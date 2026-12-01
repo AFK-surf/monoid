@@ -2,12 +2,53 @@
 // 1:1 aligned with `station/src/share/index.ts`.
 
 import "base_codec"
+import "crypto"
 import "host_shim"
 import "nodepath"
 import "station_common"
+import "station_jobs"
 import "station_mesh"
 import "station_sys"
 import "station_whole"
+
+/// Strictly validates share IDs against `/^sh-[0-9a-z]{10,40}$/` (`station/src/share/index.ts:1719`).
+/// Blocks path traversal (`../`), path separators, NULs, and arbitrary strings.
+pub fn pshare_is_valid_share_id(id : String) -> Bool {
+  if !id.starts_with("sh-") {
+    return false
+  }
+  let n = id.length()
+  if n < 13 || n > 43 {
+    return false
+  }
+  for i in 3..<n {
+    let c = id.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+/// Deterministic content-derived positive version integer for a hosted profile (never `wall_ms()`).
+pub fn pshare_profile_version(p : base_codec::Json) -> Int64 {
+  let portable = station_whole::portable_profile_json(p)
+  let share = base_codec::json_get(p, "share").unwrap_or(base_codec::json_obj([]))
+  let withheld = base_codec::json_get(p, "withheld").unwrap_or(base_codec::json_null())
+  let basis = base_codec::json_stringify(base_codec::json_obj([
+    ("profile", portable),
+    ("allow", base_codec::json_get(share, "allow").unwrap_or(base_codec::json_null())),
+    ("allowAuto", base_codec::json_get(share, "allowAuto").unwrap_or(base_codec::json_bool(false))),
+    ("withheld", withheld),
+  ]))
+  let digest = crypto::sha256(basis.to_bytes())
+  let mut acc : Int64 = 0L
+  for i in 0..<6 {
+    acc = (acc << 8) | (digest[i].to_int().to_int64() & 255L)
+  }
+  if acc <= 0L { 1L } else { acc }
+}
 
 fn pshare_list_has(v : Option[base_codec::Json], item : String) -> Bool {
   match v {
@@ -24,7 +65,41 @@ fn pshare_list_has(v : Option[base_codec::Json], item : String) -> Bool {
   false
 }
 
-fn pshare_peer_allowed(
+/// Effective `autoPeers` map combining live `share.autoChats` observations with persisted `share/state.json`.
+pub fn pshare_effective_auto_peers(
+  fs : station_jobs::FsPort,
+  data_dir : String,
+  live_auto_peers : Map[String, Bool],
+) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  match (fs.read_file)(nodepath::join(fs.sep, [data_dir, "share", "state.json"])) {
+    Some(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(st) => match base_codec::json_get(st, "autoPeers") {
+        Some(base_codec::Json::Obj(fs_list)) => {
+          for i in 0..<fs_list.length() {
+            match fs_list[i].1 {
+              base_codec::Json::Bool(b) => out.set(fs_list[i].0, b)
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let ks = live_auto_peers.keys()
+  for i in 0..<ks.length() {
+    match live_auto_peers.get(ks[i]) {
+      Some(b) => out.set(ks[i], b)
+      None => ()
+    }
+  }
+  out
+}
+
+pub fn pshare_peer_allowed(
   p : base_codec::Json,
   peer : String,
   ws : String,
@@ -77,7 +152,8 @@ fn pshare_find_hosted(raw : base_codec::Json, share_id : String) -> Option[base_
 /// Broadcast `share.changed` for a hosted profile (or `gone: true` when unshared) to workspace peers.
 pub fn profile_share_broadcast(
   ctx : DaemonCtx,
-  auto_peers : Map[String, Bool],
+  fs : station_jobs::FsPort,
+  live_auto_peers : Map[String, Bool],
   profile_id : String,
   prev_share_id : String,
   on_opt : Option[Bool],
@@ -90,7 +166,7 @@ pub fn profile_share_broadcast(
     None => ctx.station_key.id
   }
   if on_opt == Some(false) {
-    if prev_share_id.length() == 0 {
+    if !pshare_is_valid_share_id(prev_share_id) {
       return
     }
     let gone_msg = base_codec::json_obj([
@@ -134,17 +210,19 @@ pub fn profile_share_broadcast(
     return
   }
   let sid = station_common::json_str_field(share, "id").unwrap_or("")
-  if sid.length() == 0 {
+  if !pshare_is_valid_share_id(sid) {
     return
   }
+  let auto_peers = pshare_effective_auto_peers(fs, ctx.data, live_auto_peers)
   let pname = station_common::json_str_field(p, "name").unwrap_or(profile_id)
   let allow_j = base_codec::json_get(share, "allow").unwrap_or(base_codec::json_null())
+  let ver = pshare_profile_version(p)
   let fields : Array[(String, base_codec::Json)] = [
     ("method", base_codec::json_str("share.changed")),
     ("id", base_codec::json_str(sid)),
     ("kind", base_codec::json_str("profile")),
     ("name", base_codec::json_str(pname)),
-    ("version", base_codec::json_int64(now_ms)),
+    ("version", base_codec::json_int64(ver)),
     ("allow", allow_j),
   ]
   if station_common::json_bool_field(share, "allowAuto").unwrap_or(false) {
@@ -170,6 +248,17 @@ pub fn profile_share_broadcast(
   }
 }
 
+fn pshare_slot_epoch(st : WholeRuntimeState) -> String {
+  if st.copilot.slot_epoch.length() == 0 {
+    let ep = match (st.core.agents.random_bytes_fn)(8) {
+      Ok(b) => crypto::bytes_to_hex(b)
+      Err(_) => "0"
+    }
+    st.copilot.slot_epoch = ep
+  }
+  st.copilot.slot_epoch
+}
+
 /// Host-side handler for `share.version` and `share.get` peer RPCs.
 pub fn profile_share_handle_host_rpc(
   ctx : DaemonCtx,
@@ -182,6 +271,10 @@ pub fn profile_share_handle_host_rpc(
   is_front : Bool,
 ) -> Unit {
   let share_id = station_common::json_str_field(req, "id").unwrap_or("")
+  if !pshare_is_valid_share_id(share_id) {
+    ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("bad share id", v2_bytes), None, v2_bytes, is_front)
+    return
+  }
   let p = match pshare_find_hosted(ctx.config_file.raw(), share_id) {
     Some(x) => x
     None => {
@@ -190,19 +283,22 @@ pub fn profile_share_handle_host_rpc(
     }
   }
   let home_ws = ctx.cloud.home().unwrap_or("")
-  if !pshare_peer_allowed(p, auth.remote_id, auth.env.workspace, home_ws, st.copilot.auto_peers) {
+  let auto_peers = pshare_effective_auto_peers(st.core.agents.jobs.fs, ctx.data, st.copilot.auto_peers)
+  if !pshare_peer_allowed(p, auth.remote_id, auth.env.workspace, home_ws, auto_peers) {
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("this share is not for that station", v2_bytes), None, v2_bytes, is_front)
     return
   }
-  let now_ms = host_shim::wall_ms()
+  let ver = pshare_profile_version(p)
+  let epoch = pshare_slot_epoch(st)
   if method == "share.version" {
     let ans = base_codec::json_obj([
-      ("version", base_codec::json_int64(now_ms)),
-      ("slotEpoch", base_codec::json_str("pion")),
+      ("version", base_codec::json_int64(ver)),
+      ("slotEpoch", base_codec::json_str(epoch)),
     ])
     ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(ans, false, v2_bytes), None, v2_bytes, is_front)
     return
   }
+  let now_ms = host_shim::wall_ms()
   let memberships = ctx.cloud.full_memberships((now_ms / 1000L).to_double())
   let ws_list : Array[base_codec::Json] = []
   for mi in 0..<memberships.length() {
@@ -214,12 +310,12 @@ pub fn profile_share_handle_host_rpc(
   let share = base_codec::json_get(p, "share").unwrap_or(base_codec::json_obj([]))
   let allow_j = base_codec::json_get(share, "allow").unwrap_or(base_codec::json_null())
   let ans_fields : Array[(String, base_codec::Json)] = [
-    ("version", base_codec::json_int64(now_ms)),
+    ("version", base_codec::json_int64(ver)),
     ("profile", station_whole::portable_profile_json(p)),
     ("allow", allow_j),
     ("workspaces", base_codec::json_arr(ws_list)),
     ("quotaRevision", base_codec::json_int(0)),
-    ("slotEpoch", base_codec::json_str("pion")),
+    ("slotEpoch", base_codec::json_str(epoch)),
   ]
   if station_common::json_bool_field(share, "allowAuto").unwrap_or(false) {
     ans_fields.push(("allowAuto", base_codec::json_bool(true)))
@@ -227,85 +323,142 @@ pub fn profile_share_handle_host_rpc(
   ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(base_codec::json_obj(ans_fields), false, v2_bytes), None, v2_bytes, is_front)
 }
 
+/// Pure borrower-side config mutation with strict ownership & ID validation.
+/// Refuses invalid `share_id`, refuses overwriting any local/hosted profile or a profile borrowed
+/// from a different host, and confines `home` strictly to `homes/<share_id>`.
+pub fn pshare_apply_borrowed_config(
+  raw : base_codec::Json,
+  host_peer : String,
+  share_id : String,
+  got : base_codec::Json,
+) -> Result[(base_codec::Json, String), String] {
+  if !pshare_is_valid_share_id(share_id) {
+    return Err("bad share id")
+  }
+  let given = match base_codec::json_get(got, "profile") {
+    Some(base_codec::Json::Obj(_)) => match base_codec::json_get(got, "profile") {
+      Some(v) => v
+      None => return Err("missing profile")
+    }
+    _ => return Err("missing profile")
+  }
+  let list : Array[base_codec::Json] = match base_codec::json_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  let mut at = -1
+  for i in 0..<list.length() {
+    let pid = station_common::json_str_field(list[i], "id").unwrap_or("")
+    let sh_opt = base_codec::json_get(list[i], "share")
+    let sh_id = match sh_opt {
+      Some(sh) => station_common::json_str_field(sh, "id").unwrap_or("")
+      None => ""
+    }
+    if pid == share_id || sh_id == share_id {
+      let is_same_borrowed = match sh_opt {
+        Some(sh) => {
+          station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
+          && station_common::json_str_field(sh, "host").unwrap_or("") == host_peer
+        }
+        None => false
+      }
+      if !is_same_borrowed {
+        return Err("refusing to overwrite local or differently-hosted profile: " + share_id)
+      }
+      at = i
+      break
+    }
+  }
+  let portable = station_whole::portable_profile_json(given)
+  let local_id = if at >= 0 { station_common::json_str_field(list[at], "id").unwrap_or(share_id) } else { share_id }
+  let kept_home = "homes/" + share_id
+  let sh_fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(share_id)),
+    ("borrowed", base_codec::json_bool(true)),
+    ("host", base_codec::json_str(host_peer)),
+  ]
+  if !station_common::json_bool_field(given, "enabled").unwrap_or(true) {
+    sh_fields.push(("hostOff", base_codec::json_bool(true)))
+  }
+  let mut paused = false
+  if at >= 0 {
+    match base_codec::json_get(list[at], "share") {
+      Some(prev_sh) if station_common::json_bool_field(prev_sh, "paused").unwrap_or(false) => {
+        paused = true
+        sh_fields.push(("paused", base_codec::json_bool(true)))
+      }
+      _ => ()
+    }
+  }
+  match station_common::json_str_field(got, "email") {
+    Some(em) if em.length() > 0 => sh_fields.push(("email", base_codec::json_str(em)))
+    _ => ()
+  }
+  match base_codec::json_get(got, "workspaces") {
+    Some(base_codec::Json::Arr(ws_arr)) => sh_fields.push(("workspaces", base_codec::json_arr(ws_arr)))
+    _ => ()
+  }
+  let mut made = station_whole::json_obj_set(portable, "id", Some(base_codec::json_str(local_id)))
+  made = station_whole::json_obj_set(made, "home", Some(base_codec::json_str(kept_home)))
+  made = station_whole::json_obj_set(made, "share", Some(base_codec::json_obj(sh_fields)))
+  if paused {
+    made = station_whole::json_obj_set(made, "enabled", Some(base_codec::json_bool(false)))
+  }
+  match base_codec::json_get(made, "env") {
+    Some(base_codec::Json::Obj(_)) => ()
+    _ => made = station_whole::json_obj_set(made, "env", Some(base_codec::json_obj([])))
+  }
+  let next : Array[base_codec::Json] = []
+  for i in 0..<list.length() {
+    next.push(if i == at { made } else { list[i] })
+  }
+  if at < 0 {
+    next.push(made)
+  }
+  Ok((station_whole::json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))), kept_home))
+}
+
+/// Pure helper to record a `(host_peer, share_id)` generation bump and check staleness of in-flight replies.
+pub fn pshare_bump_gen(gens : Map[String, Int64], host_peer : String, share_id : String) -> Int64 {
+  let k = host_peer + "\x00" + share_id
+  let next = gens.get(k).unwrap_or(0L) + 1L
+  gens.set(k, next)
+  next
+}
+
+pub fn pshare_gen_matches(gens : Map[String, Int64], host_peer : String, share_id : String, expected : Int64) -> Bool {
+  gens.get(host_peer + "\x00" + share_id).unwrap_or(0L) == expected
+}
+
 fn profile_share_place_borrowed(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
   host_peer : String,
   share_id : String,
+  req_gen : Int64,
   got : base_codec::Json,
 ) -> Unit {
-  let given = match base_codec::json_get(got, "profile") {
-    Some(base_codec::Json::Obj(_)) => match base_codec::json_get(got, "profile") { Some(v) => v, None => return }
-    _ => return
+  if !pshare_gen_matches(st.copilot.borrowed_gens, host_peer, share_id, req_gen) {
+    return
   }
-  let portable = station_whole::portable_profile_json(given)
-  let mut home_rel = "homes/" + share_id
+  let mut placed_home : Option[String] = None
   let _ = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
-    let list : Array[base_codec::Json] = match base_codec::json_get(raw, "profiles") {
-      Some(base_codec::Json::Arr(xs)) => xs
-      _ => []
-    }
-    let mut at = -1
-    for i in 0..<list.length() {
-      match base_codec::json_get(list[i], "share") {
-        Some(sh) if station_common::json_str_field(sh, "id").unwrap_or("") == share_id => {
-          at = i
-          break
-        }
-        _ => ()
+    match pshare_apply_borrowed_config(raw, host_peer, share_id, got) {
+      Ok((next_raw, home_rel)) => {
+        placed_home = Some(home_rel)
+        next_raw
       }
+      Err(_) => raw
     }
-    let local_id = if at >= 0 { station_common::json_str_field(list[at], "id").unwrap_or(share_id) } else { share_id }
-    let kept_home = if at >= 0 { station_common::json_str_field(list[at], "home").unwrap_or("homes/" + share_id) } else { "homes/" + share_id }
-    home_rel = kept_home
-    let sh_fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(share_id)),
-      ("borrowed", base_codec::json_bool(true)),
-      ("host", base_codec::json_str(host_peer)),
-    ]
-    if !station_common::json_bool_field(given, "enabled").unwrap_or(true) {
-      sh_fields.push(("hostOff", base_codec::json_bool(true)))
-    }
-    let mut paused = false
-    if at >= 0 {
-      match base_codec::json_get(list[at], "share") {
-        Some(prev_sh) if station_common::json_bool_field(prev_sh, "paused").unwrap_or(false) => {
-          paused = true
-          sh_fields.push(("paused", base_codec::json_bool(true)))
-        }
-        _ => ()
-      }
-    }
-    match station_common::json_str_field(got, "email") {
-      Some(em) if em.length() > 0 => sh_fields.push(("email", base_codec::json_str(em)))
-      _ => ()
-    }
-    match base_codec::json_get(got, "workspaces") {
-      Some(base_codec::Json::Arr(ws_arr)) => sh_fields.push(("workspaces", base_codec::json_arr(ws_arr)))
-      _ => ()
-    }
-    let mut made = station_whole::json_obj_set(portable, "id", Some(base_codec::json_str(local_id)))
-    made = station_whole::json_obj_set(made, "home", Some(base_codec::json_str(kept_home)))
-    made = station_whole::json_obj_set(made, "share", Some(base_codec::json_obj(sh_fields)))
-    if paused {
-      made = station_whole::json_obj_set(made, "enabled", Some(base_codec::json_bool(false)))
-    }
-    match base_codec::json_get(made, "env") {
-      Some(base_codec::Json::Obj(_)) => ()
-      _ => made = station_whole::json_obj_set(made, "env", Some(base_codec::json_obj([])))
-    }
-    let next : Array[base_codec::Json] = []
-    for i in 0..<list.length() {
-      next.push(if i == at { made } else { list[i] })
-    }
-    if at < 0 {
-      next.push(made)
-    }
-    station_whole::json_obj_set(raw, "profiles", Some(base_codec::json_arr(next)))
   })
-  let abs_home = if nodepath::is_absolute(ctx.sep, home_rel) { home_rel } else { nodepath::join(ctx.sep, [ctx.data, home_rel]) }
-  let _ = station_sys::mkdir_p(abs_home)
-  st.core.api.events.overview_changed("profiles")
+  match placed_home {
+    Some(home_rel) => {
+      let abs_home = nodepath::join(ctx.sep, [ctx.data, home_rel])
+      let _ = station_sys::mkdir_p(abs_home)
+      st.core.api.events.overview_changed("profiles")
+    }
+    None => ()
+  }
 }
 
 /// Borrower-side handler for `share.changed` peer RPC.
@@ -319,12 +472,14 @@ pub fn profile_share_handle_changed(
   is_front : Bool,
 ) -> Unit {
   let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
-  st.copilot.forget(auth.remote_id, changed_id)
-  let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
-  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
-  if changed_id.length() == 0 {
+  if !pshare_is_valid_share_id(changed_id) {
+    ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err("bad share id", v2_bytes), None, v2_bytes, is_front)
     return
   }
+  st.copilot.forget(auth.remote_id, changed_id)
+  let cur_gen = pshare_bump_gen(st.copilot.borrowed_gens, auth.remote_id, changed_id)
+  let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
+  ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
   if station_common::json_bool_field(req, "gone").unwrap_or(false) {
     let _ = ctx.config_file.update(fn(raw : base_codec::Json) -> base_codec::Json {
       let list : Array[base_codec::Json] = match base_codec::json_get(raw, "profiles") {
@@ -362,10 +517,61 @@ pub fn profile_share_handle_changed(
       get_req,
       fn(res : Result[base_codec::Json, String]) -> Unit {
         match res {
-          Ok(got) => profile_share_place_borrowed(ctx, st, peer_id, changed_id, got)
+          Ok(got) => profile_share_place_borrowed(ctx, st, peer_id, changed_id, cur_gen, got)
           Err(_) => ()
         }
       },
     )
   }
+}
+
+/// Dispatches `accounts.profiles.share.*` internal live-op hooks from `whole_daemon_wiring.pion`.
+pub fn profile_share_handle_live_op(
+  ctx : DaemonCtx,
+  fs : station_jobs::FsPort,
+  share_auto_peers : Map[String, Bool],
+  op : String,
+  params : Array[String],
+  body : base_codec::Json,
+) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  if op == "accounts.profiles.share.auto_peer" && params.length() >= 1 {
+    share_auto_peers.set(params[0], station_common::json_bool_field(body, "ok").unwrap_or(false))
+    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  if op == "accounts.profiles.share.context" {
+    let now_ms = host_shim::wall_ms()
+    let ms = ctx.cloud.full_memberships((now_ms / 1000L).to_double())
+    let self_id = match ctx.cloud.state {
+      Some(cs) => cs.station
+      None => ctx.station_key.id
+    }
+    let reached : Array[base_codec::Json] = []
+    let seen_r : Map[String, Bool] = Map::new()
+    for mi in 0..<ms.length() {
+      for pi in 0..<ms[mi].peers.length() {
+        let pid = station_common::json_str_field(ms[mi].peers[pi], "id").unwrap_or("")
+        if pid.length() > 0 && !seen_r.contains(pid) {
+          seen_r.set(pid, true)
+          reached.push(base_codec::json_str(pid))
+        }
+      }
+    }
+    let eff_ap = pshare_effective_auto_peers(fs, ctx.data, share_auto_peers)
+    let ap_fs : Array[(String, base_codec::Json)] = []
+    let ap_ks = eff_ap.keys()
+    for ai in 0..<ap_ks.length() {
+      ap_fs.push((ap_ks[ai], base_codec::json_bool(eff_ap.get(ap_ks[ai]).unwrap_or(false))))
+    }
+    return Some(Ok(base_codec::json_obj([
+      ("me", base_codec::json_str(self_id)),
+      ("reached", base_codec::json_arr(reached)),
+      ("autoPeers", base_codec::json_obj(ap_fs)),
+    ])))
+  }
+  if op == "accounts.profiles.share.sync" && params.length() >= 1 {
+    let sid = station_common::json_str_field(body, "shareId").unwrap_or("")
+    profile_share_broadcast(ctx, fs, share_auto_peers, params[0], sid, station_common::json_bool_field(body, "on"))
+    return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
+  None
 }

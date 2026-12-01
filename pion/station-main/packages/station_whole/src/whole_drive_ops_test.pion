@@ -1,31 +1,23 @@
-// Unit tests for `drive.view`, `drive.grant.post`, `drive.list.get`, `drive.stat.get`, `drive.rename.post`, `drive.remove.post`.
+// Deterministic in-memory unit tests for `drive.view`, `drive.grant.post`, HMAC-SHA256 `verify_drive_grant`,
+// `drive_grant_covers`, and fail-closed grant key persistence.
 
 import "base_codec"
 import "station_api"
 import "station_common"
 import "station_screens"
 
-test "F8: drive.view and drive.grant.post enforce read-only bounds and sign HMAC grants" {
-  let tmp = "/tmp/sf-f8-drive-" + station_sys::random_hex(6).unwrap_or("000002")
-  let root = tmp + "/root"
-  let _ = station_sys::mkdir_p(root)
-  let _ = station_sys::write_file_atomic(root + "/hello.txt", "world".to_bytes(), 420)
-  let ws_drive = station_screens::Drive::new(os_drive_fs(), [root], [], false, tmp, station_screens::TrashKind::None)
-  let hooks = WholeApiRuntimeHooks::new()
+test "F8: drive.view, HMAC-SHA256 sign/verify/covers, and fail-closed key persistence" {
+  let (_, agents, _, _, _, hooks, _) = make_mem_whole_api_fixture_full()
+  let mem_drv = station_screens::MemDriveFs::new()
+  mem_drv.put_dir("/drive-root")
+  mem_drv.put_text("/drive-root/hello.txt", "world")
+  let ws_drive = station_screens::Drive::new(mem_drv.fs(), ["/drive-root"], [], false, "/home/u", station_screens::TrashKind::None)
   hooks.drive_for_ws = Some(fn(_ws : String) -> station_screens::Drive { ws_drive })
-  let agents = WholeAgents::new(WholeAgentsConfig::default_for(tmp))
   let ro = ReadOpsPort::in_memory()
-  let owner = station_api::Viewer::{
-    email: "owner@example.com",
-    role: "owner",
-    workspace: "ws1",
-    home: true,
-    device: "dev-1",
-    name: "Owner",
-  }
-  let ro_viewer = station_api::Viewer::{ ..owner, role: "read_only" }
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let ro_viewer = make_test_viewer("viewer@example.com", "u-viewer", "ws-main", true, "viewer")
 
-  // 1. drive.view for owner vs read-only
+  // 1. drive.view for owner vs read-only viewer
   match dispatch_drive_op("drive.view", make_test_api_req_as("GET", "/drive", owner), base_codec::json_obj([]), agents, ro, hooks, 1000L) {
     Some(Ok(v)) => {
       if !station_common::json_bool_field(v, "anywhere").unwrap_or(false) { panic("owner must have anywhere=true") }
@@ -37,37 +29,77 @@ test "F8: drive.view and drive.grant.post enforce read-only bounds and sign HMAC
   }
   match dispatch_drive_op("drive.view", make_test_api_req_as("GET", "/drive", ro_viewer), base_codec::json_obj([]), agents, ro, hooks, 1000L) {
     Some(Ok(v)) => {
-      if station_common::json_bool_field(v, "write").unwrap_or(true) { panic("read_only must have write=false") }
-      if base_codec::json_get(v, "anywhere").is_some() { panic("read_only must not have anywhere") }
+      if station_common::json_bool_field(v, "write").unwrap_or(true) { panic("viewer must have write=false") }
+      if base_codec::json_get(v, "anywhere").is_some() { panic("viewer must not have anywhere") }
     }
-    _ => panic("drive.view failed for read_only")
+    _ => panic("drive.view failed for viewer")
   }
 
-  // 2. drive.grant.post signs valid grant, refuses read-only move=true, refuses bad names
-  let grant_body = base_codec::json_obj([
-    ("root", base_codec::json_str(root)),
+  // 2. Real HMAC-SHA256 sign + verify + tamper/wrong-key/expiry/workspace refusal + covers
+  let key = Bytes::new(32)
+  for i in 0..<32 { key[i] = (i + 7).to_byte() }
+  let wrong_key = Bytes::new(32)
+  for i in 0..<32 { wrong_key[i] = (i + 99).to_byte() }
+  let granted = base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("workspace", base_codec::json_str("ws-main")),
+    ("home", base_codec::json_bool(true)),
+    ("by", base_codec::json_str("owner@example.com")),
+    ("anywhere", base_codec::json_bool(true)),
+    ("root", base_codec::json_str("/drive-root")),
     ("path", base_codec::json_str("")),
-    ("names", base_codec::json_arr([base_codec::json_str("hello.txt")])),
+    ("names", base_codec::json_arr([base_codec::json_str("hello.txt"), base_codec::json_str("docs")])),
     ("move", base_codec::json_bool(false)),
+    ("expires", base_codec::json_int64(5000L + DRIVE_GRANT_MS)),
   ])
-  match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", owner), grant_body, agents, ro, hooks, 5000L) {
-    Some(Ok(v)) => {
-      let g = station_common::json_str_field(v, "grant").unwrap_or("")
-      if !g.contains(".") || g.length() < 20 { panic("invalid signed grant: " + g) }
-      match base_codec::json_get(v, "expires") {
-        Some(base_codec::Json::Num(n, _)) => if n.to_int64() != 5000L + DRIVE_GRANT_MS { panic("wrong grant expires") }
-        _ => panic("missing grant expires")
+  let signed = sign_drive_grant(key, granted)
+  match verify_drive_grant(key, signed, Some("ws-main"), 6000L) {
+    Ok(g) => {
+      if !drive_grant_covers(g, "hello.txt") || !drive_grant_covers(g, "docs/sub.md") {
+        panic("drive_grant_covers must allow granted files and subpaths")
+      }
+      if drive_grant_covers(g, "../escape") || drive_grant_covers(g, "other.txt") || drive_grant_covers(g, "docs/../secret") {
+        panic("drive_grant_covers must reject traversal and ungranted names")
       }
     }
-    Some(Err(e)) => panic("drive.grant.post failed: " + e.message)
-    None => panic("drive.grant.post not matched")
+    Err(e) => panic("valid HMAC grant verification failed: " + e)
   }
-  let move_body = json_obj_set(grant_body, "move", Some(base_codec::json_bool(true)))
+  if verify_drive_grant(wrong_key, signed, Some("ws-main"), 6000L).is_ok() {
+    panic("wrong key must be rejected")
+  }
+  if verify_drive_grant(key, signed + "A", Some("ws-main"), 6000L).is_ok() {
+    panic("tampered signature must be rejected")
+  }
+  if verify_drive_grant(key, signed, Some("ws-other"), 6000L).is_ok() {
+    panic("cross-workspace grant must be rejected")
+  }
+  if verify_drive_grant(key, signed, Some("ws-main"), 5000L + DRIVE_GRANT_MS + 1L).is_ok() {
+    panic("expired grant must be rejected")
+  }
+
+  // 3. Key persistence failure fails closed (never issues ephemeral grant on write error)
+  match load_or_create_drive_grant_key_with(
+    fn(_p : String) -> Result[Bytes, String] { Err("ENOENT") },
+    fn(_p : String, _b : Bytes, _m : Int) -> Result[Unit, String] { Err("ENOSPC") },
+    fn(_n : Int) -> Result[Bytes, String] { Ok(key) },
+    "/mem/drive-grant.key",
+  ) {
+    Err(msg) => if !msg.contains("persist") { panic("unexpected error: " + msg) }
+    Ok(_) => panic("key persistence failure must return Err")
+  }
+
+  // 4. drive.grant.post refuses read-only move=true (403) and traversal names (400)
+  let move_body = base_codec::json_obj([
+    ("root", base_codec::json_str("/drive-root")),
+    ("path", base_codec::json_str("")),
+    ("names", base_codec::json_arr([base_codec::json_str("hello.txt")])),
+    ("move", base_codec::json_bool(true)),
+  ])
   match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", ro_viewer), move_body, agents, ro, hooks, 5000L) {
-    Some(Err(e)) => if e.status != 403 { panic("read_only move grant must be 403, got " + e.status.to_string()) }
-    _ => panic("read_only move grant must fail 403")
+    Some(Err(e)) => if e.status != 403 { panic("viewer move grant must be 403, got " + e.status.to_string()) }
+    _ => panic("viewer move grant must fail 403")
   }
-  let bad_names = json_obj_set(grant_body, "names", Some(base_codec::json_arr([base_codec::json_str("../escape")])))
+  let bad_names = json_obj_set(move_body, "names", Some(base_codec::json_arr([base_codec::json_str("../escape")])))
   match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", owner), bad_names, agents, ro, hooks, 5000L) {
     Some(Err(e)) => if e.status != 400 { panic("traversal name must be 400, got " + e.status.to_string()) }
     _ => panic("traversal name must fail 400")

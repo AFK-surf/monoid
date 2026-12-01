@@ -7,8 +7,8 @@ import "crypto"
 import "nodepath"
 import "station_api"
 import "station_common"
+import "station_ops"
 import "station_screens"
-import "station_sys"
 
 pub let DRIVE_GRANT_MS : Int64 = 604800000L
 
@@ -24,19 +24,67 @@ fn drive_root_overview_to_json(r : station_api::DriveRootOverviewInput) -> base_
   ])
 }
 
-fn load_or_create_drive_grant_key(data_dir : String, sep : String) -> Result[Bytes, String] {
-  let path = nodepath::join(sep, [data_dir, "drive-grant.key"])
-  match station_sys::read_file_strict_capped(path, 4096L) {
+pub fn load_or_create_drive_grant_key_with(
+  read_fn : (String) -> Result[Bytes, String],
+  write_fn : (String, Bytes, Int) -> Result[Unit, String],
+  rng_fn : (Int) -> Result[Bytes, String],
+  path : String,
+) -> Result[Bytes, String] {
+  match read_fn(path) {
     Ok(b) if b.length() >= 32 => return Ok(b)
     _ => ()
   }
-  match station_sys::random_bytes(32) {
-    Ok(k) => {
-      let _ = station_sys::write_file_atomic(path, k, 384)
-      Ok(k)
-    }
-    Err(e) => Err("CSPRNG failure: " + e)
+  let k = match rng_fn(32) {
+    Ok(b) if b.length() >= 32 => b
+    Ok(_) => return Err("CSPRNG returned short drive grant key")
+    Err(e) => return Err("CSPRNG failure: " + e)
   }
+  match write_fn(path, k, 384) {
+    Ok(_) => Ok(k)
+    Err(e) => Err("failed to persist drive grant key: " + e)
+  }
+}
+
+fn load_or_create_drive_grant_key(
+  fs : station_screens::DriveFs,
+  rng_fn : (Int) -> Result[Bytes, String],
+  data_dir : String,
+  sep : String,
+) -> Result[Bytes, String] {
+  let path = nodepath::join(sep, [data_dir, "drive-grant.key"])
+  load_or_create_drive_grant_key_with(
+    fn(p : String) -> Result[Bytes, String] {
+      match (fs.read_bytes)(p) {
+        Ok(b) => Ok(b)
+        Err(e) => Err(station_ops::fs_err_msg(e))
+      }
+    },
+    fn(p : String, b : Bytes, mode : Int) -> Result[Unit, String] {
+      let tmp = p + ".tmp"
+      match (fs.write_bytes)(tmp, b, mode) {
+        Err(e) => Err(station_ops::fs_err_msg(e))
+        Ok(_) => match (fs.rename)(tmp, p) {
+          Ok(_) => Ok(())
+          Err(e) => {
+            let _ = (fs.remove)(tmp)
+            Err(station_ops::fs_err_msg(e))
+          }
+        }
+      }
+    },
+    rng_fn,
+    path,
+  )
+}
+
+fn probe_drive_root_with_fs(fs : station_screens::DriveFs, path : String) -> station_api::DriveRootOverviewInput {
+  let name = station_api::drive_root_name(path)
+  let state = match (fs.stat)(path) {
+    Ok(m) => if m.is_dir { "ok" } else { "not_a_directory" }
+    Err(station_ops::FsErr::PermissionDenied(_)) => "unreadable"
+    Err(_) => "missing"
+  }
+  station_api::DriveRootOverviewInput::{ path: path, name: name, state: state }
 }
 
 /// Sign a cross-station Drive grant (`station/src/drive/grants.ts` `sign`).
@@ -44,6 +92,100 @@ pub fn sign_drive_grant(key : Bytes, granted : base_codec::Json) -> String {
   let payload = base_codec::base64url_encode(base_codec::json_stringify(granted).to_bytes())
   let mac = crypto::hmac_sha256(key, payload.to_bytes())
   payload + "." + base_codec::base64url_encode(mac)
+}
+
+fn const_time_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut diff = 0
+  for i in 0..<a.length() {
+    diff = diff | (a[i].to_int() ^ b[i].to_int())
+  }
+  diff == 0
+}
+
+/// Verify a signed cross-station Drive grant (`station/src/drive/grants.ts` `verify`).
+pub fn verify_drive_grant(
+  key : Bytes,
+  grant : String,
+  workspace : Option[String],
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let parts = grant.split(".")
+  if parts.length() != 2 || parts[0].length() == 0 || parts[1].length() == 0 {
+    return Err("that is not a grant of this station's")
+  }
+  let body_b64 = parts[0]
+  let sig_b64 = parts[1]
+  let want = crypto::hmac_sha256(key, body_b64.to_bytes())
+  let got = match base_codec::base64url_decode(sig_b64) {
+    Some(b) => b
+    None => return Err("that is not a grant of this station's")
+  }
+  if !const_time_eq(got, want) {
+    return Err("that is not a grant of this station's")
+  }
+  let body_bytes = match base_codec::base64url_decode(body_b64) {
+    Some(b) => b
+    None => return Err("that is not a grant of this station's")
+  }
+  let g = match base_codec::json_parse(body_bytes.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => return Err("that is not a grant of this station's")
+  }
+  let v = match base_codec::json_get(g, "v") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+  if v != 1 {
+    return Err("that is not a grant of this station's")
+  }
+  match base_codec::json_get(g, "names") {
+    Some(base_codec::Json::Arr(_)) => ()
+    _ => return Err("that is not a grant of this station's")
+  }
+  let exp = match base_codec::json_get(g, "expires") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => -1L
+  }
+  if exp < now_ms {
+    return Err("that grant has expired")
+  }
+  match workspace {
+    Some(w) => {
+      if station_common::json_str_field(g, "workspace").unwrap_or("") != w {
+        return Err("that is not a grant of this station's")
+      }
+    }
+    None => ()
+  }
+  Ok(g)
+}
+
+/// Whether `rel_path` is one of the granted names or strictly under one (`station/src/drive/grants.ts` `covers`).
+pub fn drive_grant_covers(granted : base_codec::Json, rel_path : String) -> Bool {
+  let parts = rel_path.split("/")
+  if parts.length() == 0 {
+    return false
+  }
+  for i in 0..<parts.length() {
+    if parts[i].length() == 0 || parts[i] == "." || parts[i] == ".." {
+      return false
+    }
+  }
+  match base_codec::json_get(granted, "names") {
+    Some(base_codec::Json::Arr(ns)) => {
+      for i in 0..<ns.length() {
+        match ns[i] {
+          base_codec::Json::Str(s) if s == parts[0] => return true
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  false
 }
 
 fn parse_grant_names(v : Option[base_codec::Json]) -> Result[Array[String], station_api::ApiError] {
@@ -88,7 +230,7 @@ pub fn dispatch_drive_op(
   if op == "drive.view" {
     let root_views : Array[base_codec::Json] = []
     for i in 0..<ws_drive.roots.length() {
-      root_views.push(drive_root_overview_to_json(probe_drive_root_view(ws_drive.roots[i])))
+      root_views.push(drive_root_overview_to_json(probe_drive_root_with_fs(ws_drive.fs, ws_drive.roots[i])))
     }
     let fs : Array[(String, base_codec::Json)] = [
       ("roots", base_codec::json_arr(root_views)),
@@ -99,7 +241,7 @@ pub fn dispatch_drive_op(
     ]
     if anywhere {
       fs.push(("anywhere", base_codec::json_bool(true)))
-      fs.push(("home", base_codec::json_str(station_sys::homedir())))
+      fs.push(("home", base_codec::json_str(ws_drive.home)))
       fs.push(("zip", base_codec::json_bool(true)))
     }
     if !ws_drive.is_win {
@@ -129,7 +271,7 @@ pub fn dispatch_drive_op(
         Err(e) => return Some(Err(drive_err_to_api(e)))
       }
     }
-    let key = match load_or_create_drive_grant_key(agents.config.data_dir, agents.jobs.fs.sep) {
+    let key = match load_or_create_drive_grant_key(ws_drive.fs, agents.random_bytes_fn, agents.config.data_dir, agents.jobs.fs.sep) {
       Ok(k) => k
       Err(e) => return Some(Err(api_internal(e)))
     }

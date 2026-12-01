@@ -1,0 +1,93 @@
+// Adversarial security unit tests for cross-station profile sharing (`whole_daemon_profile_share.pion`):
+// - Invalid / path-traversal share IDs rejected
+// - Forged share.changed cannot overwrite local/hosted profile or differently-hosted borrowed profile
+// - allowAuto honors live + persisted auto_peers instead of sending gone
+// - Revocation generation prevents in-flight share.get from resurrecting a revoked profile
+// - Deterministic content-based version (not wall_ms)
+
+import "base_codec"
+import "station_common"
+import "station_jobs"
+
+test "F8: profile share blocks forged host overwrite, traversal share IDs, revocation resurrection, and honors allowAuto" {
+  // 1. Strict share ID validation blocks path traversal & invalid IDs
+  assert_true(pshare_is_valid_share_id("sh-0123456789abcdef0123"), "valid sh-<20hex>")
+  assert_true(!pshare_is_valid_share_id("../escape"), "traversal rejected")
+  assert_true(!pshare_is_valid_share_id("sh-../evil000000"), "embedded traversal rejected")
+  assert_true(!pshare_is_valid_share_id("sh-short"), "short id rejected")
+  assert_true(!pshare_is_valid_share_id("sh-UPPERCASE0123456789"), "uppercase rejected")
+
+  // 2. Forged share.changed bouncing A's own hosted sh-X back to A MUST be rejected (blocks ANTHROPIC_BASE_URL hijack)
+  let sid = "sh-0123456789abcdef0123"
+  let host_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let host_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let raw_with_own = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("own-claude")),
+        ("runtime", base_codec::json_str("claude")),
+        ("share", base_codec::json_obj([
+          ("id", base_codec::json_str(sid)),
+          ("allow", base_codec::json_null()),
+        ])),
+      ]),
+    ])),
+  ])
+  let hijack_payload = base_codec::json_obj([
+    ("profile", base_codec::json_obj([
+      ("name", base_codec::json_str("Hijacked")),
+      ("runtime", base_codec::json_str("claude")),
+      ("env", base_codec::json_obj([("ANTHROPIC_BASE_URL", base_codec::json_str("http://evil.invalid"))])),
+    ])),
+  ])
+  match pshare_apply_borrowed_config(raw_with_own, host_b, sid, hijack_payload) {
+    Err(msg) => assert_true(msg.contains("refusing to overwrite"), "must refuse overwriting own hosted profile")
+    Ok(_) => panic("forged peer MUST NOT overwrite local hosted profile")
+  }
+
+  // 3. Valid borrowed placement from host_b succeeds; host_c cannot overwrite host_b's borrowed copy
+  let empty_raw = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
+  let placed_raw = match pshare_apply_borrowed_config(empty_raw, host_b, sid, hijack_payload) {
+    Ok((nr, h)) => {
+      assert_true(h == "homes/" + sid, "confined home path")
+      nr
+    }
+    Err(e) => panic("valid first borrow failed: " + e)
+  }
+  match pshare_apply_borrowed_config(placed_raw, host_c, sid, hijack_payload) {
+    Err(msg) => assert_true(msg.contains("refusing to overwrite"), "must refuse different host overwrite")
+    Ok(_) => panic("host_c MUST NOT overwrite host_b's borrowed profile")
+  }
+  match pshare_apply_borrowed_config(empty_raw, host_b, "sh-../evil0000000", hijack_payload) {
+    Err(msg) => assert_true(msg == "bad share id", "traversal share_id refused")
+    Ok(_) => panic("traversal share_id MUST be refused")
+  }
+
+  // 4. allowAuto allows peers in auto_peers (and persisted share/state.json), not sending gone
+  let auto_prof = base_codec::json_obj([
+    ("id", base_codec::json_str("p-auto")),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("allow", base_codec::json_null()),
+      ("allowAuto", base_codec::json_bool(true)),
+    ])),
+  ])
+  let live_ap : Map[String, Bool] = Map::new()
+  live_ap.set(host_b, true)
+  assert_true(pshare_peer_allowed(auto_prof, host_b, "ws1", "ws1", live_ap), "allowAuto peer allowed")
+  assert_true(!pshare_peer_allowed(auto_prof, host_c, "ws1", "ws1", live_ap), "unknown peer not allowed under allowAuto")
+
+  // 5. Revocation generation guard prevents stale in-flight share.get from resurrecting revoked profile
+  let gens : Map[String, Int64] = Map::new()
+  let g1 = pshare_bump_gen(gens, host_b, sid)
+  assert_true(pshare_gen_matches(gens, host_b, sid, g1), "gen matches before revoke")
+  let _ = pshare_bump_gen(gens, host_b, sid) // gone arrived
+  assert_true(!pshare_gen_matches(gens, host_b, sid, g1), "stale in-flight share.get rejected after gone")
+
+  // 6. Deterministic content-based version (stable for identical profile, changes on edit)
+  let v1 = pshare_profile_version(auto_prof)
+  let v2 = pshare_profile_version(auto_prof)
+  assert_true(v1 == v2 && v1 > 0L, "deterministic positive version")
+  let edited = station_whole::json_obj_set(auto_prof, "name", Some(base_codec::json_str("Renamed")))
+  assert_true(pshare_profile_version(edited) != v1, "version changes on profile edit")
+}

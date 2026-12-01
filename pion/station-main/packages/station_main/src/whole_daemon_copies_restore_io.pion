@@ -623,8 +623,7 @@ fn upd_restore_handle_restore_item_bytes(
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
       match station_replica::verify_restored_file_hash(h, crypto::sha256_hex(plain)) {
-        Err(e) => {
-          let _ = host_shim::write_stderr_line("[replica] skipping mismatched restored chat file: " + e)
+        Err(_) => {
           bump_done()
           upd_restore_pump_restore_job(ctx, st, job)
           return
@@ -655,8 +654,7 @@ fn upd_restore_handle_restore_item_bytes(
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
       match station_replica::verify_restored_file_hash(h, crypto::sha256_hex(plain)) {
-        Err(e) => {
-          let _ = host_shim::write_stderr_line("[replica] skipping mismatched restored transcript file: " + e)
+        Err(_) => {
           bump_done()
           upd_restore_pump_restore_job(ctx, st, job)
           return

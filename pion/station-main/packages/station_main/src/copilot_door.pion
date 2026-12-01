@@ -71,6 +71,8 @@ struct CopilotDoorState {
   host_requests : Map[Int, CopilotHostRequest]
   recipients : Map[String, CopilotRecipient]
   auto_peers : Map[String, Bool]
+  borrowed_gens : Map[String, Int64]
+  mut slot_epoch : String
   grants : Map[String, CopilotGrant]
   queued : Array[CopilotRequest]
   opening : Map[Int, CopilotRequest]
@@ -79,7 +81,18 @@ struct CopilotDoorState {
 }
 
 fn CopilotDoorState::new() -> CopilotDoorState {
-  CopilotDoorState::{ host_requests: Map::new(), recipients: Map::new(), auto_peers: Map::new(), grants: Map::new(), queued: [], opening: Map::new(), streaming: Map::new(), next_request: 0 }
+  CopilotDoorState::{
+    host_requests: Map::new(),
+    recipients: Map::new(),
+    auto_peers: Map::new(),
+    borrowed_gens: Map::new(),
+    slot_epoch: "",
+    grants: Map::new(),
+    queued: [],
+    opening: Map::new(),
+    streaming: Map::new(),
+    next_request: 0,
+  }
 }
 
 fn CopilotDoorState::forget(self : CopilotDoorState, host : String, share : String) -> Unit {

@@ -1020,6 +1020,7 @@ pub fn wire_whole_core_runtime_hooks(
     }
   })
 
+  let share_auto_peers : Map[String, Bool] = Map::new()
   // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(
     op : String,
@@ -1029,10 +1030,9 @@ pub fn wire_whole_core_runtime_hooks(
     lang : station_api::Lang,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let ops_lang = station_whole::api_lang_to_ops(lang)
-    if op == "accounts.profiles.share.sync" && params.length() >= 1 {
-      let sid = station_common::json_str_field(body, "shareId").unwrap_or("")
-      profile_share_broadcast(ctx, Map::new(), params[0], sid, station_common::json_bool_field(body, "on"))
-      return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    match profile_share_handle_live_op(ctx, core.agents.jobs.fs, share_auto_peers, op, params, body) {
+      Some(res) => return res
+      None => ()
     }
     if op == "accounts.profiles.login" && params.length() >= 1 {
       let id = params[0]
