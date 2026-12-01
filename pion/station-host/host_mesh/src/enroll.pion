@@ -111,7 +111,7 @@ pub fn enroll_join(state : PeerAuthState, req : EnrollJoinRequest) -> Result[Enr
   let mut candidate_lock = existing_lock
   match req.lock_hash {
     Some(h) => {
-      if candidate_lock.pinned && !candidate_lock.contains_hash(h) {
+      if candidate_lock.pinned && !candidate_lock.active_chain_contains_hash(h) {
         if !req.at_machine {
           return Err((409, "kept another security mode record for workspace " + req.workspace))
         }
@@ -126,6 +126,16 @@ pub fn enroll_join(state : PeerAuthState, req : EnrollJoinRequest) -> Result[Enr
   match candidate_lock.apply_entries(req.workspace, req.initial_lock_entries) {
     Ok(_) => ()
     Err(e) => return Err((400, e))
+  }
+  // If initial entries pinned a root while a lock_hash pin was requested, that active main
+  // chain MUST prove the requested lock_hash (never pin a different root).
+  match req.lock_hash {
+    Some(h) => {
+      if candidate_lock.pinned && !candidate_lock.active_chain_contains_hash(h) {
+        return Err((400, "initial lock entries do not prove requested lock hash on active main chain"))
+      }
+    }
+    None => ()
   }
 
   // Preserve existing RigSelf when re-joining an existing non-home workspace without a new rig

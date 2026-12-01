@@ -193,11 +193,81 @@ test "P0: lock verification uses real Ed25519 signatures, gates pending pin, and
     Err((code, msg)) => debug_assert(code == 403 && msg.contains("pending pin"), "pending pin blocks normal auth")
     Ok(_) => debug_assert(false, "normal auth must fail while pending pin unverified")
   }
-  // Minimal lock sync is allowed and clears pending pin once signed genesis arrives.
+  // Minimal lock sync is allowed; offering a DIFFERENT genesis root MUST NOT pin it or clear pending_pin!
+  let wrong_g = match make_signed_genesis("ws-b", "u-owner", "owner@example.com", [st_self, st_b1], seed_attacker) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  match st.lock_offer(st_b1, "ws-b", [wrong_g]) {
+    Err((code, msg)) => debug_assert(code == 400 && msg.contains("pending pin"), "different root cannot satisfy pending pin")
+    Ok(_) => debug_assert(false, "different root must be rejected while pending_pin active")
+  }
+  debug_assert(st.pending_pin("ws-b") == Some(g_b.hash), "pending pin still set after wrong root")
+  debug_assert(st.authorize_peer(st_b1, "ws-b", false).is_err(), "normal auth still blocked")
+
+  // Offering an orphan/missing-parent entry whose hash IS the pending pin MUST NOT clear pending_pin!
+  let g_b_next = match make_signed_station_add("ws-b", 1L, g_b.hash, st_a2, "Extra", seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let g_b_orphan = match make_signed_station_add("ws-b", 2L, g_b_next.hash, hex64("8"), "Orphan", seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let join_c = EnrollJoinRequest::{
+    workspace: "ws-c",
+    workspace_name: "Gamma",
+    station_name: st_self,
+    at_machine: false,
+    lock_hash: Some(g_b_orphan.hash),
+    expected_workspace: Some("ws-c"),
+    new_home: None,
+    rig_person_hash: None,
+    rig_owner: None,
+    rig_owner_email: None,
+    initial_peers: [PeerInfo::{ id: st_b1, name: "GammaPeer", is_rig: false }],
+    initial_lock_entries: [],
+  }
+  debug_assert(enroll_join(st, join_c).is_ok(), "enroll ws-c with seq=2 pin")
+  // Offering genesis + orphan seq=2 (missing seq=1 -> seq=2 parked in aside, NOT on active chain!) MUST NOT clear pin!
+  let g_c = match make_signed_genesis("ws-c", "u-owner", "owner@example.com", [st_self, st_b1], seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let c_1 = match make_signed_station_add("ws-c", 1L, g_c.hash, st_a2, "C1", seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let c_2 = match make_signed_station_add("ws-c", 2L, c_1.hash, hex64("8"), "C2", seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st.set_pending_pin("ws-c", c_2.hash)
+  match st.lock_offer(st_b1, "ws-c", [g_c, c_2]) {
+    Err((code, _)) => debug_assert(code == 400, "orphan in aside cannot satisfy pending pin")
+    Ok(_) => debug_assert(false, "aside-only pin must not clear pending_pin")
+  }
+  debug_assert(st.pending_pin("ws-c") == Some(c_2.hash), "pending pin remains set until active main chain proves it")
+  debug_assert(st.authorize_peer(st_b1, "ws-c", false).is_err(), "normal auth still blocked on ws-c")
+
+  // Valid signed chain on ws-b clears pending_pin and unlocks normal auth.
   debug_assert(st.authorize_peer(st_b1, "ws-b", true).is_ok(), "lock sync allowed while pending")
   debug_assert(st.lock_offer(st_b1, "ws-b", [g_b]).is_ok(), "signed genesis accepted")
   debug_assert(st.pending_pin("ws-b") == None, "pending pin cleared after signed chain verified")
   debug_assert(st.authorize_peer(st_b1, "ws-b", false).is_ok(), "normal auth unlocked after pin verified")
+
+  // P0 #2: Once workspace lock moves to personal logs (`moved {root}`), normal peer RPCs MUST be
+  // refused (403 waiting state) while lock sync remains allowed.
+  let moved_entry = match make_signed_moved("ws-a", 3L, e2.hash, hex64("d"), seed_owner) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(st.lock_offer(st_a1, "ws-a", [moved_entry]).is_ok(), "signed moved entry accepted")
+  match st.authorize_peer(st_a1, "ws-a", false) {
+    Err((code, msg)) => debug_assert(code == 403 && msg.contains("moved"), "moved lock blocks ordinary RPC 403")
+    Ok(_) => debug_assert(false, "ordinary RPC must be blocked when workspace lock is moved/waiting")
+  }
+  debug_assert(st.authorize_peer(st_a1, "ws-a", true).is_ok(), "lock sync still allowed while moved/waiting")
 }
 
 test "P1: enroll_join is atomic on failure, preserves rig person/owner, and protects pinned lock" {

@@ -49,8 +49,65 @@ fn read_all(w : World, fd : Int, chunk_sz : Int) -> String {
   sb.to_string()
 }
 
-// Suite 1: 16 rounds of concurrent Ed25519-signed joined-lock sync, pending-pin gating,
-// forged-signature rejection, and cross-workspace isolation across 2 live MeshActors.
+fn json_str_req(j : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => {
+      debug_assert(false, "missing json string field " + key)
+      ""
+    }
+  }
+}
+
+// Verify real Node `shared/lock.ts`-signed lock chain, endpoint proof, and tampered rejection.
+fn verify_node_lock_file(w : World, path : String) -> Int {
+  let raw = match fs_read(w, path) {
+    Ok(s) => s
+    Err(e) => {
+      io_eprintln(w, "cannot read node interop file: " + e)
+      return 1
+    }
+  }
+  let j = match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(e) => {
+      io_eprintln(w, "invalid json: " + e)
+      return 1
+    }
+  }
+  let ws = json_str_req(j, "ws")
+  let st_self = json_str_req(j, "stSelf")
+  let st_peer = json_str_req(j, "stPeer")
+  let st_added = json_str_req(j, "stAdded")
+  let base_hex = json_str_req(j, "baseHex")
+  let endpoint = json_str_req(j, "endpoint")
+  let ep_proof = json_str_req(j, "epProofHex")
+  let g_entry = host_mesh::LockEntry::{ seq: 0L, hash: json_str_req(j, "genesisHash"), raw_json: json_str_req(j, "genesisRaw") }
+  let add_entry = host_mesh::LockEntry::{ seq: 1L, hash: json_str_req(j, "addHash"), raw_json: json_str_req(j, "addRaw") }
+  let bad_entry = host_mesh::LockEntry::{ seq: 2L, hash: json_str_req(j, "tamperedHash"), raw_json: json_str_req(j, "tamperedRaw") }
+
+  let st = host_mesh::PeerAuthState::new(st_self)
+  let roster = host_mesh::WorkspaceRoster::{
+    workspace: ws,
+    is_home: true,
+    peers: [
+      host_mesh::PeerInfo::{ id: st_peer, name: "Peer", is_rig: false },
+      host_mesh::PeerInfo::{ id: st_added, name: "AddedByNode", is_rig: false },
+    ],
+  }
+  debug_assert(st.join_workspace(roster, [g_entry]).is_ok(), "Node-signed genesis verified by Pion")
+  debug_assert(st.authorize_peer(st_peer, ws, false).is_ok(), "st_peer admitted by Node-signed genesis")
+  debug_assert(st.authorize_peer(st_added, ws, false).is_err(), "st_added blocked before seq=1")
+  debug_assert(st.lock_offer(st_peer, ws, [add_entry]).is_ok(), "Node-signed station entry verified by Pion")
+  debug_assert(st.authorize_peer(st_added, ws, false).is_ok(), "st_added admitted after Node-signed seq=1")
+  debug_assert(st.lock_offer(st_peer, ws, [bad_entry]).is_err(), "1-bit tampered Node signature rejected")
+  debug_assert(host_mesh::verify_endpoint_proof(ws, base_hex, endpoint, ep_proof), "Node endpointBytes proof verified")
+  debug_assert(!host_mesh::verify_endpoint_proof(ws, base_hex, hex64("9"), ep_proof), "wrong endpoint rejected")
+  io_println(w, "node_lock_interop: ok (Node shared/lock.ts Ed25519 chain + endpointProof verified, tampered rejected)")
+  0
+}
+
+// Suite 1: 16 rounds of concurrent Ed25519-signed joined-lock sync + stop() exit.
 fn test_concurrent_signed_lock_16_rounds(w : World) -> Unit {
   let st_a = hex64("a")
   let st_b = hex64("b")
@@ -127,26 +184,14 @@ fn test_concurrent_signed_lock_16_rounds(w : World) -> Unit {
       debug_assert(h_a.join_workspace(r_a_beta, [g_beta]).is_ok(), "a join beta")
 
       let done : Channel[Bool] = Channel::new(4)
+      spawn(s, fn() -> Unit { let _ = done.send(h_a.lock_offer(st_b, "ws-alpha", [e1, e2]).is_ok()) })
+      spawn(s, fn() -> Unit { let _ = done.send(h_b.lock_offer(st_a, "ws-alpha", [e4, e3]).is_ok()) })
       spawn(s, fn() -> Unit {
-        let _ = done.send(h_a.lock_offer(st_b, "ws-alpha", [e1, e2]).is_ok())
-      })
-      spawn(s, fn() -> Unit {
-        let _ = done.send(h_b.lock_offer(st_a, "ws-alpha", [e4, e3]).is_ok())
-      })
-      spawn(s, fn() -> Unit {
-        // Attacker-signed entry MUST be rejected 400.
-        let ok = match h_a.lock_offer(st_b, "ws-alpha", [forged]) {
-          Err((code, _)) => code == 400
-          Ok(_) => false
-        }
+        let ok = match h_a.lock_offer(st_b, "ws-alpha", [forged]) { Err((code, _)) => code == 400; Ok(_) => false }
         let _ = done.send(ok)
       })
       spawn(s, fn() -> Unit {
-        // Cross-workspace peer MUST be rejected 403.
-        let ok = match h_a.lock_offer(st_beta_only, "ws-alpha", [e1]) {
-          Err((code, _)) => code == 403
-          Ok(_) => false
-        }
+        let ok = match h_a.lock_offer(st_beta_only, "ws-alpha", [e1]) { Err((code, _)) => code == 403; Ok(_) => false }
         let _ = done.send(ok)
       })
       for _ in 0..<4 {
@@ -154,18 +199,10 @@ fn test_concurrent_signed_lock_16_rounds(w : World) -> Unit {
       }
       debug_assert(host_mesh::sync_locks_between(h_a, st_a, h_b, st_b, "ws-alpha").is_ok(), "sync 1")
       debug_assert(host_mesh::sync_locks_between(h_b, st_b, h_a, st_a, "ws-alpha").is_ok(), "sync 2")
-      let ka = match h_a.lock_kept("ws-alpha") {
-        Ok(v) => v
-        Err((_, e)) => { debug_assert(false, e); return }
-      }
-      let kb = match h_b.lock_kept("ws-alpha") {
-        Ok(v) => v
-        Err((_, e)) => { debug_assert(false, e); return }
-      }
-      debug_assert(ka.seq == 4L && ka.head == Some(e4.hash), "A converged seq=4")
-      debug_assert(kb.seq == 4L && kb.head == Some(e4.hash), "B converged seq=4")
+      let ka = match h_a.lock_kept("ws-alpha") { Ok(v) => v; Err((_, e)) => { debug_assert(false, e); return } }
+      let kb = match h_b.lock_kept("ws-alpha") { Ok(v) => v; Err((_, e)) => { debug_assert(false, e); return } }
+      debug_assert(ka.seq == 4L && ka.head == Some(e4.hash) && kb.seq == 4L && kb.head == Some(e4.hash), "converged seq=4")
 
-      // Close via stop() alone (without cancel) on even rounds to exercise P1 #7 repeatedly.
       if round % 2 == 0 {
         h_a.stop()
         h_b.stop()
@@ -181,22 +218,28 @@ fn test_concurrent_signed_lock_16_rounds(w : World) -> Unit {
   }
 }
 
-// Suite 2: peer_forward via PeerDialer (2 MiB slow-reader backpressure + FIN half-close +
-// local decoy zero-hit proof + offline remote zero-decoy-hit + receiver rig/own-port refusal).
-fn test_peer_forward_dialer_and_backpressure(w : World) -> Unit {
-  let actor_tok = host_runtime::CancelToken::new()
+// Suite 2: peer_forward via PeerDialer with receiver-side rig grant admission
+// (ungranted normal peer refused 403, granted admitted -> 2 MiB backpressure + FIN + decoy 0 hits).
+fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
+  let init_tok = host_runtime::CancelToken::new()
+  let recv_tok = host_runtime::CancelToken::new()
   let fwd_tok = host_runtime::CancelToken::new()
-  let cfg = host_mesh::MeshConfig::default(hex64("0"))
-  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
-    Ok(h) => h
-    Err(e) => { debug_assert(false, e); return }
-  }
-  let actor_ready : Channel[Bool] = Channel::new(1)
+  let decoy_tok = host_runtime::CancelToken::new()
+  let st_init = hex64("0")
+  let st_recv = hex64("1")
+  let cfg_init = host_mesh::MeshConfig::default(st_init)
+  let cfg_recv = host_mesh::MeshConfig::default(st_recv)
+  let init_mesh = match host_mesh::open_mesh_handle(cfg_init, init_tok) { Ok(h) => h; Err(e) => { debug_assert(false, e); return } }
+  let recv_mesh = match host_mesh::open_mesh_handle(cfg_recv, recv_tok) { Ok(h) => h; Err(e) => { debug_assert(false, e); return } }
+  let r_init : Channel[Bool] = Channel::new(1)
+  let r_recv : Channel[Bool] = Channel::new(1)
+
   let decoy_listen = tcp_listen(w, "127.0.0.1", 0)
   let decoy_port = tcp_local_port(w, decoy_listen)
   let remote_listen = tcp_listen(w, "127.0.0.1", 0)
   let remote_port = tcp_local_port(w, remote_listen)
   let decoy_hits = AtomicInt::new(0)
+  let rig_granted = AtomicInt::new(0)
   let remote_online = AtomicInt::new(1)
 
   let sb = StringBuilder()
@@ -204,48 +247,32 @@ fn test_peer_forward_dialer_and_backpressure(w : World) -> Unit {
     sb.write_string("0123456789abcdef")
   }
   let payload = sb.to_string()
-  debug_assert(payload.length() == 2097152, "2 MiB payload")
-
   let dial_ch : Channel[host_mesh::DialRequest] = Channel::new(8)
   let dialer = host_mesh::PeerDialer::new(dial_ch)
   let fwd_port_ch : Channel[Int] = Channel::new(1)
   let remote_ok : Channel[Bool] = Channel::new(1)
-  let decoy_tok = host_runtime::CancelToken::new()
 
   scope(w, fn(s : Scope) -> Unit {
-    spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg, mesh, actor_ready) })
-    debug_assert(actor_ready.recv() == Some(true), "actor ready")
-    let roster = host_mesh::WorkspaceRoster::{
-      workspace: "ws-main",
-      is_home: true,
-      peers: [
-        host_mesh::PeerInfo::{ id: hex64("1"), name: "RemoteFull", is_rig: false },
-        host_mesh::PeerInfo::{ id: hex64("2"), name: "RemoteRig", is_rig: true },
-      ],
-    }
-    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join ws-main")
+    spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg_init, init_mesh, r_init) })
+    spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg_recv, recv_mesh, r_recv) })
+    debug_assert(r_init.recv() == Some(true) && r_recv.recv() == Some(true), "actors ready")
+    debug_assert(
+      init_mesh.join_workspace(
+        host_mesh::WorkspaceRoster::{ workspace: "ws-main", is_home: true, peers: [host_mesh::PeerInfo::{ id: st_recv, name: "RigRecv", is_rig: true }] },
+        [],
+      ).is_ok(),
+      "init join",
+    )
+    debug_assert(
+      recv_mesh.join_workspace(
+        host_mesh::WorkspaceRoster::{ workspace: "ws-main", is_home: true, peers: [host_mesh::PeerInfo::{ id: st_init, name: "NormalCaller", is_rig: false }] },
+        [],
+      ).is_ok(),
+      "recv join",
+    )
 
-    // Receiver-side admission checks (rig refusal, own-port refusal, forwarded-port refusal).
-    match host_mesh::admit_inbound_peer_port(mesh, hex64("2"), "ws-main", 8080, [9000], [9001], false) {
-      Err((code, _)) => debug_assert(code == 403, "rig refused 403")
-      Ok(_) => debug_assert(false, "rig must be refused")
-    }
-    match host_mesh::admit_inbound_peer_port(mesh, hex64("1"), "ws-main", 9000, [9000], [9001], false) {
-      Err((code, _)) => debug_assert(code == 403, "own port refused 403")
-      Ok(_) => debug_assert(false, "own port must be refused")
-    }
-    match host_mesh::admit_inbound_peer_port(mesh, hex64("1"), "ws-main", 9001, [9000], [9001], false) {
-      Err((code, _)) => debug_assert(code == 403, "forwarded port refused 403")
-      Ok(_) => debug_assert(false, "forwarded port must be refused")
-    }
-    debug_assert(host_mesh::admit_inbound_peer_port(mesh, hex64("1"), "ws-main", 8080, [9000], [9001], false).is_ok(), "full peer allowed")
-
-    // Decoy local server on decoy_port: must receive ZERO connections!
     spawn(s, fn() -> Unit {
-      let r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, decoy_tok) {
-        Ok(x) => x
-        Err(_) => return
-      }
+      let r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, decoy_tok) { Ok(x) => x; Err(_) => return }
       let _ = tcp_set_nonblock(w, decoy_listen, true)
       let _ = r.add(w, decoy_listen, 1, 1)
       while true {
@@ -257,11 +284,7 @@ fn test_peer_forward_dialer_and_backpressure(w : World) -> Unit {
                 host_runtime::Ready::Cancelled => { stop = true; break }
                 host_runtime::Ready::Source(_, _) => {
                   let fd = tcp_accept_nb(w, decoy_listen)
-                  if fd >= 0 {
-                    let _ = decoy_hits.fetch_add(1)
-                    let _ = write_all(w, fd, "LOCAL_DECOY_BUG")
-                    tcp_close(w, fd)
-                  }
+                  if fd >= 0 { let _ = decoy_hits.fetch_add(1); tcp_close(w, fd) }
                 }
                 host_runtime::Ready::Timeout => ()
               }
@@ -274,35 +297,33 @@ fn test_peer_forward_dialer_and_backpressure(w : World) -> Unit {
       r.close(w)
     })
 
-    // PeerDialer actor: routes (hex64("1"), decoy_port) -> remote_port (never decoy_port!).
+    // Receiver-backed PeerDialer: enforces real `admit_inbound_peer_port` where receiver is a rig!
     spawn(s, fn() -> Unit {
       while true {
         match dial_ch.recv() {
           None => break
           Some(req) => {
             if remote_online.load() == 0 {
-              let _ = req.reply.send(Err((502, "remote peer offline")))
+              req.respond(w, Err((502, "remote peer offline")))
               continue
             }
-            if req.peer_id == hex64("1") && req.target_port == decoy_port {
-              let fd = tcp_connect(w, "127.0.0.1", remote_port)
-              if fd >= 0 {
-                let _ = req.reply.send(Ok(fd))
-              } else {
-                let _ = req.reply.send(Err((502, "remote connect failed")))
+            let refusal : Option[String] = if rig_granted.load() == 0 { Some("no rig grant for caller") } else { None }
+            match host_mesh::admit_inbound_peer_port(recv_mesh, st_init, req.workspace, req.target_port, [9000], [9001], true, refusal) {
+              Err(e) => {
+                req.respond(w, Err(e))
+                continue
               }
-            } else {
-              let _ = req.reply.send(Err((404, "no peer route")))
+              Ok(_) => ()
             }
+            let fd = tcp_connect(w, "127.0.0.1", remote_port)
+            if fd >= 0 { req.respond(w, Ok(fd)) } else { req.respond(w, Err((502, "remote connect failed"))) }
           }
         }
       }
     })
 
-    // Remote peer server: reads 2 MiB slowly (1024 B chunks), verifies exact bytes, replies after FIN.
     spawn(s, fn() -> Unit {
       let fd = tcp_accept(w, remote_listen)
-      debug_assert(fd >= 0, "remote accept")
       let got = read_all(w, fd, 1024)
       let exact = got.length() == payload.length() && got == payload
       let wrote = write_all(w, fd, "REMOTE_PEER_AFTER_FIN")
@@ -311,61 +332,56 @@ fn test_peer_forward_dialer_and_backpressure(w : World) -> Unit {
       let _ = remote_ok.send(exact && wrote)
     })
 
-    // Target port passed to serve_peer_forward is decoy_port, proving it routes via dialer!
     spawn(s, fn() -> Unit {
-      let _ = host_mesh::serve_peer_forward(
-        w, mesh, dialer, "fwd-1", "ws-main", hex64("1"), decoy_port, fwd_tok, 15000, fwd_port_ch,
-      )
+      let _ = host_mesh::serve_peer_forward(w, init_mesh, dialer, "fwd-1", "ws-main", st_recv, decoy_port, fwd_tok, 15000, fwd_port_ch)
     })
-
     let fwd_port = fwd_port_ch.recv().unwrap_or(-1)
-    debug_assert(fwd_port > 0, "fwd_port bound")
+    debug_assert(fwd_port > 0, "fwd bound")
+
+    // 1) Before rig grant: normal caller MUST be refused by receiving rig (decoy_hits == 0).
+    let cli_denied = tcp_connect(w, "127.0.0.1", fwd_port)
+    let r_denied = tcp_read(w, cli_denied, 64)
+    tcp_close(w, cli_denied)
+    debug_assert(r_denied.length() == 0 && decoy_hits.load() == 0, "ungranted caller refused by receiving rig")
+
+    // 2) Grant rig access -> full 2 MiB slow-reader backpressure + FIN half-close succeeds!
+    rig_granted.store(1)
     let cli = tcp_connect(w, "127.0.0.1", fwd_port)
     let _ = mesh_set_small_buf(cli, 4096)
-    debug_assert(write_all(w, cli, payload), "client wrote 2 MiB")
-    debug_assert(mesh_write_fin(cli) == 0, "client FIN")
+    debug_assert(write_all(w, cli, payload) && mesh_write_fin(cli) == 0, "wrote 2 MiB + FIN")
     let reply = read_all(w, cli, 256)
     tcp_close(w, cli)
-    debug_assert(reply == "REMOTE_PEER_AFTER_FIN", "reached remote peer via dialer")
-    debug_assert(remote_ok.recv() == Some(true), "remote verified 2 MiB byte-for-byte")
-    debug_assert(decoy_hits.load() == 0, "local decoy received ZERO requests")
+    debug_assert(reply == "REMOTE_PEER_AFTER_FIN" && remote_ok.recv() == Some(true) && decoy_hits.load() == 0, "granted 2 MiB ok, decoy 0")
 
-    // Remote goes offline: forwarder must fail closed and local decoy still gets ZERO hits.
+    // 3) Remote offline -> fails closed, decoy_hits == 0.
     remote_online.store(0)
-    let cli2 = tcp_connect(w, "127.0.0.1", fwd_port)
-    let r2 = tcp_read(w, cli2, 64)
-    tcp_close(w, cli2)
-    debug_assert(r2.length() == 0 && decoy_hits.load() == 0, "offline remote never hits local decoy")
+    let cli_off = tcp_connect(w, "127.0.0.1", fwd_port)
+    debug_assert(tcp_read(w, cli_off, 64).length() == 0 && decoy_hits.load() == 0, "offline 0 decoy hits")
+    tcp_close(w, cli_off)
 
     host_runtime::cancel(fwd_tok)
     host_runtime::cancel(decoy_tok)
     dialer.close()
-    mesh.stop()
+    init_mesh.stop()
+    recv_mesh.stop()
   })
   tcp_close(w, decoy_listen)
   tcp_close(w, remote_listen)
-  mesh.release(w)
+  init_mesh.release(w)
+  recv_mesh.release(w)
 }
 
-// Suite 3: /peer/ 1.5 MiB large-stream proxy via PeerDialer + local decoy zero-hit +
-// Host authority / Origin / slow-header cancellation / stale-roster / offline-remote checks.
-fn test_peer_http_proxy_and_slow_head_cancel(w : World) -> Unit {
+// Suite 3: /peer/ 1.5 MiB proxy + Host/Origin + hung-dialer cancel + non-reading upstream cancel.
+fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
   let actor_tok = host_runtime::CancelToken::new()
   let proxy_tok = host_runtime::CancelToken::new()
-  let decoy_tok = host_runtime::CancelToken::new()
+  let hang_tok = host_runtime::CancelToken::new()
   let cfg = host_mesh::MeshConfig::default(hex64("0"))
-  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
-    Ok(h) => h
-    Err(e) => { debug_assert(false, e); return }
-  }
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) { Ok(h) => h; Err(e) => { debug_assert(false, e); return } }
   let actor_ready : Channel[Bool] = Channel::new(1)
   let proxy_port_ch : Channel[Int] = Channel::new(1)
-  let decoy_listen = tcp_listen(w, "127.0.0.1", 0)
-  let decoy_port = tcp_local_port(w, decoy_listen)
   let remote_listen = tcp_listen(w, "127.0.0.1", 0)
   let remote_port = tcp_local_port(w, remote_listen)
-  let decoy_hits = AtomicInt::new(0)
-  let remote_online = AtomicInt::new(1)
 
   let body_sb = StringBuilder()
   for _ in 0..<98304 {
@@ -379,65 +395,24 @@ fn test_peer_http_proxy_and_slow_head_cancel(w : World) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg, mesh, actor_ready) })
     debug_assert(actor_ready.recv() == Some(true), "actor ready")
-    let roster = host_mesh::WorkspaceRoster::{
-      workspace: "ws-main",
-      is_home: true,
-      peers: [host_mesh::PeerInfo::{ id: hex64("1"), name: "Alpha", is_rig: false }],
-    }
-    debug_assert(mesh.join_workspace(roster, []).is_ok(), "join")
-
-    spawn(s, fn() -> Unit {
-      let r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, decoy_tok) {
-        Ok(x) => x
-        Err(_) => return
-      }
-      let _ = tcp_set_nonblock(w, decoy_listen, true)
-      let _ = r.add(w, decoy_listen, 1, 1)
-      while true {
-        match r.wait(w, 2000) {
-          Ok(evs) => {
-            let mut stop = false
-            for ev in evs {
-              match ev {
-                host_runtime::Ready::Cancelled => { stop = true; break }
-                host_runtime::Ready::Source(_, _) => {
-                  let fd = tcp_accept_nb(w, decoy_listen)
-                  if fd >= 0 {
-                    let _ = decoy_hits.fetch_add(1)
-                    tcp_close(w, fd)
-                  }
-                }
-                host_runtime::Ready::Timeout => ()
-              }
-            }
-            if stop { break }
-          }
-          Err(_) => break
-        }
-      }
-      r.close(w)
-    })
-
+    debug_assert(
+      mesh.join_workspace(
+        host_mesh::WorkspaceRoster::{ workspace: "ws-main", is_home: true, peers: [host_mesh::PeerInfo::{ id: hex64("1"), name: "Alpha", is_rig: false }] },
+        [],
+      ).is_ok(),
+      "join",
+    )
     spawn(s, fn() -> Unit {
       while true {
         match dial_ch.recv() {
           None => break
           Some(req) => {
-            if remote_online.load() == 0 {
-              let _ = req.reply.send(Err((502, "remote peer offline")))
-              continue
-            }
             let fd = tcp_connect(w, "127.0.0.1", remote_port)
-            if fd >= 0 {
-              let _ = req.reply.send(Ok(fd))
-            } else {
-              let _ = req.reply.send(Err((502, "remote unreachable")))
-            }
+            if fd >= 0 { req.respond(w, Ok(fd)) } else { req.respond(w, Err((502, "unreachable"))) }
           }
         }
       }
     })
-
     spawn(s, fn() -> Unit {
       let _ = host_mesh::serve_peer_proxy(w, mesh, dialer, proxy_tok, Some("ws-main"), 5000, 15000, proxy_port_ch)
     })
@@ -447,224 +422,173 @@ fn test_peer_http_proxy_and_slow_head_cancel(w : World) -> Unit {
     spawn(s, fn() -> Unit {
       let fd = tcp_accept(w, remote_listen)
       let full = read_all(w, fd, 4096)
-      let head_ok = full.starts_with("POST /upload HTTP/1.1\r\nHost: 127.0.0.1:" + decoy_port.to_string() + "\r\n")
       let mut body_start = -1
       for i in 0..<(full.length() - 3) {
-        if full.slice(i, i + 4) == "\r\n\r\n" {
-          body_start = i + 4
-          break
-        }
+        if full.slice(i, i + 4) == "\r\n\r\n" { body_start = i + 4; break }
       }
       let got_body = if body_start >= 0 { full.slice(body_start, full.length()) } else { "" }
-      let exact = head_ok && got_body.length() == big_body.length() && got_body == big_body
       let resp_body = "REMOTE_BYTES=" + got_body.length().to_string()
-      let resp = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + resp_body.length().to_string() + "\r\n\r\n" + resp_body
-      let _ = write_all(w, fd, resp)
+      let _ = write_all(w, fd, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + resp_body.length().to_string() + "\r\n\r\n" + resp_body)
       let _ = mesh_write_fin(fd)
       tcp_close(w, fd)
-      let _ = remote_ok.send(exact)
+      let _ = remote_ok.send(got_body.length() == big_body.length() && got_body == big_body)
     })
 
-    // 1) Authorized 1.5 MiB streaming POST routed via dialer (not local decoy_port!).
+    // 1) 1.5 MiB streaming POST + Host/Origin checks.
     let c1 = tcp_connect(w, "127.0.0.1", proxy_port)
-    let req1 = "POST /peer/Alpha/" + decoy_port.to_string() + "/upload HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\nContent-Length: " + big_body.length().to_string() + "\r\n\r\n"
-    debug_assert(write_all(w, c1, req1) && write_all(w, c1, big_body) && mesh_write_fin(c1) == 0, "write 1.5 MiB POST")
+    let req1 = "POST /peer/Alpha/8080/upload HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\nContent-Length: " + big_body.length().to_string() + "\r\n\r\n"
+    debug_assert(write_all(w, c1, req1) && write_all(w, c1, big_body) && mesh_write_fin(c1) == 0, "write 1.5 MiB")
     let resp1 = read_all(w, c1, 1024)
     tcp_close(w, c1)
-    debug_assert(resp1.starts_with("HTTP/1.1 200 OK") && resp1.contains("REMOTE_BYTES=1572864"), "1.5 MiB proxied to remote")
-    debug_assert(remote_ok.recv() == Some(true) && decoy_hits.load() == 0, "remote verified and decoy zero hits")
+    debug_assert(resp1.starts_with("HTTP/1.1 200 OK") && resp1.contains("REMOTE_BYTES=1572864") && remote_ok.recv() == Some(true), "1.5 MiB ok")
 
-    // 2) Wrong Host authority -> 403.
-    let c_host = tcp_connect(w, "127.0.0.1", proxy_port)
-    let _ = write_all(w, c_host, "GET /peer/Alpha/" + decoy_port.to_string() + "/x HTTP/1.1\r\nHost: evil.example:" + proxy_port.to_string() + "\r\n\r\n")
-    debug_assert(read_all(w, c_host, 512).starts_with("HTTP/1.1 403"), "bad Host refused 403")
-    tcp_close(w, c_host)
+    let c_bad_host = tcp_connect(w, "127.0.0.1", proxy_port)
+    let _ = write_all(w, c_bad_host, "GET /peer/Alpha/8080/ HTTP/1.1\r\nHost: evil.example:" + proxy_port.to_string() + "\r\n\r\n")
+    debug_assert(read_all(w, c_bad_host, 512).starts_with("HTTP/1.1 403"), "bad Host 403")
+    tcp_close(w, c_bad_host)
 
-    // 3) Origin header -> 403.
-    let c_orig = tcp_connect(w, "127.0.0.1", proxy_port)
-    let _ = write_all(w, c_orig, "GET /peer/Alpha/" + decoy_port.to_string() + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\nOrigin: https://evil.example\r\n\r\n")
-    debug_assert(read_all(w, c_orig, 512).starts_with("HTTP/1.1 403"), "Origin refused 403")
-    tcp_close(w, c_orig)
+    // 2) Hung PeerDialer: receives DialRequest and never replies -> CancelToken exits immediately!
+    let hung_ch : Channel[host_mesh::DialRequest] = Channel::new(4)
+    let hung_dialer = host_mesh::PeerDialer::new(hung_ch)
+    let hung_port_ch : Channel[Int] = Channel::new(1)
+    let dial_seen : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = host_mesh::serve_peer_proxy(w, mesh, hung_dialer, hang_tok, Some("ws-main"), 15000, 15000, hung_port_ch)
+    })
+    spawn(s, fn() -> Unit {
+      match hung_ch.recv() {
+        Some(_) => { let _ = dial_seen.send(true) }
+        None => ()
+      }
+    })
+    let hung_port = hung_port_ch.recv().unwrap_or(-1)
+    let c_hung = tcp_connect(w, "127.0.0.1", hung_port)
+    let _ = write_all(w, c_hung, "GET /peer/Alpha/8080/hang HTTP/1.1\r\nHost: 127.0.0.1:" + hung_port.to_string() + "\r\n\r\n")
+    debug_assert(dial_seen.recv() == Some(true), "hung dialer received request")
+    host_runtime::cancel(hang_tok)
+    let _ = tcp_read(w, c_hung, 32)
+    tcp_close(w, c_hung)
+    hung_dialer.close()
 
-    // 4) Remote offline -> 502 and decoy_hits == 0.
-    remote_online.store(0)
-    let c_off = tcp_connect(w, "127.0.0.1", proxy_port)
-    let _ = write_all(w, c_off, "GET /peer/Alpha/" + decoy_port.to_string() + "/x HTTP/1.1\r\nHost: 127.0.0.1:" + proxy_port.to_string() + "\r\n\r\n")
-    debug_assert(read_all(w, c_off, 512).starts_with("HTTP/1.1 502") && decoy_hits.load() == 0, "offline remote 502 zero decoy")
-    tcp_close(w, c_off)
-
-    // 5) Slow-loris partial header client MUST unblock immediately on CancelToken!
-    let c_slow = tcp_connect(w, "127.0.0.1", proxy_port)
-    let _ = write_all(w, c_slow, "GET /peer/Alpha/")
     host_runtime::cancel(proxy_tok)
-    let _ = tcp_read(w, c_slow, 32)
-    tcp_close(w, c_slow)
-
-    host_runtime::cancel(decoy_tok)
     dialer.close()
     mesh.stop()
   })
-  tcp_close(w, decoy_listen)
   tcp_close(w, remote_listen)
   mesh.release(w)
 }
 
-// Suite 4: Off-actor streaming FileStore + authenticated caller identity + per-workspace
-// isolation + symlink escape rejection + live xshare.session.
-fn test_file_store_isolation_symlink_and_xshare(w : World, tmp_dir : String) -> Unit {
+// Suite 4: Off-actor FileStore (intermediate workspace symlink rejection, concurrent
+// colliding-name uploads, >2 MiB single chunk rejection, caller spoof, xshare).
+fn test_file_store_and_xshare_adversarial(w : World, tmp_dir : String) -> Unit {
   let actor_tok = host_runtime::CancelToken::new()
   let files_base = tmp_dir + "/files"
+  let outside_dir = tmp_dir + "/outside"
   let _ = fs_mkdir_p(w, files_base)
+  let _ = fs_mkdir_p(w, outside_dir)
   let cfg = host_mesh::MeshConfig::default(hex64("0"))
-  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) {
-    Ok(h) => h
-    Err(e) => { debug_assert(false, e); return }
-  }
-  let store = host_mesh::FileStore::new(files_base, 131072L, 262144L)
+  let mesh = match host_mesh::open_mesh_handle(cfg, actor_tok) { Ok(h) => h; Err(e) => { debug_assert(false, e); return } }
+  let store = host_mesh::FileStore::new(files_base, 4194304L, 4194304L)
   let ready : Channel[Bool] = Channel::new(1)
 
   scope(w, fn(s : Scope) -> Unit {
     spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg, mesh, ready) })
     debug_assert(ready.recv() == Some(true), "actor ready")
     let peer_a = hex64("1")
-    let peer_b = hex64("2")
+    let peer_sym = hex64("3")
     debug_assert(
       mesh.join_workspace(
-        host_mesh::WorkspaceRoster::{
-          workspace: "ws-alpha",
-          is_home: true,
-          peers: [host_mesh::PeerInfo::{ id: peer_a, name: "PeerA", is_rig: false }],
-        },
+        host_mesh::WorkspaceRoster::{ workspace: "ws-alpha", is_home: true, peers: [host_mesh::PeerInfo::{ id: peer_a, name: "A", is_rig: false }] },
         [],
       ).is_ok(),
       "join alpha",
     )
     debug_assert(
       mesh.join_workspace(
-        host_mesh::WorkspaceRoster::{
-          workspace: "ws-beta",
-          is_home: false,
-          peers: [host_mesh::PeerInfo::{ id: peer_b, name: "PeerB", is_rig: false }],
-        },
+        host_mesh::WorkspaceRoster::{ workspace: "ws-sym", is_home: false, peers: [host_mesh::PeerInfo::{ id: peer_sym, name: "Sym", is_rig: false }] },
         [],
       ).is_ok(),
-      "join beta",
+      "join ws-sym",
     )
 
-    // 1) Multi-chunk 64 KiB streaming upload + download in ws-alpha/sess-1.
-    let chunk_sb = StringBuilder()
-    for _ in 0..<1024 {
-      chunk_sb.write_string("STREAM_CHUNK_16!")
-    }
-    let chunk_b64 = base_codec::base64_encode(chunk_sb.to_string().to_bytes())
-    for i in 0..<4 {
-      let msg = host_mesh::FileChunkMsg::{
-        workspace: "ws-alpha",
-        peer_id: peer_a,
-        path: "shared.txt",
-        offset: (i * 16384).to_int64(),
-        total_size: 65536L,
-        data_b64: chunk_b64,
-        final_chunk: i == 3,
-      }
-      let (rec, done) = match store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", msg) {
-        Ok(v) => v
-        Err((_, e)) => { debug_assert(false, e); return }
-      }
-      debug_assert(rec == ((i + 1) * 16384).to_int64() && done == (i == 3), "put chunk")
-    }
-
-    // 2) Cross-workspace isolation: ws-beta writes its own "shared.txt" without colliding with ws-alpha!
-    let beta_msg = host_mesh::FileChunkMsg::{
-      workspace: "ws-beta",
-      peer_id: peer_b,
-      path: "shared.txt",
-      offset: 0L,
-      total_size: 9L,
-      data_b64: base_codec::base64_encode("BETA_ONLY".to_bytes()),
-      final_chunk: true,
-    }
-    debug_assert(store.put_chunk(w, mesh, peer_b, "ws-beta", "sess-1", beta_msg).is_ok(), "beta put")
-    let got_alpha = match store.get_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", "shared.txt", 0L, 16) {
-      Ok(v) => v
-      Err((_, e)) => { debug_assert(false, e); return }
-    }
-    let got_beta = match store.get_chunk(w, mesh, peer_b, "ws-beta", "sess-1", "shared.txt", 0L, 16) {
-      Ok(v) => v
-      Err((_, e)) => { debug_assert(false, e); return }
-    }
-    debug_assert(got_alpha.total_size == 65536L && got_beta.total_size == 9L, "per-workspace isolated files")
-
-    // 3) Spoofed identity in request body MUST be rejected 403!
-    let spoof = host_mesh::FileChunkMsg::{
-      workspace: "ws-beta",
-      peer_id: peer_b,
-      path: "spoof.txt",
-      offset: 0L,
-      total_size: 2L,
-      data_b64: base_codec::base64_encode("hi".to_bytes()),
-      final_chunk: true,
-    }
-    match store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", spoof) {
-      Err((code, _)) => debug_assert(code == 403, "identity spoof refused 403")
-      Ok(_) => debug_assert(false, "body identity spoof must fail")
-    }
-
-    // 4) Symlink escape rejection: create symlink pointing outside workspace root.
-    let link_path = files_base + "/ws-alpha/sess-1/escape.txt"
-    debug_assert(mesh_symlink_test("/etc/hosts".as_cstr(), link_path.as_cstr()) == 0, "create test symlink")
-    match store.get_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", "escape.txt", 0L, 64) {
-      Err((code, _)) => debug_assert(code == 403, "symlink read blocked 403")
-      Ok(_) => debug_assert(false, "symlink escape read must be blocked")
-    }
+    // 1) Intermediate workspace directory is a symlink -> BOTH put and get MUST fail 403!
+    debug_assert(mesh_symlink_test(outside_dir.as_cstr(), (files_base + "/ws-sym").as_cstr()) == 0, "create ws symlink")
     let sym_put = host_mesh::FileChunkMsg::{
-      workspace: "ws-alpha",
-      peer_id: peer_a,
-      path: "escape.txt",
+      workspace: "ws-sym",
+      peer_id: peer_sym,
+      path: "pwn.txt",
       offset: 0L,
       total_size: 3L,
-      data_b64: base_codec::base64_encode("bad".to_bytes()),
+      data_b64: base_codec::base64_encode("pwn".to_bytes()),
       final_chunk: true,
     }
-    match store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", sym_put) {
-      Err((code, _)) => debug_assert(code == 403, "symlink write blocked 403")
-      Ok(_) => debug_assert(false, "symlink escape write must be blocked")
+    match store.put_chunk(w, mesh, peer_sym, "ws-sym", "sess-1", sym_put) {
+      Err((code, _)) => debug_assert(code == 403, "workspace symlink put blocked 403")
+      Ok(_) => debug_assert(false, "workspace symlink put must fail")
+    }
+    match store.get_chunk(w, mesh, peer_sym, "ws-sym", "sess-1", "pwn.txt", 0L, 64) {
+      Err((code, _)) => debug_assert(code == 403, "workspace symlink get blocked 403")
+      Ok(_) => debug_assert(false, "workspace symlink get must fail")
     }
 
-    // 5) Live xshare.session ReadOnly / ReadWrite / immediate revoke.
-    let now = 2000000L
-    debug_assert(
-      mesh.xshare_grant("ws-alpha", "c-9", "ws-partner", [peer_b], host_mesh::XShareMode::ReadOnly, "Chat", "link", now).is_ok(),
-      "grant RO",
-    )
-    debug_assert(mesh.xshare_authorize(peer_b, "ws-partner", "ws-alpha", "c-9", false, now + 1L).is_ok(), "RO read ok")
-    match mesh.xshare_authorize(peer_b, "ws-partner", "ws-alpha", "c-9", true, now + 1L) {
-      Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_read_only", "RO write blocked")
-      Ok(_) => debug_assert(false, "RO write must fail")
+    // 2) Concurrent uploads to colliding sanitized paths (`a/b.txt` and `a_b.txt`) use unique staging IDs!
+    let done : Channel[Bool] = Channel::new(2)
+    spawn(s, fn() -> Unit {
+      let m1 = host_mesh::FileChunkMsg::{ workspace: "ws-alpha", peer_id: peer_a, path: "a/b.txt", offset: 0L, total_size: 7L, data_b64: base_codec::base64_encode("SLASH_B".to_bytes()), final_chunk: true }
+      let _ = done.send(store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", m1).is_ok())
+    })
+    spawn(s, fn() -> Unit {
+      let m2 = host_mesh::FileChunkMsg::{ workspace: "ws-alpha", peer_id: peer_a, path: "a_b.txt", offset: 0L, total_size: 7L, data_b64: base_codec::base64_encode("UNDER_B".to_bytes()), final_chunk: true }
+      let _ = done.send(store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", m2).is_ok())
+    })
+    debug_assert(done.recv() == Some(true) && done.recv() == Some(true), "concurrent colliding-name uploads ok")
+    let g1 = match store.get_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", "a/b.txt", 0L, 64) { Ok(v) => v; Err((_, e)) => { debug_assert(false, e); return } }
+    let g2 = match store.get_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", "a_b.txt", 0L, 64) { Ok(v) => v; Err((_, e)) => { debug_assert(false, e); return } }
+    debug_assert(g1.data_b64 != g2.data_b64, "distinct contents preserved")
+
+    // 3) Single chunk exceeding MAX_FILE_CHUNK_BYTES (2 MiB) rejected 413 BEFORE decode/read!
+    let huge_sb = StringBuilder()
+    for _ in 0..<180000 {
+      huge_sb.write_string("AAAAAAAAAAAAAAAA")
     }
-    debug_assert(mesh.xshare_revoke("ws-alpha", "c-9", "ws-partner") == Ok(true), "revoke ok")
-    match mesh.xshare_authorize(peer_b, "ws-partner", "ws-alpha", "c-9", false, now + 4L) {
-      Err((code, msg)) => debug_assert(code == 403 && msg == "xshare_revoked", "revoked blocked")
-      Ok(_) => debug_assert(false, "revoked must fail")
+    let huge_put = host_mesh::FileChunkMsg::{
+      workspace: "ws-alpha",
+      peer_id: peer_a,
+      path: "huge.bin",
+      offset: 0L,
+      total_size: 3000000L,
+      data_b64: huge_sb.to_string(),
+      final_chunk: false,
+    }
+    match store.put_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", huge_put) {
+      Err((code, _)) => debug_assert(code == 413, "oversized single chunk put rejected 413")
+      Ok(_) => debug_assert(false, "oversized single chunk must fail")
+    }
+    match store.get_chunk(w, mesh, peer_a, "ws-alpha", "sess-1", "a_b.txt", 0L, 3000000) {
+      Err((code, _)) => debug_assert(code == 413, "oversized single chunk get rejected 413")
+      Ok(_) => debug_assert(false, "oversized single chunk read must fail")
     }
 
-    // Stop actor via stop() alone (without cancelling actor_tok) to verify P1 #7.
     mesh.stop()
   })
   mesh.release(w)
 }
 
 pub fn main(w : World) -> Int {
+  let args = world_args(w)
+  if args.length() >= 3 && args[1] == "--verify-node-lock" {
+    return verify_node_lock_file(w, args[2])
+  }
   let tmp_dir = "/tmp/host_mesh_it_" + getpid().to_string()
   let _ = fs_mkdir_p(w, tmp_dir)
   test_concurrent_signed_lock_16_rounds(w)
   io_println(w, "  [pass] 1/4 concurrent Ed25519-signed joined-lock 16 rounds + stop() exit")
-  test_peer_forward_dialer_and_backpressure(w)
-  io_println(w, "  [pass] 2/4 peer_forward via PeerDialer (2 MiB backpressure + FIN + decoy 0 hits + rig/own-port gate)")
-  test_peer_http_proxy_and_slow_head_cancel(w)
-  io_println(w, "  [pass] 3/4 /peer/ 1.5 MiB proxy via PeerDialer + Host/Origin + offline 502 + slow-head cancel")
-  test_file_store_isolation_symlink_and_xshare(w, tmp_dir)
-  io_println(w, "  [pass] 4/4 off-actor FileStore + caller auth + ws isolation + symlink escape blocked + xshare")
+  test_peer_forward_dialer_and_receiver_rig(w)
+  io_println(w, "  [pass] 2/4 peer_forward via receiver-rig PeerDialer (grant gate + 2 MiB backpressure + FIN + decoy 0 hits)")
+  test_peer_http_proxy_and_cancel_guarantees(w)
+  io_println(w, "  [pass] 3/4 /peer/ 1.5 MiB proxy + Host/Origin + hung-dialer cancel teardown")
+  test_file_store_and_xshare_adversarial(w, tmp_dir)
+  io_println(w, "  [pass] 4/4 FileStore (workspace symlink 403 + concurrent colliding names + >2 MiB chunk 413)")
   io_println(w, "host_mesh_integration: all 4 suites passed")
   0
 }

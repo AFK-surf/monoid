@@ -11,6 +11,7 @@ pub struct RigSelf {
 pub struct WorkspaceLock {
   pub mut pinned : Bool
   pub mut disabled : Bool
+  pub mut moved : Option[String]
   pub mut genesis : Option[String]
   pub mut head : Option[String]
   pub mut seq : Int64
@@ -24,6 +25,7 @@ fn WorkspaceLock::new() -> WorkspaceLock {
   WorkspaceLock::{
     pinned: false,
     disabled: false,
+    moved: None,
     genesis: None,
     head: None,
     seq: -1L,
@@ -57,6 +59,7 @@ pub fn WorkspaceLock::clone_lock(self : WorkspaceLock) -> WorkspaceLock {
   WorkspaceLock::{
     pinned: self.pinned,
     disabled: self.disabled,
+    moved: self.moved,
     genesis: self.genesis,
     head: self.head,
     seq: self.seq,
@@ -67,8 +70,15 @@ pub fn WorkspaceLock::clone_lock(self : WorkspaceLock) -> WorkspaceLock {
   }
 }
 
-pub fn WorkspaceLock::contains_hash(self : WorkspaceLock, hash : String) -> Bool {
-  self.by_hash.contains(hash)
+// Checks ONLY the cryptographically verified winning active main chain (`self.entries`),
+// NEVER orphan/missing-parent entries or beaten forks in `aside`/`by_hash`.
+pub fn WorkspaceLock::active_chain_contains_hash(self : WorkspaceLock, hash : String) -> Bool {
+  for e in self.entries {
+    if e.hash == hash {
+      return true
+    }
+  }
+  false
 }
 
 pub fn WorkspaceLock::hashes(self : WorkspaceLock) -> Array[String] {
@@ -247,6 +257,7 @@ pub fn WorkspaceLock::apply_entries(self : WorkspaceLock, expected_ws : String, 
   }
   self.pinned = true
   self.disabled = verified_state.disabled
+  self.moved = verified_state.moved
   self.genesis = Some(verified_state.genesis)
   self.head = Some(verified_state.head)
   self.seq = verified_state.seq.to_int64()
@@ -377,16 +388,21 @@ pub fn PeerAuthState::commit_workspace_state(
     self.home_workspace = Some(roster.workspace)
   }
   self.rosters.set(roster.workspace, roster)
-  self.locks.set(roster.workspace, verified_lock)
   match new_pending_pin {
     Some(h) => {
-      if verified_lock.pinned && verified_lock.contains_hash(h) {
+      if verified_lock.pinned && verified_lock.active_chain_contains_hash(h) {
+        self.locks.set(roster.workspace, verified_lock)
         let _ = self.pending_pins.remove(roster.workspace)
       } else {
+        // Never pin a different root while pending_pin is unsatisfied.
+        if !verified_lock.pinned {
+          self.locks.set(roster.workspace, verified_lock)
+        }
         self.pending_pins.set(roster.workspace, h)
       }
     }
     None => {
+      self.locks.set(roster.workspace, verified_lock)
       let _ = self.pending_pins.remove(roster.workspace)
     }
   }
@@ -411,6 +427,14 @@ pub fn PeerAuthState::join_workspace(
   // Validate lock entries on a candidate copy before mutating state.
   let candidate = self.get_lock_clone(roster.workspace)
   let taken = candidate.apply_entries(roster.workspace, initial_entries)?
+  match self.pending_pins.get(roster.workspace) {
+    Some(pin_h) => {
+      if candidate.pinned && !candidate.active_chain_contains_hash(pin_h) {
+        return Err("offered lock chain does not prove pending pin on active main chain")
+      }
+    }
+    None => ()
+  }
   if roster.is_home || self.home_workspace == None {
     self.home_workspace = Some(roster.workspace)
   }
@@ -418,7 +442,7 @@ pub fn PeerAuthState::join_workspace(
   self.locks.set(roster.workspace, candidate)
   match self.pending_pins.get(roster.workspace) {
     Some(pin_h) => {
-      if candidate.pinned && candidate.contains_hash(pin_h) {
+      if candidate.pinned && candidate.active_chain_contains_hash(pin_h) {
         let _ = self.pending_pins.remove(roster.workspace)
       }
     }
@@ -489,11 +513,20 @@ pub fn PeerAuthState::authorize_peer(
   if !for_lock_sync && self.pending_pins.contains(ws) {
     return Err((403, "workspace lock pending pin verification"))
   }
-  // Active pinned lock gate: require peer_id in the cryptographically verified lock station roster.
+  // Active pinned lock gate:
+  // 1) If the workspace lock moved to personal logs (`moved != None`), refuse all ordinary
+  //    peer capabilities (waiting state, station/src/cloud/state.ts:726-776) and allow only
+  //    lock sync with stations named by the chain.
+  // 2) Require peer_id in the cryptographically verified lock station roster.
   match self.locks.get(ws) {
     Some(l) => {
-      if l.pinned && !l.disabled && !l.verified_stations.contains(peer_id) {
-        return Err((403, "peer " + peer_id + " is not admitted by pinned workspace lock"))
+      if l.pinned && !l.disabled {
+        if !for_lock_sync && l.moved != None {
+          return Err((403, "workspace lock moved to personal logs; waiting for target state"))
+        }
+        if !l.verified_stations.contains(peer_id) {
+          return Err((403, "peer " + peer_id + " is not admitted by pinned workspace lock"))
+        }
       }
     }
     None => ()
@@ -675,15 +708,20 @@ pub fn PeerAuthState::lock_offer(
     Ok(n) => n
     Err(msg) => return Err((400, msg))
   }
-  self.locks.set(workspace, candidate)
-  // Clear pending pin once the verified chain contains the pinned hash.
+  // Pending pin must be proven by the verified winning ACTIVE MAIN CHAIN (never aside/beaten fork).
+  // Never permanently pin a different root while pending_pin is unsatisfied.
   match self.pending_pins.get(workspace) {
     Some(pin_h) => {
-      if candidate.pinned && candidate.contains_hash(pin_h) {
+      if candidate.pinned && candidate.active_chain_contains_hash(pin_h) {
+        self.locks.set(workspace, candidate)
         let _ = self.pending_pins.remove(workspace)
+      } else {
+        return Err((400, "offered chain does not prove pending pin on active main chain"))
       }
     }
-    None => ()
+    None => {
+      self.locks.set(workspace, candidate)
+    }
   }
   Ok(candidate.to_reply(workspace, taken, true))
 }

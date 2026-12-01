@@ -1,10 +1,11 @@
-// Linux socket and no-symlink streaming file helpers for host_mesh.
+// Linux socket, eventfd wake, and no-symlink streaming file helpers for host_mesh.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -25,9 +26,21 @@ int mesh_set_small_buf(int fd, int bytes) {
   return setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes)) == 0 ? 0 : -1;
 }
 
-static int open_parent_dir_nofollow(const char *root, const char *rel, int create_dirs, char *leaf_out, size_t leaf_cap) {
-  if (!root || !rel || rel[0] == '\0' || rel[0] == '/') return -1;
-  int dirfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+int mesh_wake_new(void) {
+  return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+}
+
+void mesh_wake_signal(int fd) {
+  uint64_t one = 1;
+  while (write(fd, &one, sizeof(one)) < 0 && errno == EINTR) {}
+}
+
+// Walks every segment of `rel` starting from trusted `base_dir` using
+// openat(..., O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) so no intermediate
+// workspace, session, or subdirectory can ever traverse a symlink.
+static int open_parent_dir_nofollow(const char *base_dir, const char *rel, int create_dirs, char *leaf_out, size_t leaf_cap) {
+  if (!base_dir || !rel || rel[0] == '\0' || rel[0] == '/') return -1;
+  int dirfd = open(base_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
   if (dirfd < 0) return -1;
   const char *p = rel;
   while (1) {
@@ -66,9 +79,9 @@ static int open_parent_dir_nofollow(const char *root, const char *rel, int creat
   }
 }
 
-int mesh_open_rel_nofollow(const char *root, const char *rel, int for_write, int create_dirs) {
+int mesh_open_rel_nofollow(const char *base_dir, const char *rel, int for_write, int create_dirs) {
   char leaf[256];
-  int dirfd = open_parent_dir_nofollow(root, rel, create_dirs, leaf, sizeof(leaf));
+  int dirfd = open_parent_dir_nofollow(base_dir, rel, create_dirs, leaf, sizeof(leaf));
   if (dirfd < 0) return -1;
   int flags = (for_write ? (O_RDWR | O_CREAT) : O_RDONLY) | O_NOFOLLOW | O_CLOEXEC;
   int fd = openat(dirfd, leaf, flags, 0600);
@@ -119,12 +132,12 @@ int mesh_close_fd(int fd) {
   return close(fd);
 }
 
-int mesh_rename_rel_nofollow(const char *root, const char *src_rel, const char *dst_rel) {
+int mesh_rename_rel_nofollow(const char *base_dir, const char *src_rel, const char *dst_rel) {
   char src_leaf[256];
   char dst_leaf[256];
-  int src_dir = open_parent_dir_nofollow(root, src_rel, 0, src_leaf, sizeof(src_leaf));
+  int src_dir = open_parent_dir_nofollow(base_dir, src_rel, 0, src_leaf, sizeof(src_leaf));
   if (src_dir < 0) return -1;
-  int dst_dir = open_parent_dir_nofollow(root, dst_rel, 1, dst_leaf, sizeof(dst_leaf));
+  int dst_dir = open_parent_dir_nofollow(base_dir, dst_rel, 1, dst_leaf, sizeof(dst_leaf));
   if (dst_dir < 0) {
     close(src_dir);
     return -1;
@@ -135,9 +148,9 @@ int mesh_rename_rel_nofollow(const char *root, const char *src_rel, const char *
   return rc == 0 ? 0 : -1;
 }
 
-int mesh_unlink_rel_nofollow(const char *root, const char *rel) {
+int mesh_unlink_rel_nofollow(const char *base_dir, const char *rel) {
   char leaf[256];
-  int dirfd = open_parent_dir_nofollow(root, rel, 0, leaf, sizeof(leaf));
+  int dirfd = open_parent_dir_nofollow(base_dir, rel, 0, leaf, sizeof(leaf));
   if (dirfd < 0) return -1;
   int rc = unlinkat(dirfd, leaf, 0);
   close(dirfd);
