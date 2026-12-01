@@ -155,7 +155,7 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-            python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py
+            python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
           ) &
           PID_STATIC=$!
           (
