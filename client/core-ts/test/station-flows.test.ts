@@ -781,6 +781,81 @@ test("a_workspace_whose_lock_alone_moved_on_as_its_event_says_is_not_asked_for_a
   core.close();
 });
 
+test("a station last heard two minutes ago keeps that time through failed retries and restart", async () => {
+  const { host, core, push, gate, cloud } = await started(base(), 0, undefined, (s) => {
+    s.cloud.also = { stations: [{ id: "st", name: "studio", last_seen: Math.floor(s.host.nowMs() / 1000) - 32 * 60 }] };
+  });
+  const show = (app: Core) => {
+    const ui = app.connect();
+    const values = new Map();
+    subscribe(app, ui, 1, { topic: "stations", scope: "ws" });
+    subscribe(app, ui, 2, { topic: "station", scope: "ws", station: ST });
+    subscribe(app, ui, 3, { topic: "stationDiag", station: ST });
+    return { ui, values };
+  };
+  const check = (values: Map<number, unknown>, seen: number, minutes: number) => {
+    apply(host, values);
+    const row = v(values, 1)[0];
+    const page = v(values, 2);
+    assert.deepEqual([row.stateText, page.stateText], Array(2).fill(`${minutes} 分钟前在线`));
+    assert.equal(row.lastSeen, seen);
+    assert.match(v(values, 3).lastOnlineText, new RegExp(`^${minutes} 分钟前`));
+  };
+  let app = core;
+  try {
+    await host.time.pass(5_000);
+    const lastReply = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    gate.stream = "fail";
+    // The station goes quiet. The client discovers the loss on its stream timeout and then retries.
+    await host.time.pass(120_000, 1_000);
+    const { ui, values } = show(app);
+    await host.settle();
+    check(values, lastReply, 2);
+    call(app, ui, 4, "client.wake", { away: 0, network: true });
+    await host.settle();
+    check(values, lastReply, 2);
+
+    await run(app.inner.data.written);
+    app.close();
+    app = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    const restarted = show(app);
+    await host.settle();
+    check(restarted.values, lastReply, 2);
+
+    const newer = lastReply + 60;
+    cloud.also = { stations: [{ id: "st", name: "studio", last_seen: newer }] };
+    host.socketSend("/v1/events", JSON.stringify({ type: "workspace", id: "ws" }));
+    await host.settle();
+    check(restarted.values, newer, 1);
+  } finally {
+    app.close();
+  }
+});
+
+test("a successful station request counts as contact while its event stream is unreachable", async () => {
+  const { host, core } = await started({ ...base(), "POST /threads/7/messages": { n: 4 } }, 0, undefined, (s) => {
+    s.gate.stream = "fail";
+    s.cloud.online = false;
+  });
+  try {
+    const values = new Map();
+    subscribe(core, core.connect(), 1, { topic: "stations", scope: "ws" });
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1)[0].stateText, "尚未上线");
+
+    const seen = Math.floor(host.nowMs() / 1000);
+    assert.equal(await run(core.inner.stations.post(ST, 7, { text: "在吗" }, null)), 4);
+    await host.settle();
+    apply(host, values);
+    const row = v(values, 1)[0];
+    assert.deepEqual([row.online, row.lastSeen, row.stateText], [false, seen, "刚刚在线"]);
+  } finally {
+    core.close();
+  }
+});
+
 test("a_station_down_shows_it_is_tried_again_as_soon_as_a_person_asks", async () => {
   const { host, core, gate } = await started(base(), 0, undefined, (s) => (s.gate.stream = "fail"));
   const ui = core.connect();
