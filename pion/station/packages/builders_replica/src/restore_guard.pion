@@ -450,6 +450,32 @@ fn strip_untrusted_attachment_paths(raw_json : String, strip_set : Map[String, B
   }
 }
 
+fn hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 { c - 48 }
+  else if c >= 97 && c <= 102 { c - 87 }
+  else if c >= 65 && c <= 70 { c - 55 }
+  else { -1 }
+}
+
+fn hex_to_bytes_opt(hex : String) -> Option[Bytes] {
+  let b = hex.to_bytes()
+  let n = b.length()
+  if (n & 1) != 0 {
+    return None
+  }
+  let half = n / 2
+  let out = Bytes::new(half)
+  for i in 0..<half {
+    let hi = hex_nibble(b[i * 2].to_int() & 0xFF)
+    let lo = hex_nibble(b[i * 2 + 1].to_int() & 0xFF)
+    if hi < 0 || lo < 0 {
+      return None
+    }
+    out[i] = ((hi << 4) | lo).to_byte()
+  }
+  Some(out)
+}
+
 fn materialize_transcript_to_tmp(
   files : Files,
   from_files : String,
@@ -477,33 +503,26 @@ fn materialize_transcript_to_tmp(
         Ok(None) => return Ok(false)
         Err(e) => return Err(e)
       }
-      // Copy chunk ONCE to a private temp file, verify SHA-256 on that copy, then unpack the same verified copy (Astra P1-5).
-      let chk_tmp = tmp + ".c" + ci.to_string()
-      match files.copy(ch_path, chk_tmp) {
-        Ok(()) => ()
-        Err(e) => {
-          let _ = files.remove(chk_tmp)
-          return Err(e)
-        }
+      // Single-read in-memory verify + in-memory zstd.unpack (Astra P1-5: zero temp chunk file, zero second open).
+      let raw_hex = match files.call("fs.bytes", base_codec::json_obj([("path", base_codec::json_str(ch_path))])) {
+        Ok(base_codec::Json::Str(h)) => h
+        Ok(_) => return Ok(false)
+        Err(e) => return Err(e)
       }
-      match files.hash(chk_tmp) {
-        Ok(Some(actual)) if actual == ch => ()
-        Ok(_) => {
-          let _ = files.remove(chk_tmp)
-          return Ok(false)
-        }
-        Err(e) => {
-          let _ = files.remove(chk_tmp)
-          return Err(e)
-        }
+      let actual = match files.call("crypto.sha256", base_codec::json_obj([("data", base_codec::json_str(raw_hex))])) {
+        Ok(base_codec::Json::Str(h)) => h
+        Ok(_) => return Ok(false)
+        Err(e) => return Err(e)
       }
-      let unpack_args = base_codec::json_obj([
-        ("path", base_codec::json_str(chk_tmp)),
-        ("most", base_codec::json_num(67108864.0)),
-      ])
-      let plain_res = files.client.shell_call_wait("zstd.unpack", unpack_args, None)
-      let _ = files.remove(chk_tmp)
-      let plain = match plain_res {
+      if actual != ch {
+        return Ok(false)
+      }
+      let raw_bytes = match hex_to_bytes_opt(raw_hex) {
+        Some(rb) => rb
+        None => return Ok(false)
+      }
+      let unpack_args = base_codec::json_obj([("most", base_codec::json_num(67108864.0))])
+      let plain = match files.client.shell_call_wait("zstd.unpack", unpack_args, Some(raw_bytes)) {
         Ok((_, Some(b))) => b
         Ok((_, None)) => return Err("zstd.unpack returned no bytes")
         Err(e) => return Err(e.message)

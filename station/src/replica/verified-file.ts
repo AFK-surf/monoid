@@ -12,6 +12,16 @@ import { join } from "node:path";
 const PIECE = 1 << 20;
 const SMALL_LIMIT = 16 << 20;
 
+async function writeAll(fh: FileHandle, buf: Buffer, pos: number): Promise<number> {
+  let off = 0;
+  while (off < buf.length) {
+    const { bytesWritten } = await fh.write(buf, off, buf.length - off, pos + off);
+    if (bytesWritten <= 0) throw new Error("short write (0 bytes) while snapshotting verified file");
+    off += bytesWritten;
+  }
+  return pos + off;
+}
+
 export class FileDigestMismatchError extends Error {
   readonly path: string;
   readonly expected: string;
@@ -74,16 +84,17 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
           // File grew past smallLimit mid-read: spill accumulated chunks to private unlinked temp fd.
           const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
           snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
-          if (process.platform !== "win32") await unlink(tmp).catch(() => {});
-          else snapPath = tmp;
+          snapPath = tmp;
+          if (process.platform !== "win32") {
+            const unlinked = await unlink(tmp).then(() => true, () => false);
+            if (unlinked) snapPath = null;
+          }
           let wpos = 0;
           for (const prev of chunks) {
-            await snapFd.write(prev, 0, prev.length, wpos);
-            wpos += prev.length;
+            wpos = await writeAll(snapFd, prev, wpos);
           }
           chunks.length = 0;
-          await snapFd.write(slice, 0, slice.length, wpos);
-          wpos += slice.length;
+          wpos = await writeAll(snapFd, slice, wpos);
           pos += bytesRead;
           for (;;) {
             const p2 = Buffer.allocUnsafe(PIECE);
@@ -91,8 +102,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
             if (r2.bytesRead === 0) break;
             const s2 = p2.subarray(0, r2.bytesRead);
             h.update(s2);
-            await snapFd.write(s2, 0, s2.length, wpos);
-            wpos += r2.bytesRead;
+            wpos = await writeAll(snapFd, s2, wpos);
             pos += r2.bytesRead;
           }
           break;
@@ -104,15 +114,19 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
     } else {
       const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
       snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
-      if (process.platform !== "win32") await unlink(tmp).catch(() => {});
-      else snapPath = tmp;
+      snapPath = tmp;
+      if (process.platform !== "win32") {
+        const unlinked = await unlink(tmp).then(() => true, () => false);
+        if (unlinked) snapPath = null;
+      }
+      let wpos = 0;
       for (let pos = 0; ; ) {
         const piece = Buffer.allocUnsafe(PIECE);
         const { bytesRead } = await src.read(piece, 0, PIECE, pos);
         if (bytesRead === 0) break;
         const slice = piece.subarray(0, bytesRead);
         h.update(slice);
-        await snapFd.write(slice, 0, slice.length, pos);
+        wpos = await writeAll(snapFd, slice, wpos);
         pos += bytesRead;
       }
     }

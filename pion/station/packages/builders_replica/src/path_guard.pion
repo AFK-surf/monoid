@@ -6,7 +6,12 @@ import "js_json"
 import "locate"
 import "sql_db"
 
+extern "C" fn sfc_fsync(fd : Int) -> Int
 extern "C" fn sfc_publish_excl(from : Ptr, to : Ptr) -> Int
+
+pub fn c_fsync(fd : Int) -> Int {
+  sfc_fsync(fd)
+}
 
 pub fn c_publish_excl(from : String, to : String) -> Int {
   let rc = sfc_publish_excl(from.as_cstr(), to.as_cstr())
@@ -785,8 +790,9 @@ fn load_carry_logs(
   made : Option[String],
   aside : Option[String],
   placed : Option[String],
-) -> Result[(Map[String, Bool], Map[String, String]), String] {
+) -> Result[(Map[String, Bool], Map[String, String], Map[String, String]), String] {
   let ours : Map[String, Bool] = Map::new()
+  let pending_aside : Map[String, String] = Map::new()
   match made {
     Some(p) => {
       if files.exists(p) {
@@ -818,8 +824,13 @@ fn load_carry_logs(
             Ok(v) => {
               match (text_of(jval_get(v, "path")), text_of(jval_get(v, "name"))) {
                 (Some(lp), Some(nm)) => {
-                  if valid_single_filename(nm) && files.lstat(files.join([a, nm])) is Some(_) {
-                    ours.set(lp, true)
+                  if valid_single_filename(nm) {
+                    if files.lstat(files.join([a, nm])) is Some(_) {
+                      ours.set(lp, true)
+                      pending_aside.remove(lp)
+                    } else if !map_has(ours, lp) && !pending_aside.contains(lp) {
+                      pending_aside.set(lp, nm)
+                    }
                   }
                 }
                 _ => ()
@@ -859,5 +870,59 @@ fn load_carry_logs(
     }
     None => ()
   }
-  Ok((ours, known))
+  Ok((ours, pending_aside, known))
+}
+
+fn placing_away_in(
+  files : Files,
+  ours : Map[String, Bool],
+  pending_aside : Map[String, String],
+  aside_opt : Option[String],
+  path : String,
+) -> Result[Unit, String] {
+  let aside = match aside_opt {
+    Some(a) => if !map_has(ours, path) { a } else { return files.remove(path, recursive=true) }
+    None => return files.remove(path, recursive=true)
+  }
+  match files.mkdir(aside) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
+  }
+  let name = match pending_aside.get(path) {
+    Some(existing_slot) => {
+      pending_aside.remove(path)
+      existing_slot
+    }
+    None => {
+      let rand = match files.random(4) {
+        Ok(r) => r
+        Err(e) => return Err(e)
+      }
+      let fresh = short_hash(path) + "-" + rand
+      let w = match Writer::open(files.join([aside, "list.txt"]), true) {
+        Ok(wr) => wr
+        Err(e) => return Err(e)
+      }
+      let put_res = w.put(js_json::stringify(jval_obj([("path", jval_str(path)), ("name", jval_str(fresh))])) + "\n")
+      let sync_rc = c_fsync(w.fd)
+      let close_rc = c_close(w.fd)
+      match put_res {
+        Ok(()) => ()
+        Err(e) => return Err(e)
+      }
+      if sync_rc != 0 {
+        return Err("cannot fsync aside intent log")
+      }
+      if close_rc != 0 {
+        return Err("cannot close aside intent log")
+      }
+      fresh
+    }
+  }
+  match files.rename(path, files.join([aside, name])) {
+    Ok(()) => ()
+    Err(e) => return Err(e)
+  }
+  ours.set(path, true)
+  Ok(())
 }

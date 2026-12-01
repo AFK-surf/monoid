@@ -1998,6 +1998,7 @@ fn put_file(files : Files, blob : String, tmp : String) -> Unit raise {
 priv struct Placing {
   files : Files
   ours : Set[String]
+  pending_aside : Map[String, String]
   known : Map[String, String]
   placed_out : Writer?
   made_out : Writer?
@@ -2018,6 +2019,9 @@ fn Placing::fresh(self : Placing, path : String) -> Unit raise {
 }
 
 ///|
+extern "c" fn fsync_ffi(fd : Int) -> Int = "sfc_fsync"
+
+///|
 #borrow(from, to)
 extern "c" fn publish_excl_ffi(from : Bytes, to : Bytes) -> Int = "sfc_publish_excl"
 
@@ -2028,11 +2032,29 @@ fn Placing::away(self : Placing, path : String) -> Unit raise {
     return
   }
   self.files.mkdir(aside)
-  let name = short_hash(path) + "-" + self.files.random(4)
-  // Write intent record BEFORE moving `path` into `aside/` so a crash never leaves an untracked file.
-  let w = Writer::open(self.files.join([aside, "list.txt"]), true)
-  w.put(@jsjson.stringify(Obj([("path", Str(path)), ("name", Str(name))])) + "\n")
-  w.close()
+  let name = match self.pending_aside.get(path) {
+    Some(existing_slot) => {
+      self.pending_aside.remove(path)
+      existing_slot
+    }
+    None => {
+      let fresh_slot = short_hash(path) + "-" + self.files.random(4)
+      // Write, fsync, and check close BEFORE moving `path` into `aside/` so a crash never leaves an untracked file.
+      let w = Writer::open(self.files.join([aside, "list.txt"]), true)
+      let put_err : Error? = try {
+        w.put(@jsjson.stringify(Obj([("path", Str(path)), ("name", Str(fresh_slot))])) + "\n")
+        None
+      } catch {
+        e => Some(e)
+      }
+      let sync_rc = fsync_ffi(w.fd)
+      let close_rc = close_ffi(w.fd)
+      if put_err is Some(e) { raise e }
+      if sync_rc != 0 { fail("cannot fsync aside intent log") }
+      if close_rc != 0 { fail("cannot close aside intent log") }
+      fresh_slot
+    }
+  }
   self.files.rename(path, self.files.join([aside, name]))
   self.ours.add(path)
 }
@@ -2069,6 +2091,7 @@ pub fn carry_place(
   // An aside/list.txt entry only counts as ours if its staged `aside/<name>` actually exists on disk
   // (if a previous run crashed after writing the intent log and before rename, the original is still at `path`).
   let ours : Set[String] = Set([])
+  let pending_aside : Map[String, String] = Map([])
   if made is Some(p) && files.exists(p) {
     files.each_line(p, line => {
       if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) && text_of(get(v, "path")) is Some(lp) {
@@ -2083,9 +2106,13 @@ pub fn carry_place(
         if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) &&
           text_of(get(v, "path")) is Some(lp) &&
           text_of(get(v, "name")) is Some(nm) &&
-          valid_single_filename(nm) &&
-          files.lstat(files.join([a, nm])) is Some(_) {
-          ours.add(lp)
+          valid_single_filename(nm) {
+          if files.lstat(files.join([a, nm])) is Some(_) {
+            ours.add(lp)
+            pending_aside.remove(lp)
+          } else if !ours.contains(lp) && !pending_aside.contains(lp) {
+            pending_aside.set(lp, nm)
+          }
         }
       })
     }
@@ -2108,7 +2135,7 @@ pub fn carry_place(
     Some(p) => Some(Writer::open(p, true))
     None => None
   }
-  let p : Placing = { files, ours, known, placed_out, made_out, aside }
+  let p : Placing = { files, ours, pending_aside, known, placed_out, made_out, aside }
   let closing = () => {
     if made_out is Some(w) {
       w.close()

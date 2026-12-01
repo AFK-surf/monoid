@@ -2214,23 +2214,30 @@ export class Store {
   }
 
   /// Active local sessions currently owned by this station (excluding sessions handed over to another station
-  /// whose `ws` starts with `handedWs("")` or that have a row in `handed_over`), with their runtime session ids.
+  /// whose `ws` starts with `handedWs("")` or that have a row in `handed_over`), with their runtime session ids
+  /// fetched in a single joined SQL query.
   activeLocalSessions(): { key: string; workspace: string; runtimeIds: string[] }[] {
     const handedPrefix = handedWs("");
     const rows = this.#all(
-      `SELECT s.key, s.workspace, s.runtime_session_id FROM sessions s
+      `SELECT s.key, s.workspace, s.runtime_session_id, rs.id AS rs_id
+       FROM sessions s
+       LEFT JOIN runtime_sessions rs ON rs.session_key = s.key
        WHERE (s.ws IS NULL OR s.ws NOT LIKE ? || '%')
          AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)`,
       handedPrefix,
-    ) as { key: string; workspace: string; runtime_session_id: string | null }[];
-    return rows.map((r) => {
-      const ids: string[] = [];
-      if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") ids.push(r.runtime_session_id);
-      for (const rs of this.allRuntimeSessions(r.key)) {
-        if (typeof rs.id === "string" && rs.id !== "") ids.push(rs.id);
+    ) as { key: string; workspace: string; runtime_session_id: string | null; rs_id: string | null }[];
+    const byKey = new Map<string, { key: string; workspace: string; runtimeIds: Set<string> }>();
+    for (const r of rows) {
+      const key = String(r.key ?? "");
+      let entry = byKey.get(key);
+      if (entry === undefined) {
+        entry = { key, workspace: String(r.workspace ?? ""), runtimeIds: new Set() };
+        byKey.set(key, entry);
       }
-      return { key: String(r.key ?? ""), workspace: String(r.workspace ?? ""), runtimeIds: ids };
-    });
+      if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") entry.runtimeIds.add(r.runtime_session_id);
+      if (typeof r.rs_id === "string" && r.rs_id !== "") entry.runtimeIds.add(r.rs_id);
+    }
+    return [...byKey.values()].map((e) => ({ key: e.key, workspace: e.workspace, runtimeIds: [...e.runtimeIds] }));
   }
 
   // ── chats shared with other workspaces (chat_shares; xshare/) ──

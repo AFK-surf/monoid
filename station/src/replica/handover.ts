@@ -26,7 +26,7 @@ import { createReadStream, readFileSync, readdirSync } from "node:fs";
 import { appendFile, link, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { createInterface } from "node:readline";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { stopBytes } from "../mesh/files.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
@@ -2373,9 +2373,10 @@ export class Handover {
         return false;
       }
     });
-    // An aside/list.txt entry only counts as already moved aside if `aside/<name>` actually exists on disk
-    // (if a prior run crashed after writing the intent log and before rename, `path` is still the original).
+    // An aside/list.txt entry only counts as already moved aside if `aside/<name>` actually exists on disk.
+    // If an entry exists without `aside/<name>` (crash between WAL write and rename), reuse that slot directly.
     let hasStagedAside = false;
+    let pendingSlot: string | null = null;
     for (const l of had.split("\n")) {
       if (l === "") continue;
       try {
@@ -2385,6 +2386,7 @@ export class Handover {
             hasStagedAside = true;
             break;
           }
+          if (pendingSlot === null) pendingSlot = v.name;
         }
       } catch {}
     }
@@ -2393,14 +2395,19 @@ export class Handover {
       return true;
     }
     await mkdir(aside, { recursive: true });
-    const name = `${createHash("sha256").update(path).digest("hex").slice(0, 32)}-${randomBytes(4).toString("hex")}`;
-    // Write & sync intent record BEFORE moving `path` into `aside/` so a crash between the two never leaves an untracked file.
-    const lf = await open(list, "a");
-    try {
-      await lf.write(`${JSON.stringify({ path, name })}\n`);
-      await lf.sync();
-    } finally {
-      await lf.close();
+    let name: string;
+    if (pendingSlot !== null) {
+      name = pendingSlot;
+    } else {
+      name = `${createHash("sha256").update(path).digest("hex").slice(0, 32)}-${randomBytes(4).toString("hex")}`;
+      // Write & sync intent record BEFORE moving `path` into `aside/` so a crash between the two never leaves an untracked file.
+      const lf = await open(list, "a");
+      try {
+        await lf.write(`${JSON.stringify({ path, name })}\n`);
+        await lf.sync();
+      } finally {
+        await lf.close();
+      }
     }
     try {
       await rename(path, join(aside, name));
@@ -2544,17 +2551,23 @@ export class Handover {
       },
     );
     const asideEntries: { path: string; name: string; alreadyRestored: boolean }[] = [];
+    const stagedByPath = new Set<string>();
+    const checkedAside: { path: string; name: string; staged: boolean }[] = [];
     for (const entry of rawAside) {
       const checkedPath = await checkRollbackPath(entry.path);
-      const stagedSt = await lstatOrNull(join(aside, entry.name));
-      if (stagedSt === null) {
-        if ((await lstatOrNull(checkedPath)) !== null) {
-          asideEntries.push({ path: checkedPath, name: entry.name, alreadyRestored: true });
+      const staged = (await lstatOrNull(join(aside, entry.name))) !== null;
+      if (staged) stagedByPath.add(checkedPath);
+      checkedAside.push({ path: checkedPath, name: entry.name, staged });
+    }
+    for (const entry of checkedAside) {
+      if (!entry.staged) {
+        if (stagedByPath.has(entry.path) || (await lstatOrNull(entry.path)) !== null) {
+          asideEntries.push({ path: entry.path, name: entry.name, alreadyRestored: true });
           continue;
         }
         throw new Error(`missing staged rollback original ${entry.name}; stopping rollback to preserve state`);
       }
-      asideEntries.push({ path: checkedPath, name: entry.name, alreadyRestored: false });
+      asideEntries.push({ path: entry.path, name: entry.name, alreadyRestored: false });
     }
     const gitsPath = inGits(this.#d.data, i.id);
     const gits = new Map<string, MadeGit>();
@@ -2573,7 +2586,16 @@ export class Handover {
       if (this.#d.git === undefined || !carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
       let gitFailed = false;
       try {
-        const safeBeside = typeof m.beside === "string" && m.beside !== "" && carriedPlace(this.#d.data, m.beside) ? m.beside : null;
+        const dirRoom = sessionRoomOfPath(this.#d.data, m.dir);
+        const safeBeside =
+          typeof m.beside === "string" &&
+          m.beside !== "" &&
+          dirRoom !== null &&
+          carriedPlace(this.#d.data, m.beside) &&
+          basename(m.beside).startsWith(".git-carrying-") &&
+          resolve(dirname(m.beside)) === resolve(dirRoom)
+            ? m.beside
+            : null;
         const gitTargets = safeBeside !== null ? [join(m.dir, ".git"), join(safeBeside, ".git")] : [join(m.dir, ".git")];
         for (const at of gitTargets) {
           const atText = await readRollbackLog(at);

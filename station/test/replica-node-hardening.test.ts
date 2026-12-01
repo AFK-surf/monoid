@@ -31,13 +31,15 @@ const HOME = "ws-home";
 const ORIGIN = "a".repeat(64);
 const NOW = 1_760_000_000_000;
 
-function writeReplicaCopyGen(copyGenDir: string, oldData: string, records: unknown[]) {
+function writeReplicaCopyGen(copyGenDir: string, oldData: string, records: unknown[], opts: { tamperPrefix?: boolean } = {}) {
   mkdirSync(join(copyGenDir, "log"), { recursive: true });
-  const batch = [JSON.stringify({ v: 1, gen: "g1", from: 1, to: 1, made: NOW }), ...records.map((r) => JSON.stringify(r))].join("\n") + "\n";
+  const gen = "1a2b3c-0123abcd";
+  const batch = [JSON.stringify({ v: 1, gen, from: 1, to: 1, made: NOW }), ...records.map((r) => JSON.stringify(r))].join("\n") + "\n";
   const zst = zstdCompressSync(Buffer.from(batch));
-  const bName = `0000000001-0000000001-${sha256(zst).slice(0, 8)}.ndjson.zst`;
+  const prefix = opts.tamperPrefix ? "00000000" : sha256(zst).slice(0, 8);
+  const bName = `0000000001-0000000001-${prefix}.ndjson.zst`;
   writeFileSync(join(copyGenDir, "log", bName), zst);
-  writeFileSync(join(copyGenDir, "head.json"), JSON.stringify({ v: 1, origin: ORIGIN, workspace: HOME, gen: "g1", to: 1, dataDir: oldData, batches: [bName], files: {}, runs: [] }));
+  writeFileSync(join(copyGenDir, "head.json"), JSON.stringify({ v: 1, origin: ORIGIN, workspace: HOME, gen, to: 1, dataDir: oldData, batches: [bName], files: {}, runs: [] }));
 }
 
 describe("Node replica hardening (Opus + Astra R1/R2)", () => {
@@ -134,6 +136,9 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
         { r: "sessions", row: { key: "chat:roundtrip", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "roundtrip", "workspace"), runtime_session_id: "rtsid" } },
         { r: "sessions", row: { key: "chat:fresh", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), runtime_session_id: "freshsid" } },
         { r: "runtime_sessions", row: { session_key: "chat:fresh", runtime: "agy", id: "LOCALSID" } },
+        // Inserted then deleted session: its transcript id MUST NOT be authorized!
+        { r: "sessions", row: { key: "chat:deleted", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "deleted", "workspace"), runtime_session_id: "delsid" } },
+        { gone: "session", key: "chat:deleted" },
       ]);
 
       const payload = "RESTORED-DATA";
@@ -166,19 +171,26 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
         { key: "chat:roundtrip", workspace: join(oldData, "sessions", "chat", "roundtrip", "workspace"), room: join(oldData, "sessions", "chat", "roundtrip"), list: lRtH, files: 2, bytes: payload.length * 2, at: lRtH },
         { key: "chat:fresh", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), room: join(oldData, "sessions", "chat", "fresh"), list: lFrH, files: 2, bytes: payload.length * 2, at: lFrH },
       ]);
-      // Case-variant room must be rejected/excluded on case-insensitive FS (chat:case-dup room doesn't match key so test room-only collision via key "chat:EXISTING")
-      idx.sessions[1] = { key: "chat:EXISTING", workspace: join(oldData, "sessions", "chat", "EXISTING", "workspace"), room: join(oldData, "sessions", "chat", "EXISTING"), list: lExH, files: 1, bytes: payload.length, at: lExH };
+      // Case-variant & Windows trailing dot/space room must be excluded on caseInsensitive + stripWinTrailing
+      idx.sessions[1] = { key: "chat:EXISTING. ", workspace: join(oldData, "sessions", "chat", "EXISTING. ", "workspace"), room: join(oldData, "sessions", "chat", "EXISTING. "), list: lExH, files: 1, bytes: payload.length, at: lExH };
+      idx.sessions.push({ key: "chat:deleted", workspace: join(oldData, "sessions", "chat", "deleted", "workspace"), room: join(oldData, "sessions", "chat", "deleted"), list: lFrH, files: 1, bytes: payload.length, at: lFrH });
 
-      const plan = await planRetireCarry(dataDir, idx as any, { store, copyGenDir, caseInsensitive: true });
-      assert.deepEqual(plan.newSessions.map((s) => s.key), ["chat:roundtrip", "chat:fresh"]);
+      const plan = await planRetireCarry(dataDir, idx as any, { store, copyGenDir, caseInsensitive: true, stripWinTrailing: true });
+      assert.deepEqual(plan.newSessions.map((s) => s.key), ["chat:roundtrip", "chat:fresh", "chat:deleted"]);
       assert.equal(plan.skipUnallowedTranscripts, false);
       assert.ok(plan.allowedTranscripts.includes(join(dataDir, "transcripts", "agy", "rtsid.jsonl")));
       assert.ok(plan.allowedTranscripts.includes(join(dataDir, "transcripts", "agy", "freshsid.jsonl")));
       assert.equal(plan.allowedTranscripts.some((p) => p.toLowerCase().includes("localsid")), false);
+      assert.equal(plan.allowedTranscripts.some((p) => p.includes("delsid")), false, "deleted session transcript must not be authorized");
+
+      // Tampered batch digest prefix must fail closed
+      const badCopyDir = join(base, "copy-tampered");
+      writeReplicaCopyGen(badCopyDir, oldData, [], { tamperPrefix: true });
+      await assert.rejects(() => planRetireCarry(dataDir, idx as any, { store, copyGenDir: badCopyDir }), /prefix mismatch/i);
 
       // (a) Real place restores roundtrip room file & transcript while preserving local existing session
       const filteredPath = join(carryFrom, "filtered.json");
-      writeFileSync(filteredPath, JSON.stringify({ ...idx, sessions: plan.newSessions }));
+      writeFileSync(filteredPath, JSON.stringify({ ...idx, sessions: plan.newSessions.filter((s) => s.key !== "chat:deleted") }));
       await placeSoon(dataDir, filteredPath, carryFrom, null, null, null, false, undefined, {
         allowedRooms: plan.allowedRoomsMap, allowedWorkspaces: plan.allowedWorkspacesMap,
         allowedTranscripts: plan.allowedTranscripts, skipUnallowedTranscripts: plan.skipUnallowedTranscripts,
@@ -280,6 +292,34 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       assert.equal(existsSync(madeFile), false);
       assert.equal(readFileSync(origFile, "utf8"), "LEGACY-ORIG");
       assert.equal(readFileSync(intentOnlyFile, "utf8"), "STILL-AT-DEST");
+
+      // Astra P1-3 full chain: pre-write unfinished aside intent -> retry placeSoon (reuses slot) -> #dropIn restores original losslessly
+      const idRetry = "ho-retry-rb";
+      await answer(ORIGIN, {
+        method: "handover.begin", workspace: HOME, origin: ORIGIN, id: idRetry, keys: ["chat:rtrb"], ws: HOME, dataDir: "/old/data",
+        accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+      }, HOME);
+      const hoR = join(dataDir, "replica", "handover", "in", idRetry);
+      const asideR = join(hoR, "aside");
+      mkdirSync(asideR, { recursive: true });
+      const roomR = join(dataDir, "sessions", "chat", "rtrb");
+      const dstR = join(roomR, "workspace", "doc.txt");
+      mkdirSync(dirname(dstR), { recursive: true });
+      writeFileSync(dstR, "ORIG-BEFORE-CRASH");
+      writeFileSync(join(asideR, "list.txt"), `${JSON.stringify({ path: dstR, name: "slot-before-crash" })}\n`);
+      const newP = "OVERWRITTEN-BY-RETRY", newH = sha256(newP);
+      writeFileSync(join(fromDir, newH), newP);
+      const listR = `${JSON.stringify({ path: "/old/data/sessions/chat/rtrb/workspace/doc.txt", hash: newH, size: newP.length, mode: 0o644, mtimeMs: NOW })}\n`;
+      const listRH = sha256(listR);
+      writeFileSync(join(fromDir, listRH), listR);
+      const idxR = join(fromDir, "idx-rtrb.json");
+      writeFileSync(idxR, JSON.stringify({ v: 2, dataDir: "/old/data", sessions: [{ key: "chat:rtrb", workspace: "/old/data/sessions/chat/rtrb/workspace", room: "/old/data/sessions/chat/rtrb", list: listRH, files: 1, bytes: newP.length, at: listRH }], gits: [], skipped: [], jobs: [], bundles: {}, files: 1, bytes: newP.length }));
+      await placeSoon(dataDir, idxR, fromDir, join(hoR, "made.txt"), asideR, null, true, undefined, { allowedRooms: { "chat:rtrb": roomR } });
+      assert.equal(readFileSync(dstR, "utf8"), newP);
+      assert.equal(readFileSync(join(asideR, "slot-before-crash"), "utf8"), "ORIG-BEFORE-CRASH");
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: idRetry }, HOME);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(readFileSync(dstR, "utf8"), "ORIG-BEFORE-CRASH", "full retry + #dropIn rollback must restore original losslessly");
 
       // P1-7: non-empty aside/ with untracked file refuses deletion and preserves the untracked file
       const id2 = "ho-untracked-1";

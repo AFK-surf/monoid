@@ -120,12 +120,18 @@ int sfc_write(int fd, moonbit_bytes_t data) {
   return 0;
 }
 
+int sfc_fsync(int fd) {
+#ifdef _WIN32
+  return _commit(fd);
+#else
+  return fsync(fd);
+#endif
+}
+
 int sfc_close(int fd) {
 #ifdef _WIN32
-  _commit(fd);
   return _close(fd);
 #else
-  (void)fsync(fd);
   return close(fd);
 #endif
 }

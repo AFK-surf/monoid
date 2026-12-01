@@ -178,6 +178,7 @@ class Mesh {
     const answered = <T>(v: T): T => ((node.answer = Math.max(node.answer, JSON.stringify(v).length)), v);
     node.retire = new Retire({
       data,
+      store: node.store,
       here: () => nid,
       home: () => node.homeIs,
       roster: () => roster(),

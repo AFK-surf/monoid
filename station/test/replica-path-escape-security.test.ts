@@ -571,7 +571,7 @@ test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlin
       );
     }
 
-    // Astra P1-3: pre-written aside/list.txt intent without staged aside/<slot> (crash before rename) must move original aside, never delete it
+    // Astra P1-3: pre-written aside/list.txt intent without staged aside/<slot> (crash before rename) must REUSE that slot, never delete original or orphan the intent
     const asideDir = join(fx.base, "aside-crash");
     mkdirSync(asideDir, { recursive: true });
     const origDest = join(fx.roomNew, "workspace", "keep.txt");
@@ -585,10 +585,9 @@ test("Dual-engine Opus P1-3 + Astra P1-5: carry rejects workspace/uploads symlin
       { path: join(fx.wsOld, "keep.txt"), hash: repH, size: repPayload.length, mode: 0o644, mtimeMs: NOW },
     ]);
     await placeSoon(fx.newData, idxCrash, fx.fromDir, null, asideDir, null, true, undefined, { allowedRooms: { "chat:room-a": fx.roomNew } });
-    const asideLines = readFileSync(join(asideDir, "list.txt"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { path: string; name: string });
-    const staged = asideLines.find((e) => e.name !== "missing-slot-1234" && existsSync(join(asideDir, e.name)));
-    assert.ok(staged, `[${engine}] retry after crash-before-rename must stage original in aside/`);
-    assert.equal(readFileSync(join(asideDir, staged.name), "utf8"), "KEEP-ORIGINAL", `[${engine}] staged original content must be preserved`);
+    const asideLines = readFileSync(join(asideDir, "list.txt"), "utf8").trim().split("\n");
+    assert.equal(asideLines.length, 1, `[${engine}] retry must reuse pending slot without appending duplicate intent`);
+    assert.equal(readFileSync(join(asideDir, "missing-slot-1234"), "utf8"), "KEEP-ORIGINAL", `[${engine}] reused slot must hold original content`);
 
     // Astra P1-5: restore publish_excl never overwrites existing conflicting file & counts mismatch as missing
     const rData = join(fx.base, "rdata");

@@ -1344,6 +1344,7 @@ fn put_file(files : Files, blob : String, tmp : String) -> Result[Unit, String] 
 struct Placing {
   files : Files
   ours : Map[String, Bool]
+  pending_aside : Map[String, String]
   known : Map[String, String]
   placed_out : Option[Writer]
   made_out : Option[Writer]
@@ -1363,35 +1364,7 @@ fn Placing::fresh(self : Placing, path : String) -> Result[Unit, String] {
 }
 
 fn Placing::away(self : Placing, path : String) -> Result[Unit, String] {
-  let aside = match self.aside {
-    Some(a) => if !map_has(self.ours, path) { a } else { return self.files.remove(path, recursive=true) }
-    None => return self.files.remove(path, recursive=true)
-  }
-  match self.files.mkdir(aside) {
-    Ok(()) => ()
-    Err(e) => return Err(e)
-  }
-  let rand = match self.files.random(4) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let name = short_hash(path) + "-" + rand
-  let w = match Writer::open(self.files.join([aside, "list.txt"]), true) {
-    Ok(wr) => wr
-    Err(e) => return Err(e)
-  }
-  let put_res = w.put(js_json::stringify(jval_obj([("path", jval_str(path)), ("name", jval_str(name))])) + "\n")
-  w.close()
-  match put_res {
-    Ok(()) => ()
-    Err(e) => return Err(e)
-  }
-  match self.files.rename(path, self.files.join([aside, name])) {
-    Ok(()) => ()
-    Err(e) => return Err(e)
-  }
-  self.ours.set(path, true)
-  Ok(())
+  placing_away_in(self.files, self.ours, self.pending_aside, self.aside, path)
 }
 
 fn Placing::now(self : Placing, path : String, same : String) -> Result[Unit, String] {
@@ -1429,8 +1402,8 @@ pub fn carry_place(
     Ok(v) => v
     Err(e) => return Err(e)
   }
-  let (ours, known) = match load_carry_logs(files, made, aside, placed) {
-    Ok(pair) => pair
+  let (ours, pending_aside, known) = match load_carry_logs(files, made, aside, placed) {
+    Ok(triple) => triple
     Err(e) => return Err(e)
   }
   let placed_out = match placed {
@@ -1460,6 +1433,7 @@ pub fn carry_place(
   let placing = Placing::{
     files: files,
     ours: ours,
+    pending_aside: pending_aside,
     known: known,
     placed_out: placed_out,
     made_out: made_out,

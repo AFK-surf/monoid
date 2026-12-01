@@ -177,12 +177,18 @@ int32_t sfc_write(int32_t fd, const uint8_t *data, int64_t byte_len) {
     return 0;
 }
 
+int32_t sfc_fsync(int32_t fd) {
+#ifdef _WIN32
+    return (int32_t)_commit((int)fd);
+#else
+    return (int32_t)fsync((int)fd);
+#endif
+}
+
 int32_t sfc_close(int32_t fd) {
 #ifdef _WIN32
-    (void)_commit((int)fd);
     return (int32_t)_close((int)fd);
 #else
-    (void)fsync((int)fd);
     return (int32_t)close((int)fd);
 #endif
 }

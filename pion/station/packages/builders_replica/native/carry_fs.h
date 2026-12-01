@@ -18,6 +18,9 @@ int32_t sfc_open(const char *path, int32_t append);
 // Returns 0 on success, -1 on error.
 int32_t sfc_write(int32_t fd, const uint8_t *data, int64_t byte_len);
 
+// Flush `fd` to durable storage (fsync / _commit). Returns 0 on success, -1 on error.
+int32_t sfc_fsync(int32_t fd);
+
 // Close `fd`. Returns 0 on success, -1 on error.
 int32_t sfc_close(int32_t fd);
 

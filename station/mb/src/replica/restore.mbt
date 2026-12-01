@@ -629,8 +629,26 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           break
         }
       }
-      // Transcript files: remap path via carried_to, enforce whitelist, copy each chunk ONCE to a private
-      // temp file, verify SHA-256 on that private copy, then decompress the exact verified copy (Astra P1-5).
+      // Transcript files: remap path via carried_to, enforce whitelist, read each compressed chunk ONCE into memory,
+      // verify SHA-256 on those exact in-memory bytes, and decompress those exact bytes in memory (Astra P1-5).
+      let hex_nibble = fn(c : Int) -> Int {
+        if c >= 48 && c <= 57 { c - 48 }
+        else if c >= 97 && c <= 102 { c - 87 }
+        else if c >= 65 && c <= 70 { c - 55 }
+        else { -1 }
+      }
+      let hex_to_bytes = fn(hex : String) -> Bytes? {
+        let len = hex.length()
+        if (len & 1) != 0 { return None }
+        let out = FixedArray::make(len / 2, b'\x00')
+        for i = 0; i < len / 2; i = i + 1 {
+          let hi = hex_nibble(hex.unsafe_get(i * 2).to_int())
+          let lo = hex_nibble(hex.unsafe_get(i * 2 + 1).to_int())
+          if hi < 0 || lo < 0 { return None }
+          out[i] = ((hi << 4) | lo).to_byte()
+        }
+        Some(Bytes::from_array(out))
+      }
       let materialize_tr = async fn(chunks : Array[String], tmp : String) -> Bool {
         if chunks.length() == 0 {
           ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(0.0), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
@@ -643,27 +661,22 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             Some(b) => b
             None => return false
           }
-          let chk_tmp = "\{tmp}.c\{ci}"
-          try {
-            files.copy(ch_path, chk_tmp)
-            match files.hash(chk_tmp) {
-              Some(actual) if actual == ch => ()
-              _ => {
-                files.remove(chk_tmp) catch { _ => () }
-                return false
-              }
-            }
-            let (_, plain_opt) = host.shell("zstd.unpack", { "path": Json::string(chk_tmp), "most": Json::number(67108864.0) })
-            files.remove(chk_tmp) catch { _ => () }
-            guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
-            ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
-            offset += plain.length().to_double()
-          } catch {
-            e => {
-              files.remove(chk_tmp) catch { _ => () }
-              raise e
-            }
+          let raw_hex = match files.call("fs.bytes", { "path": Json::string(ch_path) }) {
+            String(h) => h
+            _ => return false
           }
+          let actual = match files.call("crypto.sha256", { "data": Json::string(raw_hex) }) {
+            String(h) => h
+            _ => return false
+          }
+          if actual != ch {
+            return false
+          }
+          guard hex_to_bytes(raw_hex) is Some(raw_bytes) else { return false }
+          let (_, plain_opt) = host.shell("zstd.unpack", { "most": Json::number(67108864.0) }, bytes=raw_bytes)
+          guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
+          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
+          offset += plain.length().to_double()
         }
         ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
         true
