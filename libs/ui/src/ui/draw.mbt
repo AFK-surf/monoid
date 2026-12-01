@@ -1423,9 +1423,12 @@ fn Ctx::transform_insts(
 /// one's outer, the one whose curves cut into its clip the most; none where none does (an outer apart from `here`,
 /// clip_apart: that, unless another cuts).
 fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
-  let (x0, y0, x1, y1) = (a[b + 16], a[b + 17], a[b + 18], a[b + 19])
-  let r = (a[b + 24], a[b + 25], a[b + 26], a[b + 27])
-  let sm = (a[b + 28], a[b + 29], a[b + 30], a[b + 31])
+  let x0 = a.unsafe_get(b + 16)
+  let y0 = a.unsafe_get(b + 17)
+  let x1 = a.unsafe_get(b + 18)
+  let y1 = a.unsafe_get(b + 19)
+  let r = (a.unsafe_get(b + 24), a.unsafe_get(b + 25), a.unsafe_get(b + 26), a.unsafe_get(b + 27))
+  let sm = (a.unsafe_get(b + 28), a.unsafe_get(b + 29), a.unsafe_get(b + 30), a.unsafe_get(b + 31))
   let beyond = clip_has_outer(here)
   let apart = beyond && clip_is_apart(here)
   let own = if inst_has_outer(a, b) && !(beyond && inst_outer_is(a, b, here + 12)) {
@@ -1435,12 +1438,17 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
   }
   let mut most = dmax(own, clip_cut_least)
   let mut from = if own > clip_cut_least { -2 } else { -1 }
-  let rows_at = if beyond && !apart { [here, here + 12] } else { [here] }
-  for k in rows_at {
-    let d = clip_cut_depth(clip_stack, k, x0, y0, x1, y1, r, sm)
-    if d > most {
-      most = d
-      from = k
+  let d0 = clip_cut_depth(clip_stack, here, x0, y0, x1, y1, r, sm)
+  if d0 > most {
+    most = d0
+    from = here
+  }
+  if beyond && !apart {
+    let k1 = here + 12
+    let d1 = clip_cut_depth(clip_stack, k1, x0, y0, x1, y1, r, sm)
+    if d1 > most {
+      most = d1
+      from = k1
     }
   }
   if from >= 0 {
@@ -1450,7 +1458,7 @@ fn inst_outer_chosen(a : FixedArray[Double], b : Int, here : Int) -> Unit {
       inst_outer_from(a, b, here + 12)
     } else {
       for j in 40..<52 {
-        a[b + j] = 0.0
+        a.unsafe_set(b + j, 0.0)
       }
     }
   }
