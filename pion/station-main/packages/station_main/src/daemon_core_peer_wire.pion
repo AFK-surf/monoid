@@ -653,13 +653,7 @@ pub fn concat_bytes_local(a : Bytes, b : Bytes) -> Bytes {
 }
 
 pub fn slice_bytes_local(b : Bytes, start : Int, end : Int) -> Bytes {
-  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
-  let out = Bytes::new(e - s)
-  for i in 0..<(e - s) {
-    out[i] = b[s + i]
-  }
-  out
+  station_common::bytes_slice(b, start, end)
 }
 
 pub fn find_newline_byte(b : Bytes) -> Int {
@@ -672,12 +666,7 @@ pub fn find_newline_byte(b : Bytes) -> Int {
 }
 
 pub fn bytes_to_str_local(b : Bytes, len : Int) -> String {
-  let sb = StringBuilder::new()
-  let n = if len < b.length() { len } else { b.length() }
-  for i in 0..<n {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  station_common::slice_bytes_str(b, 0, len)
 }
 
 pub fn call_envelope(

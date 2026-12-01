@@ -276,12 +276,7 @@ pub enum McpResolveResult {
 }
 
 fn mcp_str_in_list(list : Array[String], needle : String) -> Bool {
-  for i in 0..<list.length() {
-    if list[i] == needle {
-      return true
-    }
-  }
-  false
+  str_in_list(list, needle)
 }
 
 /// Handle one HTTP request to `/mcp` using the injected `ToolsHost`, optionally deferring

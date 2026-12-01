@@ -92,11 +92,7 @@ pub fn OpsFs::exists(self : OpsFs, path : String) -> Bool {
 }
 
 pub fn ops_bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 pub fn ops_slice_str(s : String, start : Int, end : Int) -> String {
@@ -156,39 +152,18 @@ fn parse_shell_reply(raw : String) -> Result[base_codec::Json, FsErr] {
 }
 
 fn json_i64_field(v : base_codec::Json, key : String) -> Int64 {
-  match station_common::json_int64_field(v, key) {
-    Some(n) => n
-    None => 0L
-  }
+  station_common::json_int64_field(v, key).unwrap_or(0L)
 }
 
 fn json_int_field(v : base_codec::Json, key : String) -> Int {
-  match station_common::json_int_field(v, key) {
-    Some(n) => n
-    None => 0
-  }
+  station_common::json_int_field(v, key).unwrap_or(0)
 }
 
 fn decode_hex_str(hex : String) -> Result[Bytes, FsErr] {
-  let n = hex.length()
-  if (n % 2) != 0 {
-    return Err(FsErr::Other("invalid hex length"))
+  match base_codec::hex_decode(hex) {
+    Some(b) => Ok(b)
+    None => Err(FsErr::Other("invalid hex"))
   }
-  let out = Bytes::new(n / 2)
-  let mut i = 0
-  while i < n {
-    let hi = match base_codec::hex_digit(hex.code_unit_at(i)) {
-      Some(v) => v
-      None => return Err(FsErr::Other("invalid hex digit"))
-    }
-    let lo = match base_codec::hex_digit(hex.code_unit_at(i + 1)) {
-      Some(v) => v
-      None => return Err(FsErr::Other("invalid hex digit"))
-    }
-    out[i / 2] = ((hi << 4) | lo) as Byte
-    i = i + 2
-  }
-  Ok(out)
 }
 
 fn json_num_exact_field(v : base_codec::Json, key : String) -> String {

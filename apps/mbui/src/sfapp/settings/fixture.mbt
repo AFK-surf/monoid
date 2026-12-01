@@ -54,6 +54,8 @@ priv struct SettingsFixture {
   mut new_login : Bool
   /// The station takes a Claude token pasted for a sign-in (overview `claudeTokenSignIn`; settings-claude-token).
   mut claude_token : Bool
+  /// Whether the station advertises `profileDisabledModels` (false on settings-profile-old-models for older-station UI).
+  mut profile_disabled_models : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -115,6 +117,8 @@ priv struct SettingsFixture {
   mut fable_used : Bool
   /// the models named by hand on ChatGPT 团队 (`profile.addModel`)
   models_added : Array[String]
+  /// the models disabled per profile (`profile.put` `disabledModels`)
+  models_disabled : Map[String, Array[String]]
   /// Whether the example API key is enabled.
   mut key_enabled : Bool
   /// Whether Claude 主账号 is enabled.
@@ -265,6 +269,7 @@ let fx : SettingsFixture = {
   login_station: false,
   new_login: false,
   claude_token: false,
+  profile_disabled_models: true,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -290,6 +295,7 @@ let fx : SettingsFixture = {
   reset_kinds: false,
   fable_used: false,
   models_added: [],
+  models_disabled: {},
   key_enabled: true,
   cc_enabled: true,
   cc_max_sessions: Json::number(8.0),
@@ -750,6 +756,7 @@ fn fixture_reset() -> Unit {
   fx.reset_kinds = false
   fx.fable_used = false
   fx.models_added.clear()
+  fx.models_disabled.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
   fx.cc_max_sessions = Json::number(8.0)
@@ -780,6 +787,7 @@ fn fixture_reset() -> Unit {
   fx.login_station = false
   fx.new_login = false
   fx.claude_token = false
+  fx.profile_disabled_models = true
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -1393,6 +1401,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-old-models" => {
+      fx.profile_disabled_models = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1752,7 +1764,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -1874,7 +1886,13 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       obj([("name", str("Sonnet")), ("models", ["claude-sonnet-5"])]),
       obj([("name", str("Haiku")), ("models", ["claude-haiku-5"])]),
     ],
-    "modelsText": "3 个模型",
+    "modelsText": {
+      let dis = fx.models_disabled.get(id).unwrap_or([])
+      let all = ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"]
+      let en = all.filter(fn(m) { !dis.contains(m) }).length()
+      if en == all.length() { "\{all.length()} 个模型" } else { "\{en} / \{all.length()} 个模型" }
+    },
+    "disabledModels": Json::array(fx.models_disabled.get(id).unwrap_or([]).map(str)),
     "available": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
     "usesText": "Claude Code",
     "check": obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))]),
@@ -2676,11 +2694,15 @@ fn fx_cx_more() -> Array[(String, Json)] {
     names[m] = str(m.to_upper())
   }
   let left = 2 - fx.resets_used
+  let dis = fx.models_disabled.get("cx").unwrap_or([])
+  let en = ids.filter(fn(m) { !dis.contains(m) })
+  let models_text = if en.length() == ids.length() { "\{ids.length()} 个模型" } else { "\{en.length()} / \{ids.length()} 个模型" }
   [
     ("shareable", Json::boolean(!fx.profile_unshareable)),
     ("maxConcurrentSessions", Json::null()),
-    ("modelsText", str("\{ids.length()} 个模型")),
-    ("models", Json::array(ids.map(str))),
+    ("modelsText", str(models_text)),
+    ("models", Json::array(en.map(str))),
+    ("disabledModels", Json::array(dis.map(str))),
     ("named", Json::array(fx.models_added.map(str))),
     ("added", Json::array(fx.models_added.map(str))),
     ("available", Json::array(ids.map(str))),
@@ -3459,6 +3481,7 @@ fn fx_station(address : String) -> Json {
           ("features", fx_station_features()),
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
+          ..if fx.profile_disabled_models { [("profileDisabledModels", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (
@@ -5992,9 +6015,18 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       Some(Ok(obj([("email", str(em)), ("removed", Json::boolean(removed))])))
     }
     // ChatGPT 团队's models named by hand, one taken off
-    "profile.put" if text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_)) => {
-      let named = items(field(p, "input"), "models").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
-      fx.models_added.retain(fn(m) { named.contains(m) })
+    "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
+      (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_))) => {
+      let pid = text(p, "id")
+      let input = field(p, "input")
+      if pid == "cx" && field(input, "models") is Some(Array(_)) {
+        let named = items(input, "models").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
+        fx.models_added.retain(fn(m) { named.contains(m) })
+      }
+      if field(input, "disabledModels") is Some(Array(_)) {
+        let dis = items(input, "disabledModels").filter_map(fn(m) { if m is String(m) { Some(m) } else { None } })
+        fx.models_disabled[pid] = dis
+      }
       fx_changed()
       Some(Ok(obj([])))
     }

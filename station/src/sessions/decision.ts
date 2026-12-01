@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { accessKind, apiSource, profileEnv, profileVia } from "../agents/profiles.ts";
 import { endpoints, find } from "../agents/providers.ts";
 import { liveClock, wall, within } from "../ops/fibers.ts";
-import type { Profile } from "./config.ts";
+import { modelDisabled, type Profile } from "./config.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 
 type Json = any;
@@ -330,11 +330,14 @@ function connection(profile: Profile): Connection | undefined {
   return { base, key, provider: "chat_logprobs", sessionHeader: false };
 }
 
+/// Whether `profile` has a decision-capable connection (even if currently unsupported because all decision models were disabled).
+export const supportsDecision = (profile: Profile): boolean => connection(profile) !== undefined;
+
 /// What a capability was found for: the profile as it reaches its models. A change (its key, address, models…) makes
 /// the capability stale. Stays station-side; never holds a credential in the clear.
 export function fingerprint(profile: Profile): string {
   const c = connection(profile);
-  const value = [profile.id, accessKind(profile), profile.home, profile.named, profile.model ?? null, c ? [c.base, c.key, c.provider] : null];
+  const value = [profile.id, accessKind(profile), profile.home, profile.named, profile.disabledModels ?? [], profile.model ?? null, c ? [c.base, c.key, c.provider] : null];
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
@@ -349,6 +352,7 @@ export function resolvedModel(profile: Profile, capability: Capability, chosen: 
   const c = connection(profile);
   if (!c || c.provider !== capability.provider) return undefined;
   if (chosen === null || chosen === undefined) return undefined;
+  if (modelDisabled(profile, chosen)) return undefined;
   if (!(capability.models ?? []).includes(chosen) && capability.model !== chosen) return undefined;
   return transport(c, chosen);
 }
@@ -384,8 +388,10 @@ export async function discover(profile: Profile, check: { state: string; models?
   if (check.state === "login" || check.state === "failed") return { ...capability, state: "unavailable", detail: "账号恢复后自动检查决策能力", reason: "signed_out" };
   const c = connection(profile);
   if (!c) return capability;
+  const allowed = (m: string) => !modelDisabled(profile, m);
   let models: string[] = [...(check.models ?? []), ...profile.models, ...(profile.model !== undefined ? [profile.model] : [])];
   if (c.provider === "jev") models.push("jev-latest");
+  models = models.filter(allowed);
   try {
     validate(transport(c, "discovery"));
   } catch {
@@ -399,7 +405,7 @@ export async function discover(profile: Profile, check: { state: string; models?
       const response = await profileFetch(`${c.base.replace(/\/+$/, "")}/models`, { headers, redirect: "manual", signal: AbortSignal.timeout(8000) });
       if (response.ok) {
         const body: Json = await response.json();
-        if (Array.isArray(body?.data)) for (const m of body.data) if (typeof m?.id === "string") models.push(m.id);
+        if (Array.isArray(body?.data)) for (const m of body.data) if (typeof m?.id === "string" && allowed(m.id)) models.push(m.id);
       }
     } catch {}
   }

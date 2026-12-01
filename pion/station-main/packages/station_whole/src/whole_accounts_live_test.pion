@@ -1114,6 +1114,49 @@ test "tier models: the overview lists a Free subscription's tier models once eac
   if !ov.contains("\"model\":null") || ov.contains("\"model\":\"gpt-6.2-astra\"") {
     panic("a Pro default must not show on a Free tier: " + ov)
   }
+  if !ov.contains("\"profileDisabledModels\":true") {
+    panic("overview must advertise profileDisabledModels: " + ov)
+  }
+}
+
+test "whole_api overview keeps disabled quota.models out of enabled models" {
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let cfg_fs = station_ops::MemFs::new()
+  let _ = cfg_fs.put_text(
+    "/cfg/config.json",
+    "{\"profiles\":[{\"id\":\"cx\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"gpt-6-luna\"],\"disabledModels\":[\"gpt-6.2-astra\"]}]}",
+    384,
+  )
+  let cfg_file = match station_ops::ConfigFile::open(cfg_fs.ops(), "/cfg", sep="/") {
+    Ok(c) => c
+    Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
+  }
+  let quotas : Map[String, base_codec::Json] = Map::new()
+  quotas.set("cx", base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("models", base_codec::json_arr([base_codec::json_str("gpt-6.2-astra"), base_codec::json_str("gpt-6-mini")])),
+  ]))
+  let ov = base_codec::json_stringify(
+    build_overview_with_counts(
+      "st-1",
+      "ws-main",
+      [],
+      Some(cfg_file),
+      [],
+      0,
+      0,
+      0,
+      owner,
+      station_api::Lang::En,
+      profile_quotas=quotas,
+    ),
+  )
+  if !ov.contains("\"models\":[\"gpt-6-luna\",\"gpt-6-mini\"]") {
+    panic("disabled cached quota model must not enter enabled models: " + ov)
+  }
+  if !ov.contains("\"disabledModels\":[\"gpt-6.2-astra\"]") {
+    panic("disabled cached quota model must appear in disabledModels: " + ov)
+  }
 }
 
 test "QUOTA_HOURS_READ_SQL avoids ORDER BY temp B-tree and sort_quota_rows_if_needed restores (profile, hour) order" {
