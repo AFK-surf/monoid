@@ -468,16 +468,20 @@ export class MemoryWatch {
       const claimed = new Set(units.flatMap((u) => u.pids));
       const { candidates, protectedPids } = detachedOrphanCandidates(table, agents, this.#o.self, claimed, this.#nonOrphan);
       if (candidates.length > 0) {
-        const cwds = await this.#o.cwds(candidates).catch(() => new Map<number, string>());
-        const detached = detachedOrphanUnits(table, protectedPids, cwds, roots, this.#o.sessionAt);
-        const detachedPids = new Set(detached.flatMap((u) => u.pids));
-        for (const pid of candidates) {
-          if (cwds.has(pid) && !detachedPids.has(pid)) {
-            const proc = byPid.get(pid);
-            if (proc !== undefined) this.#nonOrphan.set(pid, proc.command);
+        const cwds = await this.#o.cwds(candidates).catch(() => null);
+        if (cwds !== null) {
+          const detached = detachedOrphanUnits(table, protectedPids, cwds, roots, this.#o.sessionAt);
+          const detachedPids = new Set(detached.flatMap((u) => u.pids));
+          for (const pid of candidates) {
+            // Also cache candidates whose cwd could not be read (e.g. root-owned macOS WindowServer), so idle looks
+            // do not respawn `lsof` every WATCH_MS; pressure escalation clears #nonOrphan to re-check them.
+            if (!detachedPids.has(pid)) {
+              const proc = byPid.get(pid);
+              if (proc !== undefined) this.#nonOrphan.set(pid, proc.command);
+            }
           }
+          units.push(...detached);
         }
-        units.push(...detached);
       }
     }
     units.sort((a, b) => b.bytes - a.bytes);
@@ -526,18 +530,24 @@ export class MemoryWatch {
       const cg = this.#o.cgroup ? await this.#o.cgroup().catch(() => null) : null;
       if (cg !== null) {
         const unitsBytes = units.reduce((sum, u) => sum + u.bytes, 0);
-        const unattributedBytes = Math.max(0, cg.anonBytes - unitsBytes);
+        const unitPids = new Set(units.flatMap((u) => u.pids));
+        const unattributedProcs = table
+          .filter((p) => cg.pids.has(p.pid) && !unitPids.has(p.pid) && p.bytes > 0)
+          .sort((a, b) => b.bytes - a.bytes || a.pid - b.pid);
+        // Sum RSS of non-unit processes in the station cgroup so `unattributedBytes` uses the same RSS basis as
+        // `unitsBytes` and `largestUnattributed` (falling back to `cgroupAnonBytes - unitsBytes` if `cgroup.procs`
+        // was unavailable). `cgroupAnonBytes` is logged beside them for kernel-level anonymous accounting.
+        const unattributedBytes =
+          cg.pids.size > 0
+            ? unattributedProcs.reduce((sum, p) => sum + p.bytes, 0)
+            : Math.max(0, cg.anonBytes - unitsBytes);
         fields.cgroupAnonBytes = cg.anonBytes;
         fields.unitsBytes = unitsBytes;
         fields.unattributedBytes = unattributedBytes;
-        if (unattributedBytes >= TOLD_MIN) {
-          const unitPids = new Set(units.flatMap((u) => u.pids));
-          const unattributed = table
-            .filter((p) => cg.pids.has(p.pid) && !unitPids.has(p.pid) && p.bytes > 0)
-            .sort((a, b) => b.bytes - a.bytes || a.pid - b.pid)
+        if (unattributedBytes >= TOLD_MIN && unattributedProcs.length > 0) {
+          fields.largestUnattributed = unattributedProcs
             .slice(0, TOLD_PRESSED)
             .map((p) => [`${(p.command || "a process").split("/").at(-1)} (pid ${p.pid})`, p.bytes]);
-          if (unattributed.length > 0) fields.largestUnattributed = unattributed;
         }
       }
       log.warn("memory", "the memory is under pressure", fields);

@@ -674,7 +674,7 @@ test("pressure logs include Linux cgroup anon unattributed gap and re-log on hig
     assert.equal(firstLog.pressure, "high");
     assert.equal(firstLog.cgroupAnonBytes, 6.5 * GiB);
     assert.equal(firstLog.unitsBytes, 0.75 * GiB);
-    assert.equal(firstLog.unattributedBytes, 5.75 * GiB);
+    assert.equal(firstLog.unattributedBytes, 4.75 * GiB);
     assert.deepEqual(firstLog.largestUnattributed, [
       ["python3 (pid 400)", 2.5 * GiB],
       ["claude (pid 21)", 1.75 * GiB],
@@ -694,7 +694,7 @@ test("pressure logs include Linux cgroup anon unattributed gap and re-log on hig
     assert.equal(critLog.pressure, "critical");
     assert.equal(critLog.cgroupAnonBytes, 8.0 * GiB);
     assert.equal(critLog.unitsBytes, 3.25 * GiB);
-    assert.equal(critLog.unattributedBytes, 4.75 * GiB);
+    assert.equal(critLog.unattributedBytes, 2.25 * GiB);
     assert.deepEqual(critLog.largestUnattributed, [
       ["claude (pid 21)", 1.75 * GiB],
       ["node (pid 10)", 0.5 * GiB],
@@ -714,6 +714,60 @@ test("pressure logs include Linux cgroup anon unattributed gap and re-log on hig
     assert.equal(pressedLogs().length, 3);
   } finally {
     hearLines(null);
+    await watch.close();
+  }
+});
+
+test("candidates whose cwd cannot be read (e.g. root WindowServer on macOS) are cached as non-orphans until pressure escalates; transient cwds failure is not cached", async () => {
+  let pressure: Pressure = "normal";
+  let failCwds = true;
+  const table: ProcessInfo[] = [
+    p(1, 0, 1, 0, "launchd"),
+    p(10, 1, 10, 0.5, "node"),
+    // Root-owned WindowServer: `lsof -d cwd` omits it from the returned map.
+    p(200, 1, 200, 1.25, "WindowServer"),
+    // User process whose cwd IS readable and outside orphanRoots.
+    p(300, 1, 300, 1.0, "Safari"),
+  ];
+  const cwdCalls: number[][] = [];
+  const watch = new MemoryWatch({
+    pressure: async () => pressure,
+    table: async () => table,
+    totalBytes: () => 32 * GiB,
+    cwds: async (pids) => {
+      cwdCalls.push([...pids].sort((a, b) => a - b));
+      if (failCwds) throw new Error("lsof transient error");
+      // Return only Safari (300); omit WindowServer (200).
+      return new Map(pids.includes(300) ? [[300, "/Users/dev"]] : []);
+    },
+    jobs: () => [],
+    agents: async () => [],
+    sessionAt: () => null,
+    tell: () => {},
+    stopJob: async () => {},
+    signal: () => {},
+    self: 10,
+    orphanRoots: ["/data/station/sessions"],
+  });
+  try {
+    // Look #1: cwds throws -> must not poison #nonOrphan.
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300]]);
+
+    // Look #2: cwds succeeds returning only [300]; both 200 (unreadable) and 300 (outside roots) are cached.
+    failCwds = false;
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300], [200, 300]]);
+
+    // Look #3: neither 200 nor 300 should be re-queried on idle looks.
+    await watch.look();
+    assert.equal(cwdCalls.length, 2, "unreadable root pids are not re-queried every idle look");
+
+    // Pressure escalation clears #nonOrphan so candidates are re-checked once.
+    pressure = "high";
+    await watch.look();
+    assert.deepEqual(cwdCalls, [[200, 300], [200, 300], [200, 300]]);
+  } finally {
     await watch.close();
   }
 });
