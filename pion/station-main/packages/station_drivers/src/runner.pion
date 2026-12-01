@@ -144,17 +144,6 @@ pub fn RunnerAdoptionMachine::adopt_once(self : RunnerAdoptionMachine, id : Stri
   Ok(())
 }
 
-pub fn RunnerAdoptionMachine::orphan_agent_runners(self : RunnerAdoptionMachine) -> Array[String] {
-  let out : Array[String] = []
-  for i in 0..<self.live_ids.length() {
-    let id = self.live_ids[i]
-    if !is_terminal_runner(id) && !station_common::str_array_contains(self.adopted_ids, id) {
-      out.push(id)
-    }
-  }
-  out
-}
-
 // ---------------------------------------------------------------------------
 // Runner sentinel removal order & `endRunner` exiting-runner wait (`6d2dde849a` #8954)
 // ---------------------------------------------------------------------------
@@ -364,27 +353,6 @@ pub fn colab_accounts_for(
   sort_colab_accounts(out)
 }
 
-/// All Colab accounts on disk (IGNORING `enabled` and `withheld`), sorted by id, so `reapColab`
-/// still stops VMs held by later-disabled or withheld profiles!
-pub fn all_colab_accounts(
-  profiles : Array[Profile],
-  has_file : (String) -> Bool,
-  sep : String,
-) -> Array[ColabAccount] {
-  let out : Array[ColabAccount] = []
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    if !is_colab_profile(p) {
-      continue
-    }
-    let auth_file = nodepath::join(sep, [p.home, COLAB_AUTH_FILE])
-    if has_file(auth_file) {
-      out.push(ColabAccount::{ id: p.id, auth_file: auth_file })
-    }
-  }
-  sort_colab_accounts(out)
-}
-
 /// Per-account 3-VM lease pool for Colab sandboxes.
 pub struct ColabLeasePool {
   pub leases : Array[(String, String)] // (account_id, lease_id)
@@ -440,28 +408,6 @@ pub struct ReapColabCommand {
   pub args : Array[String]
 }
 
-/// Plan `reapColab` invocation: runs whenever there is ANY Colab account (even disabled)
-/// OR `<data>/colab/vms` directory exists on disk.
-pub fn plan_reap_colab(
-  data : String,
-  all_accounts : Array[ColabAccount],
-  has_vms_dir : Bool,
-  node_exec : String,
-  colab_script : String,
-  sep : String,
-) -> Option[ReapColabCommand] {
-  if all_accounts.length() == 0 && !has_vms_dir {
-    return None
-  }
-  let pool = nodepath::join(sep, [data, "colab"])
-  let acc_json : Array[base_codec::Json] = []
-  for i in 0..<all_accounts.length() {
-    acc_json.push(base_codec::json_obj([("id", base_codec::json_str(all_accounts[i].id)), ("authFile", base_codec::json_str(all_accounts[i].auth_file))]))
-  }
-  let payload = base_codec::json_stringify(base_codec::json_obj([("pool", base_codec::json_str(pool)), ("accounts", base_codec::json_arr(acc_json))]))
-  Some(ReapColabCommand::{ program: node_exec, args: [colab_script, "reap", payload] })
-}
-
 // ---------------------------------------------------------------------------
 // AgentHome single-flight coordinator (`station/src/agenthome/module.ts`)
 // ---------------------------------------------------------------------------
@@ -484,30 +430,6 @@ pub fn AgentHomeCoordinator::new(channel : String, plane_feedback : Bool, site_s
     feedback_enabled: channel == "stable" && plane_feedback,
     site_skills: site_skills,
   }
-}
-
-/// Trigger a round (returns true if a round should start immediately, false if coalesced or closed).
-pub fn AgentHomeCoordinator::request_round(self : AgentHomeCoordinator) -> Bool {
-  if self.closed {
-    return false
-  }
-  if self.running {
-    self.again = true
-    return false
-  }
-  self.running = true
-  true
-}
-
-/// Mark current round finished; returns true if another coalesced round should start now.
-pub fn AgentHomeCoordinator::finish_round(self : AgentHomeCoordinator) -> Bool {
-  self.completed_rounds = self.completed_rounds + 1
-  if !self.closed && self.again {
-    self.again = false
-    return true
-  }
-  self.running = false
-  false
 }
 
 pub fn AgentHomeCoordinator::close(self : AgentHomeCoordinator) -> Unit {
