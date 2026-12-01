@@ -6,13 +6,11 @@ import "locate"
 import "sql_db"
 import "upkeep_routes_wire"
 
-extern "C" fn upkeep_search_open(library : Ptr,dir : Ptr) -> Int
+extern "C" fn upkeep_search_open(dir : Ptr) -> Int
 extern "C" fn upkeep_search_signals() -> Int
 extern "C" fn upkeep_search_close() -> Unit
 
 pub struct SearchCatalog {
-  // The deployment owns this absolute path, never the request body.
-  pub shell_library : String
   pub index_pending : (Bool,Bool) -> Unit
   pub files : Option[(UpkeepViewer,Array[String],Int,host_runtime::CancelToken) -> Result[Option[base_codec::Json],String]]
   pub chat_link : (UpkeepViewer,String) -> Option[String]
@@ -29,7 +27,7 @@ pub fn search_query(db : sql_db::Db,data : String,t : host_runtime::CancelToken,
   for k in kinds { if k != "file" { rest.push(k) } }
   if host_runtime::cancelled(t) { return Err("search cancelled") }
   if rest.length() > 0 {
-    if upkeep_search_open(source.shell_library.as_cstr(),(data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
+    if upkeep_search_open((data + "/shell").as_cstr()) != 1 { return Err("cannot start the installed search shell") }
     let asker = upkeep_routes_wire::SearchAsker::{workspace:v.workspace,home:v.home,scopes:v.scopes.to_array()}
     let builder = upkeep_routes_wire::BuilderAsk::{asker:asker,kinds:rest,limit:limit}
     let result = scan_index(db,t,data,words,builder,source)

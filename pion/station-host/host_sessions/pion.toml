@@ -3,6 +3,9 @@ name = "host_sessions"
 version = "0.1.0"
 
 [dependencies]
+host_upkeep = { path = "../host_upkeep" }
+host_mesh = { path = "../host_mesh" }
+host_native = { path = "../host_native" }
 crypto = { workspace = true }
 base_codec = { path = "../../base/packages/base_codec" }
 host_http = { path = "../host_http" }
@@ -30,5 +33,5 @@ station_jobs = { path = "../../station-main/packages/station_jobs" }
 station_sys = { path = "../../station-main/packages/station_sys" }
 
 [link.linux]
-c_sources = ["native/runner_socket.c", "../../station-main/packages/station_sys/native/station_sys.c", "../../station/packages/host_shim/native/station_host.c"]
-libs = ["stillfail_shell", "pthread", "dl", "m"]
+c_sources = ["native/runner_socket.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+libs = ["pthread"]

@@ -225,9 +225,7 @@ test("native builder searches durable jobs only in the admitted workspace", asyn
   }
   const preview=JSON.parse((await run(data,"retire",data,"home")).stdout);
   assert.deepEqual([preview.chats,preview.archived,preview.outside],[1,1,1]);
-  const parts=await exec("node",["scripts/native.ts","path","shell","linux-x64"]);
-  const lib=join(parts.stdout.trim().split("\n").at(-1),"libstillfail_shell.so");
-  const read=async(ws)=>JSON.parse((await run(data,"search",data,lib,ws,"sample")).stdout);
+  const read=async(ws)=>JSON.parse((await run(data,"search",data,ws,"sample")).stdout);
   const group=(await read("home")).groups.find(g=>g.kind==="job");
   assert.deepEqual(group.hits.map(h=>h.job),["job-first","job-third"]);
   assert.equal(group.hits[0].link,"https://example.com/chat/first");

@@ -24,12 +24,12 @@ static size_t append(char *p, size_t size, size_t count, void *opaque) {
   return n;
 }
 
-void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
+void *host_cli_http(const char *url, const char *bearer, const char *body, int32_t *len, int32_t *code) {
   struct response r = {0};
   CURL *c = curl_easy_init();
   if (!c) return NULL;
-  struct curl_slist *h = curl_slist_append(NULL, bearer);
-  if (!h) goto done;
+  struct curl_slist *h = NULL;
+  if (*bearer && !(h = curl_slist_append(NULL, bearer))) goto done;
   struct curl_slist *headers = curl_slist_append(h, "Content-Type: application/json");
   if (!headers) goto done;
   h = headers;
@@ -47,7 +47,8 @@ void *host_admin_http(const char *url, const char *bearer, const char *body, int
   CURLcode rc = curl_easy_perform(c);
   long status = 0;
   curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-  if (rc != CURLE_OK || status < 200 || status >= 300) {
+  if (code) *code = (int32_t)status;
+  if (rc != CURLE_OK || (!code && (status < 200 || status >= 300))) {
     free(r.data); r.data = NULL;
   } else {
     if (!r.used && !r.data) r.data = malloc(1);
@@ -57,4 +58,8 @@ done:
   curl_slist_free_all(h);
   curl_easy_cleanup(c);
   return r.data;
+}
+
+void *host_admin_http(const char *url, const char *bearer, const char *body, int32_t *len) {
+  return host_cli_http(url, bearer, body, len, NULL);
 }
