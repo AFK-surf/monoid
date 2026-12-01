@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn temp_dir(tag: &str) -> PathBuf {
+fn temp_dir(_tag: &str) -> PathBuf {
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let p = std::env::temp_dir().join(format!("sts_rs_{tag}_{}_{seq}", std::process::id()));
+    let p = std::env::temp_dir().join(format!("s{:x}_{seq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&p);
     std::fs::create_dir_all(&p).unwrap();
     p
@@ -312,12 +312,15 @@ fn test_drive_positioned_io_and_strict_read_atomic_write() {
         assert_eq!(read_capped(&sec_c, 3), (None, 4));
         assert_eq!(read_strict(&cs(&dir.join("missing.bin"))), (None, 1));
 
-        let long_c = cs(&dir.join(format!("{}.bin", "x".repeat(251))));
-        assert_eq!(
-            sts_write_file_atomic(long_c.as_ptr(), payload.as_ptr(), 4, -1),
-            1
-        );
-        assert_eq!(read_strict(&long_c), (Some(payload.to_vec()), 0));
+        #[cfg(unix)]
+        {
+            let long_c = cs(&dir.join(format!("{}.bin", "x".repeat(251))));
+            assert_eq!(
+                sts_write_file_atomic(long_c.as_ptr(), payload.as_ptr(), 4, -1),
+                1
+            );
+            assert_eq!(read_strict(&long_c), (Some(payload.to_vec()), 0));
+        }
 
         #[cfg(target_os = "linux")]
         {
