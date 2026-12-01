@@ -109,9 +109,17 @@ fn station_unprotected_node(
       name => name
     }
   }
+  let block = fn() { field(s(), "safeModeBlock") }
+  let too_old = fn() { safe_mode_block_is_old(block()) }
   let lead = fn() {
     let name = text(s(), "name")
-    if flag(s(), "protect") {
+    if too_old() {
+      if safe_mode_block_can_manage(block()) {
+        @sf.t("web-pages.stations.unprotected.bannerBodyTooOld")
+      } else {
+        @sf.t("web-pages.stations.unprotected.bannerBodyTooOldMember")
+      }
+    } else if flag(s(), "protect") {
       @sf.t("web-pages.stations.unprotected.leadOwner", args=[("name", name)])
     } else if role_of(core, here()) == "owner" {
       @sf.t("web-pages.stations.unprotected.leadOwnerDevice", args=[("name", name)])
@@ -124,8 +132,19 @@ fn station_unprotected_node(
     title,
     fn() { ["unprotected"] },
     fn(b, _key) {
-      @sf.waiting_page_node(b, "shield-check", fn() { @sf.t("web-pages.stations.unprotected.title") }, lead, fn(col) {
-        col.pick(fn() { flag(s(), "protect") }, fn(a, can_protect) {
+      @sf.waiting_page_node(
+        b,
+        "shield-check",
+        fn() {
+          if too_old() {
+            @sf.t("web-pages.stations.unprotected.bannerTitleTooOld")
+          } else {
+            @sf.t("web-pages.stations.unprotected.title")
+          }
+        },
+        lead,
+        fn(col) {
+        col.pick(fn() { flag(s(), "protect") && !too_old() }, fn(a, can_protect) {
           @sf.style_node(a, fn() { st_unprotected_actions })
           if can_protect {
             let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", id())]) }
@@ -288,12 +307,18 @@ fn station_view_node(
     // (being retired, or taking a retired one's chats in: 迁移 first, over its parts, whichever is shown; or something
     // of it moved to another station, moving, stopped or failed: station_move_node.mbt's; whether or not the station
     // offers moving now, a stable one that never moved having none)
-    let out = if station_moving_shown(s()) {
-      ["moving", "parts"]
+    let out : Array[String] = []
+    if bones is None && field(s(), "safeModeBlock") is Some(Object(_)) {
+      out.push("safeMode")
+    }
+    if station_moving_shown(s()) {
+      out.push("moving")
+      out.push("parts")
     } else if flag(s(), "online") && (core.move_on)() && @settings.move_shown(core, address) {
-      ["move", "parts"]
+      out.push("move")
+      out.push("parts")
     } else {
-      ["parts"]
+      out.push("parts")
     }
     out.append(
       match part() {
@@ -316,6 +341,15 @@ fn station_view_node(
   let top = station_narrowed(s, ["features"])
   let block = fn(b : @view.View, key : String) {
     match key {
+      "safeMode" =>
+        safe_mode_banner_card_node(
+          b,
+          core,
+          here,
+          fn() { text(top(), "id") },
+          fn() { text(top(), "name") },
+          fn() { field(top(), "safeModeBlock") },
+        )
       "parts" => station_parts_node(b, chosen, press)
       "diag" => station_diag_node(b, core, address, fn() { local_stopped_in(address, host.get()) })
       "resources" =>

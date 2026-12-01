@@ -3409,3 +3409,65 @@ test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID wi
   assert_true(t.find("AWS Builder ID") is Some(_), msg="AWS Builder ID method card shown")
   assert_eq(t.audit(), [])
 }
+
+///|
+test "account sharing settings annotate unprotected and tooOld target stations and clear once protected" {
+  let unprotected_on : @signals.Signal[Bool] = @signals.signal(true)
+  let t = setting_tester(Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) {
+    let s = with_share_auto(base)
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let r = (s.topic_read)(name, params)
+        if name == "profile" {
+          match r.value {
+            Some(Object(m)) => {
+              let copy = m.copy()
+              let sts = items(r.value, "stations").map(fn(st) {
+                match st {
+                  Object(sm) if text(Some(st), "id") != "st1" => {
+                    let sc = sm.copy()
+                    if unprotected_on.get() {
+                      sc["unprotected"] = Json::boolean(true)
+                      sc["tooOld"] = Json::boolean(true)
+                    } else {
+                      sc.remove("unprotected") |> ignore
+                      sc.remove("tooOld") |> ignore
+                    }
+                    Json::object(sc)
+                  }
+                  _ => st
+                }
+              })
+              copy["stations"] = Json::array(sts)
+              { ..r, value: Some(Json::object(copy)), version: r.version + (if unprotected_on.get() { 1 } else { 2 }) }
+            }
+            _ => r
+          }
+        } else {
+          r
+        }
+      },
+    }
+  })
+  t.run_for(@ui.move_most_ms)
+  // On account detail page, 可用的 station row notes that unprotected target station can't receive shares
+  assert_true(t.find("未受保护，暂无法接收分享") is Some(_), msg="detail row notes unprotected target station")
+  assert_eq(t.audit(), [], msg="detail page audit: " + t.audit().join("; "))
+
+  // Open 可用的 station dialog -> target station row explicitly explains outdated + unprotected
+  t.click(Link, label="可用的 station")
+  presented_in(t)
+  assert_true(
+    t.find(@sf.t("web-pages.profiles.share.stationUnprotectedTooOld")) is Some(_),
+    msg="pick_stations marks outdated unprotected target station",
+  )
+  assert_eq(t.audit(), [], msg="pick_stations dialog audit: " + t.audit().join("; "))
+  t.click(Button, label="取消")
+  t.run_for(@motion.presence_out_ms)
+
+  // Once target station is protected, warning disappears
+  unprotected_on.set(false)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find("未受保护，暂无法接收分享") is None, msg="warning clears once target station is protected")
+}

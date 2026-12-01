@@ -1798,7 +1798,13 @@ fn profile_station_rows_node(
           )
         }
       },
-      note=fn() { @sf.t("web-pages.profiles.share.switchNote") },
+      note=fn() {
+        if flag(s(), "unprotected") || field(s(), "safeModeBlock") is Some(Object(_)) {
+          @sf.t("web-pages.profiles.share.hostUnprotectedNote")
+        } else {
+          @sf.t("web-pages.profiles.share.switchNote")
+        }
+      },
       busy=sharing,
     )
   })
@@ -1819,7 +1825,34 @@ fn profile_station_rows_node(
             auto_ok=@signals.untracked(auto_ok),
           )
         },
-        note=fn() { @sf.t("web-pages.profiles.share.stationsNote") },
+        note=fn() {
+          let blocked_names = stations()
+            .filter(fn(x) {
+              let xv = Some(x)
+              let xid = text(xv, "id")
+              let is_unprotected = flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_))
+              if xid == sid() || !is_unprotected {
+                return false
+              }
+              if follows() {
+                share_on_whitelist(x)
+              } else {
+                match allowed() {
+                  None => true
+                  Some(a) => a.contains(xid)
+                }
+              }
+            })
+            .map(fn(x) { text(Some(x), "name") })
+          if blocked_names.length() > 0 {
+            @sf.t(
+              "web-pages.profiles.share.stationsUnprotectedNote",
+              args=[("stations", blocked_names.join(@sf.t("web-main.list.separator")))],
+            )
+          } else {
+            @sf.t("web-pages.profiles.share.stationsNote")
+          }
+        },
         value=fn() {
           if follows() {
             return @sf.t("web-pages.profiles.share.followAuto")

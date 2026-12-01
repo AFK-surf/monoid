@@ -18,6 +18,7 @@ import { Marks } from "./reactive.ts";
 import type { Store, Value } from "./store.ts";
 import { arr as arrU, equal, get as getU, isObject } from "./util.ts";
 import { borrowable, effortDefault, lends, models, quotaLine, servingIn, sourced, stationModels, subsetEfforts } from "./views/models.ts";
+import { type SafeModeBlock, type StationSafeGuard, safeModeBlockFor } from "./views/lock.ts";
 import { profileServes } from "./views/profile-scope.ts";
 import { pendingKeyMade } from "./views/local.ts";
 import { type PresetRecord, type Stars, isGone } from "./preset-records.ts";
@@ -518,6 +519,8 @@ export type ChooseEnv = {
   othersFound?: (scope: string, id: string) => PresetRecord | undefined;
   /// The person starred or unstarred a model in a workspace: carried to its stations (views/presets.ts `carryAll`).
   starsChanged?: (scope: string) => void;
+  /// Safe mode in a workspace (`views/lock.ts` `stationsGuard`); none where not given.
+  guard?: (scope: string) => StationSafeGuard | null;
 };
 
 export class Choose implements Owner {
@@ -838,6 +841,8 @@ export class Choose implements Owner {
         r = resolve(options, this.#choice(scope, id), raw !== undefined ? get(raw, "accountSubsets") === true : true);
       }
     }
+    const safeModeBlock = this.#safeModeBlock(addr, station);
+    if (safeModeBlock !== null) view.safeModeBlock = safeModeBlock;
     view.frequent = frequentCombos(arr(this.#record(`ws:${scope}:frequent`)), options, r, null, false,
       (id) => offersUltrafast(raw, id, arr(get(get(optionOf(options, id), "accounts"), "codex"))), get(raw, "claudeTui") === true);
     // A station this workspace joined runs its chats on the profiles open to it: with some, but
@@ -1022,6 +1027,28 @@ export class Choose implements Owner {
     return this.#env.store.get({ topic: "stationPart", scope: ofAddress(station), station, part: "profiles" });
   }
 
+  /// Unified safe-mode sharing block status for station `stationAddr`, or null when safe mode is off or protects it.
+  #safeModeBlock(stationAddr: string, listedStation?: J): SafeModeBlock | null {
+    if (stationAddr === "") return null;
+    const scope = ofAddress(stationAddr);
+    const id = stationId(stationAddr);
+    if (this.#env.guard !== undefined) {
+      const guard = this.#env.guard(scope);
+      if (guard === null || guard.protects(id)) return null;
+      let version = text(get(listedStation, "version"));
+      if (version === null) {
+        const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
+        const wsStation = ws !== undefined && "ok" in ws ? arr(get(ws.ok, "stations")).find((s) => get(s, "id") === id) : undefined;
+        version = text(get(wsStation, "version"));
+      }
+      const link = this.#env.store.get({ topic: "link", station: stationAddr });
+      const linkOld = text(get(link, "old"));
+      return safeModeBlockFor(guard, id, version, linkOld);
+    }
+    const fromRow = get(listedStation ?? this.#listed(scope).find((s) => s.station === stationAddr), "safeModeBlock");
+    return isObject(fromRow) ? (fromRow as SafeModeBlock) : null;
+  }
+
   /// The scope's stations as a model's choice reads them (views/models.ts `StationOf`: its address, id, name and mark,
   /// whether it is up and joined, its overview as `shownOverview` has it), each as the `stations` topic has it, of the
   /// workspace's list, its link's being up and its overview alone. Never of a station's page nor its row, which its
@@ -1031,6 +1058,7 @@ export class Choose implements Owner {
   #stationsForModels(scope: string): J[] {
     const ws = this.#env.store.value({ topic: "workspace", workspace: scope });
     if (ws === undefined || !("ok" in ws)) return [];
+    const guard = this.#env.guard?.(scope) ?? null;
     return arr(get(ws.ok, "stations")).flatMap((s) => {
       const id = get(s, "id");
       if (typeof id !== "string") return [];
@@ -1044,6 +1072,7 @@ export class Choose implements Owner {
         icon: text(get(s, "icon")),
         online: this.#env.store.select({ topic: "link", station }, linkUp),
         joined: get(s, "joined") === true,
+        ...(guard !== null && !guard.protects(id) ? { unprotected: true } : {}),
         overview: shownOverview(this.#env.store.get({ topic: "overview", station }), this.#profilesShown(station)),
       }];
     });
@@ -2015,11 +2044,13 @@ export class Choose implements Owner {
     let saveText = changed ? t("core-logic.choose.save", { model: modelName ?? t("core-logic.format.default_model"), effort: effortText, account: chosenText }) : t("core-logic.choose.save.unchanged");
     if (changed && tui) saveText += " · TUI";
     if (changed && fastAvailable) saveText = `${saveText} · ${speedText(fast, speed)}`;
+    const safeModeBlock = this.#safeModeBlock(station);
     return {
       ok: {
         fastAvailable,
         ...(claudeModeAvailable ? { claudeModeAvailable: true, ...(deviceTui ? { defaultTui: true } : {}) } : {}),
         ...(ultrafastAvailable ? { ultrafastAvailable: true } : {}),
+        ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         effortDefault: (() => {
           const level = effortDefault(overview, onName, option !== undefined ? (option.model ?? null) : null, allowedIds);
           return level !== null && efforts.some((x) => x === level) ? level : null;

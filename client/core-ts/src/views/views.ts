@@ -53,7 +53,7 @@ import * as logins from "../station/machine-logins.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { LinkDiag } from "../station/link.ts";
 import { relayHost, type PeerDiag } from "../mesh.ts";
-import { stationsGuard } from "./lock.ts";
+import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
 import { usageView } from "./usage.ts";
@@ -1105,7 +1105,7 @@ export type ViewsEnv = {
   /// The name of the home workspace of a station a workspace joined, when the viewer is in it (memberships.ts).
   homeName?: (workspace: string, id: string) => string | null;
   /// Safe mode in a workspace as its stations' rows say it (views/lock.ts `stationsGuard`); none where not given.
-  guard?: (workspace: string) => { protects: (id: string) => boolean; can: () => boolean } | null;
+  guard?: (workspace: string) => StationSafeGuard | null;
   /// Whether a workspace's notices are heard of on this device (`notify.set` `workspaces`); every one where not given.
   heard?: (workspace: string) => boolean;
   /// A topic a view watches shown again (its owner asked to bring it up to date, store.ts `resume`).
@@ -4281,14 +4281,20 @@ export class Views implements Owner {
   #profilesView(scope: string): Value | undefined {
     const stations = this.#stationsOr(scope);
     if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-    const listed = workspaceProfiles(stations.map((s) => ({
-      station: s.address,
-      id: s.id,
-      name: s.name,
-      online: s.online,
-      joined: s.joined,
-      overview: this.#stationShownOf(s.address).profile.get(),
-    })));
+    const guard = this.#core.guard?.(scope) ?? null;
+    const listed = workspaceProfiles(stations.map((s) => {
+      const linkOld = guard !== null && !guard.protects(String(s.id)) ? str(get(this.link(s.address), "old")) : null;
+      const block = safeModeBlockFor(guard, String(s.id), s.version, linkOld);
+      return {
+        station: s.address,
+        id: s.id,
+        name: s.name,
+        online: s.online,
+        joined: s.joined,
+        ...(block !== null ? { unprotected: true, ...(block.reason === "tooOld" ? { tooOld: true } : {}) } : {}),
+        overview: this.#stationShownOf(s.address).profile.get(),
+      };
+    }));
     // What the Profile place lists beside them: each up station's own logins it could take as a profile (it read them of
     // every station's whole overview in the list, then asked each station for them after it had opened).
     const machineLogins = stations.flatMap((s) => {
@@ -4307,7 +4313,20 @@ export class Views implements Owner {
     const stations = this.#stationsOr(scope);
     if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
     const key = profileRowKey();
-    const ins = stations.map((s) => ({ station: s.address, id: s.id, name: s.name, online: s.online, joined: s.joined, overview: this.#profileRowsOfStation(s.address, key) }));
+    const guard = this.#core.guard?.(scope) ?? null;
+    const ins = stations.map((s) => {
+      const linkOld = guard !== null && !guard.protects(String(s.id)) ? str(get(this.link(s.address), "old")) : null;
+      const block = safeModeBlockFor(guard, String(s.id), s.version, linkOld);
+      return {
+        station: s.address,
+        id: s.id,
+        name: s.name,
+        online: s.online,
+        joined: s.joined,
+        ...(block !== null ? { unprotected: true, ...(block.reason === "tooOld" ? { tooOld: true } : {}) } : {}),
+        overview: this.#profileRowsOfStation(s.address, key),
+      };
+    });
     const listed = workspaceProfiles(ins);
     const c = this.#clock();
     const items = arr(listed.items).map((e) => {
@@ -4448,6 +4467,7 @@ export class Views implements Owner {
       let summary: string;
       const link = this.link(s.address);
       const cause = get(link, "cause");
+      const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, str(get(link, "old"))) : null;
       // 7-day compat shim for stations before the waiting-lock fix (e.g. 0.1.11853) that return `credential_refused`
       // with "unknown credential key" while waiting on a moved lock; drop once older stations roll off (OLDEST_STATION).
       // Explicit current causes (`network` / `updating`) always win, and matching against the current link message
@@ -4502,6 +4522,7 @@ export class Views implements Owner {
         // Not named by its workspace's safe mode: its 保护 where it is shown, where the viewer could protect it from here
         // (the user, 2026-11-15: 「在 station 这里要能点成受保护」, 「不需要写不受保护」: the button alone, no words).
         ...(unprotected && can ? { protect: true } : {}),
+        ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         // Down for a security mode: why, in place of the page's 离线 words.
         ...(blocked !== null ? { blocked } : {}),
         lastSeen: s.lastSeen,

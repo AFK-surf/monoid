@@ -88,3 +88,81 @@ test "a new chat in a workspace whose stations are all away: 没有在线的 sta
     assert_true(t.find("添加第一台 station") is None)
   })
 }
+
+///|
+test "new chat and model picker show safeModeBlock hint for unprotected/tooOld station, jump to Security for managers, guide members, and clear once protected" {
+  let block : @signals.Signal[Json?] = @signals.signal(
+    Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true) })),
+  )
+  new_run()
+  let base = fixture("newchat")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      if name == "newChat" || name == "pick" {
+        match tp.value {
+          Some(Object(m)) => {
+            let o = m.copy()
+            match block.get() {
+              Some(b) => o["safeModeBlock"] = b
+              None => o.remove("safeModeBlock") |> ignore
+            }
+            { ..tp, value: Some(Json::object(o)), version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) }
+          }
+          _ => tp
+        }
+      } else {
+        tp
+      }
+    },
+  }
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
+  open_mode("newchat")
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+
+  let check_audit = fn(label : String) raise {
+    let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt") })
+    assert_eq(faults, [], msg="\{label}: " + faults.join("; "))
+  }
+
+  // 1. Too old + manager: new chat shows tooOld hint and 前往设置 › 安全
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="new chat shows tooOld hint")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_), msg="new chat shows toSecurity link")
+  check_audit("new chat tooOld audit")
+
+  // 2. Open model picker -> model picker panel also shows tooOld hint and clicking it jumps straight to Settings › Security
+  let model_btn = t.all(Button).iter().find_first(fn(b) { b.label.contains("Opus") })
+  assert_true(model_btn is Some(_), msg="model picker trigger found")
+  match model_btn {
+    Some(btn) => {
+      let (x, y, w, h) = btn.rect
+      t.tap(x + w / 2.0, y + h / 2.0)
+      t.run_for(@ui.move_most_ms)
+    }
+    None => ()
+  }
+  assert_true(@sf.presenting(), msg="model picker popover opened")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="model picker shows tooOld hint")
+  check_audit("model picker tooOld audit")
+  t.click(Button, label=@sf.t("web-pages.stations.unprotected.modelHintTooOld"))
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sf.presenting(), msg="clicking hint closes model picker")
+  assert_true(app.nav.top() == Setting(Security), msg="clicking hint navigates to Settings › Security")
+
+  // 3. Return to new chat, switch to plain unprotected + member -> member guidance (non-interactive)
+  app.nav.pop() |> ignore
+  block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(false) })))
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is Some(_), msg="member sees contact admin hint")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.toSecurity")) is None, msg="member sees no toSecurity jump")
+  check_audit("member new chat audit")
+
+  // 4. Once protected -> hint disappears completely
+  block.set(None)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is None, msg="hint disappears once protected")
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is None, msg="tooOld hint gone once protected")
+  check_audit("protected new chat audit")
+}

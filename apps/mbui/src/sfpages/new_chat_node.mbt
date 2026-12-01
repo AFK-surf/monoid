@@ -784,6 +784,14 @@ fn new_notices_node(n : @view.View, on : NewOn, width : () -> Double) -> Unit {
   line(fn() { flag((on.view)(), "down") }, fn() {
     @sf.t("web-main.newChat.down", args=[("name", new_station_words((on.station)()))])
   })
+  n.show(fn() { field((on.view)(), "safeModeBlock") is Some(Object(_)) }, fn(b) {
+    b.width(By(fn() { Some(width()) })) |> ignore
+    safe_mode_inline_hint_node(b, fn() { field((on.view)(), "safeModeBlock") }, fn() {
+      if !(on.going)() {
+        open_page(Setting(@settings.Route::Security))
+      }
+    })
+  })
 }
 
 ///|
@@ -984,6 +992,12 @@ fn new_blocked_node(
         })
       },
     )
+    o.show(fn() { field(view(), "safeModeBlock") is Some(Object(_)) }, fn(b) {
+      b.width_share(Is(1.0)).padding(Is((0.0, @ui.Space::px(S3), 0.0, 0.0))) |> ignore
+      safe_mode_inline_hint_node(b, fn() { field(view(), "safeModeBlock") }, fn() {
+        open_page(Setting(@settings.Route::Security))
+      })
+    })
   })
   |> ignore
 }

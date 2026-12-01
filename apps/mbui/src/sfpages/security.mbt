@@ -973,7 +973,13 @@ fn sec_station_row_node(
   let can = fn() { flag(lock(), "owner") && flag(lock(), "signs") }
   let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", ws()), ("station", id())]) }
   let lead = sec_station_lead(guarded, fn() { text(sv(), "emoji") }, fn() { text(sv(), "icon") }, stint)
-  let why = fn() { @sf.t("web-pages.security.unprotectedWhy") }
+  let why = fn() {
+    if flag(sv(), "tooOld") {
+      @sf.t("web-pages.security.tooOld")
+    } else {
+      @sf.t("web-pages.security.unprotectedWhy")
+    }
+  }
   row.pick(
     fn() {
       if guarded() {

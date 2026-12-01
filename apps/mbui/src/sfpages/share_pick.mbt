@@ -198,8 +198,16 @@ fn share_pick_node(v : @view.View, pick : SharePick) -> Unit {
           }
         },
         note=fn() {
+          let is_unprotected = flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_))
+          let is_too_old = flag(xv, "tooOld") || text(field(xv, "safeModeBlock"), "reason") == "tooOld"
           if self {
             @sf.t("web-pages.profiles.share.here")
+          } else if is_unprotected {
+            if is_too_old {
+              @sf.t("web-pages.profiles.share.stationUnprotectedTooOld")
+            } else {
+              @sf.t("web-pages.profiles.share.stationUnprotected")
+            }
           } else if flag(xv, "online") {
             ""
           } else {
@@ -278,10 +286,17 @@ fn pick_stations(
   } else {
     ""
   }
+  let host_unprotected = stations.iter().any(fn(x) {
+    let xv = Some(x)
+    text(xv, "id") == own && (flag(xv, "unprotected") || field(xv, "safeModeBlock") is Some(Object(_)))
+  })
   open_dialog_nodes(
     title,
     description~,
     fn(v, _) {
+      if host_unprotected {
+        @sf.page_note_node(v, fn() { @sf.t("web-pages.profiles.share.hostUnprotectedNote") }, bad=fn() { true })
+      }
       if initial && claude {
         @sf.page_note_node(v, fn() { @sf.t("web-pages.profiles.share.confirmClaudeWarning") }, bad=fn() { true })
       }
