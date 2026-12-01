@@ -1043,7 +1043,14 @@ export class Choose implements Owner {
       }
       const link = this.#env.store.get({ topic: "link", station: stationAddr });
       const linkOld = text(get(link, "old"));
-      return safeModeBlockFor(guard, id, version, linkOld);
+      const isTooOld = guard.tooOld?.(id, version, linkOld) === true;
+      const canUpdate =
+        isTooOld &&
+        linkUp(this.#env.store.value({ topic: "link", station: stationAddr })) &&
+        arr(get(this.#env.store.get({ topic: "overview", station: stationAddr }), "updates")).some(
+          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
+        );
+      return safeModeBlockFor(guard, id, version, linkOld, canUpdate);
     }
     const fromRow = get(listedStation ?? this.#listed(scope).find((s) => s.station === stationAddr), "safeModeBlock");
     return isObject(fromRow) ? (fromRow as SafeModeBlock) : null;

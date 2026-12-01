@@ -447,6 +447,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["tasksOnly", "bool", { default: true, doc: "It only runs tasks: never on the whitelist." }],
     ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and this station is not protected, so sharing with protected stations is paused." }],
     ["tooOld", opt("bool"), { doc: "With `unprotected`: this station's version is too old to join safe mode until updated." }],
+    ["canProtect", opt("bool"), { doc: "With `unprotected`: this device can protect this station directly (`lock.joinStation`). Omitted when false." }],
   ], { doc: "A station a shared account's page may let use it (accounts.mbt pick_stations). Its address and whether it may now\n(`station`, `allowed`) are the core's: the page ticks those its profile's `share.allow` names." }),
   Picked: struct([
     ["model", opt("String")],

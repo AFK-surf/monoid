@@ -4291,7 +4291,13 @@ export class Views implements Owner {
         name: s.name,
         online: s.online,
         joined: s.joined,
-        ...(block !== null ? { unprotected: true, ...(block.reason === "tooOld" ? { tooOld: true } : {}) } : {}),
+        ...(block !== null
+          ? {
+              unprotected: true,
+              ...(block.reason === "tooOld" ? { tooOld: true } : {}),
+              ...(block.canProtect === true ? { canProtect: true } : {}),
+            }
+          : {}),
         overview: this.#stationShownOf(s.address).profile.get(),
       };
     }));
@@ -4323,7 +4329,13 @@ export class Views implements Owner {
         name: s.name,
         online: s.online,
         joined: s.joined,
-        ...(block !== null ? { unprotected: true, ...(block.reason === "tooOld" ? { tooOld: true } : {}) } : {}),
+        ...(block !== null
+          ? {
+              unprotected: true,
+              ...(block.reason === "tooOld" ? { tooOld: true } : {}),
+              ...(block.canProtect === true ? { canProtect: true } : {}),
+            }
+          : {}),
         overview: this.#profileRowsOfStation(s.address, key),
       };
     });
@@ -4467,7 +4479,15 @@ export class Views implements Owner {
       let summary: string;
       const link = this.link(s.address);
       const cause = get(link, "cause");
-      const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, str(get(link, "old"))) : null;
+      const linkOld = str(get(link, "old"));
+      const isTooOld = unprotected && guard!.tooOld?.(String(s.id), s.version, linkOld) === true;
+      const canUpdate =
+        isTooOld &&
+        s.online &&
+        arr(get(row ? this.ok({ topic: "overview", station: s.address }) : overview, "updates")).some(
+          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
+        );
+      const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, linkOld, canUpdate) : null;
       // 7-day compat shim for stations before the waiting-lock fix (e.g. 0.1.11853) that return `credential_refused`
       // with "unknown credential key" while waiting on a moved lock; drop once older stations roll off (OLDEST_STATION).
       // Explicit current causes (`network` / `updating`) always win, and matching against the current link message

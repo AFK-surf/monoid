@@ -26,6 +26,7 @@ export type ShareStation = {
   tasksOnly: boolean;
   unprotected?: true;
   tooOld?: true;
+  canProtect?: true;
 };
 
 /// Whether a station is on the workspace's whitelist as its overview says it (`autoChats`, not one only running
@@ -269,6 +270,7 @@ export function workspaceProfiles(stations: J[]): J {
           acceptAutoChats: x.overview?.autoChats?.enabled === true, tasksOnly: x.mode === "tasks",
           ...(x.unprotected === true ? { unprotected: true } : {}),
           ...(x.tooOld === true ? { tooOld: true } : {}),
+          ...(x.canProtect === true ? { canProtect: true } : {}),
         }),
       ),
       editable,

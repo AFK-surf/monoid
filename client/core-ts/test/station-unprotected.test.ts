@@ -204,9 +204,14 @@ test("safeModeBlockFor converges unprotected, tooOld, canManage, and canProtect 
     safeModeBlockFor(guard({ can: true, manages: true, tooOld: true }), S_UNPROTECTED),
     { reason: "tooOld", canManage: true },
   );
-  // Outdated unprotected station for member
+  // Outdated unprotected station with remote update capability for manager vs member
   assert.deepEqual(
-    safeModeBlockFor(guard({ can: false, manages: false, tooOld: true }), S_UNPROTECTED),
+    safeModeBlockFor(guard({ can: true, manages: true, tooOld: true }), S_UNPROTECTED, null, null, true),
+    { reason: "tooOld", canManage: true, canUpdate: true },
+  );
+  // Outdated unprotected station for member (never exposes canUpdate)
+  assert.deepEqual(
+    safeModeBlockFor(guard({ can: false, manages: false, tooOld: true }), S_UNPROTECTED, null, null, true),
     { reason: "tooOld", canManage: false },
   );
 });

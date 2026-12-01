@@ -90,10 +90,11 @@ test "a new chat in a workspace whose stations are all away: 没有在线的 sta
 }
 
 ///|
-test "new chat and model picker show safeModeBlock hint for unprotected/tooOld station, jump to Security for managers, guide members, and clear once protected" {
+test "new chat and model picker offer 1-click in-place protect/update for unprotected/tooOld station, guide members, and clear once protected" {
   let block : @signals.Signal[Json?] = @signals.signal(
-    Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true) })),
+    Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true), "canProtect": Json::boolean(true) })),
   )
+  let rpcs : Array[(String, Json)] = []
   new_run()
   let base = fixture("newchat")
   let src : Source = {
@@ -116,6 +117,14 @@ test "new chat and model picker show safeModeBlock hint for unprotected/tooOld s
         tp
       }
     },
+    call: fn(name, params, done) {
+      rpcs.push((name, params))
+      if name == "lock.joinStation" || name == "software.update" {
+        done(Ok(Json::object({})))
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
   }
   let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0)
   open_mode("newchat")
@@ -127,12 +136,12 @@ test "new chat and model picker show safeModeBlock hint for unprotected/tooOld s
     assert_eq(faults, [], msg="\{label}: " + faults.join("; "))
   }
 
-  // 1. Too old + manager: new chat shows tooOld hint and 前往设置 › 安全
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="new chat shows tooOld hint")
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_), msg="new chat shows toSecurity link")
-  check_audit("new chat tooOld audit")
+  // 1. Unprotected + canProtect: new chat shows concise strip with 1-click 保护 button
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="new chat shows unprotected hint")
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="new chat shows 1-click protect button")
+  check_audit("new chat unprotected audit")
 
-  // 2. Open model picker -> model picker panel also shows tooOld hint and clicking it jumps straight to Settings › Security
+  // 2. Open model picker -> clicking 保护 runs lock.joinStation directly in place without closing picker or navigating
   let model_btn = t.all(Button).iter().find_first(fn(b) { b.label.contains("Opus") })
   assert_true(model_btn is Some(_), msg="model picker trigger found")
   match model_btn {
@@ -144,22 +153,40 @@ test "new chat and model picker show safeModeBlock hint for unprotected/tooOld s
     None => ()
   }
   assert_true(@sf.presenting(), msg="model picker popover opened")
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="model picker shows tooOld hint")
-  check_audit("model picker tooOld audit")
-  t.click(Button, label=@sf.t("web-pages.stations.unprotected.modelHintTooOld"))
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHint")) is Some(_), msg="model picker shows unprotected hint")
+  check_audit("model picker unprotected audit")
+  t.click(Button, label=@sf.t("web-pages.security.join"))
   t.run_for(@ui.move_most_ms)
-  assert_false(@sf.presenting(), msg="clicking hint closes model picker")
-  assert_true(app.nav.top() == Setting(Security), msg="clicking hint navigates to Settings › Security")
+  assert_true(@sf.presenting(), msg="1-click protect keeps model picker open")
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="1-click protect called lock.joinStation")
 
-  // 3. Return to new chat, switch to plain unprotected + member -> member guidance (non-interactive)
+  // 3. Switch to tooOld + canUpdate -> clicking 更新 runs software.update in place
+  rpcs.clear()
+  block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true), "canUpdate": Json::boolean(true) })))
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_), msg="model picker shows tooOld hint")
+  t.click(Button, label=@sf.t("web-main.versions.update"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "software.update" && text(Some(c.1), "station") == "ws1/st1" }), msg="1-click update called software.update")
+
+  // 4. Switch to unprotected + canManage (no canProtect) -> 安全设置 closes picker and opens Settings › Security
+  block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true) })))
+  t.run_for(@ui.move_most_ms)
+  t.click(Button, label=@sf.t("web-pages.stations.unprotected.securityAction"))
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sf.presenting(), msg="clicking securityAction closes model picker")
+  assert_true(app.nav.top() == Setting(Security), msg="clicking securityAction navigates to Settings › Security")
+
+  // 5. Return to new chat, switch to plain member -> member guidance with no action button
   app.nav.pop() |> ignore
   block.set(Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(false) })))
   t.run_for(@ui.move_most_ms)
   assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is Some(_), msg="member sees contact admin hint")
-  assert_true(t.find(@sf.t("web-pages.stations.unprotected.toSecurity")) is None, msg="member sees no toSecurity jump")
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is None, msg="member sees no protect button")
+  assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.securityAction")) is None, msg="member sees no securityAction button")
   check_audit("member new chat audit")
 
-  // 4. Once protected -> hint disappears completely
+  // 6. Once protected -> hint disappears completely
   block.set(None)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find(@sf.t("web-pages.stations.unprotected.modelHintMember")) is None, msg="hint disappears once protected")

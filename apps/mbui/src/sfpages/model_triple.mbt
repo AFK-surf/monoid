@@ -1969,11 +1969,14 @@ fn triple_body_node(
       }
       safe_mode_inline_hint_node(
         n,
+        src,
+        fn() { station },
+        fn() { "" },
         fn() { field(v(), "safeModeBlock") },
-        fn() {
+        fn(route) {
           triple.open = ""
           close()
-          open_page(Setting(@settings.Route::Security))
+          open_page(Setting(route))
         },
         compact=true,
       )

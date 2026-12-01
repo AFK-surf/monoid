@@ -2740,12 +2740,13 @@ test "Station 设置: legacyOrigin shows 云端域名 switch row and confirm dia
 }
 
 ///|
-test "online unprotected station and its profiles page show safeModeBlock banner for unprotected/tooOld and admin/member, and clear once protected" {
-  // 1. Online unprotected station (reason=unprotected, canManage=true, canProtect=true) -> banner + join + toSecurity + reactive clear
+test "online unprotected station and its profiles page show concise safeModeBlock strip with 1-click protect/update, and clear once protected" {
+  // 1. Online unprotected station -> 1-click protect, 1-click update, fallback securityAction, member guidance, reactive clear
   for (w, platform) in [(1280.0, 0), (390.0, 2)] {
     let block : @signals.Signal[Json?] = @signals.signal(
       Some(Json::object({ "reason": Json::string("unprotected"), "canManage": Json::boolean(true), "canProtect": Json::boolean(true) })),
     )
+    let rpcs : Array[(String, Json)] = []
     let t = setting_tester(
       Station("ws1/st1"),
       w,
@@ -2776,41 +2777,52 @@ test "online unprotected station and its profiles page show safeModeBlock banner
               r
             }
           },
+          call: fn(name, params, done) {
+            rpcs.push((name, params))
+            if name == "lock.joinStation" || name == "software.update" {
+              done(Ok(Json::object({})))
+            } else {
+              (base.call)(name, params, done)
+            }
+          },
         }
       },
     )
     t.run_for(@ui.move_most_ms)
-    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerTitle")) is Some(_), msg="banner title: \{w}")
     assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerBody")) is Some(_), msg="banner body: \{w}")
-    assert_true(t.query(Button, label=@sf.t("web-pages.security.joinShort")) is Some(_), msg="join button: \{w}")
-    assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_), msg="toSecurity button: \{w}")
+    assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="1-click protect button: \{w}")
     assert_eq(t.audit(), [], msg="unprotected banner audit: \{w} " + t.audit().join("; "))
-
-    // Switch to tooOld (update required before protecting) -> distinguishes title/body and removes direct join button
-    block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true) })))
+    t.click(Button, label=@sf.t("web-pages.security.join"))
     t.run_for(@ui.move_most_ms)
-    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerTitleTooOld")) is Some(_), msg="tooOld title: \{w}")
+    assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" && text(Some(c.1), "station") == "st1" }), msg="1-click protect called lock.joinStation: \{w}")
+
+    // Switch to tooOld + canUpdate -> 1-click 更新 calls software.update directly
+    rpcs.clear()
+    block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true), "canUpdate": Json::boolean(true) })))
+    t.run_for(@ui.move_most_ms)
     assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerBodyTooOld")) is Some(_), msg="tooOld body: \{w}")
-    assert_true(t.query(Button, label=@sf.t("web-pages.security.joinShort")) is None, msg="tooOld hides direct join: \{w}")
-    assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_), msg="tooOld keeps toSecurity: \{w}")
+    assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is None, msg="tooOld hides protect: \{w}")
+    t.click(Button, label=@sf.t("web-main.versions.update"))
+    t.run_for(@ui.move_most_ms)
+    assert_true(rpcs.iter().any(fn(c) { c.0 == "software.update" && text(Some(c.1), "station") == "ws1/st1" }), msg="1-click update called software.update: \{w}")
     assert_eq(t.audit(), [], msg="tooOld banner audit: \{w} " + t.audit().join("; "))
 
-    // Plain member (canManage=false) -> contact admin copy, no toSecurity button
+    // Plain member (canManage=false) -> contact admin copy, no action button
     block.set(Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(false) })))
     t.run_for(@ui.move_most_ms)
     assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerBodyTooOldMember")) is Some(_), msg="member tooOld body: \{w}")
-    assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity")) is None, msg="member hides toSecurity: \{w}")
+    assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.securityAction")) is None, msg="member hides securityAction: \{w}")
     assert_eq(t.audit(), [], msg="member banner audit: \{w} " + t.audit().join("; "))
 
-    // Once protected -> banner disappears completely
+    // Once protected -> strip disappears completely
     block.set(None)
     t.run_for(@ui.move_most_ms)
-    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerTitle")) is None, msg="banner gone after protect: \{w}")
-    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerTitleTooOld")) is None, msg="tooOld banner gone after protect: \{w}")
+    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerBody")) is None, msg="banner gone after protect: \{w}")
+    assert_true(t.find(@sf.t("web-pages.stations.unprotected.bannerBodyTooOld")) is None, msg="tooOld banner gone after protect: \{w}")
     assert_eq(t.audit(), [], msg="protected audit: \{w} " + t.audit().join("; "))
   }
 
-  // 2. Station's own Profiles page shows banner when station has safeModeBlock, navigates to Security, and clears once protected
+  // 2. Station's own Profiles page shows strip when station has safeModeBlock, navigates to Station for tooOld (!canUpdate), and clears once protected
   let prof_block : @signals.Signal[Json?] = @signals.signal(
     Some(Json::object({ "reason": Json::string("tooOld"), "canManage": Json::boolean(true) })),
   )
@@ -2858,16 +2870,15 @@ test "online unprotected station and its profiles page show safeModeBlock banner
     },
   )
   tp.run_for(@ui.move_most_ms)
-  assert_true(tp.find(@sf.t("web-pages.stations.unprotected.bannerTitleTooOld")) is Some(_), msg="profiles page shows tooOld banner")
   assert_true(tp.find(@sf.t("web-pages.stations.unprotected.bannerBodyTooOld")) is Some(_), msg="profiles page shows tooOld body")
   assert_eq(tp.audit(), [], msg="profiles page banner audit: " + tp.audit().join("; "))
-  tp.click(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity"))
+  tp.click(Button, label=@sf.t("web-pages.stations.unprotected.goUpdate"))
   tp.run_for(@ui.move_most_ms)
-  assert_true(app.nav.top() == Setting(Security), msg="profiles page banner button navigates to Security")
+  assert_true(app.nav.top() == Setting(Station("ws1/st1")), msg="profiles page goUpdate navigates to Station page")
 
-  // Navigate back and clear safeModeBlock -> banner disappears cleanly
+  // Navigate back and clear safeModeBlock -> strip disappears cleanly
   app.nav.pop() |> ignore
   prof_block.set(None)
   tp.run_for(@ui.move_most_ms)
-  assert_true(tp.find(@sf.t("web-pages.stations.unprotected.bannerTitleTooOld")) is None, msg="profiles page banner gone once protected")
+  assert_true(tp.find(@sf.t("web-pages.stations.unprotected.bannerBodyTooOld")) is None, msg="profiles page banner gone once protected")
 }

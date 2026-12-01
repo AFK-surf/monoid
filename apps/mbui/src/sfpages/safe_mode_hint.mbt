@@ -1,6 +1,6 @@
 // Shared UI helpers for safe-mode unprotected station hints and banners across new chat, model picker, station,
-// and station profiles pages. All decisions come from the core's unified `safeModeBlock` object
-// (`{ reason: "unprotected" | "tooOld", canManage: Bool, canProtect?: Bool }`), never re-derived in pages.
+// station profiles, and account sharing pages. All decisions come from the core's unified `safeModeBlock` object
+// (`{ reason: "unprotected" | "tooOld", canManage: Bool, canProtect?: Bool, canUpdate?: Bool }`).
 
 ///|
 fn safe_mode_block_is_old(block : Json?) -> Bool {
@@ -18,7 +18,21 @@ fn safe_mode_block_can_protect(block : Json?) -> Bool {
 }
 
 ///|
-/// Concise hint text for the new-chat page and model picker when the target station is unprotected in safe mode.
+fn safe_mode_block_can_update(block : Json?) -> Bool {
+  flag(block, "canUpdate")
+}
+
+///|
+/// Splits a station address (`workspace/stationId`) into `(workspace, stationId)`.
+fn safe_mode_addr_parts(addr : String) -> (String, String) {
+  match addr.find("/") {
+    Some(i) => (addr.unsafe_substring(start=0, end=i), addr.unsafe_substring(start=i + 1, end=addr.length()))
+    None => ("", addr)
+  }
+}
+
+///|
+/// Concise one-line hint text for new chat and model picker.
 fn safe_mode_model_hint(block : Json?) -> String {
   let old = safe_mode_block_is_old(block)
   let manage = safe_mode_block_can_manage(block)
@@ -34,17 +48,7 @@ fn safe_mode_model_hint(block : Json?) -> String {
 }
 
 ///|
-/// Banner title for an unprotected station's detail page or profiles page.
-fn safe_mode_banner_title(block : Json?) -> String {
-  if safe_mode_block_is_old(block) {
-    @sf.t("web-pages.stations.unprotected.bannerTitleTooOld")
-  } else {
-    @sf.t("web-pages.stations.unprotected.bannerTitle")
-  }
-}
-
-///|
-/// Banner body for an unprotected station's detail page or profiles page.
+/// Concise one-line banner text for an unprotected station's detail page or profiles page.
 fn safe_mode_banner_body(block : Json?) -> String {
   let old = safe_mode_block_is_old(block)
   let manage = safe_mode_block_can_manage(block)
@@ -60,42 +64,149 @@ fn safe_mode_banner_body(block : Json?) -> String {
 }
 
 ///|
-/// Compact inline hint for the new-chat page and model picker popover/sheet.
-/// Owners and admins get a single >=44pt press target that jumps straight to Settings › Security;
-/// plain members see read-only guidance asking a workspace admin to update/protect it.
-fn safe_mode_inline_hint_node(
-  parent : @view.View,
-  block : () -> Json?,
-  on_open_security : () -> Unit,
-  compact? : Bool = false,
-) -> Unit {
-  parent.pick(fn() { safe_mode_block_can_manage(block()) }, at_once=true, fn(host, manage) {
-    if manage {
-      @sf.ripple_button_node(host, fn() { safe_mode_model_hint(block()) }, on_open_security, fn(b, state) {
-        @sf.style_node(b, fn() { if compact { sm_inline_btn_compact } else { sm_inline_btn } })
-        @sf.hover_ground_node(b, lit=Some(fn() { state.hovered() || state.pressed() || state.focus_shown() }))
-        @sf.words_node(b, fn() { safe_mode_model_hint(block()) }, fn() { if compact { sm_inline_words_compact } else { sm_inline_words } })
-        |> ignore
-        @sf.words_node(b, fn() { @sf.t("web-pages.stations.unprotected.toSecurity") }, fn() { sm_inline_link })
-        |> ignore
-        By(fn() { @ui.tree_theme().radii.xl })
-      })
-      |> ignore
-    } else {
-      host.box(fn(b) {
-        @sf.style_node(b, fn() { if compact { sm_inline_box_compact } else { sm_inline_box } })
-        @sf.words_node(b, fn() { safe_mode_model_hint(block()) }, fn() { if compact { sm_inline_words_compact } else { sm_inline_words } })
-        |> ignore
-      })
-      |> ignore
-    }
-  })
+/// Action kind for a safe-mode strip:
+/// 0 = none (member), 1 = 1-click protect, 2 = 1-click update, 3 = go to station update, 4 = go to security settings.
+fn safe_mode_action_kind(block : Json?, on_station_page : Bool) -> Int {
+  if safe_mode_block_can_protect(block) {
+    1
+  } else if safe_mode_block_is_old(block) && safe_mode_block_can_update(block) {
+    2
+  } else if safe_mode_block_is_old(block) && safe_mode_block_can_manage(block) {
+    if on_station_page { 4 } else { 3 }
+  } else if safe_mode_block_can_manage(block) {
+    4
+  } else {
+    0
+  }
 }
 
 ///|
-/// Top status banner card on an unprotected station's own detail page or profiles page.
-/// Explains that cross-station account sharing and remote tasks are paused, with a direct action to
-/// protect (when owner on a signing device and not too old) or jump to Settings › Security (for owners/admins).
+/// Compact single-row safe-mode strip: short text on the left, direct 1-click action button on the right.
+fn safe_mode_strip_node(
+  parent : @view.View,
+  block : () -> Json?,
+  words : () -> String,
+  on_protect : () -> Unit,
+  on_update : () -> Unit,
+  on_open_station : () -> Unit,
+  on_open_security : () -> Unit,
+  busy : () -> Bool,
+  compact? : Bool = false,
+  on_station_page? : Bool = false,
+) -> Unit {
+  parent.box(fn(row) {
+    @sf.style_node(row, fn() { if compact { sm_strip_compact } else { sm_strip } })
+    row.box(fn(left) {
+      left.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      @sf.words_node(left, words, fn() { if compact { sm_strip_words_compact } else { sm_strip_words } }) |> ignore
+    })
+    |> ignore
+    row.pick(fn() { safe_mode_action_kind(block(), on_station_page) }, at_once=true, fn(act, kind) {
+      match kind {
+        1 =>
+          @sf.button_node(act, fn() { @sf.t("web-pages.security.join") }, on_protect, tone=Primary, busy~) |> ignore
+        2 =>
+          @sf.button_node(act, fn() { @sf.t("web-main.versions.update") }, on_update, tone=Primary, busy~) |> ignore
+        3 =>
+          @sf.button_node(act, fn() { @sf.t("web-pages.stations.unprotected.goUpdate") }, on_open_station, tone=Plain)
+          |> ignore
+        4 =>
+          @sf.button_node(
+            act,
+            fn() { @sf.t("web-pages.stations.unprotected.securityAction") },
+            on_open_security,
+            tone=Plain,
+          )
+          |> ignore
+        _ => ()
+      }
+    })
+  })
+  |> ignore
+}
+
+///|
+/// Compact inline hint strip for New Chat and Model Picker.
+/// Runs 1-click `lock.joinStation` or `software.update` directly in place without leaving the page/popover;
+/// falls back to navigating to Station or Security settings only when in-place action is unavailable.
+fn safe_mode_inline_hint_node(
+  parent : @view.View,
+  src : Source,
+  station_addr : () -> String,
+  station_name : () -> String,
+  block : () -> Json?,
+  on_navigate : (@settings.Route) -> Unit,
+  compact? : Bool = false,
+) -> Unit {
+  let busy : @signals.Signal[Bool] = @signals.signal(false)
+  let on_protect = fn() {
+    if @signals.untracked(fn() { busy.get() }) {
+      return
+    }
+    let addr = @signals.untracked(station_addr)
+    let (ws, st_id) = safe_mode_addr_parts(addr)
+    if ws == "" || st_id == "" {
+      on_navigate(@settings.Route::Security)
+      return
+    }
+    let name = @signals.untracked(station_name)
+    busy.set(true)
+    (src.call)("lock.joinStation", obj([("workspace", str(ws)), ("station", str(st_id))]), fn(res) {
+      busy.set(false)
+      match res {
+        Ok(_) => {
+          if name != "" {
+            toast_later(@sf.t("web-pages.security.joined", args=[("name", name)]))
+          }
+          @ui.haptic(Confirm)
+        }
+        Err(e) => toast_later(error_words(e))
+      }
+    })
+  }
+  let on_update = fn() {
+    if @signals.untracked(fn() { busy.get() }) {
+      return
+    }
+    let addr = @signals.untracked(station_addr)
+    if addr == "" {
+      on_navigate(@settings.Route::Security)
+      return
+    }
+    busy.set(true)
+    (src.call)("software.update", obj([("station", str(addr)), ("id", str("station"))]), fn(res) {
+      busy.set(false)
+      match res {
+        Ok(_) => @ui.haptic(Confirm)
+        Err(e) => toast_later(error_words(e))
+      }
+    })
+  }
+  let on_open_station = fn() {
+    let addr = @signals.untracked(station_addr)
+    if addr != "" {
+      on_navigate(@settings.Route::Station(addr))
+    } else {
+      on_navigate(@settings.Route::Security)
+    }
+  }
+  let on_open_security = fn() { on_navigate(@settings.Route::Security) }
+  safe_mode_strip_node(
+    parent,
+    block,
+    fn() { safe_mode_model_hint(block()) },
+    on_protect,
+    on_update,
+    on_open_station,
+    on_open_security,
+    fn() { busy.get() },
+    compact~,
+  )
+}
+
+///|
+/// Compact top status strip on an unprotected station's detail page or profiles page.
+/// Supports 1-click in-place `lock.joinStation` (when `canProtect`) or `software.update` (when `tooOld && canUpdate`).
 fn safe_mode_banner_card_node(
   parent : @view.View,
   core : Core,
@@ -103,75 +214,70 @@ fn safe_mode_banner_card_node(
   station_id : () -> String,
   station_name : () -> String,
   block : () -> Json?,
+  on_station_page? : Bool = false,
 ) -> Unit {
-  parent.pick(fn() { (safe_mode_block_can_manage(block()), safe_mode_block_can_protect(block())) }, at_once=true, fn(host, caps) {
-    let (manage, can_protect) = caps
-    @sf.page_card_node(host, footed=manage, fn(k) {
-      @sf.card_lines_node(k, fn() { safe_mode_banner_title(block()) }, note=fn() { safe_mode_banner_body(block()) })
-      if manage {
-        @sf.card_foot_node(k, fn(f) {
-          if can_protect {
-            let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", station_id())]) }
-            @sf.button_node(
-              f,
-              fn() { @sf.t("web-pages.security.joinShort") },
-              fn() {
-                join_dialog(core, @signals.untracked(here).workspace, @signals.untracked(station_id), @signals.untracked(station_name))
-              },
-              tone=Primary,
-              busy=joining,
-              disabled=joining,
-              card_words=true,
-            )
-            |> ignore
-            @sf.button_node(
-              f,
-              fn() { @sf.t("web-pages.stations.unprotected.toSecurity") },
-              fn() { (core.push)(Security) },
-              tone=Ghost,
-              card_words=true,
-            )
-            |> ignore
-          } else {
-            @sf.button_node(
-              f,
-              fn() { @sf.t("web-pages.stations.unprotected.toSecurity") },
-              fn() { (core.push)(Security) },
-              tone=Primary,
-              card_words=true,
-            )
-            |> ignore
-          }
-        })
-      }
-    })
-  })
+  let addr = fn() {
+    let ws = here().workspace
+    let id = station_id()
+    if ws != "" && id != "" { ws + "/" + id } else { "" }
+  }
+  let busy = fn() {
+    is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", station_id())]) ||
+    is_doing(core, ["software.update"], [("station", addr()), ("id", "station")])
+  }
+  let on_protect = fn() {
+    let ws = @signals.untracked(here).workspace
+    let id = @signals.untracked(station_id)
+    let name = @signals.untracked(station_name)
+    @settings.lock_call(
+      core,
+      ws,
+      "joinStation",
+      @sf.t("web-pages.security.join"),
+      [("station", id)],
+      done=@sf.t("web-pages.security.joined", args=[("name", name)]),
+    )
+  }
+  let on_update = fn() {
+    let a = @signals.untracked(addr)
+    if a != "" {
+      @settings.act(core, @sf.t("web-main.versions.update"), "software.update", obj([("station", str(a)), ("id", str("station"))]))
+    }
+  }
+  let on_open_station = fn() {
+    let a = @signals.untracked(addr)
+    if a != "" {
+      (core.push)(Station(a))
+    } else {
+      (core.push)(Security)
+    }
+  }
+  let on_open_security = fn() { (core.push)(Security) }
+  safe_mode_strip_node(
+    parent,
+    block,
+    fn() { safe_mode_banner_body(block()) },
+    on_protect,
+    on_update,
+    on_open_station,
+    on_open_security,
+    busy,
+    on_station_page~,
+  )
 }
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_inline_btn : @ui.Style = @ui.css("w=Full px=S3 py=S2 mb=S2 min_h=S11 gap=S1 radius=Xl bg=A(Warn,O10) align=AStart")
+let sm_strip : @ui.Style = @ui.css("row w=Full px=S3 py=S2 gap=S2_5 radius=Xl bg=A(Warn,O10) align=ACenter")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_inline_box : @ui.Style = @ui.css("w=Full px=S3 py=S2 mb=S2 radius=Xl bg=A(Warn,O10)")
+let sm_strip_compact : @ui.Style = @ui.css("row w=Full px=S2_5 py=S1_5 gap=S2 radius=Xl bg=A(Warn,O10) align=ACenter")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_inline_btn_compact : @ui.Style = @ui.css("w=Full px=S2_5 py=S2 min_h=S11 gap=S1 radius=Xl bg=A(Warn,O10) align=AStart")
+let sm_strip_words : @ui.TextStyle = @ui.text_style(size=Meta, leading=L4, color=Fg, wrap=true, w=Full)
 
 ///|
 // kept across runs: a value (no field of it changes)
-let sm_inline_box_compact : @ui.Style = @ui.css("w=Full px=S2_5 py=S2 radius=Xl bg=A(Warn,O10)")
-
-///|
-// kept across runs: a value (no field of it changes)
-let sm_inline_words : @ui.TextStyle = @ui.text_style(size=Ui, leading=L5, color=Fg, wrap=true, w=Full)
-
-///|
-// kept across runs: a value (no field of it changes)
-let sm_inline_words_compact : @ui.TextStyle = @ui.text_style(size=Meta, leading=L4, color=Fg, wrap=true, w=Full)
-
-///|
-// kept across runs: a value (no field of it changes)
-let sm_inline_link : @ui.TextStyle = @ui.text_style(size=Meta, weight=Medium, color=AccentText, wrap=true, w=Full)
+let sm_strip_words_compact : @ui.TextStyle = @ui.text_style(size=Meta, leading=L4, color=Fg, wrap=true, w=Full)

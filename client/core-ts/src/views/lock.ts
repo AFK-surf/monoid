@@ -591,6 +591,7 @@ export type SafeModeBlock = {
   reason: SafeModeBlockReason;
   canManage: boolean;
   canProtect?: true;
+  canUpdate?: true;
 };
 
 /// Safe-mode guard handle for a workspace (`stationsGuard`), read from the small `lockSafe` record.
@@ -607,6 +608,7 @@ export function safeModeBlockFor(
   id: string,
   version?: string | null,
   linkOld?: string | null,
+  canUpdate?: boolean,
 ): SafeModeBlock | null {
   if (guard === null || guard === undefined || guard.protects(id)) return null;
   const tooOld = guard.tooOld?.(id, version, linkOld) === true;
@@ -616,6 +618,7 @@ export function safeModeBlockFor(
     reason: tooOld ? "tooOld" : "unprotected",
     canManage,
     ...(canProtect ? { canProtect: true } : {}),
+    ...(tooOld && canManage && canUpdate === true ? { canUpdate: true } : {}),
   };
 }
 

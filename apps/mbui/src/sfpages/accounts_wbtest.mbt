@@ -3411,8 +3411,9 @@ test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID wi
 }
 
 ///|
-test "account sharing settings annotate unprotected and tooOld target stations and clear once protected" {
+test "account sharing settings annotate unprotected target stations, allow 1-click in-place protect in picker dialog, and clear once protected" {
   let unprotected_on : @signals.Signal[Bool] = @signals.signal(true)
+  let rpcs : Array[(String, Json)] = []
   let t = setting_tester(Profile("ws1/st1", "cc"), 900.0, platform=0, h=1400.0, over=fn(base) {
     let s = with_share_auto(base)
     {
@@ -3429,10 +3430,10 @@ test "account sharing settings annotate unprotected and tooOld target stations a
                     let sc = sm.copy()
                     if unprotected_on.get() {
                       sc["unprotected"] = Json::boolean(true)
-                      sc["tooOld"] = Json::boolean(true)
+                      sc["canProtect"] = Json::boolean(true)
                     } else {
                       sc.remove("unprotected") |> ignore
-                      sc.remove("tooOld") |> ignore
+                      sc.remove("canProtect") |> ignore
                     }
                     Json::object(sc)
                   }
@@ -3448,6 +3449,14 @@ test "account sharing settings annotate unprotected and tooOld target stations a
           r
         }
       },
+      call: fn(name, params, done) {
+        rpcs.push((name, params))
+        if name == "lock.joinStation" {
+          done(Ok(Json::object({})))
+        } else {
+          (s.call)(name, params, done)
+        }
+      },
     }
   })
   t.run_for(@ui.move_most_ms)
@@ -3455,18 +3464,24 @@ test "account sharing settings annotate unprotected and tooOld target stations a
   assert_true(t.find("未受保护，暂无法接收分享") is Some(_), msg="detail row notes unprotected target station")
   assert_eq(t.audit(), [], msg="detail page audit: " + t.audit().join("; "))
 
-  // Open 可用的 station dialog -> target station row explicitly explains outdated + unprotected
+  // Open 可用的 station dialog -> target station row shows 1-click 保护 button; clicking it protects in place
   t.click(Link, label="可用的 station")
   presented_in(t)
   assert_true(
-    t.find(@sf.t("web-pages.profiles.share.stationUnprotectedTooOld")) is Some(_),
-    msg="pick_stations marks outdated unprotected target station",
+    t.find(@sf.t("web-pages.profiles.share.stationUnprotected")) is Some(_),
+    msg="pick_stations marks unprotected target station",
   )
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is Some(_), msg="pick_stations shows 1-click protect button")
   assert_eq(t.audit(), [], msg="pick_stations dialog audit: " + t.audit().join("; "))
+  t.click(Button, label=@sf.t("web-pages.security.join"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(rpcs.iter().any(fn(c) { c.0 == "lock.joinStation" }), msg="1-click protect called lock.joinStation inside share dialog")
+  assert_true(t.query(Button, label=@sf.t("web-pages.security.join")) is None, msg="protect button disappears in place once protected")
+  assert_eq(t.audit(), [], msg="pick_stations post-protect audit: " + t.audit().join("; "))
   t.click(Button, label="取消")
   t.run_for(@motion.presence_out_ms)
 
-  // Once target station is protected, warning disappears
+  // Once target station is protected, detail row warning disappears
   unprotected_on.set(false)
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("未受保护，暂无法接收分享") is None, msg="warning clears once target station is protected")

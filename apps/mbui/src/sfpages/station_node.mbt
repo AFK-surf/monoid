@@ -349,6 +349,7 @@ fn station_view_node(
           fn() { text(top(), "id") },
           fn() { text(top(), "name") },
           fn() { field(top(), "safeModeBlock") },
+          on_station_page=true,
         )
       "parts" => station_parts_node(b, chosen, press)
       "diag" => station_diag_node(b, core, address, fn() { local_stopped_in(address, host.get()) })
