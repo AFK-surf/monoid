@@ -2017,6 +2017,8 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
+	hiddenWorkspaces?: Record<string, boolean>;
 	/**
 	 * Workspaces other than the one in view kept linked from this device: `off` (only the workspaces the apps
 	 * show are linked, the others when switched to), or none for on.

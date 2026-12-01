@@ -67,7 +67,7 @@ fn pair_asked(platform? : Int = 2, wide? : Bool = false, rest? : Bool = true) ->
 /// Where the words `words` are drawn under `under` (the panel's, where the page shows them too, higher up): their left,
 /// top, width and height.
 fn pair_word(t : @ui.Tester, words : String, under? : Double = -1.0) -> (Double, Double, Double, Double) {
-  match t.words().iter().find_first(fn(w) { w.0 == words && w.2 > under }) {
+  match t.words_said().iter().find_first(fn(w) { w.0 == words && w.2 > under }) {
     Some(w) => (w.1, w.2, w.3, w.4)
     None => @halt.saying("\{words} is not drawn under \{under}")
   }
