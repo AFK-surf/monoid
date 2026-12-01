@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
-| [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.46 |
 | [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
 | [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
-| [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.85 |
