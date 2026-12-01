@@ -333,6 +333,18 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
 /// `Queued`/`Running`/`Stopping`, has uncollected `pending_results`, OR has a live in-progress
 /// sync (`remote.has_live_sync`). When `for_sync_begin=true`, allows `sync.begin` to reach
 /// `begin_mirror_sync` so an abandoned unstarted sync can be cleanly taken over (Opus M1).
+fn require_peer_session_and_key(params : form::Json) -> Result[(String, String), String] {
+  let session = match require_peer_session_form(params) {
+    Ok(s) => s
+    Err(e) => return Err(e)
+  }
+  let key = match require_peer_key_form(params) {
+    Ok(k) => k
+    Err(e) => return Err(e)
+  }
+  Ok((session, key))
+}
+
 pub fn refuse_mirror_busy(
   remote : station_jobs::RemoteManager,
   ws : String,
@@ -481,12 +493,8 @@ pub fn handle_whole_core_task_rpc(
     }
   }
   if method == "task.start" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     let needs_sync = form_param_bool(params, "syncing", fallback=false)
@@ -558,12 +566,8 @@ pub fn handle_whole_core_task_rpc(
     return Some(Ok(form::Json::Obj([("tasks", form::Json::Arr(arr))])))
   }
   if method == "task.get" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     match core.remote.get_scoped(workspace, peer_station, session, key) {
@@ -688,12 +692,8 @@ pub fn handle_whole_core_task_rpc(
     }
   }
   if method == "task.log" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     let lines = form_param_int(params, "lines", station_jobs::JOB_LOG_LINES_DEFAULT)
@@ -715,12 +715,8 @@ pub fn handle_whole_core_task_rpc(
     }
   }
   if method == "task.stop" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     match core.remote.stop_scoped(workspace, peer_station, session, key, eff_now) {
@@ -734,12 +730,8 @@ pub fn handle_whole_core_task_rpc(
     }
   }
   if method == "task.release" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     match core.remote.release_scoped(workspace, peer_station, session, key) {
@@ -754,12 +746,8 @@ pub fn handle_whole_core_task_rpc(
     }
   }
   if method == "task.files" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     let rec = match core.remote.get_scoped(workspace, peer_station, session, key) {
@@ -808,12 +796,8 @@ pub fn handle_whole_core_task_rpc(
     ])))
   }
   if method == "task.collected" {
-    let session = match require_peer_session_form(params) {
-      Ok(s) => s
-      Err(e) => return Some(Err(e))
-    }
-    let key = match require_peer_key_form(params) {
-      Ok(k) => k
+    let (session, key) = match require_peer_session_and_key(params) {
+      Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     let rec = match core.remote.get_scoped(workspace, peer_station, session, key) {

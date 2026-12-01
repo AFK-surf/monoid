@@ -17,6 +17,71 @@ pub fn members_of(
   sql_db::members_of(db, anchor, limit=limit)
 }
 
+/// 1:1 with Node `activeConversationMembers` (`station/src/store/conversations.ts:416`):
+/// members of conversation `anchor` that have not left their birth thread (`left_at IS NULL`);
+/// anchor is ordered first when present, and falls back to `[fallback]` if all have left.
+pub fn active_conversation_members(
+  db : sql_db::Db,
+  anchor : String,
+  fallback : String,
+) -> Result[Array[String], sql_db::SqlError] {
+  let members = match members_of(db, anchor) {
+    Ok(ms) => ms
+    Err(e) => return Err(e)
+  }
+  let active : Array[String] = []
+  for i in 0..<members.length() {
+    let m = members[i]
+    let is_thread_scope = match db.first("SELECT scope FROM sessions WHERE key = ?1", [base_codec::json_str(m)]) {
+      Ok(Some(r)) => match r.get("scope") {
+        Some(base_codec::Json::Str(sc)) => sc == "thread"
+        _ => false
+      }
+      _ => false
+    }
+    if is_thread_scope {
+      match station_conv::split_session_thread(m) {
+        Some((ch, ts)) => match db.all(
+          "SELECT ts.left_at FROM threads t INDEXED BY threads_at JOIN thread_sessions ts ON ts.thread = t.id AND ts.session = ?1 WHERE t.channel = ?2 AND t.thread_ts = ?3 LIMIT 8",
+          [base_codec::json_str(m), base_codec::json_str(ch), base_codec::json_str(ts)],
+        ) {
+          Ok(rows) if rows.length() > 0 => {
+            let mut all_left = true
+            for j in 0..<rows.length() {
+              match rows[j].get("left_at") {
+                Some(base_codec::Json::Null) | None => {
+                  all_left = false
+                  break
+                }
+                _ => ()
+              }
+            }
+            if all_left {
+              continue
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+    active.push(m)
+  }
+  if active.length() == 0 {
+    return Ok([fallback])
+  }
+  if active.contains(anchor) {
+    let ordered : Array[String] = [anchor]
+    for i in 0..<active.length() {
+      if active[i] != anchor {
+        ordered.push(active[i])
+      }
+    }
+    return Ok(ordered)
+  }
+  Ok(active)
+}
+
 pub fn settle_conversation_in_tx(
   db : sql_db::Db,
   thread_id : Int64,
