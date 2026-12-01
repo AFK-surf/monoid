@@ -954,7 +954,7 @@ pub fn ReplicaPlannedQueue::next_item(self : ReplicaPlannedQueue) -> Option[Repl
 
 fn replica_stat_file_size_os(path : String) -> Option[Int64] {
   match station_sys::lstat_raw(path) {
-    Some(raw_st) => w17e4d_parse_lstat_file_size(raw_st)
+    Some(raw_st) => upd_restore_parse_lstat_file_size(raw_st)
     None => None
   }
 }
@@ -1096,7 +1096,7 @@ pub fn ReplicaBulkWorker::run_with(
   }
   // An S3 target's listed files (`ftag:<fileTag>` in `uploaded`) are matched by the tag its key gives a hash.
   let file_tag : Option[(String) -> String] = match base_codec::json_get(req_j, "fileTagKey") {
-    Some(base_codec::Json::Str(hex)) => match w17e4d_hex_to_bytes32(hex) {
+    Some(base_codec::Json::Str(hex)) => match upd_restore_hex_to_bytes32(hex) {
       Some(tag_key) => Some(fn(h : String) -> String { station_replica::s3_file_tag(tag_key, h) })
       None => return station_pool::Done::failed(job.id, "invalid fileTagKey in replica plan args")
     }
@@ -3794,7 +3794,7 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       if !st.replica_runner.try_claim_target(ws, tkey, head_key, false, now_ms) {
         continue
       }
-      let enc_key = match w17e4d_hex_to_bytes32(target.encryption_key) {
+      let enc_key = match upd_restore_hex_to_bytes32(target.encryption_key) {
         Some(k) => k
         None => {
           st.replica_runner.complete_target_err(ws, tkey, "invalid S3 encryption key", now_ms)

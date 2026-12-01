@@ -307,7 +307,7 @@ pub fn sql_db_vault_port(db : sql_db::Db) -> VaultDbPort {
   }
 }
 
-/// Pure-Pion `VaultStore` with pluggable SQLite (`VaultStore::new`) or in-memory (`VaultStore::in_memory`) storage.
+/// Pure-Pion `VaultStore` backed by SQLite (`VaultStore::new` / `VaultStore::new_with_port`).
 pub struct VaultStore {
   db : Option[VaultDbPort]
   mem : Option[MemVaultData]
@@ -323,10 +323,6 @@ pub fn VaultStore::new_with_port(port : VaultDbPort) -> Result[VaultStore, Strin
 
 pub fn VaultStore::new(db : sql_db::Db) -> Result[VaultStore, String] {
   VaultStore::new_with_port(sql_db_vault_port(db))
-}
-
-pub fn VaultStore::in_memory() -> VaultStore {
-  VaultStore::{ db: None, mem: Some(MemVaultData::new()), ver: 0L }
 }
 
 pub fn VaultStore::version(self : VaultStore) -> Int64 {

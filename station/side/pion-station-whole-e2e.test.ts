@@ -3040,13 +3040,7 @@ setInterval(() => {}, 60000);
   await until("r7 zero orphan runner after SIGTERM", () => !isAlive(liveRunnerPid), 10_000);
 });
 
-test("W17C2.14: --smoke-vault-sqlite + live Admin/1 Vault HTTP routes, unified ConfigFile settings (mcpServers/updates), and workspaces", { skip: process.platform === "win32" }, async () => {
-  const smokeRes = spawnSync(bin, ["--smoke-vault-sqlite"], { encoding: "utf8", timeout: 15_000 });
-  assert.equal(smokeRes.status, 0, `--smoke-vault-sqlite failed: ${smokeRes.stderr}`);
-  const smokeJson = JSON.parse(smokeRes.stdout.trim());
-  assert.equal(smokeJson.ok, true);
-  assert.equal(smokeJson.sqlite_vault, true);
-
+test("W17C2.14: live Admin/1 Vault HTTP routes, unified ConfigFile settings (mcpServers/updates), and workspaces", { skip: process.platform === "win32" }, async () => {
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const base = mkdtempSync(join(tmpdir(), "stillfail-w17c2-e2e-"));
@@ -3367,12 +3361,6 @@ CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);`);
 test("Wave 17E-1: Vault MCP 8 tools + real proxy/file/env secret_run + non-blocking GET /status", async () => {
   const bin = resolvePionBinary();
   assert.ok(existsSync(bin), `missing built binary: ${bin}`);
-
-  const smokeRes = spawnSync(bin, ["--smoke-vault-sqlite"], { encoding: "utf8", timeout: 15_000 });
-  assert.equal(smokeRes.status, 0, `--smoke-vault-sqlite failed: ${smokeRes.stderr}`);
-  const smokeJson = JSON.parse(smokeRes.stdout.trim());
-  assert.equal(smokeJson.ok, true);
-  assert.equal(smokeJson.sqlite_vault_mcp, true);
 
   const addon = resolveMeshAddon();
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();

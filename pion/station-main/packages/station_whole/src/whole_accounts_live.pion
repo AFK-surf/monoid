@@ -1772,35 +1772,6 @@ pub struct AccountsStorePort {
   pub read_pace_rows : (Int64, Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow])
 }
 
-pub fn AccountsStorePort::in_memory() -> AccountsStorePort {
-  let quotas : Map[String, base_codec::Json] = Map::new()
-  let hours : Map[String, (String, Int64, Int64, base_codec::Json)] = Map::new()
-  AccountsStorePort::{
-    save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
-      quotas.set(pid, q)
-      let hw = extract_hour_windows(q)
-      if hw.length() > 0 {
-        let hr = now_ms / ACCOUNTS_HOUR_MS
-        hours.set(pid + ":" + hr.to_string(), (pid, hr, now_ms, base_codec::json_arr(hw)))
-      }
-      Ok(())
-    },
-    load_quota: fn(pid : String) -> Option[base_codec::Json] { quotas.get(pid) },
-    load_all_quotas: fn() -> Map[String, base_codec::Json] { quotas },
-    read_pace_rows: fn(from_hour : Int64, _from_speed_quarter : Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow]) {
-      let qout : Array[(String, Int64, Int64, base_codec::Json)] = []
-      let ks = hours.keys()
-      for i in 0..<ks.length() {
-        match hours.get(ks[i]) {
-          Some((pid, hr, at_v, wj)) if hr >= from_hour => qout.push((pid, hr, at_v, wj))
-          _ => ()
-        }
-      }
-      (qout, [], [])
-    },
-  }
-}
-
 pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   AccountsStorePort::{
     save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {

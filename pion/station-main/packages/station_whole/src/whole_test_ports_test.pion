@@ -1,0 +1,1173 @@
+// Test-only in-memory port implementations moved out of production `station_whole` files.
+
+import "base_codec"
+import "form"
+import "js_json"
+import "lock"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_drivers"
+import "station_jobs"
+import "station_ops"
+import "station_sessions"
+import "station_vault"
+import "vault"
+
+// --- mem_job_fs_port ---
+/// Pure in-memory `station_jobs::FsPort` for deterministic unit tests without disk side effects.
+pub fn mem_job_fs_port(now_ms : () -> Int64) -> station_jobs::FsPort {
+  let files : Map[String, Bytes] = Map::new()
+  station_jobs::FsPort::{
+    sep: "/",
+    lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{
+          kind: "file",
+          size: b.length().to_int64(),
+          mtime_ms: now_ms(),
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    lstat_err: None,
+    stat: fn(p : String) -> Option[station_jobs::FsStat] {
+      match files.get(p) {
+        Some(b) => Some(station_jobs::FsStat::{
+          kind: "file",
+          size: b.length().to_int64(),
+          mtime_ms: now_ms(),
+          mode: 384,
+          executable: false,
+          dev: 0L,
+          ino: 0L,
+        })
+        None => None
+      }
+    },
+    read_dir: fn(dir : String) -> Option[Array[String]] {
+      let prefix = if dir.ends_with("/") { dir } else { dir + "/" }
+      let plen = prefix.to_bytes().length()
+      let out : Array[String] = []
+      let seen : Map[String, Bool] = Map::new()
+      let ks = files.keys()
+      for i in 0..<ks.length() {
+        let k = ks[i]
+        if k.starts_with(prefix) {
+          let kb = k.to_bytes()
+          let mut end = kb.length()
+          for j in plen..<kb.length() {
+            if kb[j] == 47.to_byte() {
+              end = j
+              break
+            }
+          }
+          if end > plen {
+            let name_b = Bytes::new(end - plen)
+            for j in plen..<end {
+              name_b[j - plen] = kb[j]
+            }
+            let name = name_b.to_string()
+            if !seen.contains(name) {
+              seen.set(name, true)
+              out.push(name)
+            }
+          }
+        }
+      }
+      Some(out)
+    },
+    read_file: fn(p : String) -> Option[String] {
+      match files.get(p) {
+        Some(b) => Some(b.to_string())
+        None => None
+      }
+    },
+    read_bytes: fn(p : String) -> Option[Bytes] { files.get(p) },
+    read_range: fn(p : String, off : Int64, len : Int64) -> Option[Bytes] {
+      match files.get(p) {
+        Some(b) => {
+          let start = if off < 0L { 0 } else if off.to_int() > b.length() { b.length() } else { off.to_int() }
+          let avail = b.length() - start
+          let take = if len.to_int() < avail { len.to_int() } else { avail }
+          let out = Bytes::new(take)
+          for i in 0..<take {
+            out[i] = b[start + i]
+          }
+          Some(out)
+        }
+        None => None
+      }
+    },
+    write_file: fn(p : String, s : String) -> Bool {
+      files.set(p, s.to_bytes())
+      true
+    },
+    write_bytes: fn(p : String, b : Bytes) -> Bool {
+      files.set(p, b)
+      true
+    },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, append : Bool) -> Bool {
+      if append {
+        match files.get(p) {
+          Some(prev) => {
+            let merged = Bytes::new(prev.length() + b.length())
+            for i in 0..<prev.length() {
+              merged[i] = prev[i]
+            }
+            for i in 0..<b.length() {
+              merged[prev.length() + i] = b[i]
+            }
+            files.set(p, merged)
+          }
+          None => files.set(p, b)
+        }
+      } else {
+        files.set(p, b)
+      }
+      true
+    },
+    append_file: fn(p : String, s : String) -> Bool {
+      let prev = match files.get(p) {
+        Some(b) => b.to_string()
+        None => ""
+      }
+      files.set(p, (prev + s).to_bytes())
+      true
+    },
+    truncate_in_place: fn(p : String) -> Bool {
+      files.set(p, Bytes::new(0))
+      true
+    },
+    rename: fn(a : String, b : String) -> Bool {
+      match files.get(a) {
+        Some(v) => {
+          files.set(b, v)
+          let _ = files.remove(a)
+          true
+        }
+        None => false
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      let _ = files.remove(p)
+      true
+    },
+    rmdir: fn(_p : String) -> Bool { true },
+    remove_dir_all: fn(_p : String) -> Bool { true },
+    mkdir_p: fn(_p : String) -> Bool { true },
+    readlink: fn(_p : String) -> Option[String] { None },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    chmod: fn(_p : String, _m : Int) -> Bool { true },
+    clone_file: None,
+    exists: fn(p : String) -> Bool { files.get(p).is_some() },
+    now_ms: now_ms,
+  }
+}
+
+// --- AccountsStorePort::in_memory ---
+pub fn AccountsStorePort::in_memory() -> AccountsStorePort {
+  let quotas : Map[String, base_codec::Json] = Map::new()
+  let hours : Map[String, (String, Int64, Int64, base_codec::Json)] = Map::new()
+  AccountsStorePort::{
+    save_quota: fn(pid : String, q : base_codec::Json, now_ms : Int64) -> Result[Unit, String] {
+      quotas.set(pid, q)
+      let hw = extract_hour_windows(q)
+      if hw.length() > 0 {
+        let hr = now_ms / ACCOUNTS_HOUR_MS
+        hours.set(pid + ":" + hr.to_string(), (pid, hr, now_ms, base_codec::json_arr(hw)))
+      }
+      Ok(())
+    },
+    load_quota: fn(pid : String) -> Option[base_codec::Json] { quotas.get(pid) },
+    load_all_quotas: fn() -> Map[String, base_codec::Json] { quotas },
+    read_pace_rows: fn(from_hour : Int64, _from_speed_quarter : Int64) -> (Array[(String, Int64, Int64, base_codec::Json)], Array[PaceSpendRow], Array[PaceSpeedRow]) {
+      let qout : Array[(String, Int64, Int64, base_codec::Json)] = []
+      let ks = hours.keys()
+      for i in 0..<ks.length() {
+        match hours.get(ks[i]) {
+          Some((pid, hr, at_v, wj)) if hr >= from_hour => qout.push((pid, hr, at_v, wj))
+          _ => ()
+        }
+      }
+      (qout, [], [])
+    },
+  }
+}
+
+// --- VaultPlainStorePort::in_memory ---
+pub fn VaultPlainStorePort::in_memory() -> VaultPlainStorePort {
+  let items : Map[String, base_codec::Json] = Map::new()
+  let lasts : Map[String, (String, Int64)] = Map::new()
+  let requests : Map[String, (String, String, base_codec::Json)] = Map::new()
+  VaultPlainStorePort::{
+    list_items: fn(ws : String, owner : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
+      let out : Array[base_codec::Json] = []
+      let ks = items.keys()
+      for i in 0..<ks.length() {
+        match items.get(ks[i]) {
+          Some(item) => {
+            if json_field_str(item, "ws") == Some(ws) && json_field_str(item, "owner") == Some(owner) {
+              out.push(item)
+            }
+          }
+          None => ()
+        }
+      }
+      Ok(out)
+    },
+    get_item: fn(ws : String, id : String) -> Result[Option[base_codec::Json], station_api::ApiError] {
+      Ok(items.get(ws + "\x00" + id))
+    },
+    put_item: fn(ws : String, id : String, owner : String, version : Int, item : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let kept = vp_normalize_kept(ws, id, owner, version, item)
+      items.set(ws + "\x00" + id, kept)
+      Ok(kept)
+    },
+    get_lasts: fn(ws : String, owner : String) -> Result[Option[(String, Int64)], station_api::ApiError] {
+      Ok(lasts.get(ws + "\x00" + owner))
+    },
+    set_lasts: fn(ws : String, owner : String, l : String, at : Int64) -> Result[Unit, station_api::ApiError] {
+      let k = ws + "\x00" + owner
+      match lasts.get(k) {
+        Some((_, prev_at)) if at < prev_at => Ok(())
+        _ => {
+          lasts.set(k, (l, at))
+          Ok(())
+        }
+      }
+    },
+    list_pending: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
+      let out : Array[base_codec::Json] = []
+      let ks = requests.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(ws + "\x00") {
+          match requests.get(ks[i]) {
+            Some((_, status, j)) if status == "pending" => out.push(j)
+            _ => ()
+          }
+        }
+      }
+      Ok(out)
+    },
+    list_decided_requests: fn(ws : String, vault_opt : Option[String], owner_opt : Option[String], cross_only : Bool) -> Result[Array[base_codec::Json], station_api::ApiError] {
+      let out : Array[base_codec::Json] = []
+      let ks = requests.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(ws + "\x00") {
+          match requests.get(ks[i]) {
+            Some((_, status, j)) if status == "granted" || status == "denied" => {
+              let mut keep = true
+              match vault_opt {
+                Some(v) => if json_field_str(j, "vault") != Some(v) { keep = false }
+                None => ()
+              }
+              match owner_opt {
+                Some(o) => {
+                  let ro = match json_field_str(j, "owner") { Some(s) => admin_ascii_lower(s), None => "" }
+                  if ro != admin_ascii_lower(o) { keep = false }
+                }
+                None => ()
+              }
+              if cross_only {
+                match base_codec::json_get(j, "cross") {
+                  Some(base_codec::Json::Obj(_)) => ()
+                  _ => keep = false
+                }
+              }
+              if keep {
+                out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      Ok(out)
+    },
+    seed_request_for_test: fn(ws : String, id : String, session : String, status : String, body : base_codec::Json) -> Unit {
+      requests.set(ws + "\x00" + id, (session, status, body))
+    },
+  }
+}
+
+// --- WholeApiRuntimePort::in_memory ---
+pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
+  let stars_mem : Map[String, base_codec::Json] = Map::new()
+  let progress_mem : Map[String, base_codec::Json] = Map::new()
+  let pp_mem : Map[String, base_codec::Json] = Map::new()
+  let drafts_mem : Map[String, base_codec::Json] = Map::new()
+  let widgets_mem : Map[String, base_codec::Json] = Map::new()
+  let policy_mem : Map[String, String] = Map::new()
+  let closed_cards_mem : Map[String, Bool] = Map::new()
+  let reads_mem : Map[String, Int64] = Map::new()
+  let hidden_mem : Map[String, Bool] = Map::new()
+  let muted_mem : Map[String, Bool] = Map::new()
+  let kept_mem : Map[String, Bool] = Map::new()
+  let dismissed_mem : Map[String, Int64] = Map::new()
+  let pins_mem : Map[String, Int64] = Map::new()
+  let thread_sessions_mem : Map[String, Bool] = Map::new()
+  let rng_counter : Array[Int] = [1]
+  let vp = VaultPlainStorePort::in_memory()
+  let vd = VaultDecisionsPort::in_memory(vp)
+  WholeApiRuntimePort::{
+    os_name: fn() -> String { "linux" },
+    random_hex: fn(_n : Int) -> String {
+      let c = rng_counter[0]
+      rng_counter[0] = c + 1
+      "deadbeef" + c.to_string()
+    },
+    random_hex_checked: fn(n : Int) -> Result[String, String] {
+      let c = rng_counter[0]
+      rng_counter[0] = c + 1
+      let hex_digits = "0123456789abcdef"
+      let sb = StringBuilder::new()
+      let target = n * 2
+      for i in 0..<target {
+        let idx = (c * 7 + i * 5 + 3) % 16
+        sb.write_string(hex_digits.slice(idx, idx + 1))
+      }
+      Ok(sb.to_string())
+    },
+    machine_stats: fn() -> base_codec::Json { base_codec::json_obj([]) },
+    process_usage: fn() -> base_codec::Json { base_codec::json_obj([]) },
+    running_on_runtime: fn(_rt : String) -> Int { 0 },
+    changed_threads: fn(_ws : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("total", base_codec::json_int(0)), ("changed", base_codec::json_arr([]))]))
+    },
+    changed_sessions: fn(_ws : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("changed", base_codec::json_arr([]))]))
+    },
+    thread_letters: fn(_tid : Int64) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("letters", base_codec::json_arr([]))]))
+    },
+    session_exists_info: fn(_key : String) -> Result[Option[(String, Bool)], station_api::ApiError] {
+      Ok(Some(("claude", false)))
+    },
+    project_rename: fn(_ws : String, _action : String, _from : String, _to : String, _now : Int64) -> Result[Unit, station_api::ApiError] {
+      Ok(())
+    },
+    handed_stations: fn() -> Array[String] { [] },
+    create_thread_session: fn(_k : String, _t : Option[String], _rt : String, _m : Option[String], _e : String, _ws : String, _now : Int64) -> Result[Int64, String] {
+      Ok(1L)
+    },
+    archive_session: fn(_k : String, _e : String, _now : Int64) -> Result[Unit, String] { Ok(()) },
+    unarchive_session: fn(_k : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
+    update_session_field: fn(_k : String, _col : String, _v : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
+    archive_thread: fn(_tid : Int64, _arch : Bool, _now : Int64) -> Result[Unit, station_api::ApiError] { Ok(()) },
+    set_thread_title: fn(_tid : Int64, _title : String) -> Unit { () },
+    read_adopted_output: fn(_key : String) -> Array[String] { [] },
+    get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match stars_mem.get(ws + "|" + sub) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_arr([]))
+      }
+    },
+    put_stars: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      stars_mem.set(ws + "|" + sub, v)
+      Ok(())
+    },
+    get_progress: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match progress_mem.get(ws + "|" + sub) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_obj([]))
+      }
+    },
+    put_progress: fn(ws : String, sub : String, _email : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      progress_mem.set(ws + "|" + sub, v)
+      Ok(())
+    },
+    get_preset_projects: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match pp_mem.get(ws + "|" + sub) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_arr([]))
+      }
+    },
+    put_preset_projects: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      pp_mem.set(ws + "|" + sub, v)
+      Ok(())
+    },
+    get_board_drafts: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match drafts_mem.get(ws + "|" + sub) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_arr([]))
+      }
+    },
+    put_board_drafts: fn(ws : String, sub : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      drafts_mem.set(ws + "|" + sub, v)
+      Ok(())
+    },
+    get_widget_state: fn(key : String, path : String) -> Result[base_codec::Json, station_api::ApiError] {
+      match widgets_mem.get(key + "|" + path) {
+        Some(v) => Ok(v)
+        None => Ok(base_codec::json_obj([]))
+      }
+    },
+    put_widget_state: fn(key : String, path : String, v : base_codec::Json, _now : Int64) -> Result[Unit, station_api::ApiError] {
+      widgets_mem.set(key + "|" + path, v)
+      Ok(())
+    },
+    put_archive_policy: fn(ws_opt : Option[String], policy : String, _author : String, _summary : String, _now : Int64) -> Result[Unit, station_api::ApiError] {
+      let k = match ws_opt { Some(w) => w, None => "__home__" }
+      policy_mem.set(k, policy)
+      Ok(())
+    },
+    get_entry_card: fn(_tid : Int64, _n : Int64) -> Result[Option[(String, Option[base_codec::Json])], station_api::ApiError] {
+      Ok(Some(("", None)))
+    },
+    close_card_atomic: fn(tid : Int64, n : Int64, _viewer : String, _option : String, _now : Int64) -> Result[(Bool, Option[String]), station_api::ApiError] {
+      let k = tid.to_string() + ":" + n.to_string()
+      if closed_cards_mem.get(k).is_some() {
+        return Ok((true, None))
+      }
+      closed_cards_mem.set(k, true)
+      Ok((true, None))
+    },
+    enqueue_password_card_outcome: fn(_tid : Int64, _ts : String, _agent : String, _outcome : String) -> Result[Unit, station_api::ApiError] {
+      Ok(())
+    },
+    set_read: fn(viewer : String, tid : Int64, n : Int64, _now : Int64) -> Result[Int64, station_api::ApiError] {
+      let k = viewer + "|" + tid.to_string()
+      let cur = match reads_mem.get(k) { Some(v) => v, None => 0L }
+      let next = if n > cur { n } else { cur }
+      reads_mem.set(k, next)
+      Ok(next)
+    },
+    set_chat_hidden: fn(viewer : String, tid : Int64, hidden : Bool) -> Result[Unit, station_api::ApiError] {
+      let k = viewer + "|" + tid.to_string()
+      if hidden { hidden_mem.set(k, true) } else { hidden_mem.remove(k) }
+      Ok(())
+    },
+    set_chat_muted: fn(viewer : String, tid : Int64, muted : Bool) -> Result[Unit, station_api::ApiError] {
+      let k = viewer + "|" + tid.to_string()
+      if muted { muted_mem.set(k, true) } else { muted_mem.remove(k) }
+      Ok(())
+    },
+    set_chat_kept: fn(viewer : String, tid : Int64, kept : Bool) -> Result[Unit, station_api::ApiError] {
+      let k = viewer + "|" + tid.to_string()
+      if kept { kept_mem.set(k, true) } else { kept_mem.remove(k) }
+      Ok(())
+    },
+    entry_dismissable: fn(_tid : Int64, n : Int64) -> Result[Bool, station_api::ApiError] {
+      Ok(n >= 1L)
+    },
+    dismiss_card: fn(viewer : String, tid : Int64, n : Int64, now_ms : Int64) -> Result[Unit, station_api::ApiError] {
+      dismissed_mem.set(viewer + "|" + tid.to_string() + "|" + n.to_string(), now_ms)
+      Ok(())
+    },
+    set_pin: fn(viewer : String, key : String, pinned : Bool, now_ms : Int64) -> Result[(String, Option[Int64]), station_api::ApiError] {
+      let k = viewer + "|" + key
+      if pinned {
+        match pins_mem.get(k) {
+          Some(at) => Ok((key, Some(at)))
+          None => {
+            pins_mem.set(k, now_ms)
+            Ok((key, Some(now_ms)))
+          }
+        }
+      } else {
+        pins_mem.remove(k)
+        Ok((key, None))
+      }
+    },
+    add_session_to_thread: fn(tid : Int64, key : String, _now : Int64) -> Result[Unit, station_api::ApiError] {
+      thread_sessions_mem.set(tid.to_string() + "|" + key, true)
+      Ok(())
+    },
+    thread_surface: fn(_tid : Int64) -> Result[Option[String], station_api::ApiError] {
+      Ok(Some(station_store::STILLFAIL_SURFACE))
+    },
+    vault_plain: vp,
+    readops: ReadOpsPort::in_memory(),
+    vault_decisions: vd,
+    accounts_store: AccountsStorePort::in_memory(),
+  }
+}
+
+// --- ReadOpsPort::in_memory ---
+pub fn ReadOpsPort::in_memory(
+  transfers_override : Option[station_screens::TransfersManager] = None,
+) -> ReadOpsPort {
+  let transfers = match transfers_override {
+    Some(t) => t
+    None => station_screens::TransfersManager::new(fn(n : Int) -> Bytes {
+      let b = Bytes::new(n)
+      for i in 0..<n { b[i] = ((i * 37 + 11) % 251 + 1).to_byte() }
+      b
+    })
+  }
+  ReadOpsPort::{
+    read_memory: fn(viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+      let path = if viewer.home { "/tmp/w17c3a/agent/MEMORY.md" } else { "/tmp/w17c3a/agent/workspaces/" + viewer.workspace + "/MEMORY.md" }
+      Ok(base_codec::json_obj([
+        ("global", base_codec::json_obj([("path", base_codec::json_str(path)), ("text", base_codec::json_str(""))])),
+        ("skills", base_codec::json_arr([])),
+      ]))
+    },
+    read_usage: fn(_req : station_api::ApiRequest, reading : Bool) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([
+        ("reading", base_codec::json_bool(reading)),
+        ("days", base_codec::json_arr([])),
+        ("totals", base_codec::json_obj([("calls", base_codec::json_int(0))])),
+      ]))
+    },
+    read_usage_calls: fn(_req : station_api::ApiRequest, _session : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("rows", base_codec::json_arr([])), ("next", base_codec::json_null())]))
+    },
+    read_usage_workload: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([
+        ("from", base_codec::json_int(0)),
+        ("to", base_codec::json_int(900000)),
+        ("stepMs", base_codec::json_int(900000)),
+        ("asOf", base_codec::json_int(0)),
+        ("cpus", base_codec::json_int(0)),
+        ("memTotalKib", base_codec::json_int(0)),
+        ("hostSince", base_codec::json_null()),
+        ("standingCount", base_codec::json_int(0)),
+        ("buckets", base_codec::json_arr([])),
+      ]))
+    },
+    read_machine_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("sessions", base_codec::json_arr([]))]))
+    },
+    read_machine_session: fn(_req : station_api::ApiRequest, _rt : String, id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Err(station_api::ApiError::new(404, "No such local session: " + id))
+    },
+    read_session_timeline: fn(_req : station_api::ApiRequest, _key : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("start", base_codec::json_int(0)), ("entries", base_codec::json_arr([])), ("e" + "nd", base_codec::json_int(0))]))
+    },
+    resolve_session_place: fn(_req : station_api::ApiRequest, _key : String, rel : String) -> Result[SessionPlaceInfo, station_api::ApiError] {
+      if ro_has_traversal_or_ctrl(rel) {
+        return Err(station_api::ApiError::new(400, "invalid path"))
+      }
+      let p = if rel.starts_with("/") { rel } else { "/tmp/w17c3a/sessions/" + rel }
+      Ok(SessionPlaceInfo::{
+        path: p,
+        name: nodepath::basename("/", p),
+        dir: false,
+        size: 0L,
+        mtime: 0L,
+        content_type: ro_mime_of(p),
+      })
+    },
+    session_workspace: fn(key : String) -> Result[Option[SessionWorkspaceInfo], station_api::ApiError] {
+      Ok(Some(SessionWorkspaceInfo::{
+        workspace: "/tmp/w17c3a/sessions/" + key + "/workspace",
+        runtime: "claude",
+        cwd: None,
+        archived: false,
+        running: false,
+      }))
+    },
+    resource_snapshot: fn() -> base_codec::Json {
+      base_codec::json_obj([
+        ("at", base_codec::json_null()),
+        ("everyMs", base_codec::json_int(5000)),
+        ("counted", base_codec::json_bool(true)),
+        ("net", base_codec::json_bool(false)),
+        ("disk", base_codec::json_bool(false)),
+        ("total", base_codec::json_obj([
+          ("cpu", base_codec::json_num(0.0)),
+          ("memory", base_codec::json_int(0)),
+          ("netIn", base_codec::json_int(0)),
+          ("netOut", base_codec::json_int(0)),
+          ("diskRead", base_codec::json_int(0)),
+          ("diskWrite", base_codec::json_int(0)),
+        ])),
+        ("groups", base_codec::json_arr([])),
+        ("history", base_codec::json_arr([])),
+      ])
+    },
+    resource_chats: fn(_sessions : Array[String], _ws : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([]))
+    },
+    end_session_process: fn(_pid : Int, _session : String, _now : Int64) -> Result[String, station_api::ApiError] {
+      Err(station_api::ApiError::new(409, "process is not a tracked process for this session"))
+    },
+    list_project_rename_events: fn(_ws : String) -> Array[ProjectRenameEventRec] { [] },
+    write_file_atomic: fn(_path : String, _data : Bytes) -> Result[Unit, String] { Ok(()) },
+    transfers: transfers,
+    put_aside_draft_files: fn(_ws : String, _sub : String, _ids : Array[String]) -> Unit { () },
+    read_archived_upload: fn(_room : String, _rel : String) -> Option[Bytes] { None },
+    read_chats: fn(req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      if req.param("marks") == Some("1") {
+        return Ok(base_codec::json_obj([
+          ("reads", base_codec::json_obj([])),
+          ("dismissed", base_codec::json_obj([])),
+          ("kept", base_codec::json_obj([])),
+          ("hidden", base_codec::json_obj([])),
+          ("muted", base_codec::json_obj([])),
+          ("pins", base_codec::json_obj([])),
+        ]))
+      }
+      Ok(base_codec::json_arr([]))
+    },
+    read_thread_entries: fn(_req : station_api::ApiRequest, _id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("last", base_codec::json_int(0)), ("entries", base_codec::json_arr([]))]))
+    },
+    read_thread_letters: fn(_req : station_api::ApiRequest, _id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("last", base_codec::json_int(0)), ("letters", base_codec::json_arr([]))]))
+    },
+    read_sessions: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_session: fn(_req : station_api::ApiRequest, key : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Err(station_api::ApiError::new(404, "unknown session " + key))
+    },
+    read_threads: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_thread: fn(_req : station_api::ApiRequest, id : String) -> Result[base_codec::Json, station_api::ApiError] {
+      Err(station_api::ApiError::new(404, "unknown thread " + id))
+    },
+    read_open_jobs: fn(_req : station_api::ApiRequest) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_arr([]))
+    },
+    read_changed: fn(_op : String, _req : station_api::ApiRequest, body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      match base_codec::json_get(body, "held") {
+        Some(base_codec::Json::Obj(_)) => Ok(base_codec::json_obj([("order", base_codec::json_arr([])), ("rows", base_codec::json_arr([]))]))
+        _ => Err(station_api::ApiError::new(400, "held: each held row's digest by its id"))
+      }
+    },
+    record_client_key: fn(_session_key : String, _client_key : String, _now_ms : Int64) -> Unit { () },
+  }
+}
+
+// --- VaultDecisionsPort::in_memory ---
+pub fn VaultDecisionsPort::in_memory(vault_plain : VaultPlainStorePort) -> VaultDecisionsPort {
+  let requests : Map[String, VaultRequestRow] = Map::new()
+  let ended_sessions : Map[String, Bool] = Map::new()
+  let boxes : Map[String, Bytes] = Map::new()
+  let unsaved : Map[String, Map[String, String]] = Map::new()
+  let cross_listings : Map[String, base_codec::Json] = Map::new()
+  let persisted_grants : Map[String, base_codec::Json] = Map::new()
+  let audits : Array[(String, base_codec::Json)] = []
+  let card_outcomes : Array[(Int64, String, String)] = []
+
+  VaultDecisionsPort::{
+    get_request: fn(ws : String, id : String) -> Result[Option[VaultRequestRow], station_api::ApiError] {
+      Ok(requests.get(vd_k2(ws, id)))
+    },
+    is_session_ended: fn(session : String) -> Result[Bool, station_api::ApiError] {
+      Ok(ended_sessions.contains(session))
+    },
+    get_box_priv: fn(req_id : String) -> Option[Bytes] {
+      boxes.get(req_id)
+    },
+    set_box_priv: fn(req_id : String, priv : Bytes) -> Unit {
+      boxes.set(req_id, priv)
+    },
+    drop_box_priv: fn(req_id : String) -> Unit {
+      boxes.remove(req_id)
+    },
+    get_unsaved_fields: fn(req_id : String) -> Option[Map[String, String]] {
+      unsaved.get(req_id)
+    },
+    set_unsaved_fields: fn(req_id : String, fields : Map[String, String]) -> Unit {
+      unsaved.set(req_id, fields)
+    },
+    drop_unsaved_fields: fn(req_id : String) -> Unit {
+      unsaved.remove(req_id)
+    },
+    get_cross_listing: fn(ws : String, session : String, item : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
+      match cross_listings.get(vd_k3(ws, session, item)) {
+        Some(j) => Ok(Some((j, base_codec::json_stringify(j))))
+        None => Ok(None)
+      }
+    },
+    get_plain_item_snapshot: fn(ws : String, id : String) -> Result[Option[(base_codec::Json, String)], station_api::ApiError] {
+      match (vault_plain.get_item)(ws, id) {
+        Ok(Some(item)) => Ok(Some((item, base_codec::json_stringify(item))))
+        Ok(None) => Ok(None)
+        Err(e) => Err(e)
+      }
+    },
+    settle_request_tx: fn(
+      ws : String,
+      id : String,
+      expected_raw : String,
+      next_status : String,
+      next_body : base_codec::Json,
+      outcome_json : base_codec::Json,
+      thread_opt : Option[Int64],
+      card_ts_opt : Option[String],
+      audit_kind : String,
+      audit_detail : String,
+      now_sec : Int64,
+      effect : VaultSettleEffect,
+    ) -> Result[Bool, station_api::ApiError] {
+      let rk = vd_k2(ws, id)
+      let cur = match requests.get(rk) {
+        Some(r) => r
+        None => return Ok(false)
+      }
+      if cur.status != "pending" || cur.raw_body != expected_raw {
+        return Ok(false)
+      }
+      if next_status == "granted" && ended_sessions.contains(cur.session) {
+        return Err(vault_err_json(409, "vault_refused", "the request is expired"))
+      }
+      match effect {
+        VaultSettleEffect::NoEffect => ()
+        VaultSettleEffect::CheckVaultAndItem(_, _, _, _) => ()
+        VaultSettleEffect::CheckVaultAndRemovedItem(_, _, _, _) => ()
+        VaultSettleEffect::CheckCrossListing(sess, item_id, exp_raw) => {
+          match cross_listings.get(vd_k3(ws, sess, item_id)) {
+            Some(entry) => {
+              if base_codec::json_stringify(entry) != exp_raw {
+                return Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat"))
+              }
+            }
+            None => return Err(vault_err_json(409, "vault_refused", "the cross-workspace secret is no longer listed for this chat"))
+          }
+        }
+        VaultSettleEffect::PutCrossListings(sess, entries, _at) => {
+          for i in 0..<entries.length() {
+            let (item_id, entry_j) = entries[i]
+            cross_listings.set(vd_k3(ws, sess, item_id), entry_j)
+          }
+        }
+        VaultSettleEffect::PutPlainGrant(item_id, exp_body, owner, item_lasts_opt, g_scope, _sess, grant_body) => {
+          match (vault_plain.get_item)(ws, item_id) {
+            Ok(Some(cur_item)) => {
+              if base_codec::json_stringify(cur_item) != exp_body {
+                return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
+              }
+            }
+            Ok(None) => return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
+            Err(e) => return Err(e)
+          }
+          let owner_lasts = match (vault_plain.get_lasts)(ws, owner) {
+            Ok(Some((l, _))) => Some(l)
+            Ok(None) => None
+            Err(e) => return Err(e)
+          }
+          let eff_lasts = match item_lasts_opt { Some(l) => Some(l), None => owner_lasts }
+          if !vd_allows_scope(eff_lasts, g_scope) {
+            let l_str = match eff_lasts { Some(s) => s, None => "chat" }
+            return Err(vault_err_json(409, "vault_refused", "the item is granted for " + l_str + " at most"))
+          }
+          persisted_grants.set(vd_k2(ws, id), grant_body)
+        }
+        VaultSettleEffect::PutPlainItemAndGrant(item_id, owner, ver, next_item, _sess, grant_body_opt, auto_scope_opt) => {
+          match (vault_plain.get_item)(ws, item_id) {
+            Ok(Some(_)) => return Err(vault_err_json(409, "vault_refused", "the item is there already"))
+            Ok(None) => ()
+            Err(e) => return Err(e)
+          }
+          match auto_scope_opt {
+            Some(ascope) => {
+              let owner_lasts = match (vault_plain.get_lasts)(ws, owner) {
+                Ok(Some((l, _))) => Some(l)
+                Ok(None) => None
+                Err(e) => return Err(e)
+              }
+              if !vd_allows_scope(owner_lasts, ascope) {
+                return Err(vault_err_json(409, "vault_refused", "plain lasts policy changed; try again"))
+              }
+            }
+            None => ()
+          }
+          match (vault_plain.put_item)(ws, item_id, owner, ver, next_item) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+          match grant_body_opt {
+            Some(gb) => persisted_grants.set(vd_k2(ws, id), gb)
+            None => ()
+          }
+        }
+        VaultSettleEffect::UpdatePlainItemCas(item_id, exp_body, owner, ver, next_item) => {
+          match (vault_plain.get_item)(ws, item_id) {
+            Ok(Some(cur_item)) => {
+              if base_codec::json_stringify(cur_item) != exp_body {
+                return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
+              }
+            }
+            Ok(None) => return Err(vault_err_json(409, "vault_refused", "the item changed; try again"))
+            Err(e) => return Err(e)
+          }
+          match (vault_plain.put_item)(ws, item_id, owner, ver, next_item) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      let next_raw = base_codec::json_stringify(next_body)
+      let updated = VaultRequestRow::{
+        ws: cur.ws,
+        id: cur.id,
+        session: cur.session,
+        status: next_status,
+        body: next_body,
+        raw_body: next_raw,
+        thread: cur.thread,
+        card_ts: cur.card_ts,
+      }
+      requests.set(rk, updated)
+      (vault_plain.seed_request_for_test)(ws, id, cur.session, next_status, next_body)
+      let vid = match json_field_str(next_body, "vault") { Some(s) => s, None => "" }
+      let iid = match json_field_str(next_body, "item") { Some(s) => s, None => "" }
+      audits.push((
+        ws,
+        base_codec::json_obj([
+          ("ws", base_codec::json_str(ws)),
+          ("at", base_codec::json_int64(now_sec)),
+          ("request", base_codec::json_str(id)),
+          ("vault", base_codec::json_str(vid)),
+          ("item", base_codec::json_str(iid)),
+          ("session", base_codec::json_str(cur.session)),
+          ("kind", base_codec::json_str(audit_kind)),
+          ("detail", base_codec::json_str(audit_detail)),
+        ]),
+      ))
+      match (cur.thread, cur.card_ts) {
+        (Some(tid), Some(cts)) => card_outcomes.push((tid, cts, base_codec::json_stringify(outcome_json)))
+        _ => ()
+      }
+      Ok(true)
+    },
+    seed_request: fn(row : VaultRequestRow) -> Result[Unit, station_api::ApiError] {
+      requests.set(vd_k2(row.ws, row.id), row)
+      (vault_plain.seed_request_for_test)(row.ws, row.id, row.session, row.status, row.body)
+      Ok(())
+    },
+    mark_session_ended_for_test: fn(session : String) -> Unit {
+      ended_sessions.set(session, true)
+    },
+    list_persisted_grants: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
+      let out : Array[base_codec::Json] = []
+      let ks = persisted_grants.keys()
+      for i in 0..<ks.length() {
+        if ks[i].starts_with(ws + "\x00") {
+          match persisted_grants.get(ks[i]) {
+            Some(g) => out.push(g)
+            None => ()
+          }
+        }
+      }
+      Ok(out)
+    },
+    list_audit: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<audits.length() {
+        if audits[i].0 == ws {
+          out.push(audits[i].1)
+        }
+      }
+      Ok(out)
+    },
+    list_card_outcomes: fn() -> Array[(Int64, String, String)] {
+      let out : Array[(Int64, String, String)] = []
+      for i in 0..<card_outcomes.length() {
+        out.push(card_outcomes[i])
+      }
+      out
+    },
+  }
+}
+
+// --- DsbMemStoreState ---
+pub struct DsbMemStoreState {
+  pub sessions : Map[String, DsbSessionInfo]
+  pub asks : Map[String, (String, String, String)] // id -> (session, status, raw_body)
+  pub card_edits : Array[(Int64, String, String, Bool)] // (thread, card_ts, outcome_json, close)
+  pub closed_cards : Array[(Int64, String)] // (thread, card_ts)
+  pub notices : Array[(String, String)] // (session, text)
+  pub vault_held : Map[String, String] // (session + "\x00" + site) -> message
+  pub open_card_threads : Map[Int64, Bool] // thread -> has unanswered card (`CARD_OCCUPIED`)
+  pub thread_sse_events : Array[base_codec::Json] // emitted `"thread"` SSE payloads
+}
+
+// --- DsbMemStoreState::new ---
+pub fn DsbMemStoreState::new() -> DsbMemStoreState {
+  DsbMemStoreState::{
+    sessions: Map::new(),
+    asks: Map::new(),
+    card_edits: [],
+    closed_cards: [],
+    notices: [],
+    vault_held: Map::new(),
+    open_card_threads: Map::new(),
+    thread_sse_events: [],
+  }
+}
+
+// --- DsbStorePort::in_memory ---
+/// Pure in-memory `DsbStorePort` (zero SQLite FFI, zero OS FFI) wired to `agents.hub` so unit
+/// tests verify `SessionActor::enqueue_internal_notice` + `closed_cards` + unknown JSON preservation.
+pub fn DsbStorePort::in_memory(
+  mem : DsbMemStoreState,
+  agents : WholeAgents,
+) -> DsbStorePort {
+  DsbStorePort::{
+    get_session_info: fn(session : String) -> Result[Option[DsbSessionInfo], String] {
+      Ok(mem.sessions.get(session))
+    },
+    sync_ws_devices: fn(_ws : String, _devices : DevicesOsRuntime, _rig_ids : Map[String, Bool]) -> Result[Unit, String] {
+      Ok(())
+    },
+    get_signin_ask: fn(id : String) -> Result[Option[(String, String)], String] {
+      match mem.asks.get(id) {
+        Some((_, st_s, raw)) => Ok(Some((st_s, raw)))
+        None => Ok(None)
+      }
+    },
+    list_open_signin_asks: fn(session : String) -> Result[Array[(String, String)], String] {
+      let out : Array[(String, String)] = []
+      let ks = mem.asks.keys()
+      for i in 0..<ks.length() {
+        match mem.asks.get(ks[i]) {
+          Some((sess, st_s, raw)) => {
+            if sess == session && is_open_signin_status(st_s) {
+              out.push((ks[i], raw))
+            }
+          }
+          None => ()
+        }
+      }
+      Ok(out)
+    },
+    insert_signin_ask: fn(
+      id : String,
+      session : String,
+      _owner : String,
+      status : String,
+      raw_body : String,
+      tid : Int64,
+      card_ts : String,
+      text : String,
+      card_json : String,
+      now_ms : Int64,
+    ) -> Result[Unit, String] {
+      match mem.open_card_threads.get(tid) {
+        Some(true) => return Err("CARD_OCCUPIED: this thread already has an unanswered card")
+        _ => ()
+      }
+      mem.asks.set(id, (session, status, raw_body))
+      mem.open_card_threads.set(tid, true)
+      let card_parsed = match base_codec::json_parse(card_json) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => base_codec::json_obj([])
+      }
+      let entry_j = base_codec::json_obj([
+        ("thread", sql_db::int64_to_json(tid)),
+        ("n", sql_db::int64_to_json(1L)),
+        ("kind", base_codec::json_str("message")),
+        ("ts", base_codec::json_str(card_ts)),
+        ("authorKind", base_codec::json_str("agent")),
+        ("author", base_codec::json_str(session)),
+        ("text", base_codec::json_str(text)),
+        ("card", card_parsed),
+        ("at", sql_db::int64_to_json(now_ms)),
+      ])
+      mem.thread_sse_events.push(signin_thread_sse_payload(tid, entry_j))
+      Ok(())
+    },
+    settle_signin_ask: fn(
+      id : String,
+      next_body : base_codec::Json,
+      close_card : Bool,
+      _now_ms : Int64,
+    ) -> Result[Unit, String] {
+      let next_status = match json_field_str(next_body, "status") { Some(s) => s, None => "ended" }
+      let session = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
+      mem.asks.set(id, (session, next_status, base_codec::json_stringify(next_body)))
+      let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
+        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+        _ => None
+      }
+      let cts_opt = json_field_str(next_body, "cardTs")
+      match (tid_opt, cts_opt) {
+        (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
+          mem.card_edits.push((tid, cts, base_codec::json_stringify(signin_outcome_json(next_body)), close_card))
+          if close_card {
+            mem.closed_cards.push((tid, cts))
+          }
+        }
+        _ => ()
+      }
+      Ok(())
+    },
+    notify_session_internal: fn(session : String, notice : String, _now_ms : Int64) -> Unit {
+      mem.notices.push((session, notice))
+      match mem.sessions.get(session) {
+        Some(si) if !si.archived => {
+          let actor = agents.hub.ensure_actor(session, si.runtime)
+          actor.enqueue_internal_notice(notice)
+        }
+        _ => ()
+      }
+    },
+    vault_held_browser: fn(session : String, site : String, _now_ms : Int64) -> Option[String] {
+      mem.vault_held.get(session + "\x00" + site)
+    },
+  }
+}
+
+// --- DeviceScreenBrowserPorts::in_memory ---
+/// Pure dependency-injected ports (zero OS/SQLite FFI) matching production defaults:
+/// all unimplemented async backends (`wake_browser_target`, `ensure_session_browser`,
+/// `step_async_signin_fill`, `computer_act`, `helper_permissions`, `phone_send_file`) are `None`.
+pub fn DeviceScreenBrowserPorts::in_memory() -> DeviceScreenBrowserPorts {
+  let seq : Array[Int] = [1]
+  DeviceScreenBrowserPorts::{
+    os_name: fn() -> String { "linux" },
+    random_hex: fn(n : Int) -> String {
+      let c = seq[0]
+      seq[0] = c + 1
+      let hex = "0123456789abcdef"
+      let sb = StringBuilder::new()
+      for i in 0..<(n * 2) {
+        let idx = (c * 7 + i * 3 + 1) % 16
+        sb.write_string(hex.slice(idx, idx + 1))
+      }
+      sb.to_string()
+    },
+    door_url: fn() -> Option[String] { Some("http://127.0.0.1:39123/mcp") },
+    screen_base_url: fn() -> Option[String] { None },
+    browser_available: fn() -> Bool { false },
+    wake_browser_target: None,
+    ensure_session_browser: None,
+    stop_session_browser: fn(_session : String) -> Bool { false },
+    async_signin_driver_available: fn() -> Bool { false },
+    has_live_session_tab: fn(_session : String, _tab : String) -> Bool { false },
+    step_async_signin_fill: None,
+    computer_act: None,
+    helper_permissions: None,
+    phone_send_file: None,
+    device_control_available: fn() -> Bool { false },
+    rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
+    device_fs: DeviceFsPort::{
+      stat_size: fn(_p : String) -> Result[Int64, String] { Err("not found") },
+      read_file: fn(_p : String) -> Result[Bytes, String] { Err("not found") },
+      write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
+      tmpdir: fn() -> String { "/tmp" },
+    },
+  }
+}
+
+fn stub_vault_store() -> station_vault::VaultStore {
+  let vaults : Map[String, String] = Map::new()
+  let items : Map[String, String] = Map::new()
+  let mut port_ref : Array[Option[station_vault::VaultDbPort]] = [None]
+  let port = station_vault::VaultDbPort::{
+    exec: fn(_sql : String) -> Result[Unit, sql_db::SqlError] { Ok(()) },
+    run: fn(sql : String, params : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] {
+      if sql.contains("INSERT INTO vaults") && params.length() >= 4 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let body = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
+        vaults.set(ws + "\x00" + id, body)
+        return Ok(1)
+      }
+      if sql.contains("INSERT INTO vault_items") && params.length() >= 5 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let vid = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let iid = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+        let body = match params[4] { base_codec::Json::Str(s) => s; _ => "" }
+        items.set(ws + "\x00" + vid + "\x00" + iid, body)
+        return Ok(1)
+      }
+      if sql.contains("UPDATE vault_items") && params.length() >= 5 {
+        let body = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let ws = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+        let vid = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
+        let iid = match params[4] { base_codec::Json::Str(s) => s; _ => "" }
+        items.set(ws + "\x00" + vid + "\x00" + iid, body)
+        return Ok(1)
+      }
+      Ok(0)
+    },
+    first: fn(sql : String, params : Array[base_codec::Json]) -> Result[Option[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults WHERE ws = ? AND id = ?") && params.length() >= 2 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let id = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        match vaults.get(ws + "\x00" + id) {
+          Some(body) => {
+            let m : Map[String, base_codec::Json] = Map::new()
+            m.set("body", base_codec::json_str(body))
+            return Ok(Some(m))
+          }
+          None => return Ok(None)
+        }
+      }
+      if sql.contains("FROM vault_items WHERE ws = ? AND vault = ? AND id = ?") && params.length() >= 3 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let vid = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let iid = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+        match items.get(ws + "\x00" + vid + "\x00" + iid) {
+          Some(body) => {
+            let m : Map[String, base_codec::Json] = Map::new()
+            m.set("body", base_codec::json_str(body))
+            return Ok(Some(m))
+          }
+          None => return Ok(None)
+        }
+      }
+      Ok(None)
+    },
+    all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+      if sql.contains("FROM vaults") && params.length() >= 1 {
+        let want_ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let rows : Array[Map[String, base_codec::Json]] = []
+        let ks = vaults.keys()
+        for i in 0..<ks.length() {
+          if ks[i].starts_with(want_ws + "\x00") {
+            match vaults.get(ks[i]) {
+              Some(body) => {
+                let m : Map[String, base_codec::Json] = Map::new()
+                m.set("body", base_codec::json_str(body))
+                rows.push(m)
+              }
+              None => ()
+            }
+          }
+        }
+        return Ok(rows)
+      }
+      if sql.contains("FROM vault_items") && params.length() >= 2 {
+        let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let vid = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let prefix = ws + "\x00" + vid + "\x00"
+        let rows : Array[Map[String, base_codec::Json]] = []
+        let ks = items.keys()
+        for i in 0..<ks.length() {
+          if ks[i].starts_with(prefix) {
+            match items.get(ks[i]) {
+              Some(body) => {
+                let m : Map[String, base_codec::Json] = Map::new()
+                m.set("body", base_codec::json_str(body))
+                rows.push(m)
+              }
+              None => ()
+            }
+          }
+        }
+        return Ok(rows)
+      }
+      Ok([])
+    },
+    tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+    read_tx: fn(f : (station_vault::VaultDbPort) -> Result[Unit, sql_db::SqlError]) -> Result[Unit, sql_db::SqlError] {
+      match port_ref[0] {
+        Some(p) => f(p)
+        None => Ok(())
+      }
+    },
+  }
+  port_ref[0] = Some(port)
+  match station_vault::VaultStore::new_with_port(port) {
+    Ok(s) => s
+    Err(e) => panic("stub_vault_store failed: " + e)
+  }
+}
