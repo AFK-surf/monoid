@@ -189,8 +189,8 @@ jobs:
           fi
           test "$RC_STATIC" -eq 0 && test "$RC_REGEN" -eq 0 && test "$RC_ACCESS" -eq 0 && test "$RC_BUILD" -eq 0
 
-      - name: Save pinned Pion toolchain (main only)
-        if: github.ref == 'refs/heads/main' && steps.toolchain-cache.outputs.cache-hit != 'true'
+      - name: Save pinned Pion toolchain (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -230,6 +230,15 @@ jobs:
           wait "$PID_FETCH" || RC_FETCH=$?
           test "$RC_FMT" -eq 0 && test "$RC_FETCH" -eq 0
 
+      - name: Save Pion git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v4
@@ -268,32 +277,25 @@ jobs:
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
-      - name: Check cache save budget (main only)
+      - name: Check cache save budget (main / workflow_dispatch)
         id: save-budget
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 12 ]; then
-            # Prune ephemeral/test-binary entries (testbin/bin is ~50% of CAS) and cap saved obj+sig+ssa
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            PION_CACHE_MAX_MB=384 "$PIONC" cache prune >/dev/null 2>&1 || true
+          if [ "$left" -ge 25 ]; then
+            # Keep only reusable obj/ + sig/ + ccver/ (~124 MB raw / ~30 MB zstd, ~3-4s upload);
+            # drop testbin/ (~219 MB), ssa/ (~153 MB), bin/ (~12 MB), and ephemeral staging dirs.
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "Saving pruned CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
+            echo "Skipping CAS cache save (${left}s before JOB_END, 25s reserve required; toolchain+git already saved)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save Pion git checkouts (main only)
-        if: github.ref == 'refs/heads/main' && steps.git-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
-      - name: Save Pion CAS (main only)
-        if: github.ref == 'refs/heads/main' && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+      - name: Save Pion CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -407,8 +409,8 @@ jobs:
             rm -rf "$PION_SRC"
           fi
 
-      - name: Save pinned Pion toolchain & mbt2pion binary (main only)
-        if: github.ref == 'refs/heads/main' && steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
+      - name: Save pinned Pion toolchain & mbt2pion binary (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
@@ -473,22 +475,23 @@ jobs:
           SKIP_WORKSPACE_TESTS=1 sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh
           sh pion/tools/mbt2pion-monoid/test_negative_gates.sh
 
-      - name: Check pilot cache save budget (main only)
+      - name: Check pilot cache save budget (main / workflow_dispatch)
         id: pilot-save-budget
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 12 ]; then
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            PION_CACHE_MAX_MB=384 "$PIONC" cache prune >/dev/null 2>&1 || true
+          if [ "$left" -ge 25 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
+              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+            echo "Saving pruned pilot CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping pilot CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
+            echo "Skipping pilot CAS cache save (${left}s before JOB_END, 25s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Save Pion CAS (main only)
-        if: github.ref == 'refs/heads/main' && steps.pilot-cas-cache.outputs.cache-hit != 'true' && steps.pilot-save-budget.outputs.ok == 'true'
+      - name: Save Pion CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.pilot-cas-cache.outputs.cache-hit != 'true' && steps.pilot-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true

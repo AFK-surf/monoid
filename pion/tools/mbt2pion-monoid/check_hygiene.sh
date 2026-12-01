@@ -8,6 +8,25 @@ set -eu
 
 ROOT="${1:-.}"
 
+for req_dir in \
+  "$ROOT/pion/app/packages" \
+  "$ROOT/pion/app/packages/core" \
+  "$ROOT/pion/app" \
+  "$ROOT/pion/ui"; do
+  if [ ! -d "$req_dir" ]; then
+    echo "::error::check_hygiene.sh: required directory missing: $req_dir" >&2
+    exit 1
+  fi
+done
+for req_file in \
+  "$ROOT/pion/app/packages/sfreplay/pion.toml" \
+  "$ROOT/pion/app/packages/sfreplay/src/platform_wasm.pion"; do
+  if [ ! -f "$req_file" ]; then
+    echo "::error::check_hygiene.sh: required file missing: $req_file" >&2
+    exit 1
+  fi
+done
+
 if grep -rn --include='*.pion' "Glass::liquid" "$ROOT/pion/app/packages/"; then
   echo "::error::Direct paint::Glass::liquid call is forbidden in pion/app/packages/" >&2
   exit 1
