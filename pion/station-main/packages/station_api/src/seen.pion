@@ -26,17 +26,6 @@ pub struct SeenStore {
   pub handed_to : (String) -> Option[HandedRecord]
 }
 
-pub fn SeenStore::empty() -> SeenStore {
-  SeenStore::{
-    session_exists: fn(_k : String) -> Bool { false },
-    session_ws: fn(_k : String) -> Option[Option[String]] { None },
-    thread_exists: fn(_id : Int) -> Bool { false },
-    thread_sessions: fn(_id : Int) -> Array[String] { [] },
-    job_session: fn(_id : String) -> Option[String] { None },
-    handed_to: fn(_k : String) -> Option[HandedRecord] { None },
-  }
-}
-
 /// Extract `<workspace>` from `remote:<workspace>:<station>:<session>` (`station/src/store/rows.ts` `remoteWs`).
 pub fn remote_ws(key : String) -> Option[String] {
   if !key.starts_with("remote:") {

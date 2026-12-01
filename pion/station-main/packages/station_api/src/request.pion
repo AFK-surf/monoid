@@ -99,20 +99,6 @@ pub struct Viewer {
   pub lock_proof : Option[String]
 }
 
-pub fn Viewer::member(email : String, workspace : String) -> Viewer {
-  Viewer::{
-    email: email,
-    sub: email,
-    name: email,
-    workspace: workspace,
-    home: true,
-    role: "member",
-    device: None,
-    lock_base: None,
-    lock_proof: None,
-  }
-}
-
 /// Whether the viewer is a read-only member (`role == "viewer"`).
 pub fn Viewer::is_read_only(self : Viewer) -> Bool {
   self.role == "viewer"

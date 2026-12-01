@@ -134,7 +134,7 @@ test "usage line mentions --version and run" {
   assert_true(usage_line().contains("run"), "usage mentions run")
 }
 
-test "parse_rig_run_args supports --data, --port, --app, and --control-fd" {
+test "parse_daemon_run_args supports --data, --port, --app, and --control-fd" {
   let argv = [
     "stillfail-station-pion",
     "run",
@@ -148,7 +148,7 @@ test "parse_rig_run_args supports --data, --port, --app, and --control-fd" {
     "7",
     "--launcher-heartbeat",
   ]
-  match parse_rig_run_args(argv, None, "/home/u") {
+  match parse_daemon_run_args(argv, None, "/home/u") {
     Ok(parsed) => {
       assert_str_eq(parsed.data, "/tmp/rig-data")
       match parsed.app {
@@ -896,22 +896,6 @@ test "enabled_external_connects_in_config aligns 1:1 with Node config.ts:174 and
   assert_str_eq(found[6], "feishu:f1")
   assert_str_eq(found[7], "comma:cm1")
   assert_str_eq(found[8], "group:g1")
-
-  // remote-connects.json classifier
-  assert_true(remote_connects_file_needs_node(None, false) is None, "missing remote-connects")
-  assert_true(remote_connects_file_needs_node(Some("{}"), false) is None, "empty remote-connects")
-  match remote_connects_file_needs_node(Some("{\"sl@peer1\":{\"station\":\"peer1\"}}"), false) {
-    Some(r) => assert_str_eq(r, "remote-connects:1")
-    None => panic("expected non-empty remote-connects")
-  }
-  match remote_connects_file_needs_node(Some("{bad json"), false) {
-    Some(r) => assert_str_eq(r, "remote-connects.json(corrupt)")
-    None => panic("expected corrupt remote-connects fail-safe")
-  }
-  match remote_connects_file_needs_node(None, true) {
-    Some(r) => assert_str_eq(r, "remote-connects.json(unreadable)")
-    None => panic("expected unreadable remote-connects fail-safe")
-  }
 
   // strict env (ASCII case-insensitive 1:1 with Rust launcher main.rs:339) & --app extraction
   assert_true(is_engine_strict_value("1"), "strict 1")
@@ -1933,9 +1917,9 @@ fn test_init_pre_handover_with_deps(
   )
   let screens = station_screens::ScreenHub::new()
   let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
-  let api_host = station_api::ApiHost::stub()
+  let api_host = test_api_host_stub()
   let _ = cfg_err
-  let admin = station_api::AdminApi::new(api_host, station_api::SeenStore::empty(), auth_policy.station_build)
+  let admin = station_api::AdminApi::new(api_host, test_seen_store_empty(), auth_policy.station_build)
   let ws_roots : Map[String, Array[String]] = Map::new()
   ws_roots.set(auth_policy.home_workspace, config.drive_roots)
   let ws_drives : Map[String, station_screens::Drive] = Map::new()
@@ -2065,4 +2049,137 @@ test "resolve_authorized_profile refuses or moves existing sessions off disabled
     resolve_authorized_profile(cfg_none, "p1", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/", model=Some("claude-opus-5-5")).is_err(),
     "refuses when no profile allows disabled model",
   )
+}
+
+// Test-only rig helpers moved out of `rig_helpers.pion`.
+
+fn format_hub_json(pid : Int) -> String {
+  "{\"pid\":" + pid.to_string() + "}\n"
+}
+
+fn default_rig_dispatch_hooks() -> RigDispatchHooks {
+  RigDispatchHooks::{
+    on_lock_sync: fn(_ws : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      station_mesh::answer_lock(
+        0,
+        None,
+        None,
+        [],
+        req,
+        fn(_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+          Err("lock write not configured")
+        },
+        fn(_entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
+          Err("lock offer not configured")
+        },
+      )
+    },
+    on_ways_sync: fn(_ws : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      Err("ways sync not configured")
+    },
+    on_vault_exec: fn(_req : VaultExecRequest) -> Result[Unit, String] {
+      Err("vault execution runner not configured")
+    },
+    on_vault_revoke: fn(_peer : String, _id : String) -> Unit {},
+    take_grants_write_err: fn() -> Option[String] { None },
+    read_under_hook: None,
+    write_under_hook: None,
+    open_ro_under_hook: None,
+    pread_ro_hook: None,
+    close_ro_hook: None,
+    unlink_under_hook: None,
+  }
+}
+
+fn dispatch_rig_peer_rpc(
+  roster : station_mesh::CloudRoster,
+  peer : String,
+  env : station_mesh::PeerRequestEnvelope,
+  rig : station_rig::Rig,
+  remote : station_jobs::RemoteManager,
+  incoming : station_vault::IncomingRegistry,
+  vault_grants : station_vault::GrantStore,
+  load_json : () -> base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  match dispatch_rig_peer_rpc_ext(
+    roster,
+    peer,
+    env,
+    None,
+    false,
+    rig,
+    remote,
+    incoming,
+    vault_grants,
+    load_json,
+    default_rig_dispatch_hooks(),
+    now_ms,
+  ) {
+    Ok(rep) => Ok(rep.json)
+    Err(e) => Err(e)
+  }
+}
+
+// Test-only station_api stubs moved out of production `station_api/src/{routes,request,seen}.pion`.
+
+fn test_api_host_stub() -> station_api::ApiHost {
+  station_api::ApiHost::{
+    read_op: fn(op : String, _r : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("args", args)]))
+    },
+    read_later: fn(_op : String, _r : station_api::ApiRequest, _args : base_codec::Json) -> Option[station_api::RouteResult] { None },
+    call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      let p_arr : Array[base_codec::Json] = []
+      let mut i = 0
+      while i < params.length() {
+        p_arr.push(base_codec::json_str(params[i]))
+        i = i + 1
+      }
+      Ok(base_codec::json_obj([
+        ("op", base_codec::json_str(op)),
+        ("params", base_codec::json_arr(p_arr)),
+        ("body", body),
+      ]))
+    },
+    overview: fn(viewer : station_api::Viewer, lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(station_api::build_overview(station_api::OverviewInput::minimal(), viewer, lang))
+    },
+    host_sample: fn(_lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+      Ok(base_codec::json_obj([("hostname", base_codec::json_str("station"))]))
+    },
+    search: fn(_q : String, _asker : station_api::SearchAsker, _kinds : Array[String], _limit : Int, _offset : Int, _archived : Bool) -> Result[station_api::SearchResult, station_api::ApiError] {
+      Ok(station_api::SearchResult::{ groups: [], building: false })
+    },
+    events: None,
+    usage_reading_all: fn() -> Bool { false },
+    session_exists: fn(_k : String) -> Bool { true },
+    held_sessions: fn() -> Array[String] { [] },
+    dev_enabled: false,
+  }
+}
+
+fn test_viewer_member(email : String, workspace : String) -> station_api::Viewer {
+  station_api::Viewer::{
+    email: email,
+    sub: email,
+    name: email,
+    workspace: workspace,
+    home: true,
+    role: "member",
+    device: None,
+    lock_base: None,
+    lock_proof: None,
+  }
+}
+
+fn test_seen_store_empty() -> station_api::SeenStore {
+  station_api::SeenStore::{
+    session_exists: fn(_k : String) -> Bool { false },
+    session_ws: fn(_k : String) -> Option[Option[String]] { None },
+    thread_exists: fn(_id : Int) -> Bool { false },
+    thread_sessions: fn(_id : Int) -> Array[String] { [] },
+    job_session: fn(_id : String) -> Option[String] { None },
+    handed_to: fn(_k : String) -> Option[station_api::HandedRecord] { None },
+  }
 }

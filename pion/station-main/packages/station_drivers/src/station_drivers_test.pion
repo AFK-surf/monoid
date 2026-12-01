@@ -1,3 +1,4 @@
+import "station_common"
 // Deterministic unit tests for `station_drivers` (zero real sleep, zero external IO).
 
 import "base_codec"
@@ -165,10 +166,10 @@ test "instructions: MEMORY.md 16 KB UTF-8 safe truncation & overgrown on untrunc
     None,
     "/",
   )
-  expect(str_contains(mem, "MEMORY.md truncated at 16 KB (actual "), "truncation note present")
-  expect(str_contains(mem, "- MEMORY.md: "), "overgrown computed on untruncated MEMORY.md")
-  expect(str_contains(mem, "past 8 KB"), "overgrown past 8 KB")
-  expect(str_contains(mem, "- skills/foo/SKILL.md: 25 KB, past 24 KB; 1 line past 1500 bytes"), "overgrown skill + long line")
+  expect(station_common::str_contains(mem, "MEMORY.md truncated at 16 KB (actual "), "truncation note present")
+  expect(station_common::str_contains(mem, "- MEMORY.md: "), "overgrown computed on untruncated MEMORY.md")
+  expect(station_common::str_contains(mem, "past 8 KB"), "overgrown past 8 KB")
+  expect(station_common::str_contains(mem, "- skills/foo/SKILL.md: 25 KB, past 24 KB; 1 line past 1500 bytes"), "overgrown skill + long line")
 }
 
 // ---------------------------------------------------------------------------
@@ -247,9 +248,9 @@ test "instructions: station-memory and person-memory skip symlinks, 0600, and no
     Some(valid_person),
     "/",
   )
-  expect(str_contains(out, "<station-memory station=\"CON\" path=\"/data/agent/skills/machines/CON-station.md\">"), "station-memory tag with reserved guard")
-  expect(str_contains(out, "<person-memory person=\"alice@example.com\" path=\"/data/agent/skills/people/alice@example.com.md\">"), "person-memory tag")
-  expect(str_contains(out, "person memory truncated at 4 KB"), "person memory capped at 4 KB")
+  expect(station_common::str_contains(out, "<station-memory station=\"CON\" path=\"/data/agent/skills/machines/CON-station.md\">"), "station-memory tag with reserved guard")
+  expect(station_common::str_contains(out, "<person-memory person=\"alice@example.com\" path=\"/data/agent/skills/people/alice@example.com.md\">"), "person-memory tag")
+  expect(station_common::str_contains(out, "person memory truncated at 4 KB"), "person memory capped at 4 KB")
   expect(person_tag("local") == "", "local is not a person email")
   expect(person_tag("slack:c1:U123") == "", "slack id is not a person email")
   expect(station_tag("tokyo-mac-studio-0") == "tokyo-mac-studio-0", "normal station tag")
@@ -279,18 +280,18 @@ test "migrations: watermark and projects gate bitmask" {
 
 test "rules_folder and repo_rules: quoting, node resolution, and claude-tui.mjs argv" {
   let plan = plan_cursor_rules_folder("/homes/p1", "chat:c-1", "be concise", Some("/ws/skills"), "/")
-  expect(str_ends_with(plan.rule_file_path, "/.cursor/rules/stillfail.mdc"), "cursor rule file path")
-  expect(str_contains(plan.rule_text, "alwaysApply: true"), "cursor rule frontmatter")
+  expect(station_common::str_has_suffix(plan.rule_file_path, "/.cursor/rules/stillfail.mdc"), "cursor rule file path")
+  expect(station_common::str_contains(plan.rule_text, "alwaysApply: true"), "cursor rule frontmatter")
   expect(opt_str_is_some(plan.skills_link_path), "cursor skills link planned")
 
   let devin_plan = plan_devin_rules_folder("/homes/p1", "chat:c-1", "be concise", None, "/")
-  expect(str_ends_with(devin_plan.rule_file_path, "/.devin/rules/stillfail.md"), "devin rule file path")
-  expect(str_contains(devin_plan.rule_text, "trigger: always_on"), "devin rule frontmatter")
+  expect(station_common::str_has_suffix(devin_plan.rule_file_path, "/.devin/rules/stillfail.md"), "devin rule file path")
+  expect(station_common::str_contains(devin_plan.rule_text, "trigger: always_on"), "devin rule frontmatter")
 
   let resolved = hook_node("/opt/app/station/repo-rules-hook.mjs", fn(p : String) -> Bool { p == "/opt/app/node/bin/node" }, "/usr/bin/node", "/")
   expect(resolved == "/opt/app/node/bin/node", "prefers release node beside hook")
   let cmd = agy_hook_command("/opt/node", "/opt/hook.mjs", "windows")
-  expect(str_starts_with(cmd, "call \"/opt/node\" \"/opt/hook.mjs\" 2>nul || echo {}"), "windows agy hook cmd")
+  expect(station_common::str_has_prefix(cmd, "call \"/opt/node\" \"/opt/hook.mjs\" 2>nul || echo {}"), "windows agy hook cmd")
 
   expect(is_claude_tui_runner_args(["/opt/stillfail/assets/agents/claude-tui.mjs", "node"]), "unix claude-tui.mjs recognized")
   expect(is_claude_tui_runner_args(["C:\\app\\claude-tui.mjs"]), "windows claude-tui.mjs recognized")
@@ -363,7 +364,7 @@ test "security: zero third-party managed MCP secrets & MallocSpaceEfficient stri
     Some(v) => v
     None => ""
   }
-  expect(str_contains(no_proxy, "127.0.0.1"), "keep_local preserves 127.0.0.1 in NO_PROXY")
+  expect(station_common::str_contains(no_proxy, "127.0.0.1"), "keep_local preserves 127.0.0.1 in NO_PROXY")
 
   let bad_opts = make_opts(
     "chat:c-sec",
@@ -408,10 +409,10 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Some(s) => s
     None => ""
   }
-  expect(str_contains(cl_settings, "subagent-hook.mjs"), "claude subagent-hook.mjs configured")
-  expect(str_contains(cl_settings, "\"disableAllHooks\":false"), "claude disableAllHooks: false")
-  expect(str_contains(cl_settings, "\"autoCompactWindow\":128000"), "claude context cap")
-  expect(str_contains(cl_settings, "\"fastMode\":true"), "claude fastMode")
+  expect(station_common::str_contains(cl_settings, "subagent-hook.mjs"), "claude subagent-hook.mjs configured")
+  expect(station_common::str_contains(cl_settings, "\"disableAllHooks\":false"), "claude disableAllHooks: false")
+  expect(station_common::str_contains(cl_settings, "\"autoCompactWindow\":128000"), "claude context cap")
+  expect(station_common::str_contains(cl_settings, "\"fastMode\":true"), "claude fastMode")
 
   // Claude TUI
   let o_cl_tui = make_opts("chat:c-1", p_claude, "/ws/1", "http://127.0.0.1:9000/mcp", "tok-cl", Some("claude-opus-5-5"), Some("high"), None, Some(128000), true, "rules", true, [], None, None, None)
@@ -434,15 +435,15 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Some(s) => s
     None => ""
   }
-  expect(str_contains(cx_cfg, "\"approvalPolicy\":\"never\""), "codex top-level approvalPolicy")
-  expect(str_contains(cx_cfg, "\"sandbox\":\"danger-full-access\""), "codex top-level sandbox")
-  expect(str_contains(cx_cfg, "\"bypass_hook_trust\":true"), "codex bypass_hook_trust")
-  expect(str_contains(cx_cfg, "http://127.0.0.1:9000/mcp"), "codex thread MCP URL")
+  expect(station_common::str_contains(cx_cfg, "\"approvalPolicy\":\"never\""), "codex top-level approvalPolicy")
+  expect(station_common::str_contains(cx_cfg, "\"sandbox\":\"danger-full-access\""), "codex top-level sandbox")
+  expect(station_common::str_contains(cx_cfg, "\"bypass_hook_trust\":true"), "codex bypass_hook_trust")
+  expect(station_common::str_contains(cx_cfg, "http://127.0.0.1:9000/mcp"), "codex thread MCP URL")
   let cx_turn = match codex_turn_start_params_json("thr-1", "hi", p_codex, Some("ultrafast"), None) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(str_contains(cx_turn, "\"serviceTier\":\"ultrafast\""), "codex ultrafast tier on turn/start")
+  expect(station_common::str_contains(cx_turn, "\"serviceTier\":\"ultrafast\""), "codex ultrafast tier on turn/start")
 
   // 3) Agy (ACP)
   let p_agy = Profile::default("p-agy", Some(RuntimeKind::Agy), "/homes/agy")
@@ -462,7 +463,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(str_ends_with(s_cur.args[0], "cursor-bridge.mjs"), "cursor bridge")
+  expect(station_common::str_has_suffix(s_cur.args[0], "cursor-bridge.mjs"), "cursor bridge")
   expect(opt_str_eq(env_get(s_cur.env, "CURSOR_API_KEY"), Some("cur_k")), "cursor key")
 
   // 5) Copilot (with subagent refusal SILENT)
@@ -472,14 +473,14 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(str_ends_with(s_cop.args[0], "copilot-bridge.mjs"), "copilot bridge")
+  expect(station_common::str_has_suffix(s_cop.args[0], "copilot-bridge.mjs"), "copilot bridge")
   expect(s_cop.silent_subagents_enabled, "copilot silent subagent refusal enabled")
   expect(!opt_str_is_some(env_get(s_cop.env, "GH_TOKEN")), "GH_TOKEN scrubbed")
   let cop_setup = match s_cop.setup_json {
     Some(s) => s
     None => ""
   }
-  expect(str_contains(cop_setup, "\"silent\"") && str_contains(cop_setup, "chat_post"), "copilot silent config carries SPEAKS")
+  expect(station_common::str_contains(cop_setup, "\"silent\"") && station_common::str_contains(cop_setup, "chat_post"), "copilot silent config carries SPEAKS")
 
   let borrowed = Profile::{ ..p_cop, borrowed: true, env: [("GITHUB_TOKEN", "must-not-leak")] }
   let borrowed_opts = OpenOptions::{ ..o_cop, profile: borrowed, copilot_token: None }
@@ -491,7 +492,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
   expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_TOKEN").is_none(), "borrower uses the local door")
   expect(env_get(borrowed_spec.env, "STILLFAIL_COPILOT_SDK").is_some(), "SDK remains available")
   match borrowed_spec.setup_json {
-    Some(setup) => expect(str_contains(setup, "\"borrowed\"") && str_contains(setup, "chat:c-5"), "session-bound SDK configuration")
+    Some(setup) => expect(station_common::str_contains(setup, "\"borrowed\"") && station_common::str_contains(setup, "chat:c-5"), "session-bound SDK configuration")
     None => panic("missing SDK launch message")
   }
 
@@ -502,17 +503,12 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_pi.program == "pi" && arr_contains_str(s_pi.args, "--thinking"), "pi rpc + thinking")
+  expect(s_pi.program == "pi" && station_common::str_array_contains(s_pi.args, "--thinking"), "pi rpc + thinking")
   expect(opt_str_eq(env_get(s_pi.env, "PI_TELEMETRY"), Some("0")), "pi telemetry off")
 
-  // 7) ACP shared frame & outcome
-  let rpc = acp_rpc_frame("init", "initialize", json_obj([]))
-  expect(str_contains(rpc, "\"jsonrpc\":\"2.0\""), "acp rpc frame")
-  let ab = acp_outcome(json_obj([("result", json_obj([("stopReason", json_str("cancelled"))]))]))
-  match ab {
-    TurnOutcome::Aborted => ()
-    _ => panic("expected Aborted")
-  }
+  // 7) ACP shared frame
+  let rpc = acp_rpc_frame("init", "initialize", base_codec::json_obj([]))
+  expect(station_common::str_contains(rpc, "\"jsonrpc\":\"2.0\""), "acp rpc frame")
 
   // 8) Dsh
   let p_dsh = make_profile("p-dsh", Some(RuntimeKind::Dsh), "/homes/dsh", true, false, Some("deepseek-v4"), AccessKind::ApiProvider, "ds-k", Some("deepseek"), None, [], None)
@@ -521,12 +517,12 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dsh.program == "dsh" && arr_contains_str(s_dsh.args, "--patch"), "dsh --patch")
+  expect(s_dsh.program == "dsh" && station_common::str_array_contains(s_dsh.args, "--patch"), "dsh --patch")
   let patch = match s_dsh.patch_yaml {
     Some(p) => p
     None => ""
   }
-  expect(str_contains(patch, "!!js \"'Bearer ' + process.env.STILLFAIL_MCP_TOKEN\""), "dsh YAML token tag")
+  expect(station_common::str_contains(patch, "!!js \"'Bearer ' + process.env.STILLFAIL_MCP_TOKEN\""), "dsh YAML token tag")
 
   // 9) Devin
   let p_dev = Profile::default("p-dev", Some(RuntimeKind::Devin), "/homes/dev")
@@ -535,7 +531,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_dev.program == "devin" && arr_contains_str(s_dev.args, "swe-2-max"), "devin variant arg")
+  expect(s_dev.program == "devin" && station_common::str_array_contains(s_dev.args, "swe-2-max"), "devin variant arg")
 
   // 10) Grok
   let p_grok = make_profile("p-grok", Some(RuntimeKind::Grok), "/homes/grok", true, false, None, AccessKind::ApiProvider, "xai-k", Some("xai"), None, [], None)
@@ -544,7 +540,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(s_grok.program == "grok" && arr_contains_str(s_grok.args, "--reasoning-effort"), "grok args")
+  expect(s_grok.program == "grok" && station_common::str_array_contains(s_grok.args, "--reasoning-effort"), "grok args")
   expect(opt_str_eq(env_get(s_grok.env, "GROK_CLAUDE_MCPS_ENABLED"), Some("false")), "grok disables claude mcps")
 
   // 11) Hermes (strict allowlist)
@@ -585,7 +581,7 @@ test "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled
   expect(eff.length() == 3 && eff[0].name == "colab-g4" && eff[1].name == "colab-l4" && eff[2].name == "colab-t4", "auto-exposes 3 colab sandboxes")
 
   let disabled_colab = make_profile("colab-1", None, "/homes/colab-1", false, false, None, AccessKind::Service, "", None, Some(COLAB_SERVICE_ID), [], None)
-  let has_auth = fn(p : String) -> Bool { str_ends_with(p, "colab-auth.json") }
+  let has_auth = fn(p : String) -> Bool { station_common::str_has_suffix(p, "colab-auth.json") }
   let usable_acc = colab_accounts_for([disabled_colab], Some("ws-1"), Some("ws-home"), has_auth, "/")
   expect(usable_acc.length() == 0, "disabled colab excluded from new tasks")
   let all_acc = all_colab_accounts([disabled_colab], has_auth, "/")
@@ -695,7 +691,7 @@ test "review P0 & P1: Claude and Pi generate distinct valid RFC 4122 UUID v4 ses
   expect(is_valid_uuid_v4(id1), "claude session id 1 must be valid UUID v4, got: " + id1)
   expect(is_valid_uuid_v4(id2), "claude session id 2 must be valid UUID v4, got: " + id2)
   expect(id1 != id2, "two launches for same key must not collide on session id")
-  expect(arr_contains_str(s1.args, "--session-id") && arr_contains_str(s1.args, id1), "claude --session-id passes UUID v4")
+  expect(station_common::str_array_contains(s1.args, "--session-id") && station_common::str_array_contains(s1.args, id1), "claude --session-id passes UUID v4")
 
   // Pi also uses non-deterministic UUID v4 (not pi-<hash>.jsonl)
   let p_pi = make_profile("p-pi", Some(RuntimeKind::Pi), "/homes/pi", true, false, Some("deepseek-r2"), AccessKind::OpencodeGo, "ocg-key", None, None, [], None)
@@ -721,7 +717,7 @@ test "review P0 & P1: Claude and Pi generate distinct valid RFC 4122 UUID v4 ses
     }
   }
   expect(file1 != file2, "pi launches for same key must use distinct session files")
-  expect(!str_contains(file1, "/pi-"), "pi must not use deterministic pi-<hash> filename")
+  expect(!station_common::str_contains(file1, "/pi-"), "pi must not use deterministic pi-<hash> filename")
 }
 
 test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node()" {
@@ -741,10 +737,10 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
     Some(s) => s
     None => ""
   }
-  expect(str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/subagent-hook.mjs'"), "subagent-hook uses hook_node()")
-  expect(str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "repo-rules-hook uses hook_node()")
-  expect(str_contains(settings, "\"skillOverrides\"") && str_contains(settings, "\"anthropic-skills:computer-use\":\"off\""), "claude skillOverrides included")
-  expect(arr_contains_str(s_cl.args, "--effort"), "claude preserves explicit --effort even when empty string")
+  expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/subagent-hook.mjs'"), "subagent-hook uses hook_node()")
+  expect(station_common::str_contains(settings, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "repo-rules-hook uses hook_node()")
+  expect(station_common::str_contains(settings, "\"skillOverrides\"") && station_common::str_contains(settings, "\"anthropic-skills:computer-use\":\"off\""), "claude skillOverrides included")
+  expect(station_common::str_array_contains(s_cl.args, "--effort"), "claude preserves explicit --effort even when empty string")
 
   let tui_opts = OpenOptions::{ ..opts, tui: true }
   let s_tui = match build_claude_launch(tui_opts) {
@@ -756,8 +752,8 @@ test "review P1: Claude, Claude TUI, and Codex hooks resolve node via hook_node(
   let p_cx = make_profile("p-cx", Some(RuntimeKind::Codex), "/homes/cx", true, false, None, AccessKind::Subscription, "", None, None, [], None)
   let cx_opts = OpenOptions::{ ..opts, profile: p_cx }
   let cx_params = codex_thread_start_params_json(cx_opts, ["/home/u/.agents/skills/x/SKILL.md"], [])
-  expect(str_contains(cx_params, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "codex hooks use hook_node()")
-  expect(str_contains(cx_params, "\"skills.config\""), "codex skills.config included")
+  expect(station_common::str_contains(cx_params, "'" + release_node + "' '/opt/stillfail/assets/agents/repo-rules-hook.mjs'"), "codex hooks use hook_node()")
+  expect(station_common::str_contains(cx_params, "\"skills.config\""), "codex skills.config included")
 }
 
 test "review P1: station_tag and person_tag Unicode parity with TS" {
@@ -770,39 +766,39 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(person_tag("a\u{00a0}b@c.d") == "", "NBSP rejected in person_tag")
   expect(person_tag("a\u{3000}@c.d") == "", "ideographic space rejected in person_tag")
   let unal = person_tag("Ünal@Example.com")
-  expect(str_starts_with(unal, "_nal@example.com-"), "Ünal lowercased & hashed: " + unal)
+  expect(station_common::str_has_prefix(unal, "_nal@example.com-"), "Ünal lowercased & hashed: " + unal)
   let istanbul = person_tag("İstanbul@x.com")
-  expect(str_starts_with(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
+  expect(station_common::str_has_prefix(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
 test "review P1: migrations 121-201 verbatim and session_instructions full template" {
   let notes = migration_notes()
   expect(notes.length() == 81, "all 81 notes 121..201 present")
-  expect(str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
-  expect(str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
-  expect(str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
+  expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
+  expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
+  expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
   expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
   expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
   expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
-  expect(notes[notes.length() - 6].0 == 196 && str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
-  expect(notes[notes.length() - 5].0 == 197 && str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
-  expect(notes[notes.length() - 4].0 == 198 && str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
-  expect(notes[notes.length() - 3].0 == 199 && str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
-  expect(notes[notes.length() - 2].0 == 200 && str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
-  expect(notes[notes.length() - 1].0 == 201 && str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
+  expect(notes[notes.length() - 6].0 == 196 && station_common::str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[notes.length() - 5].0 == 197 && station_common::str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
+  expect(notes[notes.length() - 4].0 == 198 && station_common::str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
+  expect(notes[notes.length() - 3].0 == 199 && station_common::str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
+  expect(notes[notes.length() - 2].0 == 200 && station_common::str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 1].0 == 201 && station_common::str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
   expect(latest_told(true) == 201, "latest_told(true) == 201")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
-  expect(str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
-  expect(str_contains(inst, "- all_done with done:"), "all_done rule present")
-  expect(str_contains(inst, "- need_human with need:"), "need_human rule present")
-  expect(str_contains(inst, "- waiting with for and seconds:"), "waiting rule present")
-  expect(str_contains(inst, "Ask only when a real choice blocks the work."), "ask rule present")
-  expect(str_contains(inst, "Never ask people to run a command or paste a secret:"), "secret/login rule present")
-  expect(str_contains(inst, "Before fixing a bug, look whether someone already opened or merged a fix"), "bugfix rule present")
-  expect(str_contains(inst, "Formatting: GitHub Markdown everywhere."), "Formatting table present")
-  expect(str_contains(inst, "GIT_NO_LAZY_FETCH=1 git -C /repos/<repo>"), "read-only cache inspection guidance present")
-  expect(str_contains(inst, "stillfail -C /repos/<repo> worktree add --detach"), "CoW worktree guidance present")
+  expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
+  expect(station_common::str_contains(inst, "- all_done with done:"), "all_done rule present")
+  expect(station_common::str_contains(inst, "- need_human with need:"), "need_human rule present")
+  expect(station_common::str_contains(inst, "- waiting with for and seconds:"), "waiting rule present")
+  expect(station_common::str_contains(inst, "Ask only when a real choice blocks the work."), "ask rule present")
+  expect(station_common::str_contains(inst, "Never ask people to run a command or paste a secret:"), "secret/login rule present")
+  expect(station_common::str_contains(inst, "Before fixing a bug, look whether someone already opened or merged a fix"), "bugfix rule present")
+  expect(station_common::str_contains(inst, "Formatting: GitHub Markdown everywhere."), "Formatting table present")
+  expect(station_common::str_contains(inst, "GIT_NO_LAZY_FETCH=1 git -C /repos/<repo>"), "read-only cache inspection guidance present")
+  expect(station_common::str_contains(inst, "stillfail -C /repos/<repo> worktree add --detach"), "CoW worktree guidance present")
 }
 
 test "review P1: workspace isolation (borrowed empty share_workspaces, homeWorkspace, sorted colab, profiles_for)" {
@@ -847,9 +843,9 @@ test "review P2: Codex textOnly/turn/start, Vertex api_env, key_part UTF-16, Her
   let p_api = make_profile("p-cx-api", Some(RuntimeKind::Codex), "/h/cx", true, true, None, AccessKind::OpencodeGo, "k", None, None, [], None)
   let o_text = OpenOptions::{ ..test_opts("chat:t1", p_api, "/ws/1", "", ""), text_only: true }
   let text_cfg = codex_thread_start_params_json(o_text, [], ["github", "linear"])
-  expect(str_contains(text_cfg, "\"sandbox\":\"read-only\""), "codex textOnly read-only")
-  expect(str_contains(text_cfg, "\"ephemeral\":true"), "codex textOnly ephemeral")
-  expect(str_contains(text_cfg, "\"github\":{\"enabled\":false}"), "codex textOnly disables existing MCPs")
+  expect(station_common::str_contains(text_cfg, "\"sandbox\":\"read-only\""), "codex textOnly read-only")
+  expect(station_common::str_contains(text_cfg, "\"ephemeral\":true"), "codex textOnly ephemeral")
+  expect(station_common::str_contains(text_cfg, "\"github\":{\"enabled\":false}"), "codex textOnly disables existing MCPs")
   match codex_turn_start_params_json("t1", "hi", p_api, Some("ultrafast"), None) {
     Ok(_) => panic("ultrafast must be rejected on non-subscription codex profile")
     Err(_) => ()
@@ -859,7 +855,7 @@ test "review P2: Codex textOnly/turn/start, Vertex api_env, key_part UTF-16, Her
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(str_contains(fast_turn, "\"serviceTier\":\"fast\""), "codex turn/start honors profile.fast")
+  expect(station_common::str_contains(fast_turn, "\"serviceTier\":\"fast\""), "codex turn/start honors profile.fast")
 
   // api_env returns empty for google-vertex on dsh / pi
   let v_via = Via::{ provider: Some("google-vertex"), endpoint: None, protocol: None }
@@ -868,7 +864,7 @@ test "review P2: Codex textOnly/turn/start, Vertex api_env, key_part UTF-16, Her
 
   // key_part UTF-16 code units: emoji is 2 UTF-16 units -> "__"
   let kp = key_part("a🚀b")
-  expect(str_starts_with(kp, "a__b-"), "key_part replaces emoji surrogate pair as 2 UTF-16 units: " + kp)
+  expect(station_common::str_has_prefix(kp, "a__b-"), "key_part replaces emoji surrogate pair as 2 UTF-16 units: " + kp)
 
   // Hermes configured_hermes_home & session_hermes_home
   match configured_hermes_home(Some("relative/path"), "/fb", "/home/u", "/") {
@@ -964,9 +960,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   let comma_idx = str_index_of(out_cm, "<comma-memory>\nComma Router fact\n</comma-memory>", 0)
   expect(host_idx >= 0, "host memory retained in Comma Task")
   expect(comma_idx > host_idx, "comma memory layered after host memory")
-  expect(str_contains(out_cm, "strictly read-only in a Comma Task"), "comma read-only guidance present")
-  expect(!str_contains(out_cm, "Route memory into four layers"), "four-layer write rules omitted")
-  expect(!str_contains(out_cm, "project_manage"), "projects block omitted")
+  expect(station_common::str_contains(out_cm, "strictly read-only in a Comma Task"), "comma read-only guidance present")
+  expect(!station_common::str_contains(out_cm, "Route memory into four layers"), "four-layer write rules omitted")
+  expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
   expect(len_cm == 7882, "out_cm byte length must match TS 7882, got " + len_cm.to_string())
@@ -988,9 +984,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
     "alice@example.com",
     comma_memory=Some(""),
   )
-  expect(str_contains(out_cm_empty, "<memory path=\"/mem/MEMORY.md\">\n" + host_mem + "\n</memory>"), "empty comma memory retains host memory")
-  expect(!str_contains(out_cm_empty, "\n\n<comma-memory>\n") && !str_contains(out_cm_empty, "</comma-memory>"), "empty comma memory omits tag")
-  expect(str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
+  expect(station_common::str_contains(out_cm_empty, "<memory path=\"/mem/MEMORY.md\">\n" + host_mem + "\n</memory>"), "empty comma memory retains host memory")
+  expect(!station_common::str_contains(out_cm_empty, "\n\n<comma-memory>\n") && !station_common::str_contains(out_cm_empty, "</comma-memory>"), "empty comma memory omits tag")
+  expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
   expect(len_cm_empty == 7832, "out_cm_empty byte length must match TS 7832, got " + len_cm_empty.to_string())
@@ -1350,7 +1346,7 @@ test "wave17b3: disabledRuntimes policy and profile filtering (#8793)" {
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
   match pick_profile_for_workspace_checked([p_api], RuntimeKind::Claude, ["claude"], None, None, None, signals, false) {
-    Err(e) => expect(str_starts_with(e, "station.runtime.disabled:"), "pick_profile_for_workspace_checked refuses disabled runtime")
+    Err(e) => expect(station_common::str_has_prefix(e, "station.runtime.disabled:"), "pick_profile_for_workspace_checked refuses disabled runtime")
     Ok(_) => panic("must refuse disabled runtime")
   }
 }
@@ -1449,7 +1445,7 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   expect(acp.tick(40000L + ACP_STALL_MS).is_some(), "silent 15m with no tool/bg kills process")
   match acp.on_exited("SIGTERM", "") {
     Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
-      expect(str_contains(msg, "15 minutes"), "stalled ACP turn fails with Network reason")
+      expect(station_common::str_contains(msg, "15 minutes"), "stalled ACP turn fails with Network reason")
     }
     _ => panic("expected Failed(Network) for stalled ACP turn")
   }
@@ -1457,7 +1453,7 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
 
 test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {
   // 1. agy_scrubbed includes STILLFAIL_AGY_STATE_DIR; build_agy_launch sets it for normal sessions and omits for text_only
-  expect(arr_contains_str(agy_scrubbed(), "STILLFAIL_AGY_STATE_DIR"), "STILLFAIL_AGY_STATE_DIR scrubbed")
+  expect(station_common::str_array_contains(agy_scrubbed(), "STILLFAIL_AGY_STATE_DIR"), "STILLFAIL_AGY_STATE_DIR scrubbed")
   let p_agy = Profile::{
     ..Profile::default("p-agy-bg", Some(RuntimeKind::Agy), "/homes/agy"),
     access_kind: AccessKind::Subscription,
@@ -1468,7 +1464,7 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     Err(e) => panic(e)
   }
   match env_get(spec_norm.env, "STILLFAIL_AGY_STATE_DIR") {
-    Some(dir) => expect(str_contains(dir, "/run/agy-state/agy-"), "normal agy launch sets STILLFAIL_AGY_STATE_DIR")
+    Some(dir) => expect(station_common::str_contains(dir, "/run/agy-state/agy-"), "normal agy launch sets STILLFAIL_AGY_STATE_DIR")
     None => panic("normal agy launch must set STILLFAIL_AGY_STATE_DIR")
   }
   let opts_text = OpenOptions::{ ..opts_norm, text_only: true }
@@ -1486,7 +1482,7 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
 
   // 2. agy_stillfail_hooks_json matches Node JSON.stringify(next.stillfail) byte-for-byte (flat PostInvocation & Stop),
   //    and merge_agy_hooks_json preserves unrelated top-level keys in hooks.json.
-  let got_stillfail = json_stringify(
+  let got_stillfail = base_codec::json_stringify(
     agy_stillfail_hooks_json("/opt/node", "/opt/repo-rules-hook.mjs", "/opt/agy-stop-hook.mjs", "linux"),
   )
   let expected_stillfail = "{\"PostToolUse\":[{\"matcher\":\"run_command|read_file|write_file|edit_file|view_file|grep_search|find_by_name|list_dir\",\"hooks\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}],\"PostInvocation\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/repo-rules-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}],\"Stop\":[{\"type\":\"command\",\"command\":\"'/opt/node' '/opt/agy-stop-hook.mjs' 2>/dev/null || printf '{}'\",\"timeout\":10}]}"
@@ -1498,10 +1494,10 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     "/opt/agy-stop-hook.mjs",
     "linux",
   )
-  expect(json_get_field(merged_hooks, "customHook").is_some(), "merge_agy_hooks_json preserves existing non-stillfail keys")
+  expect(base_codec::json_get(merged_hooks, "customHook").is_some(), "merge_agy_hooks_json preserves existing non-stillfail keys")
   expect(
-    match json_get_field(merged_hooks, "stillfail") {
-      Some(sf) => json_stringify(sf) == expected_stillfail
+    match base_codec::json_get(merged_hooks, "stillfail") {
+      Some(sf) => base_codec::json_stringify(sf) == expected_stillfail
       None => false
     },
     "merge_agy_hooks_json replaces stillfail key with exact Node structure",
@@ -1522,7 +1518,7 @@ test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal r
     "/",
     fn(_p : String) -> Array[String] { ["run-old", "run-new"] },
     fn(f : String) -> Option[Int64] {
-      if str_contains(f, "run-old") { Some(100L) } else if str_contains(f, "run-new") { Some(500L) } else { None }
+      if station_common::str_contains(f, "run-old") { Some(100L) } else if station_common::str_contains(f, "run-new") { Some(500L) } else { None }
     },
   )
   expect(opt_str_eq(found_dir, Some("/data/run/agy-state/agy-chat1/run-new")), "find_agy_state_dir picks newest mtime")
@@ -1983,30 +1979,30 @@ test "claude passes multiline instructions via --append-system-prompt-file and r
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(arr_contains_str(s.args, "--append-system-prompt-file"), "passes --append-system-prompt-file")
-  expect(arr_contains_str(s.args, expected), "passes deterministic instructions file path")
-  expect(!arr_contains_str(s.args, "--append-system-prompt"), "does not pass inline --append-system-prompt")
+  expect(station_common::str_array_contains(s.args, "--append-system-prompt-file"), "passes --append-system-prompt-file")
+  expect(station_common::str_array_contains(s.args, expected), "passes deterministic instructions file path")
+  expect(!station_common::str_array_contains(s.args, "--append-system-prompt"), "does not pass inline --append-system-prompt")
   for i in 0..<s.args.length() {
-    expect(!str_contains(s.args[i], "\n") && !str_contains(s.args[i], "\r"), "claude argv has no CR/LF")
+    expect(!station_common::str_contains(s.args[i], "\n") && !station_common::str_contains(s.args[i], "\r"), "claude argv has no CR/LF")
   }
   let meta = match s.opening_meta_json {
     Some(m) => m
     None => ""
   }
-  expect(str_contains(meta, "\"instructionsFile\"") && str_contains(meta, expected), "opening_meta_json records instructionsFile")
+  expect(station_common::str_contains(meta, "\"instructionsFile\"") && station_common::str_contains(meta, expected), "opening_meta_json records instructionsFile")
 
   let s_tui = match build_claude_launch(OpenOptions::{ ..multiline, tui: true }) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(arr_contains_str(s_tui.args, "--append-system-prompt-file") && arr_contains_str(s_tui.args, expected), "claude TUI passes --append-system-prompt-file")
+  expect(station_common::str_array_contains(s_tui.args, "--append-system-prompt-file") && station_common::str_array_contains(s_tui.args, expected), "claude TUI passes --append-system-prompt-file")
 
   let empty = OpenOptions::{ ..multiline, instructions: "" }
   let s_empty = match build_claude_launch(empty) {
     Ok(s) => s
     Err(e) => panic(e)
   }
-  expect(!arr_contains_str(s_empty.args, "--append-system-prompt-file") && !arr_contains_str(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
+  expect(!station_common::str_array_contains(s_empty.args, "--append-system-prompt-file") && !station_common::str_array_contains(s_empty.args, "--append-system-prompt"), "empty instructions omit flag")
   expect(opt_str_eq(s_empty.opening_meta_json, None), "empty instructions omit opening_meta_json")
 }
 

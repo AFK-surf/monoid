@@ -51,8 +51,8 @@ import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statem
 import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
-import { LOGS_BEFORE } from "../../../../shared/moved-from.ts";
-import { buildOf, ownBuild } from "../station/oldest.ts";
+import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
+import { COUNTED_FROM, OLDEST_STATION, buildOf, ownBuild } from "../station/oldest.ts";
 import { type Act, CLOUD_WRITE_MS, PENDING_MOST, actText, cloudSilent, type Pending, type PendingRow, bounded, pastBound, pendingFields, pendingRow, repeats } from "../lock-pending.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -583,15 +583,76 @@ function safeHeld(inner: Inner, ws: string): boolean | null {
   return null;
 }
 
+/// Why safe mode pauses cross-station account sharing and remote tasks for an unprotected station.
+export type SafeModeBlockReason = "unprotected" | "tooOld";
+
+/// Unified safe-mode sharing block status exposed across station, new-chat, and model-picker views.
+export type SafeModeBlock = {
+  reason: SafeModeBlockReason;
+  canManage: boolean;
+  canProtect?: true;
+  canUpdate?: true;
+};
+
+/// Safe-mode guard handle for a workspace (`stationsGuard`), read from the small `lockSafe` record.
+export type StationSafeGuard = {
+  protects: (id: string) => boolean;
+  can: () => boolean;
+  manages?: () => boolean;
+  tooOld?: (id: string, version?: string | null, linkOld?: string | null) => boolean;
+};
+
+/// Computes the unified `SafeModeBlock` for station `id` under `guard`, or null when safe mode is off or protects it.
+export function safeModeBlockFor(
+  guard: StationSafeGuard | null | undefined,
+  id: string,
+  version?: string | null,
+  linkOld?: string | null,
+  canUpdate?: boolean,
+): SafeModeBlock | null {
+  if (guard === null || guard === undefined || guard.protects(id)) return null;
+  const tooOld = guard.tooOld?.(id, version, linkOld) === true;
+  const canProtect = !tooOld && guard.can();
+  const canManage = guard.manages ? guard.manages() : canProtect || (tooOld && guard.can());
+  return {
+    reason: tooOld ? "tooOld" : "unprotected",
+    canManage,
+    ...(canProtect ? { canProtect: true } : {}),
+    ...(tooOld && canManage && canUpdate === true ? { canUpdate: true } : {}),
+  };
+}
+
+/// Whether station `id` with reported `version` and optional link `old` status is too old to join safe mode in `ws`.
+function isStationTooOldForLock(
+  inner: Inner,
+  ws: string,
+  id: string,
+  moved: boolean,
+  version?: string | null,
+  linkOld?: string | null,
+): boolean {
+  if (linkOld === "station") return true;
+  lockSeen(inner).read(`lock ${ws}`);
+  const p = inner.workspaces.get(ws)?.own.get("lock") as Part | undefined;
+  if (p?.probes.get(id) === "old") return true;
+  const b = buildOf(version ?? undefined);
+  if (b !== null && b >= COUNTED_FROM) {
+    const floor = moved ? MOVED_FROM_BUILD : OLDEST_STATION;
+    if (b < floor) return true;
+  }
+  return false;
+}
+
 /// `safeHeld` kept beside the lock (`lockSafe`, a record of its own in the workspace's): made again as the lock is held
 /// (`hold`), as the state in force is made anew of what is held (`inForceOf`: a log, a body, this person's own log, the
 /// clock), and as a refusal brings logs and bodies (`heardOut`); written only where it changed.
 function keepSafe(inner: Inner, ws: string): void {
   const on = safeHeld(inner, ws);
   const { stations, keys } = on === true ? guardHeld(inner, ws) : { stations: [], keys: [] };
+  const moved = on === true && movedHere(inner, ws);
   const k = inner.data.record(SAFE, ws);
-  if (isObject(k) && k.on === on && equal(k.stations, stations) && equal(k.keys, keys)) return;
-  inner.data.put(SAFE, ws, { on, stations, keys });
+  if (isObject(k) && k.on === on && k.moved === moved && equal(k.stations, stations) && equal(k.keys, keys)) return;
+  inner.data.put(SAFE, ws, { on, stations, keys, moved });
 }
 
 /// What the stations' lists say of safe mode kept beside `safeHeld` (`lockSafe`'s `stations` and `keys`): the stations
@@ -607,24 +668,29 @@ function guardHeld(inner: Inner, ws: string): { stations: string[]; keys: string
 
 /// Safe mode in `ws` as a station's row and page say it (views.ts `#stationsOf`): null where it is off, or not known
 /// to name its stations yet (kept by a core from before, the state in force not come yet); else whether it names a
-/// station (`protects`) and whether the viewer could protect one from here (`can`: an owner on a device that signs,
-/// as the security page offers 保护, `lock.joinStation`), so one it does not name is offered 加入安全模式 where it is
-/// shown, not only on 设置 › 安全 (the user, 2026-11-15). Read of the few bytes kept (`lockSafe`), never the chain.
-export function stationsGuard(inner: Inner, ws: string): { protects: (id: string) => boolean; can: () => boolean } | null {
+/// station (`protects`), whether the viewer could protect one from here (`can`: an owner on a device that signs,
+/// as the security page offers 保护, `lock.joinStation`), whether the viewer is a workspace owner (`manages`, who alone
+/// can protect stations on Settings › Security), and whether an unprotected station is too old to join safe mode
+/// (`tooOld`). Read of the few bytes kept (`lockSafe`), never the chain.
+export function stationsGuard(inner: Inner, ws: string): StationSafeGuard | null {
   if (inner.provider.kind !== "stillfail" || !safeMode(inner, ws)) return null;
   const k = inner.data.record(SAFE, ws);
   // (kept by a core from before, without them: kept again, in a turn of its own, as `safeMode` keeps it)
-  if (isObject(k) && !Array.isArray(k.stations)) inner.runner.fork(inner.store.turn().pipe(Effect.andThen(Effect.sync(() => keepSafe(inner, ws)))));
+  if (isObject(k) && (!Array.isArray(k.stations) || typeof k.moved !== "boolean")) inner.runner.fork(inner.store.turn().pipe(Effect.andThen(Effect.sync(() => keepSafe(inner, ws)))));
   if (!isObject(k) || !Array.isArray(k.stations) || !Array.isArray(k.keys) || k.stations.length === 0) return null;
   const named = new Set<unknown>(k.stations);
   const keys = k.keys as unknown[];
+  const moved = k.moved === true;
   // (read only where a station is not named: what the rows read otherwise is what they read before)
   const can = () => {
     lockSeen(inner).read("self");
     const signer = signers.get(inner) ?? null;
     return signer !== null && keys.includes(signer) && get(view(inner, ws), "role") === "owner";
   };
-  return { protects: (id) => named.has(id), can };
+  const manages = () => get(view(inner, ws), "role") === "owner";
+  const tooOld = (id: string, version?: string | null, linkOld?: string | null) =>
+    isStationTooOldForLock(inner, ws, id, moved, version, linkOld);
+  return { protects: (id) => named.has(id), can, manages, tooOld };
 }
 
 /// A workspace's name as the person knows it: as its view says, else as the account's list does.
@@ -915,12 +981,19 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const ask = (id: string, path: string) => Effect.result(inner.stations.requests.call(new StationAddr(ws, id), "GET", path, null, { quiet: true }));
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
+    let probesChanged = false;
     const answers = yield* answersOf(
       inner,
       stations.map((id) =>
         Effect.gen(function* () {
           const r = yield* ask(id, `/lock?after=${was?.head && !off ? was.head.seq : -1}`);
           if (r._tag === "Failure" && r.failure.code === "lock_unconfirmed" && said) said.refused = true;
+          if (r._tag === "Failure" && (r.failure.status === 404 || /404|no route/.test(r.failure.message))) {
+            if (p.probes.get(id) !== "old") {
+              p.probes.set(id, "old");
+              probesChanged = true;
+            }
+          }
           // One from before this was read of serves none of it (its devices read the cloud).
           if (r._tag === "Success" && arr(get(r.success, "serves")).includes("told")) p.serving.add(id);
           else p.serving.delete(id);
@@ -928,7 +1001,19 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           else p.forks.delete(id);
           if (r._tag === "Success" && arr(get(r.success, "serves")).includes("device-keys")) p.deviceKeys.add(id);
           else p.deviceKeys.delete(id);
-          if (r._tag === "Success") keepServes(inner, ws, id, SERVES_MOVED.every((x) => arr(get(r.success, "serves")).includes(x)), arr(get(r.success, "serves")).includes("rootout"), arr(get(r.success, "serves")).includes("heads"));
+          if (r._tag === "Success") {
+            const readyMoved = SERVES_MOVED.every((x) => arr(get(r.success, "serves")).includes(x));
+            keepServes(inner, ws, id, readyMoved, arr(get(r.success, "serves")).includes("rootout"), arr(get(r.success, "serves")).includes("heads"));
+            if (movedHere(inner, ws) && !readyMoved) {
+              if (p.probes.get(id) !== "old") {
+                p.probes.set(id, "old");
+                probesChanged = true;
+              }
+            } else if (p.probes.get(id) === "old") {
+              p.probes.delete(id);
+              probesChanged = true;
+            }
+          }
           if (r._tag !== "Success" || !p.serving.has(id)) return null;
           const head = readHead(get(r.success, "head"));
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
@@ -974,6 +1059,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       () => OTHERS_MS,
       stations.map((id) => `${ws}/${id}`),
     );
+    if (probesChanged) touch(inner, ws);
     const served = answers.flatMap((r) => (r._tag === "Success" && r.success !== null ? [r.success] : []));
     if (served.length === 0) return false;
     // Of the lock held: the longest chain that goes on from the one held, where all that do agree as far as they go and
@@ -3055,10 +3141,16 @@ export function lockView(inner: Inner, ws: string): J {
     }
     return [...groups.values()];
   };
-  const stations = arr(get(v, "stations")).map((s) => ({
-    id: s.id, name: s.name, version: s.version ?? null, online: s.online !== false, protected: f.stations.has(s.id) && keeps(inner, ws, s.id),
-    ...(str(s.emoji) ? { emoji: s.emoji } : {}), ...(str(s.icon) ? { icon: s.icon } : {}),
-  }));
+  const movedNow = locked && movedHere(inner, ws);
+  const stations = arr(get(v, "stations")).map((s) => {
+    const isProtected = f.stations.has(s.id) && keeps(inner, ws, s.id);
+    const tooOld = locked && !isProtected && isStationTooOldForLock(inner, ws, s.id, movedNow, s.version ?? null);
+    return {
+      id: s.id, name: s.name, version: s.version ?? null, online: s.online !== false, protected: isProtected,
+      ...(tooOld ? { tooOld: true } : {}),
+      ...(str(s.emoji) ? { emoji: s.emoji } : {}), ...(str(s.icon) ? { icon: s.icon } : {}),
+    };
+  });
   // (those added who have not signed in yet are the workspace page's, `added`: no one here to show devices of)
   const members = [...f.members].filter(([s]) => !isPending(s)).map(([s, m]) => {
     const theirs = [...f.devices.values()].filter((d) => d.sub === s).map(device);
@@ -4912,6 +5004,10 @@ export class Lock {
         // It takes none of them for another reason (its own workspace locked and this one not): why, as it said.
         if (asked.failure.code === "lock_station") return yield* Effect.fail(asked.failure);
         const old = asked.failure.status === 404 || /404|no route/.test(asked.failure.message);
+        if (old) {
+          part(self.#inner, self.ws).probes.set(station, "old");
+          touch(self.#inner, self.ws);
+        }
         return yield* Effect.fail(new CoreError(old ? "lock_station_old" : "lock_station_offline", old ? t("core-misc.lock.stationOld", { name: s.name }) : t("core-misc.lock.stationOffline", { name: s.name })));
       }
       // It keeps another lock (another genesis): none of this one's entries would follow its own.

@@ -307,16 +307,6 @@ fn WholeMemorySyncManager::hooks_for(self : WholeMemorySyncManager) -> station_w
   }
 }
 
-/// Number of currently active narrow directory watches.
-pub fn WholeMemorySyncManager::watched_dir_count(self : WholeMemorySyncManager) -> Int {
-  self.watches_by_rel.length()
-}
-
-/// Number of currently in-flight `(ws, peer)` syncs.
-pub fn WholeMemorySyncManager::inflight_count(self : WholeMemorySyncManager) -> Int {
-  self.going.length()
-}
-
 /// Notify manager that an inbound `memory.put` applied changes in `ws`.
 pub fn WholeMemorySyncManager::on_inbound_memory_applied(
   self : WholeMemorySyncManager,

@@ -37,8 +37,6 @@ pub fn profile_model_disabled_for(p : Profile, runtime : String, model : String)
   false
 }
 
-pub fn profile_model_disabled(p : Profile, model : String) -> Bool { profile_model_disabled_for(p, "", model) }
-
 pub fn profile_refuses_model_for(p : Profile, runtime : String, model : Option[String]) -> Bool {
   match model { Some(m) if m.length() > 0 => profile_model_disabled_for(p, runtime, m), _ => profile_all_models_disabled(p) }
 }

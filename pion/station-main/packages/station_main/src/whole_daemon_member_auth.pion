@@ -146,16 +146,6 @@ fn save_device_keys_file(
 /// Bound matching Node `station/src/mesh/person-chains.ts` (`CHAIN_MOST = 1024`; `CHAINS_A_PERSON`: peer_sync's).
 let PERSON_CHAIN_MAX_LEN : Int = 1024
 
-fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
-  if entries.length() == 0 {
-    return None
-  }
-  match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
-    Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
-    _ => None
-  }
-}
-
 /// Whether `cloud` currently holds any personal lock chain whose genesis names `sub`.
 fn cloud_has_personal_chain(cloud : station_cloud::CloudStore, sub : String) -> Bool {
   for i in 0..<cloud.person_chains.length() {
@@ -182,36 +172,6 @@ fn clear_device_keys_for_chain(
     Some(form::Json::Str(sub)) if sub.length() > 0 => device_keys.clear_sub(sub) > 0
     _ => false
   }
-}
-
-/// Route-specific streaming HTTP request body cap (bytes), aligned with Node `station/src/mesh/serve.ts`.
-fn whole_http_body_limit(raw_path : String) -> Int64 {
-  let norm_raw = station_whole::normalize_api_path(raw_path)
-  let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
-  admin_max_body_bytes("", norm_path)
-}
-
-/// Handle `GET`/`POST /lock/person` on Pion full station (delegates to `handle_whole_lock_person_full`).
-fn handle_whole_lock_person(
-  cloud : station_cloud::CloudStore,
-  device_keys : station_vault::PreRegDeviceKeys,
-  method : String,
-  body : Bytes,
-  v : station_api::Viewer,
-  read_only_handover : Bool,
-  now_secs : Int64 = 0L,
-  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
-) -> (station_http::HttpResponse, Bool) {
-  handle_whole_lock_person_full(
-    cloud,
-    device_keys,
-    method,
-    body,
-    v,
-    read_only_handover,
-    now_secs=now_secs,
-    on_device_keys_cleared=on_device_keys_cleared,
-  )
 }
 
 /// Handle `GET`/`PUT`/`DELETE /lock/device-keys` on Pion full station (`dispatch_admin_request`).
