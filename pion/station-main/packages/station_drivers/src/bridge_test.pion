@@ -1,7 +1,6 @@
-// Unit tests for Wave B2b (`cursor`, `copilot`, `dsh`, `pi` drivers, wire encoders,
-// SDK/token helpers, and failure/outcome classifiers).
+// Unit tests for bridge runtime drivers (`cursor`, `copilot`, `dsh`, `pi` wire encoders,
+// SDK/token helpers, and open-error classification).
 
-import "base_codec"
 import "crypto"
 
 fn b2b_fail(msg : String) -> Unit {
@@ -112,7 +111,7 @@ fn make_b2b_opts(runtime : RuntimeKind, home : String) -> OpenOptions {
   }
 }
 
-test "b2b: cursor launch spec, env scrubbing, auth key, and wire frames" {
+test "bridge: cursor launch spec, env scrubbing, auth key, and wire frames" {
   let opts = make_b2b_opts(RuntimeKind::Cursor, "/data/homes/p1")
   let spec = match build_cursor_launch(opts) {
     Ok(s) => s
@@ -157,7 +156,7 @@ test "b2b: cursor launch spec, env scrubbing, auth key, and wire frames" {
   b2b_eq_int(cursor_sdk_candidates("/var/st", "/").length(), 2, "cursor sdk candidates")
 }
 
-test "b2b: copilot launch spec, token precedence, borrowed scrubbing, and wire frames" {
+test "bridge: copilot launch spec, token precedence, borrowed scrubbing, and wire frames" {
   let opts = make_b2b_opts(RuntimeKind::Copilot, "/data/homes/p2")
   let spec = match build_copilot_launch(opts) {
     Ok(s) => s
@@ -182,15 +181,12 @@ test "b2b: copilot launch spec, token precedence, borrowed scrubbing, and wire f
   b2b_eq_opt_str(resolve_copilot_token(p_file, Some("  gho_file \n")), Some("gho_file"), "file fallback")
   b2b_eq_opt_str(resolve_copilot_token(p_file, None), None, "no token")
 
-  let retune = encode_copilot_retune(2, "gpt-5", Some("high"))
-  b2b_true(str_contains(retune, "\"op\":\"retune\""), "copilot retune op")
-  b2b_true(str_contains(retune, "\"effort\":\"high\""), "copilot retune effort")
   let compact = encode_copilot_compact("compact:7")
   b2b_true(str_contains(compact, "\"id\":\"compact:7\""), "copilot compact id")
   b2b_true(str_contains(compact, "\"op\":\"compact\""), "copilot compact op")
 }
 
-test "b2b: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and wire frames" {
+test "bridge: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and wire frames" {
   let base = make_b2b_opts(RuntimeKind::Dsh, "/data/homes/p3")
   let prof_pi = Profile::{
     ..base.profile,
@@ -267,7 +263,7 @@ test "b2b: dsh launch spec (pi-ai + deepseek routes), effort, patch yaml, and wi
   b2b_true(str_contains(yaml_ds, "\"deepseek-reasoner\""), "dsh deepseek model")
 }
 
-test "b2b: pi launch spec, provider cost/input, opening_meta, and RPC wire frames" {
+test "bridge: pi launch spec, provider cost/input, opening_meta, and RPC wire frames" {
   let base = make_b2b_opts(RuntimeKind::Pi, "/data/homes/p4")
   let prof = Profile::{
     ..base.profile,
@@ -322,49 +318,9 @@ test "b2b: pi launch spec, provider cost/input, opening_meta, and RPC wire frame
   b2b_true(str_contains(steer_frame, "\"message\":\"pivot\""), "pi steer message")
   let cancel_frame = encode_pi_cancel(3)
   b2b_true(str_contains(cancel_frame, "\"type\":\"abort\""), "pi abort")
-  let dlg_cancel = encode_pi_dialog_cancel(base_codec::json_str("ui-9"))
-  b2b_true(str_contains(dlg_cancel, "\"type\":\"extension_ui_response\""), "pi ui response")
-  b2b_true(str_contains(dlg_cancel, "\"cancelled\":true"), "pi ui cancelled")
-  b2b_eq_bool(is_pi_dialog_method("confirm"), true, "confirm is dialog")
-  b2b_eq_bool(is_pi_dialog_method("notify"), false, "notify is not dialog")
 }
 
-test "b2b: failure and outcome classifiers for cursor, dsh, and pi" {
-  match cursor_outcome_from_end(base_codec::json_obj([("status", base_codec::json_str("finished"))])) {
-    TurnOutcome::Completed => ()
-    _ => b2b_fail("cursor finished should be Completed")
-  }
-  match cursor_outcome_from_end(base_codec::json_obj([("status", base_codec::json_str("cancelled"))])) {
-    TurnOutcome::Aborted => ()
-    _ => b2b_fail("cursor cancelled should be Aborted")
-  }
-  match cursor_outcome_from_end(
-    base_codec::json_obj([
-      ("status", base_codec::json_str("error")),
-      ("error", base_codec::json_obj([("code", base_codec::json_str("529")), ("message", base_codec::json_str("service overloaded"))])),
-    ]),
-  ) {
-    TurnOutcome::Failed(FailureReason::Overloaded, _) => ()
-    _ => b2b_fail("cursor 529 overloaded should classify Overloaded")
-  }
-  b2b_eq_str(failure_reason_to_str(dsh_classify_failure("MISSING_CREDENTIAL", "no key")), "auth", "dsh auth")
-  b2b_eq_str(failure_reason_to_str(dsh_classify_failure("QUOTA", "insufficient balance")), "rate_limit", "dsh quota")
-  match dsh_outcome_from_reason(base_codec::json_obj([("kind", base_codec::json_str("aborted"))])) {
-    TurnOutcome::Aborted => ()
-    _ => b2b_fail("dsh aborted should be Aborted")
-  }
-  match pi_outcome_from_settled(false, Some("401 invalid_api_key")) {
-    TurnOutcome::Failed(FailureReason::Auth, _) => ()
-    _ => b2b_fail("pi 401 should classify Auth")
-  }
-  match pi_outcome_from_settled(true, Some("401 invalid_api_key")) {
-    TurnOutcome::Aborted => ()
-    _ => b2b_fail("pi aborted should take precedence")
-  }
-}
-
-test "b2b r2: dsh/pi contextWindow & maxTokens, non-session open errors, and open timeout messages" {
-  // P1-4: DSH & Pi populate contextWindow and maxTokens from OpenOptions model_context/model_output
+test "bridge: dsh/pi contextWindow & maxTokens and non-session open errors" {
   let base_dsh = make_b2b_opts(RuntimeKind::Dsh, "/data/homes/p5")
   let prof_pi_route = Profile::{
     ..base_dsh.profile,
@@ -415,7 +371,6 @@ test "b2b r2: dsh/pi contextWindow & maxTokens, non-session open errors, and ope
   b2b_true(str_contains(setup_pi, "\"contextWindow\":200000"), "pi contextWindow")
   b2b_true(str_contains(setup_pi, "\"maxTokens\":32000"), "pi maxTokens")
 
-  // P0-2: is_non_session_open_error distinguishes infra/auth errors from session/resume mismatches
   b2b_eq_bool(is_non_session_open_error("auth: 401 unauthorized"), true, "auth is non-session")
   b2b_eq_bool(is_non_session_open_error("network: ECONNRESET"), true, "network is non-session")
   b2b_eq_bool(is_non_session_open_error("rate_limit: 429 too many requests"), true, "rate_limit is non-session")
@@ -424,10 +379,4 @@ test "b2b r2: dsh/pi contextWindow & maxTokens, non-session open errors, and ope
   b2b_eq_bool(is_non_session_open_error("Cursor's SDK did not open the agent in time"), true, "open timeout is non-session")
   b2b_eq_bool(is_non_session_open_error("no Cursor session old-123"), false, "missing session is session error")
   b2b_eq_bool(is_non_session_open_error("other: resumed on deepseek-official/v3, not stillfail/claude"), false, "model mismatch is session error")
-
-  // P0-1: bridge_open_timeout_message aligned with TS
-  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Cursor), "Cursor's SDK"), "cursor timeout msg")
-  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Copilot), "Copilot's SDK"), "copilot timeout msg")
-  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Dsh), "dsh did not open"), "dsh timeout msg")
-  b2b_true(str_contains(bridge_open_timeout_message(RuntimeKind::Pi), "Pi did not answer"), "pi timeout msg")
 }

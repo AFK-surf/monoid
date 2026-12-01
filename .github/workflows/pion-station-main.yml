@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - "pion/station-main/**"
+      - "pion/station-test-harness/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/**"
@@ -531,12 +532,6 @@ jobs:
           http_out="$("$BIN" --smoke-http)"
           echo "$http_out"
           printf '%s\n' "$http_out" | grep -q '"ok":true'
-          vault_out="$("$BIN" --smoke-vault-sqlite)"
-          echo "$vault_out"
-          printf '%s\n' "$vault_out" | grep -q '"ok":true'
-          w17c3a_out="$("$BIN" --smoke-w17c3a-sqlite)"
-          echo "$w17c3a_out"
-          printf '%s\n' "$w17c3a_out" | grep -q '"ok":true'
           pool_out="$("$BIN" --smoke-pool)"
           echo "$pool_out"
           printf '%s\n' "$pool_out" | grep -q '"ok":true'
@@ -545,6 +540,11 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 2
+          HARNESS_BIN="$RUNNER_TEMP/stillfail-station-test-harness-linux-x64"
+          bash pion/station-test-harness/build.sh linux-x64 "$HARNESS_BIN"
+          harness_out="$("$HARNESS_BIN" --all)"
+          echo "$harness_out"
+          printf '%s\n' "$harness_out" | grep -q '"ok":true'
 
       - name: Save Pion CAS & git checkouts (linux-x64)
         if: always() && !cancelled()

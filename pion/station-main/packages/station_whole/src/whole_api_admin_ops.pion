@@ -2523,102 +2523,7 @@ fn vp_normalize_kept(
   }
 }
 
-pub fn VaultPlainStorePort::in_memory() -> VaultPlainStorePort {
-  let items : Map[String, base_codec::Json] = Map::new()
-  let lasts : Map[String, (String, Int64)] = Map::new()
-  let requests : Map[String, (String, String, base_codec::Json)] = Map::new()
-  VaultPlainStorePort::{
-    list_items: fn(ws : String, owner : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let out : Array[base_codec::Json] = []
-      let ks = items.keys()
-      for i in 0..<ks.length() {
-        match items.get(ks[i]) {
-          Some(item) => {
-            if json_field_str(item, "ws") == Some(ws) && json_field_str(item, "owner") == Some(owner) {
-              out.push(item)
-            }
-          }
-          None => ()
-        }
-      }
-      Ok(out)
-    },
-    get_item: fn(ws : String, id : String) -> Result[Option[base_codec::Json], station_api::ApiError] {
-      Ok(items.get(ws + "\x00" + id))
-    },
-    put_item: fn(ws : String, id : String, owner : String, version : Int, item : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let kept = vp_normalize_kept(ws, id, owner, version, item)
-      items.set(ws + "\x00" + id, kept)
-      Ok(kept)
-    },
-    get_lasts: fn(ws : String, owner : String) -> Result[Option[(String, Int64)], station_api::ApiError] {
-      Ok(lasts.get(ws + "\x00" + owner))
-    },
-    set_lasts: fn(ws : String, owner : String, l : String, at : Int64) -> Result[Unit, station_api::ApiError] {
-      let k = ws + "\x00" + owner
-      match lasts.get(k) {
-        Some((_, prev_at)) if at < prev_at => Ok(())
-        _ => {
-          lasts.set(k, (l, at))
-          Ok(())
-        }
-      }
-    },
-    list_pending: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let out : Array[base_codec::Json] = []
-      let ks = requests.keys()
-      for i in 0..<ks.length() {
-        if ks[i].starts_with(ws + "\x00") {
-          match requests.get(ks[i]) {
-            Some((_, status, j)) if status == "pending" => out.push(j)
-            _ => ()
-          }
-        }
-      }
-      Ok(out)
-    },
-    list_decided_requests: fn(ws : String, vault_opt : Option[String], owner_opt : Option[String], cross_only : Bool) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let out : Array[base_codec::Json] = []
-      let ks = requests.keys()
-      for i in 0..<ks.length() {
-        if ks[i].starts_with(ws + "\x00") {
-          match requests.get(ks[i]) {
-            Some((_, status, j)) if status == "granted" || status == "denied" => {
-              let mut keep = true
-              match vault_opt {
-                Some(v) => if json_field_str(j, "vault") != Some(v) { keep = false }
-                None => ()
-              }
-              match owner_opt {
-                Some(o) => {
-                  let ro = match json_field_str(j, "owner") { Some(s) => admin_ascii_lower(s), None => "" }
-                  if ro != admin_ascii_lower(o) { keep = false }
-                }
-                None => ()
-              }
-              if cross_only {
-                match base_codec::json_get(j, "cross") {
-                  Some(base_codec::Json::Obj(_)) => ()
-                  _ => keep = false
-                }
-              }
-              if keep {
-                out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
-              }
-            }
-            _ => ()
-          }
-        }
-      }
-      Ok(out)
-    },
-    seed_request_for_test: fn(ws : String, id : String, session : String, status : String, body : base_codec::Json) -> Unit {
-      requests.set(ws + "\x00" + id, (session, status, body))
-    },
-  }
-}
-
-fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   match db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
     Ok(_) => Ok(())
     Err(e) => Err(station_api::ApiError::new(500, e.message))
@@ -2628,7 +2533,7 @@ fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiEr
 /// One-time guarded schema check: startup (`WholeStore::open_primary_after_predecessor_gone`)
 /// runs the DDL once and sets `vault_plain_schema_ready = true`, so request paths never re-run
 /// synchronous `CREATE TABLE`/`CREATE INDEX` scans.
-fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+pub fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   if whole_store.vault_plain_schema_ready {
     return Ok(())
   }

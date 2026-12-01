@@ -1,0 +1,489 @@
+import "base_codec"
+import "crypto"
+import "form"
+import "host_shim"
+import "lock"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_ops"
+import "station_rules_bridge"
+import "station_screens"
+import "station_store"
+import "station_sys"
+import "station_vault"
+import "station_whole"
+import "vault"
+
+pub fn run_vault_decisions_sqlite_selftest() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let tmp_dir = nodepath::join(
+    sep,
+    [station_sys::tmpdir(), "stillfail-vault-dec-smoke-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+  )
+  let _ = station_sys::mkdir_mode(tmp_dir, 448)
+  let ws = "ws_smoke_dec"
+  let now_ms = 1700000000000L
+  let now_sec = now_ms / 1000L
+  let store = station_whole::WholeStore::new_pre_handover_with_sep(tmp_dir, sep)
+  match store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Ok(_) => ()
+    Err(e) => return Err("open_primary failed: " + e)
+  }
+  let st = match store.require_open() {
+    Ok(s) => s
+    Err(e) => {
+      store.close()
+      return Err("require_open failed: " + e)
+    }
+  }
+  // Ensure schema & verify new `vault_requests` indexes exist in `sqlite_master`
+  match station_whole::ensure_vault_plain_schema(st.db) {
+    Ok(_) => ()
+    Err(e) => {
+      store.close()
+      return Err("ensure_vault_plain_schema failed: " + e.message)
+    }
+  }
+  match st.db.first(
+    "SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'index' AND name IN ('vault_requests_ws_status_id', 'vault_requests_ws_owner', 'vault_requests_ws_vault')",
+    [],
+  ) {
+    Ok(Some(row)) => match row.get("cnt") {
+      Some(base_codec::Json::Num(n, _)) if n.to_int() == 3 => ()
+      _ => {
+        store.close()
+        return Err("missing vault_requests indexes in sqlite_master")
+      }
+    }
+    _ => {
+      store.close()
+      return Err("failed querying sqlite_master for vault_requests indexes")
+    }
+  }
+  // Create a live session row so `is_session_ended` sees an active chat
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, model, workspace, token, cwd, ws, created_at, last_active_at) VALUES ('s-smoke', 'chat', 'chat', 'claude', 'default', 'opus', '/tmp', 'tok-smoke', '/tmp', ?1, ?2, ?2)",
+    [base_codec::json_str(ws), sql_db::int64_to_json(now_ms)],
+  ) {
+    Ok(_) => ()
+    Err(e) => {
+      store.close()
+      return Err("insert session failed: " + e.message)
+    }
+  }
+
+  let vp = station_whole::VaultPlainStorePort::production(store)
+  let vd = station_whole::VaultDecisionsPort::production(store)
+  let events = station_api::EventsHub::new("st-smoke", station_api::EventKeeps::default())
+  let hooks = station_whole::WholeApiRuntimeHooks::new()
+  hooks.read_only_handover_cell[0] = false
+  let notices : Array[String] = []
+  hooks.on_vault_decision_notify = Some(fn(_sess : String, msg : String) -> Unit { notices.push(msg) })
+  let dummy_agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: tmp_dir,
+    assets_dir: tmp_dir,
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: ws,
+  })
+  let mut port = station_whole::WholeApiRuntimePort::production(
+    store,
+    dummy_agents,
+    fn() -> String { ws },
+    station_screens::TransfersManager::new(fn(n : Int) -> Bytes {
+      match station_sys::random_bytes(n) {
+        Ok(b) => b
+        Err(_) => Bytes::new(n)
+      }
+    }),
+  )
+  port = station_whole::WholeApiRuntimePort::{
+    os_name: port.os_name,
+    random_hex: port.random_hex,
+    random_hex_checked: port.random_hex_checked,
+    machine_stats: port.machine_stats,
+    process_usage: port.process_usage,
+    running_on_runtime: port.running_on_runtime,
+    changed_threads: port.changed_threads,
+    changed_sessions: port.changed_sessions,
+    thread_letters: port.thread_letters,
+    session_exists_info: port.session_exists_info,
+    project_rename: port.project_rename,
+    handed_stations: port.handed_stations,
+    create_thread_session: port.create_thread_session,
+    archive_session: port.archive_session,
+    unarchive_session: port.unarchive_session,
+    update_session_field: port.update_session_field,
+    archive_thread: port.archive_thread,
+    set_thread_title: port.set_thread_title,
+    read_adopted_output: port.read_adopted_output,
+    get_stars: port.get_stars,
+    put_stars: port.put_stars,
+    get_progress: port.get_progress,
+    put_progress: port.put_progress,
+    get_preset_projects: port.get_preset_projects,
+    put_preset_projects: port.put_preset_projects,
+    get_board_drafts: port.get_board_drafts,
+    put_board_drafts: port.put_board_drafts,
+    get_widget_state: port.get_widget_state,
+    put_widget_state: port.put_widget_state,
+    put_archive_policy: port.put_archive_policy,
+    get_entry_card: port.get_entry_card,
+    close_card_atomic: port.close_card_atomic,
+    enqueue_password_card_outcome: port.enqueue_password_card_outcome,
+    set_read: port.set_read,
+    set_chat_hidden: port.set_chat_hidden,
+    set_chat_muted: port.set_chat_muted,
+    set_chat_kept: port.set_chat_kept,
+    entry_dismissable: port.entry_dismissable,
+    dismiss_card: port.dismiss_card,
+    set_pin: port.set_pin,
+    add_session_to_thread: port.add_session_to_thread,
+    thread_surface: port.thread_surface,
+    vault_plain: vp,
+    readops: port.readops,
+    vault_decisions: vd,
+    accounts_store: port.accounts_store,
+  }
+  let auth_policy = station_whole::PeerAuthPolicy::{
+    station_id: "st-smoke",
+    station_build: "9.9.9",
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    verify_fn: None,
+  }
+  let alice = station_api::Viewer::{
+    email: "alice@example.com",
+    sub: "u-alice",
+    name: "Alice",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: Some("dev-alice"),
+    lock_base: None,
+    lock_proof: None,
+  }
+  let mk_req = fn(path : String) -> station_api::ApiRequest {
+    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(path)
+    let http_req = station_http::HttpRequest::{
+      conn_id: 0,
+      method: "POST",
+      raw_target: path,
+      path: norm_path,
+      query_raw: norm_query_raw,
+      query: norm_query,
+      version: http1::Version::Http11,
+      headers: [],
+      body: Bytes::new(0),
+      peer: "",
+      raw_head: Bytes::new(0),
+    }
+    station_api::ApiRequest::from_http(http_req, alice)
+  }
+
+  // 1. Plain Vault Save + Grant + Describe + Remove on real SQLite
+  let item_id = "i_01ARZ3NDEKTSV4RRFFQ69G5FAV"
+  let save_req_id = "r_01ARZ3NDEKTSV4RRFFQ69G5SV1"
+  let save_req_body = base_codec::json_obj([
+    ("id", base_codec::json_str(save_req_id)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str("plain")),
+    ("item", base_codec::json_str(item_id)),
+    ("session", base_codec::json_str("s-smoke")),
+    ("mode", base_codec::json_str("proxy")),
+    ("reason", base_codec::json_str("save stripe key")),
+    ("box", base_codec::json_str("")),
+    ("at", base_codec::json_int64(now_sec)),
+    ("status", base_codec::json_str("pending")),
+    ("owner", base_codec::json_str("alice@example.com")),
+    (
+      "save",
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("token")),
+        ("name", base_codec::json_str("Stripe Key")),
+        ("modes", base_codec::json_arr([base_codec::json_str("proxy")])),
+        ("hosts", base_codec::json_arr([base_codec::json_str("api.stripe.com")])),
+        ("typed", base_codec::json_bool(true)),
+      ]),
+    ),
+  ])
+  let _ = (vd.seed_request)(station_whole::VaultRequestRow::{
+    ws: ws,
+    id: save_req_id,
+    session: "s-smoke",
+    status: "pending",
+    body: save_req_body,
+    raw_body: base_codec::json_stringify(save_req_body),
+    thread: Some(1L),
+    card_ts: Some("1700.001"),
+  })
+  let save_decision = base_codec::json_obj([
+    ("request", base_codec::json_str(save_req_id)),
+    ("fields", base_codec::json_obj([("value", base_codec::json_str("sk_live_smoke_secret_999"))])),
+  ])
+  match station_whole::dispatch_vault_decisions_op("vault.plain.saves.post", mk_req("/vault/plain/saves"), save_decision, store, auth_policy, events, hooks, port, now_ms) {
+    Some(Ok(_)) => ()
+    Some(Err(e)) => {
+      store.close()
+      return Err("smoke plain.saves failed: " + e.message)
+    }
+    None => {
+      store.close()
+      return Err("smoke plain.saves returned None")
+    }
+  }
+  // Verify replay returns 409
+  match station_whole::dispatch_vault_decisions_op("vault.plain.saves.post", mk_req("/vault/plain/saves"), save_decision, store, auth_policy, events, hooks, port, now_ms) {
+    Some(Err(e)) if e.status == 409 => ()
+    _ => {
+      store.close()
+      return Err("smoke plain.saves replay must return 409")
+    }
+  }
+  // Verify `vault_grants` row persisted in SQLite WITHOUT secret value, and `GrantStore` holds active grant!
+  match (vd.list_persisted_grants)(ws) {
+    Ok(gs) if gs.length() == 1 => {
+      if base_codec::json_stringify(gs[0]).contains("sk_live_smoke_secret_999") {
+        store.close()
+        return Err("SECURITY VIOLATION: secret value leaked into vault_grants SQLite row")
+      }
+    }
+    _ => {
+      store.close()
+      return Err("expected 1 persisted grant in vault_grants")
+    }
+  }
+  if !store.vault_grants.is_active(save_req_id, now_sec) {
+    store.close()
+    return Err("expected GrantStore to hold active grant after plain save")
+  }
+  // Verify `card_outbox` has enqueued outcome for thread 1, ts 1700.001
+  match station_store::card_outcome_heads(st.db, "0", limit=16) {
+    Ok(heads) if heads.length() == 1 && heads[0].ts == "1700.001" => ()
+    _ => {
+      store.close()
+      return Err("expected 1 card_outbox head for settled vault save")
+    }
+  }
+
+  // 2. Encrypted Vault Grant on real SQLite with real Ed25519 + X25519/HKDF/ChaCha20-Poly1305 seal!
+  let seed = Bytes::new(32)
+  for i in 0..<32 {
+    seed[i] = ((i * 11 + 7) & 0xFF).to_byte()
+  }
+  let kp = match crypto::Ed25519KeyPair::from_seed(seed) {
+    Ok(k) => k
+    Err(_) => {
+      store.close()
+      return Err("ed25519 keygen failed")
+    }
+  }
+  let pub_hex = crypto::bytes_to_hex(kp.public_key())
+  let sign_key = "ed25519:" + pub_hex
+  let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
+  members.set("u-alice", lock::Member::{ sub: "u-alice", email: "alice@example.com", role: "owner" })
+  let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
+  devices.set(
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    lock::Device::{
+      id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      sub: "u-alice",
+      kind: "app",
+      label: "Alice Mac",
+      sign_key: Some(sign_key),
+      endpoints: Some(["ep-1"]),
+      exp: None,
+      by: None,
+      own: true,
+    },
+  )
+  let lock_state = lock::LockState::{
+    ws: ws,
+    seq: 1.0,
+    head: "h1",
+    genesis: "g1",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: members,
+    devices: devices,
+    sign_keys: form::OrderedMap::new(),
+    passkeys: form::OrderedMap::new(),
+    signed: form::OrderedMap::new(),
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: form::OrderedMap::new(),
+    disabled: false,
+    moved: None,
+  }
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_state) })
+
+  let vstore = match store.require_vault_store() {
+    Ok(vs) => vs
+    Err(e) => {
+      store.close()
+      return Err("require_vault_store failed: " + e)
+    }
+  }
+  let vid = "v_01ARZ3NDEKTSV4RRFFQ69G5VA1"
+  let v_form = match station_vault::sign_record_ed25519(
+    seed,
+    pub_hex,
+    [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("id", form::Json::Str(vid)),
+      ("seq", form::Json::Num(0.0)),
+      ("owner", form::Json::Str("u-alice")),
+      ("name", form::Json::Str("Personal")),
+      ("members", form::Json::Arr([form::Json::Str("u-alice")])),
+      ("epoch", form::Json::Num(0.0)),
+      ("keys", form::Json::Arr([])),
+      ("at", form::Json::Num(now_sec.to_double())),
+    ],
+    station_vault::TAG_VAULT,
+  ) {
+    Ok(v) => v
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  let _ = vstore.put_vault(v_form)
+  let v_body = match vstore.vault_snapshot(ws, vid) {
+    Ok(Some(s)) => s.body
+    _ => {
+      store.close()
+      return Err("missing vault snapshot after put_vault")
+    }
+  }
+  let enc_item_id = "i_01ARZ3NDEKTSV4RRFFQ69G5EN1"
+  let enc_item_form = match station_vault::sign_record_ed25519(
+    seed,
+    pub_hex,
+    [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("vault", form::Json::Str(vid)),
+      ("id", form::Json::Str(enc_item_id)),
+      ("version", form::Json::Num(0.0)),
+      ("epoch", form::Json::Num(0.0)),
+      ("ct", form::Json::Str("AAAA")),
+      (
+        "listing",
+        form::Json::Obj([
+          ("name", form::Json::Str("GH Token")),
+          ("kind", form::Json::Str("token")),
+          ("modes", form::Json::Arr([form::Json::Str("proxy")])),
+          ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
+        ]),
+      ),
+      ("at", form::Json::Num(now_sec.to_double())),
+    ],
+    station_vault::TAG_ITEM,
+  ) {
+    Ok(it) => it
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  let _ = vstore.put_item_if(enc_item_form, v_body, None)
+
+  let box_priv = Bytes::new(32)
+  let eph_priv = Bytes::new(32)
+  for i in 0..<32 {
+    box_priv[i] = ((i * 5 + 13) & 0xFF).to_byte()
+    eph_priv[i] = ((i * 9 + 29) & 0xFF).to_byte()
+  }
+  let box_pub = match station_whole::vault_box_public(box_priv) {
+    Ok(p) => p
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  let enc_req_id = "r_01ARZ3NDEKTSV4RRFFQ69G5GR1"
+  (vd.set_box_priv)(enc_req_id, box_priv)
+  let enc_req_body = base_codec::json_obj([
+    ("id", base_codec::json_str(enc_req_id)),
+    ("ws", base_codec::json_str(ws)),
+    ("vault", base_codec::json_str(vid)),
+    ("item", base_codec::json_str(enc_item_id)),
+    ("session", base_codec::json_str("s-smoke")),
+    ("mode", base_codec::json_str("proxy")),
+    ("reason", base_codec::json_str("call github")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("api.github.com")])),
+    ("box", base_codec::json_str(box_pub)),
+    ("at", base_codec::json_int64(now_sec)),
+    ("status", base_codec::json_str("pending")),
+  ])
+  let _ = (vd.seed_request)(station_whole::VaultRequestRow::{
+    ws: ws,
+    id: enc_req_id,
+    session: "s-smoke",
+    status: "pending",
+    body: enc_req_body,
+    raw_body: base_codec::json_stringify(enc_req_body),
+    thread: Some(1L),
+    card_ts: Some("1700.002"),
+  })
+  let secret_plain = "{\"kind\":\"token\",\"name\":\"GH Token\",\"fields\":{\"value\":\"ghp_smoke_enc_secret_42\"}}"
+  let sealed = match station_whole::vault_seal_with(box_pub, secret_plain.to_bytes(), station_whole::vault_grant_context(ws, enc_req_id), eph_priv) {
+    Ok(s) => s
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  let signed_grant = match station_vault::sign_record_ed25519(
+    seed,
+    pub_hex,
+    [
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(ws)),
+      ("request", form::Json::Str(enc_req_id)),
+      ("vault", form::Json::Str(vid)),
+      ("item", form::Json::Str(enc_item_id)),
+      ("mode", form::Json::Str("proxy")),
+      ("hosts", form::Json::Arr([form::Json::Str("api.github.com")])),
+      ("scope", form::Json::Str("hour")),
+      ("exp", form::Json::Num((now_sec + 3600L).to_double())),
+      ("secret", form::Json::Str(sealed)),
+      ("at", form::Json::Num(now_sec.to_double())),
+    ],
+    station_vault::TAG_GRANT,
+  ) {
+    Ok(g) => station_rules_bridge::form_to_base(g)
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  match station_whole::dispatch_vault_decisions_op("vault.grants.post", mk_req("/vault/grants"), signed_grant, store, auth_policy, events, hooks, port, now_ms) {
+    Some(Ok(_)) => ()
+    Some(Err(e)) => {
+      store.close()
+      return Err("smoke vault.grants failed: " + e.message)
+    }
+    None => {
+      store.close()
+      return Err("smoke vault.grants returned None")
+    }
+  }
+  if !store.vault_grants.is_active(enc_req_id, now_sec) {
+    store.close()
+    return Err("expected GrantStore to hold active encrypted grant")
+  }
+  if notices.length() < 2 {
+    store.close()
+    return Err("expected session decision notices to fire")
+  }
+  store.close()
+  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db"]))
+  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db-wal"]))
+  let _ = station_sys::unlink(nodepath::join(sep, [tmp_dir, "stillfail.db-shm"]))
+  let _ = station_sys::rmdir(tmp_dir)
+  Ok(())
+}

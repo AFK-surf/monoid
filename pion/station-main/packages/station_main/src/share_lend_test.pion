@@ -8,7 +8,7 @@ fn make_test_jwt(exp_sec : Int64) -> String {
 }
 
 fn make_mem_fs_for_lend(files : Map[String, String]) -> station_jobs::FsPort {
-  let base = station_whole::mem_job_fs_port(fn() -> Int64 { 0L })
+  let base = mem_job_fs_port(fn() -> Int64 { 0L })
   station_jobs::FsPort::{
     ..base,
     read_file: fn(p : String) -> Option[String] { files.get(p) },

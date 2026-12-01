@@ -43,7 +43,7 @@ fn make_w17c3a_r2_fixture(
     Err(_) => panic("ConfigFile::open failed")
   }
   let store = WholeStore::new_pre_handover_with_sep("/tmp/w17c3a", "/")
-  store.vault_store = Some(station_vault::VaultStore::in_memory())
+  store.vault_store = Some(stub_vault_store())
   let job_fs = match fs_override {
     Some(f) => f
     None => mem_job_fs_port(fn() -> Int64 { 1700000000000L })

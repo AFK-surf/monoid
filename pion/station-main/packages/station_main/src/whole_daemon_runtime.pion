@@ -147,7 +147,7 @@ fn WholeDaemonRuntime::outside_reaches(self : WholeDaemonRuntime, peer : String,
   if peer.length() == 0 || ws.length() == 0 || self.data_dir.length() == 0 {
     return false
   }
-  match w17e4d_read_xshare_state_anchored(self.data_dir, self.sep) {
+  match xshare_read_state_anchored(self.data_dir, self.sep) {
     Ok(state) => xshare_state_reaches(state, peer, ws)
     Err(_) => false
   }
@@ -157,7 +157,7 @@ fn WholeDaemonRuntime::outside_has_peer(self : WholeDaemonRuntime, peer : String
   if peer.length() == 0 || self.data_dir.length() == 0 {
     return false
   }
-  match w17e4d_read_xshare_state_anchored(self.data_dir, self.sep) {
+  match xshare_read_state_anchored(self.data_dir, self.sep) {
     Ok(state) => xshare_state_has_peer(state, peer)
     Err(_) => false
   }
@@ -337,7 +337,7 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       if st.memory_sync.handle_sys_event(ev_id, sev, st.core.config.home_workspace, host_shim::now_ms()) {
         return
       }
-      if w17e4d_handle_sys_event(ctx, st, ev_id, sev) {
+      if upd_restore_handle_sys_event(ctx, st, ev_id, sev) {
         return
       }
       if replica_daemon_handle_sys_event(ctx, st, ev_id, sev) {
@@ -659,7 +659,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       tick_durable_joins(ctx, st, now, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
       tick_durable_project_ops(ctx, st, now, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
       let _ = st.managed_mcp.tick(now)
-      w17e4d_tick(ctx, st, now)
+      upd_restore_tick(ctx, st, now)
       replica_daemon_tick(ctx, st, now, wall)
       st.secret_runs.tick(st.mcp_srv, st.mcp_cb, ctx.mux_role, now, wall)
       // Whole mode delegates all job lifecycle tracking (`poll_followed`, stops, restarts, and remote task
@@ -1057,7 +1057,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
         let _ = st.replica.persist_kept_log()
       }
 
-      w17e4d_shutdown(ctx, st)
+      upd_restore_shutdown(ctx, st)
       replica_daemon_shutdown(ctx, st)
       st.core.agents.jobs.detach_all_for_handover()
       match st.core.config_file {
