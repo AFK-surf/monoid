@@ -82,10 +82,11 @@ priv struct RideKept {
   /// (View::over_scrim) is moved after one as it is gone through (raising), never as it is drawn again, so it is drawn
   /// again only under as many (a scrim come or gone: gone through once, kept again after)
   scrims : Int
-  /// whether any kept instance is a shape band (kind 11) or negative-tagged glass (kind 5/6 with slot 20 < 0),
-  /// allowing `ride_put` to skip per-instance `kind` checks or the whole fixup loop when neither is present.
+  /// whether any kept instance is a shape band (kind 11), negative-tagged glass (kind 5/6 with slot 20 < 0), or has
+  /// a non-zero/moving outer clip (slots 40..43), allowing `ride_put` to skip per-instance work when absent.
   has_band : Bool
   has_glass : Bool
+  has_outer_clip : Bool
 }
 
 ///|
@@ -803,9 +804,19 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
   let mut groupable = true
   let mut has_band = false
   let mut has_glass = false
+  let mut has_outer_clip = false
   for i in 0..<n {
     let b = i * inst_size
-    moves.unsafe_set(i, ride_moves_fast(inst, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3))
+    let mv = ride_moves_fast(inst, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+    moves.unsafe_set(i, mv)
+    if !has_outer_clip &&
+      ((mv & 240) != 0 ||
+      inst.unsafe_get(b + 40) != 0.0 ||
+      inst.unsafe_get(b + 41) != 0.0 ||
+      inst.unsafe_get(b + 42) != 0.0 ||
+      inst.unsafe_get(b + 43) != 0.0) {
+      has_outer_clip = true
+    }
     let kind = inst.unsafe_get(b + 5)
     let t = inst.unsafe_get(b + 20)
     if t < 0.0 || kind == 9.0 || t >= @damage.stream_tex_base {
@@ -876,6 +887,7 @@ fn Ctx::ride_end(self : Ctx) -> Unit {
     scrims: ride_scrims(),
     has_band,
     has_glass,
+    has_outer_clip,
   }
   ride_keep(r.id, kept)
   if group >= 0 {
@@ -1309,7 +1321,15 @@ fn ride_put(
       }
     }
     if has_cut {
-      inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+      // Fast-path skip when no outer clip exists and the instance's own clip already lies strictly within (h0..h3).
+      // Written as negated `>=`/`<=` so NaN falls through to `inst_cut_to_unchecked` identically.
+      if k.has_outer_clip ||
+        !(s.unsafe_get(b + 16) >= h0 &&
+        s.unsafe_get(b + 17) >= h1 &&
+        s.unsafe_get(b + 18) <= h2 &&
+        s.unsafe_get(b + 19) <= h3) {
+        inst_cut_to_unchecked(s, b, h0, h1, h2, h3)
+      }
     }
   }
 }
@@ -1723,8 +1743,8 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       list_ride_same(src, list_ride_at, k.inst, k.moves, e) => Some(k)
     _ => None
   }
-  let (inst, moves, has_band, has_glass) = match was {
-    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass)
+  let (inst, moves, has_band, has_glass, has_outer_clip) = match was {
+    Some(k) => (k.inst, k.moves, k.has_band, k.has_glass, k.has_outer_clip)
     None => {
       let inst = FixedArray::make(m * inst_size, 0.0)
       let moves = FixedArray::make(m, 0)
@@ -1739,12 +1759,20 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
       let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
       let mut has_band = false
       let mut has_glass = false
+      let mut has_outer_clip = false
       let mut q = 0
       let mut i = 0
       while q < n {
         let b = (l.k0 + q) * inst_size
         if src[b + 5] == 13.0 {
           src.blit_to(inst, len=inst_size, src_offset=b, dst_offset=i * inst_size)
+          if !has_outer_clip &&
+            (inst.unsafe_get(i * inst_size + 40) != 0.0 ||
+            inst.unsafe_get(i * inst_size + 41) != 0.0 ||
+            inst.unsafe_get(i * inst_size + 42) != 0.0 ||
+            inst.unsafe_get(i * inst_size + 43) != 0.0) {
+            has_outer_clip = true
+          }
           let c = src[b + 14].to_int()
           q = q + (if c < 1 { 1 } else { c })
           i = i + 1
@@ -1756,7 +1784,16 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
           src.blit_to(inst, len=(r - q) * inst_size, src_offset=b, dst_offset=i * inst_size)
           for j in i..<(i + r - q) {
             let jb = j * inst_size
-            moves.unsafe_set(j, ride_moves_fast(inst, jb, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3))
+            let mv = ride_moves_fast(inst, jb, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3)
+            moves.unsafe_set(j, mv)
+            if !has_outer_clip &&
+              ((mv & 240) != 0 ||
+              inst.unsafe_get(jb + 40) != 0.0 ||
+              inst.unsafe_get(jb + 41) != 0.0 ||
+              inst.unsafe_get(jb + 42) != 0.0 ||
+              inst.unsafe_get(jb + 43) != 0.0) {
+              has_outer_clip = true
+            }
             let kind = inst.unsafe_get(jb + 5)
             if kind == 11.0 {
               has_band = true
@@ -1772,7 +1809,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
         flat()
         return
       }
-      (inst, moves, has_band, has_glass)
+      (inst, moves, has_band, has_glass, has_outer_clip)
     }
   }
   let owned = inst_owners_kept()
@@ -1838,6 +1875,7 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
     scrims: ride_scrims(),
     has_band,
     has_glass,
+    has_outer_clip,
   }
   if was is Some(_) {
     ride_kept[l.id] = kept
