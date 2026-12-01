@@ -146,21 +146,6 @@ pub fn MemLogFs::new() -> MemLogFs {
   MemLogFs::{ files: Map::new(), fail_writes: false }
 }
 
-pub fn MemLogFs::get_string(self : MemLogFs, path : String) -> Option[String] {
-  match self.files.get(path) {
-    Some(buf) => {
-      let sb = StringBuilder::new()
-      let mut i = 0
-      while i < buf.length() {
-        sb.write_byte(buf[i])
-        i = i + 1
-      }
-      Some(sb.to_string())
-    }
-    None => None
-  }
-}
-
 pub fn MemLogFs::backend(self : MemLogFs) -> LogBackend {
   LogBackend::{
     ensure_dir: fn(_path : String) -> Bool { true },
@@ -289,21 +274,6 @@ pub fn CommandLog::new(path : String, backend : LogBackend) -> CommandLog {
     path: path,
     file_max: command_log_file_max,
     tail_bytes: command_log_tail_bytes,
-    backend: backend,
-  }
-}
-
-pub fn CommandLog::with_limits(
-  path : String,
-  backend : LogBackend,
-  file_max : Int64,
-  tail_bytes : Int64,
-) -> CommandLog {
-  let _ = (backend.ensure_dir)(path)
-  CommandLog::{
-    path: path,
-    file_max: file_max,
-    tail_bytes: tail_bytes,
     backend: backend,
   }
 }

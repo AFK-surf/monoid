@@ -3,6 +3,7 @@
 // 1:1 aligned with `station/src/tools/managed-mcp-config.ts` and `station/src/tools/managed-mcp-tool.ts`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 pub let MOST_SERVERS : Int = 32
@@ -42,14 +43,6 @@ pub struct ManagedServerRuntime {
 
 fn is_ascii_alpha(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
-fn is_ascii_digit(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-fn is_ascii_alnum(c : Int) -> Bool {
-  is_ascii_alpha(c) || is_ascii_digit(c)
 }
 
 fn has_double_underscore(s : String) -> Bool {
@@ -94,7 +87,7 @@ fn is_valid_env_name(name : String) -> Bool {
   }
   for i in 1..<n {
     let c = name.code_unit_at(i)
-    if !is_ascii_alnum(c) && c != 95 {
+    if !station_common::is_ascii_alnum(c) && c != 95 {
       return false
     }
   }
@@ -108,7 +101,7 @@ fn is_valid_header_name(name : String) -> Bool {
   }
   for i in 0..<n {
     let c = name.code_unit_at(i)
-    let ok = is_ascii_alnum(c) ||
+    let ok = station_common::is_ascii_alnum(c) ||
     c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 ||
     c == 43 || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126
     if !ok {
@@ -122,7 +115,7 @@ fn is_reserved_server_name(lower : String) -> Bool {
   if lower == "stillfail" || lower == "mcp_servers" || lower == INDIRECT_TOOL || lower == SPEAKS_WRITING {
     return true
   }
-  if str_starts_with(lower, "stillfail-") || str_starts_with(lower, "stillfail_") {
+  if station_common::str_has_prefix(lower, "stillfail-") || station_common::str_has_prefix(lower, "stillfail_") {
     return true
   }
   let sp = speaks_tools()
@@ -178,12 +171,12 @@ pub fn check_server_name(name : String) -> Result[Unit, String] {
   let n = name.length()
   let mut valid = n >= 1 && n <= 64 && !has_double_underscore(name)
   if valid {
-    if !is_ascii_alnum(name.code_unit_at(0)) {
+    if !station_common::is_ascii_alnum(name.code_unit_at(0)) {
       valid = false
     } else {
       for i in 1..<n {
         let c = name.code_unit_at(i)
-        if !is_ascii_alnum(c) && c != 45 && c != 95 {
+        if !station_common::is_ascii_alnum(c) && c != 45 && c != 95 {
           valid = false
           break
         }
@@ -195,7 +188,7 @@ pub fn check_server_name(name : String) -> Result[Unit, String] {
       "mcpServers: invalid server name " + base_codec::json_stringify(base_codec::json_str(name)) + " (use letters, digits, '-' or '_', no '__', max 64 chars)",
     )
   }
-  let lower = ascii_lower(name)
+  let lower = station_common::ascii_lower(name)
   if is_reserved_server_name(lower) {
     return Err(
       "mcpServers: server name " + base_codec::json_stringify(base_codec::json_str(name)) + " is reserved",
@@ -263,7 +256,7 @@ fn is_valid_port_str(port_str : String) -> Bool {
     return false
   }
   for i in 0..<port_str.length() {
-    if !is_ascii_digit(port_str.code_unit_at(i)) {
+    if !station_common::is_ascii_digit(port_str.code_unit_at(i)) {
       return false
     }
   }
@@ -287,10 +280,10 @@ fn is_valid_http_url(raw_url : String) -> Result[Unit, String] {
     }
   }
   let url = clean_sb.to_string()
-  let lower = ascii_lower(url)
-  let rest = if str_starts_with(lower, "http://") {
+  let lower = station_common::ascii_lower(url)
+  let rest = if station_common::str_has_prefix(lower, "http://") {
     url.slice(7, url.length())
-  } else if str_starts_with(lower, "https://") {
+  } else if station_common::str_has_prefix(lower, "https://") {
     url.slice(8, url.length())
   } else {
     let mut has_scheme = false
@@ -301,7 +294,7 @@ fn is_valid_http_url(raw_url : String) -> Result[Unit, String] {
           has_scheme = true
           break
         }
-        if !is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
+        if !station_common::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
           break
         }
       }
@@ -809,10 +802,10 @@ fn normalize_http_url_text(raw_url : String) -> String {
 /// Applies identical normalization to `is_valid_http_url`; returns `"[redacted-url]"` if malformed.
 pub fn redact_url_userinfo(raw_url : String) -> String {
   let url = normalize_http_url_text(raw_url)
-  let lower = ascii_lower(url)
-  let scheme_len = if str_starts_with(lower, "http://") {
+  let lower = station_common::ascii_lower(url)
+  let scheme_len = if station_common::str_has_prefix(lower, "http://") {
     7
-  } else if str_starts_with(lower, "https://") {
+  } else if station_common::str_has_prefix(lower, "https://") {
     8
   } else {
     return "[redacted-url]"
@@ -1009,7 +1002,7 @@ fn sanitize_tool_segment(tool : String) -> String {
   while i < n {
     let b = raw_bytes[i].to_int()
     if b < 0x80 {
-      if is_ascii_alnum(b) || b == 95 || b == 45 {
+      if station_common::is_ascii_alnum(b) || b == 95 || b == 45 {
         sb.write_byte(b as Byte)
       } else {
         sb.write_byte(95 as Byte)

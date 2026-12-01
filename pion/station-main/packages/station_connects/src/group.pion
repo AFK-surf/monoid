@@ -7,19 +7,16 @@
 // chunked upload contract.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 pub let GROUP_PROTOCOL_VERSION : Int = 2
 pub let GROUP_LOBBY : String = "lobby"
-pub let GROUP_ALPN : String = "im/2"
-pub let GROUP_SECRET_ALPN : String = "im-secret/1"
 pub let GROUP_PING_MS : Int64 = 15000.to_int64()
 pub let GROUP_STALE_MS : Int64 = 45000.to_int64()
-pub let GROUP_TITLE_MAX_CHARS : Int = 60
 pub let GROUP_FILES_MAX : Int = 10
 pub let GROUP_PIECE_BYTES : Int = 1048576
 pub let GROUP_TAIL_MOST : Int = 200
-pub let GROUP_CLOSED_KEPT : Int = 256
 
 // ---------------------------------------------------------------------------
 // Thread / Stream Addressing & Mention / Title Helpers
@@ -43,16 +40,6 @@ pub fn group_stream_key(space : String, topic : String) -> String {
   }
 }
 
-pub fn is_group_space_id(id : String) -> Bool {
-  (str_starts_with(id, "d_") || str_starts_with(id, "s_"))
-  && is_all_lower_hex(str_slice(id, 2, id.to_bytes().length()), 24)
-}
-
-pub fn is_group_topic_id(id : String) -> Bool {
-  id == GROUP_LOBBY
-  || (str_starts_with(id, "t_") && is_all_lower_hex(str_slice(id, 2, id.to_bytes().length()), 16))
-}
-
 fn is_ascii_word_byte(b : Int) -> Bool {
   (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95
 }
@@ -61,8 +48,8 @@ pub fn group_mentions(text : String, name : String) -> Bool {
   if name == "" {
     return false
   }
-  let hay = str_to_lower_ascii(text)
-  let needle = "@" + str_to_lower_ascii(name)
+  let hay = station_common::ascii_lower(text)
+  let needle = "@" + station_common::ascii_lower(name)
   let hbytes = hay.to_bytes()
   let nlen = needle.to_bytes().length()
   let mut pos = 0
@@ -80,28 +67,6 @@ pub fn group_mentions(text : String, name : String) -> Bool {
     pos = idx + 1
   }
   false
-}
-
-pub fn group_topic_title(title : String) -> String {
-  let raw = title.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if b < 0x20 {
-      sb.write_byte(32 as Byte)
-    } else if b == 0x7F {
-      // skip DEL
-    } else {
-      sb.write_byte(raw[i])
-    }
-  }
-  let trimmed = str_trim(sb.to_string())
-  let cps = utf8_code_points(trimmed)
-  if cps.length() > GROUP_TITLE_MAX_CHARS {
-    str_trim(join_cps(cps, 0, GROUP_TITLE_MAX_CHARS))
-  } else {
-    trimmed
-  }
 }
 
 // ---------------------------------------------------------------------------
@@ -260,11 +225,11 @@ pub fn group_canonical_json(j : base_codec::Json) -> String {
 }
 
 pub fn group_unsigned_of(ev : base_codec::Json) -> Option[base_codec::Json] {
-  let v = match json_int64_field(ev, "v") {
+  let v = match station_common::json_int64_field(ev, "v") {
     Some(x) => x
     None => return None
   }
-  let enc = match json_int64_field(ev, "enc") {
+  let enc = match station_common::json_int64_field(ev, "enc") {
     Some(x) => x
     None => return None
   }
@@ -344,12 +309,6 @@ pub fn group_unsigned_of(ev : base_codec::Json) -> Option[base_codec::Json] {
 
 pub fn group_event_id(unsigned_event : base_codec::Json) -> String {
   crypto::sha256_hex(group_canonical_json(unsigned_event).to_bytes())
-}
-
-pub fn group_direct_id(a : String, b : String) -> String {
-  let pair = if moon_order(a, b) < 0 { a + "|" + b } else { b + "|" + a }
-  let digest = crypto::sha256_hex(("im/2 direct " + pair).to_bytes())
-  "d_" + str_slice(digest, 0, 24)
 }
 
 /// Signs an `im/2` event with a 32-byte Ed25519 seed (hex) and returns
@@ -456,7 +415,7 @@ pub fn group_stamped_of(j : base_codec::Json) -> Option[VerifiedStamped] {
   if !group_verify_event_ed25519(ev) {
     return None
   }
-  let aseq = match json_int64_field(j, "aseq") {
+  let aseq = match station_common::json_int64_field(j, "aseq") {
     Some(v) => v
     None => 0.to_int64()
   }
@@ -523,7 +482,7 @@ pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
     let lines = str_split(block, "\n")
     for i in 0..<lines.length() {
       let line = lines[i]
-      if str_starts_with(line, ":") {
+      if station_common::str_has_prefix(line, ":") {
         continue
       }
       let colon = str_index_of(line, ":", 0)
@@ -532,7 +491,7 @@ pub fn SseLines::feed(self : SseLines, chunk : String) -> Array[SseEvent] {
       } else {
         let f = str_slice(line, 0, colon)
         let raw_v = str_slice(line, colon + 1, line.to_bytes().length())
-        let v = if str_starts_with(raw_v, " ") {
+        let v = if station_common::str_has_prefix(raw_v, " ") {
           str_slice(raw_v, 1, raw_v.to_bytes().length())
         } else {
           raw_v
@@ -754,51 +713,6 @@ pub fn GroupConnector::leave_thread(self : GroupConnector, thread : ThreadRef) -
   self.left_streams.set(group_stream_key(space, topic), true)
 }
 
-pub fn GroupConnector::is_thread_left(self : GroupConnector, thread : ThreadRef) -> Bool {
-  let (space, topic) = group_stream_of(thread)
-  match self.left_streams.get(group_stream_key(space, topic)) {
-    Some(v) => v
-    None => false
-  }
-}
-
-pub fn GroupConnector::track_own_decision(self : GroupConnector, event_id : String) -> Unit {
-  self.own_asks.set(event_id, true)
-  self.own_asks_order.push(event_id)
-  while self.own_asks_order.length() > GROUP_TAIL_MOST {
-    let oldest = self.own_asks_order[0]
-    let next : Array[String] = []
-    for i in 1..<self.own_asks_order.length() {
-      next.push(self.own_asks_order[i])
-    }
-    self.own_asks_order = next
-    self.own_asks.remove(oldest)
-  }
-}
-
-pub fn GroupConnector::close_decision(self : GroupConnector, event_id : String) -> Unit {
-  self.own_asks.remove(event_id)
-  self.closed_asks.set(event_id, true)
-  self.closed_asks_order.push(event_id)
-  while self.closed_asks_order.length() > GROUP_CLOSED_KEPT {
-    let oldest = self.closed_asks_order[0]
-    let next : Array[String] = []
-    for i in 1..<self.closed_asks_order.length() {
-      next.push(self.closed_asks_order[i])
-    }
-    self.closed_asks_order = next
-    self.closed_asks.remove(oldest)
-  }
-}
-
-pub fn GroupConnector::by_id_count(self : GroupConnector) -> Int {
-  self.by_id_order.length()
-}
-
-pub fn GroupConnector::closed_asks_count(self : GroupConnector) -> Int {
-  self.closed_asks_order.length()
-}
-
 pub enum GroupStep {
   NoOp
   NeedSync(String, Int64)
@@ -862,7 +776,7 @@ pub fn GroupConnector::take_sse(
     Some(s) => s
     None => return GroupStep::NoOp
   }
-  let raw_aseq = match json_int64_field(stamped_raw, "aseq") {
+  let raw_aseq = match station_common::json_int64_field(stamped_raw, "aseq") {
     Some(v) => v
     None => return GroupStep::NoOp
   }
@@ -984,7 +898,7 @@ pub fn GroupConnector::take_sse(
     let words = json_str_field(body, "text")
     let is_direct = match self.spaces.get(space) {
       Some(sp) => sp.direct
-      None => str_starts_with(space, "d_")
+      None => station_common::str_has_prefix(space, "d_")
     }
     let addressed = is_direct || group_mentions(words, self.bot_name)
     let mut rm_left : Option[String] = None
@@ -1006,11 +920,11 @@ pub fn GroupConnector::take_sse(
           let sha = json_str_field(f, "sha256")
           if is_all_lower_hex(sha, 64) {
             let fname = json_str_field(f, "name")
-            let fsize = match json_int64_field(f, "size") {
+            let fsize = match station_common::json_int64_field(f, "size") {
               Some(v) => v
               None => 0.to_int64()
             }
-            let (fw, fh) = match (json_int64_field(f, "width"), json_int64_field(f, "height")) {
+            let (fw, fh) = match (station_common::json_int64_field(f, "width"), station_common::json_int64_field(f, "height")) {
               (Some(w), Some(h)) => if w > 0L && h > 0L { (Some(w), Some(h)) } else { (None, None) }
               _ => (None, None)
             }
@@ -1120,7 +1034,7 @@ pub fn GroupConnector::take_sse(
     // addressed in direct spaces (1:1 with `station/src/group/surface.ts:666-671`).
     let is_direct = match self.spaces.get(space) {
       Some(sp) => sp.direct
-      None => str_starts_with(space, "d_")
+      None => station_common::str_has_prefix(space, "d_")
     }
     let addressed = is_own_ask || known_bot_ask || is_direct
     let choice = json_str_field(body, "choice")

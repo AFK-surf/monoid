@@ -9,7 +9,6 @@ import "station_http"
 
 pub let STATUS_WAITING_DAYS : Int = 7
 pub let STATUS_TASKS_MOST : Int = 50
-pub let STATUS_SETTLE_MS : Int64 = 500L
 
 pub struct StatusCloudState {
   pub origin : Option[String]
@@ -308,70 +307,6 @@ pub fn LocalStatus::to_json(self : LocalStatus) -> base_codec::Json {
     None => ()
   }
   base_codec::json_obj(fields)
-}
-
-pub enum StatusRoute {
-  Status
-  Watch
-  Health
-  NotFound
-}
-
-pub fn status_route_of(req : station_http::HttpRequest) -> StatusRoute {
-  if req.method != "GET" {
-    return StatusRoute::NotFound
-  }
-  if req.path == "/healthz" {
-    return StatusRoute::Health
-  }
-  if req.path != "/v1/status" {
-    return StatusRoute::NotFound
-  }
-  match req.query_get("watch") {
-    Some(w) => {
-      if w != "0" && w != "false" {
-        StatusRoute::Watch
-      } else {
-        StatusRoute::Status
-      }
-    }
-    None => StatusRoute::Status
-  }
-}
-
-/// Build a `station_http::Router` serving the local status socket endpoints.
-pub fn status_router(get_status : () -> Result[LocalStatus, String]) -> station_http::Router {
-  let router = station_http::Router::new()
-  router.get("/healthz", fn(_req : station_http::HttpRequest) -> station_http::HandlerAction {
-    station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok\n"))
-  })
-  router.get("/v1/status", fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
-    match get_status() {
-      Err(_) => {
-        station_http::HandlerAction::Respond(
-          json_error(503, "the station is starting; ask again"),
-        )
-      }
-      Ok(st) => {
-        let text = base_codec::json_stringify(st.to_json()) + "\n"
-        match status_route_of(req) {
-          StatusRoute::Watch => {
-            station_http::HandlerAction::StartChunked(
-              200,
-              [
-                http1::Header::new("content-type", "application/x-ndjson"),
-                http1::Header::new("cache-control", "no-store"),
-              ],
-            )
-          }
-          _ => {
-            station_http::HandlerAction::Respond(json_response(200, text))
-          }
-        }
-      }
-    }
-  })
-  router
 }
 
 pub let WAITING_DIRTY_CAP : Int = 64

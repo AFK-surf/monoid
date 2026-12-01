@@ -573,36 +573,6 @@ fn parse_revocations_all_valid(j : Option[base_codec::Json]) -> Option[Array[Rev
   }
 }
 
-/// Replay the last `state` frame if `cloud.json` now has local `RigSelf` for any workspace
-/// that was skipped because the plane listed it as rig-mode before `RigSelf` was written.
-pub fn replay_skipped_rig_frame(store : CloudStore, now_secs : Int64) -> Option[ApplyFrameResult] {
-  if store.skipped_rig_ws.length() == 0 {
-    return None
-  }
-  let frame = match store.skipped_rig_frame {
-    Some(f) => f
-    None => return None
-  }
-  let mut ready = false
-  let mut i = 0
-  while i < store.skipped_rig_ws.length() {
-    match store.rig_in(store.skipped_rig_ws[i]) {
-      Some(_) => {
-        ready = true
-        break
-      }
-      None => ()
-    }
-    i = i + 1
-  }
-  if !ready {
-    return None
-  }
-  store.skipped_rig_ws = []
-  store.skipped_rig_frame = None
-  Some(apply_frame(store, frame, now_secs))
-}
-
 // ── Frame application (`apply_frame`, 1:1 with `presence.ts`) ──
 
 pub struct ApplyFrameResult {

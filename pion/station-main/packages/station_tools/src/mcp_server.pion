@@ -2,6 +2,7 @@
 // 1:1 aligned with `station/src/tools/mcp.ts` and `station/src/tools/http.ts`.
 
 import "base_codec"
+import "station_common"
 
 /// MCP tool reply content item (`Raw` preserves arbitrary extension fields like `annotations`/`_meta`
 /// and unknown future MCP content types losslessly).
@@ -95,34 +96,12 @@ pub fn encode_json_reply(reply : HttpReply) -> (Int, String, String) {
   }
 }
 
-/// Encode a streamable-HTTP Server-Sent Event frame for a JSON-RPC payload.
-pub fn encode_sse_frame(event_name : String, data : base_codec::Json) -> String {
-  let sb = StringBuilder::new()
-  if event_name.length() > 0 {
-    sb.write_string("event: ")
-    sb.write_string(event_name)
-    sb.write_byte(10 as Byte)
-  }
-  sb.write_string("data: ")
-  sb.write_string(base_codec::json_stringify(data))
-  sb.write_string("\n\n")
-  sb.to_string()
-}
-
-/// Encode an `HttpReply` as `text/event-stream` when the client negotiates SSE streaming.
-pub fn encode_sse_reply(reply : HttpReply) -> (Int, String, String) {
-  match reply.body {
-    Some(b) => (reply.status, "text/event-stream", encode_sse_frame("message", b))
-    None => (reply.status, "", "")
-  }
-}
-
 /// Strip leading `"Bearer "` or `"bearer "` prefix and trim whitespace (`mcp.ts:248`).
 pub fn extract_bearer_token(authorization : Option[String]) -> String {
   match authorization {
     None => ""
     Some(raw) => {
-      let stripped = if str_starts_with(raw, "Bearer ") || str_starts_with(raw, "bearer ") {
+      let stripped = if station_common::str_has_prefix(raw, "Bearer ") || station_common::str_has_prefix(raw, "bearer ") {
         raw.slice(7, raw.length())
       } else {
         raw
@@ -500,129 +479,6 @@ pub fn McpServer::handle(
 
 // ── Local agents' door HTTP helpers (`station/src/tools/http.ts`) ──
 
-pub struct PeerTarget {
-  pub station : String
-  pub given : String
-  pub port : Int
-  pub path : String
-}
-
-fn hex_val(c : Int) -> Int {
-  if c >= 48 && c <= 57 {
-    c - 48
-  } else if c >= 65 && c <= 70 {
-    c - 55
-  } else if c >= 97 && c <= 102 {
-    c - 87
-  } else {
-    -1
-  }
-}
-
-fn decode_uri_component(s : String) -> Option[String] {
-  let raw = s.to_bytes()
-  let out : Array[Byte] = []
-  let mut i = 0
-  while i < raw.length() {
-    let b = raw[i].to_int()
-    if b == 37 {
-      if i + 2 >= raw.length() {
-        return None
-      }
-      let hi = hex_val(raw[i + 1].to_int())
-      let lo = hex_val(raw[i + 2].to_int())
-      if hi < 0 || lo < 0 {
-        return None
-      }
-      out.push(((hi << 4) | lo) as Byte)
-      i += 3
-    } else {
-      out.push(b as Byte)
-      i += 1
-    }
-  }
-  if !is_valid_utf8_bytes(out) {
-    return None
-  }
-  let sb = StringBuilder::new()
-  for j in 0..<out.length() {
-    sb.write_byte(out[j])
-  }
-  Some(sb.to_string())
-}
-
-/// Parse `/peer/<station>/<port>/<path>` (`station/src/tools/http.ts` `peerTarget`).
-pub fn parse_peer_target(url : String) -> Option[PeerTarget] {
-  if !str_starts_with(url, "/peer/") {
-    return None
-  }
-  let rest = url.slice(6, url.length())
-  let mut slash = -1
-  for i in 0..<rest.length() {
-    if rest.code_unit_at(i) == 47 {
-      slash = i
-      break
-    }
-  }
-  if slash <= 0 {
-    return None
-  }
-  let given = rest.slice(0, slash)
-  let station = match decode_uri_component(given) {
-    Some(s) => s
-    None => return None
-  }
-  let after = rest.slice(slash + 1, rest.length())
-  let mut p_end = 0
-  while p_end < after.length() && p_end < 5 {
-    let c = after.code_unit_at(p_end)
-    if c >= 48 && c <= 57 {
-      p_end += 1
-    } else {
-      break
-    }
-  }
-  if p_end == 0 {
-    return None
-  }
-  if p_end < after.length() {
-    let next_c = after.code_unit_at(p_end)
-    if next_c != 47 && next_c != 63 {
-      return None
-    }
-  }
-  let port_str = after.slice(0, p_end)
-  let port = match base_codec::parse_int64_str(port_str) {
-    Some(p) => p.to_int()
-    None => return None
-  }
-  if port < 1 || port > 65535 {
-    return None
-  }
-  let tail = after.slice(p_end, after.length())
-  let path = if tail.length() == 0 {
-    "/"
-  } else if tail.code_unit_at(0) == 63 {
-    "/" + tail
-  } else {
-    tail
-  }
-  Some(PeerTarget::{ station: station, given: given, port: port, path: path })
-}
-
-fn ascii_lower(s : String) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<s.length() {
-    let c = s.code_unit_at(i)
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(c as Byte)
-    }
-  }
-  sb.to_string()
-}
-
 /// Refuse non-loopback `Host` headers or any `Origin` header (`station/src/tools/http.ts` `notFromHere`).
 pub fn check_local_origin(
   host_header : Option[String],
@@ -632,14 +488,14 @@ pub fn check_local_origin(
   let first_port = if ports.length() > 0 { ports[0] } else { 0 }
   let host_err = "only programs on this machine reach other stations here, by http://127.0.0.1:" + first_port.to_string() + "/peer/…"
   let raw_host = match host_header {
-    Some(h) => ascii_lower(h)
+    Some(h) => station_common::ascii_lower(h)
     None => return Some(host_err)
   }
-  let port_str = if str_starts_with(raw_host, "127.0.0.1:") {
+  let port_str = if station_common::str_has_prefix(raw_host, "127.0.0.1:") {
     raw_host.slice(10, raw_host.length())
-  } else if str_starts_with(raw_host, "localhost:") {
+  } else if station_common::str_has_prefix(raw_host, "localhost:") {
     raw_host.slice(10, raw_host.length())
-  } else if str_starts_with(raw_host, "[::1]:") {
+  } else if station_common::str_has_prefix(raw_host, "[::1]:") {
     raw_host.slice(6, raw_host.length())
   } else {
     return Some(host_err)

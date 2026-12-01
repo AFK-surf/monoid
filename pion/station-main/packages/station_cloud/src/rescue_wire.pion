@@ -2,6 +2,7 @@
 // Exact 1:1 parity with Rust `station/native/rescue/src/proto.rs` and Node `station/src/rescue/client.ts`.
 
 import "base64"
+import "station_common"
 import "base_codec"
 
 pub let RESCUE_ALPN : String = "stillfail/rescue/1"
@@ -27,21 +28,11 @@ pub fn is_rescue_mutating_action(action : String) -> Bool {
   action == "kill_front"
 }
 
-fn rw_ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let out = Bytes::new(b.length())
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }).to_byte()
-  }
-  out.to_string()
-}
-
 /// Maps a target rescue daemon's `ping` `{ os, arch }` (Rust `std::env::consts` or Node names)
 /// to its release platform key in `rescue.json`.
 pub fn rescue_platform_key(os : String, arch : String) -> Option[String] {
-  let o = rw_ascii_lower(os.trim())
-  let a = rw_ascii_lower(arch.trim())
+  let o = station_common::ascii_lower(os.trim())
+  let a = station_common::ascii_lower(arch.trim())
   if (o == "macos" || o == "darwin") && (a == "aarch64" || a == "arm64") {
     return Some("darwin-arm64")
   }

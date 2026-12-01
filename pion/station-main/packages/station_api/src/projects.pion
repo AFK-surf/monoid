@@ -2,6 +2,7 @@
 // validation, canonical serialization, and HTTP sanitization (`station/src/projects/info.ts`).
 
 import "base_codec"
+import "station_common"
 
 pub let PROJECTS_INFO_FILE : String = "PROJECTS.jsonl"
 pub let MAX_PROJECT_NOTE : Int = 2000
@@ -55,13 +56,11 @@ pub fn normalize_project_name(raw : String) -> Result[String, String] {
     return Err("project name must be at most 80 characters")
   }
   let b = s.to_bytes()
-  let mut i = 0
-  while i < b.length() {
+  for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     if c <= 0x1F || c == 0x7F || c == 0x2C {
       return Err("project name must not contain control characters or commas")
     }
-    i = i + 1
   }
   Ok(s)
 }
@@ -391,7 +390,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         continue
       }
     }
-    let name = match json_str_field(parsed, "name") {
+    let name = match station_common::json_str_field(parsed, "name") {
       Some(raw_name) => {
         match normalize_project_name(raw_name) {
           Err(msg) => {
@@ -424,15 +423,15 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         continue
       }
     }
-    let updated_at = json_int64_field(parsed, "updatedAt")
-    let note_at = json_int64_field(parsed, "noteAt")
-    let refs_at = json_int64_field(parsed, "refsAt")
-    let deleted_at = json_int64_field(parsed, "deletedAt")
-    let note_cleared_at = json_int64_field(parsed, "noteClearedAt")
-    let refs_cleared_at = json_int64_field(parsed, "refsClearedAt")
+    let updated_at = station_common::json_int64_field(parsed, "updatedAt")
+    let note_at = station_common::json_int64_field(parsed, "noteAt")
+    let refs_at = station_common::json_int64_field(parsed, "refsAt")
+    let deleted_at = station_common::json_int64_field(parsed, "deletedAt")
+    let note_cleared_at = station_common::json_int64_field(parsed, "noteClearedAt")
+    let refs_cleared_at = station_common::json_int64_field(parsed, "refsClearedAt")
     let applied_op_ids = dedup_op_ids(parse_string_array_field(parsed, "appliedOpIds"))
 
-    if opt_bool_true(json_bool_field(parsed, "deleted")) {
+    if opt_bool_true(station_common::json_bool_field(parsed, "deleted")) {
       let del_at = match updated_at {
         Some(u) => u
         None => 0L
@@ -448,7 +447,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       Some(da) => update_max_watermark(tombstones, name, da)
       None => ()
     }
-    let note = match normalize_project_note(json_str_field(parsed, "note"), false) {
+    let note = match normalize_project_note(station_common::json_str_field(parsed, "note"), false) {
       Ok(n) => n
       Err(_) => None
     }
@@ -477,7 +476,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         let mut ri = 0
         while ri < refs.length() {
           let r = refs[ri]
-          match json_int64_field(ra_obj, r) {
+          match station_common::json_int64_field(ra_obj, r) {
             Some(v) => ref_ats.push((r, v))
             None => {
               match eff_refs_at {

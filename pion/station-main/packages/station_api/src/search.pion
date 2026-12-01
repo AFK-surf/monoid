@@ -14,10 +14,6 @@ pub fn people_search_kinds() -> Array[String] {
   ["chat", "message", "job", "file"]
 }
 
-pub fn all_search_kinds() -> Array[String] {
-  ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
-}
-
 /// Split query on Unicode whitespace, lowercase via `jscase::lower`, deduplicate, cap at 8 terms.
 pub fn search_terms(query : String) -> Array[String] {
   let trimmed = jscase::trim_white(query)
@@ -451,19 +447,6 @@ fn clamp_utf8_boundary_down(s : String, idx : Int) -> Int {
   }
   while i > 0 && ((b[i].to_int() & 0xC0) == 0x80) {
     i = i - 1
-  }
-  i
-}
-
-fn clamp_utf8_boundary_up(s : String, idx : Int) -> Int {
-  let b = s.to_bytes()
-  let n = b.length()
-  let mut i = idx
-  if i < 0 {
-    i = 0
-  }
-  while i < n && ((b[i].to_int() & 0xC0) == 0x80) {
-    i = i + 1
   }
   i
 }

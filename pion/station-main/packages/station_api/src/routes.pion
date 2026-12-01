@@ -3,6 +3,7 @@
 // `screens`, `feedback`).
 
 import "base_codec"
+import "station_common"
 import "http1"
 import "station_http"
 
@@ -220,8 +221,8 @@ pub fn handle_events_route(
   match host.events {
     None => station_http::HandlerAction::Respond(json_error(503, "events not ready"))
     Some(hub) => {
-      let running = opt_str_eq(r.param("running"), "1")
-      let spare : Option[Array[String]] = if running && opt_str_eq(r.param("spare"), "1") {
+      let running = station_common::opt_str_is(r.param("running"), "1")
+      let spare : Option[Array[String]] = if running && station_common::opt_str_is(r.param("spare"), "1") {
         let opens = r.params_all("open")
         let filtered : Array[String] = []
         let mut i = 0
@@ -236,12 +237,12 @@ pub fn handle_events_route(
       } else {
         None
       }
-      let overview_patch = opt_str_eq(r.param("overviewPatch"), "1") &&
+      let overview_patch = station_common::opt_str_is(r.param("overviewPatch"), "1") &&
       supports_all_runtimes(client_runtimes(r), client_profile_services(r))
       let opts = EventsOpenOptions::{
-        host: opt_str_eq(r.param("host"), "1"),
+        host: station_common::opt_str_is(r.param("host"), "1"),
         since: r.param("since"),
-        brief: opt_str_eq(r.param("brief"), "1"),
+        brief: station_common::opt_str_is(r.param("brief"), "1"),
         running: running,
         spare: spare,
         held_keys: if running { (host.held_sessions)() } else { [] },
@@ -346,7 +347,7 @@ pub fn dispatch_core_route(
     }
     let limit = parse_count_param(r.param("limit"), SEARCH_DEFAULT_LIMIT)
     let offset = parse_count_param(r.param("offset"), 0)
-    let archived = opt_str_eq(r.param("archived"), "1")
+    let archived = station_common::opt_str_is(r.param("archived"), "1")
     return Some(match (host.search)(q, SearchAsker::from_viewer(r.viewer), kinds, limit, offset, archived) {
       Ok(found) => RouteResult::ok(found.to_json())
       Err(e) => RouteResult::err(e)
@@ -361,7 +362,7 @@ pub fn dispatch_core_route(
       Ok(v) => v
       Err(e) => return Some(RouteResult::err(e))
     }
-    match json_bool_field(body, "personal") {
+    match station_common::json_bool_field(body, "personal") {
       None => return Some(RouteResult::err(ApiError::new(400, "personal is true or false")))
       Some(p) => {
         return Some(match (host.call)("search.settings", r, [], body) {
@@ -551,7 +552,7 @@ pub fn dispatch_core_route(
               Ok(v) => v
               Err(e) => return Some(RouteResult::err(e))
             }
-            match json_int_field(body, "n") {
+            match station_common::json_int_field(body, "n") {
               Some(entry_n) => {
                 if entry_n < 1 {
                   return Some(RouteResult::err(ApiError::new(400, "n must be a positive integer")))

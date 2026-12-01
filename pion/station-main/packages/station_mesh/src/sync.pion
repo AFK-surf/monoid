@@ -2,26 +2,15 @@
 // and station name/mark sync (`station-marks.ts`).
 
 import "base_codec"
+import "station_common"
 import "js_json"
 import "jscase"
 import "mesh_wire"
 
-pub let SYNC_RETRY_MS : Int64 = 5000.to_int64()
-pub let SYNC_RETRY_MOST_MS : Int64 = 600000.to_int64()
 pub let BODIES_OFFERED_MAX : Int = 4096
 // Bounded response payload cap (768 KiB < 1 MiB peer RPC frame limit). Node's `followPersons`
 // re-runs whenever the received prefix advances local body count, converging across rounds.
 pub let BODIES_GET_MAX_BYTES : Int = 786432
-
-pub fn next_sync_retry_ms(prev_ms : Option[Int64]) -> Int64 {
-  match prev_ms {
-    None => SYNC_RETRY_MS
-    Some(w) => {
-      let doubled = w * 2.to_int64()
-      if doubled > SYNC_RETRY_MOST_MS { SYNC_RETRY_MOST_MS } else { doubled }
-    }
-  }
-}
 
 // ── Lock sync (`lock.head`, `lock.kept`, `lock.get`, `lock.put`, `lock.offer`) ──
 
@@ -35,36 +24,6 @@ pub struct LockWriteResult {
   pub taken : Int
   pub seq : Int
   pub hash : Option[String]
-}
-
-pub struct LockDiff {
-  pub offer_to_peer : Array[LockEntryItem]
-  pub want_from_peer : Array[String]
-}
-
-pub fn compute_lock_diff(
-  mine : Array[LockEntryItem],
-  theirs_hashes : Array[String],
-) -> LockDiff {
-  let their_set : Map[String, Bool] = Map::new()
-  for i in 0..<theirs_hashes.length() {
-    their_set.set(theirs_hashes[i], true)
-  }
-  let my_set : Map[String, Bool] = Map::new()
-  let offer : Array[LockEntryItem] = []
-  for i in 0..<mine.length() {
-    my_set.set(mine[i].hash, true)
-    if !their_set.contains(mine[i].hash) {
-      offer.push(mine[i])
-    }
-  }
-  let want : Array[String] = []
-  for i in 0..<theirs_hashes.length() {
-    if !my_set.contains(theirs_hashes[i]) {
-      want.push(theirs_hashes[i])
-    }
-  }
-  LockDiff::{ offer_to_peer: offer, want_from_peer: want }
 }
 
 /// Answer all 5 workspace lock sync methods (`lock.head`, `lock.kept`, `lock.get`, `lock.put`, `lock.offer`).
@@ -691,7 +650,7 @@ fn is_lower_hex(c : Int) -> Bool {
 }
 
 fn is_valid_glyph_icon(raw : String) -> Bool {
-  if !str_starts_with(raw, "glyph:") {
+  if !station_common::str_has_prefix(raw, "glyph:") {
     return false
   }
   let rest = str_slice_bytes(raw, 6, raw.length())
@@ -740,10 +699,10 @@ pub fn mark_icon(raw : String) -> Option[String] {
   if is_valid_glyph_icon(raw) {
     return Some(raw)
   }
-  if raw.length() > 300 || !str_starts_with(raw, "https://") {
+  if raw.length() > 300 || !station_common::str_has_prefix(raw, "https://") {
     return None
   }
-  if str_contains(raw, "?") || str_contains(raw, "#") || str_contains(raw, "@") || str_contains(raw, "..") {
+  if station_common::str_contains(raw, "?") || station_common::str_contains(raw, "#") || station_common::str_contains(raw, "@") || station_common::str_contains(raw, "..") {
     return None
   }
   let b = raw.to_bytes()
@@ -766,11 +725,11 @@ pub fn mark_icon(raw : String) -> Option[String] {
   }
   let path = str_slice_bytes(raw, slash, raw.length())
   // Exact prefix `/v1/icons/` (10 bytes) + 32 hex + `.` + ext
-  if !str_starts_with(path, "/v1/icons/") {
+  if !station_common::str_has_prefix(path, "/v1/icons/") {
     return None
   }
   let file_part = str_slice_bytes(path, 10, path.length())
-  if str_contains(file_part, "/") {
+  if station_common::str_contains(file_part, "/") {
     return None
   }
   let dot = str_index_of_byte(file_part, 46)
@@ -995,16 +954,6 @@ pub fn StationMarksStore::change(
   let rec = MarkRecord::{ name: name, emoji: emoji, icon: icon, at: at }
   self.kept.set(self.station_id, rec)
   Ok(rec)
-}
-
-/// Remove this station's own mark override, returning the previous record if present.
-pub fn StationMarksStore::remove_self(self : StationMarksStore) -> Option[MarkRecord] {
-  if self.station_id.length() == 0 {
-    return None
-  }
-  let prev = self.kept.get(self.station_id)
-  self.kept.remove(self.station_id)
-  prev
 }
 
 pub fn answer_marks(

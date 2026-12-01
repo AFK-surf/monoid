@@ -295,10 +295,6 @@ pub fn ApiError::new(status : Int, message : String) -> ApiError {
   ApiError::{ status: status, message: message, no_cache: false, raw_body: None }
 }
 
-pub fn ApiError::no_cache_err(status : Int, message : String) -> ApiError {
-  ApiError::{ status: status, message: message, no_cache: true, raw_body: None }
-}
-
 pub fn ApiError::json(status : Int, body : base_codec::Json, no_cache : Bool = true) -> ApiError {
   let msg = match base_codec::json_get(body, "error") {
     Some(base_codec::Json::Str(s)) => s
@@ -327,13 +323,6 @@ pub fn opt_bool_true(v : Option[Bool]) -> Bool {
 }
 
 /// Whether `Option[String]` equals `expected`.
-pub fn opt_str_eq(v : Option[String], expected : String) -> Bool {
-  match v {
-    Some(s) => s == expected
-    None => false
-  }
-}
-
 /// Percent-decode `%XX` bytes and `+` as space (`station/src/api/request.ts` `percentDecode`).
 pub fn percent_decode(s : String) -> String {
   let raw = s.to_bytes()
@@ -569,50 +558,9 @@ pub fn api_error_response(err : ApiError) -> station_http::HttpResponse {
 }
 
 /// Extract string field from JSON object.
-pub fn json_str_field(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
-
 /// Extract bool field from JSON object.
-pub fn json_bool_field(obj : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
-
 /// Extract integer field from JSON object.
-pub fn json_int_field(obj : base_codec::Json, key : String) -> Option[Int] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-    _ => None
-  }
-}
-
 /// Extract Int64 field from JSON object.
-pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, raw)) => {
-      match base_codec::parse_int64_str(raw) {
-        Some(v) => Some(v)
-        None => Some(d.to_int64())
-      }
-    }
-    _ => None
-  }
-}
-
-/// Extract Double field from JSON object.
-pub fn json_double_field(obj : base_codec::Json, key : String) -> Option[Double] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(d, _)) => Some(d)
-    _ => None
-  }
-}
-
 /// Parse non-negative decimal integer string (strict ASCII digits, optional leading `+`).
 pub fn parse_uint_str(s : String) -> Option[Int] {
   let b = s.to_bytes()

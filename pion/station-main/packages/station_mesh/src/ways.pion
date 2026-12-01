@@ -1,6 +1,7 @@
 // Workspace ways & custom relays store + LWW sync (mirrors `station/src/mesh/ways.ts`).
 
 import "base_codec"
+import "station_common"
 import "js_json"
 import "mesh_wire"
 
@@ -55,10 +56,10 @@ fn is_valid_ipv4_tail(s : String) -> Bool {
 /// Strictly validate an IPv6 literal (contents inside `[...]`), rejecting non-hex tokens like `[zz]`.
 fn is_valid_ipv6_literal(inner : String) -> Bool {
   let b = inner.to_bytes()
-  if b.length() < 2 || !str_contains(inner, ":") {
+  if b.length() < 2 || !station_common::str_contains(inner, ":") {
     return false
   }
-  if str_contains(inner, ":::") {
+  if station_common::str_contains(inner, ":::") {
     return false
   }
   // Reject single leading or trailing colon (not `::`)
@@ -89,7 +90,7 @@ fn is_valid_ipv6_literal(inner : String) -> Bool {
       i = i + 1
     }
     let seg = str_slice_bytes(inner, start, i)
-    if str_contains(seg, ".") {
+    if station_common::str_contains(seg, ".") {
       if i != b.length() || !is_valid_ipv4_tail(seg) {
         return false
       }
@@ -118,7 +119,7 @@ fn is_valid_ipv6_literal(inner : String) -> Bool {
 /// Rejects whitespace, control characters, userinfo (`@`), query (`?`), fragment (`#`),
 /// empty host, invalid IPv6 literals, and out-of-range ports (`1..=65535`).
 fn parse_strict_url(raw : String, allow_http : Bool) -> Option[(String, String, Option[Int], String)] {
-  let trimmed = trim_ascii(raw)
+  let trimmed = station_common::trim_ascii(raw)
   let tb = trimmed.to_bytes()
   for i in 0..<tb.length() {
     let c = tb[i].to_int() & 0xFF
@@ -127,9 +128,9 @@ fn parse_strict_url(raw : String, allow_http : Bool) -> Option[(String, String, 
     }
   }
   let lower_prefix = mesh_wire::ascii_lower(str_slice_bytes(trimmed, 0, 8))
-  let (scheme, rest_start) = if str_starts_with(lower_prefix, "https://") {
+  let (scheme, rest_start) = if station_common::str_has_prefix(lower_prefix, "https://") {
     ("https", 8)
-  } else if allow_http && str_starts_with(lower_prefix, "http://") {
+  } else if allow_http && station_common::str_has_prefix(lower_prefix, "http://") {
     ("http", 7)
   } else {
     return None
@@ -150,7 +151,7 @@ fn parse_strict_url(raw : String, allow_http : Bool) -> Option[(String, String, 
     }
   }
   let authority = str_slice_bytes(trimmed, rest_start, slash)
-  if authority.length() == 0 || str_contains(authority, "@") {
+  if authority.length() == 0 || station_common::str_contains(authority, "@") {
     return None
   }
   // Split host and optional `:port` (supporting IPv6 `[::1]:port`)
@@ -552,78 +553,8 @@ pub fn WaysStore::off_relays(self : WaysStore, ws : String) -> Array[String] {
   out
 }
 
-pub fn WaysStore::add_relay(
-  self : WaysStore,
-  ws : String,
-  raw : String,
-  by : Option[String],
-  now_ms : Int64,
-) -> Result[WaysRecord, String] {
-  let url = match validate_relay_url(raw, insecure=self.insecure) {
-    Some(u) => u
-    None => return Err("not a relay's URL: https://host[:port][/path], with no account, query or fragment")
-  }
-  if contains_url(self.stillfail_relays, url) {
-    return Err("that is one of still.fail's own relays, which every workspace has already")
-  }
-  let was = self.view(ws)
-  for i in 0..<was.relays.length() {
-    if same_url(was.relays[i].url) == same_url(url) {
-      return Ok(was)
-    }
-  }
-  if was.relays.length() >= MAX_OWN_RELAYS {
-    return Err("a workspace has at most 4 relays of its own: remove one first")
-  }
-  let next_relays : Array[OwnRelay] = []
-  for i in 0..<was.relays.length() {
-    next_relays.push(was.relays[i])
-  }
-  next_relays.push(OwnRelay::{ url: url, by: by })
-  let at = if now_ms > was.at { now_ms } else { was.at + 1.to_int64() }
-  let rec = WaysRecord::{ relays: next_relays, off: was.off, at: at, station: self.station_id }
-  self.kept.set(ws, rec)
-  Ok(rec)
-}
-
-pub fn WaysStore::remove_relay(
-  self : WaysStore,
-  ws : String,
-  raw : String,
-  now_ms : Int64,
-) -> Result[WaysRecord, String] {
-  let url = match validate_relay_url(raw, insecure=true) {
-    Some(u) => u
-    None => raw
-  }
-  let was = self.view(ws)
-  let next_relays : Array[OwnRelay] = []
-  let mut found = false
-  for i in 0..<was.relays.length() {
-    if same_url(was.relays[i].url) == same_url(url) {
-      found = true
-    } else {
-      next_relays.push(was.relays[i])
-    }
-  }
-  if !found {
-    return Err("not one of this workspace's own relays")
-  }
-  let filtered_off : Array[String] = []
-  for i in 0..<was.off.length() {
-    if same_url(was.off[i]) != same_url(url) {
-      filtered_off.push(was.off[i])
-    }
-  }
-  let next_off = keep_relay_on(self.stillfail_relays, next_relays, filtered_off)
-  let at = if now_ms > was.at { now_ms } else { was.at + 1.to_int64() }
-  let rec = WaysRecord::{ relays: next_relays, off: next_off, at: at, station: self.station_id }
-  self.kept.set(ws, rec)
-  Ok(rec)
-}
-
 fn is_mesh_relay_id(w : String) -> Bool {
-  if !str_starts_with(w, "mesh:") || w.length() != 69 {
+  if !station_common::str_has_prefix(w, "mesh:") || w.length() != 69 {
     return false
   }
   let hex = str_slice_bytes(w, 5, 69)

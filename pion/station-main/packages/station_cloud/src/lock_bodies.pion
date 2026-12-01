@@ -95,11 +95,6 @@ pub fn LockBodies::all_entries(self : LockBodies) -> Array[(String, form::Json)]
   out
 }
 
-pub fn LockBodies::serialize(self : LockBodies) -> String {
-  let vals = self.values()
-  form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr(vals))]))
-}
-
 /// Accept statement bodies committed by kept person-log entries under `ws`'s tag.
 /// Enforces UTF-16 length limit (`BODY_MOST`, 1:1 with JS `text.length`).
 /// Persists to `self.path` BEFORE mutating in-memory `self.bodies` / `self.version` so a disk

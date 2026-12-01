@@ -4,6 +4,7 @@
 // (`station/src/api/events.ts`: `#8864`, `#8966`, `#9013`, `#9020`, `#9059`).
 
 import "base_codec"
+import "station_common"
 import "http1"
 import "station_http"
 
@@ -13,8 +14,6 @@ pub let EVENTS_FOLLOWS_HEADER : String = "stillfail-follows"
 pub let EVENTS_LIVE_RATES_HEADER : String = "stillfail-live-rates"
 pub let EVENTS_SPARED_HEADER : String = "stillfail-spared"
 
-pub let OVERVIEW_SOON_MS : Int64 = 10000L
-pub let OVERVIEW_VIEWER_BATCH : Int = 4
 pub let OVERVIEW_COUNTS_ONLY_LEGACY_MS : Int64 = 30000L
 pub let WORKLOAD_EVERY_MS : Int64 = 60000L
 
@@ -24,15 +23,6 @@ pub let PCT_DISK_MIN_STEP : Int64 = 2147483648L
 pub let PCT_DISK_MAX_STEP : Int64 = 4294967296L
 pub let DISK_HYSTERESIS_DIVISOR : Int64 = 4L
 pub let COPIES_AT_STEP_MS : Int64 = 600000L
-
-/// Path of the handover state file inside `<data>/run/events.json`.
-pub fn events_handover_file(data_dir : String) -> String {
-  if data_dir.ends_with("/") {
-    data_dir + "run/events.json"
-  } else {
-    data_dir + "/run/events.json"
-  }
-}
 
 pub fn viewer_key(viewer : Viewer, lang : Lang) -> String {
   viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang.code()
@@ -204,13 +194,6 @@ pub struct DiskBucket {
   pub total : Int64
 }
 
-pub struct OverviewMemo {
-  pub text : String
-  pub disk : Option[DiskBucket]
-  pub keys : Option[Map[String, (Int, Int)]]
-  pub order : Array[String]
-}
-
 pub struct OverviewKeyMemo {
   pub key_values : Option[Map[String, String]]
   pub order : Array[String]
@@ -279,11 +262,11 @@ pub fn previous_disk_bucket(previous : Option[String]) -> Option[DiskBucket] {
         Some(d) => d
         None => return None
       }
-      let fb = match json_str_field(disk, "freeBytes") {
+      let fb = match station_common::json_str_field(disk, "freeBytes") {
         Some(s) => s
         None => return None
       }
-      let total = match json_int64_field(disk, "totalBytes") {
+      let total = match station_common::json_int64_field(disk, "totalBytes") {
         Some(t) => t
         None => 0L
       }
@@ -331,11 +314,11 @@ fn normalize_disk_value(
 ) -> (base_codec::Json, Option[DiskBucket]) {
   match v {
     base_codec::Json::Obj(dfields) => {
-      let total = match json_int64_field(v, "totalBytes") {
+      let total = match station_common::json_int64_field(v, "totalBytes") {
         Some(t) => t
         None => 0L
       }
-      match json_int64_field(v, "freeBytes") {
+      match station_common::json_int64_field(v, "freeBytes") {
         Some(free) => {
           let (bucket, told) = if free <= LOW_DISK_BYTES {
             disk_step_bucket_with_prev("low", free, LOW_DISK_STEP, total, prev_disk)
@@ -358,7 +341,7 @@ fn normalize_disk_value(
           (base_codec::json_obj(next_d), told)
         }
         None => {
-          let told = match json_str_field(v, "freeBytes") {
+          let told = match station_common::json_str_field(v, "freeBytes") {
             Some(s) => disk_bucket_of(s, total)
             None => None
           }
@@ -440,7 +423,7 @@ fn normalize_copy_target(item : base_codec::Json, head_to : Int64) -> base_codec
 fn normalize_copies_value(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => {
-      let head_to = match json_int64_field(v, "to") {
+      let head_to = match station_common::json_int64_field(v, "to") {
         Some(n) => n
         None => 0L
       }
@@ -515,105 +498,6 @@ fn normalize_copies_value(v : base_codec::Json) -> base_codec::Json {
       base_codec::json_obj(out)
     }
     _ => v
-  }
-}
-
-/// Normalize overview JSON with an already-parsed previous disk bucket, recording `[start, end)`
-/// value offsets per top-level key so `changed_keys_from_memos` needs zero re-parsing (`#8966`).
-pub fn overview_comparable_memo(
-  value : base_codec::Json,
-  prev_disk : Option[DiskBucket],
-) -> OverviewMemo {
-  match value {
-    base_codec::Json::Obj(fields) => {
-      let keys : Map[String, (Int, Int)] = Map::new()
-      let order : Array[String] = []
-      let sb = StringBuilder::new()
-      sb.write_string("{")
-      let mut offset = 1
-      let mut told : Option[DiskBucket] = None
-      let mut wrote = 0
-      let mut i = 0
-      while i < fields.length() {
-        let (k, v) = fields[i]
-        if k == "machine" {
-          i = i + 1
-          continue
-        }
-        let norm_v = if k == "disk" {
-          let (dv, d_bucket) = normalize_disk_value(v, prev_disk)
-          told = d_bucket
-          dv
-        } else if k == "processes" {
-          normalize_processes_value(v)
-        } else if k == "copies" {
-          normalize_copies_value(v)
-        } else {
-          v
-        }
-        let serialized = base_codec::json_stringify(norm_v)
-        let prefix = base_codec::json_stringify(base_codec::json_str(k)) + ":"
-        if wrote > 0 {
-          sb.write_string(",")
-          offset = offset + 1
-        }
-        let start = offset + prefix.length()
-        let end = start + serialized.length()
-        sb.write_string(prefix)
-        sb.write_string(serialized)
-        keys.set(k, (start, end))
-        order.push(k)
-        offset = end
-        wrote = wrote + 1
-        i = i + 1
-      }
-      sb.write_string("}")
-      OverviewMemo::{ text: sb.to_string(), disk: told, keys: Some(keys), order: order }
-    }
-    _ => OverviewMemo::{
-      text: base_codec::json_stringify(value),
-      disk: None,
-      keys: None,
-      order: [],
-    }
-  }
-}
-
-/// Normalize overview JSON for `overviewTold` deduplication (`station/src/api/events.ts` `overviewComparable`):
-/// strips volatile `machine`, process `rssMb`, healthy `copies` progress, and buckets `disk.freeBytes` with hysteresis.
-pub fn overview_comparable(value : base_codec::Json, previous : Option[String]) -> String {
-  overview_comparable_memo(value, previous_disk_bucket(previous)).text
-}
-
-/// Changed top-level keys between two `OverviewMemo`s without re-parsing (`#8966`).
-pub fn changed_keys_from_memos(prev : OverviewMemo, next : OverviewMemo) -> Array[String] {
-  match (prev.keys, next.keys) {
-    (Some(pk), Some(nk)) => {
-      let changed : Array[String] = []
-      let mut i = 0
-      while i < prev.order.length() {
-        let key = prev.order[i]
-        match (pk.get(key), nk.get(key)) {
-          (Some((as_, ae)), Some((bs, be))) => {
-            if ae - as_ != be - bs || prev.text.slice(as_, ae) != next.text.slice(bs, be) {
-              changed.push(key)
-            }
-          }
-          _ => changed.push(key)
-        }
-        i = i + 1
-      }
-      let mut j = 0
-      while j < next.order.length() {
-        let key = next.order[j]
-        if !pk.contains(key) {
-          changed.push(key)
-        }
-        j = j + 1
-      }
-      sort_strings_asc(changed)
-    }
-    _ => overview_changed_keys(prev.text, next.text)
   }
 }
 
@@ -1195,10 +1079,6 @@ pub fn EventsHub::take_last_opened(self : EventsHub) -> Option[EventsOpenResult]
   res
 }
 
-pub fn EventsHub::client_count(self : EventsHub) -> Int {
-  self.clients.length()
-}
-
 pub fn EventsHub::in_use(self : EventsHub) -> Bool {
   self.clients.length() > 0
 }
@@ -1278,19 +1158,6 @@ fn EventsHub::delete_overview_told(self : EventsHub, ok : String) -> Unit {
   }
 }
 
-pub fn EventsHub::set_overview_told(self : EventsHub, ok : String, comparable : String) -> Unit {
-  let mut i = 0
-  while i < self.overview_keys.length() {
-    if self.overview_keys[i] == ok {
-      self.overview_vals[i] = comparable
-      return ()
-    }
-    i = i + 1
-  }
-  self.overview_keys.push(ok)
-  self.overview_vals.push(comparable)
-}
-
 pub fn EventsHub::get_overview_told(self : EventsHub, ok : String) -> Option[String] {
   let mut i = 0
   while i < self.overview_keys.length() {
@@ -1363,56 +1230,6 @@ fn EventsHub::defer_legacy_counts(self : EventsHub, ok : String, due_at : Int64)
   self.overview_counts_due.set(ok, due_at)
 }
 
-/// Earliest due timestamp among deferred legacy counts-only overview pushes (`#9059`).
-pub fn EventsHub::next_overview_counts_due_at(self : EventsHub) -> Option[Int64] {
-  let mut earliest : Option[Int64] = None
-  let mut i = 0
-  while i < self.overview_counts_due_keys.length() {
-    match self.overview_counts_due.get(self.overview_counts_due_keys[i]) {
-      Some(at) => {
-        match earliest {
-          None => earliest = Some(at)
-          Some(e) => if at < e { earliest = Some(at) }
-        }
-      }
-      None => ()
-    }
-    i = i + 1
-  }
-  earliest
-}
-
-/// Mark due deferred legacy counts-only devices dirty for the next `flush_overviews` (`#9059`).
-pub fn EventsHub::fire_due_legacy_counts(self : EventsHub, now : Int64) -> Bool {
-  if !self.in_use() || self.handed {
-    self.clear_overview_counts_later(None)
-    return false
-  }
-  let due : Array[String] = []
-  let mut i = 0
-  while i < self.overview_counts_due_keys.length() {
-    let k = self.overview_counts_due_keys[i]
-    match self.overview_counts_due.get(k) {
-      Some(at) => if at <= now { due.push(k) }
-      None => ()
-    }
-    i = i + 1
-  }
-  let mut j = 0
-  while j < due.length() {
-    let k = due[j]
-    self.clear_overview_counts_later(Some(k))
-    push_unique_str(self.dirty_overview_of, k)
-    j = j + 1
-  }
-  if due.length() > 0 {
-    push_unique_str(self.dirty_overview_reasons, "countsLegacy")
-    true
-  } else {
-    false
-  }
-}
-
 /// Mark one overview key dirty while keeping `dirty_overview_of` bounded when no `flush_overviews`
 /// consumer is attached (pruning keys without an active client once the list grows past 512).
 fn EventsHub::mark_dirty_overview_of(self : EventsHub, ok : String) -> Unit {
@@ -1453,26 +1270,6 @@ pub fn EventsHub::overview_changed(self : EventsHub, reason : String = "direct")
   }
   self.overview_soon_reasons.clear()
   self.overview_soon_due_at = None
-}
-
-/// Background overview change (`#8864`): marks dirty immediately when quiet, or coalesces a burst
-/// until `overview_told_at + OVERVIEW_SOON_MS`. Returns `Some(wait_ms)` when debounced, `None` when immediate.
-pub fn EventsHub::overview_soon(self : EventsHub, reason : String, now : Int64) -> Option[Int64] {
-  push_unique_str(self.overview_soon_reasons, reason)
-  match self.overview_soon_due_at {
-    Some(due) => {
-      let rem = due - now
-      return Some(if rem > 0L { rem } else { 0L })
-    }
-    None => ()
-  }
-  let wait = self.overview_told_at + OVERVIEW_SOON_MS - now
-  if wait <= 0L {
-    self.overview_changed(reason)
-    return None
-  }
-  self.overview_soon_due_at = Some(now + wait)
-  Some(wait)
 }
 
 /// Fire a pending debounced `overview_soon` timer when `now >= due_at` (`#8864`).
@@ -2102,118 +1899,6 @@ pub fn EventsHub::emit(
   Some(logged)
 }
 
-/// Deliver a live session event: buffers into `heldWaits` while the client's initial snapshot is pending,
-/// or writes immediately once flushed.
-pub fn EventsHub::held_told(self : EventsHub, key : String, message : base_codec::Json) -> Unit {
-  let payload = match message {
-    base_codec::Json::Obj(fields) => {
-      let next : Array[(String, base_codec::Json)] = []
-      let mut i = 0
-      while i < fields.length() {
-        next.push(fields[i])
-        i = i + 1
-      }
-      base_codec::json_obj_set(next, "key", base_codec::json_str(key))
-      base_codec::json_obj(next)
-    }
-    _ => base_codec::json_obj([("key", base_codec::json_str(key)), ("value", message)])
-  }
-  let frame = "event: live\ndata: " + base_codec::json_stringify(payload) + "\n\n"
-  let mut ci = 0
-  while ci < self.clients.length() {
-    let c = self.clients[ci]
-    if c.closed || !c.running {
-      ci = ci + 1
-      continue
-    }
-    let visible = match self.seen_store {
-      Some(st) => session_seen(st, c.viewer, key)
-      None => true
-    }
-    if !visible {
-      ci = ci + 1
-      continue
-    }
-    match c.spare {
-      Some(sp) => {
-        if !contains_str(sp, key) {
-          ci = ci + 1
-          continue
-        }
-      }
-      None => ()
-    }
-    let mut buffered = false
-    let mut wi = 0
-    while wi < c.held_waits_keys.length() {
-      if c.held_waits_keys[wi] == key {
-        c.held_waits_msgs[wi].push(payload)
-        buffered = true
-        break
-      }
-      wi = wi + 1
-    }
-    if !buffered {
-      c.push_raw(frame)
-    }
-    ci = ci + 1
-  }
-}
-
-/// Complete `heldNow` snapshot for a client: emits snapshot messages followed by buffered `heldWaits` in order.
-pub fn EventsHub::finish_held_snapshot(
-  self : EventsHub,
-  client_id : Int,
-  snapshots : Array[(String, Array[base_codec::Json])],
-) -> Unit {
-  match self.get_client(client_id) {
-    None => ()
-    Some(c) => {
-      if c.closed {
-        return ()
-      }
-      let mut ki = 0
-      while ki < c.held_waits_keys.length() {
-        let key = c.held_waits_keys[ki]
-        let mut si = 0
-        while si < snapshots.length() {
-          let (sk, msgs) = snapshots[si]
-          if sk == key {
-            let mut mi = 0
-            while mi < msgs.length() {
-              let msg = match msgs[mi] {
-                base_codec::Json::Obj(fields) => {
-                  let next : Array[(String, base_codec::Json)] = []
-                  let mut fi = 0
-                  while fi < fields.length() {
-                    next.push(fields[fi])
-                    fi = fi + 1
-                  }
-                  base_codec::json_obj_set(next, "key", base_codec::json_str(key))
-                  base_codec::json_obj(next)
-                }
-                other => base_codec::json_obj([("key", base_codec::json_str(key)), ("value", other)])
-              }
-              c.push_event("live", msg)
-              mi = mi + 1
-            }
-          }
-          si = si + 1
-        }
-        let waited = c.held_waits_msgs[ki]
-        let mut wi = 0
-        while wi < waited.length() {
-          c.push_event("live", waited[wi])
-          wi = wi + 1
-        }
-        ki = ki + 1
-      }
-      c.held_waits_keys.clear()
-      c.held_waits_msgs.clear()
-    }
-  }
-}
-
 /// Disconnect and clean up an SSE client.
 pub fn EventsHub::disconnect(self : EventsHub, client_id : Int) -> Bool {
   let mut i = 0
@@ -2251,267 +1936,4 @@ pub fn EventsHub::disconnect(self : EventsHub, client_id : Int) -> Bool {
     i = i + 1
   }
   false
-}
-
-fn nul_segment_count(s : String) -> Int {
-  let b = s.to_bytes()
-  let mut count = 1
-  let mut i = 0
-  while i < b.length() {
-    if (b[i].to_int() & 0xFF) == 0 {
-      count = count + 1
-    }
-    i = i + 1
-  }
-  count
-}
-
-/// Serialize `EventsHub` state for `eventsHandoverFile` (`<data>/run/events.json`, `#9013`).
-pub fn EventsHub::serialize_handover(self : EventsHub, pid : Int, now : Int64) -> String {
-  let active : Array[String] = []
-  let mut ci = 0
-  while ci < self.clients.length() {
-    if !self.clients[ci].closed {
-      push_unique_str(active, overview_key(self.clients[ci].viewer, self.clients[ci].lang))
-    }
-    ci = ci + 1
-  }
-  let ov_arr : Array[base_codec::Json] = []
-  let kept_keys : Array[String] = []
-  let mut mi = 0
-  while mi < self.overview_memo_keys.length() {
-    let k = self.overview_memo_keys[mi]
-    match self.overview_memo.get(k) {
-      Some(memo) => {
-        if contains_str(active, k) || now - memo.at <= KEPT_MS {
-          ov_arr.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(memo_to_text(memo))]))
-          kept_keys.push(k)
-        }
-      }
-      None => ()
-    }
-    mi = mi + 1
-  }
-  let mut i = 0
-  while i < self.overview_keys.length() {
-    let k = self.overview_keys[i]
-    if !self.overview_memo.contains(k) {
-      // Drop legacy device-less `viewerKey` entries (only 3 NUL segments) and expired untouched entries (`#9013`).
-      if nul_segment_count(k) >= 4 && (contains_str(active, k) || now - self.overview_told_taken_at <= KEPT_MS) {
-        ov_arr.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_str(self.overview_vals[i])]))
-        kept_keys.push(k)
-      }
-    }
-    i = i + 1
-  }
-  let seq_arr : Array[base_codec::Json] = []
-  let mut si = 0
-  while si < self.overview_told_seq_keys.length() {
-    let k = self.overview_told_seq_keys[si]
-    if contains_str(kept_keys, k) {
-      match self.overview_told_seq.get(k) {
-        Some(seq) => seq_arr.push(base_codec::json_arr([base_codec::json_str(k), base_codec::json_int64(seq)]))
-        None => ()
-      }
-    }
-    si = si + 1
-  }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("pid", base_codec::json_int(pid)),
-    ("at", base_codec::json_int64(now)),
-    ("log", self.log.kept_snapshot().to_json()),
-    ("overviews", base_codec::json_arr(ov_arr)),
-    ("shared", base_codec::json_obj([("rows", base_codec::json_arr([])), ("until", base_codec::json_int64(now + KEPT_MS))])),
-  ]
-  if seq_arr.length() > 0 {
-    fields.push(("overviewSeqs", base_codec::json_arr(seq_arr)))
-  }
-  base_codec::json_stringify(base_codec::json_obj(fields))
-}
-
-/// Restore `EventsHub` from `eventsHandoverFile` JSON:
-/// verifies PID (when `expected_pid` is given), `KEPT_MS` freshness, restores `overviewSeqs`,
-/// and drops legacy unscoped `screens` entries.
-pub fn EventsHub::take_up_handover(
-  self : EventsHub,
-  text : String,
-  expected_pid : Option[Int],
-  now : Int64,
-) -> Result[Bool, String] {
-  let parsed = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(e) => return Err(e)
-  }
-  let pid = match json_int_field(parsed, "pid") {
-    Some(p) => p
-    None => return Err("missing pid")
-  }
-  match expected_pid {
-    Some(exp) => {
-      if pid != exp {
-        return Ok(false)
-      }
-    }
-    None => ()
-  }
-  let at = match json_int64_field(parsed, "at") {
-    Some(a) => a
-    None => return Err("missing at")
-  }
-  if now - at > KEPT_MS || now < at - KEPT_MS {
-    return Ok(false)
-  }
-  let log_json = match base_codec::json_get(parsed, "log") {
-    Some(l) => l
-    None => return Err("missing log")
-  }
-  let filtered_log_json = filter_legacy_screens_from_log(log_json)
-  let restored_log = match EventLog::from_json(filtered_log_json, now, self.log.keeps) {
-    Ok(l) => l
-    Err(e) => return Err(e)
-  }
-  self.log = restored_log
-  self.overview_keys.clear()
-  self.overview_vals.clear()
-  self.overview_told_taken_at = at
-  while self.overview_memo_keys.length() > 0 {
-    match self.overview_memo_keys.pop() {
-      Some(k) => { let _ = self.overview_memo.remove(k) }
-      None => ()
-    }
-  }
-  while self.overview_told_seq_keys.length() > 0 {
-    match self.overview_told_seq_keys.pop() {
-      Some(k) => { let _ = self.overview_told_seq.remove(k) }
-      None => ()
-    }
-  }
-  self.overview_full_sent_at = Map::new()
-  self.overview_missed = Map::new()
-  self.dirty_overview_of.clear()
-  self.clear_overview_counts_later(None)
-  match base_codec::json_get(parsed, "overviews") {
-    Some(base_codec::Json::Arr(items)) => {
-      let mut i = 0
-      while i < items.length() {
-        match items[i] {
-          base_codec::Json::Arr(pair) => {
-            if pair.length() >= 2 {
-              match (pair[0], pair[1]) {
-                (base_codec::Json::Str(k), base_codec::Json::Str(v)) => {
-                  self.overview_keys.push(k)
-                  self.overview_vals.push(v)
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        i = i + 1
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(parsed, "overviewSeqs") {
-    Some(base_codec::Json::Arr(items)) => {
-      let mut i = 0
-      while i < items.length() {
-        match items[i] {
-          base_codec::Json::Arr(pair) => {
-            if pair.length() >= 2 {
-              match (pair[0], pair[1]) {
-                (base_codec::Json::Str(k), base_codec::Json::Num(d, _)) => {
-                  self.set_overview_told_seq(k, d.to_int64())
-                }
-                _ => ()
-              }
-            }
-          }
-          _ => ()
-        }
-        i = i + 1
-      }
-    }
-    _ => ()
-  }
-  self.shared_initialized = match base_codec::json_get(parsed, "shared") {
-    Some(sh) => {
-      match json_int64_field(sh, "until") {
-        Some(until) => now <= until
-        None => true
-      }
-    }
-    None => false
-  }
-  Ok(true)
-}
-
-fn is_legacy_unscoped_screen_event(ev : base_codec::Json) -> Bool {
-  match json_str_field(ev, "of") {
-    Some(of_str) => {
-      if of_str.starts_with("screens\u{0}") {
-        let rest = of_str.slice(8, of_str.length())
-        if rest.index_of("\u{0}") < 0 {
-          return true
-        }
-      }
-    }
-    None => ()
-  }
-  match json_str_field(ev, "text") {
-    Some(txt) => {
-      if txt.index_of("\nevent: screens\n") >= 0 {
-        match base_codec::json_get(ev, "to") {
-          Some(to_obj) => {
-            let has_ws = match base_codec::json_get(to_obj, "workspace") {
-              Some(_) => true
-              None => false
-            }
-            let has_sees = match base_codec::json_get(to_obj, "sees") {
-              Some(_) => true
-              None => false
-            }
-            return !has_ws && !has_sees
-          }
-          None => return true
-        }
-      }
-    }
-    None => ()
-  }
-  false
-}
-
-fn filter_legacy_screens_from_log(log_json : base_codec::Json) -> base_codec::Json {
-  match log_json {
-    base_codec::Json::Obj(fields) => {
-      let out : Array[(String, base_codec::Json)] = []
-      let mut i = 0
-      while i < fields.length() {
-        let (k, v) = fields[i]
-        if k == "events" {
-          match v {
-            base_codec::Json::Arr(items) => {
-              let kept : Array[base_codec::Json] = []
-              let mut j = 0
-              while j < items.length() {
-                if !is_legacy_unscoped_screen_event(items[j]) {
-                  kept.push(items[j])
-                }
-                j = j + 1
-              }
-              out.push((k, base_codec::json_arr(kept)))
-            }
-            _ => out.push((k, v))
-          }
-        } else {
-          out.push((k, v))
-        }
-        i = i + 1
-      }
-      base_codec::json_obj(out)
-    }
-    _ => log_json
-  }
 }

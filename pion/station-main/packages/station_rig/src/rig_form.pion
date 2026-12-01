@@ -33,18 +33,6 @@ pub fn timeout_kind_str(k : TimeoutKind) -> String {
   }
 }
 
-pub fn timeout_kind_eq(a : TimeoutKind, b : TimeoutKind) -> Bool {
-  match (a, b) {
-    (TimeoutKind::Idle, TimeoutKind::Idle) => true
-    (TimeoutKind::Fixed, TimeoutKind::Fixed) => true
-    _ => false
-  }
-}
-
-pub fn timeout_eq(a : Timeout, b : Timeout) -> Bool {
-  timeout_kind_eq(a.kind, b.kind) && a.seconds == b.seconds
-}
-
 pub fn timeout_to_json(t : Timeout) -> form::Json {
   form::Json::Obj([
     ("kind", form::Json::Str(timeout_kind_str(t.kind))),
@@ -83,14 +71,6 @@ pub fn parse_timeout(v : form::Json) -> Result[Timeout, String] {
   match timeout_val_refusal(t) {
     Some(why) => Err(why)
     None => Ok(t)
-  }
-}
-
-///| Why `v` is no timeout a grant may have, or `None`: idle or fixed, whole minutes, 1 min to 30 days.
-pub fn timeout_refusal(v : form::Json) -> Option[String] {
-  match parse_timeout(v) {
-    Ok(_) => None
-    Err(why) => Some(why)
   }
 }
 
@@ -182,13 +162,6 @@ pub struct Sig {
   pub sig : String
 }
 
-pub fn sig_to_json(s : Sig) -> form::Json {
-  form::Json::Obj([
-    ("key", form::Json::Str(s.key)),
-    ("sig", form::Json::Str(s.sig)),
-  ])
-}
-
 pub struct GrantBody {
   pub v : Int
   pub sub : String
@@ -276,18 +249,6 @@ pub enum Kind {
   Full
   Device
   Join
-}
-
-pub fn kind_name(kind : Kind) -> String {
-  match kind {
-    Kind::Grant => "grant"
-    Kind::Revoke => "revoke"
-    Kind::Settings => "settings"
-    Kind::Add => "add"
-    Kind::Full => "full"
-    Kind::Device => "device"
-    Kind::Join => "join"
-  }
 }
 
 pub fn kind_tag(kind : Kind) -> String {
@@ -1018,54 +979,6 @@ pub fn parse_signed_join(signed : form::Json) -> Option[Signed[JoinBody]] {
     body: JoinBody::{ v: 1, sub: sub, ws: ws, rig: rig, token: token, lock: lk, at: at },
     sig: sig,
   })
-}
-
-///| Whether `signed` has the shape of a statement of `kind` (1:1 with `rig-form.ts:wellFormed`).
-pub fn well_formed(kind : Kind, signed : form::Json) -> Bool {
-  match kind {
-    Kind::Grant => {
-      match parse_signed_grant(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Revoke => {
-      match parse_signed_revoke(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Settings => {
-      match parse_signed_settings(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Device => {
-      match parse_signed_device(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Add => {
-      match parse_signed_add(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Full => {
-      match parse_signed_full(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-    Kind::Join => {
-      match parse_signed_join(signed) {
-        Some(_) => true
-        None => false
-      }
-    }
-  }
 }
 
 ///| Abstract cryptographic operations for rig & lock verification.

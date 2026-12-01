@@ -433,11 +433,6 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
   base_codec::json_arr(out)
 }
 
-/// Sanitize account profiles (defaults to non-manager redaction for safety).
-pub fn sanitize_profiles(profiles : Array[ProfileOverviewInput]) -> base_codec::Json {
-  sanitize_profiles_for_viewer(profiles, false)
-}
-
 pub struct ConnectOverviewInput {
   pub id : String
   pub name : String

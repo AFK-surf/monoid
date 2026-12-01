@@ -3,6 +3,7 @@
 // projects closed-enum runtime metadata only.
 
 import "base_codec"
+import "station_common"
 import "http1"
 import "station_http"
 
@@ -181,7 +182,7 @@ pub fn identities_view(value : base_codec::Json, supported : Array[String]) -> b
         let (k, v) = fields[i]
         let mut skip = false
         if k == "agentIdentity" {
-          match json_str_field(v, "runtime") {
+          match station_common::json_str_field(v, "runtime") {
             Some(rt) => {
               if !contains_str(supported, rt) {
                 skip = true
@@ -202,16 +203,16 @@ pub fn identities_view(value : base_codec::Json, supported : Array[String]) -> b
 }
 
 fn is_service_profile(obj : base_codec::Json) -> Bool {
-  match json_str_field(obj, "service") {
+  match station_common::json_str_field(obj, "service") {
     Some(s) => if s.length() > 0 { return true }
     None => ()
   }
   match base_codec::json_get(obj, "access") {
     Some(acc) => {
-      if opt_str_eq(json_str_field(acc, "kind"), "service") {
+      if station_common::opt_str_is(station_common::json_str_field(acc, "kind"), "service") {
         return true
       }
-      match json_str_field(acc, "service") {
+      match station_common::json_str_field(acc, "service") {
         Some(s) => s.length() > 0
         None => false
       }
@@ -221,13 +222,13 @@ fn is_service_profile(obj : base_codec::Json) -> Bool {
 }
 
 fn is_service_login(obj : base_codec::Json) -> Bool {
-  match json_str_field(obj, "service") {
+  match station_common::json_str_field(obj, "service") {
     Some(s) => if s.length() > 0 { return true }
     None => ()
   }
   match base_codec::json_get(obj, "job") {
     Some(job) => {
-      match json_str_field(job, "service") {
+      match station_common::json_str_field(job, "service") {
         Some(s) => s.length() > 0
         None => false
       }
@@ -276,7 +277,7 @@ fn filter_profiles_or_logins(
       let mut i = 0
       while i < items.length() {
         let item = items[i]
-        let rt_ok = match json_str_field(item, "runtime") {
+        let rt_ok = match station_common::json_str_field(item, "runtime") {
           Some(rt) => contains_str(supported, rt)
           None => true
         }
@@ -424,7 +425,7 @@ fn filter_by_runtime_field(
       let out : Array[base_codec::Json] = []
       let mut i = 0
       while i < items.length() {
-        match json_str_field(items[i], field_name) {
+        match station_common::json_str_field(items[i], field_name) {
           Some(rt) => {
             if contains_str(supported, rt) {
               out.push(items[i])
@@ -451,7 +452,7 @@ fn filter_connects_by_runtime(
       while i < items.length() {
         let keep = match base_codec::json_get(items[i], "bind") {
           Some(bind_obj) => {
-            match json_str_field(bind_obj, "runtime") {
+            match station_common::json_str_field(bind_obj, "runtime") {
               Some(rt) => contains_str(supported, rt)
               None => true
             }
@@ -496,94 +497,10 @@ fn filter_string_array_in(
 
 /// Check whether a single session object uses an unsupported runtime.
 pub fn session_runtime_supported(jval : base_codec::Json, supported : Array[String]) -> Bool {
-  match json_str_field(jval, "runtime") {
+  match station_common::json_str_field(jval, "runtime") {
     Some(rt) => contains_str(supported, rt)
     None => true
   }
-}
-
-/// Project a single SSE frame (without trailing `\n\n`) for an older client's runtime vocabulary.
-pub fn filter_sse_frame(
-  frame_text : String,
-  supported : Array[String],
-  supports_services : Bool,
-) -> String {
-  let lines = frame_text.split("\n")
-  let mut event_name = ""
-  let mut event_idx = -1
-  let mut data_idx = -1
-  let mut i = 0
-  while i < lines.length() {
-    if lines[i].starts_with("event: ") {
-      event_name = lines[i].slice(7, lines[i].length())
-      event_idx = i
-    } else if lines[i].starts_with("data: ") {
-      data_idx = i
-    }
-    i = i + 1
-  }
-  let has_identity = frame_text.index_of("\"agentIdentity\"") >= 0
-  if data_idx < 0 || (event_name != "overview" && event_name != "session" && event_name != "thread" && !has_identity) {
-    return frame_text
-  }
-  let data_str = lines[data_idx].slice(6, lines[data_idx].length())
-  let parsed = match base_codec::json_parse(data_str) {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => return frame_text
-  }
-  if event_name == "session" && !session_runtime_supported(parsed, supported) {
-    let key = match json_str_field(parsed, "key") {
-      Some(k) => k
-      None => ""
-    }
-    let out_lines : Array[String] = []
-    let mut j = 0
-    while j < lines.length() {
-      if j == event_idx {
-        out_lines.push("event: session-removed")
-      } else if j == data_idx {
-        out_lines.push("data: " + base_codec::json_stringify(base_codec::json_obj([("key", base_codec::json_str(key))])))
-      } else {
-        out_lines.push(lines[j])
-      }
-      j = j + 1
-    }
-    return join_lines(out_lines)
-  }
-  let mut view = if event_name == "thread" {
-    entries_view(parsed, supported)
-  } else if event_name == "overview" {
-    filter_overview_json(parsed, supported, supports_services)
-  } else {
-    parsed
-  }
-  if has_identity {
-    view = identities_view(view, supported)
-  }
-  let out_lines : Array[String] = []
-  let mut j = 0
-  while j < lines.length() {
-    if j == data_idx {
-      out_lines.push("data: " + base_codec::json_stringify(view))
-    } else {
-      out_lines.push(lines[j])
-    }
-    j = j + 1
-  }
-  join_lines(out_lines)
-}
-
-fn join_lines(lines : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < lines.length() {
-    if i > 0 {
-      sb.write_string("\n")
-    }
-    sb.write_string(lines[i])
-    i = i + 1
-  }
-  sb.to_string()
 }
 
 fn trim_trailing_slashes(path : String) -> String {

@@ -7,9 +7,6 @@
 import "base_codec"
 import "crypto"
 
-/// Domain-separated binding prefix signed by `<data>/mesh/secret.key` (matches Rust & Node byte-for-byte).
-pub let RESCUE_BIND_PREFIX : String = "stillfail-rescue-bind-v1\u{0000}"
-pub let RESCUE_BIND_V2_PREFIX : String = "stillfail-rescue-bind-v2\u{0000}"
 pub let RESCUE_BIND_V2_TTL_MS : Int64 = 86400000L
 
 pub let RESCUE_TRUST_VERSION : Int = 1
