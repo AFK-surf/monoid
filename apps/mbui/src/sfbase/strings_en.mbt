@@ -3011,6 +3011,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.modelsNote": "Choose which models this account can run",
   "web-pages.profiles.modelsNoteAdd": "Choose which models this account can run, or add custom models by name",
   "web-pages.profiles.modelsNoteFusion": "Choose which models this account can run, or configure Fusion pairings",
+  "web-pages.profiles.modelsUpdateStation": "Update this station to enable or disable models per account",
   "web-pages.profiles.name": "Name",
   "web-pages.profiles.newApiKey": "New API key",
   "web-pages.profiles.newOpencodeKey": "New OpenCode Go key",

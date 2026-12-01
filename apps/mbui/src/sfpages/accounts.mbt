@@ -2002,7 +2002,8 @@ fn profile_settings_node(
                           None => p()
                         }
                       }
-                      profile_models_node(v, core, address, id, now, fn() { fusion.get() }, fusion_lead)
+                      let can_filter = fn() { flag(field(@settings.station_of(core, here(), address), "overview"), "profileDisabledModels") }
+                      profile_models_node(v, core, address, id, now, can_filter, fn() { fusion.get() }, fusion_lead)
                     },
                     from=Unanchored,
                     // (as tall as what it holds up to its share, its models giving way and scrolling in themselves where
@@ -2383,6 +2384,7 @@ fn profile_models_node(
   address : String,
   id : String,
   p : () -> Json?,
+  can_filter : () -> Bool,
   fusion : () -> Json?,
   fusion_lead : @signals.Signal[String],
 ) -> Unit {
@@ -2437,6 +2439,10 @@ fn profile_models_node(
       @sf.style_node(b, fn() { pf_models_add })
       add_model_node(b, core, address, id)
     })
+    body.show(at_once=true, fn() { !copy() && !can_filter() }, fn(b) {
+      @sf.style_node(b, fn() { pf_models_add })
+      @sf.words_node(b, fn() { @sf.t("web-pages.profiles.modelsUpdateStation") }, fn() { pf_muted }) |> ignore
+    })
     @sf.capped_node(body, fn() { pf_models_most }, fn(col) {
       @sf.style_node(col, fn() { pf_model_rows.then(pf_models_foot()) })
       col.each(shown_series, fn(s) { s.0 }, fn(sb, s) {
@@ -2448,7 +2454,7 @@ fn profile_models_node(
         })
         sb.each(fn() { s.get().1 }, fn(m) { m }, fn(row, m) {
           let m = m.untracked()
-          profile_model_row_node(row, core, address, id, p, m, name, disabled_models, named, copy, busy)
+          profile_model_row_node(row, core, address, id, p, m, name, disabled_models, named, copy, can_filter, busy)
         })
       })
       col.show(at_once=true, fn() { fusion() is Some(Object(_)) }, fn(f) {
@@ -2475,10 +2481,11 @@ fn profile_model_row_node(
   disabled_models : () -> Array[String],
   named : () -> Array[String],
   copy : () -> Bool,
+  can_filter : () -> Bool,
   busy : () -> Bool,
 ) -> Unit {
   let tips = @sf.panel_tips_of(row)
-  let locked = fn() { busy() || copy() }
+  let locked = fn() { busy() || copy() || !can_filter() }
   let item = row.box(fn(r) {
     @sf.style_node(r, fn() { pf_model_row.then(@sf.row_least_h()) })
     @sf.check_node(

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { newSession, say } from "../src/sessions/lifecycle.ts";
+import { bindSingle, newSession, say } from "../src/sessions/lifecycle.ts";
 import { inferSelectionIntent, IntentError, parseIntentAnswer } from "../src/sessions/selection-intent.ts";
 import { newMessage } from "../src/store/store.ts";
 import { FakeDriver, Rig, settle } from "./hub-fakes.ts";
@@ -215,6 +215,61 @@ test("inferSelectionIntent rejects empty selection and failed helper turns clean
     helper.end({ kind: "failed", reason: "network", message: "down" });
     await assert.rejects(pending, (e: unknown) => e instanceof IntentError && e.problem === "failed");
     assert.equal(helper.disposed, true);
+  } finally {
+    await r.close();
+  }
+});
+
+test("connects, running sessions, pinned sessions, and selection-intent refuse disabled models", async () => {
+  const r = new Rig();
+  try {
+    r.edit((raw) => {
+      raw.profiles = [
+        { id: "c1", runtime: "claude", home: "homes/c1", models: ["claude-opus-5-5", "claude-sonnet-5"] },
+        { id: "c2", runtime: "claude", home: "homes/c2", models: ["claude-opus-5-5", "claude-sonnet-5"] },
+      ];
+      raw.connects = [
+        { id: "slack-1", kind: "slack", enabled: true, mode: "single-session", bind: { runtime: "claude", model: "claude-sonnet-5" } },
+      ];
+    });
+
+    // Running unpinned session moves to sibling profile when its model is disabled on current profile, then refuses when all disable it.
+    const [key] = await newSession(r.hub, { runtime: "claude", model: "claude-sonnet-5", createdBy: "a@x" });
+    const initial = r.hub.accounts.runOn(key).id;
+    const sibling = initial === "c1" ? "c2" : "c1";
+    r.edit((raw) => {
+      const cur = raw.profiles.find((p: any) => p.id === initial);
+      cur.disabledModels = ["claude-sonnet-5"];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, sibling);
+    r.edit((raw) => {
+      for (const p of raw.profiles) p.disabledModels = ["claude-sonnet-5"];
+    });
+    assert.throws(() => r.hub.accounts.runOn(key), /claude-sonnet-5/);
+
+    // Connect bound to a disabled model refuses instead of falling back.
+    await assert.rejects(() => bindSingle(r.hub, "slack-1", null, null, null), /claude-sonnet-5/);
+
+    // Pinned session refuses when its pinned profile disables its model (or disables all models).
+    r.edit((raw) => {
+      for (const p of raw.profiles) p.disabledModels = [];
+    });
+    const [pinnedKey] = await newSession(r.hub, { runtime: "claude", profile: "c1", model: "claude-opus-5-5", createdBy: "a@x" });
+    r.edit((raw) => {
+      raw.profiles.find((p: any) => p.id === "c1").disabledModels = ["claude-opus-5-5"];
+    });
+    assert.throws(() => r.hub.accounts.runOn(pinnedKey), /claude-opus-5-5/);
+
+    // Selection intent refuses when all models on every profile are disabled.
+    const [intentKey, intentThread] = await newSession(r.hub, { runtime: "claude", profile: "c2", model: "claude-opus-5-5", createdBy: "a@x" });
+    r.store.insertMessage(newMessage(intentThread.id, "1.1", "person", "a@x", "检查禁用模型"));
+    r.edit((raw) => {
+      for (const p of raw.profiles) p.disabledModels = ["claude-opus-5-5", "claude-sonnet-5"];
+    });
+    await assert.rejects(
+      inferSelectionIntent(r.hub, intentThread.id, [r.session(intentKey)], { selection: "禁用模型" }),
+      (e: unknown) => e instanceof IntentError && e.problem === "unsupported",
+    );
   } finally {
     await r.close();
   }

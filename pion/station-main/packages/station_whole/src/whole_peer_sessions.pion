@@ -1411,32 +1411,6 @@ pub fn ps_extract_check_json_models(check_json : String) -> Array[String] {
   out
 }
 
-/// Deduplicate & merge `config.json` `models` (already `station_sessions::tier_named_models`-filtered) with
-/// `profile_status.check_json.models`, 1:1 with Node `station/src/sessions/config.ts` `hubConfig` `runs`.
-pub fn ps_merge_profile_models(cfg_models : Array[String], status_models : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  let seen : Map[String, Bool] = Map::new()
-  for i in 0..<cfg_models.length() {
-    let m = cfg_models[i].trim()
-    if m.length() == 0 { continue }
-    let k = station_drivers::normalize_model_key(m)
-    if !seen.contains(k) {
-      seen.set(k, true)
-      out.push(m)
-    }
-  }
-  for i in 0..<status_models.length() {
-    let m = status_models[i].trim()
-    if m.length() == 0 { continue }
-    let k = station_drivers::normalize_model_key(m)
-    if !seen.contains(k) {
-      seen.set(k, true)
-      out.push(m)
-    }
-  }
-  out
-}
-
 /// Each profile's `station_sessions::check_allowed_models` (what its check lets `config.json` name), for those listing any.
 fn ps_load_profile_status_allowed(st : station_store::Store) -> Map[String, Array[String]] {
   let out : Map[String, Array[String]] = Map::new()
@@ -1601,6 +1575,7 @@ pub fn ps_parse_driver_profile(
     fast: station_common::json_bool_field(prof, "fast") == Some(true),
     model: def_model,
     models: models,
+    disabled_models: resolved.disabled_models,
     access_kind: access_kind,
     access_key: access_key,
     access_provider: access_provider,
@@ -1677,6 +1652,8 @@ pub fn ps_pick_profile_for_session_create(
         // It runs the model asked for (`lifecycle.ts` `station.profile.modelOff`): a Free tier not a Pro model.
         match model {
           Some(m) if m.length() > 0 && !profile_runs_model(p, runtime, m) => return Err("\u{201c}" + want_id + "\u{201d} can't run " + m)
+          None if station_drivers::profile_all_models_disabled(p) => return Err("\u{201c}" + want_id + "\u{201d} has all models disabled")
+          Some(m) if m.length() == 0 && station_drivers::profile_all_models_disabled(p) => return Err("\u{201c}" + want_id + "\u{201d} has all models disabled")
           _ => ()
         }
         let eff_model = match model { Some(m) => Some(m), None => p.model }

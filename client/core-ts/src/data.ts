@@ -1484,8 +1484,14 @@ export class Data {
             else delete p.disabledModels;
           }
           const baseRest = (Array.isArray(p.models) ? p.models : []).filter((m) => !wasNamed.some((x) => equal(x, m)));
+          const removedNamedKeys = new Set(
+            wasNamed
+              .filter((x): x is string => typeof x === "string" && !nextNamed.some((n) => typeof n === "string" && model.same(n, x)))
+              .map(model.key),
+          );
+          const keptWasDisabled = wasDisabled.filter((m) => !(typeof m === "string" && removedNamedKeys.has(model.key(m))));
           const checkModels = isObject(p.check) && Array.isArray(p.check.models) ? p.check.models : [];
-          const pool = [...nextNamed, ...baseRest, ...wasDisabled, ...checkModels];
+          const pool = [...nextNamed, ...baseRest, ...keptWasDisabled, ...checkModels];
           const seen = new Set<string>();
           const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(model.key));
           const merged: unknown[] = [];

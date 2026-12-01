@@ -9,9 +9,9 @@ import { tr, type Lang, stationLang } from "../ops/i18n.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, type Profile, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
-import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
+import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
 import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
@@ -418,8 +418,7 @@ export class Accounts {
     if (!runtime || row.profilePinned) return [];
     const workspaceAll = this.deps.config().profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(row.key, p));
     const [all] = this.poolFor(row, workspaceAll);
-    const strict = all.some((p) => serves(p, row.model));
-    return all.filter((p) => p.id !== row.profile && (!strict || serves(p, row.model)));
+    return all.filter((p) => p.id !== row.profile && fitsModel(all, p, row.model));
   }
 
   /// When the model group of `model` (null: profile `id`'s default) ran into its allowance on `id`'s account, while it
@@ -621,13 +620,31 @@ export class Accounts {
     const crowded = (p: Profile) => urgency(this.healthFor(p.id, row.model).quota, now).crowded;
     const overage = (p: Profile) => !withinWindows(this.healthFor(p.id, row.model).quota, now);
     // (Its model counts only where one of them has it enabled, as in `spend` and the pool: else each call would move it
-    // to the least loaded, its own process counted where it is, back and forth.)
-    const strict = candidates.some((p) => serves(p, row.model));
-    const fits = (p: Profile) => !strict || serves(p, row.model);
-    const keeps = current && (row.profilePinned || (this.can(current.id, row.model) && fits(current)));
+    // to the least loaded, its own process counted where it is, back and forth. A profile that explicitly disabled
+    // `row.model` — or disabled all models when `row.model` is unset — never fits, even when pinned or unstrict.)
+    if (current && row.profilePinned) {
+      if (refusesModel(current, row.model)) {
+        throw new Error(
+          row.model !== null
+            ? tr(stationLang(), "station.session.modelOff", { profile: current.name, model: row.model })
+            : `profile "${current.name}" has all models disabled; enable a model first`,
+        );
+      }
+      return withSpelling(current);
+    }
+    const fits = (p: Profile) => fitsModel(candidates, p, row.model);
+    if (!candidates.some(fits)) {
+      const moved = elsewhere(keptProfiles);
+      if (moved) return moved;
+      throw new Error(
+        row.model !== null
+          ? tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) })
+          : `no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`,
+      );
+    }
+    const keeps = current && this.can(current.id, row.model) && fits(current);
     let among = candidates;
     if (current && keeps) {
-      if (row.profilePinned) return withSpelling(current);
       const paid = (p: Profile) => !billedPerUse(p);
       if (!forceCap && !holding && capped(current)) {
         const uncappedPaid = candidates.filter((p) => p.id !== current.id && fits(p) && this.can(p.id, row.model) && paid(p) && !capped(p));
@@ -742,11 +759,10 @@ export class Accounts {
     // and would otherwise win pickProfile again and again).
     if (row.profile !== "" && store.lastTurn(key)?.outcome === "failed") {
       const current = candidates.find((p) => p.id === row.profile);
-      const strict = candidates.some((p) => serves(p, row.model));
       const active = this.activeMap(key);
       const others = candidates.filter((p) => {
         if (p.id === row.profile) return false;
-        if (strict && !serves(p, row.model)) return false;
+        if (!fitsModel(candidates, p, row.model)) return false;
         if (!this.can(p.id, row.model) || quotaUnavailable(this.healthOf(p.id)) || this.toolsOutOf(p.id, runtime)) return false;
         if (current && !billedPerUse(current) && billedPerUse(p)) return false;
         const cap = billedPerUse(p) ? undefined : this.accountMaxSessions(p.id);
@@ -838,8 +854,7 @@ export class Accounts {
     // enabled), all of its runtime's.
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
-    const strict = all.some((p) => serves(p, row.model));
-    const candidates = all.filter((p) => p.id !== left && (!strict || serves(p, row.model)) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime));
+    const candidates = all.filter((p) => p.id !== left && fitsModel(all, p, row.model) && this.can(p.id, row.model) && !this.toolsOutOf(p.id, runtime));
     const active = this.activeMap(key);
     const activeOf = (p: Profile) => active.get(this.accountKey(p.id)) ?? 0;
     const capOf = (p: Profile) => (billedPerUse(p) ? undefined : this.accountMaxSessions(p.id));
@@ -909,12 +924,10 @@ export class Accounts {
     if (!runtime) return null;
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(runtime) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
-    const strict = all.some((p) => serves(p, row.model));
-    const supportsModel = (p: Profile) => !strict || serves(p, row.model);
     const candidates = all.filter(
       (p) =>
         !excluded.has(p.id) &&
-        supportsModel(p) &&
+        fitsModel(all, p, row.model) &&
         !this.isModelUnsupported(p.id, row.model) &&
         this.can(p.id, row.model) &&
         !this.toolsOutOf(p.id, runtime),
@@ -995,12 +1008,11 @@ export class Accounts {
     const paid = prev !== undefined && !billedPerUse(prev);
     const workspaceAll = config.profiles.filter((p) => p.runtimes.includes(kind) && this.allows(key, p));
     const [all, keptProfiles] = this.poolFor(row, workspaceAll);
-    const strict = all.some((p) => serves(p, row.model));
     const active = this.activeMap(key);
     const candidates = all.filter(
       (p) =>
         p.id !== left &&
-        (!strict || serves(p, row.model)) &&
+        fitsModel(all, p, row.model) &&
         this.can(p.id, row.model) &&
         !this.toolsOutOf(p.id, kind) &&
         (!paid || !billedPerUse(p)) &&
@@ -1173,7 +1185,7 @@ export class Accounts {
       .config()
       .profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowed(p))
       .filter((p) => kept === null || kept.has(p.id))
-      .filter((p) => model === null || runs(p, model));
+      .filter((p) => serves(p, model));
     // One that has reported no levels (its check not done, or failed) is not known to lack any: it does not hold back
     // those that have.
     const catalog = (p: Profile) => this.healthOf(p.id).check?.modelEfforts ?? null;
@@ -1218,7 +1230,9 @@ export class Accounts {
       const all = config.profiles.filter((p) => p.runtimes.includes(target));
       const candidates = all.filter((p) => this.allows(key, p));
       if (candidates.length === 0) throw new Error(noProfileHere(lang, target, all));
-      if (model !== null && !candidates.some((p) => runs(p, model))) throw new Error(t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }));
+      if (!candidates.some((p) => serves(p, model))) {
+        throw new Error(model !== null ? t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }) : `no profile has any model enabled for ${runtimeTitle(target)}`);
+      }
       const pick = (pool: Profile[]) => {
         if (target !== "codex" || change.speed !== "ultrafast") return this.pick(pool, model, true, key);
         const eligible = pool.filter((p) => this.supportsUltrafast(p, model));
@@ -1232,7 +1246,9 @@ export class Accounts {
         for (const id of nextProfiles) {
           const found = candidates.find((p) => p.id === id);
           if (!found) throw new Error(`unknown profile ${id}`);
-          if (model !== null && !runs(found, model)) throw new Error(t("station.session.modelOff", { profile: found.name, model }));
+          if (!serves(found, model)) {
+            throw new Error(model !== null ? t("station.session.modelOff", { profile: found.name, model }) : `profile "${found.name}" has all models disabled`);
+          }
           subset.push(found);
         }
         picked = subset.length === 1 ? subset[0] : pick(subset);
@@ -1259,7 +1275,9 @@ export class Accounts {
         if (next.enabled === false) throw new Error(t("station.profile.disabled", { profile: next.name }));
         if (!next.runtimes.includes(runtime)) throw new Error(t("station.profile.cannotRun", { profile: next.name, runtime: name }));
         if (!allowed(next)) throw new Error(t("station.profile.notHere", { profile: next.name }));
-        if (model !== null && !runs(next, model)) throw new Error(t("station.session.modelOff", { profile: next.name, model }));
+        if (!serves(next, model)) {
+          throw new Error(model !== null ? t("station.session.modelOff", { profile: next.name, model }) : `profile "${next.name}" has all models disabled`);
+        }
       }
     }
     let model = newModel !== undefined ? newModel : row.model;
@@ -1275,7 +1293,7 @@ export class Accounts {
       if (row.profilePinned || !row.profiles || row.profiles.length === 0) return null;
       const kept = row.profiles.filter((id) => {
         const p = config.profiles.find((x) => x.id === id);
-        return p !== undefined && p.runtimes.includes(runtime) && allowed(p) && (model === null || runs(p, model));
+        return p !== undefined && p.runtimes.includes(runtime) && allowed(p) && serves(p, model);
       });
       return kept.length > 0 ? kept : null;
     };

@@ -2741,3 +2741,51 @@ test("PUT /profiles/:id disabledModels toggles per-profile models without re-che
     await t.close();
   }
 });
+
+test("PUT /profiles/:id disabledModels re-probes decision capability when a profile has one", async () => {
+  const data = temp("disabled-decision");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [
+        { id: "ds", home: "homes/ds", access: { kind: "api-provider", provider: "deepseek", key: "sk-test" } },
+      ],
+      connects: [],
+    }),
+  );
+  let checks = 0;
+  let discoveries = 0;
+  const check = async () => {
+    checks += 1;
+    return { state: "ok", detail: "ok", models: ["deepseek-v4-flash", "deepseek-v4"], checkedAt: 0 };
+  };
+  const discover = async (p: any) => {
+    discoveries += 1;
+    const enabled = (p.models as string[]).filter((m) => !(p.disabledModels ?? []).includes(m));
+    const { fingerprint } = await import("../src/sessions/decision.ts");
+    return {
+      state: enabled.length > 0 ? "ready" : "unavailable",
+      detail: "ok",
+      reason: enabled.length > 0 ? "found" : "none_verified",
+      model: enabled[0] ?? null,
+      provider: enabled.length > 0 ? ("chat_logprobs" as const) : null,
+      models: enabled,
+      fingerprint: fingerprint(p),
+    };
+  };
+  const t = await rig({ data, check, discover });
+  try {
+    await t.accounts.check("ds");
+    assert.equal(checks, 1);
+    assert.equal(discoveries, 1);
+    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id), ["deepseek-v4-flash", "deepseek-v4"]);
+
+    const [status] = await t.call("PUT", "/profiles/ds", { disabledModels: ["deepseek-v4-flash"] });
+    assert.equal(status, 200);
+    await until(() => discoveries === 2, "decision capability re-probed after disabling model");
+    assert.equal(checks, 2);
+    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id), ["deepseek-v4"]);
+  } finally {
+    await t.close();
+  }
+});

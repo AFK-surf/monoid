@@ -320,14 +320,6 @@ pub fn redact_login_job_json(job : base_codec::Json, manages : Bool, lang : Lang
   }
 }
 
-fn json_str_arr(xs : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<xs.length() {
-    out.push(base_codec::json_str(xs[i]))
-  }
-  base_codec::json_arr(out)
-}
-
 /// Sanitize account profiles for a specific viewer role: expose only `hasKey` / masked hint,
 /// NEVER raw `apiKey` or `refreshToken`, and redact `login.url`/`login.userCode` for non-managers.
 pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], manages : Bool, lang : Lang = Lang::En) -> base_codec::Json {
@@ -366,14 +358,14 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("label", base_codec::json_str(display_name)),
       ("runtime", if p.runtime.length() > 0 { base_codec::json_str(p.runtime) } else { base_codec::json_null() }),
       ("service", base_codec::json_null()),
-      ("runtimes", json_str_arr(p.runtimes)),
+      ("runtimes", station_common::json_str_arr(p.runtimes)),
       ("access", access_obj),
       ("home", base_codec::json_str(p.home)),
       ("homeExists", base_codec::json_bool(true)),
       ("model", match p.model { Some(m) if m.length() > 0 => base_codec::json_str(m), _ => base_codec::json_null() }),
       ("status", base_codec::json_str(p.status)),
-      ("models", json_str_arr(p.models)),
-      ("named", json_str_arr(p.named)),
+      ("models", station_common::json_str_arr(p.models)),
+      ("named", station_common::json_str_arr(p.named)),
       ("env", base_codec::json_arr([])),
       ("usedBy", base_codec::json_arr([])),
       ("machine", base_codec::json_bool(p.machine)),
@@ -383,7 +375,7 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
       ("hasKey", base_codec::json_bool(has_key)),
     ]
     if p.disabled_models.length() > 0 {
-      fields.push(("disabledModels", json_str_arr(p.disabled_models)))
+      fields.push(("disabledModels", station_common::json_str_arr(p.disabled_models)))
     }
     if has_key {
       fields.push(("keyHint", base_codec::json_str(masked_key)))
@@ -806,6 +798,7 @@ pub fn build_overview_in_round(
     ("modelSpeeds", base_codec::json_bool(true)),
     ("claudeTui", base_codec::json_bool(true)),
     ("claudeTokenSignIn", base_codec::json_bool(true)),
+    ("profileDisabledModels", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
     ("counts", counts_json),
     ("archiving", archiving_json),

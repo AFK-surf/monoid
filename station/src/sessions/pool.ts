@@ -13,7 +13,7 @@
 // Also the reasoning levels a model offers, which the pool's accounts decide.
 import { agyBaseModel } from "../agents/agy.ts";
 import { splitDevinFusion } from "../agents/devin.ts";
-import { type Profile, runs, sameModel } from "./config.ts";
+import { type Profile, refusesModel, runs, sameModel } from "./config.ts";
 import { billedPerUse } from "../agents/profiles.ts";
 import { COMPACTED_FROM } from "../store/rows.ts";
 
@@ -180,8 +180,16 @@ export function usable(health: ProfileHealth, now?: number): boolean {
   return !health.spent && signsIn(health) && (withinWindows(health.quota, now) || overageCredits(health.quota));
 }
 
-/// A chosen model needs the profile to run it; no model means the profile's own default.
-export const serves = (profile: Profile, model: string | null | undefined): boolean => model === null || model === undefined || runs(profile, model);
+/// A chosen model needs the profile to run it; no model means the profile's own default (unless every model on the
+/// profile is disabled).
+export const serves = (profile: Profile, model: string | null | undefined): boolean =>
+  model === null || model === undefined || model === "" ? !refusesModel(profile, null) : runs(profile, model);
+
+/// Whether `profile` can serve `model` among `candidates`, including the `strict = false` fallback (a connect bound
+/// before models were enabled). A profile that explicitly disabled `model` (or disabled every model when none was
+/// chosen) never takes that fallback.
+export const fitsModel = (candidates: readonly Profile[], profile: Profile, model: string | null | undefined): boolean =>
+  !refusesModel(profile, model) && (serves(profile, model) || !candidates.some((p) => serves(p, model)));
 
 function shortRoom(quota: Json | null | undefined, now: number): number {
   const windows = freshWindows(quota, now).filter((w) => typeof w.minutes === "number" && w.minutes > 0);
@@ -198,8 +206,13 @@ export function pickProfile(candidates: Profile[], model: string | null | undefi
   const rank = candidates.map((p) => [p, signals.health(p.id)] as const);
   let serving = rank.map((_, i) => i).filter((i) => serves(rank[i]![0], model));
   if (serving.length === 0) {
-    if (strict) throw new Error(`no profile has ${model ?? ""} enabled; enable it on a profile first`);
-    serving = rank.map((_, i) => i);
+    const missing = () =>
+      model !== null && model !== undefined && model !== ""
+        ? `no profile has ${model} enabled; enable it on a profile first`
+        : "no profile has any model enabled; enable a model on a profile first";
+    if (strict) throw new Error(missing());
+    serving = rank.map((_, i) => i).filter((i) => !refusesModel(rank[i]![0], model));
+    if (serving.length === 0) throw new Error(missing());
   }
   const now = signals.now();
   const capOf = (p: Profile) => (signals.maxSessions ? signals.maxSessions(p.id) : p.maxConcurrentSessions);

@@ -376,26 +376,6 @@ pub struct ResolvedProfileModels {
   pub model : Option[String]
 }
 
-/// Trimmed non-empty strings from a JSON object's array field `key`.
-pub fn json_str_list(obj : base_codec::Json, key : String) -> Array[String] {
-  let out : Array[String] = []
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Arr(xs)) => {
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => {
-            let t = js_json::trim_js(s)
-            if t.length() > 0 { out.push(t) }
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 /// Validates and deduplicates a `models` / `disabledModels` JSON array (None if any element is not a string).
 pub fn clean_model_json_list(xs : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
   let out : Array[base_codec::Json] = []
@@ -423,8 +403,8 @@ pub fn resolve_profile_models(
   listed : Array[String],
   allowed : Array[String],
 ) -> ResolvedProfileModels {
-  let tier = tier_named_models(subscription, json_str_list(profile_json, "models"), default_model, listed, allowed)
-  let raw_dis = tier_named_models(subscription, json_str_list(profile_json, "disabledModels"), None, listed, allowed).named
+  let tier = tier_named_models(subscription, station_common::json_str_list(profile_json, "models"), default_model, listed, allowed)
+  let raw_dis = tier_named_models(subscription, station_common::json_str_list(profile_json, "disabledModels"), None, listed, allowed).named
   let dis_keys : Map[String, Bool] = Map::new()
   let dis_dedup : Array[String] = []
   for i in 0..<raw_dis.length() {

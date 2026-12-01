@@ -3514,3 +3514,47 @@ test "disabling a model on one profile updates its enabled count without affecti
   assert_eq(calls.length(), 0, msg="clicking disabled checkbox sends no call")
   assert_eq(t_saving.audit(), [])
 }
+
+///|
+test "older station without profileDisabledModels disables model checkboxes and shows update note" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn strip_cap(v : Json) -> Json {
+      match v {
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = strip_cap(x)
+          }
+          p.remove("profileDisabledModels")
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(strip_cap))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(strip_cap(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_true(t.find("更新此 station 后可按账号启用或禁用模型") is Some(_), msg="update-station note shown")
+  assert_true(t.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled on older station")
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.length(), 0, msg="clicking disabled checkbox on older station sends no call")
+  assert_eq(t.audit(), [])
+}

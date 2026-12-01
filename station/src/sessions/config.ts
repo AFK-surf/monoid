@@ -141,6 +141,7 @@ export function hubConfig(
     const base: RuntimeProfile = { ...p, home: under(dataDir, String(p.home ?? "")) };
     delete (base as any).maxConcurrentSessions;
     delete (base as any).priority;
+    delete (base as any).disabledModels;
     const maxConcurrentSessions =
       typeof p.maxConcurrentSessions === "number" && Number.isInteger(p.maxConcurrentSessions) && p.maxConcurrentSessions > 0
         ? p.maxConcurrentSessions
@@ -260,9 +261,39 @@ export function hubConfig(
   };
 }
 
+/// Whether `profile` has explicitly disabled every model it can run (so even a no-model default cannot run on it).
+export const allModelsDisabled = (profile: Profile): boolean =>
+  profile.models.length === 0 && profile.model === undefined && (profile.disabledModels?.length ?? 0) > 0;
+
+/// Whether `model` is explicitly disabled on `profile` (in any spelling, including context variants of a disabled base
+/// and Antigravity effort variants of a disabled base model).
+export function modelDisabled(profile: Profile, model: string): boolean {
+  const disabled = profile.disabledModels;
+  if (!disabled || disabled.length === 0) return false;
+  if (disabled.some((d) => sameModel(d, model))) return true;
+  const k = modelKey(model);
+  if (k.includes("[")) {
+    const base = baseModelKey(model);
+    if (disabled.some((d) => sameModel(d, base))) return true;
+  }
+  if (profile.runtimes.includes("agy")) {
+    const agy = agyBaseModel(model);
+    if (agy.effort !== undefined && disabled.some((d) => sameModel(d, agy.model))) return true;
+  }
+  return false;
+}
+
+/// Whether `profile` explicitly refuses `model` via `disabledModels` (either `model` itself is disabled, or no model
+/// was chosen and every model on `profile` is disabled).
+export function refusesModel(profile: Profile, model: string | null | undefined): boolean {
+  if (model === null || model === undefined || model === "") return allModelsDisabled(profile);
+  return modelDisabled(profile, model);
+}
+
 /// Its own spelling of a model it runs, however the model is spelled (gpt-6-astra here may be
 /// openai/gpt-6-astra there).
 export function spelling(profile: Profile, model: string): string | null {
+  if (modelDisabled(profile, model)) return null;
   const direct = profile.models.find((m) => m === model) ?? profile.models.find((m) => sameModel(m, model));
   if (direct !== undefined) return direct;
   if (profile.runtimes.includes("agy")) {

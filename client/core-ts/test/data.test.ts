@@ -2335,3 +2335,25 @@ test("setThreads_batches_existing_row_reads_for_full_and_incremental_updates", a
     assert.equal((data.get(threads("w/a")) as J[]).length, incremental.length);
   } finally { runner.shutdown(); }
 });
+
+test("removing a disabled hand-added model does not optimistically put it back into models", async () => {
+  const { data, open, runner } = fresh();
+  await open();
+  try {
+    data.set({ topic: "overview", station: "w/a" }, {
+      profiles: [{
+        id: "p1",
+        models: ["claude-opus-5-5"],
+        named: ["custom-model"],
+        disabledModels: ["custom-model"],
+        check: { models: ["claude-opus-5-5"] },
+      }],
+    });
+    await run(data.written);
+    data.beginModels("w/a", "p1", { models: [], disabledModels: [] }, { models: [], disabledModels: [] });
+    const shown = (data.shown({ topic: "overview", station: "w/a" }) as J).profiles[0];
+    assert.deepEqual(shown.models, ["claude-opus-5-5"]);
+    assert.deepEqual(shown.named, []);
+    assert.equal(shown.disabledModels, undefined);
+  } finally { runner.shutdown(); }
+});

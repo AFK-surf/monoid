@@ -634,8 +634,20 @@ pub fn read_profile_status_allowed_from_db(db : sql_db::Db) -> Map[String, Array
 }
 
 /// Whether profile `p` runs `model` in any spelling, for a session of `runtime` (`sessions/config.ts` `runs` /
-/// `spelling` 1:1: an Antigravity tier or a Devin Fusion pair at a level runs on its base).
+/// `spelling` 1:1: an Antigravity tier or a Devin Fusion pair at a level runs on its base, unless disabled).
 pub fn profile_runs_model(p : station_drivers::Profile, runtime : String, model : String) -> Bool {
+  if p.disabled_models.length() > 0 {
+    let (agy_base, agy_eff) = if runtime == "agy" { station_drivers::agy_base_model(model) } else { (model, None) }
+    for i in 0..<p.disabled_models.length() {
+      let d = p.disabled_models[i]
+      if station_sessions::same_model(d, model) {
+        return false
+      }
+      if agy_eff is Some(_) && station_sessions::same_model(d, agy_base) {
+        return false
+      }
+    }
+  }
   for i in 0..<p.models.length() {
     if station_sessions::same_model(p.models[i], model) {
       return true
@@ -856,6 +868,7 @@ pub fn parse_profiles_from_config(
       fast: fast,
       model: model,
       models: models,
+      disabled_models: resolved.disabled_models,
       access_kind: access_kind,
       access_key: access_key,
       access_provider: access_provider,
@@ -916,15 +929,16 @@ pub fn pick_profile_id_from_config(
   // One named `default` that config.json has is asked for by name like any other.
   if req.length() > 0 && (req != "default" || named_here) {
     // A profile asked for by name runs the model asked for (`lifecycle.ts` `station.profile.modelOff`).
-    match model {
-      Some(m) => if m.length() > 0 {
-        for i in 0..<profiles.length() {
-          if profiles[i].id == req && !profile_runs_model(profiles[i], runtime, m) {
-            return Err("\u{201c}" + req + "\u{201d} can't run " + m)
-          }
+    for i in 0..<profiles.length() {
+      if profiles[i].id != req { continue }
+      match model {
+        Some(m) if m.length() > 0 => if !profile_runs_model(profiles[i], runtime, m) {
+          return Err("\u{201c}" + req + "\u{201d} can't run " + m)
+        }
+        _ => if station_drivers::profile_all_models_disabled(profiles[i]) {
+          return Err("\u{201c}" + req + "\u{201d} has all models disabled")
         }
       }
-      None => ()
     }
     return Ok(req)
   }

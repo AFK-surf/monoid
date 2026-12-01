@@ -1616,6 +1616,11 @@ export interface Overview {
 	 * than it: not offered.
 	 */
 	claudeTokenSignIn?: boolean;
+	/**
+	 * A profile can enable or disable individual models (`profile.put` `disabledModels`). Absent from a station older
+	 * than it: checkboxes stay read-only with an update note.
+	 */
+	profileDisabledModels?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */
 	updates?: SoftwareVersion[];
 	/** Its agents' processes, in a line. */

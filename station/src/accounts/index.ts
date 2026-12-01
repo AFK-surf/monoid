@@ -1616,6 +1616,12 @@ export class Accounts {
   /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
   /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
   /// (beta updates restart a station some 50 times a day).
+  /// Whether profile `id` currently has a decision capability that needs re-probing when `disabledModels` changes.
+  hasDecisionCapability(id: string): boolean {
+    const state = this.checks.get(id)?.decision?.state;
+    return state !== undefined && state !== "unsupported";
+  }
+
   private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {
     const before = this.checks.get(profile.id);
     const kept = before?.decision;

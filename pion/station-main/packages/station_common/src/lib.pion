@@ -236,3 +236,30 @@ pub fn trim_trailing_slashes(s : String) -> String {
   while end > 0 && (raw[end - 1].to_int() & 0xFF) == 0x2F { end = end - 1 }
   if end == raw.length() { s } else { slice_bytes_str(raw, 0, end) }
 }
+
+/// Encodes `items` as a JSON array of strings.
+pub fn json_str_arr(items : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<items.length() { out.push(base_codec::json_str(items[i])) }
+  base_codec::json_arr(out)
+}
+
+/// Trimmed non-empty strings from object `obj`'s array field `key`.
+pub fn json_str_list(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => {
+            let t = trim_ascii(s)
+            if t.length() > 0 { out.push(t) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}

@@ -2982,6 +2982,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.modelsNote": "勾选此账号允许使用的模型",
   "web-pages.profiles.modelsNoteAdd": "勾选此账号允许使用的模型，或按名称添加自定义模型",
   "web-pages.profiles.modelsNoteFusion": "勾选此账号允许使用的模型，或配置 Fusion 主副模型组合",
+  "web-pages.profiles.modelsUpdateStation": "更新此 station 后可按账号启用或禁用模型",
   "web-pages.profiles.name": "名称",
   "web-pages.profiles.newApiKey": "新的 API key",
   "web-pages.profiles.newOpencodeKey": "新的 OpenCode Go key",

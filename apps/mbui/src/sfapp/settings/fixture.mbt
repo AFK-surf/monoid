@@ -3349,6 +3349,7 @@ fn fx_station(address : String) -> Json {
           ("features", fx_station_features()),
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
+          ("profileDisabledModels", Json::boolean(true)),
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (

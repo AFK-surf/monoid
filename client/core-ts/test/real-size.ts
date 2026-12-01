@@ -482,6 +482,7 @@ export function overviewOf(now: number, station: number): J {
         : { runtime: "codex", installed: true, loggedIn: false, usable: true, text: "Codex 未登录" },
     ],
     sharing: true,
+    profileDisabledModels: true,
     consoleSignIn: true,
     accountSubsets: true,
     updates: [

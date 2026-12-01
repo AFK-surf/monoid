@@ -3921,31 +3921,17 @@ pub fn live_profile_allowed_in_ws(
     }
     _ => ()
   }
+  let base_p = station_drivers::Profile::default(
+    match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
+    None,
+    "",
+  )
   let p = station_drivers::Profile::{
-    id: match station_common::json_str_field(entry, "id") { Some(s) => s, None => "" },
-    runtime: None,
-    home: "",
-    enabled: true,
-    machine: false,
-    fast: false,
-    model: None,
-    models: [],
+    ..base_p,
     access_kind: station_drivers::AccessKind::Subscription,
-    access_key: "",
-    access_provider: None,
-    access_endpoint: None,
-    access_protocol: None,
-    access_service: None,
-    access_login: false,
-    env: [],
     borrowed: borrowed,
-    share_id: None,
-    share_host: None,
     share_workspaces: share_ws,
     withheld: withheld,
-    max_concurrent_sessions: None,
-    direct_quota: false,
-    priority: None,
   }
   let ws_opt = if ws.length() > 0 { Some(ws) } else { None }
   let home_opt = match home_ws {

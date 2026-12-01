@@ -2,6 +2,7 @@
 // environment sanitization for `station_drivers`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 /// The runtimes a station runs, in the order they are offered.
@@ -193,6 +194,7 @@ pub struct Profile {
   pub fast : Bool
   pub model : Option[String]
   pub models : Array[String]
+  pub disabled_models : Array[String]
   pub access_kind : AccessKind
   pub access_key : String
   pub access_provider : Option[String]
@@ -224,6 +226,7 @@ pub fn Profile::default(id : String, runtime : Option[RuntimeKind], home : Strin
     fast: false,
     model: None,
     models: [],
+    disabled_models: [],
     access_kind: AccessKind::Env,
     access_key: "",
     access_provider: None,
@@ -1348,31 +1351,13 @@ pub fn json_obj(entries : Array[(String, base_codec::Json)]) -> base_codec::Json
   base_codec::json_obj(entries)
 }
 
-pub fn json_str_arr(items : Array[String]) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<items.length() {
-    out.push(base_codec::json_str(items[i]))
-  }
-  base_codec::json_arr(out)
-}
+pub fn json_str_arr(items : Array[String]) -> base_codec::Json { station_common::json_str_arr(items) }
 
-pub fn json_get_field(v : base_codec::Json, key : String) -> Option[base_codec::Json] {
-  base_codec::json_get(v, key)
-}
+pub fn json_get_field(v : base_codec::Json, key : String) -> Option[base_codec::Json] { base_codec::json_get(v, key) }
 
-pub fn json_get_str(v : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-}
+pub fn json_get_str(v : base_codec::Json, key : String) -> Option[String] { station_common::json_str_field(v, key) }
 
-pub fn json_get_bool(v : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
-}
+pub fn json_get_bool(v : base_codec::Json, key : String) -> Option[Bool] { station_common::json_bool_field(v, key) }
 
 pub fn json_get_num(v : base_codec::Json, key : String) -> Option[Double] {
   match base_codec::json_get(v, key) {

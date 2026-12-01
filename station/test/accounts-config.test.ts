@@ -7,7 +7,11 @@ import { needsKey, runtimesOf } from "../src/accounts/profiles.ts";
 import { accessEnv, billedPerUse, codexOverrides, dshRoute, OPENCODE, piRoute, profileEnv, profileRuntimes, vertexAccount, vertexKeyFile } from "../src/agents/profiles.ts";
 import { groupOf } from "../src/agents/providers.ts";
 import type { Profile } from "../src/agents/runtime.ts";
-import { hubConfig } from "../src/sessions/config.ts";
+import { hubConfig, runs, spelling } from "../src/sessions/config.ts";
+import { fingerprint, resolvedModel } from "../src/sessions/decision.ts";
+import { fitsModel, pickProfile, serves } from "../src/sessions/pool.ts";
+import { pickHaikuModel } from "../src/sessions/selection-intent.ts";
+import { titleCompletion } from "../src/sessions/title-completion.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { temp } from "./accounts-fakes.ts";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -287,4 +291,126 @@ test("disabledModels filters enabled models per profile without affecting siblin
   assert.deepEqual(byId.unchecked!.models, []);
   assert.deepEqual(byId.unchecked!.disabledModels, ["gpt-6"]);
   assert.equal(byId.unchecked!.model, undefined);
+
+  // When every disabledModels entry is filtered out (provider dropped it), raw disabledModels must not leak through.
+  const stale = hubConfig(
+    { profiles: [{ id: "stale", runtime: "claude", home: "homes/s", access: { kind: "subscription" }, disabledModels: ["dropped-model"] }] },
+    "/data",
+    () => ["claude-opus-5-5"],
+  ).profiles[0]!;
+  assert.deepEqual(stale.models, ["claude-opus-5-5"]);
+  assert.equal(stale.disabledModels, undefined);
+  assert.equal("disabledModels" in stale, false);
+});
+
+test("disabledModels gate blocks all-disabled default, unstrict fallback, Fusion/agy variants, decision, and title/intent fallbacks", () => {
+  const signals = {
+    health: () => ({ check: { state: "ok" }, quota: { state: "ok", windows: [] } }),
+    load: () => 0,
+    lastPicked: () => 0,
+    now: () => 1_000,
+  };
+
+  // All models disabled: serves(p, null) is false; pickProfile skips it and throws if no other profile remains.
+  const allOffCfg = hubConfig(
+    {
+      profiles: [
+        { id: "off", runtime: "claude", home: "homes/off", access: { kind: "subscription" }, disabledModels: ["claude-opus-5-5", "claude-sonnet-5"] },
+        { id: "on", runtime: "claude", home: "homes/on", access: { kind: "subscription" }, disabledModels: ["claude-sonnet-5"] },
+      ],
+    },
+    "/data",
+    () => ["claude-opus-5-5", "claude-sonnet-5"],
+  );
+  const off = allOffCfg.profiles[0]!;
+  const on = allOffCfg.profiles[1]!;
+  assert.equal(serves(off, null), false);
+  assert.equal(serves(on, null), true);
+  assert.equal(pickProfile([off, on], null, signals, true).id, "on");
+  assert.equal(pickProfile([off, on], null, signals, false).id, "on");
+  assert.throws(() => pickProfile([off], null, signals, true), /no profile has any model enabled/);
+  assert.throws(() => pickProfile([off], null, signals, false), /no profile has any model enabled/);
+
+  // Explicit disabledModels must not take the strict=false "bound before models were enabled" fallback.
+  assert.throws(() => pickProfile([off, on], "claude-sonnet-5", signals, false), /no profile has claude-sonnet-5 enabled/);
+  assert.equal(fitsModel([off, on], off, "claude-sonnet-5"), false);
+  assert.equal(fitsModel([off, on], on, "claude-sonnet-5"), false);
+
+  // An unchecked profile without disabledModels still takes the strict=false fallback while a disabled profile is skipped.
+  const unchecked = hubConfig(
+    { profiles: [{ id: "u", runtime: "claude", home: "homes/u", access: { kind: "subscription" } }] },
+    "/data",
+    () => null,
+  ).profiles[0]!;
+  assert.equal(pickProfile([on, unchecked], "claude-sonnet-5", signals, false).id, "u");
+  assert.equal(fitsModel([on, unchecked], on, "claude-sonnet-5"), false);
+  assert.equal(fitsModel([on, unchecked], unchecked, "claude-sonnet-5"), true);
+
+  // Devin Fusion and agy variants: disabling a specific Fusion pair or agy effort tier refuses it even when lead/sibling stays enabled.
+  const devin = hubConfig(
+    {
+      profiles: [{
+        id: "dv",
+        runtime: "devin",
+        home: "homes/dv",
+        access: { kind: "subscription" },
+        models: ["fusion-gpt-6-sol-sidekick-swe-2-medium"],
+        disabledModels: ["fusion-gpt-6-sol-sidekick-swe-2-medium"],
+      }],
+    },
+    "/data",
+    () => ["gpt-6-sol"],
+    () => ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium"],
+  ).profiles[0]!;
+  assert.equal(runs(devin, "gpt-6-sol"), true);
+  assert.equal(spelling(devin, "fusion-gpt-6-sol-sidekick-swe-2-medium"), null);
+  assert.equal(runs(devin, "fusion-gpt-6-sol-max-sidekick-swe-2-medium"), false);
+
+  const agy = hubConfig(
+    {
+      profiles: [{
+        id: "ag",
+        runtime: "agy",
+        home: "homes/ag",
+        access: { kind: "subscription" },
+        disabledModels: ["gemini-4-pro-high"],
+      }],
+    },
+    "/data",
+    () => ["gemini-4-pro-low", "gemini-4-pro-high"],
+  ).profiles[0]!;
+  assert.equal(runs(agy, "gemini-4-pro-low"), true);
+  assert.equal(spelling(agy, "gemini-4-pro-high"), null);
+  assert.equal(runs(agy, "gemini-4-pro-high"), false);
+
+  // Decision fingerprint and resolvedModel refuse a disabled model immediately.
+  const decBefore = hubConfig(
+    { profiles: [{ id: "ds", home: "homes/ds", access: { kind: "api-provider", provider: "deepseek", key: "k" }, models: ["deepseek-v4-flash"] }] },
+    "/data",
+    () => ["deepseek-v4-flash", "deepseek-v4"],
+  ).profiles[0]!;
+  const decAfter = hubConfig(
+    { profiles: [{ id: "ds", home: "homes/ds", access: { kind: "api-provider", provider: "deepseek", key: "k" }, models: ["deepseek-v4-flash"], disabledModels: ["deepseek-v4-flash"] }] },
+    "/data",
+    () => ["deepseek-v4-flash", "deepseek-v4"],
+  ).profiles[0]!;
+  const cap = { state: "ready", detail: "ok", reason: "found", model: "deepseek-v4-flash", provider: "chat_logprobs" as const, models: ["deepseek-v4-flash"], fingerprint: fingerprint(decBefore) };
+  assert.ok(resolvedModel(decBefore, cap, "deepseek-v4-flash"));
+  assert.notEqual(fingerprint(decBefore), fingerprint(decAfter));
+  assert.equal(resolvedModel(decAfter, cap, "deepseek-v4-flash"), undefined);
+  assert.equal(resolvedModel(decAfter, { ...cap, fingerprint: fingerprint(decAfter) }, "deepseek-v4-flash"), undefined);
+
+  // Title completion and selection-intent fallbacks refuse disabled models.
+  const dsRunOn = { ...decAfter, spelling: (m: string) => spelling(decAfter, m) };
+  assert.equal(titleCompletion(dsRunOn, null, "s1"), null);
+  assert.equal(titleCompletion(dsRunOn, "deepseek-v4-flash", "s1"), null);
+  assert.equal(titleCompletion(dsRunOn, "deepseek-v4", "s1")?.model, "deepseek-v4");
+
+  const haikuOff = hubConfig(
+    { profiles: [{ id: "cc", runtime: "claude", home: "homes/cc", access: { kind: "subscription" }, disabledModels: ["claude-haiku-5"] }] },
+    "/data",
+    () => ["claude-opus-5-5", "claude-haiku-5"],
+  ).profiles[0]!;
+  assert.equal(pickHaikuModel({ ...haikuOff, spelling: (m: string) => spelling(haikuOff, m) }), undefined);
+  assert.equal(pickHaikuModel({ ...off, spelling: (m: string) => spelling(off, m) }), undefined);
 });

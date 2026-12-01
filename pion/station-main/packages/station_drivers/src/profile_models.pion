@@ -1,0 +1,70 @@
+// Per-profile model eligibility and disabledModels gating (station/src/sessions/config.ts + pool.ts 1:1).
+
+pub fn profile_all_models_disabled(p : Profile) -> Bool {
+  p.models.length() == 0 && p.model is None && p.disabled_models.length() > 0
+}
+
+fn normalize_fusion_key(key : String) -> String {
+  if !key.starts_with("fusion-") { return key }
+  let rel = str_index_of(key, "-sidekick-", 7)
+  if rel <= 7 { return key }
+  let raw = str_slice_bytes(key, 7, rel)
+  let side = str_slice_bytes(key, rel + 10, key.to_bytes().length())
+  let levels = ["low", "medium", "high", "xhigh", "max"]
+  for i in 0..<levels.length() {
+    let suf = "-" + levels[i]
+    if str_ends_with(raw, suf) && raw.to_bytes().length() > suf.to_bytes().length() {
+      return "fusion-" + str_slice_bytes(raw, 0, raw.to_bytes().length() - suf.to_bytes().length()) + "-sidekick-" + side
+    }
+  }
+  key
+}
+
+pub fn profile_model_disabled(p : Profile, model : String) -> Bool {
+  if p.disabled_models.length() == 0 { return false }
+  let target = normalize_fusion_key(normalize_model_key(model))
+  let is_agy = match p.runtime { Some(RuntimeKind::Agy) => true, _ => false }
+  let (agy_base, agy_eff) = if is_agy { agy_base_model(model) } else { (model, None) }
+  let agy_base_key = if agy_eff is Some(_) { Some(normalize_model_key(agy_base)) } else { None }
+  for i in 0..<p.disabled_models.length() {
+    let dk = normalize_fusion_key(normalize_model_key(p.disabled_models[i]))
+    if dk == target { return true }
+    match agy_base_key { Some(bk) => if dk == bk { return true }, None => () }
+  }
+  false
+}
+
+pub fn profile_refuses_model(p : Profile, model : Option[String]) -> Bool {
+  match model {
+    None => profile_all_models_disabled(p)
+    Some(m) => if m == "" { profile_all_models_disabled(p) } else { profile_model_disabled(p, m) }
+  }
+}
+
+pub fn profile_serves_model(p : Profile, model : Option[String]) -> Bool {
+  if profile_refuses_model(p, model) { return false }
+  match model {
+    None => true
+    Some(m) => {
+      if m == "" { return true }
+      let target = normalize_fusion_key(normalize_model_key(m))
+      match p.model {
+        Some(pm) => if normalize_fusion_key(normalize_model_key(pm)) == target { return true }
+        None => ()
+      }
+      for i in 0..<p.models.length() {
+        if normalize_fusion_key(normalize_model_key(p.models[i])) == target { return true }
+      }
+      let is_agy = match p.runtime { Some(RuntimeKind::Agy) => true, _ => false }
+      if is_agy {
+        let (base, _) = agy_base_model(m)
+        let base_key = normalize_model_key(base)
+        for i in 0..<p.models.length() {
+          let (mb, _) = agy_base_model(p.models[i])
+          if normalize_model_key(mb) == base_key { return true }
+        }
+      }
+      false
+    }
+  }
+}
