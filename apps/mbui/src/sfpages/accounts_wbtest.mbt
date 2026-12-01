@@ -748,17 +748,17 @@ test "a subscription's resets of two kinds, a row each: what each gives back sai
 }
 
 ///|
-test "a profile's models, a narrow page with a mouse: how many in a row; all of them in a panel, each a box to star; one named by hand added there, then taken off by its ×" {
+test "a profile's models, a narrow page with a mouse: how many in a row; all of them in a panel, each a box to enable; one named by hand added there, then taken off by its ×" {
   let t = setting_tester(Profile("ws1/st1", "cx"), 390.0)
   scrolled_to(t, 390.0, "可用模型")
   assert_true(t.find("12 个模型") is Some(_), msg="how many")
-  assert_true(t.find("勾选常用模型，或按名称添加自定义模型") is Some(_), msg="what clicking it does")
+  assert_true(t.find("勾选此账号允许使用的模型，或按名称添加自定义模型") is Some(_), msg="what clicking it does")
   assert_true(t.find("GPT-6-MINI") is None, msg="not laid out on the page")
   t.tap_text("可用模型")
   t.run_for(@motion.presence_in_ms)
   assert_true(@sf.presenting(), msg="a panel")
   assert_true(t.find("GPT-6-MINI") is Some(_), msg="every one it runs")
-  assert_true(t.query(Checkbox, label="喜欢 GPT-6-MINI") is Some(_), msg="its box")
+  assert_true(t.query(Checkbox, label="启用 GPT-6-MINI") is Some(_), msg="its box")
   assert_true(t.query(Button, label="移除 GPT-6-MINI") is None, msg="one its provider lists: not taken off")
   // a name typed, then 添加
   t.tap_text("按名称添加模型")
@@ -785,7 +785,7 @@ test "a profile model's id appears beside the option the pointer is over" {
   t.run_for(@motion.presence_in_ms)
   for (name, id) in [("Opus 5.5", "claude-opus-5-5"), ("Sonnet 5", "claude-sonnet-5")] {
     // (its name on its box's row in the panel, not where the page under it says it)
-    let (bx, by, _, bh) = t.get(Checkbox, label="喜欢 \{name}").rect
+    let (bx, by, _, bh) = t.get(Checkbox, label="启用 \{name}").rect
     let (_, x, y, w, h, _) = t.words().filter(fn(e) { e.0 == name && e.1 > bx && (e.2 + e.4 / 2.0 - (by + bh / 2.0)).abs() < 2.0 })[0]
     t.move_to(x + w / 2.0, y + h / 2.0)
     t.run_for(@sf.tip_delay_ms + @motion.presence_in_ms)
@@ -3563,5 +3563,154 @@ test "new profile Kiro method step renders Google, GitHub, and AWS Builder ID wi
   assert_true(t.find("Google 账号") is Some(_), msg="Google method card shown")
   assert_true(t.find("GitHub 账号") is Some(_), msg="GitHub method card shown")
   assert_true(t.find("AWS Builder ID") is Some(_), msg="AWS Builder ID method card shown")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "profile available models panel toggles per-profile disabledModels instead of global pick.like" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    {
+      ..s,
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        (s.call)(name, params, done)
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  assert_true(t.find("3 个模型") is Some(_), msg="all 3 models enabled initially")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::On))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+  // Uncheck Sonnet 5 on profile cc -> calls profile.put with disabledModels, never pick.like.
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.map(fn(x) { x.0 }), ["profile.put"])
+  assert_true(
+    calls[0].1.stringify().contains("\"disabledModels\":[\"claude-sonnet-5\"]"),
+    msg="expected disabledModels payload, got: \{calls[0].1.stringify()}",
+  )
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  assert_eq(t.get(Checkbox, label="启用 Opus 5.5").check, Some(@view.Check::On))
+  // Re-check Sonnet 5 -> clears disabledModels.
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.map(fn(x) { x.0 }), ["profile.put", "profile.put"])
+  assert_true(
+    calls[1].1.stringify().contains("\"disabledModels\":[]"),
+    msg="expected empty disabledModels payload, got: \{calls[1].1.stringify()}",
+  )
+  assert_eq(t.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::On))
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "disabling a model on one profile updates its enabled count without affecting sibling profiles, and locks checkboxes while modelsSaving" {
+  let t_cc = setting_tester(Profile("ws1/st1", "cc"), 1280.0)
+  scrolled_to(t_cc, 1280.0, "可用模型")
+  t_cc.tap_text("可用模型")
+  t_cc.run_for(@motion.presence_in_ms)
+  t_cc.click(Checkbox, label="启用 Sonnet 5")
+  t_cc.frame()
+  assert_eq(t_cc.get(Checkbox, label="启用 Sonnet 5").check, Some(@view.Check::Off))
+  // Close panel and check row summary shows 2 / 3 on cc.
+  t_cc.click(Button, label="关闭")
+  t_cc.run_for(@motion.presence_out_ms)
+  assert_true(t_cc.find("2 / 3 个模型") is Some(_), msg="cc shows enabled/total count")
+
+  // Sibling profile cx keeps all its own models enabled.
+  let t_cx = setting_tester(Profile("ws1/st1", "cx"), 1280.0)
+  scrolled_to(t_cx, 1280.0, "可用模型")
+  assert_true(t_cx.find("12 个模型") is Some(_), msg="sibling profile cx unaffected")
+
+  // While modelsSaving is in flight, checkboxes are disabled.
+  let calls : Array[(String, Json)] = []
+  let t_saving = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn as_saving(v : Json) -> Json {
+      match v {
+        Object(o) if o.get("id") == Some(Json::string("cc")) && o.contains("available") => {
+          let p = o.copy()
+          p["modelsSaving"] = ["claude-sonnet-5"]
+          Json::object(p)
+        }
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = as_saving(x)
+          }
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(as_saving))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(as_saving(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  scrolled_to(t_saving, 1280.0, "可用模型")
+  t_saving.tap_text("可用模型")
+  t_saving.run_for(@motion.presence_in_ms)
+  assert_true(t_saving.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled while modelsSaving")
+  t_saving.click(Checkbox, label="启用 Sonnet 5")
+  t_saving.frame()
+  assert_eq(calls.length(), 0, msg="clicking disabled checkbox sends no call")
+  assert_eq(t_saving.audit(), [])
+}
+
+///|
+test "older station without profileDisabledModels disables model checkboxes and shows update note" {
+  let calls : Array[(String, Json)] = []
+  let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, over=fn(s) {
+    fn strip_cap(v : Json) -> Json {
+      match v {
+        Object(o) => {
+          let p = o.copy()
+          for k, x in o {
+            p[k] = strip_cap(x)
+          }
+          p.remove("profileDisabledModels")
+          Json::object(p)
+        }
+        Array(a) => Json::array(a.map(strip_cap))
+        _ => v
+      }
+    }
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let v = s.topic(name, params).get().snapshot()
+        match v.value {
+          Some(x) => { ..v, value: Some(strip_cap(x)) }
+          None => v
+        }
+      },
+      call: fn(name, params, done) {
+        calls.push((name, params))
+        done(Ok(obj([])))
+      },
+    }
+  })
+  scrolled_to(t, 1280.0, "可用模型")
+  t.tap_text("可用模型")
+  t.run_for(@motion.presence_in_ms)
+  assert_true(t.find("更新此 station 后可按账号启用或禁用模型") is Some(_), msg="update-station note shown")
+  assert_true(t.get(Checkbox, label="启用 Sonnet 5").disabled, msg="checkbox disabled on older station")
+  t.click(Checkbox, label="启用 Sonnet 5")
+  t.frame()
+  assert_eq(calls.length(), 0, msg="clicking disabled checkbox on older station sends no call")
   assert_eq(t.audit(), [])
 }

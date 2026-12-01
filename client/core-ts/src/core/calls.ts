@@ -51,7 +51,7 @@ export type Call =
   | { kind: "signOut"; account: string }
   | { kind: "deleteAccount"; account: string }
   | { kind: "op"; op: ops.Request }
-  | { kind: "profileModels"; op: ops.Request; id: string; models: unknown }
+  | { kind: "profileModels"; op: ops.Request; id: string; models?: unknown; disabledModels?: unknown }
   | { kind: "profilesReorder"; scope: string; station: string | null; keys: string[] }
   | { kind: "chatArchive"; op: ops.Request; thread: number | null; session: string; archived: boolean }
   | { kind: "chatChange"; op: ops.Request; thread: number | null; session: string; title: string | null; pinned: boolean | null; keep: boolean | null; hidden: boolean | null; muted: boolean | null }
@@ -1446,12 +1446,16 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     return { kind: "profilesReorder", scope: scope ?? "", station: station === "" ? null : station, keys: p.keys as string[] };
   }
-  if (name === "profile.put" && get(get(params, "input"), "models") !== undefined) {
+  if (name === "profile.put" && (get(get(params, "input"), "models") !== undefined || get(get(params, "input"), "disabledModels") !== undefined)) {
     const op = ops.request(name, params)!;
     const models = get(get(params, "input"), "models");
-    if (!Array.isArray(models) || !models.every((m) => typeof m === "string")) throw CoreError.invalid(t("core-misc.params.bad_models"));
+    const disabledModels = get(get(params, "input"), "disabledModels");
+    if (models !== undefined && (!Array.isArray(models) || !models.every((m) => typeof m === "string"))) throw CoreError.invalid(t("core-misc.params.bad_models"));
+    if (disabledModels !== undefined && disabledModels !== null && (!Array.isArray(disabledModels) || !disabledModels.every((m) => typeof m === "string"))) {
+      throw CoreError.invalid(t("core-misc.params.bad_models"));
+    }
     const id = get(params, "id");
-    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models };
+    return { kind: "profileModels", op, id: typeof id === "string" ? id : "", models, disabledModels };
   }
   // What a visualization's widget kept, read (`state` undefined) or kept: kept on the device as well (station/calls.ts
   // widgetState).

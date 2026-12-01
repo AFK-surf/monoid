@@ -75,9 +75,10 @@ const NOT_HELD_ASKS: Record<string, string> = {
 /// reads, KB rounded up to a multiple of 8.
 const OVER_READ: Record<string, number> = {
   "stationPart archiving": 16,
-  "stationPart machineLogins": 32,
-  "stationPart logins": 32,
-  "stationPart updates": 32,
+  // (+profileDisabledModels on station overviews crossed 32.0 KB, 2026-12-01)
+  "stationPart machineLogins": 40,
+  "stationPart logins": 40,
+  "stationPart updates": 40,
   chats: 80,
   "chats mine": 80,
   "chats grouped": 72,

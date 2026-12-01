@@ -1593,17 +1593,7 @@ pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db
 // ── Viewer Marks (`reads`, `hidden_chats`, `muted_chats`, `kept_chats`, `dismissed`, `pins`) ──
 
 fn store_ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32).to_byte())
-    } else {
-      sb.write_byte(b[i])
-    }
-  }
-  sb.to_string()
+  ascii_lower(s)
 }
 
 /// Moves a viewer's read position forward (never back) and returns the current value (1:1 with `store.ts` `setRead`).

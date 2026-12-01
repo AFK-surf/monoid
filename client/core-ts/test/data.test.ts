@@ -1163,6 +1163,13 @@ test("model_selection_survives_old_events_and_finishes_without_reverting", async
   data.endModels("w/s", "p");
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.equal((data.shown(topic) as J).profiles[0].modelsSaving, undefined);
+
+  // Toggling disabledModels optimistically updates models, disabledModels, and modelsSaving.
+  assert.ok(data.beginModels("w/s", "p", undefined, ["c"]));
+  assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].disabledModels, ["c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["c"]);
+  data.endModels("w/s", "p");
   runner.shutdown();
 });
 
@@ -2326,5 +2333,27 @@ test("setThreads_batches_existing_row_reads_for_full_and_incremental_updates", a
     await run(data.written);
     assert.ok(told.some((t) => t.topic === "session" && t.key === "k75"), "member of incrementally unlisted thread is notified");
     assert.equal((data.get(threads("w/a")) as J[]).length, incremental.length);
+  } finally { runner.shutdown(); }
+});
+
+test("removing a disabled hand-added model does not optimistically put it back into models", async () => {
+  const { data, open, runner } = fresh();
+  await open();
+  try {
+    data.set({ topic: "overview", station: "w/a" }, {
+      profiles: [{
+        id: "p1",
+        models: ["claude-opus-5-5"],
+        named: ["custom-model"],
+        disabledModels: ["custom-model"],
+        check: { models: ["claude-opus-5-5"] },
+      }],
+    });
+    await run(data.written);
+    data.beginModels("w/a", "p1", { models: [], disabledModels: [] }, { models: [], disabledModels: [] });
+    const shown = (data.shown({ topic: "overview", station: "w/a" }) as J).profiles[0];
+    assert.deepEqual(shown.models, ["claude-opus-5-5"]);
+    assert.deepEqual(shown.named, []);
+    assert.equal(shown.disabledModels, undefined);
   } finally { runner.shutdown(); }
 });
