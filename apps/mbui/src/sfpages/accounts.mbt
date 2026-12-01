@@ -375,6 +375,7 @@ fn profile_head_node(
   tips : @sf.TipLayer?,
 ) -> Unit {
   let on = [("station", address), ("id", id)]
+  let narrow = @sf.look_node(h) is Narrow
   // what it is, in a line: its kind, its plan, the address signed in (when not its name)
   let facts = fn() {
     let pv = p()
@@ -387,7 +388,12 @@ fn profile_head_node(
       text(pv, "kindText")
     }
     let email = text(pv, "email")
-    join([kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }], " · ")
+    let info = [kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }]
+    if narrow {
+      for rt in strings(pv, "runtimes") { info.push(@settings.runtime_label(rt)) }
+      if strings(pv, "uses").contains("decision") { info.push(@sf.t("common.decision")) }
+    }
+    join(info, " · ")
   }
   @sf.own_head_node(
     h,
@@ -398,14 +404,15 @@ fn profile_head_node(
       })
     },
     fn() { text(p(), "name") },
+    narrow_name_style=@ui.text_style(size=Title, weight=Semibold, color=Fg, w=Full),
     rename=fn() { profile_rename(core, address, @signals.untracked(p)) },
     renames=fn() { !flag(p(), "machine") && !profile_copy(p()) },
     rename_label=fn() { @sf.t("web-pages.settings.stations.rename") },
     // its new name shows while it is saved
     busy=fn() { is_doing(core, ["profile.put"], on) },
     tags=fn(t) {
-      profile_station_tag_node(t, s, p, entry, stint)
-      runtime_tags_node(t, p)
+      profile_station_tag_node(t, s, p, entry, stint, narrow~)
+      if !narrow { runtime_tags_node(t, p) }
     },
     lines=fn() { [facts()] },
     state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
@@ -433,6 +440,7 @@ fn profile_station_tag_node(
   p : () -> Json?,
   entry : () -> Json?,
   stint : () -> Int,
+  narrow~ : Bool,
 ) -> Unit {
   let st_id_c = @signals.computed(
     fn(_) -> ProfileHeadStation {
@@ -450,6 +458,21 @@ fn profile_station_tag_node(
     let sv = s()
     sv is Some(_) && !flag(sv, "online")
   })
+  let mark = fn(m : @view.View) {
+    @sfbase.station_mark_at_node(
+      m, fn() { st_id_c.get().addr }, fn() { st_id_c.get().emoji }, fn() { st_id_c.get().icon },
+      Inline, faint=fn() { st_off_c.get() }, stint~,
+    )
+  }
+  if narrow {
+    t.show(fn() { st_id_c.get().name != "" }, fn(row) {
+      @sf.style_node(row, fn() { pf_tags })
+      row.box(mark) |> ignore
+      @sf.words_node(row, fn() { st_id_c.get().name }, fn() { pf_tags_lead })
+      .shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
+    })
+    return
+  }
   let host_name_c = @signals.computed(fn(_) {
     let pv = p()
     if !profile_copy(pv) {
@@ -478,17 +501,7 @@ fn profile_station_tag_node(
         item,
         fn() { st_id_c.get().name },
         cuts=true,
-        lead=fn(m) {
-          @sfbase.station_mark_at_node(
-            m,
-            fn() { st_id_c.get().addr },
-            fn() { st_id_c.get().emoji },
-            fn() { st_id_c.get().icon },
-            Inline,
-            faint=fn() { st_off_c.get() },
-            stint~,
-          )
-        },
+        lead=mark,
       )
       item.max_width(Is(Some(120.0))).min_width(Is(Some(0.0))) |> ignore
     })

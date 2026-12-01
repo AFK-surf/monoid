@@ -3869,7 +3869,7 @@ test "profile detail header shows attached station tag and keeps 所在 station 
   for (w, platform) in [(390.0, 2), (1280.0, 0)] {
     let t = setting_tester(Profile("ws1/st1", "k2"), w, platform~, h=2400.0)
     let at = "\{w} platform \{platform}"
-    assert_true(t.find("所属 station：") is Some(_), msg="\{at}: header shows station label")
+    if w > 400.0 { assert_true(t.find("所属 station：") is Some(_), msg="\{at}: wide header labels the station") }
     assert_true(t.words().iter().any(fn(x) { x.0 == "Willow" }), msg="\{at}: header shows station name")
     assert_true(t.find("所在 station") is Some(_), msg="\{at}: settings keeps 所在 station row")
     assert_true(t.find("将此账号迁移到其他 station") is None, msg="\{at}: unmovable profile omits move note")
@@ -3895,15 +3895,13 @@ test "profile station header fits a long station name at 320pt and large text" {
   @sf.set_words(@sfbase.fill)
   let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
   @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 })
+    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
   }, theme=@sf.ui_theme_now)
   t.set_font_scale(1.3)
   t.draw()
-  let source = @sf.t("core-views.profiles.copyOf", args=[("station", host_name)])
-  for label in [station_name, source] {
-    let boxes = t.words().filter(fn(x) { x.0 == label })
-    assert_eq(boxes.length(), 1, msg=label)
-    let box = boxes[0]
-    assert_true(box.1 >= 0.0 && box.1 + box.3 <= 320.0, msg=label)
-  }
+  assert_true(t.find(host_name) is None, msg="the phone shows the source in its Station section")
+  let boxes = t.words().filter(fn(x) { x.0 == station_name })
+  assert_eq(boxes.length(), 1)
+  let box = boxes[0]
+  assert_true(box.1 >= 0.0 && box.1 + box.3 <= 320.0)
 }

@@ -20,6 +20,7 @@ pub fn own_head_node(
   parent : @view.View,
   mark : (@view.View, Double) -> Unit,
   name : () -> String,
+  narrow_name_style? : @ui.TextStyle = head_name_lines,
   rename? : () -> Unit,
   renames? : () -> Bool = fn() { true },
   rename_label? : () -> String = fn() { "" },
@@ -106,7 +107,7 @@ pub fn own_head_node(
           // takes (an address broken after its @ and its dots, not inside a word of it), pressed to rename it
           let name_words = fn(n : @view.View) {
             words_node(n, fn() { name().replace_all(old="@", new="@\u{200B}").replace_all(old=".", new=".\u{200B}") }, fn() {
-              head_name_lines
+              narrow_name_style
             })
             |> ignore
           }
