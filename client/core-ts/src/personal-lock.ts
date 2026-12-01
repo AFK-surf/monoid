@@ -460,7 +460,7 @@ export class PersonalLock {
   /// (they refused this device then, so the new chain reached only the cloud), and it is no lock begun elsewhere.
   readonly #left = new Map<string, Set<string>>();
   /// The stations heard keeping the lock pinned, each person's (`keepersAs`): its root, and when each last said so.
-  readonly #keepers = new Map<string, { root: string; at: Record<string, number> }>();
+  readonly #keepers = new Map<string, { root: string; at: Record<string, number>; over?: number }>();
   #myKey: string | null = null;
   /// This device's turn to sign each person's lock (`#append`): one entry at a time, each after the chain pinned as it
   /// begins.
@@ -1124,8 +1124,9 @@ export class PersonalLock {
   /// The stations heard keeping the lock of `root` within KEEPER_SECS, `now` (those whose latest word keeps it, each with
   /// when it said so; none known, now) noted among them, and written where that changed what is kept (a new one, a new
   /// root, or one heard again KEEPER_WRITE_SECS later), those past KEEPER_SECS let go. At most KEEPERS_MOST are kept, and
-  /// one is never let go for another before its time: past them, a new one is not noted and `full` holds `replaced`
-  /// back (stations listed by the cloud, serving the pinned root to be noted, never push out one that keeps it).
+  /// one is never let go for another before its time: past them, a new one is not noted, and when that last was (`over`,
+  /// kept with them) holds `replaced` back for KEEPER_SECS (`full`), so stations listed by the cloud, serving the pinned
+  /// root to be noted, never take the place of one that keeps it, now or after a restart.
   #keepersNoted(sub: string, root: string, now: readonly (readonly [string, number | null])[]): { ids: string[]; full: boolean } {
     const at = Math.floor(this.#env.host.nowMs() / 1000);
     const had = this.#keepers.get(sub);
@@ -1146,12 +1147,17 @@ export class PersonalLock {
       kept[id] = when;
     }
     if (Object.keys(kept).length < Object.keys(was).length) changed = true;
+    let over = had?.root === root ? had.over : undefined;
+    if (full && (over === undefined || at - over >= KEEPER_WRITE_SECS)) {
+      over = at;
+      changed = true;
+    }
     if (changed) {
-      this.#keepers.set(sub, { root, at: kept });
+      this.#keepers.set(sub, { root, at: kept, ...(over !== undefined ? { over } : {}) });
       // (what is written is what is noted as it is written, a newer note's write never undone by this one's)
       this.#env.runner.fork(Effect.ignore(Effect.suspend(() => this.#write(keepersAs(sub), utf8(JSON.stringify(this.#keepers.get(sub)))))));
     }
-    return { ids: Object.keys(kept), full };
+    return { ids: Object.keys(kept), full: over !== undefined && at - over <= KEEPER_SECS };
   }
 
   /// The stations heard keeping `sub`'s lock pinned, as kept (`keepersAs`), read once a run.
@@ -1163,7 +1169,8 @@ export class PersonalLock {
       if (k !== null && typeof k === "object" && k.at !== null && typeof k.at === "object") {
         for (const [id, sec] of Object.entries(k.at as Record<string, unknown>)) if (typeof sec === "number" && Number.isFinite(sec)) at[id] = sec;
       }
-      this.#keepers.set(sub, { root: typeof k?.root === "string" ? k.root : "", at });
+      const over = (k as { over?: unknown } | null)?.over;
+      this.#keepers.set(sub, { root: typeof k?.root === "string" ? k.root : "", at, ...(typeof over === "number" && Number.isFinite(over) ? { over } : {}) });
     });
   }
 

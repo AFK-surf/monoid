@@ -141,3 +141,40 @@ test("a station heard keeping the pinned lock holds `replaced` back after a rest
     }
   }
 });
+
+test("stations the cloud lists, past as many as are kept, never take the place of one that keeps the pinned lock: `replaced` held back, after a restart too", async () => {
+  // 64 stations the cloud lists (f0…f63), each serving B, noted first; then st2 says B too, and is not noted.
+  const many = Array.from({ length: 64 }, (_, i) => `f${i}`);
+  const listed = (at: number, ids: string[]) => ids.map((id) => ({ id, name: id, online: true, last_seen: at }));
+  const s = await started(base(), 0, undefined, (x) => {
+    x.cloud.also = { name: "Acme", stations: listed(Math.floor(x.host.nowMs() / 1000), ["st", "st2", ...many]) };
+    pinned(x.host);
+  });
+  try {
+    // (st2 asleep at first)
+    stationsOf(s.core, { st: [C], st2: null, ...Object.fromEntries(many.map((id) => [id, [B]])) });
+    await s.host.time.pass(500, 10);
+    await refresh(s);
+    stationsOf(s.core, { st: [C], st2: [B], ...Object.fromEntries(many.map((id) => [id, [B]])) });
+    await refresh(s);
+    assert.equal(s.core.inner.adb.personal().standing(SUB), "member");
+    await s.host.time.pass(100, 10);
+    const noted = JSON.parse(new TextDecoder().decode(s.host.storage.get(KEEPERS)!)) as { at: Record<string, number>; over?: number };
+    assert.equal(Object.keys(noted.at).length, 64, "as many as are kept");
+    assert.ok(!("st2" in noted.at) && typeof noted.over === "number", "st2 not noted, and that one was not noted is kept");
+  } finally {
+    s.core.close();
+  }
+  // Started again: the cloud withholds st2, and the 64 and st say C.
+  const host = s.host;
+  s.cloud.also = { name: "Acme", stations: listed(Math.floor(host.nowMs() / 1000), ["st", ...many]) };
+  const core = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+  try {
+    await host.time.pass(500, 10);
+    stationsOf(core, { st: [C], st2: null, ...Object.fromEntries(many.map((id) => [id, [C]])) });
+    await refresh({ core, host });
+    assert.equal(core.inner.adb.personal().standing(SUB), "member", "one that keeps it may not be noted: nothing decides it");
+  } finally {
+    core.close();
+  }
+});
