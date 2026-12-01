@@ -506,3 +506,61 @@ test("mid-turn waiting timer also carries the silent progress reminder after 10 
   assert.ok(session.steers[0]!.includes("You have not posted in the chat for 10 minutes."), session.steers[0]);
   await r.close();
 });
+
+test("a long Antigravity turn gets a progress reminder after the current tools finish", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const r = new Rig();
+  t.after(() => r.close());
+  const agy = new FakeDriver("agy");
+  await r.hub.shutdown();
+  r.edit((raw) => {
+    raw.profiles.push({ id: "ag", runtime: "agy", home: "homes/ag", access: { kind: "subscription" } });
+    raw.connects.find((c: any) => c.id === "cl").bind = { runtime: "agy" };
+  });
+  r.hub = r.newHub({ chats: (id) => id === "cl" ? r.chat : undefined, drivers: [agy] });
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const key = sessionKey("cl", "C1", m.threadTs);
+  const to = "C1/" + m.threadTs;
+  const session = agy.last();
+
+  const start = (id: string) => session.events({ type: "live", event: { kind: "start", id, step: "tool", tool: "run_command" } });
+  const end = (id: string) => session.events({ type: "live", event: { kind: "end", id } });
+  await chatPost(r.hub, key, { to, text: "I will update the profile view and run the checks." });
+  t.mock.timers.tick(9 * 60_000);
+  start("edit");
+  end("edit");
+  await settle();
+  assert.equal(session.steers.length, 0, "the default interval is ten minutes");
+
+  start("tests");
+  start("build");
+  t.mock.timers.tick(60_000);
+  end("tests");
+  await settle();
+  assert.equal(session.steers.length, 0, "a tool is still running");
+
+  end("build");
+  await settle();
+  assert.equal(session.steers.length, 1);
+  assert.match(session.steers[0]!, /Station progress reminder.*10 minutes.*chat_post.*continue the current task/s);
+  assert.equal(r.store.lastTurn(key)!.declared, null, "the reminder keeps the current turn active");
+
+  t.mock.timers.tick(2 * 60_000);
+  start("verify");
+  end("verify");
+  await settle();
+  assert.equal(session.steers.length, 1, "further tools do not repeat the reminder inside the interval");
+
+  t.mock.timers.tick(7 * 60_000);
+  await chatPost(r.hub, key, { to, text: "The build and profile tests passed. I am reviewing the changes." });
+  t.mock.timers.tick(2 * 60_000);
+  start("review");
+  end("review");
+  await settle();
+  assert.equal(session.steers.length, 1, "the latest visible post resets the silence interval");
+  await chatState(r.hub, key, { kind: "all_done", done: "Profile tests and review passed." });
+  session.complete();
+  await settle();
+});

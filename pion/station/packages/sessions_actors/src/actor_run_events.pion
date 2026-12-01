@@ -72,6 +72,89 @@ pub fn ActorsGen::say(self : ActorsGen, a : Actor, status : base_codec::Json) ->
   self.tell(a.key, "node.working", [base_codec::json_arr(items), status])
 }
 
+/// Pass failures and interruption back to an actor task while its next step handles success.
+fn actor_step_k[T](k : (effect::Exit[Unit]) -> Unit, next : (T) -> Unit) -> (effect::Exit[T]) -> Unit {
+  fn(ex : effect::Exit[T]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(value) => next(value)
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  }
+}
+
+/// Check at Agy tool boundaries because its active turn can take a reminder at the next step.
+fn ActorsGen::maybe_active_progress(self : ActorsGen, a : Actor, t : Turn) -> Unit {
+  if a.runtime != "agy" || is_some(t.declared) || t.open_tools.length() != 0 ||
+  a.unread.length() != 0 || a.steered_unread.length() != 0 || a.steered_notices.length() != 0 ||
+  a.compacting || a.stop_requested || is_some(a.steer_silent) || self.closed(a) {
+    return
+  }
+  let now = self.gen.counters.now
+  let since = if a.last_post_at > t.started_at { a.last_post_at } else { t.started_at }
+  let silent_ms = now - since
+  if silent_ms < 300000.0 || now - a.active_progress_checked_at < 60000.0 {
+    return
+  }
+  let agent = match a.agent {
+    Some(g) => g
+    None => return
+  }
+  a.active_progress_checked_at = now
+  let stands = fn() -> Bool {
+    !self.closed(a) && !a.stop_requested && !a.compacting && !is_some(a.steer_silent) &&
+    still(a, Some(agent)) && a.last_post_at <= since &&
+    a.unread.length() == 0 && a.steered_unread.length() == 0 && a.steered_notices.length() == 0 &&
+    match a.turn {
+      Some(current) => current.id == t.id && !is_some(current.declared) && current.open_tools.length() == 0
+      None => false
+    }
+  }
+  self.enqueue_k(a, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    let done = fn() -> Unit { k(effect::Exit::Succeeded(())) }
+    if !stands() {
+      done()
+      return
+    }
+    self.held_k(a, actor_step_k(k, fn(held : Bool) -> Unit {
+      if held || !stands() {
+        done()
+        return
+      }
+      self.archived_k(a, actor_step_k(k, fn(archived : Bool) -> Unit {
+        if archived || !stands() {
+          done()
+          return
+        }
+        let reminded_ms = if a.progress_reminded_at > 0.0 {
+          sessions_core::jnum(self.gen.counters.now - a.progress_reminded_at)
+        } else {
+          base_codec::json_null()
+        }
+        self.words_k(a, "silentProgress", [sessions_core::jnum(silent_ms), reminded_ms], actor_step_k(k, fn(words : String) -> Unit {
+          if words == "" || !stands() {
+            done()
+            return
+          }
+          let body = "Station progress reminder. " + words + " Share the latest concrete result or blocker and continue the current task."
+          self.timed_k(a, body, actor_step_k(k, fn(timed : String) -> Unit {
+            if !stands() {
+              done()
+              return
+            }
+            self.agent_do_k(a, agent, "steer", [sessions_core::jstr(timed)], actor_step_k(k, fn(accepted : base_codec::Json) -> Unit {
+              if sessions_core::truthy(accepted) && stands() {
+                a.progress_reminded_at = self.gen.counters.now
+              }
+              done()
+            }))
+          }))
+        }))
+      }))
+    }))
+  }, fn(_ : effect::Exit[Unit]) -> Unit { () })
+}
+
 /// Track live turn steps & update working status line (`actor_run.mbt:1769-1797`).
 pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json) -> Unit {
   if self.gen.counters.sealed || a.gen_epoch != self.gen.counters.epoch {
@@ -108,12 +191,18 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         match sessions_core::str_of(sessions_core::jget(event, "id")) {
           Some(tid) => {
             let kept : Array[String] = []
+            let mut was_tool = false
             for i in 0..<t.open_tools.length() {
-              if t.open_tools[i] != tid {
+              if t.open_tools[i] == tid {
+                was_tool = true
+              } else {
                 kept.push(t.open_tools[i])
               }
             }
             t.open_tools = kept
+            if was_tool {
+              self.maybe_active_progress(a, t)
+            }
           }
           None => ()
         }

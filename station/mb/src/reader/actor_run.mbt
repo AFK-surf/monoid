@@ -1918,7 +1918,11 @@ fn Actors::on_live(self : Actors, a : Actor, event : Json) -> Unit {
         t.open_tools.push(id)
       }
     } else if kind == "end" && str_of(event.value("id")) is Some(id) {
+      let was_tool = t.open_tools.contains(id)
       t.open_tools.retain(o => o != id)
+      if was_tool {
+        self.maybe_active_progress(a, t)
+      }
     }
   }
   if a.working_for.length() == 0 {
@@ -4004,6 +4008,42 @@ async fn Actors::maybe_progress_reminder(self : Actors, a : Actor) -> (String?, 
     return (None, false)
   }
   (Some(words), true)
+}
+
+///|
+/// Agy can steer a running turn at its next step. Check at tool boundaries so a long turn can report a result
+/// before it finishes. Leave the model's working text in its execution history.
+fn Actors::maybe_active_progress(self : Actors, a : Actor, t : Turn) -> Unit {
+  if a.runtime != "agy" || t.declared is Some(_) || t.open_tools.length() != 0 ||
+    a.unread.length() != 0 || a.steered_unread.length() != 0 || a.steered_notices.length() != 0 ||
+    a.compacting || a.stop_requested || a.steer_silent is Some(_) || self.closed(a) {
+    return
+  }
+  let since = if a.last_post_at > t.started_at { a.last_post_at } else { t.started_at }
+  let silent_ms = self.now - since
+  if silent_ms < 300000.0 || self.now - a.active_progress_checked_at < 60000.0 {
+    return
+  }
+  guard a.agent is Some(agent) else { return }
+  a.active_progress_checked_at = self.now
+  let stands = () => !self.closed(a) && !a.stop_requested && !a.compacting &&
+    a.steer_silent is None && still(a, Some(agent)) && a.last_post_at <= since &&
+    a.unread.length() == 0 && a.steered_unread.length() == 0 && a.steered_notices.length() == 0 &&
+    (a.turn is Some(current) && current.id == t.id && current.declared is None && current.open_tools.length() == 0)
+  self.spawn(() => self.enqueue(a, async fn() {
+    if !stands() || self.held(a) || self.archived(a) || !stands() {
+      return
+    }
+    let reminded_ms = if a.progress_reminded_at > 0.0 { jnum(self.now - a.progress_reminded_at) } else { Json::null() }
+    let words = self.words(a, "silentProgress", args=[jnum(silent_ms), reminded_ms]) catch { _ => "" }
+    if words == "" || !stands() {
+      return
+    }
+    let body = self.timed(a, "Station progress reminder. " + words + " Share the latest concrete result or blocker and continue the current task.")
+    if stands() && truthy(self.agent_do(a, agent, "steer", [jstr(body)])) && stands() {
+      a.progress_reminded_at = self.now
+    }
+  }))
 }
 
 ///|

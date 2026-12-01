@@ -773,22 +773,22 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(station_common::str_has_prefix(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
-test "review P1: migrations 121-201 verbatim and session_instructions full template" {
+test "review P1: migrations 121-202 verbatim and session_instructions full template" {
   let notes = migration_notes()
-  expect(notes.length() == 81, "all 81 notes 121..201 present")
+  expect(notes.length() == 82, "all 82 notes 121..202 present")
   expect(station_common::str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
   expect(station_common::str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
   expect(station_common::str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
   expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
   expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
   expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
-  expect(notes[notes.length() - 6].0 == 196 && station_common::str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
-  expect(notes[notes.length() - 5].0 == 197 && station_common::str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
-  expect(notes[notes.length() - 4].0 == 198 && station_common::str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
-  expect(notes[notes.length() - 3].0 == 199 && station_common::str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
-  expect(notes[notes.length() - 2].0 == 200 && station_common::str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
-  expect(notes[notes.length() - 1].0 == 201 && station_common::str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
-  expect(latest_told(true) == 201, "latest_told(true) == 201")
+  expect(notes[196 - 121].0 == 196 && station_common::str_contains(notes[196 - 121].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[197 - 121].0 == 197 && station_common::str_contains(notes[197 - 121].1, "Unfetched files"), "note 197 present")
+  expect(notes[198 - 121].0 == 198 && station_common::str_contains(notes[198 - 121].1, "station_rescue"), "note 198 present")
+  expect(notes[199 - 121].0 == 199 && station_common::str_contains(notes[199 - 121].1, "password_use"), "note 199 present")
+  expect(notes[200 - 121].0 == 200 && station_common::str_contains(notes[200 - 121].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 1].0 == 202 && station_common::str_contains(notes[notes.length() - 1].1, "key check results"), "milestone progress note present")
+  expect(latest_told(true) == 202, "latest_told(true) == 202")
 
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(station_common::str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
@@ -928,17 +928,17 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len1 = out1.to_bytes().length()
   let sha1 = crypto::sha256_hex(out1.to_bytes())
-  expect(len1 == 9912, "out1 byte length must match TS 9912, got " + len1.to_string())
+  expect(len1 == 10178, "out1 byte length must match TS 10178, got " + len1.to_string())
   expect(
-    sha1 == "f424a6df8b6494f09ff6171b89c8edfb2db55d16fa1b9214165313caa65925f8",
+    sha1 == "c672301e9a165e4ca7a48942f6531a9b4ce420d0616150a60edb4dfdeafe44be",
     "out1 sha256 must match TS instructions.ts exactly, got " + sha1,
   )
   let out2 = session_instructions("/ws/2", None, "/repos", "/mem/MEMORY.md", "", "", "", true, false, "")
   let len2 = out2.to_bytes().length()
   let sha2 = crypto::sha256_hex(out2.to_bytes())
-  expect(len2 == 8786, "out2 byte length must match TS 8786, got " + len2.to_string())
+  expect(len2 == 9052, "out2 byte length must match TS 9052, got " + len2.to_string())
   expect(
-    sha2 == "34dcf6ed05c4835cb7c025da5a3f304a58ce8e0e04e6d6d077dbaf8312148ec4",
+    sha2 == "b7387cb0f69da011e38b194ccfd6fe10ac2e9b13481599bcbeeca7272e6a8ded",
     "out2 sha256 must match TS instructions.ts exactly, got " + sha2,
   )
 
@@ -967,9 +967,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(!station_common::str_contains(out_cm, "project_manage"), "projects block omitted")
   let len_cm = out_cm.to_bytes().length()
   let sha_cm = crypto::sha256_hex(out_cm.to_bytes())
-  expect(len_cm == 7882, "out_cm byte length must match TS 7882, got " + len_cm.to_string())
+  expect(len_cm == 8148, "out_cm byte length must match TS 8148, got " + len_cm.to_string())
   expect(
-    sha_cm == "194c4d310a12a566adc379291e632b5332bf8413620773ba3a88bb44f61cd1b4",
+    sha_cm == "2ec8255c271111678dc41f596fb6df244264c0b8a8884a03d23d157c38c9b5bc",
     "out_cm sha256 must match TS instructions.ts exactly, got " + sha_cm,
   )
 
@@ -991,9 +991,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   expect(station_common::str_contains(out_cm_empty, "strictly read-only in a Comma Task"), "empty comma memory keeps read-only guidance")
   let len_cm_empty = out_cm_empty.to_bytes().length()
   let sha_cm_empty = crypto::sha256_hex(out_cm_empty.to_bytes())
-  expect(len_cm_empty == 7832, "out_cm_empty byte length must match TS 7832, got " + len_cm_empty.to_string())
+  expect(len_cm_empty == 8098, "out_cm_empty byte length must match TS 8098, got " + len_cm_empty.to_string())
   expect(
-    sha_cm_empty == "5c28bada47cddfc95fee34da3573e5633108919084077c3339a303042b9331eb",
+    sha_cm_empty == "cabc78e177c78571d4a6841332e806dee178f9f3d105f7f170ca9dfa82227088",
     "out_cm_empty sha256 must match TS instructions.ts exactly, got " + sha_cm_empty,
   )
 
@@ -1012,9 +1012,9 @@ test "review R2: invalid UUID rejection, byte-for-byte session_instructions pari
   )
   let len_norm = out_norm.to_bytes().length()
   let sha_norm = crypto::sha256_hex(out_norm.to_bytes())
-  expect(len_norm == 9837, "out_norm byte length must match TS 9837, got " + len_norm.to_string())
+  expect(len_norm == 10103, "out_norm byte length must match TS 10103, got " + len_norm.to_string())
   expect(
-    sha_norm == "00e08f5199428d598aefd900618b410266aa949e3da2edbabdb17c58746120cf",
+    sha_norm == "9a758c7208ddd3223b1e9ab00811bf9d49b62c879d8aa3596123cc01c410e1e7",
     "out_norm sha256 must match TS instructions.ts exactly, got " + sha_norm,
   )
 
@@ -2983,6 +2983,7 @@ pub fn migration_notes() -> Array[(Int, String)] {
     (199, "New tools password_use, password_run, and password_cancel: ask to use a credential from the person's external password manager (such as Bitwarden) by name or URI; the approving device matches the item, seals the value to a one-time box, and signs a grant for password_run without storing listings or copies on the station."),
     (200, "chat_post now also accepts a Feishu user's open_id (to=\"ou_…\") or email (to=\"alice@example.com\") to send them a proactive Feishu direct message even if they have never messaged the bot: with directThreads on it joins your session, and with directThreads off it records a cross-session note without taking over their flat DM (replies come via session_send)."),
     (201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."),
+    (202, "In long work, use chat_post without kind to report completed phases, key check results, and blockers that change the plan."),
   ]
 }
 

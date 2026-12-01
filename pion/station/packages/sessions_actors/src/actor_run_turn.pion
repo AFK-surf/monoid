@@ -3812,221 +3812,104 @@ pub fn ActorsGen::fire_mid_wait_k(
   seconds : Double,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
-  let same = match a.mid_waiting {
-    Some(w) => w == wait
-    None => false
+  let done = fn() -> Unit { k(effect::Exit::Succeeded(())) }
+  let waiting_turn = fn() -> Option[Turn] {
+    match a.turn {
+      Some(t) if t.id == turn_id && opt_str_is(kind_of(t.declared), "waiting") => Some(t)
+      _ => None
+    }
   }
-  if !same {
-    k(effect::Exit::Succeeded(()))
+  if a.mid_waiting != Some(wait) {
+    done()
     return
   }
-  self.held_k(a, fn(ex_h : effect::Exit[Bool]) -> Unit {
-    match ex_h {
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
-      effect::Exit::Succeeded(false) => {
-        a.mid_waiting = None
-        a.mid_waiting_until = 0.0
-        a.mid_waiting_seconds = 0.0
-        if a.compacting {
-          k(effect::Exit::Succeeded(()))
+  self.held_k(a, actor_step_k(k, fn(held : Bool) -> Unit {
+    if held {
+      done()
+      return
+    }
+    a.mid_waiting = None
+    a.mid_waiting_until = 0.0
+    a.mid_waiting_seconds = 0.0
+    if a.compacting {
+      done()
+      return
+    }
+    self.archived_k(a, actor_step_k(k, fn(archived : Bool) -> Unit {
+      let t = match waiting_turn() {
+        Some(v) if !archived => v
+        _ => { done(); return }
+      }
+      let wait_ms = seconds * 1000.0
+      let check_wait = fn() -> Unit {
+        let idle_ms = self.gen.counters.now - t.last_tool_at
+        if idle_ms < wait_ms {
+          self.arm_mid_wait(a, turn_id, seconds, wait_ms - idle_ms)
+          done()
           return
         }
-        self.archived_k(a, fn(ex_ar : effect::Exit[Bool]) -> Unit {
-          match ex_ar {
-            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-            effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(()))
-            effect::Exit::Succeeded(false) => {
-              let t = match a.turn {
-                Some(v) => {
-                  if v.id == turn_id && opt_str_is(kind_of(v.declared), "waiting") {
-                    v
-                  } else {
-                    k(effect::Exit::Succeeded(()))
-                    return
-                  }
-                }
-                None => {
-                  k(effect::Exit::Succeeded(()))
-                  return
-                }
-              }
-              self.last_turn_k(a, fn(ex_lt : effect::Exit[base_codec::Json]) -> Unit {
-                match ex_lt {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(last) => {
-                    let after_watch_check = fn() -> Unit {
-                      let wait_ms = seconds * 1000.0
-                      let idle_ms = self.gen.counters.now - t.last_tool_at
-                      if idle_ms < wait_ms {
-                        self.arm_mid_wait(a, turn_id, seconds, wait_ms - idle_ms)
-                        k(effect::Exit::Succeeded(()))
-                        return
-                      }
-                      let was = a.agent
-                      self.busy_of_k(a, was, fn(ex_b : effect::Exit[Bool]) -> Unit {
-                        match ex_b {
-                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(busy) => {
-                            if !still(a, was) {
-                              k(effect::Exit::Succeeded(()))
-                              return
-                            }
-                            let still_waiting = match a.turn {
-                              Some(t2) => t2.id == turn_id && opt_str_is(kind_of(t2.declared), "waiting")
-                              None => false
-                            }
-                            if !still_waiting || !busy {
-                              k(effect::Exit::Succeeded(()))
-                              return
-                            }
-                            let agent = match was {
-                              Some(g) => g
-                              None => {
-                                k(effect::Exit::Succeeded(()))
-                                return
-                              }
-                            }
-                            self.log(
-                              a,
-                              "info",
-                              "a turn declared waiting did not end before its wait ran out; steering it to check",
-                              [("seconds", sessions_core::jnum(seconds))],
-                            )
-                            self.words_k(a, "waitOver", [sessions_core::jnum(seconds)], fn(
-                              ex_w : effect::Exit[String],
-                            ) -> Unit {
-                              match ex_w {
-                                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                effect::Exit::Succeeded(base) => {
-                                  self.maybe_progress_reminder_k(a, fn(
-                                    ex_rem : effect::Exit[(Option[String], Bool)],
-                                  ) -> Unit {
-                                    match ex_rem {
-                                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                      effect::Exit::Succeeded((reminder, reminded)) => {
-                                        let body = match reminder {
-                                          Some(r) => base + "\n\n" + r
-                                          None => base
-                                        }
-                                        self.with_choices_k(a, body, fn(
-                                          ex_wc : effect::Exit[(String, base_codec::Json)],
-                                        ) -> Unit {
-                                          match ex_wc {
-                                            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                            effect::Exit::Succeeded((handed, told)) => {
-                                              self.timed_k(a, handed, fn(ex_tm : effect::Exit[String]) -> Unit {
-                                                match ex_tm {
-                                                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                                  effect::Exit::Succeeded(timed_str) => {
-                                                    self.agent_do_k(
-                                                      a,
-                                                      agent,
-                                                      "steer",
-                                                      [sessions_core::jstr(timed_str)],
-                                                      fn(ex_st : effect::Exit[base_codec::Json]) -> Unit {
-                                                        match ex_st {
-                                                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                                          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                                          effect::Exit::Succeeded(sv) => {
-                                                            if sessions_core::truthy(sv) {
-                                                              self.told_k(a, told, fn(ex_td : effect::Exit[Unit]) -> Unit {
-                                                                match ex_td {
-                                                                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                                                                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                                                                  effect::Exit::Succeeded(_) => {
-                                                                    if reminded {
-                                                                      a.progress_reminded_at = self.gen.counters.now
-                                                                    }
-                                                                    match a.turn {
-                                                                      Some(t3) => {
-                                                                        if t3.id == turn_id &&
-                                                                        opt_str_is(kind_of(t3.declared), "waiting") {
-                                                                          t3.declared = None
-                                                                          // (only tool calls begun after the steer hold its deadline, and only messages steered in after it are
-                                                                          // handed again if it is ended: 1:1 `actor_run.mbt` `fire_mid_wait`)
-                                                                          t3.open_tools = []
-                                                                          a.steer_silent_steered = a.steered.length()
-                                                                          self.arm_steer_silent(a, turn_id, self.gen.counters.now, STEERED_SILENT_MS)
-                                                                          self.declare_turn_k(a, t3.id, None, k)
-                                                                          return
-                                                                        }
-                                                                      }
-                                                                      None => ()
-                                                                    }
-                                                                    k(effect::Exit::Succeeded(()))
-                                                                  }
-                                                                }
-                                                              })
-                                                            } else {
-                                                              self.log(
-                                                                a,
-                                                                "warn",
-                                                                "could not steer a running turn whose waiting timer ran out",
-                                                                [
-                                                                  ("seconds", sessions_core::jnum(seconds)),
-                                                                  ("runtime", sessions_core::jstr(a.runtime)),
-                                                                ],
-                                                              )
-                                                              k(effect::Exit::Succeeded(()))
-                                                            }
-                                                          }
-                                                        }
-                                                      },
-                                                    )
-                                                  }
-                                                }
-                                              })
-                                            }
-                                          }
-                                        })
-                                      }
-                                    }
-                                  })
-                                }
-                              }
-                            })
-                          }
-                        }
-                      })
-                    }
-                    if !is_opt_json_false(sessions_core::jget(last, "waitWatch")) {
-                      self.store_k(a, "hasSessionActiveWatch", [sessions_core::jstr(a.key)], fn(
-                        ex_aw : effect::Exit[base_codec::Json],
-                      ) -> Unit {
-                        match ex_aw {
-                          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                          effect::Exit::Succeeded(v) => {
-                            if sessions_core::truthy(v) {
-                              self.arm_mid_wait(a, turn_id, seconds, seconds * 1000.0)
-                              k(effect::Exit::Succeeded(()))
-                            } else {
-                              after_watch_check()
-                            }
-                          }
-                        }
-                      })
-                    } else {
-                      after_watch_check()
-                    }
-                  }
-                }
-              })
-            }
+        let was = a.agent
+        self.busy_of_k(a, was, actor_step_k(k, fn(busy : Bool) -> Unit {
+          let agent = match was {
+            Some(g) if busy && still(a, was) && is_some(waiting_turn()) => g
+            _ => { done(); return }
           }
-        })
+          self.log(a, "info", "a turn declared waiting did not end before its wait ran out; steering it to check", [("seconds", sessions_core::jnum(seconds))])
+          self.words_k(a, "waitOver", [sessions_core::jnum(seconds)], actor_step_k(k, fn(base : String) -> Unit {
+            self.maybe_progress_reminder_k(a, actor_step_k(k, fn(result : (Option[String], Bool)) -> Unit {
+              let (reminder, reminded) = result
+              let body = match reminder {
+                Some(r) => base + "\n\n" + r
+                None => base
+              }
+              self.with_choices_k(a, body, actor_step_k(k, fn(choice : (String, base_codec::Json)) -> Unit {
+                let (handed, told) = choice
+                self.timed_k(a, handed, actor_step_k(k, fn(timed : String) -> Unit {
+                  self.agent_do_k(a, agent, "steer", [sessions_core::jstr(timed)], actor_step_k(k, fn(accepted : base_codec::Json) -> Unit {
+                    if !sessions_core::truthy(accepted) {
+                      self.log(a, "warn", "could not steer a running turn whose waiting timer ran out", [("seconds", sessions_core::jnum(seconds)), ("runtime", sessions_core::jstr(a.runtime))])
+                      done()
+                      return
+                    }
+                    self.told_k(a, told, actor_step_k(k, fn(_ : Unit) -> Unit {
+                      if reminded {
+                        a.progress_reminded_at = self.gen.counters.now
+                      }
+                      match waiting_turn() {
+                        Some(current) => {
+                          current.declared = None
+                          // Only tool calls and messages from after the steer count toward hang detection and recovery.
+                          current.open_tools = []
+                          a.steer_silent_steered = a.steered.length()
+                          self.arm_steer_silent(a, turn_id, self.gen.counters.now, STEERED_SILENT_MS)
+                          self.declare_turn_k(a, current.id, None, k)
+                        }
+                        None => done()
+                      }
+                    }))
+                  }))
+                }))
+              }))
+            }))
+          }))
+        }))
       }
-    }
-  })
+      self.last_turn_k(a, actor_step_k(k, fn(last : base_codec::Json) -> Unit {
+        if is_opt_json_false(sessions_core::jget(last, "waitWatch")) {
+          check_wait()
+        } else {
+          self.store_k(a, "hasSessionActiveWatch", [sessions_core::jstr(a.key)], actor_step_k(k, fn(active : base_codec::Json) -> Unit {
+            if sessions_core::truthy(active) {
+              self.arm_mid_wait(a, turn_id, seconds, wait_ms)
+              done()
+            } else {
+              check_wait()
+            }
+          }))
+        }
+      }))
+    }))
+  }))
 }
 
 pub fn ActorsGen::fire_refill_k(
