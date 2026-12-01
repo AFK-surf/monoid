@@ -2182,6 +2182,61 @@ export class Store {
     return this.#one("SELECT profile FROM runtime_sessions WHERE session_key = ? AND id = ?", key, id)?.profile ?? null;
   }
 
+  /// All runtime sessions recorded for `key` (paginated internally, never truncated at 500).
+  allRuntimeSessions(key: string): { id: string; runtime: string | null; profile: string | null }[] {
+    return this.#all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key = ? ORDER BY at, rowid", key).map((r) => ({
+      id: String(r.id ?? ""),
+      runtime: typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null,
+      profile: typeof r.profile === "string" && r.profile !== "" ? r.profile : null,
+    }));
+  }
+
+  /// Whether `id` is already owned by any session outside `allowedKeys` (indexed SEARCH, never COLLATE NOCASE table SCAN).
+  runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
+    const lower = id.toLowerCase();
+    const ids = lower === id ? [id] : [id, lower];
+    const sql1 = ids.length === 1
+      ? "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id = ?"
+      : "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id IN (?, ?)";
+    for (const r of this.#all(sql1, ...ids)) {
+      if (!allowedKeys.has(String(r.key ?? ""))) return true;
+    }
+    const sql2 = ids.length === 1
+      ? "SELECT session_key FROM runtime_sessions WHERE id = ?"
+      : "SELECT session_key FROM runtime_sessions WHERE id IN (?, ?)";
+    for (const r of this.#all(sql2, ...ids)) {
+      if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
+    }
+    return false;
+  }
+
+  /// Active local sessions currently owned by this station (excluding sessions handed over to another station
+  /// whose `ws` starts with `handedWs("")` or that have a row in `handed_over`), with their runtime session ids
+  /// fetched in a single joined SQL query.
+  activeLocalSessions(): { key: string; workspace: string; runtimeIds: string[] }[] {
+    const handedPrefix = handedWs("");
+    const rows = this.#all(
+      `SELECT s.key, s.workspace, s.runtime_session_id, rs.id AS rs_id
+       FROM sessions s
+       LEFT JOIN runtime_sessions rs ON rs.session_key = s.key
+       WHERE (s.ws IS NULL OR s.ws NOT LIKE ? || '%')
+         AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)`,
+      handedPrefix,
+    ) as { key: string; workspace: string; runtime_session_id: string | null; rs_id: string | null }[];
+    const byKey = new Map<string, { key: string; workspace: string; runtimeIds: Set<string> }>();
+    for (const r of rows) {
+      const key = String(r.key ?? "");
+      let entry = byKey.get(key);
+      if (entry === undefined) {
+        entry = { key, workspace: String(r.workspace ?? ""), runtimeIds: new Set() };
+        byKey.set(key, entry);
+      }
+      if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") entry.runtimeIds.add(r.runtime_session_id);
+      if (typeof r.rs_id === "string" && r.rs_id !== "") entry.runtimeIds.add(r.rs_id);
+    }
+    return [...byKey.values()].map((e) => ({ key: e.key, workspace: e.workspace, runtimeIds: [...e.runtimeIds] }));
+  }
+
   // ── chats shared with other workspaces (chat_shares; xshare/) ──
 
   /// What a chat (by the session key its link names) is shared with now, if anything: the workspaces whose share did

@@ -1189,9 +1189,9 @@ test("D71: S3Client.deleteObjects batches >1000 keys with Content-MD5/SigV4, han
   const originToggle = sid("c");
   const genOld = "5000-11111111";
   const genCur = "6000-22222222";
-  const hChat = sid("d");
-  const hCurTr = sid("e");
-  const hOldOnlyTr = sid("f");
+  const hChat = createHash("sha256").update("chat").digest("hex");
+  const hCurTr = createHash("sha256").update("current-transcript").digest("hex");
+  const hOldOnlyTr = createHash("sha256").update("old-gen-exclusive-transcript").digest("hex");
   const placeToggle = new S3Place(target);
   await placeToggle.putFile(HOME, originToggle, hOldOnlyTr, Buffer.from("old-gen-exclusive-transcript"));
   const headOld = {
