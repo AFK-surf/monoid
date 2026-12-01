@@ -1,0 +1,139 @@
+// Shared internal helpers for `station_whole`: typed JSON defaults, array/exact-int extractors,
+// optional-to-JSON encoders, SQLite row decoders, ApiError constructors, and NewMessage builder.
+// Single-purpose byte/string/JSON primitives live in `station_common` and are called directly.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_store"
+import "station_tools"
+
+fn jstr_trim(obj : base_codec::Json, key : String) -> String {
+  station_common::trim_ascii(station_common::json_str_field(obj, key).unwrap_or(""))
+}
+
+fn jstr_nonempty(obj : base_codec::Json, key : String) -> Option[String] {
+  let t = jstr_trim(obj, key)
+  if t.length() > 0 { Some(t) } else { None }
+}
+
+fn jint_or(obj : base_codec::Json, key : String, def : Int) -> Int {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => def
+  }
+}
+
+fn ji64_or(obj : base_codec::Json, key : String, def : Int64) -> Int64 {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => def
+  }
+}
+
+fn jnum_field(obj : base_codec::Json, key : String) -> Option[Double] {
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => None
+  }
+}
+
+fn jarr_field(obj : base_codec::Json, key : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(obj, key) { Some(base_codec::Json::Arr(a)) => a, _ => [] }
+}
+
+fn jstr_arr_field(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  let items = jarr_field(obj, key)
+  for i in 0..<items.length() {
+    match items[i] { base_codec::Json::Str(s) => out.push(s), _ => () }
+  }
+  out
+}
+
+fn jopt_str(v : Option[String]) -> base_codec::Json {
+  match v { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
+}
+
+fn jopt_i64(v : Option[Int64]) -> base_codec::Json {
+  match v { Some(n) => base_codec::json_int64(n), None => base_codec::json_null() }
+}
+
+fn jstr_arr(xs : Array[String]) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<xs.length() {
+    out.push(base_codec::json_str(xs[i]))
+  }
+  base_codec::json_arr(out)
+}
+
+fn jok_json() -> base_codec::Json {
+  base_codec::json_obj([("ok", base_codec::json_bool(true))])
+}
+
+fn mcp_json_reply(j : base_codec::Json) -> station_tools::ToolReply {
+  station_tools::text_reply(base_codec::json_stringify(j))
+}
+
+fn str_arr_contains(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target {
+      return true
+    }
+  }
+  false
+}
+
+fn sql_row_opt_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn sql_row_nonempty_str(row : Map[String, base_codec::Json], col : String) -> Option[String] {
+  match row.get(col) {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+}
+
+fn api_bad(msg : String) -> station_api::ApiError { station_api::ApiError::new(400, msg) }
+fn api_forbid(msg : String) -> station_api::ApiError { station_api::ApiError::new(403, msg) }
+fn api_not_found(msg : String) -> station_api::ApiError { station_api::ApiError::new(404, msg) }
+fn api_internal(msg : String) -> station_api::ApiError { station_api::ApiError::new(500, msg) }
+fn api_unavail(msg : String) -> station_api::ApiError { station_api::ApiError::new(503, msg) }
+
+fn new_message(
+  thread : Int64,
+  author_kind : String,
+  author : String,
+  at : Int64,
+  ts : Option[String] = None,
+  agent_identity : Option[String] = None,
+  text : Option[String] = None,
+  attachments : Option[String] = None,
+  quotes : Option[String] = None,
+  declared : Option[String] = None,
+  client : Option[String] = None,
+  card : Option[String] = None,
+  options : Option[String] = None,
+  proposal : Option[String] = None,
+) -> station_store::NewMessage {
+  station_store::NewMessage::{
+    thread: thread,
+    ts: ts,
+    author_kind: author_kind,
+    author: author,
+    agent_identity: agent_identity,
+    text: text,
+    attachments: attachments,
+    quotes: quotes,
+    declared: declared,
+    client: client,
+    card: card,
+    options: options,
+    proposal: proposal,
+    at: at,
+  }
+}

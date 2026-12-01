@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "readops_core"
@@ -16,11 +17,6 @@ fn u_ffff_str() -> String {
   sb.write_byte(0xBF.to_byte())
   sb.write_byte(0xBF.to_byte())
   sb.to_string()
-}
-
-/// `titles.ts` `withoutMentions`: text without Slack's `<@U123>` mentions.
-fn without_mentions(text : String) -> String {
-  js_json::without_mentions(text)
 }
 
 /// `titles.ts` `chatTitle`: what a chat is called.
@@ -49,7 +45,7 @@ pub fn chat_title(
   if surface == "chat" || surface == "ember" || surface == "stillfail" {
     return untitled
   }
-  let first = without_mentions(
+  let first = js_json::without_mentions(
     match first_text {
       base_codec::Json::Str(s) => s
       _ => ""
@@ -64,7 +60,7 @@ pub fn chat_title(
         words.push(raw_words[j])
       }
     }
-    let joined = readops_core::join_strings(words, " ")
+    let joined = host_shim::join_strings(words, " ")
     if joined != "" {
       return joined
     }
@@ -76,30 +72,30 @@ pub fn chat_title(
     },
   )
   if name != "" {
-    if readops_core::str_has_prefix(surface, "feishu:") || readops_core::str_has_prefix(surface, "group:") {
+    if surface.starts_with("feishu:") || surface.starts_with("group:") {
       return name
     } else {
       return "#" + name
     }
   }
-  if readops_core::str_has_prefix(text("channel"), "D") {
+  if (text("channel")).starts_with("D") {
     return direct
   }
   untitled
 }
 
-struct Own {
-  email : String
-  slack : Array[String]
-  reads : Map[String, base_codec::Json]
-  dismissed : Map[String, Bool]
-  kept : Map[String, Bool]
-  hidden : Map[String, Bool]
-  muted : Map[String, Bool]
-  pins : Map[String, base_codec::Json]
+pub struct Own {
+  pub email : String
+  pub slack : Array[String]
+  pub reads : Map[String, base_codec::Json]
+  pub dismissed : Map[String, Bool]
+  pub kept : Map[String, Bool]
+  pub hidden : Map[String, Bool]
+  pub muted : Map[String, Bool]
+  pub pins : Map[String, base_codec::Json]
 }
 
-fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -> base_codec::Json {
+pub fn row_for(shared : base_codec::Json, own : Own, words : base_codec::Json) -> base_codec::Json {
   match shared {
     base_codec::Json::Obj(_) => ()
     _ => return shared
@@ -528,12 +524,12 @@ pub fn viewer_chat_list(
   let (when, id) = match readops_core::str_find_byte(page, 58) {
     Some(at) => {
       if at > 0 {
-        let prefix = readops_core::str_slice_bytes(page, 0, at)
+        let prefix = host_shim::str_slice_bytes(page, 0, at)
         let n = js_number(prefix)
         if js_json::is_safe_integer(n) {
           (
             base_codec::json_num(n),
-            base_codec::json_str(readops_core::str_slice_bytes(page, at + 1, page.to_bytes().length())),
+            base_codec::json_str(host_shim::str_slice_bytes(page, at + 1, page.to_bytes().length())),
           )
         } else {
           default_cursor

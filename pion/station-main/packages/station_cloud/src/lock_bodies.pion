@@ -62,10 +62,6 @@ pub fn LockBodies::get(self : LockBodies, h : String) -> Option[form::Json] {
   self.bodies.get(h)
 }
 
-pub fn LockBodies::len(self : LockBodies) -> Int {
-  self.bodies.length()
-}
-
 pub fn LockBodies::values(self : LockBodies) -> Array[form::Json] {
   let out : Array[form::Json] = []
   let keys = self.bodies.keys()
@@ -93,11 +89,6 @@ pub fn LockBodies::all_entries(self : LockBodies) -> Array[(String, form::Json)]
     i = i + 1
   }
   out
-}
-
-pub fn LockBodies::serialize(self : LockBodies) -> String {
-  let vals = self.values()
-  form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr(vals))]))
 }
 
 /// Accept statement bodies committed by kept person-log entries under `ws`'s tag.

@@ -151,16 +151,6 @@ pub fn hooks_uuid_v4_from_bytes(raw : Bytes) -> Option[String] {
   Some(sb.to_string())
 }
 
-fn hooks_os_uuid_v4() -> String {
-  match station_sys::random_bytes(16) {
-    Ok(raw) => match hooks_uuid_v4_from_bytes(raw) {
-      Some(id) => id
-      None => ""
-    }
-    Err(_) => ""
-  }
-}
-
 /// Merge `extra` `(KEY, VALUE)` overrides onto `base` `KEY=VALUE` env entries without duplicates.
 pub fn merge_env_overrides(
   base : Array[String],
@@ -349,12 +339,6 @@ fn hooks_read_stdin_all_started() -> String {
     }
   }
   sb.to_string()
-}
-
-/// Read all bytes from stdin until EOF without size truncation (starts stdin reader thread only).
-fn hooks_read_stdin_all_standalone() -> String {
-  let _ = host_shim::start("", true)
-  hooks_read_stdin_all_started()
 }
 
 /// Run `repo-rules-hook` with 100% real `station_sys`, `client/shell` `fs.lstat` (`follow: true`,
@@ -1418,4 +1402,20 @@ pub fn run_hooks_tui_command(cmd : HooksTuiCommand, argv : Array[String]) -> Int
     HooksTuiCommand::SubagentHook => run_subagent_hook_os(argv)
     HooksTuiCommand::ClaudeTui => run_claude_tui_os(argv)
   }
+}
+
+fn hooks_os_uuid_v4() -> String {
+  match station_sys::random_bytes(16) {
+    Ok(raw) => match hooks_uuid_v4_from_bytes(raw) {
+      Some(id) => id
+      None => ""
+    }
+    Err(_) => ""
+  }
+}
+
+/// Read all bytes from stdin until EOF without size truncation (starts stdin reader thread only).
+fn hooks_read_stdin_all_standalone() -> String {
+  let _ = host_shim::start("", true)
+  hooks_read_stdin_all_started()
 }

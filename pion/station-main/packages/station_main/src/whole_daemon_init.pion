@@ -68,7 +68,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let terminals = station_whole::TerminalsOsRuntime::new(ctx.data)
   let logins = station_whole::LoginsOsRuntime::new(None)
   let hold_hub = station_browser::AgentHoldHubPort::{
     people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
@@ -482,9 +481,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Err(e) => Err(e)
     }
   })
-  core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
-    connects.comma_task_memory(skey).is_some()
-  })
   if core.config.assets_dir.length() > 0 {
     core.agents.assets_dir_override = Some(core.config.assets_dir)
   }
@@ -510,9 +506,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
         "devices",
         base_codec::json_obj([
           ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
-          ("terminals", base_codec::json_int(terminals.live_count())),
+          // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+          ("terminals", base_codec::json_int(0)),
           ("logins", base_codec::json_int(logins.live_count())),
-          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + terminals.pending_kill_count() + logins.pending_kill_count())),
+          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
         ]),
       ),
       (
@@ -658,7 +655,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
     replica_runner: ReplicaDaemonRunner::new(),
     devices: devices,
-    terminals: terminals,
     logins: logins,
     accounts_logins: accounts_logins,
     quota_generations: Map::new(),
@@ -779,8 +775,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       None => return false
     }
     let at_idx = station_connects::str_index_of(cid, "@", 0)
-    let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-    let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+    let cb = cid.to_bytes()
+    let raw_id = if at_idx > 0 { station_common::slice_bytes_str(cb, 0, at_idx) } else { cid }
+    let raw_origin = if at_idx > 0 { station_common::slice_bytes_str(cb, at_idx + 1, cb.length()) } else { rec.station }
     let ws_for = match connect_meta.get(cid) {
       Some(m) => m.ws
       None => core.config.home_workspace
@@ -957,7 +954,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                           err_sb.write_string(s)
                           err_bytes = err_bytes + s.to_bytes().length()
                         } else {
-                          err_sb.write_string(station_connects::str_slice(s, 0, rem))
+                          err_sb.write_string(station_common::slice_bytes_str(s.to_bytes(), 0, rem))
                           err_bytes = err_cap
                         }
                       }
@@ -1104,9 +1101,10 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
                 "devices",
                 base_codec::json_obj([
                   ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
-                  ("terminals", base_codec::json_int(st.terminals.live_count())),
+                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+                  ("terminals", base_codec::json_int(0)),
                   ("logins", base_codec::json_int(st.logins.live_count())),
-                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.terminals.pending_kill_count() + st.logins.pending_kill_count())),
+                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),
                 ]),
               ),
               (

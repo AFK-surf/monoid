@@ -1,6 +1,7 @@
 // `WholeDaemonRuntime` member admin request routing (`stillfail/admin/1`, `whole_daemon_runtime.pion`): Drive,
 // session files, stops, live ops, link previews, reports and the `WholeCore` peer HTTP API.
 
+import "station_common"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -584,7 +585,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           Some(u) => u.trim()
           None => ""
         }
-        let low_u = wd_ascii_lower(raw_url)
+        let low_u = station_common::ascii_lower(raw_url)
         if (!low_u.starts_with("http://") && !low_u.starts_with("https://")) || raw_url.to_bytes().length() > station_whole::LINK_PREVIEW_MAX_URL_LEN {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "an http(s) url is required"))
           astream.mode = AdminStreamMode::Done

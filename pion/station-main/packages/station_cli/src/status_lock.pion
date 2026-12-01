@@ -2,6 +2,7 @@
 // 1:1 with `station/src/cli.ts` (`status`, `lockCommand`, `unpinned`, `resetJoinedLock`).
 
 import "base_codec"
+import "station_common"
 import "form"
 import "lock"
 import "nodepath"
@@ -576,7 +577,7 @@ pub fn run_status_command(
           formatted.push(format_wait_condition(aw.wait[wi]))
           wi = wi + 1
         }
-        out.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", cli_join(formatted, ", "))]))
+        out.push(i18n.tr(i18n.lang, "station.cli.status.autoWhen", [("conditions", station_common::join_strings(formatted, ", "))]))
       }
       None => ()
     }
@@ -599,7 +600,7 @@ pub fn run_status_command(
     None => {
       out.push(i18n.tr(i18n.lang, "station.cli.status.noWorkspace"))
       out.push(i18n.tr(i18n.lang, "station.cli.status.idleUnjoined", [("join", join_hint)]))
-      return CliResult::ok(cli_join(out, "\n") + "\n")
+      return CliResult::ok(station_common::join_strings(out, "\n") + "\n")
     }
   }
 
@@ -694,5 +695,5 @@ pub fn run_status_command(
     out.push(working_line)
   }
 
-  CliResult::ok(cli_join(out, "\n") + "\n")
+  CliResult::ok(station_common::join_strings(out, "\n") + "\n")
 }

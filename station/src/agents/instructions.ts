@@ -27,16 +27,17 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// station's since 2026-11-21; a test's may say not): where it is not, its skill is not named. `projects`: whether
 /// workspace project classification (`FEATURES.projects`) is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
-/// Comma owns this Task's durable memory instead of the station's local `MEMORY.md` / skills.
+/// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
 export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
   const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
   const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
+  const withHost = base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
   if (commaMemory !== null) {
     const body = commaMemory.content.trim();
-    return base + (body === "" ? "" : `\n\n<comma-memory>\n${body}\n</comma-memory>`);
+    return withHost + (body === "" ? "" : `\n\n<comma-memory>\n${body}\n</comma-memory>`);
   }
-  return base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
+  return withHost;
 }
 
 /// The most of the deployment's text an agent is told: a few lines that point at its skills, not a manual.
@@ -246,8 +247,9 @@ export function overgrown(files: [string, string][]): string {
 }
 
 const COMMA_MEMORY_BLOCK = `Memory:
-- This Comma Task's durable memory is managed by Comma, not this station. Do not read or edit this station's MEMORY.md or local workspace memory/skills.
-- Use the Comma memory provided below (if any), and include any lasting facts, decisions, or preferences in your replies so Comma's Router can record them.`;
+- This Comma Task layers two read-only memory sources: Comma (\`<comma-memory>\` and task messages) owns user intent, business context, and communication preferences; this station's workspace (\`<memory>\` and workspace skills) owns host safety boundaries, environment facts, and repository/engineering rules. If a host rule forbids something the task asks for, explain why and follow the compliant path (for example, opening an SRE issue).
+- Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write \`MEMORY.md\`, \`<station-memory>\`, \`<person-memory>\`, or workspace \`skills/\`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.
+- You may still use \`skill_read\` and \`search\` to inspect workspace project, machine, and people skills.`;
 
 const instructions = (project: string, workspace: string, repos_dir: string, memory_path: string, station: string, projects: boolean, person: string, commaManaged = false) => `You work on this machine for people who write to you from still.fail chats, Slack threads, Feishu chats, group (IM) chats and Comma Tasks.
 

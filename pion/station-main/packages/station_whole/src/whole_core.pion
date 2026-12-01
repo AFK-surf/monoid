@@ -28,6 +28,7 @@ import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "station_common"
 
 pub struct WholeCoreConfig {
   pub station_id : String
@@ -45,15 +46,6 @@ pub struct WholeCoreConfig {
   pub rig_owner_email : String
   pub rig_owner_name : String
   pub rig_person_lock_id : String
-}
-
-fn contains_ws(list : Array[String], ws : String) -> Bool {
-  for i in 0..<list.length() {
-    if list[i] == ws {
-      return true
-    }
-  }
-  false
 }
 
 /// Build production `station_rig::RigCrypto` backed by `station_rules_bridge` (Ed25519 +
@@ -75,7 +67,7 @@ fn os_command_log_backend() -> station_rig::LogBackend {
     stat_size: fn(path : String) -> Int64 {
       match station_sys::stat_raw(path) {
         Some(raw) => {
-          let parts = split_pipe_fields(raw)
+          let parts = station_common::split_by_byte(raw, 124)
           if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
         }
         None => 0L
@@ -88,7 +80,7 @@ fn os_command_log_backend() -> station_rig::LogBackend {
     read_tail: fn(path : String, max_bytes : Int64) -> Option[(Bytes, Int64)] {
       match station_sys::stat_raw(path) {
         Some(raw) => {
-          let parts = split_pipe_fields(raw)
+          let parts = station_common::split_by_byte(raw, 124)
           let sz = if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
           let off = if sz > max_bytes { sz - max_bytes } else { 0L }
           let want = sz - off
@@ -180,10 +172,7 @@ fn synthetic_remote_task_job_form(
   }
   let started_at = match t.started_at {
     Some(s) => s
-    None => match t.queued_at {
-      Some(q) => q
-      None => t.created_at
-    }
+    None => t.queued_at.unwrap_or(t.created_at)
   }
   let log_path = match remote.adopted_log_paths.get(t.task_id) {
     Some(lp) => lp
@@ -427,11 +416,11 @@ pub struct WholeCore {
   /// `tick_stops`, `tick_restarts`). Set to `false` in `whole_daemon` where `#jobs` is sole owner.
   pub mut manage_jobs : Bool
   pub mut on_read_only_handover_change : Option[(Bool) -> Unit]
-  pending_job_notices : Array[(String, String)]
-  job_notify_ready : Array[Bool]
-  rig_can_migrate : Array[Bool]
-  rig_load_failed : Array[Bool]
-  sep : String
+  pub pending_job_notices : Array[(String, String)]
+  pub job_notify_ready : Array[Bool]
+  pub rig_can_migrate : Array[Bool]
+  pub rig_load_failed : Array[Bool]
+  pub sep : String
 }
 
 /// Synchronously updates `self.api.read_only_handover` and notifies any registered listener
@@ -444,7 +433,7 @@ pub fn WholeCore::set_read_only_handover(self : WholeCore, enabled : Bool) -> Un
   }
 }
 
-fn build_rig_for_core(
+pub fn build_rig_for_core(
   config : WholeCoreConfig,
   remote : station_jobs::RemoteManager,
   clock_ms : () -> Int64,
@@ -487,7 +476,7 @@ fn build_rig_for_core(
     write_text: grants_write,
     now_ms: clock_ms,
     self_for: fn(ws : String) -> Option[station_rig::RigWs] {
-      if contains_ws(rig_ws_list, ws) {
+      if str_arr_contains(rig_ws_list, ws) {
         Some(station_rig::RigWs::{
           id: st_id,
           workspace: ws,
@@ -536,9 +525,9 @@ fn build_rig_for_core(
     station_rig::RigModuleDeps::{
       boot: st_id,
       now_ms: clock_ms,
-      is_rig_workspace: fn(ws : String) -> Bool { contains_ws(rig_ws_list, ws) },
+      is_rig_workspace: fn(ws : String) -> Bool { str_arr_contains(rig_ws_list, ws) },
       owner_meta: fn(ws : String) -> Option[station_rig::RigOwnerMeta] {
-        if contains_ws(rig_ws_list, ws) {
+        if str_arr_contains(rig_ws_list, ws) {
           Some(station_rig::RigOwnerMeta::{ owner_email: owner_email, owner_name: owner_name })
         } else {
           None
@@ -581,7 +570,7 @@ pub fn legacy_rig_grants_file_path(data_dir : String, sep : String = "/") -> Str
 /// Parse `mtime_ms` (column 3, 0-indexed) from `station_sys::stat_raw`'s pipe-delimited output
 /// (`kind|size|exec|mtime_ms|dev|ino|mode|uid`, `station_sys.c:7939`).
 pub fn parse_stat_raw_mtime_ms(raw : String) -> Option[Int64] {
-  let parts = split_pipe_fields(raw)
+  let parts = station_common::split_by_byte(raw, 124)
   if parts.length() < 4 {
     return None
   }
@@ -674,264 +663,6 @@ pub fn open_os_rig_grants_store(data_dir : String, sep : String = "/") -> statio
       }
     },
   }
-}
-
-/// Read `<data>/rig/grants.json` with fail-closed error handling, strict JSON validation,
-/// and per-workspace revocation-preserving one-way migration via `station_rig::RigGrantsStore`.
-pub fn resolve_and_read_rig_grants(
-  data_dir : String,
-  sep : String,
-  read_fn : (String) -> RigGrantsReadOutcome,
-  write_fn : (String, Bytes) -> Result[Unit, String],
-  remove_fn : (String) -> Result[Unit, String],
-  mtime_fn : (String) -> Option[Int64],
-  migrate : Bool = true,
-) -> Result[Option[String], String] {
-  let store = station_rig::RigGrantsStore::{
-    canonical_path: rig_grants_file_path(data_dir, sep=sep),
-    legacy_path: legacy_rig_grants_file_path(data_dir, sep=sep),
-    read_fn: fn(p : String) -> station_rig::RigGrantsReadOutcome {
-      match read_fn(p) {
-        RigGrantsReadOutcome::Missing => station_rig::RigGrantsReadOutcome::Missing
-        RigGrantsReadOutcome::Loaded(b) => station_rig::RigGrantsReadOutcome::Loaded(b)
-        RigGrantsReadOutcome::IoErr(m) => station_rig::RigGrantsReadOutcome::IoErr(m)
-      }
-    },
-    write_fn: write_fn,
-    remove_fn: remove_fn,
-    mtime_fn: mtime_fn,
-  }
-  store.load_and_migrate(migrate, station_rig::default_rig_crypto().lock_crypto)
-}
-
-/// Pure dependency-injected `WholeCore` constructor (zero OS or SQLite FFI references,
-/// suitable for standalone `pionc test` with injectable mutable clock & real `RemoteManager`).
-pub fn WholeCore::init_pre_handover_with_deps(
-  config : WholeCoreConfig,
-  drive_fs : station_screens::DriveFs,
-  thumb_port : Option[station_screens::ThumbPort],
-  job_fs : station_jobs::FsPort,
-  job_backend : station_jobs::ProcBackend,
-  rng : (Int) -> Result[Bytes, String],
-  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
-  clock_ms : () -> Int64,
-  held_rig : Bool = false,
-  config_fs : Option[station_ops::OpsFs] = None,
-) -> WholeCore {
-  let store = WholeStore::new_pre_handover_with_sep(config.data_dir, "/")
-  let agents_cfg = WholeAgentsConfig::{
-    data_dir: config.data_dir,
-    assets_dir: config.assets_dir,
-    runner_bin: config.runner_bin,
-    mcp_port: config.mcp_port,
-    home_ws: config.home_workspace,
-  }
-  let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
-  let eff_cfg_fs = match config_fs {
-    Some(f) => f
-    None => station_ops::MemFs::new().ops()
-  }
-  let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
-    Ok(c) => {
-      bind_config_file_disabled_runtimes(c, agents)
-      (Some(c), None)
-    }
-    Err(e) => (None, Some(e))
-  }
-  let remote = station_jobs::RemoteManager::new(
-    config.data_dir,
-    job_fs,
-    agents.jobs,
-    station_jobs::noop_remote_callbacks(),
-  )
-  agents.jobs.on_remote_changed = fn(j : station_jobs::JobRecord) -> Unit {
-    let _ = remote.on_job_event(j, clock_ms())
-  }
-  let auth_policy = PeerAuthPolicy::{
-    station_id: config.station_id,
-    station_build: config.station_build,
-    home_workspace: config.home_workspace,
-    allowed_workspaces: config.allowed_workspaces,
-    verify_fn: verify_fn,
-  }
-  let protected : Array[String] = [config.data_dir]
-  for i in 0..<config.drive_protected.length() {
-    let p = config.drive_protected[i]
-    if p.length() > 0 && p != config.data_dir {
-      protected.push(p)
-    }
-  }
-  let trash_root = if config.drive_roots.length() > 0 { config.drive_roots[0] } else { config.data_dir }
-  let drive = station_screens::Drive::new(
-    drive_fs,
-    config.drive_roots,
-    protected,
-    false,
-    trash_root,
-    station_screens::TrashKind::Freedesktop,
-  )
-  let screens = station_screens::ScreenHub::new()
-  let events = station_api::EventsHub::new(config.station_id, station_api::EventKeeps::default())
-  let api_host_stub = station_api::ApiHost::stub()
-  let di_overview_fn = fn(
-    viewer : station_api::Viewer,
-    lang : station_api::Lang,
-  ) -> Result[base_codec::Json, station_api::ApiError] {
-    let base_in = station_api::OverviewInput::minimal()
-    let input = station_api::OverviewInput::{
-      ..base_in,
-      cloud: Some(station_api::StatusCloudState::{
-        origin: None,
-        workspace: Some(viewer.workspace),
-        workspace_name: Some(viewer.workspace),
-        station: Some(config.station_id),
-        removed_at: None,
-      }),
-      reached: true,
-      disabled_runtimes: agents.disabled_runtimes,
-      drive_roots: config.drive_roots,
-    }
-    Ok(station_api::build_overview(input, viewer, lang))
-  }
-  let di_host = station_api::ApiHost::{
-    ..api_host_stub,
-    overview: di_overview_fn,
-    call: fn(
-      op : String,
-      req : station_api::ApiRequest,
-      params : Array[String],
-      body : base_codec::Json,
-    ) -> Result[base_codec::Json, station_api::ApiError] {
-      if op == "accounts.runtimes.put" {
-        return handle_accounts_runtimes_put_with(
-          agents,
-          cfg_opt,
-          cfg_err,
-          body,
-          req.viewer,
-          req.lang,
-          di_overview_fn,
-        )
-      }
-      if op == "hub.session.create" {
-        return handle_hub_session_create_with(
-          agents,
-          body,
-          req,
-          clock_ms(),
-          fn(
-            key : String,
-            _connect : String,
-            _title : Option[String],
-            _runtime : String,
-            _profile : String,
-            _model : Option[String],
-            _workspace_dir : String,
-          ) -> Result[(String, Int64), String] {
-            Ok((key, 1L))
-          },
-        )
-      }
-      (api_host_stub.call)(op, req, params, body)
-    },
-  }
-  let api = WholeApi::new_with_ports(
-    auth_policy,
-    drive,
-    config.drive_roots,
-    thumb_port,
-    screens,
-    events,
-    station_api::SeenStore::empty(),
-    di_host,
-  )
-  agents.on_thread_entry = Some(fn(ws : String, tid : Int64, entry_j : base_codec::Json, ts_ms : Int64) -> Unit {
-    emit_thread_message_sse(api.events, ws, tid, entry_j, ts_ms)
-  })
-  agents.on_thread_change = Some(fn(ws : String, tid : Int64, closed_n : Option[Int64], ts_ms : Int64) -> Unit {
-    emit_thread_change_sse(api.events, ws, tid, closed_n, ts_ms)
-  })
-  agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {
-    api.events.overview_changed("jobs")
-  }
-  let rig = build_rig_for_core(
-    config,
-    remote,
-    clock_ms,
-    verify_fn,
-    fn() -> Option[String] { None },
-    fn(_s : String) -> Result[Unit, String] { Ok(()) },
-    config.data_dir + "/rig-commands.jsonl",
-    station_rig::MemLogFs::new().backend(),
-    held_rig,
-  )
-  let updates = station_drivers::RuntimeUpdatesManager::new()
-  let waiting_tracker = station_api::WaitingTracker::new(build_empty_waiting_store_port())
-  api.waiting_tracker_factory = Some(fn(_ws : String) -> station_api::WaitingTracker {
-    station_api::WaitingTracker::new(build_empty_waiting_store_port())
-  })
-  WholeCore::{
-    config: config,
-    config_file: cfg_opt,
-    store: store,
-    agents: agents,
-    api: api,
-    remote: remote,
-    rig: rig,
-    updates: updates,
-    waiting_tracker: waiting_tracker,
-    load_sampler: None,
-    devices_list_override: None,
-    clock_ms: clock_ms,
-    started_at_ms: clock_ms(),
-    ready: false,
-    shut_down: false,
-    manage_jobs: true,
-    on_read_only_handover_change: None,
-    pending_job_notices: [],
-    job_notify_ready: [false],
-    rig_can_migrate: [true],
-    rig_load_failed: [false],
-    sep: "/",
-  }
-}
-
-/// Clean shutdown when `store` was never opened (no SQLite FFI call).
-pub fn WholeCore::shutdown_pre_handover(self : WholeCore) -> Unit {
-  if self.shut_down {
-    return
-  }
-  self.shut_down = true
-  self.ready = false
-  self.job_notify_ready[0] = false
-  while self.pending_job_notices.length() > 0 {
-    let _ = self.pending_job_notices.pop()
-  }
-  self.set_read_only_handover(true)
-  match self.config_file {
-    Some(cfg_file) => cfg_file.unwatch()
-    None => ()
-  }
-  self.rig.close()
-  self.agents.jobs.on_notify = fn(_s : String, _t : String) -> Unit {}
-  self.agents.jobs.on_remote_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
-  self.agents.jobs.on_job_changed = fn(_j : station_jobs::JobRecord) -> Unit {}
-  self.agents.on_thread_entry = None
-  self.agents.on_thread_change = None
-  self.agents.on_external_post = None
-  self.agents.on_external_post_async = None
-  self.agents.on_platform_download = None
-  self.agents.on_resolve_slack_connect = None
-  self.agents.on_slack_api = None
-  self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
-  self.agents.profiles_json_fn = None
-  self.agents.chat_link_fn = None
-  self.agents.session_history_fn = None
-  self.remote.callbacks = station_jobs::noop_remote_callbacks()
-  self.remote.can_start = None
-  self.agents.clear_runtime_state_on_shutdown()
-  self.store.close_pre_handover()
 }
 
 /// Production `WholeCore` initializer in pre-handover stage:
@@ -1230,7 +961,7 @@ pub fn bind_config_file_disabled_runtimes(cfg : station_ops::ConfigFile, agents 
 }
 
 fn parse_sys_stat_meta(raw : String) -> station_ops::FileMeta {
-  let parts = split_pipe_fields(raw)
+  let parts = station_common::split_by_byte(raw, 124)
   let kind = if parts.length() >= 1 { parts[0] } else { "file" }
   let size = if parts.length() >= 2 { parse_i64_dec(parts[1]) } else { 0L }
   let mtime = if parts.length() >= 3 { parse_i64_dec(parts[2]) } else { 0L }
@@ -1482,7 +1213,7 @@ pub fn WholeCore::handle_peer_rpc(
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
 
   // MixedRig isolation boundary: rig workspaces can NEVER invoke full-station RPCs.
-  if contains_ws(self.config.rig_workspaces, workspace) {
+  if str_arr_contains(self.config.rig_workspaces, workspace) {
     if !station_rig::is_rig_allowed(method) {
       return Err("method not allowed for rig workspace: " + method)
     }
@@ -1503,10 +1234,7 @@ pub fn WholeCore::handle_peer_rpc(
       Err(refusal) => return Err(station_rig::refusal_code_str(refusal.code) + ": " + refusal.message)
     }
     // Real `RemoteManager` execution for rig RPCs (wire-aligned with `rig_helpers.pion` & `remote.ts`):
-    let session = match form_param_str(params, "session") {
-      Some(s) => s
-      None => ""
-    }
+    let session = form_param_str(params, "session").unwrap_or("")
     if method == "task.list" {
       let tasks = self.remote.list_scoped(workspace, peer_station, session)
       let arr : Array[form::Json] = []
@@ -1641,7 +1369,7 @@ pub fn WholeCore::handle_peer_rpc(
   }
 
   // Full-station workspace RPCs.
-  if !contains_ws(self.config.allowed_workspaces, workspace) {
+  if !str_arr_contains(self.config.allowed_workspaces, workspace) {
     return Err("workspace not authorized: " + workspace)
   }
   if method == "describe" {
@@ -1671,37 +1399,6 @@ pub fn WholeCore::handle_peer_http(
   self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.api.handle_authenticated_api(self.store, self.agents, peer, method, path, headers, body, eff_now, later_to=later_to)
-}
-
-/// Pure DI `/mcp` HTTP dispatcher with unified `ready` / `shut_down` 503 gate (no SQLite FFI).
-pub fn WholeCore::handle_mcp_http_with_handlers(
-  self : WholeCore,
-  method : String,
-  path : String,
-  host_header : Option[String],
-  origin_header : Option[String],
-  authorization : Option[String],
-  body : String,
-  handlers : station_tools::DomainHandlers,
-) -> McpHttpResponse {
-  if self.shut_down || !self.ready {
-    return McpHttpResponse::{
-      status: 503,
-      content_type: "application/json",
-      body: base_codec::json_stringify(
-        base_codec::json_obj([("error", base_codec::json_str("station is not ready for MCP requests"))]),
-      ),
-    }
-  }
-  self.agents.handle_mcp_http_with_handlers(
-    method,
-    path,
-    host_header,
-    origin_header,
-    authorization,
-    body,
-    handlers,
-  )
 }
 
 /// Dispatch a local `/mcp` HTTP request via `WholeAgents`, optionally deferring
@@ -1753,37 +1450,6 @@ pub fn WholeCore::handle_mcp_http_or_defer(
   )
 }
 
-/// Dispatch a local `/mcp` HTTP request via `WholeAgents`.
-/// Refuses requests with HTTP 503 until `open_after_predecessor_gone` completes cleanly (`self.ready`).
-pub fn WholeCore::handle_mcp_http(
-  self : WholeCore,
-  method : String,
-  path : String,
-  host_header : Option[String],
-  origin_header : Option[String],
-  authorization : Option[String],
-  body : String,
-  now_ms : Int64,
-) -> McpHttpResponse {
-  match self.handle_mcp_http_or_defer(
-    method,
-    path,
-    host_header,
-    origin_header,
-    authorization,
-    body,
-    now_ms,
-    [],
-  ) {
-    McpHttpOrDefer::Immediate(r) => r
-    McpHttpOrDefer::DeferredCall(_, _, _, _, _) => McpHttpResponse::{
-      status: 500,
-      content_type: "application/json",
-      body: "{\"error\":\"unexpected deferred call\"}",
-    }
-  }
-}
-
 /// Periodic maintenance tick driven by `daemon_core`'s event loop (never spawns background timers).
 pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   if self.shut_down {
@@ -1829,44 +1495,6 @@ pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
   )
 }
 
-/// Export a complete handover snapshot (all idempotency `kept_sends` without row cap, active
-/// sessions, active jobs, active unexpired vault grant IDs, handed stations).
-pub fn WholeCore::export_handover(
-  self : WholeCore,
-  now_ms : Int64,
-) -> Result[WholeHandoverSnapshot, String] {
-  self.agents.read_only_handover = self.api.read_only_handover
-  let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
-  let _ = match self.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let _ = self.store.flush_host_workload(eff_now)
-  let _ = self.api.events.flush_workload(eff_now, force=true)
-  let handed_stations = match self.store.handed_stations() {
-    Ok(hs) => hs
-    Err(e) => return Err(e)
-  }
-  // Export ALL `POST /threads/:id/messages` slots directly from `AdminApi` (no 10,000-row cap!).
-  let kept_sends = self.api.admin.kept_sends_identity()
-  let session_snaps = self.agents.export_session_snapshots()
-  let jobs_list = self.agents.jobs.list()
-  let active_job_ids : Array[String] = []
-  for i in 0..<jobs_list.length() {
-    active_job_ids.push(jobs_list[i].id)
-  }
-  let active_vault_ids = self.store.active_vault_grant_ids_at(eff_now / 1000L)
-  Ok(WholeHandoverSnapshot::{
-    version: HANDOVER_SNAPSHOT_VERSION,
-    exported_at: eff_now,
-    kept_sends: kept_sends,
-    session_snapshots: session_snaps,
-    active_job_ids: active_job_ids,
-    active_vault_grant_ids: active_vault_ids,
-    handed_station_ids: handed_stations,
-  })
-}
-
 /// Clean shutdown: close rig, clear all in-memory actors/tokens/jobs, flush & close SQLite.
 /// Guarantees `active_object_count() == 0` upon return.
 pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
@@ -1896,7 +1524,6 @@ pub fn WholeCore::shutdown(self : WholeCore) -> Unit {
   self.agents.on_resolve_slack_connect = None
   self.agents.on_slack_api = None
   self.agents.on_feishu_api = None
-  self.agents.comma_memory_managed_fn = None
   self.agents.profiles_json_fn = None
   self.agents.chat_link_fn = None
   self.agents.session_history_fn = None

@@ -1,0 +1,844 @@
+// `SessionsHostPhase`, `CodexSharedHost`, and `WholeSessionsHostBridge` state & status.
+
+import "base_codec"
+import "station_common"
+import "nodepath"
+import "station_jobs"
+import "station_pool"
+import "station_sessions_host"
+import "station_sys"
+
+/// Profile-scoped shared `codex app-server` host (1:1 with Node `codex.ts` `Host`, keyed by `host_key = profile_id`).
+/// Multiple sessions with different `cwd`s share one `HostedProcess` and one monotonic JSON-RPC `next_id`.
+pub struct CodexSharedHost {
+  pub host_key : String
+  pub profile_id : String
+  pub runner_id : String
+  pub socket : String
+  pub signature : String
+  pub proc_n : Int
+  pub pid : Int
+  pub runner_pid : Int
+  pub pgid : Int
+  pub started_at_ms : Int64
+  pub runner_os_start_ms : Option[Int64]
+  pub child_os_start_ms : Option[Int64]
+  pub pgid_os_start_ms : Option[Int64]
+  /// As `RegisteredRunnerMeta::created_by_self`: spawned by this station with its birth taken at spawn.
+  pub created_by_self : Bool
+  pub mut next_id : Int
+  pub mut ready : Bool
+  pub mut draining : Bool
+  /// Earliest output offset a crash must read again (`codex.ts` `keptFrom`): `min(turn_from, read_to)`, never past a
+  /// batch whose threads were not all delivered.
+  pub mut keep : Int64
+  /// Where the last fully delivered batch ended (`codex.ts` `readTo`).
+  pub mut read_to : Int64
+  /// Where each thread's running turn began in the output (`codex.ts` `turnFrom`), from the worker's `turnStarted`
+  /// events; removed at `turnEnded` or when the thread is let go of.
+  pub turn_from : Map[String, Int64]
+  pub mut init_rpc_id : String
+  pub mut init_state : HandshakeState
+  pub init_waiters : Array[(Result[Unit, String]) -> Unit]
+  pub mounted_generations : Map[Int, Bool]
+  pub threads : Map[String, CodexThreadEntry]
+  pub threads_by_actor : Map[String, String]
+  pub pending_thread_opens : Map[String, (String, (Result[String, String]) -> Unit)]
+  pub pending_turn_starts : Map[String, String]
+}
+
+pub fn CodexSharedHost::alloc_next_id(self : CodexSharedHost) -> Int {
+  let id = self.next_id
+  self.next_id = self.next_id + 1
+  id
+}
+
+/// Most of one long turn's output a runner holds for reading again after a crash, and where such a turn is read again
+/// from before its end (`codex.ts` `KEPT_MOST` / `KEPT_AFTER`).
+pub let CODEX_KEPT_MOST : Int64 = 268435456L
+pub let CODEX_KEPT_AFTER : Int64 = 67108864L
+
+/// Recompute the crash-reread boundary once everything up to `to` was delivered (`codex.ts` `reckon`):
+/// `keep = min(turn_from, read_to)`, bounded to `CODEX_KEPT_MOST` behind the end. Returns whether `keep` moved.
+/// Callers advance it only after every thread of a batch was routed, so `keep` never passes undelivered events.
+pub fn CodexSharedHost::reckon(self : CodexSharedHost, to : Int64) -> Bool {
+  if to > self.read_to {
+    self.read_to = to
+  }
+  let mut at = self.read_to
+  let ks = self.turn_from.keys()
+  for i in 0..<ks.length() {
+    match self.turn_from.get(ks[i]) {
+      Some(from) if from < at => at = from
+      _ => ()
+    }
+  }
+  if self.read_to - at > CODEX_KEPT_MOST {
+    at = self.read_to - CODEX_KEPT_AFTER
+    for i in 0..<ks.length() {
+      match self.turn_from.get(ks[i]) {
+        Some(from) if from < at => self.turn_from.set(ks[i], at)
+        _ => ()
+      }
+    }
+  }
+  if at == self.keep {
+    return false
+  }
+  self.keep = at
+  true
+}
+
+/// Track each thread's turn from the worker's authoritative per-thread events (`agents_codex.pion` puts a normal
+/// `turn/started` / `turn/completed` into `threads[i].events` as `parse_codex`'s `turnStarted {turnId}` and
+/// `turnEnded {outcome}`, each with the line's `from`/`to`; they never reach `lines`). A running turn's start is kept
+/// in `turn_from` until it ends, so the snapshot of a thread that finished its turn says `busy: false`, no `turnId`.
+/// Applied only after routing: a thread in `held` (its batch was refused by its actor) never lets go of its
+/// `turn_from` here, whatever its batch says (a `turnEnded` it did not deliver is not settled); it is pinned at the
+/// earliest of what it held and where this undelivered batch begins (`read_to`), so no other thread's `reckon`
+/// moves the shared `keep` past it. Only `forget_thread`, once the turn is settled on both sides, lets it go.
+pub fn CodexSharedHost::apply_thread_events(
+  self : CodexSharedHost,
+  threads : Array[base_codec::Json],
+  held : Array[String],
+) -> Unit {
+  for ti in 0..<threads.length() {
+    let th = threads[ti]
+    let tid = station_common::json_str_field(th, "thread").unwrap_or("")
+    if tid.length() == 0 {
+      continue
+    }
+    let entry = match self.threads.get(tid) {
+      Some(e) if !e.disposed => e
+      _ => continue
+    }
+    if held.contains(tid) {
+      let pin = match self.turn_from.get(tid) {
+        Some(from) if from < self.read_to => from
+        _ => self.read_to
+      }
+      self.turn_from.set(tid, pin)
+      continue
+    }
+    let events = match base_codec::json_get(th, "events") {
+      Some(base_codec::Json::Arr(a)) => a
+      _ => continue
+    }
+    for ei in 0..<events.length() {
+      let ev = events[ei]
+      let typ = station_common::json_str_field(ev, "type").unwrap_or("")
+      if typ == "turnStarted" {
+        entry.busy = true
+        let rtid = station_common::json_str_field(ev, "turnId").unwrap_or("")
+        if rtid.length() > 0 {
+          entry.runtime_turn_id = Some(rtid)
+        }
+        if !self.turn_from.contains(tid) {
+          let from = match base_codec::json_get(ev, "from") {
+            Some(base_codec::Json::Num(n, _)) => n.to_int64()
+            _ => self.read_to
+          }
+          self.turn_from.set(tid, from)
+        }
+      } else if typ == "turnEnded" {
+        entry.busy = false
+        entry.runtime_turn_id = None
+        let _ = self.turn_from.remove(tid)
+      }
+    }
+  }
+}
+
+/// What routing one worker batch's threads to their actors came to.
+pub struct CodexBatchRouting {
+  /// At least one thread's batch was handed to its actor (which acknowledges it).
+  pub routed_any : Bool
+  /// Threads whose actor channel refused the batch: they are let go of and their sessions recovered alone.
+  pub failed : Array[String]
+}
+
+/// Route each thread batch of `threads` to its live mounted thread via `route_fn(thread, batch, entry)`, collecting
+/// the threads whose delivery failed rather than stopping at the first.
+pub fn CodexSharedHost::route_thread_batches(
+  self : CodexSharedHost,
+  threads : Array[base_codec::Json],
+  route_fn : (String, Int, CodexThreadEntry) -> Bool,
+) -> CodexBatchRouting {
+  let failed : Array[String] = []
+  let mut routed_any = false
+  for ti in 0..<threads.length() {
+    let th = threads[ti]
+    match base_codec::json_get(th, "batch") {
+      Some(base_codec::Json::Num(bn, _)) => {
+        let tid = station_common::json_str_field(th, "thread").unwrap_or("")
+        match self.threads.get(tid) {
+          Some(entry) if !entry.disposed => {
+            if route_fn(tid, bn.to_int(), entry) {
+              routed_any = true
+            } else {
+              failed.push(tid)
+            }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  CodexBatchRouting::{ routed_any: routed_any, failed: failed }
+}
+
+/// Let go of one thread on this host: its entry disposed and unmapped, and its running turn's start no longer held
+/// in `keep` (`codex.ts` `forget`). Returns the entry that was mounted, if any.
+pub fn CodexSharedHost::forget_thread(self : CodexSharedHost, tid : String) -> Option[CodexThreadEntry] {
+  let _ = self.turn_from.remove(tid)
+  match self.threads.get(tid) {
+    Some(entry) => {
+      entry.disposed = true
+      entry.busy = false
+      entry.runtime_turn_id = None
+      let _ = self.mounted_generations.remove(entry.generation)
+      let _ = self.threads.remove(tid)
+      match self.threads_by_actor.get(entry.actor_key) {
+        Some(cur) if cur == tid => {
+          let _ = self.threads_by_actor.remove(entry.actor_key)
+        }
+        _ => ()
+      }
+      Some(entry)
+    }
+    None => None
+  }
+}
+
+/// Whether `actor_key` may mount `thread_id` on this host: refused when another live (not disposed) session already
+/// holds that thread, so a stale or duplicated snapshot never takes over someone else's routing.
+pub fn CodexSharedHost::thread_mount_conflict(
+  self : CodexSharedHost,
+  thread_id : String,
+  actor_key : String,
+) -> Option[String] {
+  if thread_id.length() == 0 {
+    return None
+  }
+  match self.threads.get(thread_id) {
+    Some(e) if !e.disposed && e.actor_key != actor_key => Some(
+      "codex thread " + thread_id + " is already mounted by session " + e.actor_key,
+    )
+    _ => None
+  }
+}
+
+/// Whether a handover snapshot's Codex host may serve the session whose DB launch policy allows `policy_profile`.
+/// The host key is the profile (`codex.ts` `hostKey`), so a non-empty snapshot `host.key` or `profile` that differs
+/// from the policy-derived one is refused: the session is degraded alone rather than mounted on another account's host.
+pub fn codex_snapshot_profile_conflict(
+  snap_host_key : String,
+  snap_profile : String,
+  policy_profile : String,
+) -> Option[String] {
+  if snap_host_key.length() > 0 && snap_host_key != policy_profile {
+    return Some("snapshot host.key " + snap_host_key + " differs from launch policy profile " + policy_profile)
+  }
+  if snap_profile.length() > 0 && snap_profile != policy_profile {
+    return Some("snapshot profile " + snap_profile + " differs from launch policy profile " + policy_profile)
+  }
+  None
+}
+
+/// One recovering session's two confirmations, shared by cold recovery and hot takeover: the worker's `attached`
+/// (or a socket failure) and the actor's adopt answer. The session counts toward `Ready` only once both arrived; any
+/// failure first degrades it alone (`cutOffByRestart`).
+pub struct SessionRecoverySlot {
+  pub key : String
+  pub mut attach_done : Bool
+  pub mut attach_err : Option[String]
+  pub mut actor_done : Bool
+  pub mut actor_err : Option[String]
+  pub mut settled : Bool
+}
+
+pub fn SessionRecoverySlot::new(key : String) -> SessionRecoverySlot {
+  SessionRecoverySlot::{
+    key: key,
+    attach_done: false,
+    attach_err: None,
+    actor_done: false,
+    actor_err: None,
+    settled: false,
+  }
+}
+
+/// Record the socket side. Returns true when this completes the slot.
+pub fn SessionRecoverySlot::mark_attach(self : SessionRecoverySlot, res : Result[Unit, String]) -> Bool {
+  if self.attach_done {
+    return false
+  }
+  self.attach_done = true
+  match res {
+    Ok(_) => ()
+    Err(e) => self.attach_err = Some(e)
+  }
+  self.complete_now()
+}
+
+/// Record the actor side. Returns true when this completes the slot.
+pub fn SessionRecoverySlot::mark_actor(self : SessionRecoverySlot, res : Result[Unit, String]) -> Bool {
+  if self.actor_done {
+    return false
+  }
+  self.actor_done = true
+  match res {
+    Ok(_) => ()
+    Err(e) => self.actor_err = Some(e)
+  }
+  self.complete_now()
+}
+
+fn SessionRecoverySlot::complete_now(self : SessionRecoverySlot) -> Bool {
+  if self.settled || !self.attach_done || !self.actor_done {
+    return false
+  }
+  self.settled = true
+  true
+}
+
+/// The first failure of either side, if any (the session is then degraded before it counts toward `Ready`).
+pub fn SessionRecoverySlot::failure(self : SessionRecoverySlot) -> Option[String] {
+  match self.attach_err {
+    Some(e) => Some("runner socket: " + e)
+    None => match self.actor_err {
+      Some(e) => Some("actor adopt: " + e)
+      None => None
+    }
+  }
+}
+
+/// Tracks a `#jobs` child process spawned via `station_sys::proc_spawn` in `EventDomain::SessionsJobs`.
+struct HostedJobProc {
+  job_id : String
+  ev_id : Int64
+  pgid : Int
+  started_at_ms : Int64
+  log_path : String
+  child : station_sys::ChildProcess
+  /// Output comes through pipes the station appends to `log_path` (Windows `cmd.exe`) rather than
+  /// the job's own shell appending to it (`station_jobs::lasting_job_args`).
+  piped : Bool
+  mut stdout_eof : Bool
+  mut stderr_eof : Bool
+  /// `(exit code, ran ms, drain deadline mono ms)` once the leader's `ProcExit` came. The code is
+  /// `None` when a signal ended the leader (Node `child.once("exit")` gives `null`).
+  mut exited : Option[(Option[Int], Int64, Int64)]
+}
+
+/// How long a piped job's pipes may stay open after its leader exited. A process the leader left
+/// behind can hold the write ends (Windows `bInheritHandles`), and the EOFs then never come.
+let HOSTED_JOB_DRAIN_MS : Int64 = 2000L
+
+/// Takes one `station_sys` event of a hosted job and answers its `(exit code, ran ms)` once the job is
+/// over: its leader exited and, when piped, both pipes reached EOF. The pipe reader and the waiter are
+/// separate threads, so `ProcExit` can come before the last `ProcStdout`. To end the job on `ProcExit`
+/// alone closes the handle and drops that output, and the job then reads as `exited` with a log that
+/// misses it. `hosted_job_drain_expired` ends a piped job whose EOFs do not come.
+fn hosted_job_step(
+  jp : HostedJobProc,
+  sev : station_sys::SysEvent,
+  wall_ms : Int64,
+  mono_ms : Int64,
+  append : (String, Bytes) -> Bool,
+) -> Option[(Option[Int], Int64)] {
+  match sev {
+    station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
+      if b.length() > 0 && jp.log_path.length() > 0 {
+        let _ = append(jp.log_path, b)
+      }
+    }
+    station_sys::SysEvent::ProcStdoutEof => jp.stdout_eof = true
+    station_sys::SysEvent::ProcStderrEof => jp.stderr_eof = true
+    station_sys::SysEvent::ProcExit(es) => {
+      if jp.exited is None {
+        let code = if es.signal != 0 { None } else { Some(es.code) }
+        jp.exited = Some((code, wall_ms - jp.started_at_ms, mono_ms + HOSTED_JOB_DRAIN_MS))
+      }
+    }
+    _ => ()
+  }
+  match jp.exited {
+    Some((code, ran_ms, _)) => if !jp.piped || (jp.stdout_eof && jp.stderr_eof) { Some((code, ran_ms)) } else { None }
+    None => None
+  }
+}
+
+/// Answers a piped job's `(exit code, ran ms)` once its leader exited and `HOSTED_JOB_DRAIN_MS`
+/// passed without both EOFs, so a job is never left `running` by a pipe a descendant holds open.
+fn hosted_job_drain_expired(jp : HostedJobProc, mono_ms : Int64) -> Option[(Option[Int], Int64)] {
+  match jp.exited {
+    Some((code, ran_ms, deadline)) => if jp.piped && mono_ms >= deadline { Some((code, ran_ms)) } else { None }
+    None => None
+  }
+}
+
+/// A job an earlier station started and this one follows (`node.follow`): its leader's pgid and when
+/// it started (wall ms), for its `ran ms`.
+struct FollowedJob {
+  pgid : Int
+  started_at_ms : Int64
+  /// The leader's OS start time when known, so a reused pid never reads as the leader alive.
+  leader_start_ms : Option[Int64]
+}
+
+/// How often followed jobs are looked at (`station/src/jobs/jobs.ts` `FOLLOW_LOOK_MS`): the end of a
+/// leader that is not this station's child has no event.
+let FOLLOWED_JOB_LOOK_MS : Int64 = 1000L
+
+/// Whether a followed job's leader still runs: its pid answers and, when both start times are known,
+/// it started within `station_jobs::STILL_OURS_TOLERANCE_MS` of the leader's (no reused pid).
+fn followed_leader_alive(fj : FollowedJob, esrch : Bool, os_start_ms : Option[Int64]) -> Bool {
+  if esrch {
+    return false
+  }
+  match (fj.leader_start_ms, os_start_ms) {
+    (Some(want), Some(got)) => {
+      let diff = if got >= want { got - want } else { want - got }
+      diff < station_jobs::STILL_OURS_TOLERANCE_MS
+    }
+    _ => true
+  }
+}
+
+/// Whether a followed job is over (`station/src/jobs/jobs.ts` `leaderGone` then `readExitFile`):
+/// `Some(code)` once its shell wrote the exit file, or once its leader is gone (the file read again,
+/// as the shell writes it just before the leader exits). `None` while it runs.
+fn followed_job_end(read_exit : () -> Option[Int], leader_alive : () -> Bool) -> Option[Option[Int]] {
+  match read_exit() {
+    Some(code) => return Some(Some(code))
+    None => ()
+  }
+  if leader_alive() {
+    return None
+  }
+  Some(read_exit())
+}
+
+struct PendingJobExit {
+  job_id : String
+  pgid : Int
+  code : Option[Int]
+  ran_ms : Int64
+}
+
+/// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `InProcessSessionsTransport`,
+/// `LiveFsWatchHub`, async startup/handover state machine, bulk-pool hooks, and active tables.
+pub struct WholeSessionsHostBridge {
+  pub enabled : Bool
+  pub data_dir : String
+  pub sep : String
+  pub os : String
+  pub self_pid : Int
+  pub landing_root : String
+  pub mut phase : SessionsHostPhase
+  pub mut transport : Option[station_sessions_host::InProcessSessionsTransport]
+  pub mut live_watch_hub : Option[station_sessions_host::LiveFsWatchHub]
+  pub mut bundle : Option[station_sessions_host::SessionsHostBundle]
+  pub mut worker_ready : Bool
+  pub mut started : Bool
+  pub mut db_writes_blocked : Bool
+  pub mut fail_stopped : Bool
+  pub mut shutting_down : Bool
+  pub mut handover_freezing : Bool
+  // Async startup / adopt state
+  mut alive_legacy_runners : Int
+  mut remote_start_done : Bool
+  mut adopt_expected : Int
+  mut adopt_ok : Int
+  mut adopt_err : Int
+  mut adopt_is_legacy : Bool
+  mut adopt_deadline_ms : Int64
+  mut adopt_file_stamp : Option[String]
+  mut adopt_claimed_rel : Option[String]
+  mut adopt_superseded_dead_claims : Array[String]
+  // Async handover state
+  mut ho_pending : Int
+  mut ho_snapshots : Array[base_codec::Json]
+  ho_frozen_agents : Map[Int, base_codec::Json]
+  /// Processes whose reading this handover froze: thawed again whenever it stops short of writing its snapshot.
+  mut ho_frozen_procs : Array[Int]
+  /// The launcher already moved the entrances to the next station (its `handover` comes only then), so a handover
+  /// that cannot be written retires this one (`FailedRetire`) instead of serving on (`AbortedKeepServing`).
+  mut ho_retiring : Bool
+  /// Set just before the first `actor_snapshot` of a handover: taking a snapshot closes that actor in the worker,
+  /// so from then on no abort can thaw back into serving (`classify_handover_abort` retires instead).
+  pub mut ho_actors_closed : Bool
+  mut ho_encoded_json : Option[String]
+  mut ho_failed_err : Option[String]
+  mut ho_deadline_ms : Int64
+  // Active runtime tables
+  actors_by_key : Map[String, station_sessions_host::ActorShell]
+  mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
+  job_procs_by_ev : Map[Int64, HostedJobProc]
+  job_procs_by_id : Map[String, HostedJobProc]
+  /// Jobs an earlier station started, followed to their end (`node.follow`).
+  followed_jobs : Map[String, FollowedJob]
+  /// Hosted job exits that occurred while `bundle` was detached (`None`); flushed once `bundle` attaches.
+  pending_job_exits : Array[PendingJobExit]
+  mut followed_looked_ms : Int64
+  mut next_job_ev_local : Int64
+  pending_runner_spawns : Map[Int64, PendingHostedRunnerSpawn]
+  pending_handshakes : Map[Int, PendingHandshake]
+  pending_handshake_cancels : Map[Int, (String, Int, (String) -> Unit)]
+  /// A stopped turn's process ending, by open generation (`own-process.ts` `#armStop` / `kill`): the `STOP_GRACE_MS`
+  /// deadline of a first stop, then the `KILL_GRACE_MS` between `TERM` and `KILL`.
+  pending_stop_kills : Map[Int, PendingHandshake]
+  /// Async teardown state for live hosted runners (`mb-agents.ts` `kill` + `own-process.ts` `dispose`), keyed by
+  /// `HostedProcess.n`. Keeps `runner_id` claimed until `exit` -> `done` -> `ended`/`closed` (or bounded grace).
+  active_disposes : Map[Int, RunnerDispose]
+  /// Bounded `TERM` -> `KILL` -> `done` -> `ended` deadlines for `active_disposes`, keyed by `HostedProcess.n`.
+  pending_dispose_timers : Map[Int, DisposeTimer]
+  registered_runners : Map[String, RegisteredRunnerMeta]
+  /// Profile-scoped shared Codex hosts (`host_key = profile_id`), 1:1 with Node `codex.ts`.
+  codex_hosts : Map[String, CodexSharedHost]
+  /// Draining shared Codex hosts (keyed by `runner_id`).
+  codex_draining_hosts : Map[String, CodexSharedHost]
+  /// Reverse map `actor_key -> (host_key, is_draining, runner_id)` for fast Codex handover export & lookup.
+  codex_actor_host : Map[String, (String, Bool, String)]
+  /// Single-flight in-flight creation of a profile's shared Codex host by a normal `node.open` (keyed by
+  /// `profile_id`): a second open of the same profile waits here for the one spawn instead of picking the same
+  /// runner name or starting a second app-server.
+  codex_host_spawning : Map[String, Array[CodexSpawnWaiter]]
+  /// Sessions whose recovery and its `cutOffByRestart` both failed (`skey -> reason`): SQLite may still hold their
+  /// open turn, so nothing new is opened or delivered for them until a repeated `cutOffByRestart` succeeds.
+  pub recovery_quarantined : Map[String, String]
+  /// Quarantined sessions with a repair `cutOffByRestart` in flight (one at a time per session).
+  recovery_repairing : Map[String, Bool]
+  /// Ends a session's open turn and clears `running` in one SQLite transaction (a Codex thread whose events its
+  /// actor channel refused); wired to the primary store once the worker launches, fail-closed (`Err`) before.
+  pub mut end_undelivered_turn : (String) -> Result[Int, String]
+  /// Reads back whether a session's turns are all ended and `running = 0` in SQLite (a quarantine is lifted only
+  /// then); fail-closed (`Err`) before the worker launches.
+  pub mut turn_settled : (String) -> Result[Bool, String]
+  /// The most of a claimed `handover.json` read before it is set aside as `.oversized` (`HANDOVER_MAX_BYTES`).
+  pub mut handover_max_bytes : Int64
+  claimed_runner_ids : Map[String, Bool]
+  mut next_open_generation : Int
+  codex_open_generations : Map[String, Int]
+  mut next_runner_spawn_local : Int64
+  told_callbacks : Map[Int, () -> Unit]
+  mut next_told_id : Int
+  mut bulk_submit_fn : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]]
+  mut bulk_forget_fn : Option[(Int64) -> Unit]
+  pub mut handover_written : Bool
+  /// Where what the bridge does on its own (not in answer to a call) is logged: the daemon's log once started.
+  pub mut log_sink : (String) -> Unit
+  pub mut legacy_migration_cut_offs : Int
+  pub mut unlink_failures : Int
+  pub mut kicked_counts : Map[String, Int]
+  remote_seen_at : Map[String, Int64]
+  remote_task_lanes : Map[String, Array[() -> Unit]]
+  /// Uncollected mirrored tasks with `back` artifacts: `(ws\0peer\0session\0key) -> mirror_name`.
+  remote_uncollected_mirrors : Map[String, String]
+}
+
+pub fn WholeSessionsHostBridge::new(
+  data_dir : String,
+  sep : String,
+  os : String,
+  self_pid : Int,
+) -> WholeSessionsHostBridge {
+  let landing_root = nodepath::join(sep, [data_dir, "run", "landing"])
+  WholeSessionsHostBridge::{
+    enabled: true,
+    data_dir: data_dir,
+    sep: sep,
+    os: os,
+    self_pid: self_pid,
+    landing_root: landing_root,
+    phase: SessionsHostPhase::Off,
+    transport: None,
+    live_watch_hub: None,
+    bundle: None,
+    worker_ready: false,
+    started: false,
+    db_writes_blocked: false,
+    fail_stopped: false,
+    shutting_down: false,
+    handover_freezing: false,
+    alive_legacy_runners: 0,
+    remote_start_done: false,
+    adopt_expected: 0,
+    adopt_ok: 0,
+    adopt_err: 0,
+    adopt_is_legacy: false,
+    adopt_deadline_ms: 0L,
+    adopt_file_stamp: None,
+    adopt_claimed_rel: None,
+    adopt_superseded_dead_claims: [],
+    ho_pending: 0,
+    ho_snapshots: [],
+    ho_frozen_agents: Map::new(),
+    ho_frozen_procs: [],
+    ho_retiring: true,
+    ho_actors_closed: false,
+    ho_encoded_json: None,
+    ho_failed_err: None,
+    ho_deadline_ms: 0L,
+    actors_by_key: Map::new(),
+    mcp_state_writes_by_conn: Map::new(),
+    job_procs_by_ev: Map::new(),
+    job_procs_by_id: Map::new(),
+    followed_jobs: Map::new(),
+    pending_job_exits: [],
+    followed_looked_ms: 0L,
+    next_job_ev_local: 1L,
+    pending_runner_spawns: Map::new(),
+    pending_handshakes: Map::new(),
+    pending_handshake_cancels: Map::new(),
+    pending_stop_kills: Map::new(),
+    active_disposes: Map::new(),
+    pending_dispose_timers: Map::new(),
+    registered_runners: Map::new(),
+    codex_hosts: Map::new(),
+    codex_draining_hosts: Map::new(),
+    codex_actor_host: Map::new(),
+    codex_host_spawning: Map::new(),
+    recovery_quarantined: Map::new(),
+    recovery_repairing: Map::new(),
+    end_undelivered_turn: fn(_k : String) -> Result[Int, String] { Err("store not wired") },
+    turn_settled: fn(_k : String) -> Result[Bool, String] { Err("store not wired") },
+    handover_max_bytes: station_sessions_host::HANDOVER_MAX_BYTES,
+    claimed_runner_ids: Map::new(),
+    next_open_generation: 0,
+    codex_open_generations: Map::new(),
+    next_runner_spawn_local: 100L,
+    told_callbacks: Map::new(),
+    next_told_id: 0,
+    bulk_submit_fn: None,
+    bulk_forget_fn: None,
+    handover_written: false,
+    log_sink: fn(_m : String) -> Unit { () },
+    legacy_migration_cut_offs: 0,
+    unlink_failures: 0,
+    kicked_counts: Map::new(),
+    remote_seen_at: Map::new(),
+    remote_task_lanes: Map::new(),
+    remote_uncollected_mirrors: Map::new(),
+  }
+}
+
+pub fn WholeSessionsHostBridge::set_bulk_submit(
+  self : WholeSessionsHostBridge,
+  submit : (String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64],
+  forget : (Int64) -> Unit,
+) -> Unit {
+  self.bulk_submit_fn = Some(submit)
+  self.bulk_forget_fn = Some(forget)
+}
+
+pub fn WholeSessionsHostBridge::clear_bulk_submit(self : WholeSessionsHostBridge) -> Unit {
+  self.bulk_submit_fn = None
+  self.bulk_forget_fn = None
+}
+
+pub fn WholeSessionsHostBridge::is_ready(self : WholeSessionsHostBridge) -> Bool {
+  match self.phase {
+    SessionsHostPhase::Ready => !self.fail_stopped
+    _ => false
+  }
+}
+
+pub fn WholeSessionsHostBridge::is_active(self : WholeSessionsHostBridge) -> Bool {
+  match self.phase {
+    SessionsHostPhase::Ready => !self.fail_stopped && !self.handover_freezing
+    _ => false
+  }
+}
+
+/// Whether any hosted agent runner is currently registered for `profile_id`.
+pub fn WholeSessionsHostBridge::is_session_busy(
+  self : WholeSessionsHostBridge,
+  session_key : String,
+) -> Bool {
+  match self.actors_by_key.get(session_key) {
+    Some(a) => a.current_turn_id() is Some(_)
+    None => false
+  }
+}
+
+pub fn WholeSessionsHostBridge::profile_active(self : WholeSessionsHostBridge, profile_id : String) -> Bool {
+  let keys = self.registered_runners.keys()
+  for i in 0..<keys.length() {
+    match self.registered_runners.get(keys[i]) {
+      Some(meta) if meta.profile_id == profile_id => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+fn phase_name(p : SessionsHostPhase) -> String {
+  match p {
+    SessionsHostPhase::Off => "off"
+    SessionsHostPhase::AdoptingHandover => "adopting_handover"
+    SessionsHostPhase::Ready => "ready"
+    SessionsHostPhase::HandoverDrainingSpawns => "handover_draining_spawns"
+    SessionsHostPhase::HandoverCollecting => "handover_collecting"
+    SessionsHostPhase::Stopped => "stopped"
+  }
+}
+
+/// JSON summary exposed under `GET /status` (`edge.sessionsHost`).
+pub fn WholeSessionsHostBridge::status_json(self : WholeSessionsHostBridge) -> base_codec::Json {
+  let active_watches = match self.live_watch_hub {
+    Some(hub) => hub.active_count()
+    None => 0
+  }
+  let active_jobs = match self.bundle {
+    Some(b) => b.jobs.running.keys().length()
+    None => 0
+  }
+  let db_epoch = match self.bundle {
+    Some(b) => b.actors.db_epoch
+    None => 0
+  }
+  let worker_ready = match self.transport {
+    Some(t) => t.started && !t.closed
+    None => self.worker_ready
+  }
+  let kick_fields : Array[(String, base_codec::Json)] = []
+  let kkeys = self.kicked_counts.keys()
+  for i in 0..<kkeys.length() {
+    let k = kkeys[i]
+    match self.kicked_counts.get(k) {
+      Some(cnt) => kick_fields.push((k, base_codec::json_int(cnt)))
+      None => ()
+    }
+  }
+  base_codec::json_obj([
+    ("enabled", base_codec::json_bool(self.enabled)),
+    ("phase", base_codec::json_str(phase_name(self.phase))),
+    ("started", base_codec::json_bool(self.started)),
+    ("workerReady", base_codec::json_bool(worker_ready)),
+    ("binary", base_codec::json_str("in-process")),
+    ("activeActors", base_codec::json_int(self.actors_by_key.keys().length())),
+    ("activeJobs", base_codec::json_int(active_jobs)),
+    ("activeWatches", base_codec::json_int(active_watches)),
+    ("dbEpoch", base_codec::json_int(db_epoch)),
+    ("landingRoot", base_codec::json_str(self.landing_root)),
+    ("legacyCutOffs", base_codec::json_int(self.legacy_migration_cut_offs)),
+    ("kickedCounts", base_codec::json_obj(kick_fields)),
+  ])
+}
+
+// ---------------------------------------------------------------------------
+// 4. Async Lifecycle State Machine & `WholeSessionsHostBridge`
+// ---------------------------------------------------------------------------
+
+let SESSIONS_APP_TOK_SHELL : Int = 5390
+
+pub enum SessionsHostPhase {
+  Off
+  AdoptingHandover
+  Ready
+  HandoverDrainingSpawns
+  HandoverCollecting
+  Stopped
+}
+
+/// Tracks an active `/mcp` HTTP connection waiting on `ActorsHost::actor_state_for_turn` (Invariant 6).
+struct PendingMcpStateWrite {
+  conn_id : Int
+  token : Int
+  rpc_id : base_codec::Json
+}
+
+/// Strict state machine for Codex / ACP cold-open protocol handshakes (`initialize` -> `thread/start` | `session/new` -> `ready`).
+/// Error branches transition to `Failed(reason)` (NEVER `Ready`) so late prompts fail fast.
+pub enum HandshakeState {
+  Ready
+  WaitInit
+  WaitOpen
+  WaitReady
+  Failed(String)
+}
+
+struct PendingHandshake {
+  deadline_ms : Int64
+  on_timeout : () -> Unit
+}
+
+/// Tracks an async `stillfail-runner` spawn initiated by `node.open` in `EventDomain::SessionsWorker`.
+/// One `node.open` waiting on the in-flight creation of its profile's shared Codex host, named by its actor and its
+/// positive open call ID so `node.cancelOpen` takes out exactly that open. The opener (the open that spawned) is
+/// listed too: its reply is told by the spawn itself, so `settle_codex_spawning` skips it; a cancel answers it here.
+pub struct CodexSpawnWaiter {
+  actor_key : String
+  call_id : Int
+  opener : Bool
+  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit
+}
+
+struct PendingHostedRunnerSpawn {
+  open_call_id : Int
+  actor_key : String
+  runtime_kind : station_drivers::RuntimeKind
+  runtime_str : String
+  profile_id : String
+  profile_home : String
+  cwd : String
+  model : Option[String]
+  effort : Option[String]
+  runtime_sid : String
+  instructions : String
+  handshake_params_json : Option[String]
+  opening_meta_json : Option[String]
+  rules_dir : Option[String]
+  hermes_home : Option[String]
+  resume_lost : Bool
+  retry_fresh : Option[(String) -> Unit]
+  runners_dir : String
+  runner_id : String
+  child : station_sys::ChildProcess
+  /// The runner's own PID and OS birth time as recorded the moment `proc_spawn` returned it: the only identity a
+  /// `NormalStop` may signal for a spawn that never reported ready (never re-read from its disk record).
+  spawned_pid : Int
+  spawned_os_start_ms : Option[Int64]
+  stdout_buf : StringBuilder
+  deadline_ms : Int64
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
+}
+
+/// Verified identity of a live `stillfail-runner` process owned by an actor (for safe handover reuse & stop).
+/// Records exact per-target OS birth timestamps so `NormalStop` and fast reuse never rely on a loose wall-clock window.
+pub struct RegisteredRunnerMeta {
+  pub proc_n : Int
+  pub runner_id : String
+  pub profile_id : String
+  pub runtime : String
+  pub cwd : String
+  pub pid : Int
+  pub runner_pid : Int
+  pub pgid : Int
+  pub started_at_ms : Int64
+  pub runner_os_start_ms : Option[Int64]
+  pub child_os_start_ms : Option[Int64]
+  pub pgid_os_start_ms : Option[Int64]
+  pub socket : String
+  /// This station spawned the runner (`proc_spawn`) and took `runner_os_start_ms` at that moment. A runner taken up
+  /// from disk or a handover (`false`) has no creation-time identity: `NormalStop` asks it to end its own agent
+  /// through its socket (`signal`), never signals a number.
+  pub created_by_self : Bool
+}
+
+/// Per-session thread mounted on a shared profile-scoped `CodexSharedHost` (1:1 with `codex.ts` `CodexSession`).
+pub struct CodexThreadEntry {
+  pub actor_key : String
+  pub actor_instance_id : Int
+  /// Strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the same
+  /// actor always yields a fresh generation so stale events from a closed open never pass the worker's `is_current`.
+  pub generation : Int
+  pub mut thread_id : String
+  pub mut runtime_turn_id : Option[String]
+  pub mut busy : Bool
+  pub mut live : base_codec::Json
+  pub mut disposed : Bool
+}

@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "packages/station_test_harness",
+  "packages/station_readops_harness",
 ]
 
 [workspace.dependencies]
@@ -59,6 +60,7 @@ builders_requested = { path = "../station/packages/builders_requested" }
 builders_search = { path = "../station/packages/builders_search" }
 builders_stateful = { path = "../station/packages/builders_stateful" }
 builders_usage = { path = "../station/packages/builders_usage" }
+builders_vault = { path = "../station/packages/builders_vault" }
 front_wire = { path = "../station/packages/front_wire" }
 transcript_io = { path = "../station/packages/transcript_io" }
 locate = { path = "../station/packages/locate" }
@@ -70,6 +72,8 @@ readops_chats = { path = "../station/packages/readops_chats" }
 readops_local = { path = "../station/packages/readops_local" }
 readops_usage = { path = "../station/packages/readops_usage" }
 readops_views = { path = "../station/packages/readops_views" }
+reader_data = { path = "../station/packages/reader_data" }
+reader_serve = { path = "../station/packages/reader_serve" }
 parse_claude = { path = "../station/packages/parse_claude" }
 parse_codex = { path = "../station/packages/parse_codex" }
 parse_acp = { path = "../station/packages/parse_acp" }

@@ -464,6 +464,7 @@ let kept_answers : String =
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s-elsewhere\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s-elsewhere\"}",{"open":[]}]
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s-h1\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s-h1\"}",{"open":[]}]
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s-k1\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s-k1\"}",{"open":[]}]
+  #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s-o1\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s-o1\"}",{"open":[]}]
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s-x\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s-x\"}",{"open":[]}]
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s1\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s1\"}",{"open":[]}]
   #|["chat.tabs","{\"kept\":null,\"agents\":[{\"session\":{\"key\":\"s2\"},\"jobs\":[]}],\"noChat\":false,\"session\":\"s2\"}",{"open":[]}]

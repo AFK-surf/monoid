@@ -1,0 +1,1090 @@
+// Shared Codex host acquisition, cancellation, quarantine repair, and adoption.
+
+import "base_codec"
+import "station_common"
+import "host_shim"
+import "sql_db"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+
+/// `acquire_existing_codex_host_with` over the real OS (exact OS birth time, socket, verified disk runners).
+pub fn WholeSessionsHostBridge::acquire_existing_codex_host(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  wanted_runner_id : String,
+  disk_runners_fn : () -> Array[station_drivers::RunnerInfo],
+  profile_ids : Array[String],
+  draining : Bool = false,
+  signature : String = "",
+  next_id : Int = 1,
+  ready : Bool = true,
+  keep : Int64 = 0L,
+) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
+  let self_pid = self.self_pid
+  self.acquire_existing_codex_host_with(
+    profile_id,
+    wanted_runner_id,
+    disk_runners_fn,
+    fn(h : CodexSharedHost) -> Bool { codex_host_alive_os(self_pid, h) },
+    fn(
+      disk : Array[station_drivers::RunnerInfo],
+      key : String,
+      wanted : String,
+      claimed : Map[String, Bool],
+    ) -> Option[station_drivers::RunnerInfo] {
+      select_best_codex_host_runner(disk, key, wanted, self_pid, claimed, profile_ids)
+    },
+    station_sys::proc_start_time_ms,
+    host_shim::wall_ms,
+    self_pgid=station_sys::getpgrp(),
+    draining=draining,
+    signature=signature,
+    next_id=next_id,
+    ready=ready,
+    keep=keep,
+    now_fn=Some(host_shim::now_ms),
+  )
+}
+
+/// The in-flight creation of `profile_id`'s shared host ended (`Ok`: it is registered; `Err`: spawn, ready or adopt
+/// failed, or it was cancelled): every open that waited on it is told, once.
+pub fn WholeSessionsHostBridge::settle_codex_spawning(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  res : Result[CodexSharedHost, station_sessions_host::RpcError],
+) -> Unit {
+  match self.codex_host_spawning.get(profile_id) {
+    Some(waiters) => {
+      let _ = self.codex_host_spawning.remove(profile_id)
+      for wi in 0..<waiters.length() {
+        if !waiters[wi].opener {
+          (waiters[wi].cb)(res)
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+/// `node.open` begins the one spawn of `profile_id`'s shared host: the opener is its first waiter (`reply` answers it
+/// only if it is cancelled before the spawn ends; otherwise the spawn's own end answers it).
+pub fn WholeSessionsHostBridge::begin_codex_spawn(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+) -> Unit {
+  self.codex_host_spawning.set(profile_id, [
+    CodexSpawnWaiter::{
+      actor_key,
+      call_id,
+      opener: true,
+      cb: fn(res : Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit {
+        match res {
+          Err(e) => reply(Err(e))
+          Ok(_) => ()
+        }
+      },
+    },
+  ])
+}
+
+/// `node.open` of `profile_id` while its shared host is being made: queue behind that one spawn. False when nothing
+/// is in flight (the caller acquires or spawns itself).
+pub fn WholeSessionsHostBridge::join_codex_spawn(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit,
+) -> Bool {
+  match self.codex_host_spawning.get(profile_id) {
+    Some(waiters) => {
+      waiters.push(CodexSpawnWaiter::{ actor_key, call_id, opener: false, cb })
+      true
+    }
+    None => false
+  }
+}
+
+/// Whether the open that started `profile_id`'s spawn is still waiting on it (false once it was cancelled, so the
+/// spawn's end neither mounts its thread nor answers it a second time).
+pub fn WholeSessionsHostBridge::codex_opener_waiting(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  actor_key : String,
+  call_id : Int,
+) -> Bool {
+  match self.codex_host_spawning.get(profile_id) {
+    Some(waiters) => {
+      for wi in 0..<waiters.length() {
+        let w = waiters[wi]
+        if w.opener && w.actor_key == actor_key && w.call_id == call_id {
+          return true
+        }
+      }
+      false
+    }
+    None => true
+  }
+}
+
+/// `node.cancelOpen(call_id)` of `actor_key` against the shared Codex spawns: only the waiter with exactly that actor
+/// and positive call ID leaves, answered `actor_closed`; when it was the last one, `stop_spawn(profile_id)` ends the
+/// spawn nobody waits for any more. True when a waiter was found.
+pub fn WholeSessionsHostBridge::cancel_codex_open(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  call_id : Int,
+  stop_spawn : (String) -> Unit,
+) -> Bool {
+  if call_id <= 0 {
+    return false
+  }
+  let profiles = self.codex_host_spawning.keys()
+  for pi in 0..<profiles.length() {
+    let profile_id = profiles[pi]
+    match self.codex_host_spawning.get(profile_id) {
+      Some(waiters) => {
+        let mut hit = -1
+        for wi in 0..<waiters.length() {
+          if waiters[wi].actor_key == actor_key && should_cancel_pending_open(waiters[wi].call_id, call_id) {
+            hit = wi
+            break
+          }
+        }
+        if hit < 0 {
+          continue
+        }
+        let w = waiters[hit]
+        let rest : Array[CodexSpawnWaiter] = []
+        for wi in 0..<waiters.length() {
+          if wi != hit {
+            rest.push(waiters[wi])
+          }
+        }
+        self.codex_host_spawning.set(profile_id, rest)
+        (w.cb)(Err(station_sessions_host::RpcError::actor_closed()))
+        if rest.length() == 0 {
+          stop_spawn(profile_id)
+        }
+        return true
+      }
+      None => ()
+    }
+  }
+  false
+}
+
+/// End `profile_id`'s in-flight shared spawn that no open waits for any more.
+fn WholeSessionsHostBridge::stop_codex_spawn_of(self : WholeSessionsHostBridge, profile_id : String) -> Unit {
+  let sp_evs = self.pending_runner_spawns.keys()
+  for i in 0..<sp_evs.length() {
+    let ev_id = sp_evs[i]
+    match self.pending_runner_spawns.get(ev_id) {
+      Some(sp) if is_codex_runtime(sp.runtime_kind) && sp.profile_id == profile_id => {
+        let _ = sp.child.kill(station_sys::SIG_KILL, false)
+        let _ = sp.child.close()
+        let _ = self.pending_runner_spawns.remove(ev_id)
+      }
+      _ => ()
+    }
+  }
+  let _ = self.codex_host_spawning.remove(profile_id)
+}
+
+/// A session's open turn ended and `running` cleared in one SQLite transaction (a Codex thread whose events could
+/// not be delivered to its actor): `turns.ended_at` set with outcome `failed`, `sessions.running = 0`. Returns how
+/// many turns it ended.
+pub fn end_undelivered_codex_turn(
+  sdb : station_store::Store,
+  key : String,
+  now_ms : Int64,
+) -> Result[Int, String] {
+  let res = sdb.db.tx_err(
+    fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+      let n = match tx.run(
+        "UPDATE turns SET ended_at = ?2, outcome = 'failed', detail = 'other: its events could not be delivered', declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END, wait_seconds = CASE WHEN declared = 'waiting' THEN NULL ELSE wait_seconds END WHERE session_key = ?1 AND ended_at IS NULL",
+        [base_codec::json_str(key), base_codec::json_int64(now_ms)],
+      ) {
+        Ok(c) => c
+        Err(e) => return Err(e)
+      }
+      match tx.run(
+        "UPDATE sessions SET running = 0, last_active_at = ?2 WHERE key = ?1",
+        [base_codec::json_str(key), base_codec::json_int64(now_ms)],
+      ) {
+        Ok(_) => Ok(n)
+        Err(e) => Err(e)
+      }
+    },
+    fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
+  )
+  match res {
+    Ok(n) => Ok(n)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// The compensating `turnEnded` (failed) for a Codex thread whose events never reached its actor, under the generation
+/// its open returned (`entry.actor_instance_id`), so the actor's `is_current` takes it and lets go of its `a.turn`.
+/// Returns whether the actor channel took it.
+fn post_undelivered_turn_ended(
+  b : station_sessions_host::SessionsHostBundle,
+  key : String,
+  generation : Int,
+) -> Bool {
+  b.actors.post_event(
+    key,
+    base_codec::json_obj([
+      ("type", base_codec::json_str("turnEnded")),
+      (
+        "outcome",
+        base_codec::json_obj([
+          ("kind", base_codec::json_str("failed")),
+          ("reason", base_codec::json_str("other")),
+          ("message", base_codec::json_str("its events could not be delivered")),
+        ]),
+      ),
+      ("live", base_codec::json_null()),
+    ]),
+    generation,
+  )
+}
+
+/// Let go of a Codex thread whose turn is settled on both sides: unmounted (`codex.ts` `forget`, its `turn_from` no
+/// longer holding `keep`) and dropped from the worker's routing (`codexDrop`).
+fn WholeSessionsHostBridge::drop_settled_codex_thread(
+  self : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  h : CodexSharedHost,
+  tid : String,
+  key : String,
+) -> Unit {
+  match h.forget_thread(tid) {
+    Some(entry) => self.release_codex_open_generation(key, entry.generation)
+    None => ()
+  }
+  match self.codex_actor_host.get(key) {
+    Some((_, _, rid)) if rid == h.runner_id => {
+      let _ = self.codex_actor_host.remove(key)
+    }
+    _ => ()
+  }
+  let _ = h.reckon(h.read_to)
+  let _ = b.agents.post_keep(h.proc_n, h.keep)
+  let _ = b.agents.post_codex_drop(h.proc_n, tid)
+}
+
+/// Allocate a strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the
+/// same actor always gets a fresh generation so late events or timed-out handshake responses from a prior open never
+/// pass the worker's `is_current` or overwrite the newer open's SQLite/routing state. Also used as the unique
+/// `pending_handshakes` key across both ACP and Codex opens so they never collide.
+fn WholeSessionsHostBridge::alloc_open_generation(self : WholeSessionsHostBridge) -> Int {
+  self.next_open_generation = self.next_open_generation + 1
+  self.next_open_generation
+}
+
+fn WholeSessionsHostBridge::release_codex_open_generation(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+  generation : Int,
+) -> Unit {
+  if self.codex_open_generations.get(actor_key) == Some(generation) {
+    let _ = self.codex_open_generations.remove(actor_key)
+  }
+}
+
+/// A thread whose batch its actor channel refused (`post_routed == false`). The session's open turn is ended first,
+/// in SQLite (`end_undelivered_turn`: `ended_at` set, `running = 0`), and its actor told the turn failed under the
+/// generation its open returned (the actor's own `cutOffByRestart` does nothing while it holds a turn). Only once
+/// both sides took it is the thread unmounted (`codex.ts` `forget`) and dropped from the worker's routing
+/// (`codexDrop`). When the SQLite write fails, or the actor channel refuses the compensating `turnEnded`, the session
+/// is quarantined while keeping `h.threads[tid]` and its pinned `turn_from` (so `keep` never passes its batch), AND
+/// we sync `keep` before sending `route(on=false, thread=tid)` to the worker so it stops allocating new pending
+/// `batches` in memory for this thread and unblocks shared worker ACK without ever omitting `keep`.
+pub fn WholeSessionsHostBridge::fail_undelivered_codex_thread(
+  self : WholeSessionsHostBridge,
+  b : station_sessions_host::SessionsHostBundle,
+  h : CodexSharedHost,
+  tid : String,
+) -> Unit {
+  let entry = match h.threads.get(tid) {
+    Some(e) => e
+    None => return
+  }
+  let key = entry.actor_key
+  // Already quarantined: ensure worker routing stays off so pending batches stay bounded, and keep host route +
+  // pinned `turn_from` untouched until `repair_quarantined_session` settles both sides and lifts quarantine.
+  if self.recovery_quarantined.contains(key) {
+    let _ = b.agents.post_keep(h.proc_n, h.keep)
+    let _ = b.agents.post_route(h.proc_n, false, Some(tid))
+    return
+  }
+  match (self.end_undelivered_turn)(key) {
+    Err(e) => {
+      self.quarantine_session(key, "undelivered codex batch and its turn could not be ended: " + e)
+      let _ = b.agents.post_keep(h.proc_n, h.keep)
+      let _ = b.agents.post_route(h.proc_n, false, Some(tid))
+      return
+    }
+    Ok(_) => ()
+  }
+  if !post_undelivered_turn_ended(b, key, entry.generation) {
+    self.quarantine_session(key, "undelivered codex batch: its actor did not take the turn's end")
+    let _ = b.agents.post_keep(h.proc_n, h.keep)
+    let _ = b.agents.post_route(h.proc_n, false, Some(tid))
+    return
+  }
+  self.drop_settled_codex_thread(b, h, tid, key)
+  (self.log_sink)(
+    "[sessions-host] codex thread " + tid + " of " + key +
+    " was not delivered; its turn ended in SQLite and its route dropped (batch left unacknowledged)",
+  )
+}
+
+/// Quarantine `skey` (`recovery_quarantined`): its SQLite may hold an open turn no one will end, so it gets no new
+/// open or delivery until `repair_quarantined_session` ends it.
+pub fn WholeSessionsHostBridge::quarantine_session(
+  self : WholeSessionsHostBridge,
+  skey : String,
+  reason : String,
+) -> Unit {
+  self.recovery_quarantined.set(skey, reason)
+  (self.log_sink)("[sessions-host] session " + skey + " quarantined: " + reason)
+}
+
+/// Why `skey` may not be opened or delivered to now (`None`: it may).
+pub fn WholeSessionsHostBridge::quarantined_why(self : WholeSessionsHostBridge, skey : String) -> Option[String] {
+  match self.recovery_quarantined.get(skey) {
+    Some(why) => Some("session " + skey + " is quarantined until its cut-off turn is repaired: " + why)
+    None => None
+  }
+}
+
+/// Repair a quarantined session, leaving the quarantine only once BOTH sides are settled, never on a bare `Ok`:
+/// - When a Codex thread is still mounted for `skey` (quarantined by an undelivered Codex batch):
+///   1. SQLite: `end_undelivered_turn` ends its open turns and clears `running` in one transaction, and
+///      `turn_settled` reads back that no turn of it is open and `running = 0`;
+///   2. its actor: told the turn failed under its open's `entry.generation`, and the actor channel must take it;
+///   3. `cut_off` (`cutOffByRestart`, queued behind that event on the actor's serial queue) answers `Ok`.
+/// - When no Codex thread is mounted (non-Codex cold/crash recovery whose `cutOffByRestart` failed on startup):
+///   1. do NOT overwrite the turn with Codex's undelivered-batch failure; run `cut_off` (`cutOffByRestart`) first so
+///      the worker writes the real restart-interrupted outcome and user notice;
+///   2. on `Ok(_)`, read back `turn_settled(skey)` == `Ok(true)` (open turns == 0 and `running == 0`), so a no-op
+///      `cutOffByRestart` while an actor still holds a turn NEVER lifts quarantine.
+/// Only once settled is any mounted thread dropped (`forget`, `codexDrop`), the session leaves quarantine, and
+/// `on_repaired` runs (its waiting deliveries are kicked). One attempt per session at a time.
+pub fn WholeSessionsHostBridge::repair_quarantined_session(
+  self : WholeSessionsHostBridge,
+  skey : String,
+  cut_off : ((Result[base_codec::Json, String]) -> Unit) -> Unit,
+  on_repaired : () -> Unit,
+) -> Unit {
+  if !self.recovery_quarantined.contains(skey) || self.recovery_repairing.contains(skey) {
+    return
+  }
+  let still = fn(why : String) -> Unit {
+    (self.log_sink)("[sessions-host] session " + skey + " still quarantined: " + why)
+  }
+  let mounted = self.lookup_codex_host_and_thread(skey)
+  match mounted {
+    Some((_, entry)) => {
+      match (self.end_undelivered_turn)(skey) {
+        Err(e) => {
+          still("its turn could not be ended in SQLite: " + e)
+          return
+        }
+        Ok(_) => ()
+      }
+      match (self.turn_settled)(skey) {
+        Ok(true) => ()
+        Ok(false) => {
+          still("SQLite still holds an open turn or running = 1")
+          return
+        }
+        Err(e) => {
+          still("its SQLite state could not be read: " + e)
+          return
+        }
+      }
+      match self.bundle {
+        Some(b) =>
+        if !post_undelivered_turn_ended(b, skey, entry.generation) {
+          still("its actor did not take the turn's end")
+          return
+        }
+        None => {
+          still("no sessions worker to tell its actor")
+          return
+        }
+      }
+    }
+    None => ()
+  }
+  self.recovery_repairing.set(skey, true)
+  cut_off(fn(r : Result[base_codec::Json, String]) -> Unit {
+    let _ = self.recovery_repairing.remove(skey)
+    match r {
+      Ok(_) => {
+        match (self.turn_settled)(skey) {
+          Ok(true) => ()
+          Ok(false) => {
+            still("cutOffByRestart returned Ok but SQLite still holds an open turn or running = 1")
+            return
+          }
+          Err(e) => {
+            still("its SQLite state could not be read after cutOffByRestart: " + e)
+            return
+          }
+        }
+        match (mounted, self.bundle) {
+          (Some((h, entry)), Some(b)) => self.drop_settled_codex_thread(b, h, entry.thread_id, skey)
+          _ => ()
+        }
+        let _ = self.recovery_quarantined.remove(skey)
+        (self.log_sink)("[sessions-host] session " + skey + " repaired (SQLite and actor settled); leaving quarantine")
+        on_repaired()
+      }
+      Err(e) => still("repair cutOffByRestart failed: " + e)
+    }
+  })
+}
+
+/// Whether `key`'s turns are all ended and the session is not `running` in SQLite (`end_undelivered_codex_turn`'s
+/// effect read back before a quarantine is lifted).
+pub fn codex_turn_settled_in_sqlite(sdb : station_store::Store, key : String) -> Result[Bool, String] {
+  let open_turns = match sdb.db.first(
+    "SELECT COUNT(*) AS n FROM turns WHERE session_key = ?1 AND ended_at IS NULL",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => match r.get("n") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => return Err("open turn count unreadable")
+    }
+    Ok(None) => return Err("open turn count unreadable")
+    Err(e) => return Err(e.message)
+  }
+  let running = match sdb.db.first("SELECT running FROM sessions WHERE key = ?1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("running") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int() != 0
+      Some(base_codec::Json::Null) | None => false
+      _ => return Err("running unreadable")
+    }
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  Ok(open_turns == 0 && !running)
+}
+
+/// Adopt or create a profile-scoped `CodexSharedHost` (attached ONCE to `b.agents`, shared by every
+/// Codex session under `host_key = profile_id` regardless of `cwd`, 1:1 with Node `codex.ts`).
+pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host(
+  self : WholeSessionsHostBridge,
+  host_key : String,
+  profile_id : String,
+  runner_id : String,
+  socket : String,
+  pid : Int,
+  runner_pid : Int,
+  pgid : Int,
+  started_at_ms : Int64,
+  signature : String = "",
+  next_id : Int = 1,
+  ready : Bool = true,
+  keep : Int64 = 0L,
+  draining : Bool = false,
+  fresh_init : Bool = false,
+  spawned_runner_os_start : Option[Int64] = None,
+) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
+  self.adopt_or_create_codex_shared_host_with(
+    station_sys::proc_start_time_ms,
+    host_shim::wall_ms,
+    host_key,
+    profile_id,
+    runner_id,
+    socket,
+    pid,
+    runner_pid,
+    pgid,
+    started_at_ms,
+    signature=signature,
+    next_id=next_id,
+    ready=ready,
+    keep=keep,
+    draining=draining,
+    fresh_init=fresh_init,
+    self_pgid=station_sys::getpgrp(),
+    spawned_runner_os_start=spawned_runner_os_start,
+    now_fn=Some(host_shim::now_ms),
+  )
+}
+
+/// `adopt_or_create_codex_shared_host` reading each target's OS birth time and the wall clock through
+/// `birth_fn` / `wall_fn` (the OS's in production).
+pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
+  self : WholeSessionsHostBridge,
+  birth_fn : (Int) -> Option[Int64],
+  wall_fn : () -> Int64,
+  host_key : String,
+  profile_id : String,
+  runner_id : String,
+  socket : String,
+  pid : Int,
+  runner_pid : Int,
+  pgid : Int,
+  started_at_ms : Int64,
+  signature : String = "",
+  next_id : Int = 1,
+  ready : Bool = true,
+  keep : Int64 = 0L,
+  draining : Bool = false,
+  fresh_init : Bool = false,
+  self_pgid : Int = 0,
+  spawned_runner_os_start : Option[Int64] = None,
+  now_fn : Option[() -> Int64] = None,
+) -> Result[CodexSharedHost, station_sessions_host::RpcError] {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return Err(station_sessions_host::RpcError::simple("sessions bundle unavailable for codex host"))
+  }
+  if draining {
+    match self.codex_draining_hosts.get(runner_id) {
+      Some(existing) => return Ok(existing)
+      None => ()
+    }
+  } else {
+    match self.codex_hosts.get(host_key) {
+      Some(existing) if runner_id.length() == 0 || existing.runner_id == runner_id => return Ok(existing)
+      _ => ()
+    }
+  }
+  let created_by_self = spawned_runner_os_start is Some(_)
+  let runner_os_start = match spawned_runner_os_start {
+    Some(t) => Some(t)
+    None => if runner_pid > 1 { birth_fn(runner_pid) } else { None }
+  }
+  // (the app-server and its group: identity only when born with the runner's record, never re-read at adoption)
+  let alive = fn(p : Int) -> Int { if birth_fn(p) is Some(_) { 0 } else { -1 } }
+  let child_os_start = verified_adopted_os_start_ms(pid, started_at_ms, self.self_pid, self_pgid, alive, birth_fn)
+  let pgid_os_start = verified_adopted_os_start_ms(pgid, started_at_ms, self.self_pid, self_pgid, alive, birth_fn)
+  let eff_started = if started_at_ms > 0L {
+    started_at_ms
+  } else {
+    match runner_os_start {
+      Some(t) if t > 0L => t
+      _ => wall_fn()
+    }
+  }
+  let init_next_id = if next_id < 1 { 1 } else { next_id }
+  let host_ref : Array[Option[CodexSharedHost]] = [None]
+  let fail_host_init = fn(reason : String) -> Unit {
+    match host_ref[0] {
+      Some(h) => {
+        match h.init_state {
+          HandshakeState::Failed(_) => return
+          _ => ()
+        }
+        h.init_state = HandshakeState::Failed(reason)
+        let ws = h.init_waiters.copy()
+        h.init_waiters.clear()
+        for wi in 0..<ws.length() {
+          (ws[wi])(Err(reason))
+        }
+        let open_keys = h.pending_thread_opens.keys()
+        for oi in 0..<open_keys.length() {
+          match h.pending_thread_opens.get(open_keys[oi]) {
+            Some((_, cb)) => cb(Err(reason))
+            None => ()
+          }
+        }
+        h.pending_thread_opens.clear()
+      }
+      None => ()
+    }
+  }
+  let cbs = station_sessions_host::HostedProcessCallbacks::{
+    on_heard: fn(batch : station_sessions_host::HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+      match host_ref[0] {
+        Some(h) => {
+          // Process JSON-RPC responses & turn lifecycle notifications across all threads on this shared host.
+          for li in 0..<batch.lines.length() {
+            let trimmed = batch.lines[li].text.trim()
+            if !trimmed.starts_with("{") {
+              continue
+            }
+            let j = match base_codec::json_parse(trimmed) {
+              base_codec::JsonParseResult::Ok(v) => v
+              _ => continue
+            }
+            match codex_rpc_id_key(j) {
+              Some(rid_key) => {
+                let err_opt : Option[String] = match base_codec::json_get(j, "error") {
+                  Some(base_codec::Json::Null) | None => None
+                  Some(ev) => Some(match station_common::json_str_field(ev, "message") {
+                    Some(m) => m
+                    None => base_codec::json_stringify(ev)
+                  })
+                }
+                if rid_key == h.init_rpc_id && h.init_rpc_id.length() > 0 {
+                  match h.init_state {
+                    HandshakeState::WaitInit => {
+                      match err_opt {
+                        Some(emsg) => fail_host_init(emsg)
+                        None => {
+                          let _ = b.agents.post_write(h.proc_n, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n")
+                          h.ready = true
+                          h.init_state = HandshakeState::Ready
+                          let ws = h.init_waiters.copy()
+                          h.init_waiters.clear()
+                          for wi in 0..<ws.length() {
+                            (ws[wi])(Ok(()))
+                          }
+                        }
+                      }
+                    }
+                    _ => ()
+                  }
+                } else {
+                  match h.pending_thread_opens.get(rid_key) {
+                    Some((_, cb)) => {
+                      let _ = h.pending_thread_opens.remove(rid_key)
+                      match err_opt {
+                        Some(emsg) => cb(Err(emsg))
+                        None => {
+                          let mut assigned_tid = ""
+                          match base_codec::json_get(j, "result") {
+                            Some(res) => {
+                              match base_codec::json_get(res, "thread") {
+                                Some(t) => assigned_tid = station_common::json_str_field(t, "id").unwrap_or("")
+                                None => ()
+                              }
+                              if assigned_tid.length() == 0 {
+                                assigned_tid = station_common::json_str_field(res, "threadId").unwrap_or("")
+                              }
+                              if assigned_tid.length() == 0 {
+                                assigned_tid = station_common::json_str_field(res, "id").unwrap_or("")
+                              }
+                            }
+                            None => ()
+                          }
+                          cb(Ok(assigned_tid))
+                        }
+                      }
+                    }
+                    None => match h.pending_turn_starts.get(rid_key) {
+                      Some(th_id) => {
+                        let _ = h.pending_turn_starts.remove(rid_key)
+                        match h.threads.get(th_id) {
+                          Some(entry) => match err_opt {
+                            Some(_) => {
+                              entry.busy = false
+                              entry.runtime_turn_id = None
+                            }
+                            None => match base_codec::json_get(j, "result") {
+                              Some(res) => {
+                                let rtid = match base_codec::json_get(res, "turn") {
+                                  Some(tv) => station_common::json_str_field(tv, "id").unwrap_or("")
+                                  None => station_common::json_str_field(res, "turnId").unwrap_or("")
+                                }
+                                if rtid.length() > 0 {
+                                  entry.runtime_turn_id = Some(rtid)
+                                }
+                                entry.busy = true
+                              }
+                              None => ()
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                      None => ()
+                    }
+                  }
+                }
+              }
+              None => {
+                // JSON-RPC notifications: track real Codex runtime `turnId` and `busy` per thread.
+                let method = station_common::json_str_field(j, "method").unwrap_or("")
+                if method == "turn/started" || method == "codex/event/task_started" {
+                  match base_codec::json_get(j, "params") {
+                    Some(pr) => {
+                      let th_id = station_common::json_str_field(pr, "threadId").unwrap_or("")
+                      let rtid = match base_codec::json_get(pr, "turn") {
+                        Some(tv) => station_common::json_str_field(tv, "id").unwrap_or("")
+                        None => station_common::json_str_field(pr, "turnId").unwrap_or("")
+                      }
+                      if th_id.length() > 0 {
+                        match h.threads.get(th_id) {
+                          Some(entry) => {
+                            entry.busy = true
+                            if rtid.length() > 0 {
+                              entry.runtime_turn_id = Some(rtid)
+                            }
+                          }
+                          None => ()
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                } else if method == "turn/completed" || method == "codex/event/task_complete" {
+                  match base_codec::json_get(j, "params") {
+                    Some(pr) => {
+                      let th_id = station_common::json_str_field(pr, "threadId").unwrap_or("")
+                      if th_id.length() > 0 {
+                        match h.threads.get(th_id) {
+                          Some(entry) => {
+                            entry.busy = false
+                            entry.runtime_turn_id = None
+                          }
+                          None => ()
+                        }
+                      }
+                    }
+                    None => ()
+                  }
+                }
+              }
+            }
+          }
+          // Route each thread's batch to its actor first; an already-quarantined session stays refused (so a later
+          // `turnEnded` for that thread can never clear its pinned `turn_from`), and any newly refused thread is
+          // settled/quarantined while NOTHING of this batch is acknowledged.
+          let routing = h.route_thread_batches(batch.threads, fn(_tid : String, bn : Int, entry : CodexThreadEntry) -> Bool {
+            if self.recovery_quarantined.contains(entry.actor_key) {
+              false
+            } else {
+              b.actors.post_routed(entry.actor_key, h.proc_n, bn, entry.generation, None)
+            }
+          })
+          // Only then each thread's turn from the worker's own thread events (a normal `turn/started` /
+          // `turn/completed` arrives there, never in `lines`): both newly refused threads AND any already-quarantined
+          // thread (whose worker routing is off so its events arrive unbatched without bloating worker `batches`) stay
+          // in `held` so a `turnEnded` never unpins `turn_from` or moves shared `keep` past its unsettled batch.
+          let held = routing.failed.copy()
+          for ti in 0..<batch.threads.length() {
+            let tid = station_common::json_str_field(batch.threads[ti], "thread").unwrap_or("")
+            if tid.length() == 0 || held.contains(tid) {
+              continue
+            }
+            match h.threads.get(tid) {
+              Some(entry) if !entry.disposed && self.recovery_quarantined.contains(entry.actor_key) => held.push(tid)
+              _ => ()
+            }
+          }
+          h.apply_thread_events(batch.threads, held)
+          if routing.failed.length() > 0 {
+            for fi in 0..<routing.failed.length() {
+              self.fail_undelivered_codex_thread(b, h, routing.failed[fi])
+            }
+            done(
+              false,
+              Some(
+                base_codec::json_obj([
+                  ("error", base_codec::json_str("routed thread batch delivery failed")),
+                ]),
+              ),
+            )
+            return
+          }
+          // Delivered: what a crash must read again starts no later than the earliest running turn.
+          if h.reckon(batch.to) {
+            let _ = b.agents.post_keep(h.proc_n, h.keep)
+          }
+          if routing.routed_any {
+            done(true, None)
+            return
+          }
+        }
+        None => ()
+      }
+      done(false, None)
+    },
+    on_exit: fn(_code : Option[Int], _sig : Option[String], _stderr : String, done : () -> Unit) -> Unit {
+      fail_host_init("codex app-server exited")
+      match host_ref[0] {
+        Some(h) => {
+          if h.draining {
+            let _ = self.codex_draining_hosts.remove(h.runner_id)
+          } else {
+            match self.codex_hosts.get(h.host_key) {
+              Some(cur) if cur.proc_n == h.proc_n => {
+                let _ = self.codex_hosts.remove(h.host_key)
+              }
+              _ => ()
+            }
+          }
+          let exit_now = match now_fn {
+            Some(f) => f()
+            None => 0L
+          }
+          self.on_runner_dispose_exit(h.proc_n, exit_now)
+        }
+        None => ()
+      }
+      done()
+    },
+    on_closed: fn(_stderr : String, done : () -> Unit) -> Unit {
+      fail_host_init("codex app-server socket closed")
+      match host_ref[0] {
+        Some(h) => {
+          if h.draining {
+            let _ = self.codex_draining_hosts.remove(h.runner_id)
+          } else {
+            match self.codex_hosts.get(h.host_key) {
+              Some(cur) if cur.proc_n == h.proc_n => {
+                let _ = self.codex_hosts.remove(h.host_key)
+              }
+              _ => ()
+            }
+          }
+          self.on_runner_dispose_ended(h.proc_n)
+        }
+        None => ()
+      }
+      done()
+    },
+    on_left: fn() -> Unit {
+      match host_ref[0] {
+        Some(h) => self.on_runner_dispose_ended(h.proc_n)
+        None => ()
+      }
+    },
+    on_ended: fn() -> Unit {
+      match host_ref[0] {
+        Some(h) => self.on_runner_dispose_ended(h.proc_n)
+        None => ()
+      }
+    },
+  }
+  // Carry initial `keep` inside the `attach` frame itself (even when `keep == 0`), so the worker sets `h.keep`
+  // BEFORE starting socket I/O and the very first runner ACK (e.g. from an early stderr line) always includes `"keep"`.
+  let codex_hosting = hosting_for_runtime(station_drivers::RuntimeKind::Codex)
+  let proc = b.agents.new_process(socket, codex_hosting.kind, cbs, router=None, flavor=codex_hosting.flavor, kept=codex_hosting.kept, keep=Some(keep), turn=base_codec::json_null(), live=base_codec::json_null())
+  if !b.agents.attach(proc) {
+    return Err(station_sessions_host::RpcError::simple("agents.attach failed for codex host " + host_key))
+  }
+  let _ = self.track_runner_dispose(proc.n, runner_id)
+  let host = CodexSharedHost::{
+    host_key: host_key,
+    profile_id: profile_id,
+    runner_id: runner_id,
+    socket: socket,
+    signature: signature,
+    proc_n: proc.n,
+    pid: pid,
+    runner_pid: runner_pid,
+    pgid: pgid,
+    started_at_ms: eff_started,
+    runner_os_start_ms: runner_os_start,
+    child_os_start_ms: child_os_start,
+    pgid_os_start_ms: pgid_os_start,
+    created_by_self: created_by_self,
+    next_id: init_next_id,
+    ready: if fresh_init { false } else { ready },
+    draining: draining,
+    keep: keep,
+    read_to: keep,
+    turn_from: Map::new(),
+    init_rpc_id: "",
+    init_state: if fresh_init { HandshakeState::WaitInit } else { HandshakeState::Ready },
+    init_waiters: [],
+    mounted_generations: Map::new(),
+    threads: Map::new(),
+    threads_by_actor: Map::new(),
+    pending_thread_opens: Map::new(),
+    pending_turn_starts: Map::new(),
+  }
+  host_ref[0] = Some(host)
+  // Register host before `post_write` so a synchronous in-process initialize reply finds it.
+  if draining {
+    self.codex_draining_hosts.set(runner_id, host)
+  } else {
+    self.codex_hosts.set(host_key, host)
+  }
+  if runner_id.length() > 0 {
+    self.claimed_runner_ids.set(runner_id, true)
+  }
+  if fresh_init {
+    let init_id = host.alloc_next_id()
+    host.init_rpc_id = init_id.to_string()
+    let init_frame = build_codex_init_frame_with_id(init_id)
+    if !b.agents.post_write(proc.n, init_frame) {
+      if draining {
+        let _ = self.codex_draining_hosts.remove(runner_id)
+      } else {
+        let _ = self.codex_hosts.remove(host_key)
+      }
+      if runner_id.length() > 0 {
+        let _ = self.claimed_runner_ids.remove(runner_id)
+      }
+      let _ = self.active_disposes.remove(proc.n)
+      b.agents.forget(proc.n)
+      return Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex host initialize"))
+    }
+  }
+  Ok(host)
+}
+
+/// Pure helper for Codex per-thread batch routing (Astra P1-4):
+/// - Returns `Ok(true)` iff at least one thread batch matched AND every matched `post_routed` returned `true`.
+/// - Returns `Ok(false)` when no thread batch matched.
+/// - Returns `Err("routed thread batch delivery failed")` if ANY matched `post_routed` returned `false`.
+pub fn dispatch_codex_thread_batches(
+  threads : Array[base_codec::Json],
+  route_fn : (String, Int) -> Option[Bool],
+) -> Result[Bool, String] {
+  let mut routed_any = false
+  let mut failed = false
+  for ti in 0..<threads.length() {
+    let th = threads[ti]
+    match base_codec::json_get(th, "batch") {
+      Some(base_codec::Json::Num(bn, _)) => {
+        let th_id = station_common::json_str_field(th, "thread").unwrap_or("")
+        match route_fn(th_id, bn.to_int()) {
+          Some(true) => routed_any = true
+          Some(false) => failed = true
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if failed {
+    return Err("routed thread batch delivery failed")
+  }
+  Ok(routed_any)
+}
+
+/// Look up the owning `CodexSharedHost` and `CodexThreadEntry` for `actor_key`.
+pub fn WholeSessionsHostBridge::lookup_codex_host_and_thread(
+  self : WholeSessionsHostBridge,
+  actor_key : String,
+) -> Option[(CodexSharedHost, CodexThreadEntry)] {
+  match self.codex_actor_host.get(actor_key) {
+    Some((host_key, is_draining, runner_id)) => {
+      let host_opt = if is_draining {
+        self.codex_draining_hosts.get(runner_id)
+      } else {
+        self.codex_hosts.get(host_key)
+      }
+      match host_opt {
+        Some(host) => match host.threads_by_actor.get(actor_key) {
+          Some(tid) => match host.threads.get(tid) {
+            Some(entry) => Some((host, entry))
+            None => None
+          }
+          None => None
+        }
+        None => None
+      }
+    }
+    None => None
+  }
+}
+
+/// A shared Codex host kept in memory still serves: its runner is the very process adopted (exact OS birth time) and
+/// its socket is still there.
+pub fn codex_host_alive_os(self_pid : Int, h : CodexSharedHost) -> Bool {
+  pid_matches_exact_os_start(
+    h.runner_pid,
+    h.runner_os_start_ms,
+    self_pid,
+    station_sys::getpgrp(),
+    fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
+    station_sys::proc_start_time_ms,
+  ) &&
+  station_sys::lstat_raw(h.socket) is Some(_)
+}
+
+/// THE one way cold recovery, hot takeover and a normal `node.open` get a profile's existing shared Codex host
+/// (`profile_id` from the DB launch policy only, never a snapshot's `host.key`):
+/// 1. the host already registered in memory for the profile (`codex_hosts`, or `codex_draining_hosts` by runner when
+///    `draining`) when `alive_fn` says it still serves (and it is `wanted_runner_id`'s, when one is wanted) — so the
+///    second session of a profile always reuses the host the first one just claimed instead of finding its runner
+///    excluded by `claimed_runner_ids`; a dead one is unregistered;
+/// 2. only then a live unclaimed runner on disk (`select_fn`), adopted and registered once.
+/// `Ok(None)`: no host to reuse (a normal open spawns one; recovery degrades the session).
+pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
+  self : WholeSessionsHostBridge,
+  profile_id : String,
+  wanted_runner_id : String,
+  disk_runners_fn : () -> Array[station_drivers::RunnerInfo],
+  alive_fn : (CodexSharedHost) -> Bool,
+  select_fn : (Array[station_drivers::RunnerInfo], String, String, Map[String, Bool]) -> Option[station_drivers::RunnerInfo],
+  birth_fn : (Int) -> Option[Int64],
+  wall_fn : () -> Int64,
+  draining : Bool = false,
+  signature : String = "",
+  next_id : Int = 1,
+  ready : Bool = true,
+  keep : Int64 = 0L,
+  self_pgid : Int = 0,
+  now_fn : Option[() -> Int64] = None,
+) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
+  if profile_id.length() == 0 {
+    return Err(station_sessions_host::RpcError::simple("codex host needs a launch policy profile"))
+  }
+  let mem = if draining {
+    self.codex_draining_hosts.get(wanted_runner_id)
+  } else {
+    self.codex_hosts.get(profile_id)
+  }
+  match mem {
+    Some(h) => {
+      if h.profile_id != profile_id {
+        return Err(station_sessions_host::RpcError::simple("shared codex host " + h.runner_id + " serves another profile"))
+      }
+      if alive_fn(h) {
+        if wanted_runner_id.length() > 0 && h.runner_id != wanted_runner_id {
+          return Err(
+            station_sessions_host::RpcError::simple(
+              "profile " + profile_id + "'s live codex host runs " + h.runner_id + ", not " + wanted_runner_id,
+            ),
+          )
+        }
+        return Ok(Some(h))
+      }
+      let _ = self.pending_dispose_timers.remove(h.proc_n)
+      let _ = self.active_disposes.remove(h.proc_n)
+      if !self.runner_id_still_owned_by_other(h.runner_id, h.proc_n) {
+        let _ = self.claimed_runner_ids.remove(h.runner_id)
+      }
+      if draining {
+        let _ = self.codex_draining_hosts.remove(h.runner_id)
+      } else {
+        let _ = self.codex_hosts.remove(profile_id)
+      }
+    }
+    None => ()
+  }
+  match select_fn(disk_runners_fn(), profile_id, wanted_runner_id, self.claimed_runner_ids) {
+    Some(dr) => match self.adopt_or_create_codex_shared_host_with(
+      birth_fn,
+      wall_fn,
+      profile_id,
+      profile_id,
+      dr.id,
+      dr.socket,
+      dr.pid,
+      dr.runner_pid,
+      dr.pgid,
+      dr.started_at,
+      signature=signature,
+      next_id=next_id,
+      ready=ready,
+      keep=keep,
+      draining=draining,
+      fresh_init=false,
+      self_pgid=self_pgid,
+      now_fn=now_fn,
+    ) {
+      Ok(h) => Ok(Some(h))
+      Err(e) => Err(e)
+    }
+    None => Ok(None)
+  }
+}

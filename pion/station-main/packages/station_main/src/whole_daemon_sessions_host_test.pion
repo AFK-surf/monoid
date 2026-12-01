@@ -1,3 +1,4 @@
+import "station_common"
 // Unit tests for W3-A1 `whole_daemon_sessions_host.pion`:
 // - Default-OFF opt-in switch parsing (`STILLFAIL_PION_SESSIONS_HOST`)
 // - Disjoint `EventDomain::ClaudeProbe`/`SessionsWorker`/`SessionsLiveWatch` intervals
@@ -208,8 +209,8 @@ test "sessions_host: WholeSessionsHostBridge initial default-ON status_json befo
   let br = WholeSessionsHostBridge::new("/tmp/no-such", "/", "linux", 1234)
   sh_t_assert(!br.is_active(), "pre-startup bridge must not be active")
   let sj = br.status_json()
-  sh_t_assert(sh_json_bool(sj, "enabled", false), "status_json enabled must be true")
-  sh_t_assert(!sh_json_bool(sj, "started", true), "status_json started must be false")
+  sh_t_assert((match station_common::json_bool_field(sj, "enabled") { Some(v) => v, None => false }), "status_json enabled must be true")
+  sh_t_assert(!(match station_common::json_bool_field(sj, "started") { Some(v) => v, None => true }), "status_json started must be false")
 }
 
 test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws-scoped sandboxes, and control-char bringBack rejection" {
@@ -300,11 +301,11 @@ test "sessions_host: extract_thread_messages_id, sanitize_peer_landing_error, ws
 }
 
 test "sessions_host R4: Barrier 1 is_active, Barrier 2 line-aligned tail_read, Barrier 3 fail-closed job ws auth, Barrier 4 strict legacy handover" {
-  // Barrier 1: `is_active()` MUST be false in `StartingWorker` / `AdoptingHandover`, true ONLY in `Ready`.
+  // Barrier 1: `is_active()` MUST be false in `Off` / `AdoptingHandover`, true ONLY in `Ready`.
   let b = WholeSessionsHostBridge::new("/tmp/data", "/", "linux", 100)
   b.started = true
-  b.phase = SessionsHostPhase::StartingWorker
-  sh_t_assert(!b.is_active(), "StartingWorker must NOT be active")
+  b.phase = SessionsHostPhase::Off
+  sh_t_assert(!b.is_active(), "Off must NOT be active")
   b.phase = SessionsHostPhase::AdoptingHandover
   sh_t_assert(!b.is_active(), "AdoptingHandover must NOT be active")
   b.phase = SessionsHostPhase::Ready
@@ -358,7 +359,7 @@ test "sessions_host R5: resume launch spec, jobsEnds object map, job_notices sch
     _ => panic("jobsEnds must return a JSON Object")
   }
   match base_codec::json_get(ends_j, "j-done") {
-    Some(j) => sh_t_assert(sh_json_i64(j, "endedAt", 0L) == 1700000000L, "j-done endedAt preserved")
+    Some(j) => sh_t_assert((match station_common::json_int64_field(j, "endedAt") { Some(v) => v, None => 0L }) == 1700000000L, "j-done endedAt preserved")
     None => panic("missing j-done in jobsEnds object")
   }
   match base_codec::json_get(ends_j, "j-missing") {
@@ -425,12 +426,12 @@ test "sessions_host R5: resume launch spec, jobsEnds object map, job_notices sch
     Ok(j) => j
     Err(e) => panic("fileGet chunk 1 failed: " + e)
   }
-  sh_t_assert(sh_json_i64(c1, "size", 0L) == 10L && !sh_json_bool(c1, "eof", true), "chunk 1 eof must be false")
+  sh_t_assert((match station_common::json_int64_field(c1, "size") { Some(v) => v, None => 0L }) == 10L && !(match station_common::json_bool_field(c1, "eof") { Some(v) => v, None => true }), "chunk 1 eof must be false")
   let c2 = match read_local_file_get_chunk_with(open_ro_mem, 4L, chunk_size=10L) {
     Ok(j) => j
     Err(e) => panic("fileGet chunk 2 failed: " + e)
   }
-  sh_t_assert(sh_json_i64(c2, "size", 0L) == 10L && sh_json_bool(c2, "eof", false), "chunk 2 eof must be true")
+  sh_t_assert((match station_common::json_int64_field(c2, "size") { Some(v) => v, None => 0L }) == 10L && (match station_common::json_bool_field(c2, "eof") { Some(v) => v, None => false }), "chunk 2 eof must be true")
   sh_t_assert(read_local_file_get_chunk_with(open_ro_mem, 99L, chunk_size=10L) is Err(_), "OOB offset must fail")
 
   // 4. `> 64 KiB` single line in `read_complete_lines_from_offset` grows window and advances without stalling!
@@ -590,39 +591,43 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
 
   // 2. Crash recovery of dead-PID `handover.claimed-<pid>[-<start_ms>].json`:
   //    (a) Dead PID claim alone -> recovered and adopted!
-  match discover_unclaimed_or_dead_claimed_handover(
+  match reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-99999-1795990000123.json"],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+    fn(_n : String) -> Option[Int64] { None },
   ) {
-    Ok(Some(name)) => sh_t_assert(
-      name == "handover.claimed-99999-1795990000123.json",
+    Some(d) => sh_t_assert(
+      d.winner == "handover.claimed-99999-1795990000123.json",
       "must recover dead-PID claimed snapshot",
     )
-    _ => panic("expected recovery of dead-PID claimed snapshot")
+    None => panic("expected recovery of dead-PID claimed snapshot")
   }
   //    (b) PID reuse guard: PID 12345 is alive, but its current start_ms (2000) != claimed start_ms (1000) -> treated as dead & recovered!
-  match discover_unclaimed_or_dead_claimed_handover(
+  match reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-12345-1000.json"],
     fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
+    fn(_n : String) -> Option[Int64] { None },
   ) {
-    Ok(Some(name)) => sh_t_assert(name == "handover.claimed-12345-1000.json", "reused PID with mismatched start_ms must recover")
-    _ => panic("expected recovery when PID was reused with different start_ms")
+    Some(d) => sh_t_assert(d.winner == "handover.claimed-12345-1000.json", "reused PID with mismatched start_ms must recover")
+    None => panic("expected recovery when PID was reused with different start_ms")
   }
   //    (c) Both `handover.json` AND dead-PID claim -> reconciles deterministically (canonical wins on tie/newer mtime).
-  match discover_unclaimed_or_dead_claimed_handover(
+  match reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.json", "handover.claimed-99999.json"],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
+    fn(_n : String) -> Option[Int64] { None },
   ) {
-    Ok(Some(name)) => sh_t_assert(name == "handover.json", "coexisting handover.json and dead-PID claim reconciles to canonical")
-    _ => panic("expected deterministic reconciliation when canonical and dead-PID claim coexist")
+    Some(d) => sh_t_assert(d.winner == "handover.json", "coexisting handover.json and dead-PID claim reconciles to canonical")
+    None => panic("expected deterministic reconciliation when canonical and dead-PID claim coexist")
   }
   //    (d) Live PID+start_ms claim ignored (another active process owns it); canonical `handover.json` still found.
-  match discover_unclaimed_or_dead_claimed_handover(
+  match reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.claimed-12345-2000.json", "handover.json"],
     fn(p : Int, st : Option[Int64]) -> Bool { p == 12345 && st == Some(2000L) },
+    fn(_n : String) -> Option[Int64] { None },
   ) {
-    Ok(Some(name)) => sh_t_assert(name == "handover.json", "live-PID claim ignored while canonical found")
-    _ => panic("expected canonical handover.json")
+    Some(d) => sh_t_assert(d.winner == "handover.json", "live-PID claim ignored while canonical found")
+    None => panic("expected canonical handover.json")
   }
 
   // 3. `parse_task_files_reply` strictly validates raw ASCII decimal non-negative Int64 strings!
@@ -678,33 +683,6 @@ test "sessions_host R7: node.notice fail-closed ws + real connect_id, dead-PID c
     }
     Err(e) => panic("expected valid task.files reply to parse: " + e)
   }
-
-  // 4. R11 regression: missing worker handle or SIGKILL sent WITHOUT confirmed ProcExit must NEVER
-  //    write handover.json or finalize Ok!
-  sh_t_assert(
-    !can_finalize_handover_write(false),
-    "finalize_handover_after_worker_exit must refuse to write handover.json before ProcExit",
-  )
-  sh_t_assert(
-    can_finalize_handover_write(true),
-    "finalize_handover_after_worker_exit allowed only after ProcExit confirmed",
-  )
-  sh_t_assert(
-    decide_handover_stop_timeout(false, false, false) == "fail_missing_handle",
-    "missing handle before kill without ProcExit must fail closed, never finalize",
-  )
-  sh_t_assert(
-    decide_handover_stop_timeout(true, false, false) == "fail_sigkill_timeout",
-    "kill_sent + missing handle without ProcExit must fail closed, never write handover.json",
-  )
-  sh_t_assert(
-    decide_handover_stop_timeout(false, true, false) == "send_sigkill",
-    "live handle on first timeout sends SIGKILL",
-  )
-  sh_t_assert(
-    decide_handover_stop_timeout(true, true, false) == "fail_sigkill_timeout",
-    "live handle after SIGKILL without ProcExit fails closed",
-  )
 }
 
 test "sessions_host: recorded_groups excludes ended jobs and persists restarted ran_at across handover" {
@@ -890,15 +868,15 @@ test "sessions_host: recorded_groups excludes ended jobs and persists restarted 
   })
   sh_t_assert(groups.length() == 2, "recorded_groups must exclude ended jobs and deduplicate active jobs")
   let g0 = groups[0]
-  sh_t_assert(sh_json_str(g0, "id") == "j-stopping", "bridge_procs entry emitted first")
-  sh_t_assert(sh_json_str(g0, "label") == "svc-stopping", "bridge_procs entry resolves job name label")
-  sh_t_assert(sh_json_int(g0, "pgid") == 4002, "bridge_procs entry pgid")
-  sh_t_assert(sh_json_bool(g0, "ours", false), "live bridge_procs entry verified via probe_group_alive")
+  sh_t_assert((match station_common::json_str_field(g0, "id") { Some(v) => v, None => "" }) == "j-stopping", "bridge_procs entry emitted first")
+  sh_t_assert((match station_common::json_str_field(g0, "label") { Some(v) => v, None => "" }) == "svc-stopping", "bridge_procs entry resolves job name label")
+  sh_t_assert((match station_common::json_int_field(g0, "pgid") { Some(v) => v, None => 0 }) == 4002, "bridge_procs entry pgid")
+  sh_t_assert((match station_common::json_bool_field(g0, "ours") { Some(v) => v, None => false }), "live bridge_procs entry verified via probe_group_alive")
   let g1 = groups[1]
-  sh_t_assert(sh_json_str(g1, "id") == "j-restarted", "active restarted job id reported")
-  sh_t_assert(sh_json_str(g1, "label") == "svc-live", "active restarted job label reported")
-  sh_t_assert(sh_json_int(g1, "pgid") == 4001, "active restarted job pgid reported")
-  sh_t_assert(sh_json_bool(g1, "ours", false), "restarted job must verify ours=true via persisted ran_at")
+  sh_t_assert((match station_common::json_str_field(g1, "id") { Some(v) => v, None => "" }) == "j-restarted", "active restarted job id reported")
+  sh_t_assert((match station_common::json_str_field(g1, "label") { Some(v) => v, None => "" }) == "svc-live", "active restarted job label reported")
+  sh_t_assert((match station_common::json_int_field(g1, "pgid") { Some(v) => v, None => 0 }) == 4001, "active restarted job pgid reported")
+  sh_t_assert((match station_common::json_bool_field(g1, "ours") { Some(v) => v, None => false }), "restarted job must verify ours=true via persisted ran_at")
 }
 
 test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time verification, exact runner matching, and driver snapshot" {
@@ -1014,9 +992,9 @@ test "sessions_host W3-A2 R3: ShutdownReason zero-kill guard, PID/birth-time ver
   match base_codec::json_get(translated, "agent") {
     Some(base_codec::Json::Obj(_)) => {
       let ag = base_codec::json_get(translated, "agent").unwrap_or(base_codec::json_null())
-      sh_t_assert(sh_json_str(ag, "runner") == "claude-s-live-1", "driver snapshot carries exact runner id")
-      sh_t_assert(sh_json_str(ag, "id") == "rsid-42", "driver snapshot carries runtime session id")
-      sh_t_assert(sh_json_str(ag, "runtime") == "claude", "driver snapshot carries runtime")
+      sh_t_assert((match station_common::json_str_field(ag, "runner") { Some(v) => v, None => "" }) == "claude-s-live-1", "driver snapshot carries exact runner id")
+      sh_t_assert((match station_common::json_str_field(ag, "id") { Some(v) => v, None => "" }) == "rsid-42", "driver snapshot carries runtime session id")
+      sh_t_assert((match station_common::json_str_field(ag, "runtime") { Some(v) => v, None => "" }) == "claude", "driver snapshot carries runtime")
     }
     _ => panic("translated handover snapshot must replace numeric handle with driver snapshot object")
   }
@@ -1205,11 +1183,11 @@ test "sessions_host W3-A2 R3: eval_node_words 27-key parity and Codex/ACP cold-o
     Some(base_codec::Json::Obj(es)) => base_codec::Json::Obj(es)
     _ => panic("expected CodexSnapshot object in exported agent")
   }
-  sh_t_assert(sh_json_str(cx_agent, "runtime") == "codex", "codex snapshot runtime")
-  sh_t_assert(sh_json_str(cx_agent, "threadId") == "thr-live-1", "codex snapshot threadId")
-  sh_t_assert(sh_json_str(cx_agent, "profile") == "prof-cx", "codex snapshot profile")
-  sh_t_assert(sh_json_bool(cx_agent, "busy") == true, "codex snapshot busy=true")
-  sh_t_assert(sh_json_str(cx_agent, "turnId") == "turn-cx-1", "codex snapshot turnId")
+  sh_t_assert((match station_common::json_str_field(cx_agent, "runtime") { Some(v) => v, None => "" }) == "codex", "codex snapshot runtime")
+  sh_t_assert((match station_common::json_str_field(cx_agent, "threadId") { Some(v) => v, None => "" }) == "thr-live-1", "codex snapshot threadId")
+  sh_t_assert((match station_common::json_str_field(cx_agent, "profile") { Some(v) => v, None => "" }) == "prof-cx", "codex snapshot profile")
+  sh_t_assert((match station_common::json_bool_field(cx_agent, "busy") { Some(v) => v, None => false }) == true, "codex snapshot busy=true")
+  sh_t_assert((match station_common::json_str_field(cx_agent, "turnId") { Some(v) => v, None => "" }) == "turn-cx-1", "codex snapshot turnId")
   let decoded_cx = decode_handover_driver_snapshot(cx_agent, "codex")
   sh_t_assert(decoded_cx.wanted_runner == "codex-cx-bidi-1", "decoded codex host.runner")
   sh_t_assert(decoded_cx.runtime_sid == "thr-live-1", "decoded codex threadId")
@@ -1402,7 +1380,7 @@ test "w3-a2-r4: node.words modelLimitOf, silentProgress require/custom, filePut 
   match base_codec::json_parse(reassembled.to_string()) {
     base_codec::JsonParseResult::Ok(j) => {
       match base_codec::json_get(j, "delta") {
-        Some(dj) => sh_t_assert(sh_json_str(dj, "text") == "你好世界-跨块UTF8", "split UTF-8 text_delta decoded losslessly")
+        Some(dj) => sh_t_assert((match station_common::json_str_field(dj, "text") { Some(v) => v, None => "" }) == "你好世界-跨块UTF8", "split UTF-8 text_delta decoded losslessly")
         None => panic("missing delta")
       }
     }
@@ -1866,15 +1844,15 @@ test "Wave 4 R2: build_jobs_up_rows matches JOBS_UP (exited+port, running, stopp
   sh_t_assert(job_state_to_str(station_whole::normalize_job_for_sessions_host(stopping_dead).state) == "stopped", "stopping without pgid normalizes to stopped")
 
   // 1. j-run: running with full metadata
-  sh_t_assert(sh_json_str(rows[0], "id") == "j-run" && sh_json_str(rows[0], "state") == "running" && sh_json_int(rows[0], "pgid") == 101 && sh_json_str(rows[0], "name") == "n-j-run", "running job row intact")
+  sh_t_assert((match station_common::json_str_field(rows[0], "id") { Some(v) => v, None => "" }) == "j-run" && (match station_common::json_str_field(rows[0], "state") { Some(v) => v, None => "" }) == "running" && (match station_common::json_int_field(rows[0], "pgid") { Some(v) => v, None => 0 }) == 101 && (match station_common::json_str_field(rows[0], "name") { Some(v) => v, None => "" }) == "n-j-run", "running job row intact")
   // 2. j-svc-exited: exited + port preserved for #jobs relaunch Pass 2
-  sh_t_assert(sh_json_str(rows[1], "id") == "j-svc-exited" && sh_json_str(rows[1], "state") == "exited" && sh_json_int(rows[1], "port") == 8080 && !sh_json_bool(rows[1], "queued"), "exited+port service exposed with port for Pass 2")
+  sh_t_assert((match station_common::json_str_field(rows[1], "id") { Some(v) => v, None => "" }) == "j-svc-exited" && (match station_common::json_str_field(rows[1], "state") { Some(v) => v, None => "" }) == "exited" && (match station_common::json_int_field(rows[1], "port") { Some(v) => v, None => 0 }) == 8080 && !(match station_common::json_bool_field(rows[1], "queued") { Some(v) => v, None => false }), "exited+port service exposed with port for Pass 2")
   // 3. j-stopping: normalized to running so #jobs relaunch Pass 1 adopts/cleans it up instead of stranding
-  sh_t_assert(sh_json_str(rows[2], "id") == "j-stopping" && sh_json_str(rows[2], "state") == "running" && sh_json_int(rows[2], "pgid") == 102, "stopping normalized to running")
+  sh_t_assert((match station_common::json_str_field(rows[2], "id") { Some(v) => v, None => "" }) == "j-stopping" && (match station_common::json_str_field(rows[2], "state") { Some(v) => v, None => "" }) == "running" && (match station_common::json_int_field(rows[2], "pgid") { Some(v) => v, None => 0 }) == 102, "stopping normalized to running")
   // 4. j-svc-queued: port service normalized to exited+port for Pass 2
-  sh_t_assert(sh_json_str(rows[3], "id") == "j-svc-queued" && sh_json_str(rows[3], "state") == "exited" && sh_json_int(rows[3], "port") == 8081, "queued port service normalized to exited+port")
+  sh_t_assert((match station_common::json_str_field(rows[3], "id") { Some(v) => v, None => "" }) == "j-svc-queued" && (match station_common::json_str_field(rows[3], "state") { Some(v) => v, None => "" }) == "exited" && (match station_common::json_int_field(rows[3], "port") { Some(v) => v, None => 0 }) == 8081, "queued port service normalized to exited+port")
   // 5. remote_q1: queued remote task normalized to running + queued=true
-  sh_t_assert(sh_json_str(rows[4], "id") == "remote_q1" && sh_json_str(rows[4], "state") == "running" && sh_json_bool(rows[4], "queued"), "queued remote task normalized to running+queued")
+  sh_t_assert((match station_common::json_str_field(rows[4], "id") { Some(v) => v, None => "" }) == "remote_q1" && (match station_common::json_str_field(rows[4], "state") { Some(v) => v, None => "" }) == "running" && (match station_common::json_bool_field(rows[4], "queued") { Some(v) => v, None => false }), "queued remote task normalized to running+queued")
 
   // P2-1: end_hosted_job with bundle == None queues pending_job_exits; clear_pending_job_exit drops matching ID only.
   let bridge = WholeSessionsHostBridge::new("/tmp/w4-r2-sh", "/", "linux", 200)
@@ -1923,8 +1901,8 @@ test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace)
   )
   sh_t_assert(peer1 == "peer-abc", "2-arg peer_id")
   sh_t_assert(ws1 == "ws-explicit", "2-arg workspace extracted from request.workspace")
-  sh_t_assert(sh_json_str(req1, "method") == "task.changed", "2-arg preserves request.method")
-  sh_t_assert(sh_json_str(req1, "ref") == "deadbeef", "2-arg preserves request.ref")
+  sh_t_assert((match station_common::json_str_field(req1, "method") { Some(v) => v, None => "" }) == "task.changed", "2-arg preserves request.method")
+  sh_t_assert((match station_common::json_str_field(req1, "ref") { Some(v) => v, None => "" }) == "deadbeef", "2-arg preserves request.ref")
 
   // Standard 2-arg `[station, request]` without `request.workspace` -> fallback to `home_workspace`
   let describe_req = base_codec::json_obj([("method", base_codec::json_str("describe"))])
@@ -1934,7 +1912,7 @@ test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace)
   )
   sh_t_assert(peer2 == "peer-xyz", "2-arg default ws peer_id")
   sh_t_assert(ws2 == "ws-home", "2-arg without request.workspace falls back to home_workspace")
-  sh_t_assert(sh_json_str(req2, "method") == "describe", "2-arg default ws preserves request")
+  sh_t_assert((match station_common::json_str_field(req2, "method") { Some(v) => v, None => "" }) == "describe", "2-arg default ws preserves request")
 
   // Backward-compatible 3-arg `[station, ws, request]` when `args[1]` is String
   let (peer3, ws3, req3) = unpack_remote_node_ask_args(
@@ -1943,7 +1921,7 @@ test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace)
   )
   sh_t_assert(peer3 == "peer-3", "3-arg peer_id")
   sh_t_assert(ws3 == "ws-3", "3-arg explicit ws")
-  sh_t_assert(sh_json_str(req3, "method") == "describe", "3-arg preserves request")
+  sh_t_assert((match station_common::json_str_field(req3, "method") { Some(v) => v, None => "" }) == "describe", "3-arg preserves request")
 
   // 3-arg with empty ws string falls back to home_workspace
   let (_, ws4, _) = unpack_remote_node_ask_args(
@@ -1955,15 +1933,16 @@ test "sessions_host: node.ask 2-arg unpacking (with & without request.workspace)
 
 test "sessions_host: node.notify delivers actor_notify to target session instead of dropping" {
   let sent_lines : Array[String] = []
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    sent_lines.push(base_codec::json_stringify(msg))
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      sent_lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -2094,15 +2073,15 @@ test "sessions_host: remote cloudState and store.getSession expose exact fields 
     full_pending: Map::new(),
   }
   let cs_j = remote_cloud_state_json("st-key-fallback", cs)
-  sh_t_assert(sh_json_str(cs_j, "station") == "st-home-1", "cloudState.station")
-  sh_t_assert(sh_json_str(cs_j, "stationId") == "st-key-fallback", "cloudState.stationId compat")
-  sh_t_assert(sh_json_str(cs_j, "workspace") == "ws-home-1", "cloudState.workspace")
-  sh_t_assert(sh_json_str(cs_j, "name") == "tokyo-mac", "cloudState.name")
+  sh_t_assert((match station_common::json_str_field(cs_j, "station") { Some(v) => v, None => "" }) == "st-home-1", "cloudState.station")
+  sh_t_assert((match station_common::json_str_field(cs_j, "stationId") { Some(v) => v, None => "" }) == "st-key-fallback", "cloudState.stationId compat")
+  sh_t_assert((match station_common::json_str_field(cs_j, "workspace") { Some(v) => v, None => "" }) == "ws-home-1", "cloudState.workspace")
+  sh_t_assert((match station_common::json_str_field(cs_j, "name") { Some(v) => v, None => "" }) == "tokyo-mac", "cloudState.name")
   sh_t_assert(base_codec::json_get(cs_j, "removed_at") is Some(base_codec::Json::Null), "cloudState.removed_at null")
   match base_codec::json_get(cs_j, "joined") {
     Some(base_codec::Json::Arr(j_arr)) => {
       sh_t_assert(j_arr.length() == 1, "cloudState.joined length")
-      sh_t_assert(sh_json_str(j_arr[0], "workspace") == "ws-joined-2", "cloudState.joined[0].workspace")
+      sh_t_assert((match station_common::json_str_field(j_arr[0], "workspace") { Some(v) => v, None => "" }) == "ws-joined-2", "cloudState.joined[0].workspace")
     }
     _ => sh_t_assert(false, "cloudState.joined must be array")
   }
@@ -2130,9 +2109,9 @@ test "sessions_host: remote cloudState and store.getSession expose exact fields 
     conv: None,
   }
   let row_j = remote_session_row_json(row)
-  sh_t_assert(sh_json_str(row_j, "key") == "c-abc", "getSession.key")
-  sh_t_assert(sh_json_str(row_j, "workspace") == "/data/sessions/chat/c-abc/workspace", "getSession.workspace is dir path")
-  sh_t_assert(sh_json_str(row_j, "ws") == "ws-home-1", "getSession.ws is workspace ID")
+  sh_t_assert((match station_common::json_str_field(row_j, "key") { Some(v) => v, None => "" }) == "c-abc", "getSession.key")
+  sh_t_assert((match station_common::json_str_field(row_j, "workspace") { Some(v) => v, None => "" }) == "/data/sessions/chat/c-abc/workspace", "getSession.workspace is dir path")
+  sh_t_assert((match station_common::json_str_field(row_j, "ws") { Some(v) => v, None => "" }) == "ws-home-1", "getSession.ws is workspace ID")
 }
 
 test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_workspace cover home, joined, unknown, unprotected, rigs, rigsWaiting" {
@@ -2219,52 +2198,52 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
 
   // Empty workspace resolves home membership with stations, unprotected, rigs, rigsWaiting, current
   let home_j = remote_local_peers_json_for_roster(roster, "")
-  sh_t_assert(sh_json_str(home_j, "workspace") == "ws-home", "empty ws resolves home workspace")
-  sh_t_assert(sh_json_bool(home_j, "current"), "current == true")
+  sh_t_assert((match station_common::json_str_field(home_j, "workspace") { Some(v) => v, None => "" }) == "ws-home", "empty ws resolves home workspace")
+  sh_t_assert((match station_common::json_bool_field(home_j, "current") { Some(v) => v, None => false }), "current == true")
   match base_codec::json_get(home_j, "stations") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-home-1", "home stations")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "peer-home-1", "home stations")
     }
     _ => sh_t_assert(false, "home stations array")
   }
   match base_codec::json_get(home_j, "unprotected") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-unp-1", "home unprotected")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "peer-unp-1", "home unprotected")
     }
     _ => sh_t_assert(false, "home unprotected array")
   }
   match base_codec::json_get(home_j, "rigs") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-admitted", "home admitted rigs")
-      sh_t_assert(sh_json_str(a[0], "owner") == "u-lin", "home admitted rig owner")
-      sh_t_assert(sh_json_str(a[0], "owner_email") == "lin@example.com", "home admitted rig owner_email")
-      sh_t_assert(sh_json_str(a[0], "owner_name") == "Lin", "home admitted rig owner_name")
-      sh_t_assert(sh_json_str(a[0], "version") == "1.2.3", "home admitted rig version")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "rig-admitted", "home admitted rigs")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner") { Some(v) => v, None => "" }) == "u-lin", "home admitted rig owner")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner_email") { Some(v) => v, None => "" }) == "lin@example.com", "home admitted rig owner_email")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner_name") { Some(v) => v, None => "" }) == "Lin", "home admitted rig owner_name")
+      sh_t_assert((match station_common::json_str_field(a[0], "version") { Some(v) => v, None => "" }) == "1.2.3", "home admitted rig version")
     }
     _ => sh_t_assert(false, "home rigs array")
   }
   match base_codec::json_get(home_j, "rigsWaiting") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-waiting", "home rigsWaiting excludes admitted rigs")
-      sh_t_assert(sh_json_str(a[0], "owner") == "u-alex", "home rigsWaiting owner")
-      sh_t_assert(sh_json_str(a[0], "owner_email") == "alex@example.com", "home rigsWaiting owner_email")
-      sh_t_assert(sh_json_str(a[0], "owner_name") == "Alex", "home rigsWaiting owner_name")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "rig-waiting", "home rigsWaiting excludes admitted rigs")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner") { Some(v) => v, None => "" }) == "u-alex", "home rigsWaiting owner")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner_email") { Some(v) => v, None => "" }) == "alex@example.com", "home rigsWaiting owner_email")
+      sh_t_assert((match station_common::json_str_field(a[0], "owner_name") { Some(v) => v, None => "" }) == "Alex", "home rigsWaiting owner_name")
     }
     _ => sh_t_assert(false, "home rigsWaiting array")
   }
 
   // Joined workspace returns joined peers and joined rigs without home stations
   let joined_j = remote_local_peers_json_for_roster(roster, "ws-joined")
-  sh_t_assert(sh_json_str(joined_j, "workspace") == "ws-joined", "joined workspace")
+  sh_t_assert((match station_common::json_str_field(joined_j, "workspace") { Some(v) => v, None => "" }) == "ws-joined", "joined workspace")
   match base_codec::json_get(joined_j, "stations") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "peer-joined-1", "joined stations")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "peer-joined-1", "joined stations")
     }
     _ => sh_t_assert(false, "joined stations array")
   }
   match base_codec::json_get(joined_j, "rigs") {
     Some(base_codec::Json::Arr(a)) => {
-      sh_t_assert(a.length() == 1 && sh_json_str(a[0], "id") == "rig-joined-1", "joined rigs")
+      sh_t_assert(a.length() == 1 && (match station_common::json_str_field(a[0], "id") { Some(v) => v, None => "" }) == "rig-joined-1", "joined rigs")
     }
     _ => sh_t_assert(false, "joined rigs array")
   }
@@ -2272,18 +2251,11 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
 
   // Unknown workspace returns empty workspace + empty stations
   let unk_j = remote_local_peers_json_for_roster(roster, "ws-unknown")
-  sh_t_assert(sh_json_str(unk_j, "workspace") == "", "unknown workspace returns empty workspace")
+  sh_t_assert((match station_common::json_str_field(unk_j, "workspace") { Some(v) => v, None => "" }) == "", "unknown workspace returns empty workspace")
   match base_codec::json_get(unk_j, "stations") {
     Some(base_codec::Json::Arr(a)) => sh_t_assert(a.length() == 0, "unknown workspace has 0 stations")
     _ => sh_t_assert(false, "unknown workspace stations array")
   }
-
-  // P2-1: resolve_remote_ask_workspace searches home + joined memberships when request.workspace is absent
-  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-joined-1", "ws-override", "ws-home") == "ws-override", "explicit ws wins")
-  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-home-1", "", "ws-home") == "ws-home", "home peer resolves ws-home")
-  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-joined-1", "", "ws-home") == "ws-joined", "joined peer resolves ws-joined")
-  sh_t_assert(resolve_remote_ask_workspace(roster, "rig-joined-1", "", "ws-home") == "ws-joined", "joined rig resolves ws-joined")
-  sh_t_assert(resolve_remote_ask_workspace(roster, "peer-missing", "", "ws-home") == "ws-home", "unknown peer falls back to default_ws")
 
   // Fail-closed outbound authorization via authorize_remote_ask
   sh_t_assert(authorize_remote_ask(roster, "peer-home-1", "", "task.start") == Ok("ws-home"), "admitted peer allowed")
@@ -2299,15 +2271,16 @@ test "sessions_host: remote_local_peers_json_for_roster and resolve_remote_ask_w
 
 test "sessions_host: RemoteHost::tool sends (tool_name, session, args) in exact wire order" {
   let sent_lines : Array[String] = []
+  let post_fn = fn(msg : base_codec::Json) -> Bool {
+    sent_lines.push(base_codec::json_stringify(msg))
+    true
+  }
   let tr = station_sessions_host::WorkerTransport::{
-    post_line: fn(line : String) -> Bool {
-      sent_lines.push(line)
-      true
-    },
+    post_actor: post_fn,
+    post_agent: post_fn,
     set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }

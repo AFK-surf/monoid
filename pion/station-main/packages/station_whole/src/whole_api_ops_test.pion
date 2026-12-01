@@ -11,6 +11,7 @@ import "station_jobs"
 import "station_ops"
 import "station_screens"
 import "station_vault"
+import "station_common"
 
 fn make_test_api_req_as(
   method : String,
@@ -243,7 +244,7 @@ test "wave17c2 R4: vault structured JSON errors, ConfigFile::try_update atomic a
     Err(e) => {
       if e.status != 503 { panic("expected 503") }
       match e.raw_body {
-        Some(b) => if json_field_str(b, "code") != Some("vault_handover") { panic("missing structured vault_handover code") }
+        Some(b) => if station_common::json_str_field(b, "code") != Some("vault_handover") { panic("missing structured vault_handover code") }
         None => panic("expected structured raw_body on vault error")
       }
     }
@@ -256,7 +257,7 @@ test "wave17c2 R4: vault structured JSON errors, ConfigFile::try_update atomic a
     Err(e) => {
       if e.status != 409 { panic("expected 409") }
       match e.raw_body {
-        Some(b) => if json_field_str(b, "code") != Some("vault_needs_lock") { panic("missing structured vault_needs_lock code") }
+        Some(b) => if station_common::json_str_field(b, "code") != Some("vault_needs_lock") { panic("missing structured vault_needs_lock code") }
         None => panic("expected structured raw_body on vault_needs_lock")
       }
     }
@@ -475,7 +476,7 @@ test "wave17c2 redaction (agentEnv, copies.settings), workspace drive.roots.put,
   let _ = (api.admin.host.call)("presets.item.DELETE", make_test_api_req_as("DELETE", "/presets/p1", home_owner), ["p1"], base_codec::json_obj([]))
   match (api.admin.host.call)("presets.list", make_test_api_req_as("GET", "/presets", home_owner), [], base_codec::json_obj([])) {
     Ok(res) => match base_codec::json_get(res, "presets") {
-      Some(base_codec::Json::Arr(xs)) => if xs.length() != 1 || json_field_str(xs[0], "id") != Some("p2") { panic("presets DELETE must remove p1 and keep p2") }
+      Some(base_codec::Json::Arr(xs)) => if xs.length() != 1 || station_common::json_str_field(xs[0], "id") != Some("p2") { panic("presets DELETE must remove p1 and keep p2") }
       _ => panic("missing presets")
     }
     Err(e) => panic("presets.list after delete failed: " + e.message)
@@ -483,11 +484,11 @@ test "wave17c2 redaction (agentEnv, copies.settings), workspace drive.roots.put,
 
   // 6. hub.thread.create generates unique random keys (not timestamp-only)
   let k1 = match (api.admin.host.call)("hub.thread.create", make_test_api_req_as("POST", "/threads", home_owner), [], base_codec::json_obj([])) {
-    Ok(res) => match json_field_str(res, "key") { Some(k) => k, None => "" }
+    Ok(res) => match station_common::json_str_field(res, "key") { Some(k) => k, None => "" }
     Err(e) => panic("hub.thread.create 1 failed: " + e.message)
   }
   let k2 = match (api.admin.host.call)("hub.thread.create", make_test_api_req_as("POST", "/threads", home_owner), [], base_codec::json_obj([])) {
-    Ok(res) => match json_field_str(res, "key") { Some(k) => k, None => "" }
+    Ok(res) => match station_common::json_str_field(res, "key") { Some(k) => k, None => "" }
     Err(e) => panic("hub.thread.create 2 failed: " + e.message)
   }
   if k1 == k2 || k1 == "c-1700000000000" {
@@ -560,7 +561,7 @@ test "network.station.cloud_origin enforces manager and target, returns 501 unho
   })
   match (api.admin.host.call)("network.station.cloud_origin", make_test_api_req_as("POST", "/station/cloud-origin", home_owner), [], valid_body) {
     Ok(res) => {
-      if json_field_str(res, "origin") != Some("https://app.monoid.build") {
+      if station_common::json_str_field(res, "origin") != Some("https://app.monoid.build") {
         panic("unexpected cloud_origin result")
       }
       if seen.length() != 1 || seen[0] != "https://app.monoid.build" {

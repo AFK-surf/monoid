@@ -162,7 +162,7 @@ type FixtureViewer = {
   roles: Record<string, string>;
 };
 
-/** Build a rich deterministic station fixture exercising all 55 ops, policyChecks, usage_15m, and locatable transcripts. */
+/** Build a rich deterministic station fixture exercising all 56 ops, policyChecks, usage_15m, and locatable transcripts. */
 function buildStationFixture(root: string): {
   dataDir: string;
   transcriptRel: string;
@@ -354,7 +354,7 @@ function buildStationFixture(root: string): {
   };
 }
 
-test("all 55 ops (with args.viewer) + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache parity", async (t) => {
+test("all 56 ops (with args.viewer) + raw policyChecks + numeric/separator frame ids + catalog + TranscriptCache parity", async (t) => {
   const bins = resolveDualBinaries();
   if (!bins) return;
 
@@ -386,7 +386,7 @@ test("all 55 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     clientKeys: [],
   };
 
-  // All 55 normal ops (checkpoint + 54 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
+  // All 56 normal ops (checkpoint + 55 moved ops), passing `viewer: fx.viewer` INSIDE `args`.
   const okCases: Array<{ label: string; op: string; args: Record<string, unknown>; nonEmptyList?: boolean }> = [
     { label: "checkpoint (passive)", op: "checkpoint", args: {} },
     { label: "checkpoint (hard)", op: "checkpoint", args: { hard: true } },
@@ -475,6 +475,8 @@ test("all 55 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     },
     { label: "internalJobsEnds", op: "internalJobsEnds", args: { ids: [fx.jobId, "missing-job"] } },
     { label: "internalJobsEnds (none)", op: "internalJobsEnds", args: { ids: [] } },
+    { label: "internalProfileHours", op: "internalProfileHours", args: { quotaFromHour: 0, spendFromHour: 0, speedFromQuarter: 0 } },
+    { label: "internalProfileHours (quota)", op: "internalProfileHours", args: { quotaFromHour: 0 } },
     // `changed` across all 4 valid sub-lists with args.viewer
     {
       label: "changed(chats)",
@@ -502,8 +504,8 @@ test("all 55 ops (with args.viewer) + raw policyChecks + numeric/separator frame
     },
   ];
 
-  // Verify all 55 real ops are covered in okCases
-  assert.equal(new Set(okCases.map((c) => c.op)).size, 55, "expected all 55 real ops in okCases");
+  // Verify all 56 real ops are covered in okCases
+  assert.equal(new Set(okCases.map((c) => c.op)).size, 56, "expected all 56 real ops in okCases");
 
   let nextId = 1;
   for (const c of okCases) {

@@ -145,9 +145,10 @@ export async function listSharedClones(data: string): Promise<DiscoveredClone[]>
 const GC_LOOSE_MOST = 6700;
 const GC_PACKS_MOST = 50;
 /// Written into every shared clone's config when it is cloned (given after `clone`), as `keepSharedClonePacks` keeps
-/// it: no gc or maintenance started by git on its own, and none detached.
-export const SHARED_REPO_CLONE_CONFIG_ARGS = ["--config", "maintenance.auto=false", "--config", "gc.auto=0", "--config", "gc.autoDetach=false"] as const;
-const SHARED_REPO_CONFIG = [["maintenance.auto", "false"], ["gc.auto", "0"], ["gc.autoDetach", "false"]] as const;
+/// it: no gc or maintenance started by git on its own, none detached, and no reachability bitmaps (partial clones with
+/// `core.bare=true` lack full non-promisor object closure, so bitmap writing fails every repack and leaks temp packs).
+export const SHARED_REPO_CLONE_CONFIG_ARGS = ["--config", "maintenance.auto=false", "--config", "gc.auto=0", "--config", "gc.autoDetach=false", "--config", "repack.writeBitmaps=false"] as const;
+const SHARED_REPO_CONFIG = [["maintenance.auto", "false"], ["gc.auto", "0"], ["gc.autoDetach", "false"], ["repack.writeBitmaps", "false"]] as const;
 /// `.tmp-<pid>-pack-*` (pack-objects) and `tmp_*` (index-pack's `tmp_pack_`, `tmp_idx_`, `tmp_rev_`, `tmp_mtimes_`,
 /// `tmp_bitmap_`) files a repack or fetch killed midway leaves in `objects/pack`.
 const TEMP_PACK_RE = /^(\.tmp-\d+-pack|tmp_)/;
@@ -170,10 +171,22 @@ export function isProcessFile(relPath: string): boolean {
   return PROCESS_FILE_RE.test(base);
 }
 
-export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean) => Promise<{ ok: boolean; stdout: string }>;
+export type RepoGitRun = (dir: string, args: string[], timeoutMs?: number, background?: boolean) => Promise<{ ok: boolean; stdout: string; stderr?: string }>;
 
 /// How long git is given to end on SIGTERM past its deadline (removing its temporary packs) before SIGKILL.
 const REPO_GIT_TERM_GRACE_MS = 10_000;
+const REPO_GIT_STDERR_MAX = 4096;
+const REPO_GIT_ERR_SUMMARY_MAX = 240;
+
+function summarizeGitError(stderr?: string): string {
+  if (!stderr) return "";
+  const lines = stderr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l !== "");
+  if (lines.length === 0) return "";
+  const keyLines = lines.filter((l) => /^(?:fatal|error):/i.test(l));
+  const picked = keyLines.length > 0 ? keyLines.join("; ") : lines[lines.length - 1]!;
+  const cleanText = picked.replace(/[^\s'"`()\[\]{}<>,;]*[/\\][^\s'"`()\[\]{}<>,;:]*/g, "<path>").replace(/\s+/g, " ").trim();
+  return cleanText.length <= REPO_GIT_ERR_SUMMARY_MAX ? cleanText : `${cleanText.slice(0, REPO_GIT_ERR_SUMMARY_MAX - 3)}...`;
+}
 
 /// Runs a local git command in `dir` with interactive prompts disabled and a hard timeout, `background` as the
 /// system's background work (platform.backgrounded). git runs as a group of its own and is ended whole at the
@@ -183,8 +196,9 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
   new Promise((resolve) => {
     const env = { ...startEnv(), GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -oBatchMode=yes -oStrictHostKeyChecking=accept-new" };
     const [program, argv] = background ? platform.backgrounded("git", ["-C", dir, ...args]) : ["git", ["-C", dir, ...args]];
-    const child = startCommand(program, argv, { env, stdio: ["ignore", "pipe", "ignore"] });
+    const child = startCommand(program, argv, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
+    let stderr = "";
     let late = false;
     let kill: (() => void) | undefined;
     // timer: a deadline to a process (local git check / bundle / gc given timeoutMs at most)
@@ -197,7 +211,7 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
     const done = (ok: boolean) => {
       stop();
       kill?.();
-      resolve({ ok, stdout });
+      resolve({ ok, stdout, stderr });
     };
     // (heard before its streams: one not started (ENFILE, EMFILE) has none, and its error told to none ends the station)
     child.on("error", () => done(false));
@@ -205,6 +219,10 @@ export const runRepoGit: RepoGitRun = (dir, args, timeoutMs = REPO_GIT_TIMEOUT_M
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (d: string) => {
       if (stdout.length < 512 * 1024) stdout += d;
+    });
+    child.stderr?.setEncoding("utf8");
+    child.stderr?.on("data", (d: string) => {
+      if (stderr.length < REPO_GIT_STDERR_MAX) stderr += d.slice(0, REPO_GIT_STDERR_MAX - stderr.length);
     });
   });
 
@@ -528,11 +546,14 @@ async function runSharedCloneGcIfNeeded(
   if (!daily && (await packsCounted(repoPath)) <= GC_PACKS_MOST) return { ran: false, ok: true };
   const gc = await git(
     repoPath,
-    ["-c", `gc.auto=${GC_LOOSE_MOST}`, "-c", `gc.autoPackLimit=${GC_PACKS_MOST}`, "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "gc", "--auto", "--quiet"],
+    ["-c", `gc.auto=${GC_LOOSE_MOST}`, "-c", `gc.autoPackLimit=${GC_PACKS_MOST}`, "-c", "gc.autoDetach=false", "-c", "maintenance.auto=false", "-c", "repack.writeBitmaps=false", "gc", "--auto", "--quiet"],
     timeoutMs,
     true,
   );
-  if (!gc.ok) log.warn("upkeep", "git gc --auto failed in shared clone", { repo: repoName });
+  if (!gc.ok) {
+    const error = summarizeGitError(gc.stderr);
+    log.warn("upkeep", "git gc --auto failed in shared clone", error ? { repo: repoName, error } : { repo: repoName });
+  }
   return { ran: true, ok: gc.ok };
 }
 

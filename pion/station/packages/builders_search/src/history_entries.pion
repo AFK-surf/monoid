@@ -344,7 +344,7 @@ fn pi_entry(r : js_json::JValue, out : Array[Entry]) -> Unit {
 
 fn failed_call(text : String) -> Bool {
   let head = "Failed to call "
-  if !str_has_prefix(text, head) {
+  if !text.starts_with(head) {
     return false
   }
   let raw = text.to_bytes()
@@ -395,7 +395,7 @@ fn grok_entry(r : js_json::JValue, out : Array[Entry]) -> Unit {
             None => ()
           }
         }
-        str_join(parts, "\n\n")
+        host_shim::join_strings(parts, "\n\n")
       }
       _ => ""
     }
@@ -920,8 +920,8 @@ fn tool_name(tool : String) -> String {
   let prefixes = ["mcp__stillfail__", "stillfail__", "stillfail.", "mcp__ember__", "ember__", "ember."]
   for i in 0..<prefixes.length() {
     let p = prefixes[i]
-    if str_has_prefix(tool, p) {
-      return str_slice_bytes(tool, p.to_bytes().length(), tool.to_bytes().length())
+    if tool.starts_with(p) {
+      return host_shim::str_slice_bytes(tool, p.to_bytes().length(), tool.to_bytes().length())
     }
   }
   tool

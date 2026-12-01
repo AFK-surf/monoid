@@ -3,6 +3,7 @@
 // and in-place truncation) for unit tests.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_sys"
@@ -42,7 +43,7 @@ pub fn fs_err_is_transient_rename(e : FsErr) -> Bool {
     FsErr::Busy(_) => true
     FsErr::CrossDevice(_) => false
     FsErr::Other(m) => {
-      let low = ascii_lower(m)
+      let low = station_common::ascii_lower(m)
       low.contains("eperm") ||
       low.contains("ebusy") ||
       low.contains("eacces") ||
@@ -90,14 +91,6 @@ pub fn OpsFs::exists(self : OpsFs, path : String) -> Bool {
   }
 }
 
-pub fn OpsFs::is_unreadable_dir(self : OpsFs, path : String) -> Bool {
-  match (self.readdir)(path) {
-    Ok(_) => false
-    Err(FsErr::PermissionDenied(_)) => true
-    Err(_) => false
-  }
-}
-
 pub fn ops_bytes_to_str(b : Bytes) -> String {
   let sb = StringBuilder::new()
   for i in 0..<b.length() {
@@ -106,46 +99,8 @@ pub fn ops_bytes_to_str(b : Bytes) -> String {
   sb.to_string()
 }
 
-pub fn ops_slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
-  if len <= 0 || start < 0 || start >= b.length() {
-    return Bytes::new(0)
-  }
-  let end = if start + len > b.length() { b.length() } else { start + len }
-  let actual = end - start
-  let out = Bytes::new(actual)
-  for i in 0..<actual {
-    out[i] = b[start + i]
-  }
-  out
-}
-
 pub fn ops_slice_str(s : String, start : Int, end : Int) -> String {
-  if start >= end || start >= s.length() {
-    return ""
-  }
-  let s0 = if start < 0 { 0 } else { start }
-  let e0 = if end > s.length() { s.length() } else { end }
-  let sb = StringBuilder::new()
-  for i in s0..<e0 {
-    sb.write_byte((s.code_unit_at(i) & 0xFF) as Byte)
-  }
-  sb.to_string()
-}
-
-/// Truncate a UTF-8 string to at most `max_bytes` bytes without splitting a multi-byte character.
-pub fn utf8_truncate(s : String, max_bytes : Int) -> String {
-  if s.length() <= max_bytes {
-    return s
-  }
-  if max_bytes <= 0 {
-    return ""
-  }
-  let mut end = max_bytes
-  // Walk back while pointing at a UTF-8 continuation byte (10xxxxxx = 0x80..0xBF).
-  while end > 0 && ((s.code_unit_at(end) & 0xC0) == 0x80) {
-    end = end - 1
-  }
-  ops_slice_str(s, 0, end)
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
 // ---------------------------------------------------------------------------
@@ -153,7 +108,7 @@ pub fn utf8_truncate(s : String, max_bytes : Int) -> String {
 // ---------------------------------------------------------------------------
 
 pub fn classify_shell_err(msg : String) -> FsErr {
-  let low = ascii_lower(msg)
+  let low = station_common::ascii_lower(msg)
   if low.contains("enoent") ||
   low.contains("no such file") ||
   low.contains("not found") ||
@@ -184,66 +139,6 @@ pub fn classify_shell_err(msg : String) -> FsErr {
   }
 }
 
-/// Build the JSON arguments for `client/shell`'s async `"fs.rotate"` op.
-pub fn shell_rotate_request(path : String, cap : Int64, keep : Int64) -> String {
-  base_codec::json_stringify(base_codec::json_obj([
-    ("path", base_codec::json_str(path)),
-    ("cap", base_codec::json_int64(cap)),
-    ("keep", base_codec::json_int64(keep)),
-  ]))
-}
-
-/// Parse the JSON reply of `client/shell`'s `"fs.rotate"` op (`true` / `false`).
-pub fn parse_rotate_reply(json : String) -> Result[Bool, FsErr] {
-  match base_codec::json_parse(json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Bool(b)) => Ok(b)
-    base_codec::JsonParseResult::Ok(v) => match base_codec::json_get(v, "error") {
-      Some(base_codec::Json::Str(e)) => Err(classify_shell_err(e))
-      _ => match base_codec::json_get(v, "value") {
-        Some(base_codec::Json::Bool(b)) => Ok(b)
-        _ => Err(FsErr::Other("unexpected fs.rotate reply"))
-      }
-    }
-    base_codec::JsonParseResult::Err(e) => Err(FsErr::Other(e))
-  }
-}
-
-/// CLI / standalone test ONLY — NEVER call from the station main event loop (blocking
-/// `host_shim::wait` drains and discards unrelated `HostEvent::Sys`, `ShellDone`, and stdin
-/// events). Production main-loop callers MUST submit async
-/// `host_shim::shell_call(id, "fs.rotate", shell_rotate_request(...), None)` and decode the
-/// matching `ShellDone.json` with `parse_rotate_reply`.
-pub fn shell_rotate_cli_blocking(
-  path : String,
-  cap : Int64,
-  keep : Int64,
-  call_id : Int64 = 900001.to_int64(),
-) -> Result[Bool, FsErr] {
-  let req = shell_rotate_request(path, cap, keep)
-  // sync: standalone blocking wait for async client/shell fs.rotate
-  host_shim::shell_call(call_id, "fs.rotate", req, None)
-  let deadline = host_shim::now_ms() + 30000.to_int64()
-  while true {
-    let rem = deadline - host_shim::now_ms()
-    if rem <= 0.to_int64() {
-      return Err(FsErr::Other("fs.rotate timed out"))
-    }
-    match host_shim::wait(rem) {
-      Some(host_shim::HostEvent::ShellDone(done)) => {
-        if done.id == call_id {
-          if done.error != "" {
-            return Err(classify_shell_err(done.error))
-          }
-          return parse_rotate_reply(done.json)
-        }
-      }
-      None => return Err(FsErr::Other("fs.rotate timed out"))
-      _ => ()
-    }
-  }
-  Err(FsErr::Other("fs.rotate timed out"))
-}
-
 fn parse_shell_reply(raw : String) -> Result[base_codec::Json, FsErr] {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(v) => {
@@ -261,16 +156,16 @@ fn parse_shell_reply(raw : String) -> Result[base_codec::Json, FsErr] {
 }
 
 fn json_i64_field(v : base_codec::Json, key : String) -> Int64 {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int64()
-    _ => 0.to_int64()
+  match station_common::json_int64_field(v, key) {
+    Some(n) => n
+    None => 0L
   }
 }
 
 fn json_int_field(v : base_codec::Json, key : String) -> Int {
-  match base_codec::json_get(v, key) {
-    Some(base_codec::Json::Num(d, _)) => d.to_int()
-    _ => 0
+  match station_common::json_int_field(v, key) {
+    Some(n) => n
+    None => 0
   }
 }
 
@@ -564,37 +459,6 @@ pub fn MemFs::put_file(self : MemFs, path : String, data : Bytes, mode : Int = 4
   ino
 }
 
-/// Update a file in place (preserving inode) with an explicit sub-millisecond `mtime_exact` string.
-pub fn MemFs::put_text_with_mtime(
-  self : MemFs,
-  path : String,
-  text : String,
-  mtime_ms : Int64,
-  mtime_exact : String,
-) -> Int64 {
-  let p = mem_norm(path)
-  let idx = self.find_idx(p)
-  if idx >= 0 {
-    self.entries[idx].data = text.to_bytes()
-    self.entries[idx].mtime_ms = mtime_ms
-    self.entries[idx].mtime_exact = mtime_exact
-    return self.entries[idx].ino
-  }
-  self.next_ino = self.next_ino + 1.to_int64()
-  let ino = self.next_ino
-  self.entries.push(MemEntry::{
-    path: p,
-    data: text.to_bytes(),
-    ino: ino,
-    mtime_ms: mtime_ms,
-    mtime_exact: mtime_exact,
-    mode: 420,
-    is_dir: false,
-    symlink_target: None,
-  })
-  ino
-}
-
 pub fn MemFs::put_text(self : MemFs, path : String, text : String, mode : Int = 420) -> Int64 {
   self.put_file(path, text.to_bytes(), mode)
 }
@@ -615,37 +479,6 @@ pub fn MemFs::put_dir(self : MemFs, path : String) -> Unit {
     is_dir: true,
     symlink_target: None,
   })
-}
-
-pub fn MemFs::put_symlink(self : MemFs, path : String, target : String) -> Unit {
-  let p = mem_norm(path)
-  let idx = self.find_idx(p)
-  if idx >= 0 {
-    self.entries[idx].symlink_target = Some(target)
-    self.entries[idx].is_dir = false
-    return
-  }
-  self.next_ino = self.next_ino + 1.to_int64()
-  self.entries.push(MemEntry::{
-    path: p,
-    data: Bytes::new(0),
-    ino: self.next_ino,
-    mtime_ms: self.clock_ms,
-    mtime_exact: self.clock_ms.to_string(),
-    mode: 511,
-    is_dir: false,
-    symlink_target: Some(target),
-  })
-}
-
-pub fn MemFs::inode_of(self : MemFs, path : String) -> Option[Int64] {
-  let idx = self.find_idx(path)
-  if idx >= 0 { Some(self.entries[idx].ino) } else { None }
-}
-
-pub fn MemFs::mode_of(self : MemFs, path : String) -> Option[Int] {
-  let idx = self.find_idx(path)
-  if idx >= 0 { Some(self.entries[idx].mode) } else { None }
 }
 
 pub fn MemFs::ops(self : MemFs) -> OpsFs {
@@ -815,7 +648,7 @@ pub fn MemFs::ops(self : MemFs) -> OpsFs {
       let next = if target <= 0 {
         Bytes::new(0)
       } else if target < cur.length() {
-        ops_slice_bytes(cur, 0, target)
+        station_common::bytes_slice(cur, 0, target)
       } else {
         cur
       }
@@ -861,7 +694,7 @@ pub fn MemFs::ops(self : MemFs) -> OpsFs {
       let n = cur.length()
       let keep_i = keep.to_int()
       let start = if keep_i >= n { 0 } else if keep_i <= 0 { n } else { n - keep_i }
-      let tail = ops_slice_bytes(cur, start, n - start)
+      let tail = station_common::bytes_slice(cur, start, n)
       let backup = path + ".1"
       let _ = self.put_file(backup, tail, 384)
       // Re-find in case put_file appended; preserve original inode on active file!

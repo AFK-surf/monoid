@@ -252,14 +252,13 @@ test "b2a: cross-station chat_archive, session_history, skill_read, and search i
     None => panic("expected rejection")
   }
 
-  // 3) `skill_read(station=peer)` normal path + Comma isolation + cross-ws rejection
+  // 3) `skill_read(station=peer)` normal path + cross-ws rejection
   cap.reset_for_request(3, Some(base_codec::json_int(12)))
   match mcp_handle_skill_read_cross(
     core.agents,
     "s1",
     "ws-a",
     base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("pvg-box"))]),
-    false,
   ) {
     Some(r) => {
       b2a_assert(!r.is_error, "remote skill_read ok")
@@ -274,28 +273,7 @@ test "b2a: cross-station chat_archive, session_history, skill_read, and search i
     core.agents,
     "s1",
     "ws-a",
-    base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("pvg-box"))]),
-    true,
-  ) {
-    Some(r) => b2a_assert(r.is_error, "Comma-managed rejects non-builtin skill before peer lookup")
-    None => panic("expected Comma rejection")
-  }
-  match mcp_handle_skill_read_cross(
-    core.agents,
-    "s1",
-    "ws-a",
-    base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("station", base_codec::json_str("pvg-box"))]),
-    true,
-  ) {
-    None => ()
-    Some(_) => panic("Comma-managed builtin skill must stay local")
-  }
-  match mcp_handle_skill_read_cross(
-    core.agents,
-    "s1",
-    "ws-a",
     base_codec::json_obj([("name", base_codec::json_str("deploy-guide")), ("station", base_codec::json_str("secret-box"))]),
-    false,
   ) {
     Some(r) => b2a_assert(r.is_error, "cross-ws skill_read rejected")
     None => panic("expected cross-ws rejection")

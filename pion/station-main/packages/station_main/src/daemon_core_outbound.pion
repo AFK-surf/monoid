@@ -155,10 +155,6 @@ fn DaemonLoop::sync_mesh_relays(self : DaemonLoop) -> Unit {
   }
 }
 
-fn DaemonLoop::parse_ask_reply(self : DaemonLoop, reply_str : String) -> Result[base_codec::Json, String] {
-  parse_peer_ask_reply(reply_str)
-}
-
 /// Pure testable outbound peer authorization gate shared by all 3 `DaemonLoop` gates
 /// (enqueue, dispatch/retry, and pre-write on opened stream).
 pub fn authorize_daemon_outbound(

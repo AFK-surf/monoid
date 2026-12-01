@@ -170,7 +170,7 @@ export type SessionDeps = {
   chat(connect: string): Surface | undefined;
   driver(runtime: RuntimeKind): AgentDriver;
   /// The profile a session's runtime starts on now: its own while usable, else another that can take it on (`holding`:
-  /// its process has work going in the background, kept on an account nearly full; `across`: before a turn, so another
+  /// its process has work going in the background, kept on its account unless that cannot run it; `across`: before a turn, so another
   /// runtime's when none of its own can run it, accounts.ts `runOn`; `forceCap`: bypasses account concurrency caps).
   runOn(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Profile & { spelling?(model: string): string | null };
   /// Async version of `runOn` that claims a cross-station concurrency slot when the chosen profile is borrowed.
@@ -778,10 +778,10 @@ function agentName(deps: SessionDeps, key: string, thread: number): string {
 /// own (`personOf`).
 export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName" | "commaMemory">, person = ""): Promise<string> {
   const commaManaged = (deps.commaMemory?.(row.key) ?? null) !== null;
-  const memory = commaManaged ? Promise.resolve("") : readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", person);
+  const memory = readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", commaManaged ? "" : person);
   if (!row.cwd) {
     try {
-      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"), commaManaged ? { onlyBuiltin: true } : undefined);
+      await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"));
     } catch (error) {
       log.warn("session", "its workspace's skills not linked where it runs", { session: row.key, error: (error as Error).message });
     }
@@ -806,7 +806,7 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
 export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
-  const skills = row.cwd ? undefined : cm !== null ? join(row.workspace, ".agents", "skills") : join(dirname(deps.memoryPath(row.key)), "skills");
+  const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in

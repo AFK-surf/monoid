@@ -142,7 +142,7 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
   let now_s = 1790000000L
   let now_ms = now_s * 1000L
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -278,12 +278,12 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
   test_wd_assert(station_mesh::authorize_peer_http(roster, peer_st, tcp_head, pure_policy) is Ok(_), "pure rig granted TCP must succeed")
 
   // 4) Freeze -> live stream kicked immediately! Unfreeze -> allowed again!
-  rig.freeze_peer(ws_rig, peer_st)
+  test_rig_freeze_peer(rig, ws_rig, peer_st)
   test_wd_assert(
     evaluate_proxy_stream_kick(cloud, roster, [ws_rig], Some(rig), false, peer_st, Some(ws_rig), false) is Some(_),
     "frozen peer live stream MUST be kicked",
   )
-  rig.unfreeze_peer(ws_rig, peer_st)
+  test_rig_unfreeze_peer(rig, ws_rig, peer_st)
 
   // 5) Revoke grant -> both mixed-mode and pure-rig kick live streams AND refuse new streams!
   let revoke_signed = wa1_make_rig_stmt(
@@ -319,7 +319,7 @@ test "wave_a1_p0_2_shared_rig_persistence_writes_and_rolls_back_on_error" {
   let ws_home = "ws-home-p02"
   let ws_join = "ws-join-p02"
   let (_, st_pub, _) = test_wd_seed(75)
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -408,7 +408,7 @@ test "wave_a1_p1_3_lock_root_must_advertise_devices_and_refusal_must_include_loc
   ])
   let jwks_base = station_rules_bridge::form_to_base(jwks_form)
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -576,7 +576,7 @@ test "wave_a1_p2_1_personal_chain_eviction_uses_real_now_secs" {
   let (owner_seed, owner_pub, _) = test_wd_seed(81)
   let (_, st_pub, _) = test_wd_seed(82)
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -726,7 +726,7 @@ test "r2_p1_9_secret_run_manager_proxy_timeout_uses_monotonic_clock_not_wall_clo
 }
 
 fn r2_make_cloud_with_ws(ws : String, st_pub : String, dir : String) -> station_cloud::CloudStore {
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -961,7 +961,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -1049,7 +1049,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
     rig_person_lock_id: lin_lock,
   }
   let drive_fs = station_screens::MemDriveFs::new().fs()
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = test_init_pre_handover_with_deps(
     cfg,
     drive_fs,
     None,
@@ -1168,7 +1168,7 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   let mtime_fn = fn(p : String) -> Option[Int64] {
     mtimes.get(p)
   }
-  let got1 = station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
+  let got1 = test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn)
   test_wd_assert(got1 == Ok(Some("{\"legacy\":1}")), "legacy grants must be read on migration")
   test_wd_assert(files.contains("/data/rig/grants.json"), "legacy grants must be migrated to canonical path")
   test_wd_assert(!files.contains("/data/rig-grants.json"), "legacy grants file must be removed after migration")
@@ -1178,7 +1178,7 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   mtimes.set("/data/rig/grants.json", 2000L)
   files.set("/data/rig-grants.json", "{\"v\":2,\"scopedRevoked\":{\"ws-l\":{\"req-l\":1899999998}},\"revoked\":{\"req-l\":1899999998}}".to_bytes())
   mtimes.set("/data/rig-grants.json", 1500L)
-  let got2 = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn) {
+  let got2 = match test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn) {
     Ok(Some(s)) => s
     _ => panic("dual-file merge must succeed")
   }
@@ -1190,7 +1190,7 @@ test "r2_p1_4_grants_path_unified_and_migrates_legacy_and_resolves_conflicts" {
   mtimes.set("/data/rig/grants.json", 2000L)
   files.set("/data/rig-grants.json", "{\"v\":2,\"scopedRevoked\":{\"ws-l\":{\"req-new\":1899999999}},\"revoked\":{\"req-new\":1899999999}}".to_bytes())
   mtimes.set("/data/rig-grants.json", 3000L)
-  let got3 = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn) {
+  let got3 = match test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn) {
     Ok(Some(s)) => s
     _ => panic("strictly newer legacy merge must succeed")
   }
@@ -1243,7 +1243,7 @@ test "r2_p1_1_pure_rig_accept_peer_http_enabled_for_direct_and_front" {
   let (owner_seed, owner_pub, _) = test_wd_seed(115)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1401,7 +1401,7 @@ test "r2_p1_2_pure_rig_websocket_proxy_upgrade_frames_close_and_bounded_rx" {
   let (owner_seed, owner_pub, _) = test_wd_seed(118)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1582,7 +1582,7 @@ test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_ki
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let clock_ms : Array[Int64] = [1796000000000L]
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -1804,7 +1804,7 @@ test "r3_p2_1_pure_rig_http_proxy_handles_1xx_provisional_same_and_split_read" {
   let (_, peer_st, _) = test_wd_seed(122)
   let (owner_seed, owner_pub, _) = test_wd_seed(123)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1945,7 +1945,7 @@ test "r3_p1_1_and_p1_2_stat_raw_pipe_mtime_io_error_fail_closed_and_held_handove
   }
 
   // P1-2: Pre-handover (`migrate=false` / `held=true`): MUST NOT write or delete either file!
-  let pre = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=false) {
+  let pre = match test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=false) {
     Ok(Some(s)) => s
     _ => panic("pre-handover must succeed")
   }
@@ -1955,7 +1955,7 @@ test "r3_p1_1_and_p1_2_stat_raw_pipe_mtime_io_error_fail_closed_and_held_handove
   // Predecessor updates legacy with an even newer revocation right before exiting, then successor takes over (`migrate=true`):
   files.set("/data/rig-grants.json", "{\"v\":2,\"scopedRevoked\":{\"ws-b\":{\"req-latest\":1899999999}},\"revoked\":{\"req-latest\":1899999999}}".to_bytes())
   raw_stats.set("/data/rig-grants.json", "file|20|0|1796000020000|1|2|384|1000")
-  let post = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true) {
+  let post = match test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true) {
     Ok(Some(s)) => s
     _ => panic("post-takeover must succeed")
   }
@@ -1972,7 +1972,7 @@ test "r3_p1_1_and_p1_2_stat_raw_pipe_mtime_io_error_fail_closed_and_held_handove
       read_fn(p)
     }
   }
-  let err_res = station_whole::resolve_and_read_rig_grants("/data", "/", io_err_read, write_fn, remove_fn, mtime_fn, migrate=true)
+  let err_res = test_resolve_and_read_rig_grants("/data", "/", io_err_read, write_fn, remove_fn, mtime_fn, migrate=true)
   test_wd_assert(err_res is Err(_), "real I/O error MUST fail closed (Err)")
   test_wd_assert(files.contains("/data/rig/grants.json") && files.contains("/data/rig-grants.json"), "I/O error MUST NOT delete either file")
 }
@@ -1987,7 +1987,7 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2016,7 +2016,7 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
     allowed_workspaces: ["ws-home"], rig_workspaces: ["ws-a", "ws-b"],
     rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
   }
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = test_init_pre_handover_with_deps(
     cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
@@ -2086,7 +2086,7 @@ test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
   let (lin_seed, lin_pub, _) = test_wd_seed(141)
   let (_, st_pub, _) = test_wd_seed(142)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2113,7 +2113,7 @@ test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
     allowed_workspaces: ["ws-home"], rig_workspaces: ["ws-offline"],
     rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
   }
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = test_init_pre_handover_with_deps(
     cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
@@ -2173,7 +2173,7 @@ test "r5_p1_1_whole_core_running_cancels_active_remote_tasks_on_close_and_leave"
   let (_, st_pub, _) = test_wd_seed(152)
   let (_, peer_st, _) = test_wd_seed(153)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2214,7 +2214,7 @@ test "r5_p1_1_whole_core_running_cancels_active_remote_tasks_on_close_and_leave"
     base_env: fn() -> Array[String] { [] },
     random_token: fn() -> Result[String, String] { Ok("test-token-only-unit-0123456789abcdef0123456789") },
   }
-  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core = test_init_pre_handover_with_deps(
     cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), job_proc,
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
@@ -2311,7 +2311,7 @@ test "r5_p1_3_dual_file_merge_preserves_revocations_across_both_files" {
   }
   let mtime_fn = fn(p : String) -> Option[Int64] { mtimes.get(p) }
 
-  let merged = match station_whole::resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true) {
+  let merged = match test_resolve_and_read_rig_grants("/data", "/", read_fn, write_fn, remove_fn, mtime_fn, migrate=true) {
     Ok(Some(s)) => s
     Ok(None) => panic("expected merged grants")
     Err(e) => panic("merge failed: " + e)
@@ -2329,7 +2329,7 @@ test "r5_p1_6_held_prevents_advancing_prev_owners_until_persisted" {
   let (_, st_pub, _) = test_wd_seed(156)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (_, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2358,7 +2358,7 @@ test "r5_p1_6_held_prevents_advancing_prev_owners_until_persisted" {
     rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
   }
   // Seed disk grants with ws-h open under lin
-  let core_seed = station_whole::WholeCore::init_pre_handover_with_deps(
+  let core_seed = test_init_pre_handover_with_deps(
     cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
@@ -2495,7 +2495,7 @@ test "r7_p1_3_sync_rig_workspace_memberships_retries_pending_clears_until_persis
   let (lin_seed, lin_pub, _) = test_wd_seed(161)
   let (_, st_pub, _) = test_wd_seed(162)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2610,7 +2610,7 @@ test "r8_p2_flush_pending_clears_returns_flushed_workspaces" {
   let (lin_seed, lin_pub, _) = test_wd_seed(171)
   let (_, st_pub, _) = test_wd_seed(172)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2727,7 +2727,7 @@ test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_s
   let e2 = sign_person_entry(h1, 2, "device.remove", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + lin_b_pub)),
   ]))
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{

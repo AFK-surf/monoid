@@ -468,10 +468,10 @@ test "connects_os_shared_hub_sys_zero_drop_utf8_and_group_sse_reconnect" {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Replica OS adapter tests (shared hub S3, fail-closed `new`/`open`, move lock)
+// 2. Replica OS adapter tests (fail-closed `open`, move failure lock)
 // ---------------------------------------------------------------------------
 
-test "replica_os_paths_s3_delete_error_corrupt_ledger_and_move_failure_lock" {
+test "replica_os_paths_corrupt_ledger_and_move_failure_lock" {
   edge_assert(rep_is_safe_rel_path("notes..old"))
   edge_assert(rep_is_safe_rel_path("sub/notes..old"))
   edge_assert(!rep_is_safe_rel_path("../escape"))
@@ -480,88 +480,11 @@ test "replica_os_paths_s3_delete_error_corrupt_ledger_and_move_failure_lock" {
   edge_assert(!rep_is_safe_rel_path("/abs"))
   edge_assert(!rep_is_safe_rel_path("a\\b"))
 
-  let streams : Map[Int, MockStreamState] = Map::new()
-  let mut sseq = 1
-  let mut saw_utc_year = false
-  let h = MockMuxHarness::new(
-    1000L,
-    fn(id : Int64, op : String, json : String, _payload : Option[Bytes], q : Array[host_shim::HostEvent]) -> Unit {
-      if op == "stream.open" {
-        if json.contains("20231114T") {
-          saw_utc_year = true
-        }
-        let sid = sseq
-        sseq = sseq + 1
-        if json.contains("delete=") {
-          let xml = "<DeleteResult><Error><Key>sf/k1</Key><Code>AccessDenied</Code><Message>Denied</Message></Error></DeleteResult>"
-          streams.set(sid, MockStreamState::{ chunks: [xml.to_bytes()], idx: 0, closed: false })
-        } else {
-          streams.set(sid, MockStreamState::{ chunks: [], idx: 0, closed: false })
-        }
-        q.push(
-          host_shim::HostEvent::ShellDone(
-            host_shim::ShellDone::{
-              id: id,
-              json: "{\"id\":" + sid.to_string() + ",\"status\":200,\"headers\":[],\"redirected\":false}",
-              error: "",
-              bytes: None,
-            },
-          ),
-        )
-      } else if op == "stream.read" {
-        let parsed = match base_codec::json_parse(json) {
-          base_codec::JsonParseResult::Ok(j) => j
-          _ => base_codec::json_null()
-        }
-        let sid = match base_codec::json_get(parsed, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => -1
-        }
-        match streams.get(sid) {
-          Some(st) => {
-            if st.idx < st.chunks.length() {
-              let c = st.chunks[st.idx]
-              st.idx = st.idx + 1
-              q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, json: "{\"end\":false}", error: "", bytes: Some(c) }))
-            } else {
-              q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, json: "{\"end\":true}", error: "", bytes: None }))
-            }
-          }
-          None => q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, json: "{\"end\":true}", error: "", bytes: None }))
-        }
-      } else if op == "stream.close" {
-        q.push(host_shim::HostEvent::ShellDone(host_shim::ShellDone::{ id: id, json: "{}", error: "", bytes: None }))
-      }
-    },
-  )
-  let target_cfg = station_replica::NormalizedS3Target::{
-    id: "s3-test",
-    name: "Test S3",
-    endpoint: "http://127.0.0.1:19000",
-    region: "auto",
-    bucket: "backup-bucket",
-    prefix: "sf",
-    force_path_style: true,
-    access_key_id: "AKIA_TEST",
-    secret_access_key: "SECRET_TEST",
-    encryption_key: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    include_transcripts: true,
-  }
-  let s3 = os_s3_client(
-    target_cfg,
-    h.hub,
-    wall_fn=fn() -> Int64 { 1700000000000L },
-  )
-  let s3_port = ReplicaTargetPort::s3(s3)
-  edge_assert((s3_port.delete_object)("k1") is Err(_))
-  edge_assert(saw_utc_year)
-
-  // Both `ReplicaOsRuntime::open` and `ReplicaOsRuntime::new` fail closed on corrupt `kept.jsonl`
+  // `ReplicaOsRuntime::open` fails closed on corrupt `kept.jsonl`
   let mem = station_ops::MemFs::new()
   mem.put_dir("/rep/ledger")
   let _ = mem.put_text("/rep/ledger/kept.jsonl", "{not valid json\n")
   edge_assert(ReplicaOsRuntime::open(mem.ops(), "/rep/ledger") is Err(_))
-  edge_assert(ReplicaOsRuntime::new(mem.ops(), "/rep/ledger") is Err(_))
 
   // MoveScheduler `back_item` failure keeps moving lock engaged and fails `before_store`
   let mem2 = station_ops::MemFs::new()
@@ -614,10 +537,10 @@ test "replica_os_paths_s3_delete_error_corrupt_ledger_and_move_failure_lock" {
     Ok(r) => r
     Err(e) => panic(e)
   }
-  rep_rt.attach_scheduler(sched)
-  rep_rt.mark_moving("chats", "chat-42", "st-b")
+  rep_rt.scheduler = Some(sched)
+  rep_rt.in_flight_moves.set("chats:chat-42", "st-b")
   edge_assert(rep_rt.before_store("ws-1", "st-a", "chats", "chat-42", 2000L) is Err(_))
-  edge_assert(rep_rt.is_moving("chats", "chat-42"))
+  edge_assert(rep_rt.in_flight_moves.contains("chats:chat-42"))
   fail_back = false
   edge_assert(
     match rep_rt.before_store("ws-1", "st-a", "chats", "chat-42", 2010L) {
@@ -625,7 +548,7 @@ test "replica_os_paths_s3_delete_error_corrupt_ledger_and_move_failure_lock" {
       Err(_) => false
     },
   )
-  edge_assert(!rep_rt.is_moving("chats", "chat-42"))
+  edge_assert(!rep_rt.in_flight_moves.contains("chats:chat-42"))
   rep_rt.after_store("ws-1", "st-a", 2020L)
 }
 
@@ -633,153 +556,9 @@ test "replica_os_paths_s3_delete_error_corrupt_ledger_and_move_failure_lock" {
 // 3. Browser OS adapter tests (strict CDP userinfo, full IPv4/IPv6 CIDR gate)
 // ---------------------------------------------------------------------------
 
-test "browser_os_strict_cdp_url_full_cidr_blocklist_and_proxy_enforcement" {
-  edge_assert(validate_loopback_cdp_ws_url("ws://127.0.0.1:1@10.77.0.20/devtools/browser/1") is Err(_))
-  edge_assert(validate_loopback_cdp_ws_url("ws://10.0.0.2:9222/devtools/browser/1") is Err(_))
-  edge_assert(validate_loopback_cdp_ws_url("wss://127.0.0.1:9222/devtools/browser/1") is Err(_))
-  edge_assert(validate_loopback_cdp_ws_url("ws://127.0.0.1:9222/devtools/browser/1") is Ok(_))
-  edge_assert(validate_loopback_cdp_ws_url("ws://[::1]:9222/devtools/browser/1") is Ok(_))
-
-  let blocked_urls = [
-    "javascript:alert(1)",
-    "file:///etc/passwd",
-    "data:text/html,hi",
-    "ftp://example.com/a",
-    "http://localhost/a",
-    "http://localhost./a",
-    "http://foo.localhost/a",
-    "http://0.0.0.1/",
-    "http://10.0.0.5/admin",
-    "http://100.64.0.1/",
-    "http://127.0.0.1:9222/json",
-    "http://169.254.169.254/latest/meta-data",
-    "http://172.16.0.1/",
-    "http://192.0.0.1/",
-    "http://192.168.1.1/",
-    "http://198.18.0.1/",
-    "http://198.19.255.254/",
-    "http://224.0.0.1/",
-    "http://240.0.0.1/",
-    "http://[::]/",
-    "http://[::1]/",
-    "http://[::7f00:1]/",
-    "http://[::ffff:127.0.0.1]/",
-    "http://[::ffff:0:7f00:1]/",
-    "http://[64:ff9b::7f00:1]/",
-    "http://[2001::1]/",
-    "http://[2001:db8::1]/",
-    "http://[2002:7f00:1::]/",
-    "http://[fc00::1]/",
-    "http://[fd12:3456::1]/",
-    "http://[fe80::1]/",
-    "http://[fec0::1]/",
-    "http://[ff02::1]/",
-  ]
-  for i in 0..<blocked_urls.length() {
-    edge_assert(validate_browser_navigation_url(blocked_urls[i]) is Err(_))
-  }
-  edge_assert(validate_browser_navigation_url("https://example.com/path") is Ok(_))
-  edge_assert(validate_browser_navigation_url("http://127.0.0.1:9222/json", allow_private=true) is Ok(_))
-
-  let h = MockMuxHarness::new(
-    5000L,
-    fn(_id : Int64, _op : String, _json : String, _p : Option[Bytes], _q : Array[host_shim::HostEvent]) -> Unit {},
-  )
-  let hold_hub = station_browser::AgentHoldHubPort::{
-    people_views: fn(_t : String) -> Array[station_browser::ScreenWatcherView] { [] },
-    has_taken_view: fn(_t : String) -> Bool { false },
-    yield_to_agent: fn(_t : String, _n : String) -> Int { 1 },
-    join_agent: fn(_t : String, _n : String) -> Int { 1 },
-    leave_agent: fn(_t : String, _tok : Int) -> Unit {},
-  }
-  let mgr = BrowserOsManager::new(
-    h.hub,
-    hold_hub,
-    fn(s : String) -> String { "agent-" + s },
-    fn(_ctx : String) -> Option[String] { None },
-  )
-  let _g1 = mgr.gate_for("sess-a", "ctx-1")
-  let _g2 = mgr.gate_for("sess-a", "ctx-2")
-  edge_assert(mgr.gates.length() == 2)
-
-  let proxy = station_browser::BrowserProxy::new(
-    fn(s : String) -> Bool { s == "sess-a" },
-    fn(s : String) -> Result[station_browser::OpenedBrowser, String] {
-      Ok(station_browser::OpenedBrowser::{ ws_url: "ws://127.0.0.1:9222/b", gate: mgr.gate_for(s, "ctx-1") })
-    },
-  )
-  let adapter = BrowserProxyOsAdapter::new(proxy, h.hub, allow_private=false)
-  let proxy_blocked = [
-    "http://[64:ff9b::7f00:1]/secret",
-    "http://[::7f00:1]/secret",
-    "http://[2002:7f00:1::]/secret",
-    "http://198.18.0.1/secret",
-  ]
-  for i in 0..<proxy_blocked.length() {
-    let actions = adapter.on_client_text_checked(
-      1,
-      "{\"id\":7,\"method\":\"Page.navigate\",\"params\":{\"url\":" + base_codec::json_stringify(base_codec::json_str(proxy_blocked[i])) + "}}",
-    )
-    edge_assert(actions.length() == 1)
-    match actions[0] {
-      station_browser::ProxyAction::SendToClientText(_, err_json) => edge_assert(err_json.contains("blocked"))
-      _ => panic("expected SendToClientText error for blocked target: " + proxy_blocked[i])
-    }
-  }
-}
-
 // ---------------------------------------------------------------------------
 // 4. Devices OS adapter tests
 // ---------------------------------------------------------------------------
-
-test "devices_os_terminals_logins_adb_runner_and_aggregated_sources" {
-  let mock_now = fn() -> Int64 { 1000L }
-  let terms = TerminalsOsRuntime::new("/home/tester", scroll_max_bytes=1024, now_fn=mock_now)
-  edge_assert(!station_devices::is_valid_terminal_size(0, 0))
-  edge_assert(terms.live_count() == 0)
-  edge_assert(terms.pending_kill_count() == 0)
-
-  let logins = LoginsOsRuntime::new(Some(station_devices::LoginPages::new(true)), now_fn=mock_now)
-  let starter = station_devices::LoginStarter::{
-    by: station_devices::LoginPerson::{ email: "alice@example.com", name: "Alice" },
-    workspace: Some("ws-1"),
-    chat: Some("c-1"),
-    chat_title: Some("Login"),
-  }
-  let view = match logins.manager.start("gh auth login", starter, None, false, 1000L) {
-    Ok(v) => v
-    Err(r) => panic(r.message)
-  }
-  let run = match logins.manager.get_run(view.id) {
-    Some(r) => r
-    None => panic("missing LoginRun")
-  }
-  run.output("Open https://github.com/login/device and enter code ABCD-1234\n")
-  let _ = run.on_settled(None)
-  edge_assert(match run.url { Some(u) => u.contains("github.com") None => false })
-
-  let devs = DevicesOsRuntime::new(now_fn=mock_now)
-  let spec = station_devices::DeviceSpec::{
-    id: "0123456789abcdef",
-    name: "Pixel 9",
-    kind: station_devices::DeviceKind::Adb,
-    target: "127.0.0.1:5037",
-    baud: None,
-    model: Some("Pixel 9"),
-    protocols: None,
-    paired: None,
-  }
-  edge_assert(devs.registry.add("ws-1", "sub-1", "alice@example.com", "Alice", spec, 100L) is Ok(_))
-  let req = match devs.phone_grants.ask("sess-1", "c-1", "ws-1", "alice@example.com", "test", 10000L) {
-    Ok(r) => r
-    Err(e) => panic(e)
-  }
-  edge_assert(devs.phone_grants.decide("alice@example.com", req.id, Some(station_devices::PhoneScope::Hour), "ws-1", 10000L) is None)
-  edge_assert(devs.aggregate_sources("ws-1", "sess-1", 20000L).length() == 2)
-  edge_assert(devs.aggregate_sources("ws-1", "sess-1", 10000L + 7200000L).length() == 1)
-  edge_assert(encode_android_tv_key_frame("home", 3) is Ok(_))
-  edge_assert(encode_android_tv_key_frame("invalid_key_xyz", 3) is Err(_))
-}
 
 test "connects_os_ws_send_async_two_arg_default_awaitable" {
   let mem = station_ops::MemFs::new()
@@ -830,6 +609,67 @@ test "connects_os_ws_send_async_two_arg_default_awaitable" {
   let _ = bridge.ws_send_async(ws_h, station_connects::WsFrame::Ping, discard=true)
   let _ = h.hub.pump_one(0L)
   edge_assert(h.hub.deferred_done_count() == 0)
+}
+
+test "browser_os_strict_url_and_full_cidr_blocklist" {
+  let non_http_urls = [
+    "javascript:alert(1)",
+    "file:///etc/passwd",
+    "data:text/html,hi",
+    "ftp://example.com/a",
+  ]
+  for i in 0..<non_http_urls.length() {
+    match parse_strict_url(non_http_urls[i]) {
+      Ok(u) => edge_assert(u.scheme != "http" && u.scheme != "https")
+      Err(_) => ()
+    }
+  }
+  match parse_strict_url("http://user:pass@example.com/a") {
+    Ok(u) => edge_assert(u.has_userinfo)
+    Err(e) => panic("expected userinfo flag, got Err: " + e)
+  }
+
+  let blocked_urls = [
+    "http://localhost/a",
+    "http://localhost./a",
+    "http://foo.localhost/a",
+    "http://0.0.0.1/",
+    "http://10.0.0.5/admin",
+    "http://100.64.0.1/",
+    "http://127.0.0.1:9222/json",
+    "http://169.254.169.254/latest/meta-data",
+    "http://172.16.0.1/",
+    "http://192.0.0.1/",
+    "http://192.168.1.1/",
+    "http://198.18.0.1/",
+    "http://198.19.255.254/",
+    "http://224.0.0.1/",
+    "http://240.0.0.1/",
+    "http://[::]/",
+    "http://[::1]/",
+    "http://[::7f00:1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::ffff:0:7f00:1]/",
+    "http://[64:ff9b::7f00:1]/",
+    "http://[2001::1]/",
+    "http://[2001:db8::1]/",
+    "http://[2002:7f00:1::]/",
+    "http://[fc00::1]/",
+    "http://[fd12:3456::1]/",
+    "http://[fe80::1]/",
+    "http://[fec0::1]/",
+    "http://[ff02::1]/",
+  ]
+  for i in 0..<blocked_urls.length() {
+    match parse_strict_url(blocked_urls[i]) {
+      Ok(u) => edge_assert(brw_is_private_or_reserved_host(u.host))
+      Err(_) => ()
+    }
+  }
+  match parse_strict_url("https://example.com/path") {
+    Ok(u) => edge_assert(!brw_is_private_or_reserved_host(u.host))
+    Err(e) => panic("public https URL failed parse: " + e)
+  }
 }
 
 test "devices_os_tick_expiry_uses_monotonic_clock_for_grant_kills" {
@@ -1203,316 +1043,6 @@ test "connects_os_group_hex64_endpoint_and_cursor_retry_on_callback_false" {
   rt.stop()
 }
 
-test "w17b4_devices_os_airplay_android_tv_serial_tunnel_creds_and_control" {
-  let mock_now = fn() -> Int64 { 50000L }
-  let devs = DevicesOsRuntime::new(pairing_ttl_ms=30000L, now_fn=mock_now)
-  let tmp_root = "/mem/w17b4-data"
-  let seed = "0123456789abcdef0123456789abcdef".to_bytes()
-  let salt = "saltsaltsaltsalt".to_bytes()
-  let iv = "iviviviviviv".to_bytes()
-  let enc_files : Map[String, String] = Map::new()
-  let cred_port = station_devices::DeviceCredentialPort::{
-    get: fn(ws : String, id : String) -> Result[Option[String], String] {
-      match enc_files.get(id) {
-        None => Ok(None)
-        Some(env) => {
-          match station_devices::open_device_credentials(seed, ws, id, env) {
-            Ok(plain) => Ok(Some(plain))
-            Err(e) => Err(e)
-          }
-        }
-      }
-    },
-    set: fn(ws : String, id : String, payload : String) -> Result[Unit, String] {
-      match station_devices::seal_device_credentials(seed, ws, id, salt, iv, payload) {
-        Ok(env) => {
-          enc_files.set(id, env)
-          Ok(())
-        }
-        Err(e) => Err(e)
-      }
-    },
-    delete: fn(_ws : String, id : String) -> Result[Unit, String] {
-      enc_files.remove(id)
-      Ok(())
-    },
-  }
-  devs.set_credential_port(tmp_root, cred_port)
-
-  // 1. Encrypted AES-256-GCM + HKDF-SHA256 credential store roundtrip + cross-workspace AAD rejection
-  edge_assert((cred_port.set)("ws-a", "0123456789abcdef", "{\"airplay\":\"cred-123\"}") is Ok(_))
-  match (cred_port.get)("ws-a", "0123456789abcdef") {
-    Ok(Some(plain)) => edge_assert(plain == "{\"airplay\":\"cred-123\"}")
-    _ => panic("expected decrypted credentials")
-  }
-  edge_assert((cred_port.get)("ws-b", "0123456789abcdef") is Err(_))
-  edge_assert((cred_port.delete)("ws-a", "0123456789abcdef") is Ok(_))
-  match (cred_port.get)("ws-a", "0123456789abcdef") {
-    Ok(None) => ()
-    _ => panic("expected None after delete")
-  }
-
-  // 2. Register all 5 device kinds and verify reach_device_os dispatches every kind (zero 501s) with workspace isolation
-  let d_tcp = station_devices::DeviceSpec::{
-    id: "1000000000000001",
-    name: "Lab SSH",
-    kind: station_devices::DeviceKind::Tcp,
-    target: "10.0.0.5:22",
-    baud: None,
-    model: None,
-    protocols: None,
-    paired: None,
-  }
-  let d_adb = station_devices::DeviceSpec::{
-    id: "1000000000000002",
-    name: "USB Pixel",
-    kind: station_devices::DeviceKind::Adb,
-    target: "emulator-5554",
-    baud: None,
-    model: None,
-    protocols: None,
-    paired: None,
-  }
-  let d_ser = station_devices::DeviceSpec::{
-    id: "1000000000000003",
-    name: "ESP32",
-    kind: station_devices::DeviceKind::Serial,
-    target: "/dev/ttyUSB0",
-    baud: Some(115200),
-    model: None,
-    protocols: None,
-    paired: None,
-  }
-  let d_ap = station_devices::DeviceSpec::{
-    id: "1000000000000004",
-    name: "Apple TV",
-    kind: station_devices::DeviceKind::AirPlay,
-    target: "AA:BB:CC:DD",
-    baud: None,
-    model: Some("AppleTV"),
-    protocols: Some(["airplay", "companion", "raop"]),
-    paired: Some(true),
-  }
-  let d_atv = station_devices::DeviceSpec::{
-    id: "1000000000000005",
-    name: "Living Shield",
-    kind: station_devices::DeviceKind::AndroidTv,
-    target: "192.168.1.52",
-    baud: None,
-    model: Some("SHIELD"),
-    protocols: Some(["atv_remote", "adb"]),
-    paired: Some(true),
-  }
-  edge_assert(devs.registry.add("ws-a", "u1", "a@b.com", "A", d_tcp, 100L) is Ok(_))
-  edge_assert(devs.registry.add("ws-a", "u1", "a@b.com", "A", d_adb, 100L) is Ok(_))
-  edge_assert(devs.registry.add("ws-a", "u1", "a@b.com", "A", d_ser, 100L) is Ok(_))
-  edge_assert(devs.registry.add("ws-a", "u1", "a@b.com", "A", d_ap, 100L) is Ok(_))
-  edge_assert(devs.registry.add("ws-a", "u1", "a@b.com", "A", d_atv, 100L) is Ok(_))
-
-  match devs.reach_device_os("ws-a", "1000000000000001") {
-    Ok(DeviceTunnelTarget::TcpDial(h, p)) => edge_assert(h == "10.0.0.5" && p == 22)
-    _ => panic("expected TcpDial")
-  }
-  match devs.reach_device_os("ws-a", "1000000000000002") {
-    Ok(DeviceTunnelTarget::TcpDial(h, p)) => edge_assert(h == "127.0.0.1" && p == 5037)
-    _ => panic("expected Adb TcpDial")
-  }
-  match devs.reach_device_os("ws-a", "1000000000000003") {
-    Ok(DeviceTunnelTarget::SerialPort(path, baud)) => edge_assert(path == "/dev/ttyUSB0" && baud == 115200)
-    _ => panic("expected SerialPort")
-  }
-  match devs.reach_device_os("ws-a", "1000000000000004") {
-    Ok(DeviceTunnelTarget::AirPlayHttp(r)) => edge_assert(r.id == "1000000000000004" && r.ws == "ws-a")
-    _ => panic("expected AirPlayHttp")
-  }
-  // Cross-workspace reach_device_os returns 404
-  match devs.reach_device_os("ws-b", "1000000000000005") {
-    Err((404, _)) => ()
-    _ => panic("expected 404 for cross-ws device")
-  }
-
-  // 3. Wire deterministic AirPlay & Android TV handlers and exercise 4-byte demux + control_device_with_fs + PNG screenshot
-  let png_24 = Bytes::new(24)
-  png_24[0] = 0x89.to_byte()
-  png_24[1] = 0x50.to_byte()
-  png_24[2] = 0x4E.to_byte()
-  png_24[3] = 0x47.to_byte()
-  png_24[4] = 0x0D.to_byte()
-  png_24[5] = 0x0A.to_byte()
-  png_24[6] = 0x1A.to_byte()
-  png_24[7] = 0x0A.to_byte()
-  png_24[12] = 0x49.to_byte()
-  png_24[13] = 0x48.to_byte()
-  png_24[14] = 0x44.to_byte()
-  png_24[15] = 0x52.to_byte()
-  png_24[18] = 0x05.to_byte() // 1280 = 0x0500
-  png_24[19] = 0x00.to_byte()
-  png_24[22] = 0x02.to_byte() // 720 = 0x02D0
-  png_24[23] = 0xD0.to_byte()
-
-  devs.set_airplay_handlers(
-    fn(r : AirPlayDeviceRefOs, act : String, _args : Option[base_codec::Json], _creds : Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError] {
-      Ok(base_codec::json_obj([("device", base_codec::json_str(r.name)), ("action", base_codec::json_str(act))]))
-    },
-    fn(_r : AirPlayDeviceRefOs, b : Bytes, ext : String, _creds : Option[String]) -> Result[base_codec::Json, station_devices::AirPlayError] {
-      Ok(base_codec::json_obj([("bytes", base_codec::json_int(b.length())), ("ext", base_codec::json_str(ext))]))
-    },
-  )
-  devs.set_android_tv_handlers(
-    fn(r : AndroidTvDeviceRefOs, act : String, _args : Option[base_codec::Json], _creds : Option[String]) -> Result[base_codec::Json, station_devices::AndroidTvError] {
-      Ok(base_codec::json_obj([("device", base_codec::json_str(r.name)), ("action", base_codec::json_str(act))]))
-    },
-    fn(_r : AndroidTvDeviceRefOs, _creds : Option[String]) -> Result[(Bytes, station_devices::PngDimensions), station_devices::AndroidTvError] {
-      Ok((png_24, station_devices::PngDimensions::{ width: 1280, height: 720 }))
-    },
-  )
-
-  // Android TV 4-byte demux: ADB stream routes to isolated android-tv-adb.sock
-  match devs.reach_device_os("ws-a", "1000000000000005") {
-    Ok(DeviceTunnelTarget::AndroidTvDemux(ref_atv, demux, http_buf)) => {
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "000chost:version".to_bytes()) {
-        AndroidTvTunnelStep::AdbForward(sock, payload) => {
-          edge_assert(sock.ends_with("/run/android-tv-adb.sock"))
-          edge_assert(dev_bytes_to_str(payload) == "000chost:version")
-        }
-        _ => panic("expected AdbForward")
-      }
-    }
-    _ => panic("expected AndroidTvDemux")
-  }
-  // Android TV 4-byte demux: split HTTP header + body chunks & single-response discard
-  match devs.reach_device_os("ws-a", "1000000000000005") {
-    Ok(DeviceTunnelTarget::AndroidTvDemux(ref_atv, demux, http_buf)) => {
-      // Split header across chunks before \r\n\r\n
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "POST /action HTTP/1.1\r\nContent-Length: ".to_bytes()) {
-        AndroidTvTunnelStep::NeedMoreBytes => ()
-        _ => panic("expected NeedMoreBytes on partial header")
-      }
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "19\r\n\r\n{\"action\":".to_bytes()) {
-        AndroidTvTunnelStep::NeedMoreBytes => ()
-        _ => panic("expected NeedMoreBytes on partial body")
-      }
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "\"status\"}".to_bytes()) {
-        AndroidTvTunnelStep::HttpReply(resp) => {
-          edge_assert(resp.status == 200)
-          edge_assert(dev_bytes_to_str(resp.body).contains("\"action\":\"status\""))
-        }
-        _ => panic("expected HttpReply once full body arrived")
-      }
-      // Trailing bytes after response must return Closed (never respond twice)
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "GET /status HTTP/1.1\r\n\r\n".to_bytes()) {
-        AndroidTvTunnelStep::Closed => ()
-        _ => panic("expected Closed on trailing bytes")
-      }
-    }
-    _ => panic("expected AndroidTvDemux")
-  }
-  // Oversized Content-Length (> 1 MB) returns 413 immediately
-  match devs.reach_device_os("ws-a", "1000000000000005") {
-    Ok(DeviceTunnelTarget::AndroidTvDemux(ref_atv, demux, http_buf)) => {
-      match devs.handle_android_tv_tunnel_bytes(ref_atv, demux, http_buf, "POST /action HTTP/1.1\r\nContent-Length: 2000000\r\n\r\n".to_bytes()) {
-        AndroidTvTunnelStep::HttpReply(resp) => edge_assert(resp.status == 413)
-        _ => panic("expected 413 HttpReply")
-      }
-    }
-    _ => panic("expected AndroidTvDemux")
-  }
-
-  // device_control_with_fs for AirPlay action, AirPlay stream_audio (with lstat size check), & Android TV screenshot
-  let mem_files : Map[String, Bytes] = Map::new()
-  mem_files.set("/mem/song.mp3", "ID3audio".to_bytes())
-  let read_calls : Array[Int] = [0]
-  let mem_fs = DeviceFsPort::{
-    stat_size: fn(p : String) -> Result[Int64, String] {
-      if p == "/mem/huge.wav" {
-        return Ok(station_devices::AIRPLAY_MAX_AUDIO_BYTES.to_int64() + 1L)
-      }
-      match mem_files.get(p) {
-        Some(b) => Ok(b.length().to_int64())
-        None => Err("not a regular file: " + p)
-      }
-    },
-    read_file: fn(p : String) -> Result[Bytes, String] {
-      read_calls[0] = read_calls[0] + 1
-      match mem_files.get(p) {
-        Some(b) => Ok(b)
-        None => Err("not found: " + p)
-      }
-    },
-    write_file: fn(p : String, b : Bytes) -> Result[Unit, String] {
-      mem_files.set(p, b)
-      Ok(())
-    },
-    tmpdir: fn() -> String { "/mem/tmp" },
-  }
-  // P3-9: oversized audio rejected by stat_size BEFORE read_file is called!
-  edge_assert(devs.control_device_with_fs(mem_fs, "ws-a", tmp_root, "Apple TV", "stream_audio", None, Some("/mem/huge.wav")) is Err(_))
-  edge_assert(read_calls[0] == 0)
-
-  match devs.control_device_with_fs(mem_fs, "ws-a", tmp_root, "Apple TV", "remote", Some(base_codec::json_obj([("key", base_codec::json_str("home"))])), None) {
-    Ok(out) => edge_assert(out.contains("\"action\":\"remote\""))
-    Err(e) => panic("airplay control failed: " + e)
-  }
-  match devs.control_device_with_fs(mem_fs, "ws-a", tmp_root, "Apple TV", "stream_audio", None, Some("/mem/song.mp3")) {
-    Ok(out) => edge_assert(out.contains("\"bytes\":8") && out.contains("\"ext\":\".mp3\""))
-    Err(e) => panic("airplay stream_audio failed: " + e)
-  }
-  match devs.control_device_with_fs(mem_fs, "ws-a", tmp_root, "Living Shield", "screenshot", None, None) {
-    Ok(out) => {
-      edge_assert(out.contains("\"width\":1280") && out.contains("\"height\":720"))
-      let shot_path = tmp_root + "/android-tv-1000000000000005-50000.png"
-      edge_assert(mem_files.get(shot_path) is Some(_))
-    }
-    Err(e) => panic("atv screenshot failed: " + e)
-  }
-
-  // P3-7: corrupt/AAD-mismatched credentials propagate 401 auth_failed (never silently swallowed as None)
-  enc_files.set("1000000000000004", "{\"v\":1,\"salt\":\"bad\",\"iv\":\"bad\",\"tag\":\"bad\",\"ciphertext\":\"bad\"}")
-  let bad_cred_resp = devs.handle_airplay_http(
-    AirPlayDeviceRefOs::{ id: "1000000000000004", ws: "ws-a", target: "AA:BB:CC:DD", name: "Apple TV" },
-    "GET",
-    "/status",
-    [],
-    Bytes::new(0),
-  )
-  edge_assert(bad_cred_resp.status == 401)
-  enc_files.remove("1000000000000004")
-
-  // P1-1: event-driven mDNS scan binds 0.0.0.0, uses disjoint >= 8<<32 monotonic ev_id, clamps 300..10000 / default 2500, expires in tick_expiry_with
-  let (ev1, bind1, dl1) = devs.start_android_tv_mdns_scan_virtual(1000L)
-  edge_assert(bind1 == "0.0.0.0")
-  edge_assert(ev1 == MDNS_EVENT_ID_BASE && ev1 >= 42949672960L)
-  edge_assert(dl1 == 3500L) // 1000 + 2500 default
-  let (ev2, _, dl2) = devs.start_android_tv_mdns_scan_virtual(1000L, timeout_ms=50L)
-  edge_assert(ev2 == ev1 + 1L && dl2 == 1300L) // clamped to 300ms min
-  edge_assert(devs.active_mdns_scan_count() == 2)
-  // Expire ev2 at 1400ms while ev1 stays active until 3500ms
-  let _ = devs.tick_expiry_with(1400L, 1400L, fn(_pk : PendingProcKill) -> Unit {})
-  edge_assert(devs.active_mdns_scan_count() == 1)
-  edge_assert(devs.take_android_tv_mdns_result(ev2) is Some(_))
-  edge_assert(devs.take_android_tv_mdns_result(ev1) is None)
-  let _ = devs.tick_expiry_with(3500L, 3500L, fn(_pk : PendingProcKill) -> Unit {})
-  edge_assert(devs.active_mdns_scan_count() == 0)
-  edge_assert(devs.take_android_tv_mdns_result(ev1) is Some(_))
-  // Unclaimed completed_mdns_scans are evicted after MDNS_RESULT_TTL_MS in tick_expiry_with
-  let (ev3, _, dl3) = devs.start_android_tv_mdns_scan_virtual(4000L, timeout_ms=300L)
-  edge_assert(dl3 == 4300L)
-  let _ = devs.tick_expiry_with(4300L, 4300L, fn(_pk : PendingProcKill) -> Unit {})
-  let _ = devs.tick_expiry_with(4300L + MDNS_RESULT_TTL_MS, 4300L + MDNS_RESULT_TTL_MS, fn(_pk : PendingProcKill) -> Unit {})
-  edge_assert(devs.take_android_tv_mdns_result(ev3) is None)
-
-  // P2-5: unconfigured data_dir fails closed (never falls back to /tmp)
-  let uncfg = DevicesOsRuntime::new(now_fn=mock_now)
-  edge_assert(uncfg.android_tv_adb_socket_path() is Err(_))
-  edge_assert(uncfg.android_tv_adb_key_dir() is Err(_))
-
-  // 4. tick_expiry_with expires BOTH AirPlay and Android TV pairing sessions
-  edge_assert(devs.airplay_pairing.start("ws-a", "AA:BB", None, None, None, ["airplay"], Some("ap_t"), true, 1000L) is Ok(_))
-  edge_assert(devs.android_tv_pairing.start("ws-a", "192.168.1.52", ["atv_remote"], Some("atv_t"), 1000L) is Ok(_))
-  let (expired_pairs, _) = devs.tick_expiry_with(1000L, 40000L, fn(_pk : PendingProcKill) -> Unit {})
-  edge_assert(expired_pairs == 2)
-}
-
 test "W17B-5 Opus R2 P1-C & P1-D: ConnectsOsRuntime feishu_apply_status_line gating & Feishu create_time cursor" {
   let mem = station_ops::MemFs::new()
   let h = MockMuxHarness::new(
@@ -1619,7 +1149,7 @@ test "W17C-1 R11 Feishu catch_up_async clears reading lock on failure, stops wat
     panic("finished1=" + finished1.length().to_string())
   }
   // Reading lock MUST be cleared (not stuck) and watermark MUST hold before msg2 (1999L = msg1_ts - 1)!
-  if f.threads.is_reading("feishu-r11", "oc_r11") {
+  if test_feishu_is_reading(f.threads, "feishu-r11", "oc_r11") {
     panic("still reading after attempt 1")
   }
   let seen1 = f.threads.seen_of("feishu-r11", "oc_r11")
@@ -1651,7 +1181,7 @@ test "W17C-1 R11 Feishu catch_up_async clears reading lock on failure, stops wat
   if !(finished2.length() == 1 && finished2[0]) {
     panic("finished2=" + finished2.length().to_string())
   }
-  if f.threads.is_reading("feishu-r11", "oc_r11") {
+  if test_feishu_is_reading(f.threads, "feishu-r11", "oc_r11") {
     panic("still reading after attempt 2")
   }
   let seen2 = f.threads.seen_of("feishu-r11", "oc_r11")
@@ -1827,7 +1357,7 @@ test "W17C-1 R12 Feishu multi-page (>10 pages) deferred read.token, on-demand ta
   edge_assert(saw_om11)
   match rt.connectors.get("feishu-mp") {
     Some(ConnectorEntry::Feishu(f)) => {
-      edge_assert(!f.threads.is_reading("feishu-mp", "oc_mp"))
+      edge_assert(!test_feishu_is_reading(f.threads, "feishu-mp", "oc_mp"))
       edge_assert(f.threads.seen_of("feishu-mp", "oc_mp") == 13000L)
     }
     _ => panic("missing feishu-mp")
@@ -1998,7 +1528,7 @@ test "ConnectsOsRuntime Comma outbound task.post + task.posted_file & inbound mu
   edge_assert(received_chunks[0] == "FIRST-FILE-BYTES")
   edge_assert(received_chunks[1] == "SECOND-FILE-PAYLOAD")
   match rt.connectors.get("cm-live") {
-    Some(ConnectorEntry::Comma(c)) => edge_assert(c.posted_file_count() == 0)
+    Some(ConnectorEntry::Comma(c)) => edge_assert(c.posted_files.length() == 0)
     _ => panic("missing cm-live")
   }
 

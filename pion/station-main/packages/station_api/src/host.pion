@@ -4,9 +4,6 @@ import "base_codec"
 
 pub let CPU_EVERY_MS : Int64 = 15000L
 pub let CPU_SPAN_MS : Int64 = 60000L
-pub let INFO_WAIT_MS : Int64 = 400L
-pub let STALE_MS : Int64 = 60000L
-pub let GPU_SAMPLE_MS : Int64 = 400L
 pub let HOST_CACHE_MS : Int64 = 10000L
 
 /// Cumulative CPU tick counters `(busy, total)`.
@@ -72,14 +69,6 @@ pub fn CpuWindow::note(self : CpuWindow, at_ms : Int64, ticks : CpuTicks) -> Uni
       self.samples.push(next[j])
       j = j + 1
     }
-  }
-}
-
-pub fn CpuWindow::latest(self : CpuWindow) -> Option[CpuSeen] {
-  if self.samples.length() == 0 {
-    None
-  } else {
-    Some(self.samples[self.samples.length() - 1])
   }
 }
 
@@ -227,19 +216,6 @@ pub fn HostCache::get_fresh(self : HostCache, now_ms : Int64) -> Option[HostSamp
   match self.cached {
     Some(s) => {
       if self.cached_at >= 0L && now_ms - self.cached_at < HOST_CACHE_MS {
-        Some(s)
-      } else {
-        None
-      }
-    }
-    None => None
-  }
-}
-
-pub fn HostCache::get_stale(self : HostCache, now_ms : Int64) -> Option[HostSample] {
-  match self.cached {
-    Some(s) => {
-      if self.cached_at >= 0L && now_ms - self.cached_at < STALE_MS {
         Some(s)
       } else {
         None

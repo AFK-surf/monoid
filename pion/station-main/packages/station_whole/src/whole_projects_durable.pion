@@ -9,6 +9,7 @@ import "sql_db"
 import "station_api"
 import "station_ops"
 import "station_sys"
+import "station_common"
 
 /// Generate a true RFC 4122 UUID v4 from CSPRNG bytes (`station_sys::random_bytes`).
 /// NEVER falls back to deterministic, counter-based, or timestamp-based IDs!
@@ -101,17 +102,7 @@ pub struct CommitLocalRenameResult {
 }
 
 fn dur_row_str(row : Map[String, base_codec::Json], key : String) -> String {
-  match row.get(key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-}
-
-fn dur_row_opt_str(row : Map[String, base_codec::Json], key : String) -> Option[String] {
-  match row.get(key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  match row.get(key) { Some(base_codec::Json::Str(s)) => s, _ => "" }
 }
 
 fn dur_row_i64(row : Map[String, base_codec::Json], key : String) -> Int64 {
@@ -165,8 +156,8 @@ fn parse_durable_rename_row(row : Map[String, base_codec::Json]) -> DurableProje
     renamed_at: renamed_at,
     wall_at: if raw_wall > 0L { raw_wall } else { renamed_at },
     origin_seq: if raw_origin > 0L { raw_origin } else { seq },
-    op_key: dur_row_opt_str(row, "op_key"),
-    op_id: dur_row_opt_str(row, "op_id"),
+    op_key: sql_row_opt_str(row, "op_key"),
+    op_id: sql_row_opt_str(row, "op_id"),
     pending_peers: dur_parse_str_arr(dur_row_str(row, "pending_peers")),
     pending_roster: dur_row_i64(row, "pending_roster") == 1L,
     pending_info_state: pending_info_state,
@@ -215,7 +206,7 @@ pub fn list_project_rename_events_sql(
           renamed_at: renamed_at,
           wall_at: if raw_wall > 0L { raw_wall } else { renamed_at },
           origin_seq: if raw_origin > 0L { raw_origin } else { seq },
-          op_id: dur_row_opt_str(r, "op_id"),
+          op_id: sql_row_opt_str(r, "op_id"),
         })
       }
       Ok(out)
@@ -773,20 +764,6 @@ pub fn workspace_project_names_and_tags_sql(
   (out_p, out_t)
 }
 
-pub fn workspace_project_names_sql(
-  store : WholeStore,
-  ws : String,
-  home : String,
-  limit : Int,
-) -> Array[(String, Int)] {
-  let (projs, _) = workspace_project_names_and_tags_sql(store, ws, home, limit)
-  let out : Array[(String, Int)] = []
-  for i in 0..<projs.length() {
-    out.push((projs[i].0, projs[i].1))
-  }
-  out
-}
-
 /// Atomically records `project_rename_events` (with `op_id` dedup & `origin_seq`), rewrites local
 /// workspace `threads` (`from -> effective_to`), and updates `local_updated` inside ONE SQLite
 /// transaction (`sql_db::Db::tx`). Matches `station/src/store/store.ts` `commitLocalProjectRenameAtomic`.
@@ -985,7 +962,7 @@ pub fn commit_local_project_rename_atomic_sql(
             _ => continue
           }
           let meta_map : Map[String, EffectiveWatermark] = Map::new()
-          match dur_row_opt_str(pr, "meta") {
+          match sql_row_opt_str(pr, "meta") {
             Some(mraw) if mraw.length() > 0 => {
               match base_codec::json_parse(mraw) {
                 base_codec::JsonParseResult::Ok(base_codec::Json::Obj(mfs)) => {
@@ -1024,10 +1001,7 @@ pub fn commit_local_project_rename_atomic_sql(
           let next_obj_fields : Array[(String, base_codec::Json)] = []
           for ofi in 0..<obj_fields.length() {
             let (pid, entry) = obj_fields[ofi]
-            let entry_proj = match base_codec::json_get(entry, "project") {
-              Some(base_codec::Json::Str(s)) => Some(s)
-              _ => None
-            }
+            let entry_proj = station_common::json_str_field(entry, "project")
             if entry_proj != Some(from) {
               next_obj_fields.push((pid, entry))
               continue

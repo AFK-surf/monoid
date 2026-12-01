@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "nodepath"
 
@@ -160,23 +161,6 @@ fn Finder::set_rollout(self : Finder, key : String, value : String) -> Unit {
     None => self.rollouts_keys.push(key)
   }
   self.rollouts.set(key, value)
-}
-
-fn Finder::set_said_entry(self : Finder, id : String, dir : String, s : Said) -> Unit {
-  let group = match self.said.get(id) {
-    Some(g) => g
-    None => {
-      let g = SaidById::{ id: id, dirs: Map::new(), dir_keys: [] }
-      self.said.set(id, g)
-      self.said_ids.push(id)
-      g
-    }
-  }
-  match group.dirs.get(dir) {
-    Some(_) => ()
-    None => group.dir_keys.push(dir)
-  }
-  group.dirs.set(dir, s)
 }
 
 /// Node's `path.join` respecting `self.sep`.
@@ -416,47 +400,6 @@ pub fn claude_project(cwd : String) -> Option[String] {
   Some(out.to_string())
 }
 
-fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-fn str_has_suffix(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = suffix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  let off = sb.length() - pb.length()
-  for i in 0..<pb.length() {
-    if sb[off + i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-fn slice_str_bytes(s : String, start : Int, end : Int) -> String {
-  if start >= end {
-    return ""
-  }
-  let raw = s.to_bytes()
-  let sb = StringBuilder::new()
-  for i in start..<end {
-    sb.write_byte(raw[i])
-  }
-  sb.to_string()
-}
-
 fn Finder::placed_in(
   self : Finder,
   runtime : String,
@@ -489,7 +432,7 @@ fn Finder::placed_in(
 }
 
 fn dsh_version(name : String) -> Option[Double] {
-  if !str_has_prefix(name, "session.v") || !str_has_suffix(name, ".jsonl") {
+  if !name.starts_with("session.v") || !name.ends_with(".jsonl") {
     return None
   }
   let raw = name.to_bytes()
@@ -596,10 +539,10 @@ fn Finder::rollout(self : Finder, dir : String, id : String) -> Option[String] {
         Some(found) => return Some(found)
         None => ()
       }
-    } else if str_has_prefix(name, "rollout-") && str_has_suffix(name, jsonl_suf) {
+    } else if name.starts_with("rollout-") && name.ends_with(jsonl_suf) {
       return Some(path)
-    } else if str_has_prefix(name, "rollout-") && str_has_suffix(name, zst_suf) {
-      return Some(slice_str_bytes(path, 0, path.length() - 4))
+    } else if name.starts_with("rollout-") && name.ends_with(zst_suf) {
+      return Some(host_shim::str_slice_bytes(path, 0, path.length() - 4))
     }
   }
   None
@@ -623,9 +566,9 @@ fn Finder::rollout_indexed(self : Finder, dir : String, id : String) -> Option[S
   let packed = id + ".jsonl.zst"
   for i in 0..<found.files.length() {
     let (name, path) = found.files[i]
-    if str_has_suffix(name, plain) {
+    if name.ends_with(plain) {
       return Some(path)
-    } else if str_has_suffix(name, packed) {
+    } else if name.ends_with(packed) {
       return Some(path.slice(0, path.length() - 4))
     }
   }
@@ -646,7 +589,7 @@ fn Finder::gather_rollouts(self : Finder, dir : String, into : Rollouts) -> Unit
     let path = self.join([dir, name])
     if kind == "dir" || (kind != "file" && self.is_dir(path)) {
       self.gather_rollouts(path, into)
-    } else if str_has_prefix(name, "rollout-") && (str_has_suffix(name, ".jsonl") || str_has_suffix(name, ".jsonl.zst")) {
+    } else if name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst")) {
       into.files.push((name, path))
     }
   }
@@ -749,9 +692,9 @@ fn Finder::claude_index_with(
         continue
       }
       let lower_name = ascii_lower_str(name)
-      let fid_lower = if str_has_suffix(lower_name, ".jsonl") {
+      let fid_lower = if lower_name.ends_with(".jsonl") {
         lower_name.slice(0, lower_name.length() - 6)
-      } else if str_has_suffix(lower_name, ".jsonl.zst") {
+      } else if lower_name.ends_with(".jsonl.zst") {
         lower_name.slice(0, lower_name.length() - 10)
       } else {
         continue
@@ -934,25 +877,17 @@ fn Finder::transcript_in(
   found
 }
 
-fn opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (Some(x), Some(y)) => x == y
-    (None, None) => true
-    _ => false
-  }
-}
-
 fn homes_first(profiles : Array[(String, String)], first : Option[String]) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<profiles.length() {
     let (pid, home) = profiles[i]
-    if opt_str_eq(Some(pid), first) {
+    if host_shim::opt_str_eq(Some(pid), first) {
       out.push(home)
     }
   }
   for i in 0..<profiles.length() {
     let (pid, home) = profiles[i]
-    if !opt_str_eq(Some(pid), first) {
+    if !host_shim::opt_str_eq(Some(pid), first) {
       out.push(home)
     }
   }

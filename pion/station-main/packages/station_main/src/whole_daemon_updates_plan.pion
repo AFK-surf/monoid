@@ -1,5 +1,6 @@
 // Pure update planning, URL/env construction, wait-condition evaluation, and staging helpers.
 
+import "station_common"
 import "base_codec"
 import "crypto"
 import "nodepath"
@@ -230,16 +231,6 @@ pub struct ReleaseIncluded {
   pub commits : Array[String]
 }
 
-fn upd_restore_ascii_lower(s : String) -> String {
-  let raw = s.to_bytes()
-  let out = Bytes::new(raw.length())
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    out[i] = (if b >= 65 && b <= 90 { b + 32 } else { b }).to_byte()
-  }
-  out.to_string()
-}
-
 fn upd_restore_json_i64(v : Option[base_codec::Json]) -> Option[Int64] {
   match v {
     Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
@@ -255,7 +246,7 @@ pub fn upd_restore_parse_release_included(raw : base_codec::Json) -> Option[Rele
     None => return None
   }
   let commit = match live_json_str_f(raw, UPD_RESTORE_COMMIT_KEY) {
-    Some(c) => upd_restore_ascii_lower(c)
+    Some(c) => station_common::ascii_lower(c)
     None => return None
   }
   let prs : Array[Int64] = []
@@ -281,7 +272,7 @@ pub fn upd_restore_parse_release_included(raw : base_codec::Json) -> Option[Rele
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         match xs[i] {
-          base_codec::Json::Str(s) => commits.push(upd_restore_ascii_lower(s))
+          base_codec::Json::Str(s) => commits.push(station_common::ascii_lower(s))
           _ => ()
         }
       }
@@ -302,8 +293,8 @@ pub fn upd_restore_needs_included(wait : Array[station_cli::WaitCondition]) -> B
 }
 
 fn upd_restore_commit_matches(target : String, candidate : String) -> Bool {
-  let a = upd_restore_ascii_lower(target)
-  let b = upd_restore_ascii_lower(candidate)
+  let a = station_common::ascii_lower(target)
+  let b = station_common::ascii_lower(candidate)
   if a.length() < 7 || b.length() < 7 {
     return false
   }

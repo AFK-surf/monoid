@@ -5,6 +5,7 @@
 // `routed` on Codex), `freeze([])` fast-path no-op, and exit/close settlement of pending freezes/replays.
 
 import "base_codec"
+import "station_common"
 
 /// A single raw line slice reconstructed from a `lines` frame's binary `body` via `at: [[from, to, byteLen], ...]`.
 pub struct LineSlice {
@@ -245,17 +246,13 @@ fn AgentsHost::post_agent(
   if self.closed {
     return false
   }
-  let prev = match self.posted_counts.get(first_key) {
-    Some(c) => c
-    None => 0
-  }
+  let prev = self.posted_counts.get(first_key).unwrap_or(0)
   self.posted_counts.set(first_key, prev + 1)
   let fields : Array[(String, base_codec::Json)] = [(first_key, first_val)]
   for i in 0..<rest.length() {
     fields.push(rest[i])
   }
-  let line = base_codec::json_stringify(base_codec::json_obj(fields))
-  (self.transport.post_line)(line)
+  (self.transport.post_agent)(base_codec::json_obj(fields))
 }
 
 // ---------------------------------------------------------------------------
@@ -323,29 +320,6 @@ pub fn AgentsHost::freeze(
   }
   let _ = self.post_agent("freeze", base_codec::json_int(id), [("only", base_codec::json_arr(arr))])
   id
-}
-
-/// 4. `{"codexReplay": id, "notices": [...]}`
-pub fn AgentsHost::post_codex_replay(
-  self : AgentsHost,
-  replay_id : Int,
-  notices : Array[base_codec::Json],
-) -> Bool {
-  self.post_agent("codexReplay", base_codec::json_int(replay_id), [("notices", base_codec::json_arr(notices))])
-}
-
-/// 5. `{"codexReplayed": id}`
-pub fn AgentsHost::finish_codex_replay(
-  self : AgentsHost,
-  replay_id : Int,
-  on_replayed : (base_codec::Json) -> Unit,
-) -> Bool {
-  if self.closed {
-    on_replayed(base_codec::json_obj([]))
-    return false
-  }
-  self.replays.set(replay_id, on_replayed)
-  self.post_agent("codexReplayed", base_codec::json_int(replay_id), [])
 }
 
 /// 6. `{"ownReplay": id, "kind": ..., "path": ..., "at": ...}`
@@ -460,16 +434,6 @@ pub fn AgentsHost::post_done(self : AgentsHost, n : Int) -> Bool {
 /// 18. `{"keep": n, "at": at}`
 pub fn AgentsHost::post_keep(self : AgentsHost, n : Int, at : Int64) -> Bool {
   self.post_agent("keep", base_codec::json_int(n), [("at", base_codec::json_int64(at))])
-}
-
-/// 19. `{"orphans": n, "on": on}`
-pub fn AgentsHost::post_orphans(self : AgentsHost, n : Int, on : Bool) -> Bool {
-  self.post_agent("orphans", base_codec::json_int(n), [("on", base_codec::json_bool(on))])
-}
-
-/// 20. `{"renewed": n}`
-pub fn AgentsHost::post_renewed(self : AgentsHost, n : Int) -> Bool {
-  self.post_agent("renewed", base_codec::json_int(n), [])
 }
 
 /// 21. `{"route": n, "on": on[, "thread": thread]}`
@@ -690,7 +654,7 @@ pub fn decode_at_lines(at_val : base_codec::Json, body : Bytes) -> Array[LineSli
 pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
   let said = frame.head
   // 1. `ownReplayed`
-  match j_opt_int(said, "ownReplayed") {
+  match station_common::json_int_field(said, "ownReplayed") {
     Some(id) => {
       match self.own_replays.get(id) {
         Some(cb) => {
@@ -704,15 +668,12 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 2. `replayed`
-  match j_opt_int(said, "replayed") {
+  match station_common::json_int_field(said, "replayed") {
     Some(id) => {
       match self.replays.get(id) {
         Some(cb) => {
           let _ = self.replays.remove(id)
-          let live = match base_codec::json_get(said, "live") {
-            Some(v) => v
-            None => base_codec::json_obj([])
-          }
+          let live = (base_codec::json_get(said, "live")).unwrap_or(base_codec::json_obj([]))
           cb(live)
         }
         None => ()
@@ -722,15 +683,12 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 3. `frozen`
-  match j_opt_int(said, "frozen") {
+  match station_common::json_int_field(said, "frozen") {
     Some(id) => {
       match self.freezes.get(id) {
         Some(cb) => {
           let _ = self.freezes.remove(id)
-          let states = match base_codec::json_get(said, "states") {
-            Some(v) => v
-            None => base_codec::json_obj([])
-          }
+          let states = (base_codec::json_get(said, "states")).unwrap_or(base_codec::json_obj([]))
           cb(states)
         }
         None => ()
@@ -741,7 +699,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
   }
 
   // 3b. `attached` (worker confirmed unix.open connection to runner socket)
-  match j_opt_int(said, "attached") {
+  match station_common::json_int_field(said, "attached") {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
@@ -763,7 +721,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
 
   // Per-session frames serialized through `p.in_turn(...)` (`lines`, `exit`, `closed`, `left`, `ended`)
   // 4. `lines`
-  match j_opt_int(said, "lines") {
+  match station_common::json_int_field(said, "lines") {
     Some(n) => {
       let p = match self.sessions.get(n) {
         Some(proc) => proc
@@ -774,13 +732,10 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
         _ => []
       }
       let turn_opt = base_codec::json_get(said, "turn")
-      let to = j_i64(said, "to", 0.to_int64())
+      let to = station_common::json_int64_field(said, "to").unwrap_or(0.to_int64())
       let lines = match base_codec::json_get(said, "at") {
         Some(at_val) => {
-          let body = match frame.body {
-            Some(b) => b
-            None => Bytes::new(0)
-          }
+          let body = frame.body.unwrap_or(Bytes::new(0))
           decode_at_lines(at_val, body)
         }
         None => []
@@ -793,7 +748,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
         Some(base_codec::Json::Arr(a)) => a
         _ => []
       }
-      let batch_opt = j_opt_int(said, "batch")
+      let batch_opt = station_common::json_int_field(said, "batch")
       p.in_turn(fn(finish : () -> Unit) -> Unit {
         if p.gone || p.frozen {
           finish()
@@ -854,16 +809,13 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 5. `exit`
-  match j_opt_int(said, "exit") {
+  match station_common::json_int_field(said, "exit") {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
-          let code = j_opt_int(said, "code")
-          let sig = j_opt_str(said, "signal")
-          let stderr = match j_opt_str(said, "stderr") {
-            Some(s) => s
-            None => ""
-          }
+          let code = station_common::json_int_field(said, "code")
+          let sig = station_common::json_str_field(said, "signal")
+          let stderr = (station_common::json_str_field(said, "stderr")).unwrap_or("")
           p.in_turn(fn(finish : () -> Unit) -> Unit {
             match p.on_attached {
               Some(cb) => {
@@ -882,14 +834,11 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 6. `closed`
-  match j_opt_int(said, "closed") {
+  match station_common::json_int_field(said, "closed") {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
-          let stderr = match j_opt_str(said, "stderr") {
-            Some(s) => s
-            None => ""
-          }
+          let stderr = (station_common::json_str_field(said, "stderr")).unwrap_or("")
           p.in_turn(fn(finish : () -> Unit) -> Unit {
             match p.on_attached {
               Some(cb) => {
@@ -908,7 +857,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 7. `ended`
-  match j_opt_int(said, "ended") {
+  match station_common::json_int_field(said, "ended") {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {
@@ -925,7 +874,7 @@ pub fn AgentsHost::on_frame(self : AgentsHost, frame : SaidFrame) -> Unit {
     None => ()
   }
   // 8. `left`
-  match j_opt_int(said, "left") {
+  match station_common::json_int_field(said, "left") {
     Some(n) => {
       match self.sessions.get(n) {
         Some(p) => {

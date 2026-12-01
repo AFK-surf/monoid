@@ -39,6 +39,8 @@ pub fn job_log(@sql.Db, @host.Host, @json.Json) -> @json.Json raise
 
 pub fn jobs_ends(@sql.Db, @json.Json) -> @json.Json raise
 
+pub fn profile_hours(@sql.Db, @json.Json) -> @json.Json raise
+
 pub let latest_decisions_scoped : String
 
 pub let latest_decisions_scoped_fallback : String
