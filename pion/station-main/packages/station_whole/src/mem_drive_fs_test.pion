@@ -3,15 +3,6 @@
 import "station_ops"
 import "station_screens"
 
-fn mem_drive_has_byte(s : String, b : Int) -> Bool {
-  for i in 0..<s.length() {
-    if (s.code_unit_at(i) & 0xFF) == b {
-      return true
-    }
-  }
-  false
-}
-
 /// Deterministic in-memory test double for `DriveFs` (with byte-read/sync probes and sparse >2 GiB
 /// logical file support). Production wiring supplies native `pread`/`pwrite`/`fsync` over `DriveFs`.
 pub struct MemDriveEntry {
@@ -178,7 +169,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
       if e.is_dir { return Err(station_ops::FsErr::Other("EISDIR")) }
       let bytes = mem_read_entry_range(e, offset, length)
       self.total_bytes_read = self.total_bytes_read + bytes.length().to_int64()
-      if is_upload_part_name(nodepath::basename("/", e.path)) {
+      if station_screens::is_upload_part_name(nodepath::basename("/", e.path)) {
         self.part_bytes_read = self.part_bytes_read + bytes.length().to_int64()
       }
       Ok((bytes, e.logical_size, e.mtime_ms))
@@ -265,7 +256,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
       let e = self.entries[idx]
       let bytes = mem_read_entry_range(e, 0.to_int64(), e.logical_size.to_int())
       self.total_bytes_read = self.total_bytes_read + bytes.length().to_int64()
-      if is_upload_part_name(nodepath::basename("/", e.path)) {
+      if station_screens::is_upload_part_name(nodepath::basename("/", e.path)) {
         self.part_bytes_read = self.part_bytes_read + bytes.length().to_int64()
       }
       Ok(bytes)
@@ -354,7 +345,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
     },
     remove: fn(path : String) -> Result[Unit, station_ops::FsErr] {
       let p = mem_drive_norm(path)
-      if array_has_str(self.remove_fail_paths, p) {
+      if self.remove_fail_paths.contains(p) {
         return Err(station_ops::FsErr::PermissionDenied("EPERM: simulated remove failure"))
       }
       let idx = self.find_idx(p)
@@ -377,7 +368,7 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
         let ep = self.entries[i].path
         if ep.starts_with(prefix) && ep.length() > prefix.length() {
           let rest = station_ops::ops_slice_str(ep, prefix.length(), ep.length())
-          if !mem_drive_has_byte(rest, 47) && !mem_drive_has_byte(rest, 92) {
+          if !rest.contains("/") && !rest.contains("\\") {
             out.push(rest)
           }
         }
@@ -386,17 +377,4 @@ pub fn MemDriveFs::fs(self : MemDriveFs) -> station_screens::DriveFs {
     },
     clone_file: None,
   }
-}
-
-fn is_upload_part_name(path : String) -> Bool {
-  path.ends_with(".part") || path.contains(".part.")
-}
-
-fn array_has_str(arr : Array[String], s : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == s {
-      return true
-    }
-  }
-  false
 }

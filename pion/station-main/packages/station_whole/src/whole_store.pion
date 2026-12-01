@@ -1136,12 +1136,6 @@ pub fn WholeStore::apply_handover_restore(
   Ok(())
 }
 
-/// Mark `WholeStore` closed without invoking SQLite FFI (used when `store` was never opened).
-pub fn WholeStore::close_pre_handover(self : WholeStore) -> Unit {
-  self.store = None
-  self.phase = StorePhase::Closed
-}
-
 /// Cleanly flush and close the primary SQLite connection.
 pub fn WholeStore::close(self : WholeStore) -> Unit {
   self.vault_store = None

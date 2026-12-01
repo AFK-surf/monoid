@@ -1573,3 +1573,23 @@ test "Wave 4 R2: manage_jobs=false gates remote drain_queue and on_job_stop rout
   wc_assert(stopped_ids.length() == 1 && stopped_ids[0] == "job-r2-1", "on_job_stop captured exact job id")
   core.shutdown_pre_handover()
 }
+
+// Test-only helpers moved out of `whole_agents.pion`.
+
+fn WholeAgents::runner_instance_id(
+  runner_id : String,
+  runner_pid : Int,
+  started_at : Int64,
+) -> String {
+  runner_id + ":" + runner_pid.to_string() + ":" + started_at.to_string()
+}
+
+fn is_builtin_skill(name : String) -> Bool {
+  let builtins = station_sessions::builtin_skill_names()
+  for i in 0..<builtins.length() {
+    if builtins[i] == name {
+      return true
+    }
+  }
+  false
+}

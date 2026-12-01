@@ -431,14 +431,6 @@ pub enum CredentialLeaseKind {
   External
 }
 
-pub fn credential_lease_kind_to_str(k : CredentialLeaseKind) -> String {
-  match k {
-    CredentialLeaseKind::HotReloadable => "hot_reloadable"
-    CredentialLeaseKind::ProcessBound => "process_bound"
-    CredentialLeaseKind::External => "external"
-  }
-}
-
 /// Explicit runtime credential lease bound to a session/process (decoupled from concurrency slots).
 /// Hot-reloadability is derived solely from `kind` via `CredentialLease::is_hot_reloadable` so invalid
 /// combinations (`ProcessBound` + hot-reloadable) are unrepresentable.
@@ -468,19 +460,6 @@ pub fn external_credential_lease(profile_id : String) -> CredentialLease {
   }
 }
 
-pub fn hot_reloadable_credential_lease(
-  profile_id : String,
-  expires_at_ms : Option[Int64],
-  opened_at_ms : Option[Int64],
-) -> CredentialLease {
-  CredentialLease::{
-    profile_id: profile_id,
-    kind: CredentialLeaseKind::HotReloadable,
-    expires_at_ms: expires_at_ms,
-    opened_at_ms: opened_at_ms,
-  }
-}
-
 pub fn process_bound_credential_lease(
   profile_id : String,
   expires_at_ms : Option[Int64],
@@ -491,18 +470,6 @@ pub fn process_bound_credential_lease(
     kind: CredentialLeaseKind::ProcessBound,
     expires_at_ms: expires_at_ms,
     opened_at_ms: opened_at_ms,
-  }
-}
-
-/// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
-/// is within `renew_margin_ms` of expiry (or has unknown expiry `0L` after crash adoption).
-pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, renew_margin_ms : Int64) -> Bool {
-  if lease.is_hot_reloadable() {
-    return false
-  }
-  match lease.expires_at_ms {
-    None => false
-    Some(exp) => exp - now_ms < renew_margin_ms
   }
 }
 
@@ -644,7 +611,7 @@ pub fn slack_spoken() -> Array[String] {
 pub fn is_slack_write(method : String) -> Bool {
   let list = slack_writes()
   for i in 0..<list.length() {
-    if str_starts_with(method, list[i]) {
+    if station_common::str_has_prefix(method, list[i]) {
       return true
     }
   }
@@ -655,7 +622,7 @@ pub fn station_tool(name : String) -> Bool {
   let servers = tool_servers()
   for i in 0..<servers.length() {
     let s = servers[i]
-    if str_starts_with(name, "mcp__" + s + "__") || str_starts_with(name, s + "__") {
+    if station_common::str_has_prefix(name, "mcp__" + s + "__") || station_common::str_has_prefix(name, s + "__") {
       return true
     }
   }
@@ -663,7 +630,7 @@ pub fn station_tool(name : String) -> Bool {
 }
 
 pub fn failure_rest(text : String) -> FailureReason {
-  let lower = ascii_lower(text)
+  let lower = station_common::ascii_lower(text)
   let context_words = [
     "context window",
     "context_window",
@@ -726,14 +693,8 @@ pub fn credit_limit_phrases() -> Array[String] {
   ]
 }
 
-pub fn is_credit_failure(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  let words = split_word_tokens(lower)
-  arr_contains_str(words, "402") || any_contains(lower, credit_limit_phrases())
-}
-
 pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
-  let lower = ascii_lower(text)
+  let lower = station_common::ascii_lower(text)
   let words = split_word_tokens(lower)
   let auth_base = [
     "unauthorized",
@@ -769,11 +730,11 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
   ]
   let overloaded_base = ["overloaded", "at capacity"]
 
-  if arr_contains_str(words, "401") || any_word(words, extra.auth_codes) {
+  if station_common::str_array_contains(words, "401") || any_word(words, extra.auth_codes) {
     return FailureReason::Auth
   }
-  if arr_contains_str(words, "403") {
-    if any_contains(lower, auth_base) || any_contains(lower, extra.auth) || str_contains(lower, "token") || str_contains(lower, "scope") {
+  if station_common::str_array_contains(words, "403") {
+    if any_contains(lower, auth_base) || any_contains(lower, extra.auth) || station_common::str_contains(lower, "token") || station_common::str_contains(lower, "scope") {
       return FailureReason::Auth
     }
     if any_contains(lower, refused_base) {
@@ -784,16 +745,16 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     }
     return FailureReason::Denied
   }
-  if arr_contains_str(words, "402") || arr_contains_str(words, "429") || any_word(words, extra.limit_codes) {
+  if station_common::str_array_contains(words, "402") || station_common::str_array_contains(words, "429") || any_word(words, extra.limit_codes) {
     return FailureReason::RateLimit
   }
-  if arr_contains_str(words, "529") {
+  if station_common::str_array_contains(words, "529") {
     return FailureReason::Overloaded
   }
   if any_contains(lower, refused_base) {
     return FailureReason::Refused
   }
-  if str_contains(lower, "forbidden") {
+  if station_common::str_contains(lower, "forbidden") {
     return FailureReason::Denied
   }
   if any_contains(lower, credit_limit_phrases()) {
@@ -822,8 +783,8 @@ pub fn is_forbidden_driver_env_key(key : String) -> Bool {
     return true
   }
   let upper = ascii_upper(key)
-  if str_starts_with(upper, "STILLFAIL_MANAGED_MCP_") ||
-  str_starts_with(upper, "MANAGED_MCP_") ||
+  if station_common::str_has_prefix(upper, "STILLFAIL_MANAGED_MCP_") ||
+  station_common::str_has_prefix(upper, "MANAGED_MCP_") ||
   upper == "STILLFAIL_MCP_SERVERS" ||
   upper == "STILLFAIL_MCP_SECRETS" {
     return true
@@ -838,7 +799,7 @@ pub fn is_local_mcp_url(url : String) -> Bool {
   if url == "" {
     return true
   }
-  if !str_starts_with(url, "http://") {
+  if !station_common::str_has_prefix(url, "http://") {
     return false
   }
   let raw = url.to_bytes()
@@ -858,7 +819,7 @@ pub fn is_local_mcp_url(url : String) -> Bool {
   if authority == "" {
     return false
   }
-  let (host, port_opt) = if str_starts_with(authority, "[") {
+  let (host, port_opt) = if station_common::str_has_prefix(authority, "[") {
     let close = str_index_of(authority, "]", 1)
     if close < 0 {
       return false
@@ -867,7 +828,7 @@ pub fn is_local_mcp_url(url : String) -> Bool {
     let rest = str_slice_bytes(authority, close + 1, authority.to_bytes().length())
     if rest == "" {
       (h, None)
-    } else if str_starts_with(rest, ":") {
+    } else if station_common::str_has_prefix(rest, ":") {
       (h, Some(str_slice_bytes(rest, 1, rest.to_bytes().length())))
     } else {
       return false
@@ -882,7 +843,7 @@ pub fn is_local_mcp_url(url : String) -> Bool {
       (h, Some(p))
     }
   }
-  let lh = ascii_lower(host)
+  let lh = station_common::ascii_lower(host)
   if lh != "127.0.0.1" && lh != "localhost" && lh != "[::1]" {
     return false
   }
@@ -908,7 +869,7 @@ pub fn is_local_mcp_url(url : String) -> Bool {
 
 /// Derive `$STILLFAIL_PEER_HTTP` from `mcp_url` by replacing trailing `/mcp` with `/peer`.
 pub fn peer_http_base(mcp_url : String) -> String {
-  if str_ends_with(mcp_url, "/mcp") {
+  if station_common::str_has_suffix(mcp_url, "/mcp") {
     str_slice_bytes(mcp_url, 0, mcp_url.to_bytes().length() - 4) + "/peer"
   } else {
     mcp_url
@@ -945,16 +906,16 @@ pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
     None => ""
   }
   let parts = split_comma_trimmed(existing)
-  if arr_contains_str(parts, "*") {
+  if station_common::str_array_contains(parts, "*") {
     return env
   }
   let locals = ["localhost", "127.0.0.1", "::1"]
   for i in 0..<locals.length() {
-    if !arr_contains_str(parts, locals[i]) {
+    if !station_common::str_array_contains(parts, locals[i]) {
       parts.push(locals[i])
     }
   }
-  let kept = join_strings(parts, ",")
+  let kept = station_common::join_strings(parts, ",")
   let out = env_set(env, "NO_PROXY", kept)
   env_set(out, "no_proxy", kept)
 }
@@ -970,13 +931,13 @@ pub fn clean_env(
   let mut merged : Array[(String, String)] = []
   for i in 0..<station_env.length() {
     let (k, v) = station_env[i]
-    if !arr_contains_str(scrubbed, k) && !is_forbidden_driver_env_key(k) {
+    if !station_common::str_array_contains(scrubbed, k) && !is_forbidden_driver_env_key(k) {
       merged = env_set(merged, k, v)
     }
   }
   for i in 0..<agent_env.length() {
     let (k, v) = agent_env[i]
-    if !arr_contains_str(scrubbed, k) && !is_forbidden_driver_env_key(k) {
+    if !station_common::str_array_contains(scrubbed, k) && !is_forbidden_driver_env_key(k) {
       merged = env_set(merged, k, v)
     }
   }
@@ -998,10 +959,10 @@ pub fn env_get(env : Array[(String, String)], key : String) -> Option[String] {
 }
 
 pub fn env_get_ci(env : Array[(String, String)], key : String) -> Option[String] {
-  let target = ascii_lower(key)
+  let target = station_common::ascii_lower(key)
   for i in 0..<env.length() {
     let (k, v) = env[i]
-    if ascii_lower(k) == target && v != "" {
+    if station_common::ascii_lower(k) == target && v != "" {
       return Some(v)
     }
   }
@@ -1056,10 +1017,6 @@ pub fn env_merge(base : Array[(String, String)], overlay : Array[(String, String
   out
 }
 
-pub fn ascii_lower(s : String) -> String {
-  station_common::ascii_lower(s)
-}
-
 pub fn ascii_upper(s : String) -> String {
   let raw = s.to_bytes()
   let sb = StringBuilder::new()
@@ -1074,20 +1031,8 @@ pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
-pub fn str_trim(s : String) -> String {
-  station_common::trim_ascii(s)
-}
-
 pub fn is_ascii_ws(b : Int) -> Bool {
   b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
-}
-
-pub fn str_starts_with(s : String, prefix : String) -> Bool {
-  station_common::str_has_prefix(s, prefix)
-}
-
-pub fn str_ends_with(s : String, suffix : String) -> Bool {
-  station_common::str_has_suffix(s, suffix)
 }
 
 pub fn str_index_of(s : String, needle : String, from : Int) -> Int {
@@ -1109,9 +1054,7 @@ pub fn str_index_of(s : String, needle : String, from : Int) -> Int {
   -1
 }
 
-pub fn str_contains(s : String, needle : String) -> Bool { station_common::str_contains(s, needle) }
 pub fn str_replace_all(s : String, from : String, to : String) -> String { if from == "" { s } else { s.replace(from, to) } }
-pub fn join_strings(items : Array[String], sep : String) -> String { station_common::join_strings(items, sep) }
 
 pub fn split_lines(s : String) -> Array[String] {
   station_common::split_by_byte(s, 10)
@@ -1124,7 +1067,7 @@ pub fn split_comma_trimmed(s : String) -> Array[String] {
   let mut start = 0
   for i in 0..<(n + 1) {
     if i == n || (raw[i].to_int() & 0xFF) == 44 {
-      let item = str_trim(str_slice_bytes(s, start, i))
+      let item = station_common::trim_ascii(str_slice_bytes(s, start, i))
       if item != "" {
         out.push(item)
       }
@@ -1158,13 +1101,9 @@ pub fn split_word_tokens(s : String) -> Array[String] {
   out
 }
 
-pub fn arr_contains_str(arr : Array[String], needle : String) -> Bool {
-  station_common::str_array_contains(arr, needle)
-}
-
 pub fn any_contains(haystack : String, needles : Array[String]) -> Bool {
   for i in 0..<needles.length() {
-    if str_contains(haystack, needles[i]) {
+    if station_common::str_contains(haystack, needles[i]) {
       return true
     }
   }
@@ -1173,44 +1112,12 @@ pub fn any_contains(haystack : String, needles : Array[String]) -> Bool {
 
 pub fn any_word(words : Array[String], needles : Array[String]) -> Bool {
   for i in 0..<needles.length() {
-    if arr_contains_str(words, ascii_lower(needles[i])) {
+    if station_common::str_array_contains(words, station_common::ascii_lower(needles[i])) {
       return true
     }
   }
   false
 }
-
-pub fn json_str(s : String) -> base_codec::Json {
-  base_codec::json_str(s)
-}
-
-pub fn json_bool(b : Bool) -> base_codec::Json {
-  base_codec::json_bool(b)
-}
-
-pub fn json_int(n : Int) -> base_codec::Json {
-  base_codec::json_int(n)
-}
-
-pub fn json_int64(n : Int64) -> base_codec::Json {
-  base_codec::json_int64(n)
-}
-
-pub fn json_arr(items : Array[base_codec::Json]) -> base_codec::Json {
-  base_codec::json_arr(items)
-}
-
-pub fn json_obj(entries : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  base_codec::json_obj(entries)
-}
-
-pub fn json_str_arr(items : Array[String]) -> base_codec::Json { station_common::json_str_arr(items) }
-
-pub fn json_get_field(v : base_codec::Json, key : String) -> Option[base_codec::Json] { base_codec::json_get(v, key) }
-
-pub fn json_get_str(v : base_codec::Json, key : String) -> Option[String] { station_common::json_str_field(v, key) }
-
-pub fn json_get_bool(v : base_codec::Json, key : String) -> Option[Bool] { station_common::json_bool_field(v, key) }
 
 pub fn json_get_num(v : base_codec::Json, key : String) -> Option[Double] {
   match base_codec::json_get(v, key) {
@@ -1231,10 +1138,6 @@ pub fn json_parse_opt(s : String) -> Option[base_codec::Json] {
     base_codec::JsonParseResult::Ok(v) => Some(v)
     base_codec::JsonParseResult::Err(_) => None
   }
-}
-
-pub fn json_stringify(v : base_codec::Json) -> String {
-  base_codec::json_stringify(v)
 }
 
 pub fn json_escape_str(s : String) -> String {
