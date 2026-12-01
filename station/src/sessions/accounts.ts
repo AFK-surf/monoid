@@ -364,7 +364,7 @@ export class Accounts {
   /// How profile `id` is doing for running `model` (null: its own default): spent as well while that model is passed
   /// over on its account, having run into its own limit there; where windows are split by model group (Antigravity's
   /// Gemini vs Claude / GPT), only that group's windows weigh on `model`.
-  private healthFor(id: string, model: string | null | undefined): ProfileHealth {
+  healthFor(id: string, model: string | null | undefined): ProfileHealth {
     const health = this.healthOf(id);
     const quota = this.modelQuota(id, health.quota, model);
     const scoped = quota !== health.quota ? { ...health, quota } : health;
@@ -389,6 +389,11 @@ export class Accounts {
     if (runs === null || quota?.state !== "ok" || !Array.isArray(quota.scoped)) return q;
     const own = quota.scoped.filter((w: any) => ownedBy(w, runs));
     return own.length > 0 ? { ...q, windows: [...windowsOf(q), ...own] } : q;
+  }
+
+  /// Whether profile `id` can run `model` now (pool.ts `usable`).
+  canRun(id: string, model: string | null | undefined): boolean {
+    return this.can(id, model);
   }
 
   /// Whether profile `id` can run `model` now (pool.ts `usable`).

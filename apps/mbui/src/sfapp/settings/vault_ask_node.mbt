@@ -1017,8 +1017,9 @@ fn vault_pass_card_node(parent : @view.View, body : (@view.View) -> Unit) -> Uni
 ///|
 /// Unified-glass foot container: full-bleed 0.5pt hairline divider over the single continuous iOS 27
 /// Liquid Glass slab (no second background tint), keeping concentric bottom-corner padding
-/// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment.
-fn vault_pass_tray_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
+/// (`card_foot_in(button_height())`) and exact 24.0pt left-rail text alignment. Every ask's glass card's (a vault's,
+/// a sign-in's: message_signin_node).
+pub fn ask_tray_node(parent : @view.View, body : (@view.View) -> Unit) -> Unit {
   parent.width_share(Is(1.0)).gap(Is(0.0)) |> ignore
   parent.box(fn(sep) {
     sep.width_share(Is(1.0)).height(Is(Some(0.5))).ground(By(fn() { @sf.rule_color() })) |> ignore
@@ -1066,7 +1067,7 @@ pub fn vault_card_node(
       k,
       fn() { ended().map(fn(e) { (e.0 == "granted", vault_outcome_words(ask(), e.0, e.1)) }) },
       fn(a) {
-        vault_pass_tray_node(a, fn(tray) {
+        ask_tray_node(a, fn(tray) {
           vault_foot_node(
             tray,
             core,
@@ -1143,7 +1144,7 @@ pub fn vault_request_node(
       request~,
       dismiss=fn(h) { vault_top_deny_node(h, core, ws, request, ask, can_deny) },
     )
-    vault_pass_tray_node(k, fn(tray) {
+    ask_tray_node(k, fn(tray) {
       vault_foot_node(
         tray,
         core,

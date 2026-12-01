@@ -13,6 +13,7 @@ import type { HostOf } from "../host-of.ts";
 import { CoreError } from "../error.ts";
 import { encodeComponent } from "../accounts.ts";
 import { base64, fromUtf8, isObject, utf8 } from "../util.ts";
+import { type Match, type UriRule, uriMatchOf } from "./site-match.ts";
 import {
   type KdfConfig,
   type SymmetricKey,
@@ -42,7 +43,12 @@ export type BitwardenItem = {
   readonly folderId?: string;
   readonly username?: string;
   readonly password?: string;
+  /// A login's one-time code's secret as Bitwarden keeps it (base32 or `otpauth://`): what a sign-in card's code is
+  /// made of (passwords/totp.ts).
+  readonly totp?: string;
   readonly uris: string[];
+  /// Each URI with its match detection (a login's: what a site's sign-in card fills by, passwords/site-match.ts).
+  readonly uriRules?: readonly UriRule[];
   readonly sshPrivateKey?: string;
   readonly sshPublicKey?: string;
 };
@@ -71,6 +77,9 @@ export type SyncResult = {
   readonly email: string;
   readonly items: BitwardenItem[];
   readonly folders: BitwardenFolder[];
+  /// Effective default URI match detection enforced by an enabled Bitwarden organization policy
+  /// (`PolicyType.UriMatchDefaults = 16`), or `null` when no such policy is active.
+  readonly policyDefaultMatch: Match | null;
 };
 
 function endpointNotFound(method: string, url: string): CoreError {
@@ -437,12 +446,17 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
     if (cipherType === 1 && isObject(raw.login)) {
       const username = safeDecryptField(raw.login.username, itemKey);
       const password = safeDecryptField(raw.login.password, itemKey);
+      const totp = safeDecryptField(raw.login.totp, itemKey);
       const uris: string[] = [];
+      const uriRules: UriRule[] = [];
       if (Array.isArray(raw.login.uris)) {
         for (const u of raw.login.uris) {
           if (isObject(u)) {
             const dec = safeDecryptField(u.uri, itemKey);
-            if (dec) uris.push(dec);
+            if (dec) {
+              uris.push(dec);
+              uriRules.push({ uri: dec, match: uriMatchOf(u.match) });
+            }
           }
         }
       }
@@ -455,7 +469,9 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
         ...(folderId ? { folderId } : {}),
         ...(username ? { username } : {}),
         password,
+        ...(totp ? { totp } : {}),
         uris,
+        uriRules,
       });
       continue;
     }
@@ -478,6 +494,20 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
     }
   }
   return out;
+}
+
+/// Bitwarden `PolicyType.UriMatchDefaults = 16`: organization-enforced default URI match detection.
+const POLICY_TYPE_URI_MATCH_DEFAULTS = 16;
+
+function policyDefaultMatchOf(policies: unknown): Match | null {
+  if (!Array.isArray(policies)) return null;
+  for (const p of policies) {
+    if (!isObject(p) || p.type !== POLICY_TYPE_URI_MATCH_DEFAULTS || p.enabled !== true) continue;
+    if (!isObject(p.data)) continue;
+    const m = uriMatchOf(p.data.uriMatchDetection);
+    if (m !== null) return m;
+  }
+  return null;
 }
 
 /// Sync personal vault items from `/api/sync` and decrypt them with `userKey`.
@@ -518,7 +548,8 @@ export function syncVault<M>(
     const rawFolders = Array.isArray(body.folders) ? body.folders : [];
     const items = decryptSyncCiphers(rawCiphers, userKey);
     const folders = decryptSyncFolders(rawFolders, userKey);
-    return { protectedKey, email, items, folders };
+    const policyDefaultMatch = policyDefaultMatchOf(body.policies);
+    return { protectedKey, email, items, folders, policyDefaultMatch };
   });
 }
 

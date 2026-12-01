@@ -2339,7 +2339,7 @@ test("resuming overviewPatch stream gets full overview first (never replayed pat
   await sibling.close();
 });
 
-test("GET /events route enables overviewPatch only for clients advertising full runtimes and profile services", async () => {
+test("GET /events route enables overviewPatch for any client passing overviewPatch=1 (runtime-compat projects patches)", async () => {
   const { routes } = await import("../src/api/routes/events.ts");
   const { RUNTIME_KINDS } = await import("../src/agents/runtime.ts");
   const calls: boolean[] = [];
@@ -2358,15 +2358,18 @@ test("GET /events route enables overviewPatch only for clients advertising full 
     lang: "zh" as const,
     body: Buffer.from(""),
   };
-  // Legacy core (no runtime/profile-services headers): stays full overview.
+  const preKiroRuntimes = RUNTIME_KINDS.filter((k) => k !== "kiro").join(",");
+  // Legacy core (no runtime/profile-services headers) opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: {} }, []);
-  // Core missing profile-services header: stays full overview.
+  // Pre-Kiro client opting into overviewPatch=1: enabled (projected by runtime-compat).
+  await route.handle({ ...baseReq, headers: { "stillfail-runtimes": preKiroRuntimes, "stillfail-profile-services": "1" } }, []);
+  // Core missing profile-services header opting into overviewPatch=1: enabled (projected by runtime-compat).
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(",") } }, []);
   // Full modern core without overviewPatch=1: stays full overview.
   await route.handle({ ...baseReq, query: [], headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
   // Full modern core with overviewPatch=1: enabled.
   await route.handle({ ...baseReq, headers: { "stillfail-runtimes": RUNTIME_KINDS.join(","), "stillfail-profile-services": "1" } }, []);
-  assert.deepEqual(calls, [false, false, false, true]);
+  assert.deepEqual(calls, [true, true, true, false, true]);
 });
 
 test("legacy streams coalesce counts-only overview updates to 30s without resetting window on suppressed compares", async () => {
