@@ -8,12 +8,70 @@
 pub struct Lent[T] {
   /// the lenders, each by the node that lends (its tree, its index and its making)
   priv lenders : Array[(View, T)]
+  /// flat open-addressed `node.at -> lender index` index (value `-2` on multi-tree `at` collision), built lazily when
+  /// `lenders.length() > 4` so `View::lent` checks each ancestor in O(1) with zero heap allocations.
+  priv mut idx_keys : FixedArray[Int]
+  priv mut idx_vals : FixedArray[Int]
+  priv mut idx_dirty : Bool
 }
 
 ///|
 /// A kind of value lent, none lent yet.
 pub fn[T] Lent::new() -> Lent[T] {
-  { lenders: [] }
+  { lenders: [], idx_keys: [], idx_vals: [], idx_dirty: false }
+}
+
+///|
+fn[T] Lent::rebuild_index(self : Lent[T]) -> Unit {
+  let n = self.lenders.length()
+  let mut cap = 16
+  let need = n * 2 + 4
+  while cap < need {
+    cap = cap << 1
+  }
+  let keys = FixedArray::make(cap, -1)
+  let vals = FixedArray::make(cap, -1)
+  let mask = cap - 1
+  for j = 0; j < n; j = j + 1 {
+    let at = self.lenders.unsafe_get(j).0.at
+    let mut slot = (at * 0x9e3779b1) & mask
+    while true {
+      let k = keys.unsafe_get(slot)
+      if k < 0 {
+        keys.unsafe_set(slot, at)
+        vals.unsafe_set(slot, j)
+        break
+      }
+      if k == at {
+        vals.unsafe_set(slot, -2)
+        break
+      }
+      slot = (slot + 1) & mask
+    }
+  }
+  self.idx_keys = keys
+  self.idx_vals = vals
+  self.idx_dirty = false
+}
+
+///|
+fn lent_index_get(keys : FixedArray[Int], vals : FixedArray[Int], at : Int) -> Int {
+  if at < 0 {
+    return -1
+  }
+  let mask = keys.length() - 1
+  let mut slot = (at * 0x9e3779b1) & mask
+  while true {
+    let k = keys.unsafe_get(slot)
+    if k == at {
+      return vals.unsafe_get(slot)
+    }
+    if k < 0 {
+      return -1
+    }
+    slot = (slot + 1) & mask
+  }
+  -1
 }
 
 ///|
@@ -23,19 +81,37 @@ pub fn[T] Lent::new() -> Lent[T] {
 /// it again.
 pub fn[T] View::lends(self : View, key : Lent[T], value : T) -> View {
   guard self.alive() else { return self }
-  match key.lenders.search_by(fn(e) { e.0.same(self) }) {
-    Some(i) => key.lenders[i] = (self, value)
-    None => {
-      key.lenders.push((self, value))
-      self.owns(fn() {
-        match key.lenders.search_by(fn(e) { e.0.same(self) }) {
-          Some(i) => key.lenders.remove(i) |> ignore
-          None => ()
-        }
-      })
-      |> ignore
+  let n = key.lenders.length()
+  for i = 0; i < n; i = i + 1 {
+    if key.lenders.unsafe_get(i).0.same(self) {
+      key.lenders[i] = (self, value)
+      return self
     }
   }
+  key.lenders.push((self, value))
+  key.idx_dirty = true
+  self.owns(fn() {
+    let len = key.lenders.length()
+    for i = 0; i < len; i = i + 1 {
+      if key.lenders.unsafe_get(i).0.same(self) {
+        let last = len - 1
+        if i != last {
+          key.lenders[i] = key.lenders.unsafe_get(last)
+        }
+        key.lenders.unsafe_pop() |> ignore
+        if last == 0 {
+          key.lenders.shrink_to_fit()
+          key.idx_keys = []
+          key.idx_vals = []
+          key.idx_dirty = false
+        } else {
+          key.idx_dirty = true
+        }
+        break
+      }
+    }
+  })
+  |> ignore
   self
 }
 
@@ -64,6 +140,52 @@ pub fn[T] View::lent(self : View, key : Lent[T]) -> T? {
       }
       if idx == lat && n.gen == lgen {
         return Some(val)
+      }
+      idx = n.parent
+    }
+    return None
+  }
+  if n_lenders > 4 {
+    if key.idx_dirty || key.idx_keys.length() == 0 {
+      key.rebuild_index()
+    }
+    let keys = key.idx_keys
+    let vals = key.idx_vals
+    let h0 = lent_index_get(keys, vals, self.at)
+    if h0 >= 0 {
+      let (lender, val) = key.lenders.unsafe_get(h0)
+      if lender.gen == self.gen && physical_equal(lender.tree, tree) {
+        return Some(val)
+      }
+    } else if h0 == -2 {
+      for j = 0; j < n_lenders; j = j + 1 {
+        let (lender, val) = key.lenders.unsafe_get(j)
+        if lender.at == self.at && lender.gen == self.gen && physical_equal(lender.tree, tree) {
+          return Some(val)
+        }
+      }
+    }
+    guard self.live() is Some(first_n) else { return None }
+    let mut idx = first_n.parent
+    while idx >= 0 && idx < nlen {
+      let n = nodes.unsafe_get(idx)
+      if !n.live {
+        return None
+      }
+      let h = lent_index_get(keys, vals, idx)
+      if h >= 0 {
+        let (lender, val) = key.lenders.unsafe_get(h)
+        if lender.gen == n.gen && physical_equal(lender.tree, tree) {
+          return Some(val)
+        }
+      } else if h == -2 {
+        let gen = n.gen
+        for j = 0; j < n_lenders; j = j + 1 {
+          let (lender, val) = key.lenders.unsafe_get(j)
+          if lender.at == idx && lender.gen == gen && physical_equal(lender.tree, tree) {
+            return Some(val)
+          }
+        }
       }
       idx = n.parent
     }

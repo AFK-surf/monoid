@@ -45,7 +45,7 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
   } else if t >= self.end() {
     // (at its end: where its spec has it once its length is out (Spec::value_at at a whole ms past it), which a way of
     // its own (inertia) may make other than where it was sent; still)
-    (self.spec.value_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0).0, 0.0)
+    (self.spec.pos_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0), 0.0)
   } else if t <= self.start {
     (self.from, self.v0)
   } else {
@@ -58,7 +58,15 @@ pub fn Way::at(self : Way, t : Double) -> (Double, Double) {
 ///|
 /// Where it is at `t`.
 pub fn Way::value_at(self : Way, t : Double) -> Double {
-  self.at(t).0
+  if self.dur <= 0.0 {
+    self.to
+  } else if t >= self.end() {
+    self.spec.pos_at(self.dur.ceil(), self.dur, self.from, self.to, self.v0)
+  } else if t <= self.start {
+    self.from
+  } else {
+    self.spec.pos_at(t - self.start, self.dur, self.from, self.to, self.v0)
+  }
 }
 
 ///|
@@ -173,7 +181,14 @@ pub fn Way::get(self : Way, c : @ui.Ctx) -> Double {
 /// Where it is as node `n` draws it: at the moment `n` is drawn at while it goes (that clock followed), where it went
 /// once it is there (View::drawn_while: the clock followed no more). What a binding reads a way by.
 pub fn Way::shown_on(self : Way, n : @view.View) -> Double {
-  self.motion_on(n).0
+  self.said()
+  let t = n.drawn_while(fn(at) { self.goes_at(at) })
+  if t == @double.infinity {
+    self.target()
+  } else {
+    n.hand_at_end(self.end())
+    self.value_at(t)
+  }
 }
 
 ///|

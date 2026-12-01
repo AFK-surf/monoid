@@ -4602,6 +4602,33 @@ fn Ctx::view_rephase(self : Ctx, b : ViewBlock, origin_x : Double) -> Bool {
 }
 
 ///|
+/// Whether `clip_stack[ck..ck+24]` is a plain square clip with no outer clip (slots `ck+4..ck+23` all 0.0), so
+/// `view_blit_fix_inst` can skip copying 20 zero doubles onto instances already emitted under `push_unclipped()`.
+fn clip_is_plain(ck : Int) -> Bool {
+  let cs = clip_stack
+  cs.unsafe_get(ck + 4) == 0.0 &&
+  cs.unsafe_get(ck + 5) == 0.0 &&
+  cs.unsafe_get(ck + 6) == 0.0 &&
+  cs.unsafe_get(ck + 7) == 0.0 &&
+  cs.unsafe_get(ck + 16) == 0.0 &&
+  cs.unsafe_get(ck + 17) == 0.0 &&
+  cs.unsafe_get(ck + 18) == 0.0 &&
+  cs.unsafe_get(ck + 19) == 0.0 &&
+  cs.unsafe_get(ck + 8) == 0.0 &&
+  cs.unsafe_get(ck + 9) == 0.0 &&
+  cs.unsafe_get(ck + 10) == 0.0 &&
+  cs.unsafe_get(ck + 11) == 0.0 &&
+  cs.unsafe_get(ck + 12) == 0.0 &&
+  cs.unsafe_get(ck + 13) == 0.0 &&
+  cs.unsafe_get(ck + 14) == 0.0 &&
+  cs.unsafe_get(ck + 15) == 0.0 &&
+  cs.unsafe_get(ck + 20) == 0.0 &&
+  cs.unsafe_get(ck + 21) == 0.0 &&
+  cs.unsafe_get(ck + 22) == 0.0 &&
+  cs.unsafe_get(ck + 23) == 0.0
+}
+
+///|
 /// Per-instance fixup shared by both the culled and unculled paths of `Ctx::view_blit`: fades colour/border opacity,
 /// offsets banded shape segment indices, applies adaptive glass ink overrides, shifts rotation pivots, and writes the
 /// 24-double clip slice from `clip_stack[ck..]`.
@@ -4613,6 +4640,7 @@ fn view_blit_fix_inst(
   a : Double,
   seg_base : Double,
   ck : Int,
+  plain_clip : Bool,
   adaptive_ink : Bool,
   ink_r : Double,
   ink_bare : Bool,
@@ -4674,26 +4702,28 @@ fn view_blit_fix_inst(
   s.unsafe_set(b + 17, clip_stack.unsafe_get(ck + 1))
   s.unsafe_set(b + 18, clip_stack.unsafe_get(ck + 2))
   s.unsafe_set(b + 19, clip_stack.unsafe_get(ck + 3))
-  s.unsafe_set(b + 24, clip_stack.unsafe_get(ck + 4))
-  s.unsafe_set(b + 25, clip_stack.unsafe_get(ck + 5))
-  s.unsafe_set(b + 26, clip_stack.unsafe_get(ck + 6))
-  s.unsafe_set(b + 27, clip_stack.unsafe_get(ck + 7))
-  s.unsafe_set(b + 28, clip_stack.unsafe_get(ck + 8))
-  s.unsafe_set(b + 29, clip_stack.unsafe_get(ck + 9))
-  s.unsafe_set(b + 30, clip_stack.unsafe_get(ck + 10))
-  s.unsafe_set(b + 31, clip_stack.unsafe_get(ck + 11))
-  s.unsafe_set(b + 40, clip_stack.unsafe_get(ck + 12))
-  s.unsafe_set(b + 41, clip_stack.unsafe_get(ck + 13))
-  s.unsafe_set(b + 42, clip_stack.unsafe_get(ck + 14))
-  s.unsafe_set(b + 43, clip_stack.unsafe_get(ck + 15))
-  s.unsafe_set(b + 44, clip_stack.unsafe_get(ck + 16))
-  s.unsafe_set(b + 45, clip_stack.unsafe_get(ck + 17))
-  s.unsafe_set(b + 46, clip_stack.unsafe_get(ck + 18))
-  s.unsafe_set(b + 47, clip_stack.unsafe_get(ck + 19))
-  s.unsafe_set(b + 48, clip_stack.unsafe_get(ck + 20))
-  s.unsafe_set(b + 49, clip_stack.unsafe_get(ck + 21))
-  s.unsafe_set(b + 50, clip_stack.unsafe_get(ck + 22))
-  s.unsafe_set(b + 51, clip_stack.unsafe_get(ck + 23))
+  if !plain_clip {
+    s.unsafe_set(b + 24, clip_stack.unsafe_get(ck + 4))
+    s.unsafe_set(b + 25, clip_stack.unsafe_get(ck + 5))
+    s.unsafe_set(b + 26, clip_stack.unsafe_get(ck + 6))
+    s.unsafe_set(b + 27, clip_stack.unsafe_get(ck + 7))
+    s.unsafe_set(b + 28, clip_stack.unsafe_get(ck + 8))
+    s.unsafe_set(b + 29, clip_stack.unsafe_get(ck + 9))
+    s.unsafe_set(b + 30, clip_stack.unsafe_get(ck + 10))
+    s.unsafe_set(b + 31, clip_stack.unsafe_get(ck + 11))
+    s.unsafe_set(b + 40, clip_stack.unsafe_get(ck + 12))
+    s.unsafe_set(b + 41, clip_stack.unsafe_get(ck + 13))
+    s.unsafe_set(b + 42, clip_stack.unsafe_get(ck + 14))
+    s.unsafe_set(b + 43, clip_stack.unsafe_get(ck + 15))
+    s.unsafe_set(b + 44, clip_stack.unsafe_get(ck + 16))
+    s.unsafe_set(b + 45, clip_stack.unsafe_get(ck + 17))
+    s.unsafe_set(b + 46, clip_stack.unsafe_get(ck + 18))
+    s.unsafe_set(b + 47, clip_stack.unsafe_get(ck + 19))
+    s.unsafe_set(b + 48, clip_stack.unsafe_get(ck + 20))
+    s.unsafe_set(b + 49, clip_stack.unsafe_get(ck + 21))
+    s.unsafe_set(b + 50, clip_stack.unsafe_get(ck + 22))
+    s.unsafe_set(b + 51, clip_stack.unsafe_get(ck + 23))
+  }
 }
 
 ///|
@@ -4752,6 +4782,7 @@ fn Ctx::view_blit(
   let cx1 = clip_stack.unsafe_get(k + 2)
   let cy1 = clip_stack.unsafe_get(k + 3)
   let empty_clip = cx0 >= cx1 || cy0 >= cy1
+  let k_plain = clip_is_plain(k)
   let cull_y = empty_clip || y < cy0 || y + made.h > cy1
   let cull_x = empty_clip || x < cx0 || x + made.w > cx1
   // (a tall or wide text block crossing the active clip: skip glyph instances strictly outside the clip before copying
@@ -4821,7 +4852,7 @@ fn Ctx::view_blit(
         s.unsafe_set(dst + 1, s.unsafe_get(dst + 1) + y)
       }
       view_blit_fix_inst(
-        s, dst, x, y, a, seg_base, k, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
+        s, dst, x, y, a, seg_base, k, k_plain, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
       )
       if owned {
         inst_owned(ki)
@@ -4851,19 +4882,23 @@ fn Ctx::view_blit(
   } else {
     k
   }
+  let k_cut_plain = if has_cut { clip_is_plain(k_cut) } else { k_plain }
+  let k_ground_plain = if k_ground >= 0 { clip_is_plain(k_ground) } else { false }
   for i in 0..<n {
     let b = at + i * inst_size
     s.unsafe_set(b, s.unsafe_get(b) + x)
     s.unsafe_set(b + 1, s.unsafe_get(b + 1) + y)
-    let ck = if k_ground >= 0 && i < made.ground_n {
-      k_ground
+    let mut ck = k
+    let mut plain = k_plain
+    if k_ground >= 0 && i < made.ground_n {
+      ck = k_ground
+      plain = k_ground_plain
     } else if i >= made.cut.0 && i < made.cut.1 {
-      k_cut
-    } else {
-      k
+      ck = k_cut
+      plain = k_cut_plain
     }
     view_blit_fix_inst(
-      s, b, x, y, a, seg_base, ck, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
+      s, b, x, y, a, seg_base, ck, plain, adaptive_ink, ink_r, ink_bare, ink_x, ink_y, bare_cx, bare_cy, bare_ink, bare_who,
     )
   }
   if has_cut {
