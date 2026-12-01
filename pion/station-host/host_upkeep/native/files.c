@@ -1,0 +1,78 @@
+#include <errno.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+int upkeep_stat(const char *p, int64_t *dev, int64_t *mtime) {
+    struct stat s;
+    if (lstat(p,&s)) return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
+    *dev = s.st_dev;
+    *mtime = s.st_mtim.tv_sec * (int64_t)1000 + s.st_mtim.tv_nsec/1000000;
+    if (S_ISDIR(s.st_mode)) return 1;
+    if (S_ISREG(s.st_mode)) return 2;
+    return 3;
+}
+char *upkeep_real(const char *path, int *length) {
+    char *s = realpath(path,NULL);
+    if (s) *length = (int)strlen(s);
+    return s;
+}
+
+// Publish a completed file without overwriting another completed archive.
+#include <fcntl.h>
+int upkeep_sync(const char *path) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    int result = fsync(fd);
+    close(fd);
+    return result;
+}
+int upkeep_lock_marker(const char *path, const char *marker) {
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return errno == EEXIST ? 0 : -1;
+    size_t n = strlen(marker);
+    int ok = write(fd, marker, n) == (ssize_t)n && fsync(fd) == 0;
+    close(fd);
+    if (!ok) unlink(path);
+    return ok ? 1 : -1;
+}
+
+#include <openssl/rand.h>
+#include <stdio.h>
+int upkeep_login_home(const char *parent, char id[15]) {
+    int dir = open(parent, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return 0;
+    int ok = 0;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        unsigned char bytes[4];
+        if (RAND_bytes(bytes, sizeof bytes) != 1) break;
+        snprintf(id,15,"login-%02x%02x%02x%02x",bytes[0],bytes[1],bytes[2],bytes[3]);
+        if (mkdirat(dir,id,0700) == 0) { ok = 1; break; }
+        if (errno != EEXIST) break;
+    }
+    close(dir);
+    return ok;
+}
+
+// The Node task runner uses this same mkdir lock. Its reaper recognizes a
+// dead holder from pid. Only release a lock that this call acquired.
+int upkeep_pool_lock(const char *path) {
+    if (mkdir(path,0700) != 0) return errno == EEXIST ? 0 : -1;
+    int dir = open(path,O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    int fd = dir < 0 ? -1 : openat(dir,"pid",O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    char buf[32];
+    int n = snprintf(buf,sizeof buf,"%ld",(long)getpid());
+    int ok = fd >= 0 && write(fd,buf,n) == n;
+    if (fd >= 0) close(fd);
+    if (!ok && dir >= 0) unlinkat(dir,"pid",0);
+    if (dir >= 0) close(dir);
+    if (!ok) rmdir(path);
+    return ok ? 1 : -1;
+}
+
+#include <signal.h>
+int upkeep_pid_gone(int pid) {
+    return pid > 0 && kill(pid,0) < 0 && errno == ESRCH;
+}

@@ -150,3 +150,130 @@ test("an agentIdentity naming a runtime an older core does not know is left out 
   const sent = json(200, JSON.stringify(hits));
   assert.equal(runtimeCompatible(request("/search", modern), sent), sent);
 });
+
+test("runtime-compat projects overview-patch identically to full overview for pre-Kiro and pre-profile-services clients", async () => {
+  const { Events } = await import("../src/api/events.ts");
+  const { settle, testClock } = await import("./hub-fakes.ts");
+  const preKiroKinds = RUNTIME_KINDS.filter((k) => k !== "kiro");
+  const preKiroHeaders = { "stillfail-runtimes": preKiroKinds.join(","), "stillfail-profile-services": "1" };
+  const noServicesHeaders = { "stillfail-runtimes": preKiroKinds.join(",") };
+
+  const baseOverview = () => {
+    const v = structuredClone(data);
+    v.disabledRuntimes = ["claude", "kiro"];
+    v.profiles.push(
+      { ...structuredClone(v.profiles[0]), id: "kiro-1", runtime: "kiro", runtimes: ["kiro"] },
+      { ...structuredClone(v.profiles[0]), id: "svc-1", runtime: null, runtimes: [], access: { kind: "service", key: "", service: "colab" }, service: "colab" },
+      { ...structuredClone(v.profiles[0]), id: "jev-1", runtime: null, runtimes: [] },
+    );
+    v.logins = [
+      { id: "l-claude", runtime: "claude" },
+      { id: "l-kiro", runtime: "kiro" },
+      { id: "l-svc", runtime: null, service: "colab" },
+    ];
+    v.move = { state: "idle" };
+    return v;
+  };
+
+  const applyPatch = (base: Record<string, unknown>, patch: { set?: Record<string, unknown>; del?: string[] }) => {
+    const next: Record<string, unknown> = { ...base };
+    if (patch.set) for (const [k, v] of Object.entries(patch.set)) next[k] = v;
+    if (patch.del) for (const k of patch.del) delete next[k];
+    return next;
+  };
+
+  const readFrames = (body: AsyncIterable<Buffer>) => {
+    const it = body[Symbol.asyncIterator]();
+    const got: { id?: string; event: string; data: any }[] = [];
+    let buf = "";
+    const done = (async () => {
+      for (;;) {
+        const next = await it.next();
+        if (next.done) break;
+        buf += next.value.toString("utf8");
+        for (let at; (at = buf.indexOf("\n\n")) >= 0; ) {
+          const raw = buf.slice(0, at);
+          buf = buf.slice(at + 2);
+          let id: string | undefined;
+          let event = "";
+          let payload = "";
+          for (const line of raw.split("\n")) {
+            if (line.startsWith("id: ")) id = line.slice(4);
+            else if (line.startsWith("event: ")) event = line.slice(7);
+            else if (line.startsWith("data: ")) payload = line.slice(6);
+          }
+          if (event) got.push({ id, event, data: JSON.parse(payload) });
+        }
+      }
+    })();
+    return { got, stop: async () => { await it.return?.(); await done; } };
+  };
+
+  for (const [label, headers] of [["pre-kiro", preKiroHeaders], ["no-profile-services", noServicesHeaders]] as const) {
+    let current = baseOverview();
+    const time = testClock();
+    const events = new Events({
+      readers: { read: async (op: string) => (op === "sharedOf" ? JSON.stringify({ rows: [], scope: null }) : "[]") } as any,
+      said: () => [],
+      subscribe: () => () => {},
+      host: async () => ({ cpu: 1 }),
+      jobLog: () => null,
+      logNow: async () => null,
+      sessionExists: () => true,
+      clock: time.clock,
+    });
+    events.follow({ overview: async () => structuredClone(current) });
+    const vPatch = { ...viewer, device: `dev-patch-${label}` };
+    const vFull = { ...viewer, device: `dev-full-${label}` };
+
+    const rawPatch = await events.open(vPatch, "en", false, [], [], null, false, [], false, null, true);
+    const rawFull = await events.open(vFull, "en", false, [], [], null, false, [], false, null, false);
+    const compatPatch = runtimeCompatible(request("/events", headers), rawPatch);
+    const compatFull = runtimeCompatible(request("/events", headers), rawFull);
+    const rPatch = readFrames(compatPatch.body as AsyncIterable<Buffer>);
+    const rFull = readFrames(compatFull.body as AsyncIterable<Buffer>);
+
+    // 1. Baseline full overview
+    events.overviewChanged();
+    await settle();
+    const baseFromPatch = rPatch.got.find((e) => e.event === "overview")?.data;
+    const baseFromFull = rFull.got.find((e) => e.event === "overview")?.data;
+    assert.ok(baseFromPatch && baseFromFull, `${label}: baseline overviews delivered`);
+    assert.equal(JSON.stringify(baseFromPatch), JSON.stringify(baseFromFull), `${label}: baseline byte-identical`);
+
+    // 2. Mutate profiles (add another kiro + claude profile), logins, disabledRuntimes, counts, and delete `move`
+    const updated = baseOverview();
+    updated.counts = { sessions: 42, running: 3, warm: 5 };
+    updated.disabledRuntimes = ["codex", "kiro"];
+    updated.profiles.push(
+      { ...structuredClone(data.profiles[0]), id: "kiro-2", runtime: "kiro", runtimes: ["kiro"] },
+      { ...structuredClone(data.profiles[0]), id: "claude-2", runtime: "claude", runtimes: ["claude"] },
+    );
+    updated.logins.push({ id: "l-kiro-2", runtime: "kiro" });
+    delete updated.move;
+    current = updated;
+    events.overviewChanged();
+    await settle();
+
+    const patches = rPatch.got.filter((e) => e.event === "overview-patch");
+    const fulls = rFull.got.filter((e) => e.event === "overview");
+    assert.equal(patches.length, 1, `${label}: opted-in client received overview-patch`);
+    assert.equal(fulls.length, 2, `${label}: legacy full client received second full overview`);
+
+    const applied = applyPatch(baseFromPatch, patches[0]!.data);
+    const fullAfter = fulls[1]!.data;
+    assert.equal(JSON.stringify(applied), JSON.stringify(fullAfter), `${label}: patched overview is byte-for-byte identical to full projected overview`);
+    assert.ok(!JSON.stringify(applied).includes('"kiro"'), `${label}: kiro runtime is completely filtered out`);
+
+    const beforeShape = SHAPES.RuntimeKind;
+    SHAPES.RuntimeKind = { kind: "enum", values: [...preKiroKinds], default: null, client: beforeShape.client, doc: beforeShape.doc };
+    try {
+      const checked = conform("Overview", applied);
+      assert.ok("ok" in checked, `${label}: patched overview conforms to pre-Kiro schema (${"error" in checked ? checked.error : ""})`);
+    } finally {
+      SHAPES.RuntimeKind = beforeShape;
+    }
+
+    await Promise.all([rPatch.stop(), rFull.stop()]);
+  }
+});
