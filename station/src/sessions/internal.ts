@@ -5,6 +5,7 @@
 import type { Clock } from "effect";
 import { join } from "node:path";
 import { liveClock } from "../ops/fibers.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import type { Attachment } from "../store/store.ts";
 import type { ChatSurface, ThreadRef } from "./chat.ts";
 import { STILLFAIL_CONNECT } from "../store/rows.ts";
@@ -88,7 +89,7 @@ export class InternalChat implements ChatSurface {
   private names: (user: string) => string;
   private clock: Clock.Clock;
 
-  constructor(names: (user: string) => string = (user) => (user === "local" ? "管理员" : user), clock: Clock.Clock = liveClock) {
+  constructor(names: (user: string) => string = (user) => (user === "local" ? tr(stationLang(), "station.author.admin") : user), clock: Clock.Clock = liveClock) {
     this.names = names;
     this.clock = clock;
   }

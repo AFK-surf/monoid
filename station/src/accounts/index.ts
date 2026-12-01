@@ -2839,7 +2839,7 @@ export class Accounts {
     if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyPolicy"));
     let changed: string | null;
     try {
-      changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null });
+      changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null }, null, lang);
     } catch (e) {
       throw new Refusal(400, (e as Error).message);
     }

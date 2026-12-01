@@ -1430,14 +1430,17 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
   let ask_id = "g_" + (self.ports.random_hex)(6)
   let card_ts = now_ms.to_string() + "." + (self.ports.random_hex)(3)
   let has_fill_driver = (self.ports.async_signin_driver_available)() && self.ports.step_async_signin_fill is Some(_)
+  let lang = station_ops::station_lang()
+  let on_screen_label = base_codec::json_str(station_ops::tr(lang, "station.signin.card.onScreen"))
+  let on_screen_detail = base_codec::json_str(station_ops::tr(lang, "station.signin.card.onScreenDetail"))
   let card_options : Array[base_codec::Json] = if has_fill_driver {
     [
-      base_codec::json_obj([("label", base_codec::json_str("在画面中登录")), ("detail", base_codec::json_str("打开此网页，自行输入"))]),
-      base_codec::json_obj([("label", base_codec::json_str("用密码管理器登录")), ("detail", base_codec::json_str("由 station 填入并提交")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", on_screen_label), ("detail", on_screen_detail)]),
+      base_codec::json_obj([("label", base_codec::json_str(station_ops::tr(lang, "station.signin.card.autofill"))), ("detail", base_codec::json_str(station_ops::tr(lang, "station.signin.card.autofillDetail"))), ("recommended", base_codec::json_bool(true))]),
     ]
   } else {
     [
-      base_codec::json_obj([("label", base_codec::json_str("在画面中登录")), ("detail", base_codec::json_str("打开此网页，自行输入")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", on_screen_label), ("detail", on_screen_detail), ("recommended", base_codec::json_bool(true))]),
     ]
   }
   let card_j = base_codec::json_obj([
@@ -1475,7 +1478,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     base_codec::json_stringify(ask_body),
     tid,
     card_ts,
-    "要登录 " + site + "：" + reason,
+    station_ops::tr(lang, "station.signin.card.title", [("site", site), ("reason", reason)]),
     base_codec::json_stringify(card_j),
     now_ms,
   ) {
