@@ -302,7 +302,7 @@ const keyed = (kind: unknown) => kind === "opencode-go" || kind === "anthropic-a
 /// A profile as another station gets it: what it is, its key when it has one, never where its files are or a login.
 export function portable(p: Json, moving = false): Json {
   const out: Json = {};
-  for (const k of ["name", "runtime", "access", "env", "model", "models", "backgroundOnMessage", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
+  for (const k of ["name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage", "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority"]) if (p[k] !== undefined) out[k] = structuredClone(p[k]);
   if (isObject(out.access) && !keyed(out.access.kind)) delete out.access.key;
   // A proxy is this machine's, not the profile's: the other station has its own way out, or none.
   if (isObject(out.env)) for (const k of Object.keys(out.env)) if (machineProxy(k)) delete out.env[k];

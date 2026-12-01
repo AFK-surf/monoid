@@ -150,9 +150,9 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         const body = input(r);
         await a.putProfile(profile, body, r.viewer, r.lang);
         const answered = ok(await view(r));
-        // Its new state is reported once known (skip external check when only priority changed).
+        // Its new state is reported once known (skip external check when only priority or disabledModels changed).
         const keys = Object.keys(body);
-        if (!(keys.length === 1 && keys[0] === "priority")) void a.check(profile).catch(() => {});
+        if (!(keys.length === 1 && (keys[0] === "priority" || keys[0] === "disabledModels"))) void a.check(profile).catch(() => {});
         return answered;
       }),
     ),

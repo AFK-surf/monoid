@@ -550,33 +550,6 @@ pub fn server_session_workspace_dir(
   nodepath::join(sep, [data_dir, "sessions", sb.to_string(), "workspace"])
 }
 
-fn model_dedup_key(m : String) -> String {
-  let trimmed = m.trim()
-  let mut slash = -1
-  let bs = trimmed.to_bytes()
-  for i in 0..<bs.length() {
-    if (bs[i].to_int() & 0xFF) == 47 {
-      slash = i
-    }
-  }
-  let base = if slash >= 0 && slash + 1 < trimmed.length() {
-    trimmed.slice(slash + 1, trimmed.length())
-  } else {
-    trimmed
-  }
-  let out = StringBuilder::new()
-  let b2 = base.to_bytes()
-  for i in 0..<b2.length() {
-    let c = b2[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      out.write_byte((c + 32).to_byte())
-    } else {
-      out.write_byte(b2[i])
-    }
-  }
-  out.to_string()
-}
-
 /// Read discovered model lists per profile from SQLite `profile_status.check_json.models`
 /// (1:1 with Node `station/src/sessions/config.ts:135-139`). Safely returns an empty map when
 /// `profile_status` does not exist or cannot be queried.
@@ -800,18 +773,6 @@ pub fn parse_profiles_from_config(
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
       _ => None
     }
-    let named : Array[String] = []
-    match base_codec::json_get(p, "models") {
-      Some(base_codec::Json::Arr(marr)) => {
-        for mi in 0..<marr.length() {
-          match marr[mi] {
-            base_codec::Json::Str(ms) => if ms.length() > 0 { named.push(ms) }
-            _ => ()
-          }
-        }
-      }
-      _ => ()
-    }
     let subscription = match base_codec::json_get(p, "access") {
       Some(acc) => match base_codec::json_get(acc, "kind") {
         Some(base_codec::Json::Str(k)) => k == "subscription"
@@ -819,39 +780,15 @@ pub fn parse_profiles_from_config(
       }
       None => false
     }
-    let tier = station_sessions::tier_named_models(
+    let resolved = station_sessions::resolve_profile_models(
       subscription,
-      named,
+      p,
       named_model,
       match discovered_models.get(pid) { Some(xs) => xs, None => [] },
       match allowed_models.get(pid) { Some(xs) => xs, None => [] },
     )
-    let model = tier.model
-    let models : Array[String] = []
-    let seen_models : Map[String, Bool] = Map::new()
-    for mi in 0..<tier.named.length() {
-      let ms = tier.named[mi]
-      let mk = model_dedup_key(ms)
-      if seen_models.get(mk) is None {
-        seen_models.set(mk, true)
-        models.push(ms)
-      }
-    }
-    match discovered_models.get(pid) {
-      Some(found) => {
-        for fi in 0..<found.length() {
-          let fm = found[fi]
-          if fm.length() > 0 {
-            let mk = model_dedup_key(fm)
-            if seen_models.get(mk) is None {
-              seen_models.set(mk, true)
-              models.push(fm)
-            }
-          }
-        }
-      }
-      None => ()
-    }
+    let model = resolved.model
+    let models = resolved.models
     let fast = station_common::json_bool_field(p, "fast").unwrap_or(false)
     let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
       Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }

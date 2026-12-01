@@ -6,6 +6,7 @@ import { wall } from "../ops/fibers.ts";
 import type { AgentSession, RuntimeEvent } from "../agents/runtime.ts";
 import type { SessionRow } from "../store/rows.ts";
 import type { RunOn } from "./accounts.ts";
+import { sameModel } from "./config.ts";
 import type { Hub } from "./hub.ts";
 import { usable } from "./pool.ts";
 import { completeTitle, titleCompletion, type TitleCompletion } from "./title-completion.ts";
@@ -57,7 +58,9 @@ function chars(text: string, max: number): string {
 }
 
 function modelPool(profile: RunOn, checkedModels?: string[] | null): string[] {
-  return [...(checkedModels ?? []), ...profile.models, ...(profile.model ? [profile.model] : [])];
+  const disabled = profile.disabledModels ?? [];
+  const all = [...(checkedModels ?? []), ...profile.models, ...(profile.model ? [profile.model] : [])];
+  return disabled.length === 0 ? all : all.filter((m) => !disabled.some((d) => sameModel(d, m)));
 }
 
 /// Picks a haiku-tier model on a Claude-capable profile when one is known, else Claude's built-in `haiku` alias.

@@ -348,14 +348,14 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
     case "openrouter":
       return {
         ...base, name: k === 0 ? "OpenRouter" : "OpenRouter · 实验", runtime: "claude", runtimes: ["claude", "codex"], access: { kind: "api-provider", key: "sk-or-v1-…9e1c", provider: "openrouter" },
-        // (one named by hand that OpenRouter does not list: what can be taken off)
-        model: "anthropic/claude-sonnet-5", models: [...ROUTER_MODELS, "deepseek/deepseek-v4-1"], named: [...ROUTER_MODELS.slice(0, 4), "deepseek/deepseek-v4-1"], loginCommand: "",
+        // (one named by hand that OpenRouter does not list: what can be taken off; one disabled on this profile)
+        model: "anthropic/claude-sonnet-5", models: [...ROUTER_MODELS.slice(0, -1), "deepseek/deepseek-v4-1"], named: [...ROUTER_MODELS.slice(0, 4), "deepseek/deepseek-v4-1"], disabledModels: ROUTER_MODELS.slice(-1), loginCommand: "",
         check: check(now, ROUTER_MODELS, "可用 · 列出了 312 个模型", { decision: { state: "ok", detail: "可用于自动决策：google/gemini-4-flash", model: "google/gemini-4-flash", provider: "openrouter" } }),
         quota: { state: "ok", credits: { hasCredits: true, unlimited: false, balance: "$41.18" }, windows: [], checkedAt: now - 15 * MIN },
       };
     case "anthropic":
       return {
-        ...base, name: "Anthropic API", runtime: "claude", runtimes: ["claude"], access: { kind: "anthropic-api", key: "sk-ant-api03-…Qx7A" }, model: "claude-sonnet-5", models: CLAUDE_MODELS.slice(0, 3), loginCommand: "",
+        ...base, name: "Anthropic API", runtime: "claude", runtimes: ["claude"], access: { kind: "anthropic-api", key: "sk-ant-api03-…Qx7A" }, model: "claude-sonnet-5", models: CLAUDE_MODELS.slice(0, 2), disabledModels: CLAUDE_MODELS.slice(2, 3), loginCommand: "",
         check: check(now, CLAUDE_MODELS.slice(0, 3), "可用 · API key", { modelEfforts: efforts("claude", CLAUDE_MODELS.slice(0, 3), CLAUDE_EFFORTS) }), quota: { state: "unsupported", windows: [], checkedAt: now - 15 * MIN },
       };
     case "opencode":

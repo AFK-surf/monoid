@@ -2521,18 +2521,6 @@ pub fn resolve_authorized_profile(
             Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
             _ => None
           }
-          let models : Array[String] = []
-          match base_codec::json_get(p, "models") {
-            Some(base_codec::Json::Arr(marr)) => {
-              for mi in 0..<marr.length() {
-                match marr[mi] {
-                  base_codec::Json::Str(ms) => if ms.length() > 0 { models.push(ms) }
-                  _ => ()
-                }
-              }
-            }
-            _ => ()
-          }
           let fast = match base_codec::json_get(p, "fast") {
             Some(base_codec::Json::Bool(b)) => b
             _ => false
@@ -2606,11 +2594,10 @@ pub fn resolve_authorized_profile(
             }
             _ => ()
           }
-          // A subscription keeps of the default and models it names only those its tier's check lists, so a session
-          // started without a model does not fall back to one the tier does not run (`hubConfig` 1:1).
-          let tier = station_sessions::tier_named_models(
+          // Tier + `disabledModels` filtering (`hubConfig` 1:1).
+          let resolved = station_sessions::resolve_profile_models(
             station_drivers::access_kind_to_str(access_kind) == "subscription",
-            models,
+            p,
             model,
             match discovered_models.get(pid) { Some(xs) => xs, None => [] },
             match allowed_models.get(pid) { Some(xs) => xs, None => [] },
@@ -2624,8 +2611,8 @@ pub fn resolve_authorized_profile(
             enabled: enabled,
             machine: machine,
             fast: fast,
-            model: tier.model,
-            models: tier.named,
+            model: resolved.model,
+            models: resolved.models,
             access_kind: access_kind,
             access_key: access_key,
             access_provider: access_provider,

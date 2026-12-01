@@ -1030,11 +1030,18 @@ function cloudOp(name: string, params: unknown): Request | null {
   }
 }
 
-/// A profile's change as the station takes it: the models it may use (`models`) each once, in order, however they were
+/// A profile's change as the station takes it: `models` and `disabledModels` each once, in order, however they were
 /// ticked.
 export function profileInput(input: unknown): unknown {
-  if (input === null || typeof input !== "object" || !Array.isArray((input as { models?: unknown }).models)) return input;
-  const given = (input as { models: unknown[] }).models;
-  const models = [...new Set(given.filter((m): m is string => typeof m === "string"))].sort();
-  return { ...(input as object), models };
+  if (input === null || typeof input !== "object") return input;
+  const obj = input as { models?: unknown; disabledModels?: unknown };
+  const hasModels = Array.isArray(obj.models);
+  const hasDisabled = Array.isArray(obj.disabledModels);
+  if (!hasModels && !hasDisabled) return input;
+  const norm = (xs: unknown[]) => [...new Set(xs.filter((m): m is string => typeof m === "string"))].sort();
+  return {
+    ...(input as object),
+    ...(hasModels ? { models: norm(obj.models as unknown[]) } : {}),
+    ...(hasDisabled ? { disabledModels: norm(obj.disabledModels as unknown[]) } : {}),
+  };
 }

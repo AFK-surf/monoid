@@ -1579,16 +1579,16 @@ pub fn ps_parse_driver_profile(
     None => ()
   }
   let withheld = jstr_arr_field(prof, "withheld")
-  // A subscription runs only what its tier's check lists of the models it names (`hubConfig` 1:1).
-  let tier = station_sessions::tier_named_models(
+  // Tier + `disabledModels` filtering (`hubConfig` 1:1).
+  let resolved = station_sessions::resolve_profile_models(
     station_drivers::access_kind_to_str(access_kind) == "subscription",
-    jstr_arr_field(prof, "models"),
+    prof,
     jstr_nonempty(prof, "model"),
     extra_models,
     allowed_models,
   )
-  let models = ps_merge_profile_models(tier.named, extra_models)
-  let def_model = tier.model
+  let models = resolved.models
+  let def_model = resolved.model
   let max_conc : Option[Int] = match station_common::json_strict_int64_field(prof, "maxConcurrentSessions") {
     Some(v) if v > 0L => Some(v.to_int())
     _ => None

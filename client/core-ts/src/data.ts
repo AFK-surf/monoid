@@ -18,6 +18,7 @@ import { topicKey, type Topic } from "./protocol.ts";
 import { Marks, signal, tracking, untracked, type Source as ReactiveSource } from "./reactive.ts";
 import type { Runner } from "./runtime.ts";
 import { equal, get, isObject, parseJson, toJsonBytes, u64 } from "./util.ts";
+import * as model from "./shapes/model.ts";
 import { worded, type SharedSidecar, type Words } from "./chat-row.ts";
 import { rowWords } from "./station/rows-made.ts";
 import { ofAddress } from "./workspace.ts";
@@ -582,7 +583,7 @@ export class Data {
   readonly #chatAnswers = new Map<string, { at: string; rows: readonly SqlRow[] }>();
   readonly #listReads = new Map<string, { signal: ReactiveSource<boolean>; station: string; kind: ListKind }>();
   readonly #slackNamesReads = new Map<string, { signal: ReactiveSource<number>; revision: number; names: [string, string][]; sawDifferent: boolean }>();
-  readonly #modelEdits = new Map<string, [unknown, unknown]>();
+  readonly #modelEdits = new Map<string, { models?: unknown; disabledModels?: unknown; changed: unknown[] }>();
   /// How the views make what is kept beside a record (makes; db/kept.ts).
   readonly #makers = new Map<AnyKept, Maker<unknown>>();
   /// Sign-ins for new profiles as their station answered a step of them (`login.new`, `login.code`), by station and
@@ -1472,12 +1473,33 @@ export class Data {
         if (!isObject(p)) continue;
         const edit = this.#modelEdits.get(join([String(topic.station), typeof p.id === "string" ? p.id : ""]));
         if (edit) {
-          // (those named as they are being saved; the rest it runs, those its check found, as they were)
-          const was: unknown[] = Array.isArray(p.named) ? p.named : [];
-          const named: unknown[] = Array.isArray(edit[0]) ? edit[0] : [];
-          p.modelsSaving = edit[1] as never;
-          p.named = named as never;
-          p.models = [...named, ...(Array.isArray(p.models) ? p.models : []).filter((m) => !was.some((x) => equal(x, m)) && !named.some((x) => equal(x, m)))] as never;
+          p.modelsSaving = edit.changed as never;
+          const wasNamed: unknown[] = Array.isArray(p.named) ? p.named : [];
+          const wasDisabled: unknown[] = Array.isArray(p.disabledModels) ? p.disabledModels : [];
+          const nextNamed: unknown[] = edit.models !== undefined ? (Array.isArray(edit.models) ? edit.models : []) : wasNamed;
+          const nextDisabled: unknown[] = edit.disabledModels !== undefined ? (Array.isArray(edit.disabledModels) ? edit.disabledModels : []) : wasDisabled;
+          if (edit.models !== undefined) p.named = nextNamed as never;
+          if (edit.disabledModels !== undefined) {
+            if (nextDisabled.length > 0) p.disabledModels = nextDisabled as never;
+            else delete p.disabledModels;
+          }
+          const baseRest = (Array.isArray(p.models) ? p.models : []).filter((m) => !wasNamed.some((x) => equal(x, m)));
+          const checkModels = isObject(p.check) && Array.isArray(p.check.models) ? p.check.models : [];
+          const pool = [...nextNamed, ...baseRest, ...wasDisabled, ...checkModels];
+          const seen = new Set<string>();
+          const disKeys = new Set(nextDisabled.filter((m): m is string => typeof m === "string").map(model.key));
+          const merged: unknown[] = [];
+          for (const m of pool) {
+            if (typeof m === "string") {
+              const k = model.key(m);
+              if (seen.has(k) || disKeys.has(k)) continue;
+              seen.add(k);
+              merged.push(m);
+            } else if (!merged.some((x) => equal(x, m))) {
+              merged.push(m);
+            }
+          }
+          p.models = merged as never;
         }
       }
     }
@@ -1516,16 +1538,24 @@ export class Data {
     for (const [key, step] of [...this.#loginSteps]) if (key.startsWith(station + SEP) && loginAt(overview, step.id) !== step.from) this.#loginSteps.delete(key);
   }
 
-  beginModels(station: string, id: string, models: unknown): boolean {
+  beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): boolean {
     const key = join([station, id]);
     const overview = this.#rawOverview({ topic: "overview", station });
     const profile = isObject(overview) && Array.isArray(overview.profiles) ? overview.profiles.find((p) => isObject(p) && p.id === id) : undefined;
-    const before: unknown[] = isObject(profile) && Array.isArray(profile.named) ? profile.named : [];
-    const after: unknown[] = Array.isArray(models) ? models : [];
     const has = (list: unknown[], m: unknown) => list.some((x) => equal(x, m));
-    const changed = [...before, ...after].filter((m) => has(before, m) !== has(after, m));
+    const changed: unknown[] = [];
+    if (models !== undefined) {
+      const before: unknown[] = isObject(profile) && Array.isArray(profile.named) ? profile.named : [];
+      const after: unknown[] = Array.isArray(models) ? models : [];
+      for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
+    }
+    if (disabledModels !== undefined) {
+      const before: unknown[] = isObject(profile) && Array.isArray(profile.disabledModels) ? profile.disabledModels : [];
+      const after: unknown[] = Array.isArray(disabledModels) ? disabledModels : [];
+      for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
+    }
     if (this.#modelEdits.has(key)) return false;
-    this.#modelEdits.set(key, [models, changed]);
+    this.#modelEdits.set(key, { models, disabledModels, changed });
     this.#tell({ topic: "overview", station });
     this.#tellQuery({ topic: "$overview-fit", station });
     this.#tellQuery({ topic: "$overview-chat", station });

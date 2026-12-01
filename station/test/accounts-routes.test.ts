@@ -2688,3 +2688,56 @@ test("sharedChanged on a host-disabled borrowed subscription moves sessions off 
     await t.close();
   }
 });
+
+test("PUT /profiles/:id disabledModels toggles per-profile models without re-checking provider or affecting sibling profiles", async () => {
+  const data = temp("disabled-models");
+  writeFileSync(
+    join(data, "config.json"),
+    JSON.stringify({
+      profiles: [
+        { id: "p1", runtime: "claude", home: "homes/p1", access: { kind: "subscription" } },
+        { id: "p2", runtime: "claude", home: "homes/p2", access: { kind: "subscription" } },
+        { id: "m1", runtime: "claude", home: "homes/m1", machine: true, access: { kind: "subscription" } },
+      ],
+      connects: [],
+    }),
+  );
+  let checks = 0;
+  const check = async () => {
+    checks += 1;
+    return { state: "ok", detail: "ok", models: ["claude-opus-5-5", "claude-sonnet-5"], checkedAt: 0 };
+  };
+  const t = await rig({ data, check });
+  try {
+    await t.accounts.check("p1");
+    await t.accounts.check("p2");
+    await t.accounts.check("m1");
+    assert.equal(checks, 3);
+
+    const [badStatus] = await t.call("PUT", "/profiles/p1", { disabledModels: [123] });
+    assert.equal(badStatus, 400);
+
+    const [status] = await t.call("PUT", "/profiles/p1", { disabledModels: ["claude-sonnet-5"] });
+    assert.equal(status, 200);
+    await settle();
+    assert.equal(checks, 3, "updating only disabledModels skips external provider check");
+    assert.deepEqual(t.view("p1")!.models, ["claude-opus-5-5"]);
+    assert.deepEqual(t.view("p1")!.disabledModels, ["claude-sonnet-5"]);
+    assert.deepEqual(t.view("p2")!.models, ["claude-opus-5-5", "claude-sonnet-5"]);
+    assert.equal(t.view("p2")!.disabledModels, undefined);
+
+    // Machine login profiles can also toggle disabledModels.
+    const [mStatus] = await t.call("PUT", "/profiles/m1", { disabledModels: ["claude-opus-5-5"] });
+    assert.equal(mStatus, 200);
+    assert.deepEqual(t.view("m1")!.models, ["claude-sonnet-5"]);
+    assert.deepEqual(t.view("m1")!.disabledModels, ["claude-opus-5-5"]);
+
+    // Adding a previously disabled model re-enables it.
+    const [addStatus] = await t.call("PUT", "/profiles/p1", { addModel: "claude-sonnet-5" });
+    assert.equal(addStatus, 200);
+    assert.deepEqual(t.view("p1")!.models, ["claude-sonnet-5", "claude-opus-5-5"]);
+    assert.equal(t.view("p1")!.disabledModels, undefined);
+  } finally {
+    await t.close();
+  }
+});

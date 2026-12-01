@@ -368,6 +368,104 @@ pub fn tier_named_models(
   TierNamed::{ named: kept, model: own }
 }
 
+/// What a profile runs after subscription-tier and `disabledModels` filtering (`sessions/config.ts` `hubConfig` 1:1).
+pub struct ResolvedProfileModels {
+  pub named : Array[String]
+  pub models : Array[String]
+  pub disabled_models : Array[String]
+  pub model : Option[String]
+}
+
+/// Trimmed non-empty strings from a JSON object's array field `key`.
+pub fn json_str_list(obj : base_codec::Json, key : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(obj, key) {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => {
+            let t = js_json::trim_js(s)
+            if t.length() > 0 { out.push(t) }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Validates and deduplicates a `models` / `disabledModels` JSON array (None if any element is not a string).
+pub fn clean_model_json_list(xs : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<xs.length() {
+    match xs[i] {
+      base_codec::Json::Str(s) => {
+        let t = js_json::trim_js(s)
+        if t.length() > 0 && !seen.contains(t) && out.length() < 200 {
+          seen.set(t, true)
+          out.push(base_codec::json_str(t))
+        }
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+/// Resolves a profile's `named`, enabled `models`, active `disabled_models`, and default `model` (`hubConfig` 1:1).
+pub fn resolve_profile_models(
+  subscription : Bool,
+  profile_json : base_codec::Json,
+  default_model : Option[String],
+  listed : Array[String],
+  allowed : Array[String],
+) -> ResolvedProfileModels {
+  let tier = tier_named_models(subscription, json_str_list(profile_json, "models"), default_model, listed, allowed)
+  let raw_dis = tier_named_models(subscription, json_str_list(profile_json, "disabledModels"), None, listed, allowed).named
+  let dis_keys : Map[String, Bool] = Map::new()
+  let dis_dedup : Array[String] = []
+  for i in 0..<raw_dis.length() {
+    let k = model_key(raw_dis[i])
+    if !dis_keys.contains(k) { dis_keys.set(k, true); dis_dedup.push(raw_dis[i]) }
+  }
+  let own = match tier.model {
+    Some(m) => if dis_keys.contains(model_key(m)) || dis_keys.contains(base_model_key(m)) { None } else { Some(m) }
+    None => None
+  }
+  let offered : Map[String, String] = Map::new()
+  let order : Array[String] = []
+  let srcs = [tier.named, listed]
+  for si in 0..<srcs.length() {
+    let src = srcs[si]
+    for i in 0..<src.length() {
+      let t = js_json::trim_js(src[i])
+      if t.length() > 0 {
+        let k = model_key(t)
+        if !offered.contains(k) {
+          offered.set(k, t)
+          order.push(k)
+        }
+      }
+    }
+  }
+  let runs : Array[String] = []
+  for i in 0..<order.length() {
+    if !dis_keys.contains(order[i]) {
+      match offered.get(order[i]) { Some(m) => runs.push(m), None => () }
+    }
+  }
+  let active_disabled : Array[String] = []
+  for i in 0..<dis_dedup.length() {
+    if order.length() == 0 { active_disabled.push(dis_dedup[i]) } else {
+      match offered.get(model_key(dis_dedup[i])) { Some(m) => active_disabled.push(m), None => () }
+    }
+  }
+  ResolvedProfileModels::{ named: tier.named, models: runs, disabled_models: active_disabled, model: own }
+}
+
 /// Single source of truth for git config `(key, value)` pairs kept in every shared clone (`#8900`, `#8901`).
 pub fn shared_repo_config_pairs() -> Array[(String, String)] {
   [

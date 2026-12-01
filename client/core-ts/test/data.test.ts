@@ -1163,6 +1163,13 @@ test("model_selection_survives_old_events_and_finishes_without_reverting", async
   data.endModels("w/s", "p");
   assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a", "c"]);
   assert.equal((data.shown(topic) as J).profiles[0].modelsSaving, undefined);
+
+  // Toggling disabledModels optimistically updates models, disabledModels, and modelsSaving.
+  assert.ok(data.beginModels("w/s", "p", undefined, ["c"]));
+  assert.deepEqual((data.shown(topic) as J).profiles[0].models, ["a"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].disabledModels, ["c"]);
+  assert.deepEqual((data.shown(topic) as J).profiles[0].modelsSaving, ["c"]);
+  data.endModels("w/s", "p");
   runner.shutdown();
 });
 

@@ -893,13 +893,15 @@ export interface Profile {
 	home: string;
 	homeExists: boolean;
 	model?: string;
-	/** The models it runs: those named in config.json, then the rest its check found. */
+	/** The models it runs: those named in config.json, then the rest its check found, minus those in `disabledModels`. */
 	models: string[];
 	/**
 	 * Those of its models named in config.json (by hand, or ticked on before every model its check found ran);
 	 * none from a station of before.
 	 */
 	named?: string[];
+	/** Models explicitly disabled on this profile (not run by this profile even when listed by its check). */
+	disabledModels?: string[];
 	/** Models changed by the pending change to those named; None when none is being saved. */
 	modelsSaving?: string[];
 	env: EnvVar[];

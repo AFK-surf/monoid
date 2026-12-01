@@ -21,11 +21,14 @@ export type Profile = RuntimeProfile & {
   runtimes: Runtime[];
   /// The service id for a non-agent service profile (`access.kind === "service"`).
   service?: string;
-  /// Models it runs: those named by hand (`named`), then the rest its check found (each once, in either spelling).
+  /// Models it runs: those named by hand (`named`), then the rest its check found (each once, in either spelling),
+  /// excluding any explicitly disabled on this profile (`disabledModels`).
   models: string[];
   /// Models named in config.json (trimmed, each once): by hand where its provider lists none, or ticked on before every
   /// model its check found ran.
   named: string[];
+  /// Models explicitly disabled for this profile (omitted when none).
+  disabledModels?: string[];
   model?: string;
   /// A message that reaches a running Claude Code turn first moves what it waits on to the background (absent: on).
   backgroundOnMessage: boolean;
@@ -159,18 +162,38 @@ export function hubConfig(
     const offered =
       subscription && listed !== null && listed.length > 0 ? new Set((allowed(String(p.id)) ?? listed).map(baseModelKey)) : null;
     const named = offered === null ? models : models.filter((m) => offered.has(baseModelKey(m)));
-    // Its own default too: a session started without a model would otherwise ask the tier for it.
+    const disabledSeen = new Set<string>();
+    const rawDisabled: string[] = (Array.isArray(p.disabledModels) ? p.disabledModels : [])
+      .map((m: unknown) => String(m).trim())
+      .filter((m: string) => m !== "" && !disabledSeen.has(modelKey(m)) && (disabledSeen.add(modelKey(m)), true));
+    const disabledFiltered = offered === null ? rawDisabled : rawDisabled.filter((m) => offered.has(baseModelKey(m)));
+    const disabledKeys = new Set(disabledFiltered.map(modelKey));
+    // Its own default too: a session started without a model would otherwise ask the tier or a disabled model for it.
     const model = nonEmpty(p.model);
-    const ownModel = model !== undefined && offered !== null && !offered.has(baseModelKey(model)) ? undefined : model;
-    const runs = [...named];
+    const ownModel =
+      model !== undefined &&
+      ((offered !== null && !offered.has(baseModelKey(model))) || disabledKeys.has(modelKey(model)) || disabledKeys.has(baseModelKey(model)))
+        ? undefined
+        : model;
+    const allOffered = new Map<string, string>();
+    for (const m of named) {
+      const k = modelKey(m);
+      if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
+    }
     if (allRuntimes.length > 0) {
-      const has = new Set(named.map(modelKey));
       for (const m of listed ?? []) {
-        if (m === "" || has.has(modelKey(m))) continue;
-        has.add(modelKey(m));
-        runs.push(m);
+        const k = modelKey(m);
+        if (m !== "" && !allOffered.has(k)) allOffered.set(k, m);
       }
     }
+    const runs: string[] = [];
+    for (const [k, m] of allOffered) {
+      if (!disabledKeys.has(k)) runs.push(m);
+    }
+    const disabledModels =
+      allOffered.size > 0
+        ? disabledFiltered.filter((m) => allOffered.has(modelKey(m))).map((m) => allOffered.get(modelKey(m))!)
+        : disabledFiltered;
     return {
       ...base,
       id: p.id,
@@ -180,6 +203,7 @@ export function hubConfig(
       runtimes,
       models: runs,
       named,
+      ...(disabledModels.length > 0 ? { disabledModels } : {}),
       model: ownModel,
       backgroundOnMessage: p.backgroundOnMessage !== false,
       enabled: p.enabled !== false,

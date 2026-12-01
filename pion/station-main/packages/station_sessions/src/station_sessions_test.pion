@@ -547,3 +547,28 @@ test "model_unsupported: retryable classification and bounded non-looping fallba
     "enforces hard MODEL_UNSUPPORTED_TRIED_MOST cap",
   )
 }
+
+test "resolve_profile_models: disabledModels filters models per profile and clears disabled default" {
+  let p_json = tier_check(
+    "{\"models\":[\"claude-opus-5-5\"],\"disabledModels\":[\"claude-sonnet-5\",\"anthropic/claude-haiku-4-5\",\"stale-gone\"]}",
+  )
+  let r = resolve_profile_models(
+    true,
+    p_json,
+    Some("claude-sonnet-5"),
+    ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+    ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+  )
+  expect(tier_join(r.models) == tier_join(["claude-opus-5-5"]), "only enabled models run")
+  expect(tier_join(r.disabled_models) == tier_join(["claude-sonnet-5", "claude-haiku-4-5"]), "active disabled models use offered spelling and drop stale")
+  expect(r.model == None, "disabled default model is cleared")
+  let unchecked = resolve_profile_models(false, tier_check("{\"disabledModels\":[\"gpt-6\"]}"), Some("gpt-6"), [], [])
+  expect(tier_join(unchecked.disabled_models) == tier_join(["gpt-6"]), "unchecked profile preserves disabledModels")
+  expect(unchecked.model == None, "unchecked disabled default is cleared")
+  let cleaned = clean_model_json_list([base_codec::json_str(" a "), base_codec::json_str("a"), base_codec::json_str("")])
+  match cleaned {
+    Some(xs) => expect(xs.length() == 1, "clean_model_json_list trims and deduplicates")
+    None => expect(false, "expected Some")
+  }
+  expect(clean_model_json_list([base_codec::json_int(1)]) is None, "non-string rejected")
+}

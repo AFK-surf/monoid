@@ -614,6 +614,11 @@ test("what_a_profile_runs_what_can_be_taken_off_and_which_machine_logins_are_off
   assert.deepEqual(q.available, ["mine", "b", "a"]);
   assert.deepEqual(q.added, ["mine"]);
   assert.equal(q.modelsText, "3 个模型");
+  assert.deepEqual(q.disabledModels, []);
+  let d: J = p.profile({ models: ["a"], disabledModels: ["b", "c"], named: [], check: { models: ["a", "b", "c"] } });
+  assert.deepEqual(d.available, ["a", "b", "c"]);
+  assert.deepEqual(d.disabledModels, ["b", "c"]);
+  assert.equal(d.modelsText, "1 / 3 个模型");
   const c = { now: 0, offsetMin: 0 };
   let o: J = {
     profiles: [{ runtime: "claude", machine: true, models: [] }],

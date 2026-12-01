@@ -262,3 +262,29 @@ test("a subscription runs only what its tier's check lists of the models it name
   assert.deepEqual(devin.profiles[0]!.named, ["fusion-gpt-6-sol-sidekick-swe-2-medium"]);
   assert.deepEqual(devin.profiles[0]!.models, ["fusion-gpt-6-sol-sidekick-swe-2-medium", "gpt-6-sol"]);
 });
+
+test("disabledModels filters enabled models per profile without affecting sibling profiles", () => {
+  const raw = {
+    profiles: [
+      { id: "p1", runtime: "claude", home: "homes/p1", access: { kind: "subscription" }, model: "claude-sonnet-5", disabledModels: ["claude-sonnet-5", "anthropic/claude-haiku-4-5", "removed-model"] },
+      { id: "p2", runtime: "claude", home: "homes/p2", access: { kind: "subscription" }, model: "claude-sonnet-5" },
+      { id: "unchecked", home: "homes/u", access: { kind: "api-provider", provider: "openai", key: "k" }, model: "gpt-6", disabledModels: ["gpt-6"] },
+    ],
+  };
+  const found: Record<string, string[] | null> = {
+    p1: ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+    p2: ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"],
+    unchecked: null,
+  };
+  const cfg = hubConfig(raw, "/data", (id) => found[id] ?? null);
+  const byId = Object.fromEntries(cfg.profiles.map((p) => [p.id, p]));
+  assert.deepEqual(byId.p1!.models, ["claude-opus-5-5"]);
+  assert.deepEqual(byId.p1!.disabledModels, ["claude-sonnet-5", "claude-haiku-4-5"]);
+  assert.equal(byId.p1!.model, undefined);
+  assert.deepEqual(byId.p2!.models, ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-4-5"]);
+  assert.equal(byId.p2!.disabledModels, undefined);
+  assert.equal(byId.p2!.model, "claude-sonnet-5");
+  assert.deepEqual(byId.unchecked!.models, []);
+  assert.deepEqual(byId.unchecked!.disabledModels, ["gpt-6"]);
+  assert.equal(byId.unchecked!.model, undefined);
+});

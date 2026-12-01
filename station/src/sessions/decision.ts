@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { accessKind, apiSource, profileEnv, profileVia } from "../agents/profiles.ts";
 import { endpoints, find } from "../agents/providers.ts";
 import { liveClock, wall, within } from "../ops/fibers.ts";
-import type { Profile } from "./config.ts";
+import { type Profile, sameModel } from "./config.ts";
 import { profileFetch } from "../ops/agent-env.ts";
 
 type Json = any;
@@ -384,7 +384,9 @@ export async function discover(profile: Profile, check: { state: string; models?
   if (check.state === "login" || check.state === "failed") return { ...capability, state: "unavailable", detail: "账号恢复后自动检查决策能力", reason: "signed_out" };
   const c = connection(profile);
   if (!c) return capability;
-  let models: string[] = [...(check.models ?? []), ...profile.models, ...(profile.model !== undefined ? [profile.model] : [])];
+  const disabled = profile.disabledModels ?? [];
+  const allowed = (m: string) => !disabled.some((d) => sameModel(d, m));
+  let models: string[] = [...(check.models ?? []), ...profile.models, ...(profile.model !== undefined ? [profile.model] : [])].filter(allowed);
   if (c.provider === "jev") models.push("jev-latest");
   try {
     validate(transport(c, "discovery"));
