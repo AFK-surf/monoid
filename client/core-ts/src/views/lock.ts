@@ -2392,6 +2392,8 @@ function heardRefused(inner: Inner, ws: string, person: unknown, station: string
 /// after it, is an older word and puts nothing (false), so a station's latest word is never undone by one it said
 /// earlier.
 const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
+/// When each of those words was said (seconds, this device's clock), by address alike.
+const wordsAtOf = new WeakMap<Inner, Map<string, Map<string, number>>>();
 const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, number>> }>();
 /// The number of a read of a person's own lock begun now, or of a refusal landed now: one counter a core.
 function nextWord(inner: Inner): number {
@@ -2407,6 +2409,11 @@ function said(inner: Inner, sub: string, address: string, chains: Entry[][], n: 
   if (no === undefined) nos.set(sub, (no = new Map()));
   if (n < (no.get(address) ?? 0)) return false;
   no.set(address, n);
+  let a = wordsAtOf.get(inner);
+  if (a === undefined) wordsAtOf.set(inner, (a = new Map()));
+  let at = a.get(sub);
+  if (at === undefined) a.set(sub, (at = new Map()));
+  at.set(address, now(inner));
   let m = wordsOf.get(inner);
   if (m === undefined) wordsOf.set(inner, (m = new Map()));
   let of = m.get(sub);
@@ -2702,11 +2709,14 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const said = new Map<string, Entry[][]>();
       // (a station of several workspaces may tell each its own: what it keeps is all of what each said last, so one
       // address's word never takes another's out)
+      const saidAt = new Map<string, number>();
+      const ats = wordsAtOf.get(inner)?.get(sub);
       for (const [address, chains] of wordsOf.get(inner)?.get(sub) ?? []) {
         const id = address.slice(address.lastIndexOf("/") + 1);
         said.set(id, [...(said.get(id) ?? []), ...chains]);
+        saidAt.set(id, Math.max(saidAt.get(id) ?? 0, ats?.get(address) ?? 0));
       }
-      return { required: [...required], said };
+      return { required: [...required], said, at: saidAt };
     },
     bringBatch: (sub, chain, within) => {
       const asked = personStations(inner, sub);

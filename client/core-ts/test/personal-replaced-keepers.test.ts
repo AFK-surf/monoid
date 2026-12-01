@@ -9,7 +9,7 @@ import { type Entry as StationEntry } from "../../../shared/lock.ts";
 import { key, signed } from "../../../station/test/lock-world-sim.ts";
 import { Core } from "../src/core.ts";
 import { CoreError } from "../src/error.ts";
-import type { Entry } from "../src/lock.ts";
+import { type Entry, entryHash } from "../src/lock.ts";
 import { HostWire } from "../src/station/wire.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { call } from "./helpers.ts";
@@ -32,6 +32,8 @@ const lockOf = (n: number, id: string): Entry[] => {
 };
 /// B: the lock this device is on and pinned; C: one begun elsewhere (as after `stillfail lock reset`).
 const B = lockOf(MINE, ME);
+/// Where the device keeps the stations heard keeping its lock (personal-lock.ts `keepersAs`).
+const KEEPERS = `personal-lock-keepers-${Buffer.from(SUB).toString("hex")}`;
 const C = lockOf(6111, key(6112).hex);
 
 /// This device, its lock B pinned and its key in hand, kept on the host as a start finds them.
@@ -100,7 +102,7 @@ test("a station of a workspace this device does not ask now, seen lately, holds 
   }
 });
 
-test("a station heard keeping the pinned lock holds `replaced` back after a restart, the cloud listing it as not seen lately or not at all", async () => {
+test("a station heard keeping the pinned lock holds `replaced` back after a restart, the cloud listing it as not seen lately or not at all, until 31 days pass unheard", async () => {
   const at0 = { sec: 0 };
   const s = await started(base(), 0, undefined, (x) => {
     at0.sec = Math.floor(x.host.nowMs() / 1000);
@@ -113,13 +115,18 @@ test("a station heard keeping the pinned lock holds `replaced` back after a rest
     await s.host.time.pass(500, 10);
     await refresh(s);
     assert.equal(s.core.inner.adb.personal().standing(SUB), "member");
+    await s.host.time.pass(100, 10);
+    const noted = JSON.parse(new TextDecoder().decode(s.host.storage.get(KEEPERS)!)) as { root: string; at: Record<string, number> };
+    assert.deepEqual([noted.root, Object.keys(noted.at)], [entryHash(B[0]!), ["st2"]], "st2 noted as keeping B, kept beside the lock");
   } finally {
     s.core.close();
   }
-  for (const listed of ["stale", "none"] as const) {
+  for (const listed of ["stale", "none", "expired"] as const) {
     // Started again: st2 asleep, and the cloud lists it as seen long ago (or not at all); st keeps C.
     const host = s.host;
     const at = Math.floor(host.nowMs() / 1000);
+    // (expired: st2 last heard keeping B 32 days ago, by this device's clock)
+    if (listed === "expired") host.storage.set(KEEPERS, new TextEncoder().encode(JSON.stringify({ root: entryHash(B[0]!), at: { st2: at - 32 * 86400 } })));
     const lab = listed === "stale" ? [{ id: "st2", name: "lab", online: false, last_seen: at - 40 * 86400 }] : [];
     s.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }, ...lab] };
     const core = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
@@ -127,7 +134,8 @@ test("a station heard keeping the pinned lock holds `replaced` back after a rest
       await host.time.pass(500, 10);
       stationsOf(core, { st: [C], st2: null });
       await refresh({ core, host });
-      assert.equal(core.inner.adb.personal().standing(SUB), "member", `st2 heard keeping B, ${listed}: not every station that may keep it said C`);
+      if (listed === "expired") assert.equal(core.inner.adb.personal().standing(SUB), "replaced", "st2 unheard for longer than 31 days: every station that may keep it said C");
+      else assert.equal(core.inner.adb.personal().standing(SUB), "member", `st2 heard keeping B, ${listed}: not every station that may keep it said C`);
     } finally {
       core.close();
     }
