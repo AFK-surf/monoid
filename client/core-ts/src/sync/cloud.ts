@@ -70,6 +70,8 @@ export class CloudSync {
   onReach: (() => void) | null = null;
   /// Told when still.fail cloud says a release is out (asks.ts reads the newest again when next asked).
   onRelease: () => void = () => {};
+  /// Told when still.fail cloud pushes a `personal_lock` update on `/v1/events` (`Account` DO).
+  onPersonalLock: (sub: string, head: unknown) => void = () => {};
   /// Told when still.fail cloud says it sampled its relays, to an operator's account (sync/admin-relays.ts).
   onRelayLoad: (sub: string) => void = () => {};
   /// Told when an operator's list read only while shown changed (`audit`; `feedback/`, a report's own): sync/admin-relays.ts.
@@ -2364,6 +2366,7 @@ export class CloudSync {
     }
     // (a console's origin serves nothing of its workspaces: what they tell is not read there)
     else if (this.#isConsole(sub)) return;
+    else if (event.type === "personal_lock") this.onPersonalLock(sub, event.head ?? null);
     else if (event.type === "workspaces") {
       // The account's own entry of a workspace it stays in, told: in place, no request (every device of every member
       // read its `/v1/me` whole at each change of a workspace's people or stations, the locks' end to end, 2026-11-15).

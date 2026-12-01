@@ -600,6 +600,7 @@ export class Core {
           state: (sub) => personalPairState(inner, sub),
         },
       });
+      inner.cloudSync.onPersonalLock = (sub, head) => inner.adb.personal().cloudNotified(sub, head);
       handlers.adb = (_i, call) => inner.adb.run((call as Extract<Call, { kind: "adb" }>).call);
       // The workspaces' rigs (a station that only runs tasks), as their stations say them; what their person signs for them.
       inner.rigs = new Rigs({

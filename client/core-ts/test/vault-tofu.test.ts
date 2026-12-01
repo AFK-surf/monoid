@@ -90,14 +90,17 @@ function makeStationCluster() {
 
 function makeCloud() {
   let entries: Entry[] = [];
+  let online = true;
   return {
     get entries() { return entries; },
+    setOnline: (v: boolean) => { online = v; },
     call: (_sub: string, method: string, _path: string, body: unknown) =>
-      Effect.sync(() => {
-        if (method === "GET") return { entries };
+      Effect.suspend(() => {
+        if (!online) return Effect.fail(new CoreError("network_error", "cloud offline", 503));
+        if (method === "GET") return Effect.succeed({ entries });
         const adding = (body as { entries: Entry[] }).entries;
         entries = adding[0]!.seq === 0 ? [...adding] : [...entries.slice(0, adding[0]!.seq), ...adding];
-        return { entries };
+        return Effect.succeed({ entries });
       }) as Effect.Effect<unknown, CoreError>,
   };
 }
@@ -670,18 +673,21 @@ test("multi-key same-id offline revocation queues all sibling removals persisten
     assert.equal(a.lock.chain(ALICE)!.devices.has(k1), true);
     assert.equal(a.lock.chain(ALICE)!.devices.has(k2), true);
 
-    // Go offline -> removeDevice(k1) must queue BOTH device.remove(k1) and device.remove(k2) as pending!
+    // Stations offline while Cloud is online -> removeDevice(k1) commits BOTH device.remove(k1) and sibling device.remove(k2)
+    // atomically via Cloud CAS (zero pending), and when stations return online they converge cleanly!
     cluster.setOnline(false);
     const res = await a.runner.run(a.lock.removeDevice(ALICE, k1, "remove B"));
-    assert.ok(res !== null && res.pending !== undefined, "offline removeDevice returns pending");
-    assert.equal(a.lock.pending(ALICE).length, 2, "both primary and sibling removals must be queued persistently");
+    assert.equal(res?.pending, undefined, "cloud-coordinated removeDevice commits immediately without pending");
+    assert.equal(a.lock.pending(ALICE).length, 0, "no offline pending queue created");
+    assert.equal(a.lock.chain(ALICE)!.devices.has(k1), false, "k1 removed immediately upon cloud CAS commit");
+    assert.equal(a.lock.chain(ALICE)!.devices.has(k2), false, "sibling k2 also removed immediately in the same batch");
 
-    // Station returns online -> deliver queued removals -> BOTH k1 and k2 are gone!
+    // Station returns online -> refresh carries the chain; BOTH k1 and k2 stay gone!
     cluster.setOnline(true);
     await a.runner.run(a.lock.refresh(ALICE));
     await a.host.time.pass(200);
-    assert.equal(a.lock.chain(ALICE)!.devices.has(k1), false, "k1 removed after reconnect");
-    assert.equal(a.lock.chain(ALICE)!.devices.has(k2), false, "sibling k2 also removed after reconnect");
+    assert.equal(a.lock.chain(ALICE)!.devices.has(k1), false, "k1 remains removed after reconnect");
+    assert.equal(a.lock.chain(ALICE)!.devices.has(k2), false, "sibling k2 remains removed after reconnect");
 
     // Cross-workspace WAL discipline:
     // 1) While ws-1's WAL is still unaccepted ("publishing"), ws-2 MUST refuse to broadcast it (`tofu_other_workspace`).
@@ -1199,8 +1205,7 @@ test("R2 regression: competing unpinned root aborts beginBatch & upfront pending
     other.runner.shutdown();
   }
 
-  // 2. Upfront pending capacity check: when 15 of 16 pending slots are occupied and a device has 2 active keys,
-  // `removeDevice` must reject upfront with `lock_pending_full` without partially committing key #1.
+  // 2. Cloud offline: multi-key `removeDevice` fails closed atomically without removing either k1 or k2 or queueing pending.
   const cluster2 = makeStationCluster();
   const cloud2 = makeCloud();
   const a2 = makeDevice("Mac A2", 173, cluster2, cloud2);
@@ -1220,18 +1225,13 @@ test("R2 regression: competing unpinned root aborts beginBatch & upfront pending
     await a2.runner.run(a2.lock.clearTofuWal(ALICE));
     await a2.runner.run(a2.lock.addDevice(ALICE, { key: k2, id: b2.mesh.id, label: "iPad B2", sign_key: b2Signer.id }, "pair", null, false));
     assert.equal(a2.lock.chain(ALICE)?.devices.size, 3, "A2 + both same-id keys k1 & k2 must be active on chain");
-    cluster2.setOnline(false);
-    // Fill 7 of 8 pending slots (PENDING_MOST = 8).
-    for (let i = 0; i < 7; i++) {
-      const dummyKey = `ed25519:${hex(ed25519.getPublicKey(new Uint8Array(32).fill(180 + i)))}`;
-      await a2.runner.run(a2.lock.addDevice(ALICE, { key: dummyKey, id: hex(new Uint8Array(32).fill(210 + i)), label: `D${i}`, sign_key: dummyKey }, "fill", null, false));
-    }
-    assert.equal(a2.lock.pending(ALICE).length, 7);
+    cloud2.setOnline(false);
     await assert.rejects(
       a2.runner.run(a2.lock.removeDevice(ALICE, k1, "remove B2")),
-      (e: unknown) => e instanceof CoreError && e.code === "lock_pending_full",
+      (e: unknown) => e instanceof CoreError,
     );
-    assert.equal(a2.lock.pending(ALICE).length, 7, "neither k1 nor k2 may be partially queued when capacity is insufficient");
+    assert.equal(a2.lock.pending(ALICE).length, 0, "cloud-offline removeDevice must fail closed with zero pending");
+    assert.equal(a2.lock.chain(ALICE)?.devices.size, 3, "neither k1 nor k2 may be partially removed when cloud is offline");
   } finally {
     a2.runner.shutdown();
     b2.runner.shutdown();
@@ -2094,7 +2094,7 @@ test("R5 state-machine fault injection: WAL persist-before-publish, mid-beforeSi
       sW2.core.close();
     }
 
-    // 4. Codex P2 #1: Offline multi-key sibling removal MUST persist pendingAs(sub) durably BEFORE returning `{ pending }`!
+    // 4. Multi-key sibling removal while stations are offline commits BOTH sibling removals atomically via Cloud CAS (zero pending).
     personChains.clear();
     const sOff = await makeDev("Mac Offline", meshA, true);
     try {
@@ -2107,22 +2107,13 @@ test("R5 state-machine fault injection: WAL persist-before-publish, mid-beforeSi
       await sOff.core.inner.runner.run(pOff.addDevice("s1", { key: k2.id, id: multiBase, label: "iPad", sign_key: k2.id }, "add2"));
       assert.equal([...(pOff.chain("s1")?.devices.values() ?? [])].filter((d) => d.id === multiBase).length, 2);
 
-      // Stations go offline + storage fails -> removeDevice MUST fail (NOT claim pending)!
+      // Stations go offline while Cloud stays online -> removeDevice commits BOTH sibling removals atomically to Cloud CAS!
       stationsOffline = true;
-      failPendingWrites = true;
-      await assert.rejects(sOff.core.inner.runner.run(pOff.removeDevice("s1", k1.id, "rm-fail")));
-      assert.equal(sOff.host.storage.has(pendingKey), false, "failed pending write must not leave partial disk entry");
-      assert.equal(pOff.pending("s1").length, 0, "failed pending write must not pollute in-memory pending queue");
-
-      // Allow storage to succeed -> removeDevice persists BOTH sibling removals BEFORE returning `{ pending }`!
-      failPendingWrites = false;
       const res = await sOff.core.inner.runner.run(pOff.removeDevice("s1", k1.id, "rm-ok"));
-      assert.ok(res?.pending, "offline batch remove must return pending row once durably persisted");
-      const rawPending = sOff.host.storage.get(pendingKey);
-      assert.ok(rawPending, "pendingAs(sub) must already be on disk when removeDevice resolves");
-      const persisted = JSON.parse(new TextDecoder().decode(rawPending)) as { entry: Entry }[];
-      const removedKeys = persisted.map((x) => (x.entry.body as { key?: string }).key).sort();
-      assert.deepEqual(removedKeys, [k1.id, k2.id].sort(), "BOTH sibling keys must be durably persisted in pendingAs(sub)");
+      assert.equal(res?.pending, undefined, "cloud-coordinated batch remove commits immediately without pending");
+      assert.equal(sOff.host.storage.has(pendingKey), false, "no pending file written");
+      assert.equal(pOff.pending("s1").length, 0, "no pending rows");
+      assert.equal([...(pOff.chain("s1")?.devices.values() ?? [])].filter((d) => d.id === multiBase).length, 0, "BOTH sibling keys atomically removed on chain");
     } finally {
       stationsOffline = false;
       failPendingWrites = false;

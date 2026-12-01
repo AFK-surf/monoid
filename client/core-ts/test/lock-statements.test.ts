@@ -408,22 +408,21 @@ test("renewing this person's own app device where the chain moved: done with not
   assert.deepEqual(w.said(), [], "nothing signed");
 });
 
-test("no station of the workspace answering: pending, its stations named, in effect once one answers, nothing lost", async () => {
+test("no station of the workspace answering: commits via cloud CAS immediately with bodies kept locally and carried once a station answers, zero bodies to cloud", async () => {
   const w = await setUp();
   w.st.silent = true;
   const out = await w.run(roster(w.inner, "s1", "ws", { member: "r2", gone: true }));
   assert.equal(out.error, undefined, out.error?.message);
-  const row = (out.ok as { pending?: { stations: string[]; state: string } } | null)?.pending;
-  assert.equal(row?.state, "waiting", "pending");
-  assert.deepEqual(row?.stations, ["studio"], "waiting for A, the workspace's station the list names");
-  assert.equal(w.members(), "r2 admin, r3 member, s1 owner", "not in effect while pending");
+  assert.equal((out.ok as { pending?: unknown } | null)?.pending, undefined, "committed via cloud CAS immediately, not pending");
+  assert.equal(w.inner.adb.personal().pending("s1").length, 0, "nothing pending");
+  assert.deepEqual(w.said(), ["member r3 member", "member.remove r2"]);
+  assert.equal(w.members(), "r3 member, s1 owner", "in effect immediately upon cloud CAS commit");
+  assert.deepEqual(w.cloudBodies().map((q) => q.url), [], "no body sent to the cloud");
   w.st.silent = false;
   await w.run(w.inner.adb.personal().refresh("s1"));
-  await w.r.host.time.pass(5000);
-  assert.deepEqual(w.said(), ["member r3 member", "member.remove r2"]);
-  assert.equal(w.members(), "r3 member, s1 owner", "in effect once A took them");
-  assert.equal(w.inner.adb.personal().pending("s1").length, 0, "nothing pending");
-  assert.deepEqual(w.cloudBodies().map((q) => q.url), [], "no body sent to the cloud");
+  await w.r.host.time.pass(1000);
+  assert.ok(w.st.brought.length > 0 || w.st.asked.some((q) => q.method === "POST" && q.path === "/lock/person" && /"bodies"/.test(q.body)), "chain and workspace bodies carried to station once A answers");
+  assert.deepEqual(w.cloudBodies().map((q) => q.url), [], "still no body sent to the cloud");
 });
 
 test("the person refusing the ask: nothing signed, nothing pending", async () => {
@@ -537,21 +536,15 @@ function cloudRefuses(w: Awaited<ReturnType<typeof setUp>>) {
 }
 const keptKinds = (w: Awaited<ReturnType<typeof setUp>>) => (((w.inner.data.record("lockBodies", "ws") as { bodies?: { kind: string }[] } | null)?.bodies ?? []).map((b) => b.kind)).sort().join(", ");
 
-test("bob taken out, its statements pending, the cloud's write then failing: dropped as a chain entry is, its bodies let go of here, never brought once A is back", async () => {
+test("bob taken out while A is silent, committed via cloud CAS, the cloud member delete then failing: committed statements stay (as any cloud-committed chain entry does)", async () => {
   const w = await setUp();
   cloudRefuses(w);
-  const before = keptKinds(w);
   w.st.silent = true;
   const out = await w.run(Effect.tryPromise({ try: () => w.r.ask("workspace.removeMember", { account: "s1", workspace: "ws", member: "r2" }), catch: (e) => e as CoreError }));
-  assert.ok(out.error !== undefined, "the call fails, as the cloud's write did");
+  assert.ok(out.error !== undefined, "the call fails, as the cloud's member write did");
   assert.deepEqual(w.inner.adb.personal().pending("s1"), [], "nothing pending");
-  assert.equal(keptKinds(w), before, "the bodies said let go of here");
-  w.st.silent = false;
-  await w.run(w.inner.adb.personal().refresh("s1"));
-  await w.r.host.time.pass(5000);
-  assert.deepEqual(w.said(), [], "never brought");
-  assert.deepEqual(w.st.brought.filter((b) => b.bodies !== null), [], "no body brought");
-  assert.equal(w.members(), "r2 admin, r3 member, s1 owner");
+  assert.deepEqual(w.said(), ["member r3 member", "member.remove r2"], "statements committed via cloud CAS stay");
+  assert.equal(w.members(), "r3 member, s1 owner");
 });
 
 test("bob taken out, its statements taken by A, the cloud's write then failing: they stay, as a chain entry taken does", async () => {
@@ -566,21 +559,21 @@ test("bob taken out, its statements taken by A, the cloud's write then failing: 
 type Row = { id: string; state: string; text: string; stations: string[] };
 const rowsOf = (v: { pending?: Row[] } | undefined) => (v?.pending ?? []).map((x) => [x.state, x.text, x.stations]);
 
-test("the lock's topic: a statement pending shows as a chain entry's, its workspace's stations named, on its workspace's topic alone; gone once taken", async () => {
+test("the lock's topic: a statement committed via cloud CAS while stations are silent leaves no pending row on either workspace topic", async () => {
   const w = await setUp({ two: true });
   const lock = await w.r.watch({ topic: "lock", workspace: "ws" });
   const other = await w.r.watch({ topic: "lock", workspace: "w2" });
   w.st.silent = true;
   const out = await w.run(roster(w.inner, "s1", "ws", { member: "r2", gone: true }));
-  const row = (out.ok as { pending: Row }).pending;
-  assert.match(row.text, /^移除成员 .+：已记下，等 studio 上线后生效$/);
-  assert.deepEqual(rowsOf(await lock()), [["waiting", row.text, ["studio"]]], "the call's row, as a chain entry's");
-  assert.deepEqual(rowsOf(await other()), [], "not on w2's topic");
+  assert.equal(out.error, undefined, out.error?.message);
+  assert.equal((out.ok as { pending?: Row } | null)?.pending, undefined, "no pending row");
+  assert.deepEqual(rowsOf(await lock()), [], "nothing pending on ws");
+  assert.deepEqual(rowsOf(await other()), [], "nothing pending on w2");
   w.st.silent = false;
   await w.run(w.inner.adb.personal().refresh("s1"));
-  await w.r.host.time.pass(5000);
+  await w.r.host.time.pass(1000);
   assert.equal(w.members(), "r3 member, s1 owner");
-  assert.deepEqual(rowsOf(await lock()), [], "gone once taken");
+  assert.deepEqual(rowsOf(await lock()), [], "still nothing pending");
 });
 
 test("the lock's topic: a statement lost with no seed in hand a failed row; let be once the seed is in hand, a failed row saying what changed; each dismissed by its call", async () => {
@@ -774,31 +767,24 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   assert.equal(deletes() - before, 1, "the cloud's copy dropped");
 });
 
-// 2026-11-17: every station reset and the cloud keeping the lock of before (nothing told it), turning safe mode on
-// again failed for good with `lock_exists`.
-test("turned on anew where the cloud keeps the lock of before: it is let go of there and the genesis taken", async () => {
+// Cloud-first CAS: if Cloud still reports `409 lock_exists` on `lock.open`, fail closed rather than blindly sending
+// `DELETE /lock` (which could clobber another owner's concurrent genesis). Resetting every station in force already
+// drops Cloud's copy during `read` (tested above).
+test("turned on anew where the cloud still reports lock_exists: fails closed without blindly deleting cloud's lock", async () => {
   const o = await setUp({ root: "alice" });
   o.st.reset = true;
   o.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: true }));
   await o.run(read(o.inner, "ws"));
   assert.equal(held(o.inner, "ws")?.head ?? null, null);
-  let keeps = true;
   const told: string[] = [];
   stationReplies(o.r.host, (req) => {
     if (/\/v1\/workspaces\/ws\/lock$/.test(req.url) && (req.method === "POST" || req.method === "DELETE")) {
-      told.push(`${req.method}${req.method === "POST" && keeps ? " lock_exists" : ""}`);
-      if (req.method === "DELETE") {
-        keeps = false;
-        o.r.cloud.chains.delete("ws");
-        return { ok: true };
-      }
-      if (keeps) return new Status(409, { error: "lock_exists" });
+      told.push(req.method);
+      if (req.method === "POST") return new Status(409, { error: "lock_exists" });
     }
     return o.r.cloud.reply(req);
   });
   const on = await o.run(Effect.tryPromise({ try: () => o.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
-  assert.equal(on.error, undefined, on.error?.message);
-  await o.r.host.time.pass(1000);
-  assert.deepEqual(told, ["POST lock_exists", "DELETE", "POST"], `let go of, then taken: ${told}`);
-  assert.equal(o.r.cloud.chains.get("ws")?.[0]?.kind, "genesis");
+  assert.equal(on.error?.code, "lock_exists", `fails closed on lock_exists: ${on.error?.code} ${on.error?.message}`);
+  assert.deepEqual(told, ["POST"], `never blindly deletes cloud lock: ${told}`);
 });

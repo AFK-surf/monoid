@@ -143,21 +143,28 @@ export class DirectoryLocks {
     return { head: this.lockHead(workspace), entries: this.lockAfter(workspace, after) };
   }
 
+  /** Whether this workspace's lock has latched into strict linear CAS mode (`cas: true`). */
+  #isLockStrict(workspace: string): boolean {
+    return this.#db.one("SELECT lock_strict FROM workspaces WHERE id = ?", workspace)?.lock_strict === 1;
+  }
+
   /**
    * Entries that follow the kept chain (those it has are skipped; one that disagrees is refused, with the rest). A
    * genesis starts a chain where there is none, or where the last one was turned off. Stations and members' devices
    * bring them; each is checked as a station checks it (signed by whom it may be), and one a station would refuse is
-   * refused here, with the rest: kept, it would leave every entry after it refused at the stations. `fork`: what
-   * another keeper took (a station of the lock, a device saying `keep`), kept by the rules' fork choice among all kept
-   * (lock.ts `keepLockAt`): the chain gone by (`lock_entries`, what every reader reads) is their active chain, the rest
-   * kept beside it (`lock_aside`, none in a record from before).
+   * refused here, with the rest: kept, it would leave every entry after it refused at the stations. Once latched into
+   * strict linear CAS (`cas: true` or `workspaces.lock_strict = 1`), `fork` is ignored so conflicting forks always
+   * return 409 instead of storing aside branches. Otherwise (`fork: true` from legacy pre-CAS stations/clients),
+   * `keepLockAt` keeps forks by rules fork choice (`lock_aside`).
    */
-  async appendLockInternal(workspace: string, raw: unknown, fork = false): Promise<LockHead | null> {
+  async appendLockInternal(workspace: string, raw: unknown, fork = false, cas = false): Promise<LockHead | null> {
     const entries = (Array.isArray(raw) ? raw : []).map(asEntry);
     if (entries.length === 0 || entries.length > 256 || entries.some((e) => e === null || e.ws !== workspace)) fail(400, "invalid_lock_entries");
     // Nothing else runs on this object between the reads and the writes below (no await between them), so they are
     // one step. What is refused throws before anything is written.
     this.#lockChecked(workspace);
+    const wasStrict = this.#isLockStrict(workspace);
+    const strict = cas || wasStrict;
     const parse = (r: Record<string, unknown>) => JSON.parse(r.entry as string) as LockEntry;
     const kept = {
       entries: this.#db.rows("SELECT entry FROM lock_entries WHERE workspace = ? ORDER BY seq", workspace).map(parse),
@@ -165,14 +172,16 @@ export class DirectoryLocks {
     };
     let plan: ReturnType<typeof keepLockAt>;
     try {
-      plan = keepLockAt(kept, entries as LockEntry[], nowSeconds(), fork);
+      plan = keepLockAt(kept, entries as LockEntry[], nowSeconds(), strict ? false : fork);
     } catch (e) {
       if (e instanceof LockAppendRefused) fail(e.status, e.code);
       throw e;
     }
     const { restart, changed, moved, kept: now } = plan!;
-    if (changed) {
+    if (changed || (cas && !wasStrict)) {
       this.#db.ctx.storage.transactionSync(() => {
+        if (cas && !wasStrict) this.#db.run("UPDATE workspaces SET lock_strict = 1 WHERE id = ?", workspace);
+        if (!changed) return;
         if (restart) {
           // A chain turned off, kept for the stations that missed its end (lockTurnedOff).
           const genesisHash = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace)?.hash;
@@ -204,10 +213,11 @@ export class DirectoryLocks {
     workspace: string,
     entries: unknown,
     keep = false,
+    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace);
     try {
-      return { head: await this.appendLockInternal(workspace, entries, keep) };
+      return { head: await this.appendLockInternal(workspace, entries, keep && !cas, cas) };
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (CONFLICT_CODES.has(code)) {

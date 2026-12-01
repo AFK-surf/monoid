@@ -278,3 +278,44 @@ test("workspace lock returns 409 conflict chain and refuses single-batch disable
     await h.close();
   }
 });
+
+test("workspace cas: true latches lock_strict, rejects keep: true forks, and persists across moveExport/moveImport", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Strict" })).json()) as any).id as string;
+
+    const owner = signer("alice");
+    const g = await owner.genesis(ws1);
+    const e1 = await owner.entry(ws1, g, "member", { sub: "bob", email: "bob@example.test", role: "member" });
+    const competing = await owner.entry(ws1, g, "member", { sub: "carol", email: "carol@example.test", role: "member" });
+
+    // Commit genesis + e1 with `cas: true`, latching strict linear mode on the workspace.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g], cas: true })).status, 200);
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
+
+    // Even a legacy `keep: true` conflicting fork is rejected with 409 + current chain once strict is latched.
+    const forkKeep = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
+    assert.equal(forkKeep.status, 409);
+    const forkBody = (await forkKeep.json()) as any;
+    assert.equal(forkBody.error, "lock_fork");
+    assert.equal(forkBody.head.seq, 1);
+    assert.equal(forkBody.entries.length, 2);
+
+    // Idempotent replay and linear extension still succeed.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
+    const e2 = await owner.entry(ws1, e1, "member", { sub: "dave", email: "dave@example.test", role: "member" });
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e2], cas: true })).status, 200);
+
+    // `lock_strict` persists through `moveExport` / `moveImport`.
+    const dir = await h.object("DIRECTORY", "primary");
+    const exported = await dir.moveExport();
+    await dir.moveImport(exported);
+    const forkAfterMove = await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [competing], keep: true });
+    assert.equal(forkAfterMove.status, 409);
+    assert.equal(((await forkAfterMove.json()) as any).error, "lock_fork");
+  } finally {
+    await h.close();
+  }
+});

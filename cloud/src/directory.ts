@@ -339,8 +339,9 @@ export class Directory extends DurableObject<Env> {
     workspace: string,
     entries: unknown,
     keep = false,
+    cas = false,
   ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
-    return this.#locks.appendLock(sub, workspace, entries, keep);
+    return this.#locks.appendLock(sub, workspace, entries, keep, cas);
   }
 
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {

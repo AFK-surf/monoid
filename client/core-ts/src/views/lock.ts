@@ -864,7 +864,15 @@ export function read(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
   return Effect.gen(function* () {
     if (inner.provider.kind === "stillfail" && workspaceLinked(inner, ws)) {
       const said = { refused: false };
-      if (yield* readLockOf(inner, ws, lockStations(inner, ws), said)) return;
+      if (yield* readLockOf(inner, ws, lockStations(inner, ws), said)) {
+        // If Cloud advertises a head not yet on our held chain (e.g. another device committed via Cloud CAS while a
+        // station was asleep/lagging), pull from Cloud and verify signatures locally via `hold()`.
+        const saysHead = readHead(get(view(inner, ws), "lock"));
+        if (saysHead !== null && !onChain(held(inner, ws), saysHead)) {
+          yield* Effect.ignore(readOnce(inner, ws), { log: "Unhandled", message: "lock read from cloud after station lag" });
+        }
+        return;
+      }
       // Refused by the stations it reached, a lock held: each refusal tells the lock's last entries (refusedFor), so
       // it is not read of the cloud (each of a person's refused devices did, as each entry was signed, and used up the
       // account's budget: enrolling a station was turned away). They are asked again instead, which tells it again.
@@ -905,6 +913,10 @@ function readOnce(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
     if (how === "parts") parted = arr(get(yield* cloud("/lock"), "entries")) as Entry[];
     if (!same && head && (more.length === 0 || more[0]!.seq !== 0)) entries = arr(get(yield* cloud("/lock"), "entries")) as Entry[];
     const seen = head === null ? null : yield* Effect.orElseSucceed(Effect.map(cloud("/devices"), (r) => arr(get(r, "devices"))), () => was?.seen ?? null);
+    if (head !== null) {
+      const p = part(inner, ws);
+      for (const e of entries) p.shown.add(hashOf(e));
+    }
     yield* hold(inner, ws, sub, how === "behind" || how === "parts" ? was!.head : head, entries, seen, parted);
   });
 }
@@ -1125,14 +1137,21 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     const wasForce = was?.head && movedRoot(was.entries) !== null ? inForceOf(inner, ws, was.entries) : null;
     const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : [...fold(was.entries).stations.keys()];
     if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id))))) {
-      head = null;
-      entries = [];
-      // (every station of it reset on its machine: what was seen of them keeping it let go of, and, an owner's device,
-      // the cloud's copy for those from before, which would hold turning it on again with `lock_exists`; not when `was`
-      // is already disabled, where the disable entry itself is being mirrored to the cloud and must not be raced by DELETE)
-      if (was?.head) {
-        letPinnedGo(inner, ws);
-        if (!off && get(view(inner, ws), "role") === "owner") inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)));
+      const wasPinnedOrMoved = was?.head != null && (movedRoot(was.entries) !== null || pinnedHeld(inner, ws, was.head.genesis).size > 0);
+      if (was?.head && !wasPinnedOrMoved) {
+        // Brand-new Cloud-committed genesis whose stations have not pinned it yet: never mistake it for a reset.
+        head = was.head;
+        entries = was.entries;
+      } else {
+        head = null;
+        entries = [];
+        // (every station of it reset on its machine: what was seen of them keeping it let go of, and, an owner's device,
+        // the cloud's copy for those from before, which would hold turning it on again with `lock_exists`; not when `was`
+        // is already disabled, where the disable entry itself is being mirrored to the cloud and must not be raced by DELETE)
+        if (was?.head) {
+          letPinnedGo(inner, ws);
+          if (!off && get(view(inner, ws), "role") === "owner") inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock`, null, null)));
+        }
       }
     } else if (!off && named.some((id) => none.has(id)) && named.some((id) => !stations.includes(id))) {
       // One the held lock names keeps none, and not all it names were asked (it told so, or its link opened): they
@@ -1320,14 +1339,32 @@ function carry(inner: Inner, ws: string, served: readonly { id: string; head: He
   const kept = [...h.entries, ...(h.aside ?? [])].filter((e) => p.shown.has(hashOf(e)));
   if (kept.length === 0) return;
   const what = hex(sha256(utf8(kept.map(hashOf).join(","))));
+  const mainHashes = new Set(h.entries.map(hashOf));
   for (const a of served) {
-    if (!p.forks.has(a.id) || a.known === null || a.head?.genesis !== h.head.genesis) continue;
+    if (a.known === null || a.head?.genesis !== h.head.genesis) continue;
     const has = new Set(a.known.map(hashOf));
-    if (kept.every((e) => has.has(hashOf(e)))) continue;
-    const at = `${a.id}/${what}`;
+    const canFork = p.forks.has(a.id);
+    if (canFork) {
+      if (kept.every((e) => has.has(hashOf(e)))) continue;
+      const at = `${a.id}/${what}`;
+      if (p.carried.has(at)) continue;
+      p.carried.add(at);
+      inner.runner.fork(Effect.ignore(inner.stations.requests.call(new StationAddr(ws, a.id), "POST", "/lock", { entries: kept, keep: true }, { quiet: true }), { log: "Unhandled", message: "lock entries carried to a station" }));
+      continue;
+    }
+    // Linear catch-up for stations that do not advertise `forks` (e.g., Cloud-committed entries while station was offline).
+    if (a.head.seq >= h.head.seq || !a.known.every((e) => mainHashes.has(hashOf(e)))) continue;
+    const tail = h.entries.slice(a.head.seq + 1);
+    if (tail.length === 0) continue;
+    const at = `${a.id}/linear/${h.head.hash}`;
     if (p.carried.has(at)) continue;
     p.carried.add(at);
-    inner.runner.fork(Effect.ignore(inner.stations.requests.call(new StationAddr(ws, a.id), "POST", "/lock", { entries: kept, keep: true }, { quiet: true }), { log: "Unhandled", message: "lock entries carried to a station" }));
+    inner.runner.fork(
+      Effect.ignore(
+        Effect.tapError(inner.stations.requests.call(new StationAddr(ws, a.id), "POST", "/lock", { entries: tail }, { quiet: true }), () => Effect.sync(() => p.carried.delete(at))),
+        { log: "Unhandled", message: "linear lock tail carried to a station" },
+      ),
+    );
   }
 }
 
@@ -2870,28 +2907,47 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const names = arr(get(view(inner, ws), "stations"));
       return bodyStations(inner, ws, []).map((id) => str(names.find((s) => s?.id === id)?.name) || id.slice(0, 8));
     },
-    // The chain pinned, as far as each entry of it a station showed or took this run (never one only this device signed
-    // and no station took), brought with `keep` to each station of theirs read last that lacks some of it and keeps what
-    // a device brings as another keeper's (its GET /lock's `serves` `forks`, `Part.forks`): so the stations of
-    // workspaces that do not know each other come to one chain of the person's lock, by this device. Once for each
-    // station and chain this run, forked, never tried again on a timer.
+    // Carry the verified pinned chain to any station read last that lacks entries of it (Cloud-coordinated entries
+    // committed while a station was offline/asleep are carried as soon as that station is next read). When `at` is
+    // named by its workspace's lock list (`bodyStations`), also attach any matching `ws` statement bodies held locally
+    // for that workspace (never another workspace's). Once per station and head this run, forked, never on a timer.
     carry: (sub, chain) => {
+      if (chain.length === 0) return;
       const m = personShownOf(inner);
-      const shown = m.shown.get(sub);
       const last = m.last.get(sub);
-      if (shown === undefined || last === undefined) return;
-      let n = 0;
-      while (n < chain.length && shown.has(hashOf(chain[n]!))) n++;
-      const kept = chain.slice(0, n);
-      if (kept.length === 0) return;
-      const head = hashOf(kept[kept.length - 1]!);
+      if (last === undefined) return;
+      const genesis = entryHash(chain[0]!);
+      const head = hashOf(chain[chain.length - 1]!);
+      const chainHashes = new Set(chain.map(hashOf));
       for (const at of personStations(inner, sub)) {
         const has = last.get(at.toString());
-        if (has === undefined || !part(inner, at.workspace).forks.has(at.station) || kept.every((e) => has.has(hashOf(e)))) continue;
+        if (has === undefined || chain.every((e) => has.has(hashOf(e)))) continue;
+        const canFork = part(inner, at.workspace).forks.has(at.station);
+        const linearAhead = [...has].every((h) => chainHashes.has(h));
+        if (!canFork && !linearAhead) continue;
         const what = `${sub}/${at.toString()}/${head}`;
         if (m.carried.has(what)) continue;
         m.carried.add(what);
-        inner.runner.fork(Effect.ignore(inner.stations.requests.call(at, "POST", "/lock/person", { chain: kept, keep: true }, { quiet: true }), { log: "Unhandled", message: "personal lock carried to a station" }));
+        let bodies: unknown[] = [];
+        if (bodyStations(inner, at.workspace, []).includes(at.station)) {
+          const tag = wsTag(at.workspace, genesis);
+          const wanted = new Set<string>();
+          for (const e of chain) {
+            if (e.kind === "ws" && !has.has(hashOf(e)) && get(e.body, "t") === tag && typeof get(e.body, "h") === "string") {
+              wanted.add(get(e.body, "h") as string);
+            }
+          }
+          if (wanted.size > 0) {
+            bodies = bodiesHeld(inner, at.workspace).filter((b) => wanted.has(bodyHash(b) ?? ""));
+          }
+        }
+        const payload = { chain, ...(canFork ? { keep: true } : {}), ...(bodies.length > 0 ? { bodies } : {}) };
+        inner.runner.fork(
+          Effect.ignore(
+            Effect.tapError(inner.stations.requests.call(at, "POST", "/lock/person", payload, { quiet: true }), () => Effect.sync(() => m.carried.delete(what))),
+            { log: "Unhandled", message: "personal lock carried to a station" },
+          ),
+        );
       }
     },
   };
@@ -4702,21 +4758,6 @@ function letGo(entries: readonly Entry[], answer: unknown): boolean {
 type Brought = { took: boolean; refused: Refused | null };
 type Refused = { error: CoreError; station: string };
 
-/// A station that refused an entry on the lock it keeps, read again (in the turn to sign, `Lock.#lost`): once for each
-/// head held here, so a refusal the read brings nothing for (the lock's rules, not another entry) is not read again and
-/// again by what tries again as the lock is held (`bindPerson`, `keepToPerson`, `ownLockFor`, each forked by `hold`).
-const refusingRead = new WeakMap<Inner, Set<string>>();
-function readRefusing(inner: Inner, ws: string, station: string): Effect.Effect<void> {
-  return Effect.suspend(() => {
-    let once = refusingRead.get(inner);
-    if (once === undefined) refusingRead.set(inner, (once = new Set()));
-    const at = `${ws}/${station}/${held(inner, ws)?.head?.hash ?? ""}`;
-    if (once.has(at)) return Effect.void;
-    once.add(at);
-    return Effect.ignore(readLockOf(inner, ws, [station]), { log: "Unhandled", message: "lock read of a station that refused an entry" });
-  });
-}
-
 /// This device's entries signed in a call a person waited on (`#within`), or signed again for one that was, by hash,
 /// the last ASKED_KEPT: one of these that lost its place and is not signed again is told them (`#letBe`); the core's own
 /// entries are not (a person's lock bound, their devices kept to it).
@@ -4870,22 +4911,112 @@ export class Lock {
     });
   }
 
-  /// Entries brought to the cloud, for the stations and devices from before that read the lock there: waited on only
-  /// when no station took them (`took`), else not (a failure there is no failure of this).
-  #toCloud(entries: Entry[], took: boolean, chain?: Entry[]): Effect.Effect<void, CoreError> {
-    // (a lock turned on anew, its genesis: the cloud may still keep the one before, every station of it reset on its
-    // machine and the cloud never told, `lock_exists`; let go of there first, the owner's, and asked again: the stations
-    // took this one already, or none keeps any, `open`'s draft. 2026-11-17: turning it on again failed for good)
-    const genesis = entries.length === 1 && entries[0]!.kind === "genesis";
-    const post = Effect.asVoid(this.#cloud("POST", "/lock", { entries }));
-    const asked = genesis
-      ? Effect.catch(post, (e) => (e.code === "lock_exists" ? Effect.andThen(this.#cloud("DELETE", "/lock"), post) : Effect.fail(e)))
-      : took
-        ? mirrorToCloud((body) => this.#cloud("POST", "/lock", body), entries, chain)
-        : post;
-    if (!took) return asked;
-    this.#inner.runner.fork(Effect.ignore(asked));
-    return Effect.void;
+  /// Extracts conflict entries from a 409 `CoreError.data` (1-RTT) or falls back to `GET /lock`.
+  #cloudConflictEntries(err: CoreError): Effect.Effect<Entry[] | null> {
+    if (isObject(err.data) && Array.isArray(err.data.entries)) {
+      return Effect.succeed(err.data.entries as Entry[]);
+    }
+    return Effect.map(
+      Effect.timeoutOption(Effect.orElseSucceed(this.#cloud("GET", "/lock"), () => null), ASKED_MS),
+      (o) => {
+        if (o._tag !== "Some" || o.value === null) return null;
+        const es = get(o.value, "entries");
+        return Array.isArray(es) ? (es as Entry[]) : null;
+      },
+    );
+  }
+
+  /// Commits `adding` (linear tail of `chain`, or `[genesis]`) to Cloud linear CAS FIRST (`cas: true`).
+  /// - Zero trust in Cloud: any conflict chain returned by Cloud is verified locally (`checkLock`) before `hold()`.
+  /// - Rolling upgrade support: if Cloud is strictly behind our verified `held` chain on the same genesis, catches
+  ///   Cloud up atomically in one linear CAS write (up to 256 entries).
+  /// - Lost-response recovery: on timeout/5xx/network error, checks `GET /lock` once to verify whether Cloud already
+  ///   committed every entry in `adding`.
+  /// - Fail-closed when Cloud is unreachable, returns a foreign genesis, or returns an invalid/rolled-back chain.
+  #commitToCloud(chain: Entry[], adding: Entry[]): Effect.Effect<"ok" | { conflict: true; error: CoreError }, CoreError> {
+    const self = this;
+    const inner = this.#inner;
+    const postBudget = Math.max(1_000, CLOUD_WRITE_MS - ASKED_MS);
+    const post = (entries: Entry[]) =>
+      Effect.flatMap(
+        Effect.timeoutOption(self.#cloud("POST", "/lock", { entries, cas: true }), postBudget), // timer: a deadline (reserves ASKED_MS for lost-response GET within CLOUD_WRITE_MS)
+        (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
+      );
+    const allPresent = (entries: readonly Entry[]) =>
+      adding.every((a) => entries[a.seq] !== undefined && entryHash(entries[a.seq]!) === entryHash(a));
+    const isConflict = (e: CoreError) => e.code === "lock_exists" || e.code === "lock_fork" || e.code === "lock_does_not_follow" || e.code === "lock_refused";
+    return Effect.gen(function* () {
+      const first = yield* Effect.result(post(adding));
+      if (first._tag === "Success") return "ok" as const;
+      let err = first.failure;
+      if (!isConflict(err)) {
+        if (err.code === "cloud_silent" || err.code === "network" || err.code === "timeout" || (err.status ?? 0) >= 500) {
+          const got = yield* self.#cloudConflictEntries(new CoreError("check", ""));
+          if (got !== null && got.length > 0 && allPresent(got)) {
+            let valid = false;
+            try {
+              checkLock(got, now(inner));
+              valid = true;
+            } catch {
+              valid = false;
+            }
+            if (valid) {
+              const cloudHead: Head = { seq: got.length - 1, hash: entryHash(got.at(-1)!), genesis: entryHash(got[0]!) };
+              const was = held(inner, self.ws);
+              if (adding[0]!.seq === 0 || was?.head == null || cloudHead.genesis === was.head.genesis) {
+                if (got.length > chain.length && chain.every((e, i) => entryHash(e) === entryHash(got[i]!))) {
+                  yield* hold(inner, self.ws, self.sub, cloudHead, got, was?.seen ?? null);
+                }
+                return "ok" as const;
+              }
+            }
+          }
+        }
+        return yield* Effect.fail(err);
+      }
+      let cloudEntries = yield* self.#cloudConflictEntries(err);
+      const was = held(inner, self.ws);
+      // Rolling upgrade / stale-Cloud catch-up (only for `seq > 0` on the same genesis when Cloud is strictly behind).
+      if (
+        adding[0]!.seq > 0
+        && cloudEntries !== null
+        && was?.head != null
+        && cloudEntries.length < was.entries.length
+        && cloudEntries.every((c, i) => entryHash(c) === entryHash(was.entries[i]!))
+        && chain.length - cloudEntries.length <= 256
+      ) {
+        const catchUp = yield* Effect.result(post(chain.slice(cloudEntries.length)));
+        if (catchUp._tag === "Success") return "ok" as const;
+        err = catchUp.failure;
+        if (!isConflict(err)) return yield* Effect.fail(err);
+        cloudEntries = yield* self.#cloudConflictEntries(err);
+      }
+      if (cloudEntries === null || cloudEntries.length === 0) return yield* Effect.fail(err);
+      try {
+        checkLock(cloudEntries, now(inner));
+      } catch {
+        return yield* Effect.fail(err);
+      }
+      const cloudHead: Head = { seq: cloudEntries.length - 1, hash: entryHash(cloudEntries.at(-1)!), genesis: entryHash(cloudEntries[0]!) };
+      if (adding[0]!.seq === 0) {
+        // Another device already opened a workspace lock on Cloud: hold its verified chain locally and fail closed
+        // (never wipe another device's live lock with `DELETE /lock`).
+        yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null);
+        return yield* Effect.fail(err);
+      }
+      if (was?.head != null && cloudHead.genesis !== was.head.genesis) return yield* Effect.fail(err);
+      if (allPresent(cloudEntries)) {
+        yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null);
+        return "ok" as const;
+      }
+      const beforeHash = was?.head?.hash ?? null;
+      yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null);
+      const afterHash = held(inner, self.ws)?.head?.hash ?? null;
+      if (afterHash !== beforeHash) {
+        return { conflict: true as const, error: err };
+      }
+      return yield* Effect.fail(err);
+    });
   }
 
   /// Someone the cloud has made a member, in the lock now, as a person approves their first device: a member, whatever
@@ -4946,10 +5077,24 @@ export class Lock {
         const genesis = signer.sign(next(self.ws, null, inner.host.nowMs() / 1000, "genesis", {
           owner: self.sub, origins: [u.origin], rp_id: u.hostname, cloud_keys: cloudKeys, members, devices, passkeys: [], stations, gateways: [],
         }));
+        const head: Head = { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) };
+        // Workspace lock genesis MUST pass Cloud linear CAS BEFORE any station sees it so concurrent owners/devices
+        // cannot fork two competing roots across stations. Deliver to probed stations BEFORE calling `#taken` (`hold`)
+        // so background `readLockOf` never mistakes an unbrought fresh genesis for a reset lock (`DELETE /lock`).
+        yield* self.#commitToCloud([genesis], [genesis]);
         const pinned = yield* self.#bring([genesis], stations.map((s) => s.key));
-        yield* self.#toCloud([genesis], Object.values(pinned).some((h) => readHead(h) !== null));
+        const pinnedIds = Object.entries(pinned).filter(([, v]) => readHead(v) !== null).map(([id]) => id);
+        if (pinnedIds.length > 0) keepPinned(inner, self.ws, head.genesis, pinnedIds);
+        let validGenesis = false;
+        try {
+          checkLock([genesis], now(inner));
+          validGenesis = true;
+        } catch {
+          validGenesis = false;
+        }
+        if (validGenesis) yield* self.#taken(head, [genesis]);
         p.excluded.clear();
-        return { head: { seq: 0, hash: entryHash(genesis), genesis: entryHash(genesis) }, stations: stations.map((s) => ({ id: s.key, name: s.name, pinned: pinned[s.key] ?? null })), devices: devices.length, members: members.length };
+        return { head, stations: stations.map((s) => ({ id: s.key, name: s.name, pinned: pinned[s.key] ?? null })), devices: devices.length, members: members.length };
       }));
     });
   }
@@ -5170,120 +5315,45 @@ export class Lock {
       const behind = stations.filter((s) => !named.includes(s));
       const signed: Head = { seq: entry.seq, hash, genesis: head.genesis };
       const takenBy = (id: string, said: unknown) => self.#takenBy(id, said, entry);
-      // A lock that names no station (turned on with none up, or the last taken out by this entry): nothing but the
-      // cloud keeps it, and what is signed is the cloud's to keep, as before there were stations to keep a lock;
-      // nothing here protects anything yet.
-      if (named.length === 0) {
-        if (behind.length > 0) inner.runner.fork(Effect.ignore(self.#bring(chain, behind), { log: "Unhandled", message: "lock chain brought to a station taken out" }));
-        return yield* self.#cloudOnly(entry, head, signed, chain);
+      // Every workspace lock mutation MUST pass Cloud linear CAS BEFORE any station delivery or local hold.
+      // Fail closed when Cloud is unreachable; on 409 conflict, Cloud's returned chain was already verified locally
+      // and held via `hold()` — re-evaluate with `againOf` and re-sign up to `AGAIN_MOST` times.
+      const committed = yield* self.#commitToCloud(chain, [entry]);
+      if (committed !== "ok") {
+        p.handled.add(hash);
+        const nowHeld = held(inner, self.ws);
+        const how = nowHeld?.head ? againOf(nowHeld.entries, nowHeld.aside ?? [], entry, subjectOf) : "unmoved";
+        if (how === "done") return Effect.succeed({ head: nowHeld!.head, stations: {} });
+        if (entry.kind === "moved") return yield* Effect.fail(new CoreError(LACKING, "the chain moved on before the handover's moved"));
+        if (how === "otherwise") return yield* Effect.fail(self.#changed(entry));
+        if (how === "unmoved" || tries >= AGAIN_MOST) return yield* Effect.fail(committed.error);
+        return yield* self.#signed(signer, entry.kind, entry.body, waitFor, null, tries + 1, of, viaCloud);
       }
-      // A station named (`waitFor`: one being taken in pins only what this device brings it) is brought it first, and
-      // waited on: its taking is what the call is for. Taken by none of them, nothing is brought anywhere else and the
-      // call fails in the station's words, or as not reached: never pending, as nothing could take it but that one.
-      if (waitFor.length > 0) {
-        const pinned = yield* self.#bring(chain, stations.filter((s) => waitFor.includes(s)));
-        const took = (yield* Effect.forEach(Object.entries(pinned), ([id, said]) => takenBy(id, said))).some((x) => x);
-        if (!took) {
-          const said = Object.values(pinned).map((x) => str(get(x, "error"))).find((x) => x !== null);
-          const name = str(arr(get(view(inner, self.ws), "stations")).find((s) => waitFor.includes(s?.id))?.name) ?? waitFor[0]!.slice(0, 8);
-          return yield* Effect.fail(new CoreError("lock_station_refused", said ?? t("core-misc.lock.stationOffline", { name })));
-        }
-        yield* self.#taken(signed, chain);
-        const others = stations.filter((s) => !waitFor.includes(s));
-        if (others.length > 0) inner.runner.fork(Effect.ignore(self.#bring(chain, others), { log: "Unhandled", message: "lock chain brought" }));
-        return Effect.as(self.#toCloud([entry], true, chain), { head: signed, stations: pinned });
-      }
-      // (waited on only of those that serve it: one from before, or not answering, hears of it in the background, and
-      // its taking it is held as it comes)
-      const serving = p.serving;
-      if (behind.length > 0) inner.runner.fork(Effect.ignore(self.#bring(chain, behind), { log: "Unhandled", message: "lock chain brought to a station taken out" }));
-      const later = named.filter((s) => !serving.has(s));
-      if (later.length > 0) inner.runner.fork(Effect.ignore(Effect.flatMap(self.#bring(chain, later), (said) => self.#tookLate(said, takenBy, signed, chain, entry)), { log: "Unhandled", message: "lock chain brought" }));
-      const first = yield* self.#firstTaken(chain, named.filter((s) => serving.has(s)), takenBy, head.genesis);
-      const answer: unknown = { head: signed, stations: {} };
-      // Refused by a station that keeps this lock (another entry at its place, or the lock's rules) and taken by none:
-      // what becomes of it is `#lost`'s, in the turn.
-      const refused = "now" in first ? first.now.refused : first.refused();
-      if (refused !== null) return yield* self.#lost(signer, entry, refused, waitFor, tries, {}, of);
-      if ("now" in first && first.now.took) {
-        yield* self.#taken(signed, chain);
-        return Effect.as(self.#toCloud([entry], true, chain), answer);
-      }
-      // None took it nor refused it by the call's wait (ASKED_MS; a background signer's: TAKEN_MS): pending, kept here
-      // beside the lock held and not on it, the turn given up, the call answered at once saying so. The cloud is not
-      // sent it: only a station's taking makes it the lock's (the root AGENTS.md, The cloud is the account system), and
-      // the stations and devices from before, which go by the cloud's, would take it as the lock where no station has it.
-      // The stations still answering are listened to: one taking it then, it is held (and pending no more); one refusing
-      // it, that station is read and what is pending decided again (`deliver`). (2026-11-12: with the one station asleep
-      // and the cloud up, 移除设备 answered as done though no station would act on it; with both silent, never.)
-      const row = self.#pend(entry, chain, tries, of, head.genesis, viaCloud);
-      // (`viaCloud`: a station that pins what the lock says of it from the cloud alone, which no device reaches,
-      // `joinStation`: the cloud carries it there, its taking it still counting for nothing here)
-      if (viaCloud) yield* self.#toCloud([entry], true);
-      if ("later" in first) {
-        inner.runner.fork(Effect.flatMap(first.later, (b): Effect.Effect<void> => {
-          if (b.took) return Effect.ignore(self.#tookLate({ any: signed }, () => Effect.succeed(true), signed, chain, entry));
-          if (b.refused !== null) return Effect.andThen(readRefusing(inner, self.ws, b.refused.station), Effect.sync(() => deliver(inner, self.ws)));
-          return Effect.void;
-        }));
-      }
-      return Effect.succeed({ pending: row });
-    });
-  }
-
-  /// A lock that names no station (`#signed`): sent to the cloud and waited on, as before there were stations. Not taken
-  /// as far as this device heard: the cloud may have kept it all the same, its answer lost on the way back (a gateway's
-  /// 502, the line gone); then it is done (a call a person waits on waits ASKED_MS on that read).
-  #cloudOnly(entry: Entry, head: Head, signed: Head, chain: Entry[]): Effect.Effect<Effect.Effect<unknown, CoreError>> {
-    const cloudTakes = Effect.catch(this.#toCloud([entry], false), (e) => {
-      const reread = Effect.orElseSucceed(Effect.map(this.#cloud("GET", "/lock"), (r) => arr(get(r, "entries")) as Entry[]), () => null);
-      const known = Effect.map(Effect.timeoutOption(reread, ASKED_MS), (o) => (o._tag === "Some" ? o.value : null)); // timer: a deadline
-      return Effect.flatMap(this.#within === null ? reread : known, (kept): Effect.Effect<void, CoreError> => {
-        const there = kept?.find((x) => x.seq === entry.seq);
-        return there !== undefined && entryHash(there) === signed.hash ? Effect.void : Effect.fail(e);
-      });
-    });
-    // (a call a person waits on: by CLOUD_WRITE_MS, else it fails saying nothing was saved, nothing held or pending)
-    const inTime = this.#within === null ? cloudTakes : Effect.flatMap(Effect.timeoutOption(cloudTakes, CLOUD_WRITE_MS), (o) => (o._tag === "Some" ? Effect.void : Effect.fail(cloudSilent()))); // timer: a deadline on what a call waits for
-    return Effect.succeed(Effect.as(Effect.andThen(inTime, this.#cloudTook(head, signed, chain)), { head: signed, stations: {} }));
-  }
-
-  /// In the turn: `entry` (of `chain`) kept pending (`pendingHeld`), or, signed again (`of` the id of the one first
-  /// signed), in that one's place; its row of the `lock` topic, which the call answers with. `sent`: the cloud is sent
-  /// it now (`viaCloud`), and not again as it is held (`hold`).
-  #pend(entry: Entry, chain: Entry[], tries: number, of: string | null, genesis: string, sent = false) {
-    const inner = this.#inner;
-    const items = pendingHeld(inner, this.ws);
-    const id = of ?? entryHash(entry);
-    const had = items.find((x) => x.id === id);
-    const made: Pending = had !== undefined
-      ? { ...had, entry, state: "waiting", ...(tries > 0 ? { tries } : {}), ...(sent ? { sent } : {}) }
-      : { id, entry, ...actOf(inner, this.ws, entry, this.#within !== null), at: inner.host.nowMs(), state: "waiting", ...(tries > 0 ? { tries } : {}), ...(sent ? { sent } : {}) };
-    putPending(inner, this.ws, had !== undefined ? items.map((x) => (x.id === id ? made : x)) : [...items, made]);
-    this.#mine = { head: { seq: entry.seq, hash: entryHash(entry), genesis }, entries: chain };
-    return pendingRowOf(inner, this.ws, made);
-  }
-
-  /// Stations' answers to what was brought them past waiting (`said`, by station): one that took `entry` (`takenBy`),
-  /// it is held (pending no more and the cloud sent it, `hold`); nothing where it is on the chain held already.
-  #tookLate(said: Record<string, unknown>, takenBy: (id: string, said: unknown) => Effect.Effect<boolean>, signed: Head, chain: Entry[], entry: Entry): Effect.Effect<void> {
-    const self = this;
-    return Effect.gen(function* () {
-      const took = (yield* Effect.forEach(Object.entries(said), ([id, s]) => takenBy(id, s))).some((x) => x);
-      if (!took || held(self.#inner, self.ws)?.entries.some((e) => hashOf(e) === signed.hash)) return;
-      // (pending no more as it is held, and the cloud sent it then: `hold`)
       yield* self.#taken(signed, chain);
+      const latestChain = held(inner, self.ws)?.entries ?? chain;
+      const latestHead = held(inner, self.ws)?.head ?? signed;
+      if (behind.length > 0) inner.runner.fork(Effect.ignore(self.#bring(latestChain, behind), { log: "Unhandled", message: "lock chain brought to a station taken out" }));
+      if (named.length === 0) {
+        return Effect.succeed({ head: latestHead, stations: {} });
+      }
+      if (waitFor.length > 0) {
+        const pinned = yield* self.#bring(latestChain, stations.filter((s) => waitFor.includes(s)));
+        const others = stations.filter((s) => !waitFor.includes(s));
+        if (others.length > 0) inner.runner.fork(Effect.ignore(self.#bring(latestChain, others), { log: "Unhandled", message: "lock chain brought" }));
+        return Effect.succeed({ head: latestHead, stations: pinned });
+      }
+      // Best-effort fast-path delivery to reachable stations after Cloud linear CAS commit (never stalls past the
+      // call's wait and never queues offline pending entries when stations are asleep/offline).
+      const serving = p.serving;
+      const later = named.filter((s) => !serving.has(s));
+      if (later.length > 0) inner.runner.fork(Effect.ignore(self.#bring(latestChain, later), { log: "Unhandled", message: "lock chain brought" }));
+      const first = yield* self.#firstTaken(latestChain, named.filter((s) => serving.has(s)), takenBy, head.genesis, self.#within ?? asked(inner));
+      if ("later" in first) inner.runner.fork(Effect.ignore(first.later));
+      return Effect.succeed({ head: latestHead, stations: {} });
     });
   }
 
-  /// In the turn: what is pending brought to the lock's stations, oldest first (`deliver`, a station having answered a
-  /// read). One whose parent is the head held still is brought as it is; else it is decided by the chain held
-  /// (src/lock-keep.ts `againOf`): done, dropped; about what was decided otherwise since, no longer taken by the rules
-  /// after the head, or signed again AGAIN_MOST times: `failed`, the person told (`core-misc.lock.pending.failed`); else
-  /// signed again after the head and brought. Taken: held, and pending no more. Refused by a station that keeps this
-  /// lock: that station read, and decided again (once more); refused with its parent the head still (the rules, as that
-  /// station says them): `failed` with its words. None answering: left waiting, and nothing more brought this time
-  /// (they are brought it as one is next read).
+  /// In the turn: legacy pre-CAS pending entries committed via Cloud linear CAS, oldest first (`deliver`).
   deliver(): Effect.Effect<void, CoreError> {
     const self = this;
     const inner = this.#inner;
@@ -5352,35 +5422,24 @@ export class Lock {
         }
         const chain = [...h.entries, entry];
         const signed: Head = { seq: entry.seq, hash: entryHash(entry), genesis: h.head.genesis };
-        const takenBy = (id: string, said: unknown) => self.#takenBy(id, said, entry);
-        // (whose taking counts: the stations it names after it, as `#signed` goes; one taken out is brought it behind)
         const named = [...fold(chain).stations.keys()];
         const behind = [...fold(h.entries).stations.keys()].filter((s) => !named.includes(s));
-        if (behind.length > 0) inner.runner.fork(Effect.ignore(self.#bring(chain, behind), { log: "Unhandled", message: "pending lock entry brought to a station taken out" }));
-        // The lock names no station after it (the last taken out): the cloud's to keep, as `#cloudOnly`'s. Taken there,
-        // it is held and pending no more; not, it waits for the next time this runs.
-        if (named.length === 0) {
-          const kept = yield* Effect.timeoutOption(Effect.result(self.#toCloud([entry], false)), CLOUD_WRITE_MS); // timer: a deadline (the turn is held meanwhile)
-          if (kept._tag !== "Some" || kept.value._tag !== "Success") return;
-          // (held as a station's taking is, so noted as this device's taken in turn, `took`; the cloud not sent it again)
+        // Legacy pre-CAS pending drain: commit via Cloud linear CAS first, then hold and fast-path forward to stations.
+        const committed = yield* Effect.result(self.#commitToCloud(chain, [entry]));
+        if (committed._tag === "Success" && committed.success === "ok") {
           putPending(inner, ws, pendingHeld(inner, ws).map((x) => (x.id === item.id ? { ...x, entry, sent: true } : x)));
           yield* self.#taken(signed, chain);
+          const latestChain = held(inner, ws)?.entries ?? chain;
+          if (behind.length > 0) inner.runner.fork(Effect.ignore(self.#bring(latestChain, behind), { log: "Unhandled", message: "pending lock entry brought to a station taken out" }));
+          if (named.length > 0) inner.runner.fork(Effect.ignore(self.#bring(latestChain, named), { log: "Unhandled", message: "pending lock entry brought" }));
           continue;
         }
-        const serving = part(inner, ws).serving;
-        const later = named.filter((s) => !serving.has(s));
-        if (later.length > 0) inner.runner.fork(Effect.ignore(Effect.flatMap(self.#bring(chain, later), (said) => self.#tookLate(said, takenBy, signed, chain, entry)), { log: "Unhandled", message: "pending lock entry brought" }));
-        const first = yield* self.#firstTaken(chain, named.filter((s) => serving.has(s)), takenBy, h.head.genesis);
-        const b: Brought = "now" in first ? first.now : { took: false, refused: first.refused() };
-        if (b.took) {
-          // (held, pending no more, the cloud sent it: `hold`)
-          yield* self.#taken(signed, chain);
+        if (committed._tag === "Success" && committed.success !== "ok") {
           continue;
         }
-        if (b.refused !== null) {
-          const refusal = b.refused;
-          yield* readRefusing(inner, ws, refusal.station);
-          if (entry.prev === held(inner, ws)?.head?.hash) yield* fail({ why: refusal.error.message });
+        const err = committed._tag === "Failure" ? committed.failure : null;
+        if (err !== null && (err.code === "lock_refused" || err.code === "lock_fork" || err.code === "lock_does_not_follow" || err.code === "lock_exists")) {
+          yield* fail({ why: err.message });
           continue;
         }
         return;
@@ -5396,41 +5455,6 @@ export class Lock {
       part(this.#inner, this.ws).shown.add(signed.hash);
       this.#mine = null;
       return hold(this.#inner, this.ws, this.sub, signed, chain, held(this.#inner, this.ws)?.seen ?? null);
-    });
-  }
-
-  /// What the cloud took, for a call a person waits on: it reads nothing between the entries it signs one after another
-  /// (`added` signs one for each person, `admit` a member before their device), so the chain is held here with it on,
-  /// the next following it, and the pages show it though no station answered. Where what is held moved on meanwhile
-  /// (from `head`, what it was signed after), a read brought more already, and it is left as it is.
-  #cloudTook(head: Head, signed: Head, chain: Entry[]): Effect.Effect<void> {
-    return Effect.suspend(() => {
-      if (this.#within === null) return Effect.void;
-      const was = held(this.#inner, this.ws);
-      return was?.head?.hash === head.hash ? hold(this.#inner, this.ws, this.sub, signed, chain, was.seen ?? null) : Effect.void;
-    });
-  }
-
-  /// In the turn: `entry`, refused by a station that keeps this lock (`refused`) and taken by none. That station read
-  /// (the chain held follows it by the rules' fork choice), it is decided by the chain held now (src/lock-keep.ts
-  /// `againOf`, the entry's subject `subjectOf`): done (on the chain, or the same said since its parent: someone did it),
-  /// refused in words that say what to do (its subject decided otherwise since, the rules taking it no more: `#changed`;
-  /// a background signer just stops), refused in the station's words (the read moved nothing: what refused it was the
-  /// rules, or another branch this device does not go by; and once signed again AGAIN_MOST times), else signed again
-  /// after the head (same kind and body, a new `at`), brought, in the same turn.
-  #lost(signer: Signer, entry: Entry, refused: Refused, waitFor: string[], tries: number, pinned: Record<string, unknown>, of: string | null): Effect.Effect<Effect.Effect<unknown, CoreError>, CoreError> {
-    const self = this;
-    const inner = this.#inner;
-    return Effect.flatMap(Effect.andThen(Effect.sync(() => void part(inner, self.ws).handled.add(entryHash(entry))), readRefusing(inner, self.ws, refused.station)), (): Effect.Effect<Effect.Effect<unknown, CoreError>, CoreError> => {
-      const h = held(inner, self.ws);
-      const how = h?.head ? againOf(h.entries, h.aside ?? [], entry, subjectOf) : "unmoved";
-      if (how === "done") return Effect.succeed(Effect.succeed({ head: h!.head, stations: pinned }));
-      // (a handover's `moved` is never signed again here: what it hands over is worked out again from the head first,
-      // `handOver`)
-      if (entry.kind === "moved") return Effect.fail(new CoreError(LACKING, "the chain moved on before the handover's moved"));
-      if (how === "otherwise") return Effect.fail(self.#changed(entry));
-      if (how === "unmoved" || tries >= AGAIN_MOST) return Effect.fail(refused.error);
-      return self.#signed(signer, entry.kind, entry.body, waitFor, null, tries + 1, of);
     });
   }
 
@@ -5467,7 +5491,7 @@ export class Lock {
   /// moment after, and a taking wins. For a call a person waits on (`within`): as it stands at the end of its ASKED_MS
   /// (`now`), else the way to wait for the stations still (`later`, by TAKEN_MS from when they were brought it) and
   /// the refusal seen so far, the cloud being asked too meanwhile (`append`).
-  #firstTaken(entries: Entry[], stations: string[], taken: (id: string, head: unknown) => Effect.Effect<boolean>, genesis: string): Effect.Effect<{ now: Brought } | { later: Effect.Effect<Brought>; refused: () => Refused | null }> {
+  #firstTaken(entries: Entry[], stations: string[], taken: (id: string, head: unknown) => Effect.Effect<boolean>, genesis: string, bound: Asked | null = this.#within): Effect.Effect<{ now: Brought } | { later: Effect.Effect<Brought>; refused: () => Refused | null }> {
     const self = this;
     return Effect.gen(function* () {
       if (stations.length === 0) return { now: { took: false, refused: null } };
@@ -5486,8 +5510,8 @@ export class Lock {
         const took = o._tag === "Some" && o.value;
         return { took, refused: took ? null : refused };
       });
-      if (self.#within === null) return { now: yield* brought };
-      const r = yield* self.#within.first(brought);
+      if (bound === null) return { now: yield* brought };
+      const r = yield* bound.first(brought);
       return "now" in r ? r : { later: r.later, refused: () => refused };
     });
   }

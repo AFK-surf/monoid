@@ -556,7 +556,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => dir.lock(sub, ws, Number.isSafeInteger(after) ? after : -1));
     if (method === "POST") {
       return directory(async () => {
-        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true);
+        const said = await dir.appendLock(sub, ws, input.entries, input.keep === true, input.cas === true);
         if ("refused" in said) {
           return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
         }
