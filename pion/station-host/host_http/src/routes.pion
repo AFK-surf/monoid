@@ -37,9 +37,14 @@ struct PathRoute { parts : Array[String]; methods : Map[String, Route] }
 pub struct Routes {
   paths : Map[String, Map[String,Route]]
   patterns : Array[PathRoute]
+  // A path and everything under it, any method.
+  prefixes : Array[(String, Route)]
 }
 
-pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [] } }
+pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [], prefixes: [] } }
+
+// `prefix` and every path under it (`prefix/...`), whatever the method: the route says what it takes.
+pub fn Routes::prefix(self : Routes, prefix : String, route : Route) -> Unit { self.prefixes.push((prefix, route)) }
 
 pub fn Routes::add(self : Routes, method : String, path : String, route : Route) -> Unit {
   let methods = self.paths.get(path).unwrap_or(Map::new())
@@ -73,6 +78,14 @@ fn Routes::lookup(self : Routes, path : String) -> Option[Map[String, Route]] {
       } else if p.parts[i] != parts[i] { matches = false; break }
     }
     if matches { return Some(p.methods) }
+  }
+  for entry in self.prefixes {
+    let (prefix, route) = entry
+    if path == prefix || path.starts_with(prefix + "/") {
+      let any : Map[String, Route] = Map::new()
+      for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] { any.set(m, route) }
+      return Some(any)
+    }
   }
   None
 }

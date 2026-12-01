@@ -19,12 +19,12 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let key = held_key(caller.workspace, id)
     let (record, until, uses) = match entries.get(key) {
       Some(Granted(g, exp, n)) => (g, exp, n)
-      _ => return Err(Refused(403, "no active grant"))
+      _ => return Err(Refused(403, "no such grant here: secret_list shows the grants you hold (a restart of the station forgets them; ask again)"))
     }
     if record.session != session { return Err(Refused(403, "another session's grant")) }
     if now >= until {
       entries.remove(key)
-      return Err(Refused(403, "grant expired"))
+      return Err(Refused(403, "this grant ran out: ask again"))
     }
     if record.mode != mode { return Err(Refused(403, "grant mode mismatch")) }
     if record.once && uses != 0 { return Err(Refused(403, "once grant already used")) }
@@ -34,7 +34,8 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let next = if record.idle_sec > 0L { now + record.idle_sec } else { until }
     entries.set(key, Held::Granted(record, next, uses+1))
     Ok(RunGrant::{
-      id: id, mode: mode, hosts: record.hosts, locked:true, signer:record.signer,device:record.device,sign_key:record.sign_key, secret: record.secret, variable:variable,filename:record.filename, username:record.username, version: key, until: next
+      id: id, mode: mode, hosts: record.hosts, locked:true, signer:record.signer,device:record.device,sign_key:record.sign_key, secret: record.secret, variable:variable,filename:record.filename, username:record.username, version: key, until: next,
+      run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
     })
   })
 }

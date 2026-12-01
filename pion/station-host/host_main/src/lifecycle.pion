@@ -21,6 +21,8 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
   fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
   fs_write_atomic_bytes(dir + "/health.json", health(w,pid,ver).to_bytes())?
   fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
+  // (as the Node station says it: what its agents and the side tests find the door by)
+  io_eprintln(w, "agents' door open url=http://127.0.0.1:" + m + "/mcp")
   if control.fd >= 0 {
     if control.announce(w,ver).is_err() { return Ok(()) }
     let lines = "{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"

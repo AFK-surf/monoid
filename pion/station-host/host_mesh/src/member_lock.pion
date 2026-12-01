@@ -1,0 +1,198 @@
+import "base_codec"
+import "form"
+import "lock"
+import "station_cloud"
+import "station_rules_bridge"
+import "station_http"
+import "host_shim"
+
+// GET /lock?after=<seq> and POST /lock {entries, keep?} of a member's device (serve.ts `lockRoute`), answered by the
+// plane, which keeps the station's lock: how far this station's lock of the asker's workspace goes and its entries
+// after `after`; more of the pinned lock, or, unpinned, a lock to pin from its genesis, brought by its owner on a
+// device the genesis names. A person's own lock, a moved chain and the lock's other parts are not kept here yet.
+
+fn head_of(store : station_cloud::CloudStore, ws : Option[String]) -> form::Json {
+  match store.chain(ws=ws) {
+    Some(kl) => match kl.state {
+      Some(s) => form::Json::Obj([("seq", form::Json::Num(s.seq)), ("hash", form::Json::Str(s.head)), ("genesis", form::Json::Str(s.genesis))])
+      None => form::Json::Null
+    }
+    None => form::Json::Null
+  }
+}
+
+fn off_of(off : Array[station_cloud::OffChain]) -> form::Json {
+  let out : Array[form::Json] = []
+  for o in off {
+    let f : Array[(String, form::Json)] = [("why", form::Json::Str(o.why)), ("hash", form::Json::Str(o.hash)), ("seq", form::Json::Num(o.seq.to_double())), ("kept", form::Json::Bool(o.kept))]
+    match o.refusal { Some(r) => f.push(("refusal", form::Json::Str(r))); None => () }
+    match o.winner { Some(r) => f.push(("winner", form::Json::Str(r))); None => () }
+    match o.step { Some(r) => f.push(("step", form::Json::Str(r))); None => () }
+    match o.under { Some(r) => f.push(("under", form::Json::Str(r))); None => () }
+    out.push(form::Json::Obj(f))
+  }
+  form::Json::Arr(out)
+}
+
+fn lock_said(status : Int, fields : Array[(String, form::Json)]) -> (Int, String) {
+  (status, base_codec::json_stringify(station_rules_bridge::form_to_base(form::Json::Obj(fields))))
+}
+
+fn query_value(query : String, key : String) -> Option[String] {
+  for part in query.split("&") {
+    if part.starts_with(key + "=") { return Some(part.slice(key.length() + 1, part.length())) }
+  }
+  None
+}
+
+fn Plane::lock_route(self : Plane, viewer : Viewer, method : String, query : String, body : String, secs : Int64) -> (Int, String) {
+  let store = self.client.store
+  let ws = if viewer.home { None } else { Some(viewer.workspace) }
+  if method == "GET" {
+    let after = match query_value(query, "after") { Some(v) => match base_codec::parse_int64_str(v) { Some(n) => n; None => -1L }; None => -1L }
+    let fields : Array[(String, form::Json)] = [("head", head_of(store, ws)), ("entries", form::Json::Arr(store.lock_after(after, ws=ws)))]
+    if after >= 0L {
+      let at = store.lock_after(after - 1L, ws=ws)
+      if at.length() > 0 {
+        match form::json_field(Some(at[0]), "seq") {
+          Some(form::Json::Num(n)) if n.to_int64() == after => fields.push(("after_hash", form::Json::Str(station_cloud::hash_of_entry(at[0]))))
+          _ => ()
+        }
+      }
+    }
+    fields.push(("takes", form::Json::Arr([])))
+    fields.push(("serves", form::Json::Arr([form::Json::Str("forks")])))
+    return lock_said(200, fields)
+  }
+  if method != "POST" { return lock_said(405, [("error", form::Json::Str("GET or POST"))]) }
+  if viewer.read_only() { return lock_said(403, [("error", form::Json::Str("a viewer reads, and changes nothing here"))]) }
+  let said = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => station_rules_bridge::base_to_form(v); Err(_) => return lock_said(400, [("error", form::Json::Str("invalid JSON"))]) }
+  if form::json_field(Some(said), "person") is Some(form::Json::Arr(_)) {
+    return lock_said(409, [("error", form::Json::Str("this station does not keep personal locks yet"))])
+  }
+  let keep = form::json_field(Some(said), "keep") is Some(form::Json::Bool(true))
+  let entries : Array[form::Json] = []
+  let raw = match form::json_field(Some(said), "entries") { Some(form::Json::Arr(a)) => a; _ => [] }
+  for r in raw {
+    match station_rules_bridge::as_entry(r) { Some(e) => entries.push(e); None => return lock_said(400, [("error", form::Json::Str("entries: lock entries"))]) }
+  }
+  if entries.length() == 0 { return lock_said(400, [("error", form::Json::Str("entries: lock entries"))]) }
+  let now = secs.to_double()
+  if store.chain(ws=ws) is None {
+    if viewer.role != "owner" { return lock_said(403, [("error", form::Json::Str("only the workspace's owner turns its lock on"))]) }
+    for e in entries {
+      if station_cloud::entry_kind(e) == "moved" { return lock_said(403, [("error", form::Json::Str("this station does not take a moved lock yet"))]) }
+    }
+    let brought = match station_rules_bridge::fold(entries, Some(now)) { Ok(s) => s; Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))]) }
+    match lock::admit(brought, viewer.sub, viewer.device, viewer.lock_base, viewer.lock_proof, now, mesh_lock_crypto()) {
+      Ok(_) => ()
+      Err(e) => return lock_said(409, [("error", form::Json::Str(lock::error_msg(e)))])
+    }
+    match brought.members.get(viewer.sub) {
+      Some(m) if m.role == "owner" => ()
+      _ => return lock_said(403, [("error", form::Json::Str("the lock is brought by its owner"))])
+    }
+  }
+  match store.keep_lock(entries, Some(now), ws=ws, fork=keep) {
+    Err(e) => lock_said(409, [("error", form::Json::Str(e)), ("head", head_of(store, ws))])
+    Ok(t) => {
+      let head = head_of(store, ws)
+      let last = station_cloud::hash_of_entry(entries[entries.length() - 1])
+      let mut on = false
+      for e in store.lock_after(-1L, ws=ws) { if station_cloud::hash_of_entry(e) == last { on = true; break } }
+      let mut why = ""
+      for o in t.off { if o.hash == last { why = o.why } }
+      let fork = why == "beaten" || why == "below" || why == "again"
+      let fields : Array[(String, form::Json)] = []
+      let status = if on || (!fork && t.taken > 0) { 200 } else { 409 }
+      if status == 200 { fields.push(("taken", form::Json::Num(t.taken.to_double()))) } else {
+        fields.push(("error", form::Json::Str(if fork { station_cloud::FORK_MSG } else { t.refusal.unwrap_or(station_cloud::FORK_MSG) })))
+      }
+      fields.push(("head", head))
+      if t.off.length() > 0 { fields.push(("off", off_of(t.off))) }
+      lock_said(status, fields)
+    }
+  }
+}
+
+// A join under way (workspaces.ts POST /workspaces/join): the control plane asked to redeem the token.
+struct Joining {
+  conn : Int64
+  stream : Int64
+  viewer : Viewer
+  prep : station_cloud::PreparedJoinRequest
+  lock : Option[String]
+  mut at : Int
+}
+
+// What a member is told of the workspaces the station is in (workspaces.ts `view`).
+fn Plane::workspaces_view(self : Plane, viewer : Viewer, secs : Int64) -> Array[(String, base_codec::Json)] {
+  let rows : Array[base_codec::Json] = []
+  for m in self.client.store.memberships(secs.to_double()) {
+    if !viewer.manages() && m.workspace != viewer.workspace { continue }
+    rows.push(base_codec::json_obj([("workspace", base_codec::json_str(m.workspace)), ("workspaceName", base_codec::json_str(m.workspace_name)), ("name", base_codec::json_str(m.name)), ("home", base_codec::json_bool(m.home)), ("mode", base_codec::json_str(if m.rig.is_some() { "tasks" } else { "full" }))]))
+  }
+  [("workspaces", base_codec::json_arr(rows)), ("canJoin", base_codec::json_bool(viewer.manages()))]
+}
+
+fn json_error(status : Int, why : String) -> (Int, String) {
+  (status, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(why))])))
+}
+
+// GET /workspaces, POST /workspaces/join `{token, lock}`: answered now, or once the control plane answered (None).
+fn Plane::workspaces_route(self : Plane, door : Door, sid : Int64, viewer : Viewer, method : String, api : String, body : String, secs : Int64) -> Option[(Int, String)] {
+  if method == "GET" && api == "/workspaces" { return Some((200, base_codec::json_stringify(base_codec::json_obj(self.workspaces_view(viewer, secs))))) }
+  if method != "POST" || api != "/workspaces/join" { return Some(json_error(404, "not found")) }
+  if !viewer.manages() { return Some(json_error(403, "only the owners and admins of this station's workspaces add it to another workspace")) }
+  let said = match base_codec::json_parse(if body == "" { "{}" } else { body }) { Ok(v) => v; Err(_) => return Some(json_error(400, "invalid JSON")) }
+  let token = match base_codec::json_get(said, "token") { Some(Str(t)) if t != "" => t; _ => return Some(json_error(400, "token is required")) }
+  let lock = match base_codec::json_get(said, "lock") {
+    None | Some(Null) => None
+    Some(Str(h)) if is_lower_hex64(h) => Some(h)
+    _ => return Some(json_error(400, "lock: a lock's hash"))
+  }
+  if base_codec::json_get(said, "rig") is Some(Bool(true)) { return Some(json_error(409, "this station does not yet join a workspace for its tasks alone")) }
+  let store = self.client.store
+  let prep = match station_cloud::prepare_join_workspace(store.data, store.fs, self.client.key, token, self.version, secs, lock_hash=lock, store=Some(store)) {
+    Ok(p) => p
+    Err(e) => return Some(json_error(409, e))
+  }
+  let j = Joining::{ conn: door.conn, stream: sid, viewer: viewer, prep: prep, lock: lock, at: 0 }
+  self.join_ask(j)
+  None
+}
+
+fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
+  let args = base_codec::json_obj([("method", base_codec::json_str("POST")), ("url", base_codec::json_str(j.prep.url)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("application/json")])])), ("timeoutMs", base_codec::json_int(30000))])
+  self.serial -= 1L
+  host_shim::shell_call(self.serial, "fetch", base_codec::json_stringify(args), Some(j.prep.bodies[j.at].to_bytes()))
+  self.members.joins.set(self.serial, j)
+}
+
+// The control plane's answer to a join's redemption (false: not one).
+fn Plane::join_completed(self : Plane, d : host_shim::ShellDone, secs : Int64) -> Bool {
+  let j = match self.members.joins.get(d.id) { Some(j) => j; None => return false }
+  let _ = self.members.joins.remove(d.id)
+  let door = match self.members.doors.get(j.conn) { Some(x) => x; None => return true }
+  let (status, text) = match station_http::decode_fetch_done(d) {
+    Ok(r) => (r.status, r.body.to_string())
+    Err(e) => { self.member_reply(door, j.stream, 409, "application/json", json_error(409, j.prep.plane.name + " could not be reached: " + e.message).1); return true }
+  }
+  if status == 401 && j.at + 1 < j.prep.bodies.length() && text.contains("invalid_signature") {
+    j.at += 1
+    self.join_ask(j)
+    return true
+  }
+  let store = self.client.store
+  let (code, answer) = match station_cloud::apply_join_workspace_response(store.data, store.fs, j.prep, status, text, secs, lock_hash=j.lock) {
+    Err(e) => json_error(409, e)
+    Ok(joined) => {
+      let _ = store.reload_state_if_changed()
+      let fields : Array[(String, base_codec::Json)] = [("joined", base_codec::json_obj([("workspace", base_codec::json_str(joined.workspace)), ("workspaceName", base_codec::json_str(joined.workspace_name)), ("name", base_codec::json_str(joined.name))]))]
+      for kv in self.workspaces_view(j.viewer, secs) { fields.push(kv) }
+      (200, base_codec::json_stringify(base_codec::json_obj(fields)))
+    }
+  }
+  self.member_reply(door, j.stream, code, "application/json", answer)
+  true
+}

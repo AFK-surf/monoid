@@ -46,6 +46,8 @@ struct Tunnel {
   frame : Frame
   // Given up on before its connect answered: the late handle is closed as it comes.
   mut gone : Bool
+  // The door's gateway's: told `ok` once carried, else why not (peer_door.pion).
+  greet : Bool
 }
 
 enum ServeStep { SAccept; SRead; SOpen; SAnswer; SEnd; SFinish; SWait }
@@ -70,14 +72,16 @@ struct Pump {
   tcp : Int64
   stream : Int64
   conn : Int64
-  // The forward's local port (0: one another station opened here).
+  // The forward's local port (0: none here).
   local : Int
+  // Another station opened it here: its connection is left for that station to close once it read all.
+  served : Bool
   mut up : Bool
   mut down : Bool
   mut failed : String
 }
 
-enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump) }
+enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
 
 struct Forwards {
   by_local : Map[Int,Forward]
@@ -212,10 +216,11 @@ fn Plane::probe(self : Plane, ws : String, station : String, port : Int, told : 
   self.tunnel(ws,station,port,0,-1L,Some(told),now,secs)
 }
 
-fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local : Int, tcp : Int64, told : Option[(Bool,String) -> Unit], now : Int64, secs : Int64) -> Unit {
+fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local : Int, tcp : Int64, told : Option[(Bool,String) -> Unit], now : Int64, secs : Int64, greet : Bool = false) -> Unit {
   let store=self.client.store
   let refuse=fn(why : String) -> Unit {
     match told { Some(t) => t(false,why); None => () }
+    if greet { let _=self.issue(shell_op("tcp.write",id_arg(tcp),Some(("no "+why+"\n").to_bytes()))) }
     if tcp>=0L { let _=self.issue(shell_op("tcp.close",id_arg(tcp),None)) }
   }
   let peer=match eligible(store,ws,station,secs) { Some(p) => p; None => { refuse("station has no current admitted peer"); return } }
@@ -223,12 +228,13 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
   let ips : Array[String]=[]
   match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
   let relays=match store.state { Some(st) => st.relay_urls; None => [] }
-  let t=Tunnel::{peer:station,workspace:ws,port:port,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false}
+  let t=Tunnel::{peer:station,workspace:ws,port:port,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet}
   self.fwd_issue(Tunneling(t),mesh_door::direct_iroh_connect(self.net.endpoint,station,station_mesh::PEER_HTTP_ALPN,[],relays,ips=ips))
 }
 
 fn Plane::end_tunnel(self : Plane, t : Tunnel, why : String) -> Unit {
   match t.told { Some(told) => { t.told=None; told(why=="",why) }; None => () }
+  if t.greet && why!="" { let _=self.issue(shell_op("tcp.write",id_arg(t.tcp),Some(("no "+why+"\n").to_bytes()))) }
   if t.tcp>=0L { let _=self.issue(shell_op("tcp.close",id_arg(t.tcp),None)) }
   if t.conn>=0L { let _=self.issue(mesh_door::direct_conn_close(t.conn,0,"forward done")) }
   if t.tcp>=0L { self.forward_ended(t.local,why) }
@@ -247,8 +253,8 @@ fn Plane::forward_ended(self : Plane, local : Int, why : String) -> Unit {
 }
 
 // Carries a connection's bytes both ways, `carry` (what came on the stream past its head) written first.
-fn Plane::pump(self : Plane, tcp : Int64, stream : Int64, conn : Int64, local : Int, carry : Bytes) -> Unit {
-  let p=Pump::{tcp:tcp,stream:stream,conn:conn,local:local,up:false,down:false,failed:""}
+fn Plane::pump(self : Plane, tcp : Int64, stream : Int64, conn : Int64, local : Int, carry : Bytes, served : Bool = false) -> Unit {
+  let p=Pump::{tcp:tcp,stream:stream,conn:conn,local:local,served:served,up:false,down:false,failed:""}
   self.fwd_issue(UpRead(p),shell_op("tcp.read",id_arg(tcp),None))
   if carry.length()>0 { self.fwd_issue(DownWrite(p),shell_op("tcp.write",id_arg(tcp),Some(carry))) } else { self.fwd_issue(DownRead(p),mesh_door::direct_istream_read(stream)) }
 }
@@ -289,7 +295,9 @@ fn Plane::pumped(self : Plane, call : ForwardCall, d : host_shim::ShellDone) -> 
 fn Plane::pump_over(self : Plane, p : Pump) -> Unit {
   if !p.up || !p.down { return }
   let _=self.issue(shell_op("tcp.close",id_arg(p.tcp),None))
-  let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done"))
+  // (closing the connection at once could drop what its stream finished with, not read there yet: the station
+  // that opened it closes it once it read the end)
+  if p.served { self.fwd_issue(Drained(p.conn),shell_op("conn.closed",id_arg(p.conn),None)) } else { let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done")) }
   if p.local!=0 { self.forward_ended(p.local,"") }
 }
 
@@ -337,6 +345,7 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       self.fwd_issue(Accepting(local),shell_op("tcp.accept",id_arg(f.listener),None))
     }
     Tunneling(t) => self.tunnel_step(t,d,handle,now),
+    Drained(conn) => { let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
     Serving(s) => self.served_step(s,d,handle,secs),
     other => self.pumped(other,d),
   }
@@ -376,6 +385,7 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
             return
           }
           if t.tcp<0L { self.end_tunnel(t,""); return }
+          if t.greet { let _=self.issue(shell_op("tcp.write",id_arg(t.tcp),Some("ok\n".to_bytes()))) }
           self.pump(t.tcp,t.stream,t.conn,t.local,t.frame.body())
         }
       }
@@ -406,6 +416,7 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       let port=station_common::json_int_field(head,"port").unwrap_or(0)
       if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
       if !station_common::json_bool_field(head,"tcp").unwrap_or(false) || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
+      match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
         s.stage=SEnd
         self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,head_line(status_line(200))))
@@ -420,9 +431,23 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       s.stage=SAnswer
       self.fwd_issue(Serving(s),mesh_door::direct_istream_write(s.stream,head_line(status_line(200))))
     }
-    SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body())
+    SAnswer => self.pump(s.tcp,s.stream,s.conn,0,s.frame.body(),served=true)
     _ => ()
   }
+}
+
+// Why a port here is none another station's programs reach (peer-http.ts): the station's own (its doors would carry
+// the request on to a third), or one it forwards from another station.
+fn Plane::reserved(self : Plane, port : Int) -> Option[String] {
+  let own=self.own.copy()
+  own.push(self.inbox.gate.load())
+  reserved_port(port,own,self.forwards.by_local.contains(port))
+}
+
+fn reserved_port(port : Int, own : Array[Int], forwarded : Bool) -> Option[String] {
+  if own.contains(port) { return Some("port "+port.to_string()+" is the station's own there, not a service's") }
+  if forwarded { return Some("port "+port.to_string()+" there is a port that station forwards from another (peer_forward), not a service's: reach that one directly") }
+  None
 }
 
 fn Plane::refuse_served(self : Plane, s : Served, status : Int, why : String) -> Unit {

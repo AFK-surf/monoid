@@ -1,12 +1,12 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
+import "host_upkeep"
+import "host_vault"
 
-// MCP calls of the agents' door whose result another actor gives later (search) are waited for here, off the
-// sessions actor, by a fixed set of threads. Past what they can hold a call is refused at once, never queued
-// without end and never a thread of its own.
-
-let WAITERS : Int = 4
-let WAITING_MOST : Int = 16
+// MCP calls of the agents' door that block (an answer another actor gives later, a station looked up, a grant's
+// command) are done here, off the sessions actor, by a fixed set of threads. Past what a pool holds a call is
+// refused at once, never queued without end and never a thread of its own.
 
 struct Wait {
   pending : Channel[Result[String,String]]
@@ -15,40 +15,80 @@ struct Wait {
   done : host_http::Pending
 }
 
-struct WaitPool {
-  queue : Channel[Wait]
-  held : AtomicInt
+// workspace_limit, skill_read: the station named looked up first.
+struct StationTool {
+  name : String
+  data : String
+  assets : String
+  session : String
+  workspace : Option[String]
+  plane : Option[host_mesh::PlaneInbox]
+  upkeep : Option[host_upkeep::UpkeepHandle]
+  id : String
+  args : String
+  done : host_http::Pending
 }
 
-fn WaitPool::new() -> WaitPool { WaitPool::{queue:Channel::new(WAITING_MOST),held:AtomicInt::new(0)} }
+enum Job {
+  Waited(Wait)
+  Tool(StationTool)
+  Grant(GrantJob)
+}
 
-fn WaitPool::start(self : WaitPool, s : Scope) -> Unit {
-  for _ in 0..<WAITERS {
+struct WaitPool {
+  queue : Channel[Job]
+  held : AtomicInt
+  threads : Int
+  most : Int
+}
+
+// `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
+
+fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns]) -> Unit {
+  for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
     spawn(s,fn() -> Unit {
       while true {
         match queue.recv() {
           None => break
-          Some(job) => {
+          Some(Waited(job)) => {
             let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
-            let body = match found { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-            let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(job.id) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-            let _ = job.done.send(reply(200,rpc.to_json()))
-            let _ = held.fetch_add(-1)
+            answer(job.id,found,job.done)
           }
+          Some(Tool(call)) => answer(call.id,call.run(w),call.done)
+          Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
         }
+        let _ = held.fetch_add(-1)
       }
     })
   }
 }
 
 // Whether `job` was taken: false when as many are held as the pool takes.
-fn WaitPool::submit(self : WaitPool, job : Wait) -> Bool {
-  if self.held.fetch_add(1) >= WAITING_MOST { let _ = self.held.fetch_add(-1); return false }
+fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
   if self.queue.send(job) { return true }
   let _ = self.held.fetch_add(-1)
   false
 }
 
 fn WaitPool::stop(self : WaitPool) -> Unit { self.queue.close() }
+
+// The tool's text as its JSON-RPC answer.
+fn answer(rid : String, value : Result[String,String], done : host_http::Pending) -> Unit {
+  let body = match value { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+  let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+  let _ = done.send(reply(200,rpc.to_json()))
+}
+
+fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
+  let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let home = home_workspace(w,self.data)
+  let station = workspace_station(self.plane,self.workspace,field(params,"station"))?
+  if self.name == "skill_read" {
+    return if station == "" { local_skill(w,self.data,self.assets,home,self.workspace,params) } else { Err("remote skill reader unavailable") }
+  }
+  match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
+}

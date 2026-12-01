@@ -35,7 +35,7 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
   post_state(w,db,owner,session,args,true)
 }
 
-fn close_card(w : World, db : sql_db::Db, thread : String, body : String) -> host_http::Reply {
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String) -> host_http::Reply {
   let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return reply(400,"invalid thread") }
   let args = match ChooseCard::from_json(body) { Ok(j) => j; Err(e) => return reply(400,e) }
   let n = sql_db::int64_to_json(args.n)
@@ -48,8 +48,9 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String) -> hos
     if t.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2",[id,n])?.is_none() { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(clock_now_ms(w))
     let author = sql_db::row_val(row,"author")
-    let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,'local',?3)",[id,n,now])?
-    let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,'local',?5,?6)",[id,n,author,sql_db::row_val(row,"ts"),chosen,now])?
+    let who = base_codec::json_str(viewer)
+    let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)",[id,n,now,who])?
+    let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)",[id,n,author,sql_db::row_val(row,"ts"),chosen,now,who])?
     let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')",[chosen,author,id,n])?
     Ok(())
   })
