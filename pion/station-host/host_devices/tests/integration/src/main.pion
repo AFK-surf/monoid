@@ -404,6 +404,7 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
   )
 
   let token = host_runtime::CancelToken::new()
+  let mut stop_start = 0L
   scope(w, fn(s : Scope) -> Unit {
     let echo_port = start_echo_server(w, s, token)
     let svc = match host_devices::DevicesService::start(
@@ -437,8 +438,8 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
     debug_assert(tcp_read(w, c2, 512).starts_with("FAIL"), "wrong session pgid rejected")
     tcp_close(w, c2)
 
-    // Item 2 (R4): Shutdown race test — fire concurrent door connections while stopping actor; scope must join in <1s!
-    let stop_start = clock_now_ms(w)
+    // Item 2 (R5): Shutdown race test — fire concurrent door connections while stopping actor;
+    // elapsed join time is asserted OUTSIDE `scope(...)` so ALL worker joins are measured!
     for _ in 0..<8 {
       spawn(s, fn() -> Unit {
         let rc = tcp_connect(w, "127.0.0.1", door_ok)
@@ -448,9 +449,10 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
         }
       })
     }
+    stop_start = clock_now_ms(w)
     svc.stop()
-    debug_assert(clock_now_ms(w) - stop_start < 1000L, "shutdown during concurrent admission must not deadlock")
   })
+  debug_assert(clock_now_ms(w) - stop_start < 1000L, "scope join during concurrent admission must finish in <1s")
   store.close()
   cleanup_db(w, db)
   io_println(w, "PASS 2: fail-closed door + exact address-family 4-tuple jobs(session_key, pgid) gating")

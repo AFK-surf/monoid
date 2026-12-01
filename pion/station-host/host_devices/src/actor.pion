@@ -520,13 +520,14 @@ fn run_devices_actor(
       }
       if stop { break }
     }
-    // Close mailbox & drain all queued requests with Err("shutting down") BEFORE joining workers,
-    // preventing listener/door workers from deadlocking on `reply.recv()` during shutdown.
+    // Close mailbox & drain EVERY remaining command directly from the underlying channel via `try_recv()`
+    // BEFORE joining workers, preventing listener/door workers from deadlocking on `reply.recv()`.
     mailbox.stop()
     while true {
-      match mailbox.receive() {
-        None => break
-        Some(cmd) => reject_command(w, cmd, "devices actor shutting down")
+      match mailbox.try_recv() {
+        Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down")
+        Ok(None) => break
+        Err(_) => break
       }
     }
     for k in phones.keys() {

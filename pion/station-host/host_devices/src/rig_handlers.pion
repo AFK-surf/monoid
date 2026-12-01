@@ -23,7 +23,8 @@ fn handle_reload_rig_grants(
     None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
     Some(r) => r
   }
-  // 1. P0: Load authoritative latest personal lock chain keyed by `rig.person` (genesis).
+  // Pass 1: Load authoritative genesis-keyed chain AND advance ALL chains carried by granted rows FIRST,
+  // eliminating any SQLite row-order dependency (e.g. legacy Node DB where row 1 has chain2 and row 2 has chain3).
   let mut auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
     Err(e) => {
       rig.held = true
@@ -41,14 +42,45 @@ fn handle_reload_rig_grants(
     }
     Ok(rs) => rs
   }
-  // 2. Re-verify persisted owner-signed grants using the authoritative genesis-keyed chain AND persisted `last_used_at_secs`.
-  //    On corrupt/forged/forked data, keep `rig.held = true` without dropping already-verified valid grants.
-  //    Grants whose signer was removed (`device.remove`) or that idle-expired are excluded before unholding.
   let mut verify_err = ""
   for r in rows {
-    if r.rig != rig.rig_id {
-      continue
+    if r.rig != rig.rig_id { continue }
+    match r.chain {
+      Some(c_json) => {
+        let cj = base_codec::json_stringify(c_json)
+        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
+          Ok(vc) => auth_keys = vc.keys
+          Err(e) => {
+            if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + r.id + ": " + e }
+          }
+        }
+      }
+      None => ()
     }
+  }
+  if verify_err.length() > 0 {
+    rig.held = true
+    rig.rev = rig.rev + 1L
+    let _ = reply.send(Err(verify_err))
+    return
+  }
+  // Pass 2: Verify every granted row against the FINAL authoritative `auth_keys` + persisted `last_used_at_secs`,
+  // building a fresh grant map and replacing `rig.verified_grants` atomically on success.
+  let rebuilt = RigState::new(rig.rig_id, rig.workspace, rig.owner, rig.person, rig.mode, rig.held)
+  for did in rig.devices.keys() {
+    match rig.devices.get(did) {
+      Some(d) => rebuilt.devices.set(did, d)
+      None => ()
+    }
+  }
+  for rid in rig.revoked_grants.keys() {
+    match rig.revoked_grants.get(rid) {
+      Some(exp) => rebuilt.revoked_grants.set(rid, exp)
+      None => ()
+    }
+  }
+  for r in rows {
+    if r.rig != rig.rig_id { continue }
     let s_json = match r.signed {
       Some(v) => v
       None => {
@@ -63,19 +95,6 @@ fn handle_reload_rig_grants(
         continue
       }
     }
-    match r.chain {
-      Some(c_json) => {
-        let cj = base_codec::json_stringify(c_json)
-        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
-          Ok(vc) => auth_keys = vc.keys
-          Err(e) => {
-            if verify_err.length() == 0 { verify_err = "stored chain verify failed for " + r.id + ": " + e }
-            continue
-          }
-        }
-      }
-      None => ()
-    }
     let last_used_secs = match store.load_rig_grant_last_used(r.id) {
       Ok(Some(ts)) => ts
       Ok(None) => r.at
@@ -85,7 +104,7 @@ fn handle_reload_rig_grants(
       }
     }
     let st = r.station.unwrap_or(sg.body.station)
-    match rig.apply_signed_grant_with_keys(st, sg, auth_keys, last_used_secs, now_secs) {
+    match rebuilt.apply_signed_grant_with_keys(st, sg, auth_keys, last_used_secs, now_secs) {
       Ok(_) => ()
       Err(e) => {
         if !is_skippable_reload_grant_err(e) && verify_err.length() == 0 {
@@ -99,6 +118,14 @@ fn handle_reload_rig_grants(
     rig.rev = rig.rev + 1L
     let _ = reply.send(Err(verify_err))
     return
+  }
+  let old_keys = rig.verified_grants.keys()
+  for ok_id in old_keys { let _ = rig.verified_grants.remove(ok_id) }
+  for nk_id in rebuilt.verified_grants.keys() {
+    match rebuilt.verified_grants.get(nk_id) {
+      Some(vg) => rig.verified_grants.set(nk_id, vg)
+      None => ()
+    }
   }
   rig.held = false
   rig.rev = rig.rev + 1L
@@ -181,8 +208,43 @@ fn handle_decide_station_use(
     return
   }
   let mut chain_val : Option[base_codec::Json] = None
+  // P0: Once pending request & rig are validated, advance any carried chain through the single authoritative
+  // genesis-keyed store FIRST (before decoding/checking signed_grant or request_id) so a valid `device.remove`
+  // chain update is NEVER lost even if the accompanying grant is invalid or rejected.
+  let mut auth_keys : Array[String] = []
+  match rigs.get(existing.rig) {
+    Some(rig) => {
+      match dec.chain_json {
+        Some(cj) => {
+          match base_codec::json_parse(cj) {
+            base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
+            base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
+          }
+          match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
+            Ok(vc) => auth_keys = vc.keys
+            Err(e) => { let _ = reply.send(Err(e)); return }
+          }
+        }
+        None => {
+          if dec.approve {
+            match store.load_verified_person_chain(rig.person, rig.owner) {
+              Ok(Some(vc)) => auth_keys = vc.keys
+              Ok(None) => ()
+              Err(e) => { let _ = reply.send(Err(e)); return }
+            }
+          }
+        }
+      }
+    }
+    None => {
+      if dec.approve {
+        let _ = reply.send(Err("unknown rig: " + existing.rig))
+        return
+      }
+    }
+  }
   if dec.approve {
-    // P0: MUST verify owner's cryptographic signature + personal lock chain before authorizing!
+    // P0: MUST verify owner's cryptographic signature against the authoritative chain keys before authorizing!
     let sg_json = match dec.signed_grant {
       Some(s) => s
       None => { let _ = reply.send(Err("rig approval requires owner-signed grant")); return }
@@ -198,26 +260,6 @@ fn handle_decide_station_use(
     let rig = match rigs.get(existing.rig) {
       Some(r) => r
       None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
-    }
-    // P0: Advance authoritative genesis-keyed chain FIRST (durably persisted even if grant verify fails!).
-    let auth_keys : Array[String] = match dec.chain_json {
-      Some(cj) => {
-        match base_codec::json_parse(cj) {
-          base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
-          base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
-        }
-        match store.advance_person_chain(rig.person, rig.owner, cj, now_secs) {
-          Ok(vc) => vc.keys
-          Err(e) => { let _ = reply.send(Err(e)); return }
-        }
-      }
-      None => {
-        match store.load_verified_person_chain(rig.person, rig.owner) {
-          Ok(Some(vc)) => vc.keys
-          Ok(None) => []
-          Err(e) => { let _ = reply.send(Err(e)); return }
-        }
-      }
     }
     let peer_station = existing.station.unwrap_or(sg.body.station)
     match rig.apply_signed_grant(peer_station, sg, auth_keys, now_secs) {

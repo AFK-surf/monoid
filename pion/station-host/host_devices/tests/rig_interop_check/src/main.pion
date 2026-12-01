@@ -279,5 +279,48 @@ fn main(w : World) -> Unit {
     svc3.stop()
   })
 
+  // 8. P0 Two-pass reload regression (legacy Node DB migration with NO initial `rig_person_chains` row):
+  //    Row 1 = device B (`chain2`), Row 2 = device A (`chain3` removing B).
+  //    Pass 1 must advance to `chain3` BEFORE Pass 2 verifies Row 1 -> Row 1 (B) excluded, Row 2 (A) active!
+  let db_mig = dir + "/legacy_mig.db"
+  let st_mig = match host_devices::DevicesStore::open(db_mig, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  st_mig.close()
+  let raw_mig = match sqlite_ffi::Db::open(db_mig, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_mig"); return }
+  }
+  let row1_b = "{\"id\":\"" + grant_b.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-b\",\"chat\":\"CHAT/2\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig_id + "\",\"owner\":\"" + owner_sub + "\",\"reason\":\"b\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"status\":\"granted\",\"at\":" + (now_secs - 10L).to_string() + ",\"exp\":" + (now_secs + 3600L).to_string() + ",\"device\":\"" + dev_id + "\",\"signed\":" + grant_b_str + ",\"chain\":" + chain2 + "}"
+  debug_assert(raw_mig.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_b.body.request + "','" + ws + "','sess-b','" + rig_id + "','" + owner_sub + "','granted','" + row1_b + "');").is_ok(), "ins row1_b")
+  debug_assert(raw_mig.exec(ins).is_ok(), "ins row2_a")
+  let _ = raw_mig.close()
+  let tok4 = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc4 = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_mig, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok4,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc4: " + e); return }
+    }
+    debug_assert(svc4.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "reg svc4")
+    debug_assert(svc4.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach svc4")
+    debug_assert(svc4.reload_rig_grants(rig_id).is_ok(), "two-pass reload on legacy DB")
+    let rj4 = match svc4.get_rigs(ws) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(rj4.contains("\"held\":false") && !rj4.contains(grant_b.body.request) && rj4.contains(grant_a.body.request), "row 1 (removed B) excluded, row 2 (A) active")
+    match svc4.prepare_rig_tunnel(ws, rig_id, station_id, "sess-b", dev_id) {
+      Err(e) => debug_assert(e.status == 403, "row 1 B denied 403")
+      Ok(_) => debug_assert(false, "row 1 B MUST be denied")
+    }
+    svc4.stop()
+  })
+
   io_println(w, "PASS: Node<->Pion real lock chain & SignedRigGrant interop")
 }
