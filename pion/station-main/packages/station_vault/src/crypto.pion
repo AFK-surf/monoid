@@ -21,7 +21,18 @@ pub let TAG_GRANT : String = "stillfail-vault-grant/1"
 let MAX_SAFE_INT_DOUBLE : Double = 9007199254740991.0
 
 fn is_lower_hex_exact(s : String, n : Int) -> Bool {
-  station_common::is_lower_hex_len(s, n)
+  if s.length() != n {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 fn is_b64url_chars(s : String) -> Bool {

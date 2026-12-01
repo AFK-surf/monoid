@@ -1029,6 +1029,12 @@ pub fn dispatch_live_accounts_op(
       hooks_notify_overview(hooks, "profiles")
       return Some(Ok(q))
     }
+    if kind == "subscription" && rt == "kiro" {
+      let q = make_quota_json("unsupported", [], Some(station_ops::tr(ops_lang, "station.quota.kiroUnsupported")), now_ms)
+      let _ = (accounts_store.save_quota)(id, q, now_ms)
+      hooks_notify_overview(hooks, "profiles")
+      return Some(Ok(q))
+    }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
       None => return Some(Err(err_not_implemented(op)))

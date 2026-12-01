@@ -576,7 +576,19 @@ pub fn override_to_json(m : OverrideMeta) -> base_codec::Json {
 }
 
 fn is_hex_commit(s : String) -> Bool {
-  s.length() >= 7 && s.length() <= 40 && station_common::is_lower_hex_len(cli_ascii_lower(s), -1)
+  if s.length() < 7 || s.length() > 40 {
+    return false
+  }
+  let low = cli_ascii_lower(s)
+  let mut i = 0
+  while i < low.length() {
+    let c = low.code_unit_at(i) & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 pub fn parse_wait_spec(spec : String) -> Result[WaitCondition, String] {

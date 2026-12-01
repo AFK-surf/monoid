@@ -47,7 +47,19 @@ struct WtGenCandidate {
 }
 
 fn wt_is_hex_lower_slice(s : String, start : Int, len : Int) -> Bool {
-  start >= 0 && start + len <= s.length() && station_common::is_lower_hex_len(s.slice(start, start + len), len)
+  if start < 0 || start + len > s.length() {
+    return false
+  }
+  let mut i = 0
+  while i < len {
+    let c = s.code_unit_at(start + i) & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 fn wt_is_hex40(s : String) -> Bool {
@@ -605,11 +617,22 @@ fn wt_check_post_checkout_hook(
 fn wt_split_nul_strings(raw : Bytes) -> Array[String] {
   let out : Array[String] = []
   let mut start = 0
-  for i in 0..<(raw.length() + 1) {
-    if i == raw.length() || (raw[i].to_int() & 0xFF) == 0 {
-      if i > start { out.push(station_common::slice_bytes_str(raw, start, i)) }
+  let n = raw.length()
+  let mut i = 0
+  while i <= n {
+    if i == n || (raw[i].to_int() & 0xFF) == 0 {
+      if i > start {
+        let sb = StringBuilder::new()
+        let mut k = start
+        while k < i {
+          sb.write_byte(raw[k])
+          k = k + 1
+        }
+        out.push(sb.to_string())
+      }
       start = i + 1
     }
+    i = i + 1
   }
   out
 }

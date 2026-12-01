@@ -296,8 +296,6 @@ pub struct RemoteManager {
   pub mirror_keys : Array[String]
   pub job_to_task : Map[String, String]
   pub adopted_log_paths : Map[String, String]
-  pub upload_epochs : Map[String, Int64]
-  pub json_upload_epochs : Map[String, Int64]
   pub pending_db_reconcile : Map[String, Bool]
   pub mut can_start : Option[(String, String, String) -> Bool]
   mut tombstone_seq : Int64
@@ -330,8 +328,6 @@ pub fn RemoteManager::new(
     mirror_keys: [],
     job_to_task: Map::new(),
     adopted_log_paths: Map::new(),
-    upload_epochs: Map::new(),
-    json_upload_epochs: Map::new(),
     pending_db_reconcile: Map::new(),
     can_start: None,
     tombstone_seq: 0.to_int64(),
