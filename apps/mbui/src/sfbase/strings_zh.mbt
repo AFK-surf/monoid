@@ -2935,6 +2935,7 @@ let zh : Map[String, String] = {
   "web-pages.profiles.manage.allStations": "全部 station",
   "web-pages.profiles.manage.allStatus": "全部状态",
   "web-pages.profiles.manage.allTypes": "全部类型",
+  "web-pages.profiles.manage.groupByProvider": "按服务商分组",
   "web-pages.profiles.manage.delete": "删除",
   "web-pages.profiles.manage.deleteBody": "将永久删除以下账号（共 {n} 个）：{list}。此操作不可撤销。",
   "web-pages.profiles.manage.deleteBody.one": "将永久删除以下账号（共 1 个）：{list}。此操作不可撤销。",
