@@ -80,3 +80,26 @@ fn deliver_job_notice_to_session(
   }
   true
 }
+
+fn chat_post_receipt(internal : Bool, address : String, tid : Int64, n : Int64, ts : String, session : String, kind : Option[String], args : base_codec::Json) -> String {
+  if !internal {
+    let fields = [
+      ("thread", base_codec::json_int64(tid)),
+      ("n", base_codec::json_int64(n)),
+      ("ts", base_codec::json_str(ts)),
+      ("session", base_codec::json_str(session)),
+    ]
+    match kind {
+      Some(state) => fields.push(("declared", base_codec::json_str(state)))
+      None => ()
+    }
+    return base_codec::json_stringify(base_codec::json_obj(fields))
+  }
+  let state = match kind {
+    None => return "Posted to " + address + "."
+    Some("waiting") if station_common::json_bool_field(args, "watch") == Some(true) => "waiting on your watch: its notices, its end or a message bring you back"
+    Some("waiting") => "waiting: you are asked again in " + station_common::json_int64_field(args, "seconds").unwrap_or(0L).to_string() + " seconds unless something brings you back first"
+    Some(name) => name
+  }
+  "Posted to " + address + ", and recorded state " + state + "."
+}

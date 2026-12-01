@@ -3028,11 +3028,7 @@ pub fn WholeAgents::build_domain_handlers(
                 }
                 None => ()
               }
-              let place = thread_channel + "/" + thread_ts_val
-              let payload = match kind_opt {
-                Some(kind) => "Posted to " + place + ", and recorded state " + kind + "."
-                None => "Posted to " + place + "."
-              }
+              let payload = chat_post_receipt(is_stillfail_surface, thread_channel + "/" + thread_ts_val, tid, n, posted_ts, session, kind_opt, eff_args)
               match self.record_chat_post(post_turn, st, session, caller_ws, eff_args, posted_ts, parsed_decl) {
                 Err(e) => return station_tools::error_reply(e)
                 Ok(_) => ()
