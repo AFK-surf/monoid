@@ -37,9 +37,11 @@ pub fn menu_drag_button(
         drag.layer = None
         drag.cancel = fn() {  }
         drag.over.set(None)
+        // (let go over an item: it pressed; let go elsewhere: the menu closed. Called off (another finger, something
+        // presented over the menu, the system's cancel): nothing done, what is open left as it is)
         match target {
           Some(v) => v.press() |> ignore
-          None => cancel()
+          None => if d.kind == Up { cancel() }
         }
       }
     }
