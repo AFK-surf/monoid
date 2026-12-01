@@ -1,6 +1,7 @@
 // Session message notifications, admin hooks, peer remote RPCs, and runner shutdown.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "station_api"
 import "station_mesh"
@@ -101,12 +102,12 @@ pub fn WholeSessionsHostBridge::on_admin_http_success(
     return
   }
   let q_idx = raw_path.index_of("?")
-  let path = if q_idx >= 0 { station_connects::str_slice(raw_path, 0, q_idx) } else { raw_path }
+  let path = if q_idx >= 0 { station_common::slice_bytes_str((raw_path).to_bytes(), 0, q_idx) } else { raw_path }
   if path == "/sessions" {
     match base_codec::json_parse(resp_body.to_string()) {
       base_codec::JsonParseResult::Ok(j) => {
-        let skey = sh_json_str(j, "key")
-        let rt = sh_json_str(j, "runtime", "claude")
+        let skey = (match station_common::json_str_field(j, "key") { Some(v) => v, None => "" })
+        let rt = (match station_common::json_str_field(j, "runtime") { Some(v) => v, None => "claude" })
         if skey.length() > 0 {
           self.notify_session_message(ctx, st, skey, rt)
         }
@@ -187,9 +188,9 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
       return Err("peer not admitted for workspace")
     }
     if c_method == "task.prepare" {
-      let sb_top = sh_json_str(c_req, "sandbox")
+      let sb_top = (match station_common::json_str_field(c_req, "sandbox") { Some(v) => v, None => "" })
       let sb_spec = match base_codec::json_get(c_req, "spec") {
-        Some(sp) => sh_json_str(sp, "sandbox")
+        Some(sp) => (match station_common::json_str_field(sp, "sandbox") { Some(v) => v, None => "" })
         None => ""
       }
       if sb_top.length() > 0 || sb_spec.length() > 0 {
@@ -206,8 +207,8 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
     }
     Ok(_) => ()
   }
-  let sess_k = sh_json_str(req, "session")
-  let task_k = sh_json_str(req, "key")
+  let sess_k = (match station_common::json_str_field(req, "session") { Some(v) => v, None => "" })
+  let task_k = (match station_common::json_str_field(req, "key") { Some(v) => v, None => "" })
   let lane_opt = if sess_k.length() > 0 && task_k.length() > 0 {
     Some(ws + "\u{0}" + peer + "\u{0}" + sess_k + "\u{0}" + task_k)
   } else {
@@ -263,8 +264,8 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
       }
     }
     if method == "task.clean" {
-      let clean_sess = sh_json_str(req, "session")
-      let clean_mirror = sh_json_str(req, "mirror")
+      let clean_sess = (match station_common::json_str_field(req, "session") { Some(v) => v, None => "" })
+      let clean_mirror = (match station_common::json_str_field(req, "mirror") { Some(v) => v, None => "" })
       if clean_sess.length() > 0 && clean_mirror.length() > 0 {
         let prefix = ws + "\u{0}" + peer + "\u{0}" + clean_sess + "\u{0}"
         let ukeys = self.remote_uncollected_mirrors.keys()
@@ -300,7 +301,7 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
                 Some(s) => s
                 None => req
               }
-              let dir_name = sh_json_str(spec_j, "dir")
+              let dir_name = (match station_common::json_str_field(spec_j, "dir") { Some(v) => v, None => "" })
               let has_back = match base_codec::json_get(spec_j, "back") {
                 Some(base_codec::Json::Arr(a)) => a.length() > 0
                 _ => false
@@ -324,7 +325,7 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
               }
             }
             let mut resp_json = hr.response
-            if method == "sync.commit" && sh_json_bool(req, "final") {
+            if method == "sync.commit" && (match station_common::json_bool_field(req, "final") { Some(v) => v, None => false }) {
               match resp_json {
                 base_codec::Json::Obj(entries) => {
                   if base_codec::json_get(resp_json, "synced") is None {
@@ -410,198 +411,6 @@ pub fn should_skip_open_turn_sweep(
 /// (replacing an older one), never back to `handover.json`: the sessions are then taken up cold.
 pub fn set_oversized_handover_aside(run_dir : String, claimed_rel : String) -> Result[Unit, Int] {
   station_sys::publish_replace_under_nofollow(run_dir, claimed_rel, "handover.json.oversized")
-}
-
-/// The handed-over idempotent sends (`keptSends`) also stand in their own small file, `<data>/run/kept-sends.json`
-/// (`{"keptSends": [...]}`, `hub.ts` `keptSendsFile`), published before `handover.json`, so a successor that sets
-/// an oversized or unreadable snapshot aside still answers a retried keyed write with its first answer.
-pub let KEPT_SENDS_FILE : String = "kept-sends.json"
-
-/// The most of `kept-sends.json` a successor reads (8 MiB): records are short, and one over is ignored, not loaded.
-pub let KEPT_SENDS_MAX_BYTES : Int64 = 8388608L
-
-/// Publish `kept` (`kept_send_to_json` records) as `<run_dir>/kept-sends.json`: written whole to a temporary file in
-/// `run_dir`, synced, and renamed over it (dirfd-anchored, no symlink followed); nothing to keep removes a stale one.
-pub fn publish_kept_sends_file(run_dir : String, kept : Array[base_codec::Json]) -> Result[Unit, String] {
-  if kept.length() == 0 {
-    return match station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE) {
-      Ok(_) | Err(-2) => Ok(())
-      Err(rc) => Err("failed to remove stale " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
-    }
-  }
-  let raw = base_codec::json_stringify(base_codec::json_obj([("keptSends", base_codec::json_arr(kept))]))
-  match station_sys::write_atomic_under_nofollow(run_dir, KEPT_SENDS_FILE, raw.to_bytes()) {
-    Ok(_) => Ok(())
-    Err(rc) => Err("failed to publish " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
-  }
-}
-
-/// Take up `<run_dir>/kept-sends.json` (read at most `cap` bytes through one `O_NOFOLLOW` open, then removed): its
-/// `keptSends` records, `[]` when there is none. A file over `cap` or not JSON is removed and reported (`Err`);
-/// an I/O error leaves it (`Err`). Run first at takeover, before the snapshot is read, decoded or set aside.
-pub fn take_up_kept_sends_file(run_dir : String, cap : Int64) -> Result[Array[base_codec::Json], String] {
-  let raw = match station_sys::read_file_under_nofollow_capped(run_dir, KEPT_SENDS_FILE, cap) {
-    Ok(b) => b.to_string()
-    Err(-2) => return Ok([])
-    Err(-6) => {
-      let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
-      return Err(KEPT_SENDS_FILE + " over " + cap.to_string() + " bytes; ignored")
-    }
-    Err(rc) => return Err("failed reading " + KEPT_SENDS_FILE + " (" + rc.to_string() + ")")
-  }
-  let _ = station_sys::unlink_under_nofollow(run_dir, KEPT_SENDS_FILE)
-  match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "keptSends") {
-      Some(base_codec::Json::Arr(xs)) => Ok(xs)
-      _ => Err(KEPT_SENDS_FILE + " has no keptSends array; ignored")
-    }
-    base_codec::JsonParseResult::Err(e) => Err(KEPT_SENDS_FILE + " does not parse (" + e + "); ignored")
-  }
-}
-
-/// Restore handed-over `keptSends` records into the admin API's idempotency cache (`keep_sends` keeps an answer
-/// already there, so the file's and the snapshot's copies of one record merge). Returns how many were restored.
-pub fn restore_kept_sends(admin : station_api::AdminApi, records : Array[base_codec::Json]) -> Int {
-  let restored : Array[station_api::KeptSend] = []
-  for ki in 0..<records.length() {
-    match station_whole::kept_send_from_json(records[ki]) {
-      Ok(ks) => restored.push(ks)
-      Err(_) => ()
-    }
-  }
-  if restored.length() > 0 {
-    admin.keep_sends(restored, None)
-  }
-  restored.length()
-}
-
-/// What reading a claimed handover snapshot capped at `cap` bytes came to.
-pub enum ClaimedHandoverRead {
-  Decoded(Result[station_sessions_host::HandoverFile, String])
-  Oversized
-  Gone
-  NotRegular
-  IoError(Int)
-}
-
-/// Read the claimed snapshot `claimed_rel` under `run_dir` (one dirfd-anchored `O_NOFOLLOW` open, `fstat` `S_ISREG`
-/// and `<= cap`, `pread` on the same fd) and decode it.
-pub fn read_claimed_handover(run_dir : String, claimed_rel : String, cap : Int64) -> ClaimedHandoverRead {
-  match station_sys::read_file_under_nofollow_capped(run_dir, claimed_rel, cap) {
-    Ok(raw_bytes) => ClaimedHandoverRead::Decoded(station_sessions_host::decode_handover_json(raw_bytes.to_string()))
-    Err(-2) => ClaimedHandoverRead::Gone
-    Err(-5) => ClaimedHandoverRead::NotRegular
-    Err(-6) => ClaimedHandoverRead::Oversized
-    Err(rc) => ClaimedHandoverRead::IoError(rc)
-  }
-}
-
-/// Pure helper for Codex per-thread batch routing (Astra P1-4):
-/// - Returns `Ok(true)` iff at least one thread batch matched AND every matched `post_routed` returned `true`.
-/// - Returns `Ok(false)` when no thread batch matched.
-/// - Returns `Err("routed thread batch delivery failed")` if ANY matched `post_routed` returned `false`.
-pub fn dispatch_codex_thread_batches(
-  threads : Array[base_codec::Json],
-  route_fn : (String, Int) -> Option[Bool],
-) -> Result[Bool, String] {
-  let mut routed_any = false
-  let mut failed = false
-  for ti in 0..<threads.length() {
-    let th = threads[ti]
-    match base_codec::json_get(th, "batch") {
-      Some(base_codec::Json::Num(bn, _)) => {
-        let th_id = sh_json_str(th, "thread")
-        match route_fn(th_id, bn.to_int()) {
-          Some(true) => routed_any = true
-          Some(false) => failed = true
-          None => ()
-        }
-      }
-      _ => ()
-    }
-  }
-  if failed {
-    return Err("routed thread batch delivery failed")
-  }
-  Ok(routed_any)
-}
-
-/// Exact per-target OS birth-time verification (Astra P1-2):
-/// - Rejects `target_pid <= 1`, `target_pid == self_pid`, or `target_pid == self_pgid`.
-/// - Fail-closed when `recorded_os_start_ms` is `None` or current OS start time is unreadable.
-/// - Requires EXACT equality (`cur_ms == rec_ms`), with ZERO 60s slack window!
-pub fn pid_matches_exact_os_start(
-  target_pid : Int,
-  recorded_os_start_ms : Option[Int64],
-  self_pid : Int,
-  self_pgid : Int,
-  kill_probe_fn : (Int) -> Int,
-  start_time_fn : (Int) -> Option[Int64],
-) -> Bool {
-  if target_pid <= 1 || target_pid == self_pid || (self_pgid > 1 && target_pid == self_pgid) {
-    return false
-  }
-  let rec_ms = match recorded_os_start_ms {
-    Some(t) if t > 0L => t
-    _ => return false
-  }
-  if kill_probe_fn(target_pid) != 0 {
-    return false
-  }
-  match start_time_fn(target_pid) {
-    Some(actual_ms) => actual_ms == rec_ms
-    None => false
-  }
-}
-
-/// Matches Node `runner.ts::liveRunner` (`STARTED_SLACK_MS = 60_000`) plus strict self-PID/PGID guard
-/// (used ONLY for disk runner discovery where only `RunnerInfo.started_at` wall clock is on disk).
-pub fn runner_pid_verified_for_signal(
-  runner_pid : Int,
-  started_at_ms : Int64,
-  self_pid : Int,
-  self_pgid : Int,
-  kill_probe_fn : (Int) -> Int,
-  start_time_fn : (Int) -> Option[Int64],
-) -> Bool {
-  if runner_pid <= 1 || runner_pid == self_pid || (self_pgid > 1 && runner_pid == self_pgid) {
-    return false
-  }
-  if started_at_ms <= 0L {
-    return false
-  }
-  if kill_probe_fn(runner_pid) != 0 {
-    return false
-  }
-  // Fail-closed: missing/unreadable OS birth time MUST return false; enforce two-sided birth window.
-  match start_time_fn(runner_pid) {
-    Some(actual_ms) => actual_ms >= started_at_ms - 5000L && actual_ms <= started_at_ms + 60000L
-    None => false
-  }
-}
-
-/// The OS birth time to keep for a child or group of a runner being taken on: only when that number is alive, is not
-/// this station's own, and was born within the runner record's `started_at` window (`runner_pid_verified_for_signal`);
-/// otherwise `None` (fail-closed: a later stop skips that target), never the birth of whatever holds the number now.
-pub fn verified_adopted_os_start_ms(
-  pid : Int,
-  started_at_ms : Int64,
-  self_pid : Int,
-  self_pgid : Int,
-  kill_probe_fn : (Int) -> Int,
-  start_time_fn : (Int) -> Option[Int64],
-) -> Option[Int64] {
-  if pid <= 1 || pid == self_pid || (self_pgid > 1 && pid == self_pgid) || started_at_ms <= 0L {
-    return None
-  }
-  if kill_probe_fn(pid) != 0 {
-    return None
-  }
-  // One read of the birth: what is checked against the window is what is kept.
-  match start_time_fn(pid) {
-    Some(t) if t >= started_at_ms - 5000L && t <= started_at_ms + 60000L => Some(t)
-    _ => None
-  }
 }
 
 /// Signal a single runner instance safely using per-target EXACT OS birth-time verification (Astra P1-2):

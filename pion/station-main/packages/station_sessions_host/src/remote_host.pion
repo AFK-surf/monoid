@@ -369,53 +369,6 @@ pub fn RemoteHost::pending_written_waiters(self : RemoteHost) -> Int {
   total
 }
 
-/// Track a host-initiated write for `path` (`remote.ts:234` `track`).
-/// Returns a once-only `done()` callback that releases the `asking` barrier and wakes `when_written`.
-pub fn RemoteHost::track_asking(self : RemoteHost, path : String) -> () -> Unit {
-  if path.length() == 0 {
-    return fn() -> Unit { () }
-  }
-  let gen = self.generation
-  let prev = match self.asking_count.get(path) {
-    Some(n) => n
-    None => 0
-  }
-  self.asking_count.set(path, prev + 1)
-  let once = ReplyOnceGuard::{ replied: false }
-  fn() -> Unit {
-    if once.replied {
-      return
-    }
-    once.replied = true
-    if self.generation != gen {
-      return
-    }
-    let drained = match self.asking_count.get(path) {
-      Some(n) => {
-        if n <= 1 {
-          let _ = self.asking_count.remove(path)
-          true
-        } else {
-          self.asking_count.set(path, n - 1)
-          false
-        }
-      }
-      None => true
-    }
-    if drained {
-      match self.asking_waiters.get(path) {
-        Some(waiters) => {
-          let _ = self.asking_waiters.remove(path)
-          for i in 0..<waiters.length() {
-            (waiters[i])(Ok(()))
-          }
-        }
-        None => ()
-      }
-    }
-  }
-}
-
 /// Public async barrier waiter (`remote.ts:247` `written(path)`):
 /// 1. Waits for all host-initiated `asking` writes on `path` to settle.
 /// 2. Then waits for all worker `programWriting` (`writing`/`wrote`) barriers on `path` to drain.
@@ -622,11 +575,6 @@ fn RemoteHost::call_remote(
     return 0
   }
   self.actors.call_raw(REMOTE_KEY, method, args, None, on_done)
-}
-
-/// 4. `close()` (remote call `"close"`)
-pub fn RemoteHost::call_close(self : RemoteHost, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
-  self.call_remote("close", [], on_done)
 }
 
 /// 6. `expire(now)`

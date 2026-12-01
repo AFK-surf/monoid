@@ -123,42 +123,6 @@ pub fn decode_handover_json(raw : String) -> Result[HandoverFile, String] {
   }
 }
 
-pub fn write_handover_file(
-  fs : HandoverFs,
-  data_dir : String,
-  file : HandoverFile,
-) -> Result[String, String] {
-  let run_dir = nodepath::join(fs.sep, [data_dir, "run"])
-  let _ = (fs.mkdir_p)(run_dir)
-  let path = handover_file_path(data_dir, fs.sep)
-  let raw = encode_handover_json(file)
-  match validate_handover_file_size(raw) {
-    Err(e) => return Err(e)
-    Ok(_) => ()
-  }
-  match (fs.write_atomic)(path, raw) {
-    Ok(_) => Ok(path)
-    Err(e) => Err(e)
-  }
-}
-
-pub fn read_handover_file(
-  fs : HandoverFs,
-  data_dir : String,
-) -> Result[Option[HandoverFile], String] {
-  let path = handover_file_path(data_dir, fs.sep)
-  match (fs.read_file)(path) {
-    Err(e) => Err(e)
-    Ok(None) => Ok(None)
-    Ok(Some(raw)) => {
-      match decode_handover_json(raw) {
-        Ok(f) => Ok(Some(f))
-        Err(e) => Err(e)
-      }
-    }
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Legacy `whole-handover.json` / `adopted-runners.db` Safe Migration Helper
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@
 //   `dispatch_fs_event(event_id, kind)` callbacks (supporting `Rename` re-arming & `.zst` fallback).
 
 import "base_codec"
+import "station_common"
 import "station_sys"
 
 pub let LIVE_KEY : String = "#live"
@@ -581,7 +582,7 @@ pub fn LiveHost::handle_tell(self : LiveHost, f : String, args : Array[base_code
     } else {
       false
     }
-    let is_timeline = match j_opt_str(raw_msg, "type") {
+    let is_timeline = match station_common::json_str_field(raw_msg, "type") {
       Some(t) => t == "timeline"
       None => false
     }

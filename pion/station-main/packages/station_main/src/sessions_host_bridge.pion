@@ -1,6 +1,7 @@
 // `SessionsHostPhase`, `CodexSharedHost`, and `WholeSessionsHostBridge` state & status.
 
 import "base_codec"
+import "station_common"
 import "nodepath"
 import "station_jobs"
 import "station_pool"
@@ -103,7 +104,7 @@ pub fn CodexSharedHost::apply_thread_events(
 ) -> Unit {
   for ti in 0..<threads.length() {
     let th = threads[ti]
-    let tid = sh_json_str(th, "thread")
+    let tid = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
     if tid.length() == 0 {
       continue
     }
@@ -125,10 +126,10 @@ pub fn CodexSharedHost::apply_thread_events(
     }
     for ei in 0..<events.length() {
       let ev = events[ei]
-      let typ = sh_json_str(ev, "type")
+      let typ = (match station_common::json_str_field(ev, "type") { Some(v) => v, None => "" })
       if typ == "turnStarted" {
         entry.busy = true
-        let rtid = sh_json_str(ev, "turnId")
+        let rtid = (match station_common::json_str_field(ev, "turnId") { Some(v) => v, None => "" })
         if rtid.length() > 0 {
           entry.runtime_turn_id = Some(rtid)
         }
@@ -169,7 +170,7 @@ pub fn CodexSharedHost::route_thread_batches(
     let th = threads[ti]
     match base_codec::json_get(th, "batch") {
       Some(base_codec::Json::Num(bn, _)) => {
-        let tid = sh_json_str(th, "thread")
+        let tid = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
         match self.threads.get(tid) {
           Some(entry) if !entry.disposed => {
             if route_fn(tid, bn.to_int(), entry) {
@@ -427,7 +428,7 @@ struct PendingJobExit {
   ran_ms : Int64
 }
 
-/// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `ProcessWorkerTransport`,
+/// Encapsulates the mounted `station_sessions_host::SessionsHostBundle`, `InProcessSessionsTransport`,
 /// `LiveFsWatchHub`, async startup/handover state machine, bulk-pool hooks, and active tables.
 pub struct WholeSessionsHostBridge {
   pub enabled : Bool
@@ -472,7 +473,6 @@ pub struct WholeSessionsHostBridge {
   mut ho_encoded_json : Option[String]
   mut ho_failed_err : Option[String]
   mut ho_deadline_ms : Int64
-  mut ho_worker_exited_confirmed : Bool
   // Active runtime tables
   actors_by_key : Map[String, station_sessions_host::ActorShell]
   mcp_state_writes_by_conn : Map[Int, PendingMcpStateWrite]
@@ -582,7 +582,6 @@ pub fn WholeSessionsHostBridge::new(
     ho_encoded_json: None,
     ho_failed_err: None,
     ho_deadline_ms: 0L,
-    ho_worker_exited_confirmed: false,
     actors_by_key: Map::new(),
     mcp_state_writes_by_conn: Map::new(),
     job_procs_by_ev: Map::new(),
@@ -728,4 +727,118 @@ pub fn WholeSessionsHostBridge::status_json(self : WholeSessionsHostBridge) -> b
     ("legacyCutOffs", base_codec::json_int(self.legacy_migration_cut_offs)),
     ("kickedCounts", base_codec::json_obj(kick_fields)),
   ])
+}
+
+// ---------------------------------------------------------------------------
+// 4. Async Lifecycle State Machine & `WholeSessionsHostBridge`
+// ---------------------------------------------------------------------------
+
+let SESSIONS_APP_TOK_SHELL : Int = 5390
+
+pub enum SessionsHostPhase {
+  Off
+  AdoptingHandover
+  Ready
+  HandoverDrainingSpawns
+  HandoverCollecting
+  Stopped
+}
+
+/// Tracks an active `/mcp` HTTP connection waiting on `ActorsHost::actor_state_for_turn` (Invariant 6).
+struct PendingMcpStateWrite {
+  conn_id : Int
+  token : Int
+  rpc_id : base_codec::Json
+}
+
+/// Strict state machine for Codex / ACP cold-open protocol handshakes (`initialize` -> `thread/start` | `session/new` -> `ready`).
+/// Error branches transition to `Failed(reason)` (NEVER `Ready`) so late prompts fail fast.
+pub enum HandshakeState {
+  Ready
+  WaitInit
+  WaitOpen
+  WaitReady
+  Failed(String)
+}
+
+struct PendingHandshake {
+  deadline_ms : Int64
+  on_timeout : () -> Unit
+}
+
+/// Tracks an async `stillfail-runner` spawn initiated by `node.open` in `EventDomain::SessionsWorker`.
+/// One `node.open` waiting on the in-flight creation of its profile's shared Codex host, named by its actor and its
+/// positive open call ID so `node.cancelOpen` takes out exactly that open. The opener (the open that spawned) is
+/// listed too: its reply is told by the spawn itself, so `settle_codex_spawning` skips it; a cancel answers it here.
+pub struct CodexSpawnWaiter {
+  actor_key : String
+  call_id : Int
+  opener : Bool
+  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit
+}
+
+struct PendingHostedRunnerSpawn {
+  open_call_id : Int
+  actor_key : String
+  runtime_kind : station_drivers::RuntimeKind
+  runtime_str : String
+  profile_id : String
+  profile_home : String
+  cwd : String
+  model : Option[String]
+  effort : Option[String]
+  runtime_sid : String
+  instructions : String
+  handshake_params_json : Option[String]
+  opening_meta_json : Option[String]
+  rules_dir : Option[String]
+  hermes_home : Option[String]
+  resume_lost : Bool
+  retry_fresh : Option[(String) -> Unit]
+  runners_dir : String
+  runner_id : String
+  child : station_sys::ChildProcess
+  /// The runner's own PID and OS birth time as recorded the moment `proc_spawn` returned it: the only identity a
+  /// `NormalStop` may signal for a spawn that never reported ready (never re-read from its disk record).
+  spawned_pid : Int
+  spawned_os_start_ms : Option[Int64]
+  stdout_buf : StringBuilder
+  deadline_ms : Int64
+  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
+}
+
+/// Verified identity of a live `stillfail-runner` process owned by an actor (for safe handover reuse & stop).
+/// Records exact per-target OS birth timestamps so `NormalStop` and fast reuse never rely on a loose wall-clock window.
+pub struct RegisteredRunnerMeta {
+  pub proc_n : Int
+  pub runner_id : String
+  pub profile_id : String
+  pub runtime : String
+  pub cwd : String
+  pub pid : Int
+  pub runner_pid : Int
+  pub pgid : Int
+  pub started_at_ms : Int64
+  pub runner_os_start_ms : Option[Int64]
+  pub child_os_start_ms : Option[Int64]
+  pub pgid_os_start_ms : Option[Int64]
+  pub socket : String
+  /// This station spawned the runner (`proc_spawn`) and took `runner_os_start_ms` at that moment. A runner taken up
+  /// from disk or a handover (`false`) has no creation-time identity: `NormalStop` asks it to end its own agent
+  /// through its socket (`signal`), never signals a number.
+  pub created_by_self : Bool
+}
+
+/// Per-session thread mounted on a shared profile-scoped `CodexSharedHost` (1:1 with `codex.ts` `CodexSession`).
+pub struct CodexThreadEntry {
+  pub actor_key : String
+  pub actor_instance_id : Int
+  /// Strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the same
+  /// actor always yields a fresh generation so stale events from a closed open never pass the worker's `is_current`.
+  pub generation : Int
+  pub mut thread_id : String
+  pub mut runtime_turn_id : Option[String]
+  pub mut busy : Bool
+  pub mut live : base_codec::Json
+  pub mut disposed : Bool
 }

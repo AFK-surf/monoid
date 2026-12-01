@@ -3459,7 +3459,7 @@ fn complete_async_admin_op(
               st,
               skey,
               station_drivers::GO_ON_AFTER_REFILL,
-              fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () },
+              fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { match r { Err(e) => ctx.log("[sessions-host] quota refill notify_session failed: " + e.message), Ok(_) => () } },
             )
             match st.core.api.hooks.on_session_changed {
               Some(f) => f(skey)

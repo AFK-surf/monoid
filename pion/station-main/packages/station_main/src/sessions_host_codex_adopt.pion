@@ -1,6 +1,7 @@
 // Shared Codex host acquisition, cancellation, quarantine repair, and adoption.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "sql_db"
 import "station_sessions_host"
@@ -622,7 +623,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               Some(rid_key) => {
                 let err_opt : Option[String] = match base_codec::json_get(j, "error") {
                   Some(base_codec::Json::Null) | None => None
-                  Some(ev) => Some(sh_json_str(ev, "message", base_codec::json_stringify(ev)))
+                  Some(ev) => Some((match station_common::json_str_field(ev, "message") { Some(v) => v, None => base_codec::json_stringify(ev) }))
                 }
                 if rid_key == h.init_rpc_id && h.init_rpc_id.length() > 0 {
                   match h.init_state {
@@ -654,14 +655,14 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                           match base_codec::json_get(j, "result") {
                             Some(res) => {
                               match base_codec::json_get(res, "thread") {
-                                Some(t) => assigned_tid = sh_json_str(t, "id")
+                                Some(t) => assigned_tid = (match station_common::json_str_field(t, "id") { Some(v) => v, None => "" })
                                 None => ()
                               }
                               if assigned_tid.length() == 0 {
-                                assigned_tid = sh_json_str(res, "threadId")
+                                assigned_tid = (match station_common::json_str_field(res, "threadId") { Some(v) => v, None => "" })
                               }
                               if assigned_tid.length() == 0 {
-                                assigned_tid = sh_json_str(res, "id")
+                                assigned_tid = (match station_common::json_str_field(res, "id") { Some(v) => v, None => "" })
                               }
                             }
                             None => ()
@@ -682,8 +683,8 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                             None => match base_codec::json_get(j, "result") {
                               Some(res) => {
                                 let rtid = match base_codec::json_get(res, "turn") {
-                                  Some(tv) => sh_json_str(tv, "id")
-                                  None => sh_json_str(res, "turnId")
+                                  Some(tv) => (match station_common::json_str_field(tv, "id") { Some(v) => v, None => "" })
+                                  None => (match station_common::json_str_field(res, "turnId") { Some(v) => v, None => "" })
                                 }
                                 if rtid.length() > 0 {
                                   entry.runtime_turn_id = Some(rtid)
@@ -703,14 +704,14 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               }
               None => {
                 // JSON-RPC notifications: track real Codex runtime `turnId` and `busy` per thread.
-                let method = sh_json_str(j, "method")
+                let method = (match station_common::json_str_field(j, "method") { Some(v) => v, None => "" })
                 if method == "turn/started" || method == "codex/event/task_started" {
                   match base_codec::json_get(j, "params") {
                     Some(pr) => {
-                      let th_id = sh_json_str(pr, "threadId")
+                      let th_id = (match station_common::json_str_field(pr, "threadId") { Some(v) => v, None => "" })
                       let rtid = match base_codec::json_get(pr, "turn") {
-                        Some(tv) => sh_json_str(tv, "id")
-                        None => sh_json_str(pr, "turnId")
+                        Some(tv) => (match station_common::json_str_field(tv, "id") { Some(v) => v, None => "" })
+                        None => (match station_common::json_str_field(pr, "turnId") { Some(v) => v, None => "" })
                       }
                       if th_id.length() > 0 {
                         match h.threads.get(th_id) {
@@ -729,7 +730,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
                 } else if method == "turn/completed" || method == "codex/event/task_complete" {
                   match base_codec::json_get(j, "params") {
                     Some(pr) => {
-                      let th_id = sh_json_str(pr, "threadId")
+                      let th_id = (match station_common::json_str_field(pr, "threadId") { Some(v) => v, None => "" })
                       if th_id.length() > 0 {
                         match h.threads.get(th_id) {
                           Some(entry) => {
@@ -762,7 +763,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
           // in `held` so a `turnEnded` never unpins `turn_from` or moves shared `keep` past its unsettled batch.
           let held = routing.failed.copy()
           for ti in 0..<batch.threads.length() {
-            let tid = sh_json_str(batch.threads[ti], "thread")
+            let tid = (match station_common::json_str_field(batch.threads[ti], "thread") { Some(v) => v, None => "" })
             if tid.length() == 0 || held.contains(tid) {
               continue
             }
@@ -895,16 +896,7 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
     pending_turn_starts: Map::new(),
   }
   host_ref[0] = Some(host)
-  if fresh_init {
-    let init_id = host.alloc_next_id()
-    host.init_rpc_id = init_id.to_string()
-    let init_frame = build_codex_init_frame_with_id(init_id)
-    if !b.agents.post_write(proc.n, init_frame) {
-      let _ = self.active_disposes.remove(proc.n)
-      b.agents.forget(proc.n)
-      return Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex host initialize"))
-    }
-  }
+  // Register host before `post_write` so a synchronous in-process initialize reply finds it.
   if draining {
     self.codex_draining_hosts.set(runner_id, host)
   } else {
@@ -913,5 +905,53 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
   if runner_id.length() > 0 {
     self.claimed_runner_ids.set(runner_id, true)
   }
+  if fresh_init {
+    let init_id = host.alloc_next_id()
+    host.init_rpc_id = init_id.to_string()
+    let init_frame = build_codex_init_frame_with_id(init_id)
+    if !b.agents.post_write(proc.n, init_frame) {
+      if draining {
+        let _ = self.codex_draining_hosts.remove(runner_id)
+      } else {
+        let _ = self.codex_hosts.remove(host_key)
+      }
+      if runner_id.length() > 0 {
+        let _ = self.claimed_runner_ids.remove(runner_id)
+      }
+      let _ = self.active_disposes.remove(proc.n)
+      b.agents.forget(proc.n)
+      return Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex host initialize"))
+    }
+  }
   Ok(host)
+}
+
+/// Pure helper for Codex per-thread batch routing (Astra P1-4):
+/// - Returns `Ok(true)` iff at least one thread batch matched AND every matched `post_routed` returned `true`.
+/// - Returns `Ok(false)` when no thread batch matched.
+/// - Returns `Err("routed thread batch delivery failed")` if ANY matched `post_routed` returned `false`.
+pub fn dispatch_codex_thread_batches(
+  threads : Array[base_codec::Json],
+  route_fn : (String, Int) -> Option[Bool],
+) -> Result[Bool, String] {
+  let mut routed_any = false
+  let mut failed = false
+  for ti in 0..<threads.length() {
+    let th = threads[ti]
+    match base_codec::json_get(th, "batch") {
+      Some(base_codec::Json::Num(bn, _)) => {
+        let th_id = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
+        match route_fn(th_id, bn.to_int()) {
+          Some(true) => routed_any = true
+          Some(false) => failed = true
+          None => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  if failed {
+    return Err("routed thread batch delivery failed")
+  }
+  Ok(routed_any)
 }

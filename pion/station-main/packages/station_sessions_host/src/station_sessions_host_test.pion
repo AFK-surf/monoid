@@ -78,7 +78,8 @@ fn InProcessMemTransport::advance_now(self : InProcessMemTransport, delta_ms : I
 }
 
 fn InProcessMemTransport::inject_raw_stdout(self : InProcessMemTransport, bytes : Bytes) -> Unit {
-  self.inner.inject_raw_stdout(bytes)
+  self.inner.sink.push_bytes(bytes)
+  self.inner.drain_stdout()
 }
 
 fn InProcessMemTransport::as_transport(self : InProcessMemTransport) -> WorkerTransport {
@@ -185,7 +186,6 @@ test "P0: async callback ports keep answering > 0 across async I/O and enforce o
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -240,7 +240,6 @@ test "P1-2 & P2: async StateWriteBusy timed retry, immediate 503 on 30s deadline
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -350,11 +349,10 @@ test "P1-3 & E2E: real reader_sessions ready, db epoch, quiet, and ActorShell.se
   let actor = actors.create_actor("s-sent-parity", "claude", ActorDispatchPorts::noop())
   let _ = actors.post_event("s-sent-parity", base_codec::json_obj([("type", base_codec::json_str("noop"))]), 1)
   let _ = actors.post_routed("s-sent-parity", 1, 99, 1)
-  let _ = actors.post_codex_updated("s-sent-parity", 7)
 
   // Verify `ActorShell.sent == mirror.seen` and `settled() == true` against REAL `reader_sessions`!
-  expect(actor.sent == 4, "runtime + event + routed + codexUpdated = 4 sent")
-  expect(actor.mirror.seen == 4, "real reader_sessions mirror.seen == 4, got " + actor.mirror.seen.to_string())
+  expect(actor.sent == 3, "runtime + event + routed = 3 sent")
+  expect(actor.mirror.seen == 3, "real reader_sessions mirror.seen == 3, got " + actor.mirror.seen.to_string())
   expect(actor.settled(), "actor.settled() == true")
 
   // Real snapshot call
@@ -481,7 +479,6 @@ test "P0 & P2: AgentsHost in_turn serializes async heard + detach, freeze([]) no
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -621,40 +618,17 @@ test "Handover: unified <data>/run/handover.json roundtrip, legacy migration, an
     mkdir_p: fn(_p : String) -> Bool { true },
   }
 
-  // Missing file (ENOENT) -> Ok(None)
-  expect(
-    match read_handover_file(fs, "/data") {
-      Ok(None) => true
-      _ => false
-    },
-    "ENOENT returns Ok(None)",
-  )
-
-  // Real I/O error (EACCES -3) -> Err(...) (NEVER silently treated as missing!)
-  inject_io_err = true
-  expect(
-    match read_handover_file(fs, "/data") {
-      Err(_) => true
-      _ => false
-    },
-    "EACCES returns Err, not Ok(None)",
-  )
-  inject_io_err = false
-
-  // Unified `<data>/run/handover.json` round-trip
+  // Unified `<data>/run/handover.json` encode/decode round-trip
   let snap1 = base_codec::json_obj([
     ("key", base_codec::json_str("s-1")),
     ("runtime", base_codec::json_str("claude")),
     ("agent", base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("runnerId", base_codec::json_str("r-1"))])),
   ])
-  let written_path = match write_handover_file(fs, "/data", HandoverFile::{ sessions: [snap1], kept_sends: [] }) {
-    Ok(p) => p
-    Err(e) => panic("write_handover_file failed: " + e)
-  }
-  expect(written_path == "/data/run/handover.json", "canonical handover.json path")
-  match read_handover_file(fs, "/data") {
-    Ok(Some(hf)) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
-    _ => panic("read_handover_file failed")
+  let encoded_ho = encode_handover_json(HandoverFile::{ sessions: [snap1], kept_sends: [] })
+  expect(handover_file_path("/data", "/") == "/data/run/handover.json", "canonical handover.json path")
+  match decode_handover_json(encoded_ho) {
+    Ok(hf) => expect(hf.sessions.length() == 1, "1 session snapshot roundtripped")
+    Err(e) => panic("decode_handover_json failed: " + e)
   }
 
   // Legacy `whole-handover.json` + `adopted-runners.db` safe migration
@@ -691,7 +665,6 @@ test "R2 P1 & P2: stateForTurn direct return cleans up without 503, outcomes cap
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -1111,7 +1084,6 @@ test "W2-B2 JobsHost: real reader_sessions #jobs E2E, immediate running delete o
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb_ref = Some(cb) },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -1251,12 +1223,11 @@ test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, P
   expect(not_dir_err == "/some/file is not a directory", "PlaceError::NotADirectory mapped to '<dir> is not a directory'")
   expect(other_err == "Helper grant required" && places_checked.length() == 3, "PlaceError::Other passed through")
 
-  // P1-2: `node.written` / `when_written` waits for host `asking` FIRST, THEN `programWriting`,
+  // P1-2: `node.written` / `when_written` waits for `programWriting` barriers,
   // and ALWAYS invokes the host `node.written` port after barriers drain!
   let mirror_manifest = "/tmp/remote/sessions/r1/session.json"
-  let done_asking = bundle.remote.track_asking(mirror_manifest)
   bundle.remote.handle_tell("writing", [base_codec::json_str(mirror_manifest), base_codec::json_int(1)])
-  expect(bundle.remote.is_asking(mirror_manifest) && bundle.remote.is_writing(mirror_manifest), "both asking and writing active")
+  expect(bundle.remote.is_writing(mirror_manifest), "writing active")
 
   let mut written_resolved = false
   let mut seen_when_written_ok = false
@@ -1272,32 +1243,13 @@ test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, P
       Err(_) => ()
     }
   })
-  expect(!written_resolved && !seen_when_written_ok, "suspended while asking + writing active")
+  expect(!written_resolved && !seen_when_written_ok, "suspended while writing active")
 
-  // Clearing `writing` while `asking` is still active MUST NOT resolve yet!
   bundle.remote.handle_tell("wrote", [base_codec::json_str(mirror_manifest), base_codec::json_int(1)])
-  expect(!written_resolved && !seen_when_written_ok, "still waiting for host asking to finish")
-
-  // Re-arm `writing` before `asking` finishes -> releasing `asking` then waits for `writing`!
-  bundle.remote.handle_tell("writing", [base_codec::json_str(mirror_manifest), base_codec::json_int(2)])
-  done_asking()
-  expect(!bundle.remote.is_asking(mirror_manifest), "asking cleared")
-  expect(!written_resolved && !seen_when_written_ok, "now waiting on programWriting id=2")
-
-  bundle.remote.handle_tell("wrote", [base_codec::json_str(mirror_manifest), base_codec::json_int(2)])
-  expect(written_resolved && seen_when_written_ok, "resolved once both asking and programWriting drained")
+  expect(written_resolved && seen_when_written_ok, "resolved once programWriting drained")
   expect(written_port_calls == 1, "host node.written port was invoked after barriers drained")
   expect(bundle.remote.pending_written_waiters() == 0, "zero dangling written waiters")
 
-  // Drive `#remote` `close` call on real `reader_sessions`
-  let mut close_ok = false
-  let _ = bundle.remote.call_close(fn(r) -> Unit {
-    match r {
-      Ok(_) => close_ok = true
-      Err(e) => panic("remote close failed: " + e)
-    }
-  })
-  expect(close_ok, "#remote close succeeded")
   bundle.close()
 
   // Worker unexpected exit clears active `writing` barriers, rejects pending `node.written`,
@@ -1308,7 +1260,6 @@ test "W2-B2 RemoteHost & SessionsHostBundle: real reader_sessions #remote E2E, P
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { exit_cb = Some(cb) },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -1593,7 +1544,6 @@ test "W2-B2 R1 P0: handle_peer_request strips peer landed, enforces sandbox gate
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frame_cb = Some(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -1874,7 +1824,6 @@ test "W2-B2 R1 P1 (PROBE B & C): RemoteBulkQueue cancel/timeout advances head, 6
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -1975,7 +1924,6 @@ test "W2-B2 R1 P2 (PROBE D + grace pgid + usedAsked/usedHeld + close listeners +
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -2131,7 +2079,6 @@ test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on 
     set_on_frame: fn(_cb : (SaidFrame) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { () },
     kill: fn() -> Unit { () },
   }
@@ -2199,4 +2146,110 @@ test "W2-B2 R2 regressions (PROBE G default bulk timeout, PROBE I handle Err on 
   }
   let p_bound = portable_component(a63 + "🚀:x")
   expect(p_bound.to_bytes().length() == 63 + 1 + 12, "PROBE J: 63 ASCII + emoji stops cleanly at 63 without emitting lone surrogate or split UTF-8")
+}
+
+test "in-process synchronous re-entrancy: actor_state_for_turn cleans up state_write_records immediately on sync return" {
+  let mut now_ms = 10000L
+  let frame_cbs : Array[(SaidFrame) -> Unit] = []
+  let tr = WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      // Simulate synchronous in-process reply to `stateForTurn` BEFORE `call_actor` returns!
+      match base_codec::json_parse(line) {
+        base_codec::JsonParseResult::Ok(j) => {
+          if station_common::json_str_field(j, "method") == Some("stateForTurn") {
+            match station_common::json_int_field(j, "call") {
+              Some(cid) => {
+                let reply = base_codec::json_obj([
+                  ("active", base_codec::json_int(0)),
+                  ("returned", base_codec::json_int(cid)),
+                  ("value", base_codec::json_bool(false)),
+                ])
+                if frame_cbs.length() > 0 {
+                  (frame_cbs[0])(SaidFrame::{ head: reply, body: None })
+                }
+              }
+              None => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      true
+    },
+    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit {
+      frame_cbs.clear()
+      frame_cbs.push(cb)
+    },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let actors = ActorsHost::new(tr, fn() -> Int64 { now_ms })
+  actors.attach_transport()
+  let actor = actors.create_actor("s-sync-reent", "claude", ActorDispatchPorts::noop())
+  let http_statuses : Array[Int] = []
+  let done_calls : Array[Bool] = []
+  let (_cid, _tok) = actors.actor_state_for_turn(
+    actor,
+    "t-1",
+    base_codec::json_obj([("kind", base_codec::json_str("all_done"))]),
+    fn(_tid : String, _st : base_codec::Json) -> Result[Unit, RpcError] { Ok(()) },
+    fn(code : Int) -> Unit { http_statuses.push(code) },
+    fn(_r : Result[base_codec::Json, String]) -> Unit { done_calls.push(true) },
+  )
+  expect(done_calls.length() == 1, "synchronous on_done fired")
+  expect(actors.state_write_records.length() == 0, "state_write_records cleaned immediately on sync return")
+  now_ms = now_ms + MCP_STATE_WRITE_DEADLINE_MS + 1000L
+  let expired = actors.check_state_write_deadlines(now_ms)
+  expect(expired.length() == 0 && http_statuses.length() == 0, "zero late 503 after 30s deadline")
+}
+
+test "in-process defect fail-stop: host.flags.failed during drain_stdout closes app and triggers on_fail_stop(70)" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
+  actors.attach_transport()
+  let fail_codes : Array[Int] = []
+  actors.on_fail_stop = Some(fn(code : Int) -> Unit { fail_codes.push(code) })
+  mem_tr.start()
+  expect(!mem_tr.inner.closed, "transport open before defect")
+  // Inject runtime defect flag (as `rt.on_defect` does on unhandled effect defect) and pump.
+  mem_tr.inner.host.flags.failed = true
+  mem_tr.inner.drain_stdout()
+  expect(mem_tr.inner.closed, "transport closed on defect")
+  expect(fail_codes.length() == 1 && fail_codes[0] == 70, "on_fail_stop(70) triggered once on defect")
+}
+
+test "in-process drain_stdout: 512-round limit logs warning and exits cleanly without infinite loop" {
+  let mem_tr = InProcessMemTransport::new()
+  let frames_seen : Array[Int] = [0]
+  let tr = mem_tr.as_transport()
+  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit {
+    frames_seen[0] = frames_seen[0] + 1
+    // Keep injecting another line on every frame to hit the 512-round cap.
+    mem_tr.inner.sink.push_line("{\"ping\":" + frames_seen[0].to_string() + "}")
+  })
+  mem_tr.inner.sink.push_line("{\"ping\":0}")
+  mem_tr.inner.drain_stdout()
+  expect(frames_seen[0] == 512, "stopped at exactly 512 rounds, got " + frames_seen[0].to_string())
+  let mut saw_warn = false
+  for i in 0..<mem_tr.mem.stderr_lines.length() {
+    if station_common::str_contains(mem_tr.mem.stderr_lines[i], "512-round limit") {
+      saw_warn = true
+    }
+  }
+  expect(saw_warn, "logged 512-round limit warning to stderr")
+  mem_tr.close()
+}
+
+test "in-process close: late on_shell_done after close() is a safe no-op" {
+  let mem_tr = InProcessMemTransport::new()
+  let frames_after_close : Array[Int] = [0]
+  let tr = mem_tr.as_transport()
+  mem_tr.start()
+  (tr.set_on_frame)(fn(_f : SaidFrame) -> Unit { frames_after_close[0] = frames_after_close[0] + 1 })
+  mem_tr.close()
+  expect(mem_tr.inner.closed, "transport closed")
+  mem_tr.inner.on_shell_done(host_shim::ShellDone::{ id: 999L, json: "{}", error: "", bytes: None })
+  expect(frames_after_close[0] == 0, "late on_shell_done emitted zero frames after close")
 }

@@ -17,9 +17,6 @@ pub let SESSIONS_LIVE_WATCH_EV_END : Int64 = event_domain_end(EventDomain::Sessi
 pub let SESSIONS_JOBS_EV_BASE : Int64 = event_domain_base(EventDomain::SessionsJobs)
 pub let SESSIONS_JOBS_EV_END : Int64 = event_domain_end(EventDomain::SessionsJobs)
 
-let SESSIONS_WORKER_MAIN_LOCAL_ID : Int64 = 1L
-let SESSIONS_WORKER_PROBE_LOCAL_ID : Int64 = 2L
-
 /// Bulk `station_pool` op names for off-main-loop `RemoteHost` I/O.
 pub let SESSIONS_POOL_OP_LAND_SYNC_PUT : String = "sessions.land_sync_put"
 pub let SESSIONS_POOL_OP_UNLINK_LANDED : String = "sessions.unlink_landed"
@@ -37,11 +34,8 @@ pub let SESSIONS_REMOTE_FILE_CHUNK : Int64 = 262144L
 
 /// Bounded deadlines for async state machine phases.
 let SESSIONS_LAND_BULK_DEADLINE_MS : Int64 = 30000L
-let SESSIONS_PROBE_TIMEOUT_MS : Int64 = 3000L
-let SESSIONS_READY_TIMEOUT_MS : Int64 = 5000L
 let SESSIONS_ADOPT_TIMEOUT_MS : Int64 = 5000L
 let SESSIONS_HANDOVER_SNAP_TIMEOUT_MS : Int64 = 4000L
-let SESSIONS_HANDOVER_EXIT_GRACE_MS : Int64 = 2000L
 let SESSIONS_RUNNER_SPAWN_TIMEOUT_MS : Int64 = 8000L
 /// Bounded async protocol handshake answer timeout for Codex/ACP (`initialize`, `session/new`, `session/load`,
 /// `thread/start`, `thread/resume`), matching Node `own-process.ts:35` `ANSWER_MS = 120_000`.
@@ -141,7 +135,7 @@ fn parse_nonneg_int64_decimal(raw : String) -> Option[Int64] {
 pub fn parse_task_files_reply(
   reply : base_codec::Json,
 ) -> Result[(String, Array[(String, Int64)], Array[String]), String] {
-  let base_prefix = sh_json_str(reply, "base")
+  let base_prefix = (match station_common::json_str_field(reply, "base") { Some(v) => v, None => "" })
   let present : Array[(String, Int64)] = []
   let missing : Array[String] = []
   match base_codec::json_get(reply, "files") {
@@ -169,34 +163,6 @@ pub fn parse_task_files_reply(
     _ => return Err("task.files did not return files array")
   }
   Ok((base_prefix, present, missing))
-}
-
-fn sh_json_str(j : base_codec::Json, key : String, def : String = "") -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => def
-  }
-}
-
-fn sh_json_int(j : base_codec::Json, key : String, def : Int = 0) -> Int {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int()
-    _ => def
-  }
-}
-
-fn sh_json_i64(j : base_codec::Json, key : String, def : Int64 = 0L) -> Int64 {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-    _ => def
-  }
-}
-
-fn sh_json_bool(j : base_codec::Json, key : String, def : Bool = false) -> Bool {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => def
-  }
 }
 
 fn sh_arg_str(args : Array[base_codec::Json], idx : Int, def : String = "") -> String {
@@ -258,7 +224,7 @@ fn sh_parse_positive_i64(s : String) -> Option[Int64] {
 /// Extract numeric `<id>` from `POST /threads/<id>/messages` (ignoring query string).
 pub fn extract_thread_messages_id(raw_path : String) -> Option[Int64] {
   let q_idx = raw_path.index_of("?")
-  let path = if q_idx >= 0 { station_connects::str_slice(raw_path, 0, q_idx) } else { raw_path }
+  let path = if q_idx >= 0 { station_common::slice_bytes_str((raw_path).to_bytes(), 0, q_idx) } else { raw_path }
   if !path.starts_with("/threads/") || !path.ends_with("/messages") {
     return None
   }
@@ -268,7 +234,7 @@ pub fn extract_thread_messages_id(raw_path : String) -> Option[Int64] {
   if total <= prefix_len + suffix_len {
     return None
   }
-  let id_str = station_connects::str_slice(path, prefix_len, total - suffix_len)
+  let id_str = station_common::slice_bytes_str((path).to_bytes(), prefix_len, total - suffix_len)
   sh_parse_positive_i64(id_str)
 }
 
@@ -325,11 +291,11 @@ pub fn run_land_sync_put_pool_job_with(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return station_pool::Done::failed(job.id, "invalid land_sync_put args: " + e)
   }
-  let landing_dir = sh_json_str(parsed, "landingDir")
-  let stem = sh_json_str(parsed, "stem")
-  let payload_b64 = sh_json_str(parsed, "payloadB64")
-  let max_bytes = sh_json_int(parsed, "maxBytes", station_sessions_host::DIRSYNC_PACKED_MAX)
-  let sep = sh_json_str(parsed, "sep", "/")
+  let landing_dir = (match station_common::json_str_field(parsed, "landingDir") { Some(v) => v, None => "" })
+  let stem = (match station_common::json_str_field(parsed, "stem") { Some(v) => v, None => "" })
+  let payload_b64 = (match station_common::json_str_field(parsed, "payloadB64") { Some(v) => v, None => "" })
+  let max_bytes = (match station_common::json_int_field(parsed, "maxBytes") { Some(v) => v, None => station_sessions_host::DIRSYNC_PACKED_MAX })
+  let sep = (match station_common::json_str_field(parsed, "sep") { Some(v) => v, None => "/" })
   let payload = match base64::decode(payload_b64) {
     Ok(b) => b
     Err(_) => return station_pool::Done::failed(job.id, "invalid sync.put base64 payload")
@@ -654,7 +620,7 @@ pub fn runner_id_matches_exact(dr_id : String, rid : String) -> Bool {
   if !dr_id.starts_with(prefix) || dr_id.length() <= prefix.length() {
     return false
   }
-  let suffix = station_connects::str_slice(dr_id, prefix.length(), dr_id.length())
+  let suffix = station_common::slice_bytes_str((dr_id).to_bytes(), prefix.length(), dr_id.length())
   let b = suffix.to_bytes()
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF

@@ -48,11 +48,11 @@ fn ActorsHost::clock_for_timer_target(self : ActorsHost, on_key : Option[String]
 }
 
 fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -> Unit {
-  match j_opt_int(said, "seen") {
+  match station_common::json_int_field(said, "seen") {
     Some(s) => self.seen = s
     None => ()
   }
-  match j_opt_int(said, "active") {
+  match station_common::json_int_field(said, "active") {
     Some(a) => self.active = a
     None => ()
   }
@@ -73,10 +73,10 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
     }
     _ => ()
   }
-  match j_opt_int(said, "after") {
+  match station_common::json_int_field(said, "after") {
     Some(tid) => {
-      let ms = j_i64(said, "ms", 0.to_int64())
-      let on_key = j_opt_str(said, "on")
+      let ms = (match station_common::json_int64_field(said, "ms") { Some(v) => v, None => 0.to_int64() })
+      let on_key = station_common::json_str_field(said, "on")
       let base_now = self.clock_for_timer_target(on_key)
       self.timers.set(tid, PendingTimer::{
         id: tid,
@@ -87,14 +87,14 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
     }
     None => ()
   }
-  match j_opt_int(said, "cancel") {
+  match station_common::json_int_field(said, "cancel") {
     Some(tid) => {
       let _ = self.timers.remove(tid)
       return
     }
     None => ()
   }
-  match j_opt_str(said, "tell") {
+  match station_common::json_str_field(said, "tell") {
     Some(tell_name) => {
       if tell_name == "store.deliverySettled" {
         match base_codec::json_get(said, "args") {
@@ -115,7 +115,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
     }
     None => ()
   }
-  match j_opt_int(said, "returned") {
+  match station_common::json_int_field(said, "returned") {
     Some(cid) => {
       match self.pending_calls.get(cid) {
         Some(call) => {
@@ -131,13 +131,13 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
             Some(tok) => self.cleanup_state_write_on_return(tok)
             None => ()
           }
-          match j_opt_str(said, "error") {
+          match station_common::json_str_field(said, "error") {
             Some(err_msg) => {
               // Recover lossless structured error via `cause.id` if present (`mb-actor.ts:415-417`).
               self.last_recovered_error = None
               match base_codec::json_get(said, "cause") {
                 Some(cause_obj) => {
-                  match j_opt_int(cause_obj, "id") {
+                  match station_common::json_int_field(cause_obj, "id") {
                     Some(eid) => {
                       match self.error_registry.get(eid) {
                         Some(orig) => {
@@ -170,7 +170,7 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
     }
     None => ()
   }
-  match j_opt_str(said, "mirror") {
+  match station_common::json_str_field(said, "mirror") {
     Some(mkey) => {
       match self.active_by_key.get(mkey) {
         Some(oid) => {
@@ -205,16 +205,16 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
     }
     None => ()
   }
-  match j_opt_int(said, "rpc") {
+  match station_common::json_int_field(said, "rpc") {
     Some(rpc_id) => {
       self.handle_rpc(rpc_id, said)
       return
     }
     None => ()
   }
-  match j_opt_str(said, "tell") {
+  match station_common::json_str_field(said, "tell") {
     Some(tell_op) => {
-      let actor_key = match j_opt_str(said, "actor") {
+      let actor_key = match station_common::json_str_field(said, "actor") {
         Some(k) => k
         None => return
       }
@@ -238,12 +238,12 @@ fn ActorsHost::handle_actors_frame(self : ActorsHost, said : base_codec::Json) -
 }
 
 fn ActorsHost::handle_rpc(self : ActorsHost, rpc_id : Int, said : base_codec::Json) -> Unit {
-  let actor_key = match j_opt_str(said, "actor") {
+  let actor_key = match station_common::json_str_field(said, "actor") {
     Some(k) => k
     None => ""
   }
   let fallback_rt = self.runtime_of_key(actor_key)
-  let fn_name = match j_opt_str(said, "fn") {
+  let fn_name = match station_common::json_str_field(said, "fn") {
     Some(f) => f
     None => {
       let err = RpcError::simple("missing rpc fn")

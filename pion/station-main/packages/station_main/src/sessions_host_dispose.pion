@@ -26,12 +26,8 @@ pub fn WholeSessionsHostBridge::end_hosted_runner(
     None => return false
   }
   stop.killing = true
-  let _ = self.pending_stop_kills.remove(stop.key)
-  (stop.log)("[sessions-host] ending a process (" + label + "): " + why)
-  if !b.agents.post_signal(proc_n, RUNNER_SIGNAL_TERM) {
-    return false
-  }
   // timer: a killed process has KILL_GRACE_MS after TERM to exit before KILL (`mb-agents.ts` `kill`)
+  // Register before `post_signal` so a synchronous in-process exit clears it cleanly.
   self.pending_stop_kills.set(
     stop.key,
     PendingHandshake::{
@@ -43,6 +39,11 @@ pub fn WholeSessionsHostBridge::end_hosted_runner(
       },
     },
   )
+  (stop.log)("[sessions-host] ending a process (" + label + "): " + why)
+  if !b.agents.post_signal(proc_n, RUNNER_SIGNAL_TERM) {
+    let _ = self.pending_stop_kills.remove(stop.key)
+    return false
+  }
   true
 }
 
@@ -336,21 +337,14 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
     self.arm_dispose_end_wait(disp, now_ms)
     return
   }
-  if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_TERM) {
-    self.finish_runner_dispose(disp)
-    return
-  }
   // timer: a disposed process has KILL_GRACE_MS after TERM to exit before KILL (`mb-agents.ts` `kill`)
+  // Register before `post_signal` so a synchronous in-process exit clears it cleanly.
   self.pending_dispose_timers.set(
     disp.proc_n,
     DisposeTimer::{
       deadline_ms: now_ms + station_drivers::KILL_GRACE_MS,
       on_timeout: fn(fire_now : Int64) -> Unit {
         if disp.child_exited || disp.runner_ended || disp.settled {
-          return
-        }
-        if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_KILL) {
-          self.finish_runner_dispose(disp)
           return
         }
         // timer: bounded wait for exit after SIGKILL before sending done (`mb-agents.ts` `kill`)
@@ -364,18 +358,28 @@ pub fn WholeSessionsHostBridge::dispose_hosted_runner(
               }
               if !disp.done_posted {
                 disp.done_posted = true
+                self.arm_dispose_end_wait(disp, done_now)
                 if !b.agents.post_done(disp.proc_n) {
                   self.finish_runner_dispose(disp)
                   return
                 }
+                return
               }
               self.arm_dispose_end_wait(disp, done_now)
             },
           },
         )
+        if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_KILL) {
+          self.finish_runner_dispose(disp)
+          return
+        }
       },
     },
   )
+  if !b.agents.post_signal(disp.proc_n, RUNNER_SIGNAL_TERM) {
+    self.finish_runner_dispose(disp)
+    return
+  }
 }
 
 /// Called from `HostedProcessCallbacks::on_exit`: marks the child exited, sends `done` once (so the runner unlinks
@@ -550,32 +554,6 @@ pub fn WholeSessionsHostBridge::reclaim_idle_codex_hosts(
   idle.length()
 }
 
-/// Pure guard deciding whether `finalize_handover_after_worker_exit` is allowed to write
-/// `<data>/run/handover.json` and report `Ok(())`. Requires confirmed `ProcExit` of the old worker!
-pub fn can_finalize_handover_write(worker_exited_confirmed : Bool) -> Bool {
-  worker_exited_confirmed
-}
-
-/// Pure state-transition decision for `HandoverStoppingWorker` deadline expiry:
-/// never finalizes or writes `handover.json` when `worker_exited_confirmed == false`, even if
-/// `kill_sent == true` or the worker handle is missing!
-pub fn decide_handover_stop_timeout(
-  kill_sent : Bool,
-  has_handle : Bool,
-  worker_exited_confirmed : Bool,
-) -> String {
-  if worker_exited_confirmed {
-    return "finalize"
-  }
-  if kill_sent {
-    return "fail_sigkill_timeout"
-  }
-  if !has_handle {
-    return "fail_missing_handle"
-  }
-  "send_sigkill"
-}
-
 fn WholeSessionsHostBridge::check_handover_snapshots_ready(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
@@ -595,9 +573,9 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     }
     None => ()
   }
-  // Symmetric `HANDOVER_MAX_BYTES` pre-check BEFORE stopping/killing the old worker (Astra P1-6):
+  // Symmetric `HANDOVER_MAX_BYTES` pre-check BEFORE closing the in-process `SessionsApp` (Astra P1-6):
   // if the encoded handover payload exceeds the successor's `HANDOVER_MAX_BYTES` reader cap, stop short while the
-  // old worker still runs (thawed, nothing written: `abort_handover`).
+  // in-process host still runs (thawed, nothing written: `abort_handover`).
   let kept_sends = st.core.api.admin.kept_sends_identity()
   let kept_sends_json : Array[base_codec::Json] = []
   for ki in 0..<kept_sends.length() {
@@ -610,16 +588,16 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
   let encoded_raw = station_sessions_host::encode_handover_json(ho_file)
   match station_sessions_host::validate_handover_file_size(encoded_raw) {
     Err(size_err) => {
-      self.abort_handover(ctx, "handover aborted before stopping worker: " + size_err)
+      self.abort_handover(ctx, "handover aborted before closing sessions app: " + size_err)
       return
     }
     Ok(_) => self.ho_encoded_json = Some(encoded_raw)
   }
   self.shutting_down = true
-  // Flush any pre-freeze in-flight `disposing` runners (`KILL` + `done`) while the worker is still connected so
+  // Flush any pre-freeze in-flight `disposing` runners (`KILL` + `done`) while the in-process host is still active so
   // they unlink and exit cleanly instead of being falsely adopted by the successor station; live runners stay untouched.
   self.clear_pending_disposes(flush_disposing=true)
-  // Detach every frozen runner process once snapshots & size checks are committed, before closing worker stdin,
+  // Detach every frozen runner process once snapshots & size checks are committed, before closing `SessionsApp`,
   // so shared Codex hosts are never detached early by an individual handle dispose during handover drain/abort.
   match self.bundle {
     Some(b) => {
@@ -637,7 +615,6 @@ fn WholeSessionsHostBridge::check_handover_snapshots_ready(
     Some(t) => t.close()
     None => ()
   }
-  self.ho_worker_exited_confirmed = true
   self.finalize_handover_after_worker_exit(ctx, st)
 }
 
@@ -649,12 +626,6 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   // The runners are handed to the next station whatever this ends in: no stop of this one may end them.
   self.pending_stop_kills.clear()
   self.clear_pending_disposes()
-  if !can_finalize_handover_write(self.ho_worker_exited_confirmed) {
-    self.handover_freezing = false
-    self.phase = SessionsHostPhase::Stopped
-    ctx.finish_async_handover(Err("worker ProcExit not confirmed"))
-    return
-  }
   let raw_to_write = match self.ho_encoded_json {
     Some(pre) => pre
     None => {
@@ -785,4 +756,57 @@ fn drain_pending_grok_steers(
       None => ()
     }
   }
+}
+
+/// The signal names `stillfail-runner` accepts on a `signal` frame (`station/native/runner/src/main.rs`): any other
+/// name (`"SIGTERM"`) is refused there and nothing is delivered.
+pub let RUNNER_SIGNAL_TERM : String = "TERM"
+pub let RUNNER_SIGNAL_KILL : String = "KILL"
+pub let RUNNER_SIGNAL_INT : String = "INT"
+
+/// What stopping a hosted (non-shared) runner's running turn does, 1:1 with Node (`own-process.ts` `abort`,
+/// `codex.ts` `abort`). A stop never ends a resident runner by itself: the runtime is asked its own way, and only
+/// a turn that has not ended within `STOP_GRACE_MS`, or a second stop while the first is still asked, ends the
+/// process (`TERM`, then `KILL` after `KILL_GRACE_MS`).
+pub enum RunnerAbortPlan {
+  /// Codex app-server: `turn/interrupt` only; its process serves every thread of the profile and is never signalled.
+  InterruptOnly
+  /// First stop: the runtime's own cancel (`INT` only for a runtime with no protocol cancel), then the grace.
+  CancelAndArm(Bool)
+  /// Asked to stop again while the first stop still holds a running turn: end the process now.
+  EndProcess
+}
+
+pub fn plan_runner_abort(is_codex : Bool, stop_asked : Bool, turn_running : Bool, has_cancel_line : Bool) -> RunnerAbortPlan {
+  if is_codex {
+    return RunnerAbortPlan::InterruptOnly
+  }
+  if stop_asked && turn_running {
+    return RunnerAbortPlan::EndProcess
+  }
+  RunnerAbortPlan::CancelAndArm(!has_cancel_line)
+}
+
+/// Whether a shared Codex host has nothing left on it: no handle mounted, no thread, no thread open in flight — the
+/// condition on which `dispose` of its last handle stops it.
+pub fn codex_host_is_idle(host : CodexSharedHost) -> Bool {
+  host.mounted_generations.length() == 0 && host.threads.length() == 0 && host.pending_thread_opens.length() == 0
+}
+
+/// Pure abort outcome helper: `Err` when neither the cancel write nor a signal went out; otherwise `is_busy` as it
+/// was. A stop never clears the turn's busy (`own-process.ts` `abort` keeps it until the turn or process ends), so a
+/// second stop still reaches the session (the worker drops a stop for an agent that is not busy).
+pub fn apply_abort_result(
+  is_busy : Bool,
+  ab_ok : Bool,
+  write_ok : Bool,
+  sig_ok : Bool,
+) -> Result[Bool, String] {
+  if !ab_ok && !write_ok && !sig_ok {
+    return Err("agents.abort failed on all channels")
+  }
+  if !write_ok && !sig_ok {
+    return Err("agents.abort failed to signal or write cancel")
+  }
+  Ok(is_busy)
 }

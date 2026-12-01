@@ -1,6 +1,7 @@
 // `node.open` 11-runtime launcher and runner attach orchestration.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_sessions_host"
@@ -513,7 +514,7 @@ fn handle_actor_node_open(
           match spec.opening_meta_json {
             Some(raw_meta) if raw_meta.length() > 0 => match base_codec::json_parse(raw_meta) {
               base_codec::JsonParseResult::Ok(mj) => {
-                let meta_sid = sh_json_str(mj, "sessionId")
+                let meta_sid = (match station_common::json_str_field(mj, "sessionId") { Some(v) => v, None => "" })
                 if meta_sid.length() > 0 {
                   rsid = meta_sid
                 }

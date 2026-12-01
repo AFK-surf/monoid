@@ -1232,8 +1232,7 @@ fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String,
     if ended {
       st.peer_inbound.remote_logins.remove(rl_key)
     }
-    let _ = srow.runtime
-    st.sessions_host.notify_session(ctx, st, session, text, fn(_r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { () })
+    st.sessions_host.notify_session(ctx, st, session, text, fn(r : Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit { match r { Err(e) => ctx.log("[sessions-host] login.told notify_session failed: " + e.message), Ok(_) => () } })
     return Some(Ok(base_codec::json_obj([])))
   }
   if method == "login.call" {

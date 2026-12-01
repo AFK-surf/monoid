@@ -385,22 +385,6 @@ pub fn ActorsHost::post_routed(
   self.post_actors("routed", base_codec::json_int(proc_n), rest)
 }
 
-/// 8. `{"codexUpdated": id, ["why": msg,] "actor": key, "now": ms}` (increments actor's `sent`).
-pub fn ActorsHost::post_codex_updated(
-  self : ActorsHost,
-  actor_key : String,
-  id : Int,
-  why : Option[String] = None,
-) -> Bool {
-  self.inc_actor_sent(actor_key)
-  let rest : Array[(String, base_codec::Json)] = [("actor", base_codec::json_str(actor_key))]
-  match why {
-    Some(w) => rest.push(("why", base_codec::json_str(w)))
-    None => ()
-  }
-  self.post_actors("codexUpdated", base_codec::json_int(id), rest)
-}
-
 /// 9. `{"answer": rpc_id, "value": v, "now": ms}` / `{"answer": rpc_id, "error": err, "now": ms}`
 pub fn ActorsHost::post_answer_value(self : ActorsHost, rpc_id : Int, value : base_codec::Json) -> Bool {
   self.post_actors("answer", base_codec::json_int(rpc_id), [("value", value)])
@@ -418,6 +402,7 @@ pub fn ActorsHost::call_raw(
   args : Array[base_codec::Json],
   owner_id : Option[Int],
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  state_write_token : Option[Int] = None,
 ) -> Int {
   self.next_call_id = self.next_call_id + 1
   let id = self.next_call_id
@@ -425,9 +410,11 @@ pub fn ActorsHost::call_raw(
     Some(oid) => Some(oid)
     None => self.active_by_key.get(key)
   }
+  // Register `PendingCall` (including `state_write_token`) BEFORE `post_actors` so a synchronous
+  // in-process reply always sees the full call record and cleans up `state_write_records`.
   self.pending_calls.set(
     id,
-    PendingCall::{ id: id, owner_id: resolved_owner, state_write_token: None, on_done: on_done },
+    PendingCall::{ id: id, owner_id: resolved_owner, state_write_token: state_write_token, on_done: on_done },
   )
   match resolved_owner {
     Some(oid) => {
@@ -451,6 +438,10 @@ pub fn ActorsHost::call_raw(
   )
   if !ok {
     let _ = self.pending_calls.remove(id)
+    match state_write_token {
+      Some(tok) => self.cleanup_state_write_on_return(tok)
+      None => ()
+    }
     match resolved_owner {
       Some(oid) => {
         self.dec_pending_call(oid)
@@ -473,13 +464,18 @@ pub fn ActorsHost::call_actor(
   method : String,
   args : Array[base_codec::Json],
   on_done : (Result[base_codec::Json, String]) -> Unit,
+  state_write_token : Option[Int] = None,
 ) -> Int {
   if actor.closed {
+    match state_write_token {
+      Some(tok) => self.cleanup_state_write_on_return(tok)
+      None => ()
+    }
     on_done(Ok(base_codec::json_null()))
     return 0
   }
   actor.sent = actor.sent + 1
-  self.call_raw(actor.key, method, args, Some(actor.instance_id), on_done)
+  self.call_raw(actor.key, method, args, Some(actor.instance_id), on_done, state_write_token=state_write_token)
 }
 
 pub fn ActorsHost::actor_adopt(self : ActorsHost, a : ActorShell, snap : base_codec::Json, taken : base_codec::Json, profile : String, sess_row : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
@@ -569,21 +565,8 @@ pub fn ActorsHost::actor_state_for_turn(
     "stateForTurn",
     [base_codec::json_str(turn_id), state, base_codec::json_int(token)],
     on_done,
+    state_write_token=Some(token),
   )
-  match self.pending_calls.get(cid) {
-    Some(call) => {
-      self.pending_calls.set(
-        cid,
-        PendingCall::{
-          id: call.id,
-          owner_id: call.owner_id,
-          state_write_token: Some(token),
-          on_done: call.on_done,
-        },
-      )
-    }
-    None => ()
-  }
   (cid, token)
 }
 

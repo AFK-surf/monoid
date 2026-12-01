@@ -2,6 +2,7 @@
 
 import "base64"
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "station_mesh"
 import "station_sessions_host"
@@ -104,7 +105,7 @@ fn bring_back_download_step(
         }
         parts.push(chunk)
         let next_total = total_len + chunk.length()
-        let eof = sh_json_bool(resp_j, "eof", false)
+        let eof = (match station_common::json_bool_field(resp_j, "eof") { Some(v) => v, None => false })
         if eof {
           let out = Bytes::new(next_total)
           let mut pos = 0
@@ -157,7 +158,7 @@ pub fn unpack_remote_node_ask_args(
     }
   }
   let req = if args.length() > 1 { args[1] } else { base_codec::json_obj([]) }
-  let req_ws = sh_json_str(req, "workspace")
+  let req_ws = (match station_common::json_str_field(req, "workspace") { Some(v) => v, None => "" })
   let ws = if req_ws.length() > 0 { req_ws } else { default_ws }
   (peer_id, ws, req)
 }
@@ -207,36 +208,6 @@ pub fn remote_session_row_json(row : station_store::SessionRow) -> base_codec::J
   ])
 }
 
-/// Resolve workspace for outbound `node.ask` when neither 3-arg `ws` nor `request.workspace` is set:
-/// search all `CloudRoster` memberships (home + joined admitted peers and vouched rigs) by `peer_id`
-/// before falling back to `default_ws`. Unvouched rigs in `rigs_named` are NEVER resolved here.
-pub fn resolve_remote_ask_workspace(
-  roster : station_mesh::CloudRoster,
-  peer_id : String,
-  req_ws : String,
-  default_ws : String,
-) -> String {
-  if req_ws.length() > 0 {
-    return req_ws
-  }
-  if peer_id.length() > 0 {
-    for i in 0..<roster.memberships.length() {
-      let m = roster.memberships[i]
-      if station_mesh::CloudRoster::has_peer(m, peer_id) {
-        return m.workspace
-      }
-      if !m.is_rig_here {
-        for ri in 0..<m.rigs.length() {
-          if m.rigs[ri].id == peer_id {
-            return m.workspace
-          }
-        }
-      }
-    }
-  }
-  default_ws
-}
-
 /// Fail-closed outbound authorization for `#remote` `node.ask` / `sync_put` (1:1 with Node `peer.ts:443-450`):
 /// unvouched rigs in security mode are refused for every method except `rig.proof` with explicit workspace
 /// and strictly without attached body bytes.
@@ -275,7 +246,7 @@ pub fn remote_local_peers_json_for_roster(
 ) -> base_codec::Json {
   let ws_opt : Option[String] = if req_ws.length() > 0 { Some(req_ws) } else { None }
   let base = station_mesh::roster_json(roster, ws_opt)
-  let listed_ws = sh_json_str(base, "workspace")
+  let listed_ws = (match station_common::json_str_field(base, "workspace") { Some(v) => v, None => "" })
   if listed_ws.length() == 0 {
     return base
   }
@@ -559,4 +530,9 @@ fn handle_remote_store_call(
     return
   }
   reply(Err(station_sessions_host::RpcError::simple("unsupported remote store op: " + op)))
+}
+
+/// Verify downloaded byte length against `task.files` declared size (`< 0` means unspecified).
+pub fn check_bring_back_declared_size(actual_len : Int64, declared_size : Int64) -> Bool {
+  declared_size < 0L || actual_len == declared_size
 }

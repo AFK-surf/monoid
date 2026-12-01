@@ -1,6 +1,7 @@
 // Cold recovery, ready sweep, pending delivery kicks, and handover initiation/unwind.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "sql_db"
@@ -677,8 +678,8 @@ pub fn WholeSessionsHostBridge::fail_all_pending_handshakes(
 
 /// Begin async handover: STRICTLY requires `self.phase == SessionsHostPhase::Ready`
 /// (refuses premature handover during startup/adopt with `Err` so launcher rejects it and preserves
-/// predecessor snapshots!). Freezes new deliveries, requests real `actor_snapshot`, writes `0600`
-/// `<data>/run/handover.json`, stops old worker & waits for `ProcExit`, then finishes.
+/// predecessor snapshots!). Freezes new deliveries, requests real `actor_snapshot`, closes the in-process
+/// `SessionsApp` (releasing SQLite), writes `0600` `<data>/run/handover.json`, then finishes.
 pub fn WholeSessionsHostBridge::begin_async_handover(
   self : WholeSessionsHostBridge,
   ctx : DaemonCtx,
@@ -812,7 +813,7 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
                 // Strictly require a real JSON object snapshot with non-empty `key` — NEVER fabricate!
                 match snap_j {
                   base_codec::Json::Obj(_) => {
-                    if sh_json_str(snap_j, "key").length() > 0 {
+                    if (match station_common::json_str_field(snap_j, "key") { Some(v) => v, None => "" }).length() > 0 {
                       match self.lookup_codex_host_and_thread(expected_key) {
                         Some((cx_host, cx_entry)) => {
                           let frozen_opt = self.ho_frozen_agents.get(cx_host.proc_n)
@@ -862,7 +863,7 @@ fn WholeSessionsHostBridge::start_handover_snapshot_collection(
   })
 }
 
-/// How a handover that stops short of writing its snapshot ends, decided while the old worker still runs:
+/// How a handover that stops short of writing its snapshot ends, decided while the in-process `SessionsApp` still runs:
 /// - `retiring` (the launcher sent `handover`, so the entrances already go to the next station), or `actors_closed`
 ///   (an `actor_snapshot` already closed an actor in the worker, which a thaw cannot bring back): `FailedRetire` —
 ///   this station stops and leaves every runner alive for the next one's cold recovery;

@@ -1,6 +1,7 @@
 // Main loop `handle_sys_event`, `on_tick`, followed jobs, and deferred `/mcp` tools.
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_http"
@@ -690,7 +691,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     let turn_id = match actor.current_turn_id() {
       Some(tid) if tid.length() > 0 => tid
       _ => {
-        let explicit_tid = sh_json_str(args, "turn")
+        let explicit_tid = (match station_common::json_str_field(args, "turn") { Some(v) => v, None => "" })
         if explicit_tid.length() > 0 {
           explicit_tid
         } else {
@@ -814,15 +815,15 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return finish_defer()
   }
   if tool == "job_start" {
-    let name = sh_json_str(args, "name", "job")
-    let command = sh_json_str(args, "command")
-    let cwd = sh_json_str(args, "cwd", self.data_dir)
+    let name = (match station_common::json_str_field(args, "name") { Some(v) => v, None => "job" })
+    let command = (match station_common::json_str_field(args, "command") { Some(v) => v, None => "" })
+    let cwd = (match station_common::json_str_field(args, "cwd") { Some(v) => v, None => self.data_dir })
     if command.length() == 0 {
       return station_http::HandlerAction::Respond(
         station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id, "command is required", true, ended_meta=ended_meta)),
       )
     }
-    let watch = sh_json_bool(args, "watch", false)
+    let watch = (match station_common::json_bool_field(args, "watch") { Some(v) => v, None => false })
     let port_opt = match base_codec::json_get(args, "port") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
       _ => None
@@ -873,7 +874,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
   }
   if tool == "job_log" || tool == "job_stop" {
-    let jid = sh_json_str(args, "id")
+    let jid = (match station_common::json_str_field(args, "id") { Some(v) => v, None => "" })
     if jid.length() == 0 {
       let body = encode_mcp_tool_rpc_result(rpc_id, "id is required", true, ended_meta=ended_meta)
       return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
@@ -904,7 +905,7 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
       Ok(_) => ()
     }
     if tool == "job_log" {
-      let lines = sh_json_int(args, "lines", 50)
+      let lines = (match station_common::json_int_field(args, "lines") { Some(v) => v, None => 50 })
       let text = read_bounded_log_tail(job_rec.log_path, lines)
       let body = encode_mcp_tool_rpc_result(rpc_id, text, false, ended_meta=ended_meta)
       return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))

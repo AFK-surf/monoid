@@ -25,7 +25,6 @@ pub struct WorkerTransport {
   pub set_on_frame : ((SaidFrame) -> Unit) -> Unit
   pub set_on_exit : ((Int) -> Unit) -> Unit
   pub is_closed : () -> Bool
-  pub is_stalled : () -> Bool
   pub close : () -> Unit
   pub kill : () -> Unit
 }
@@ -129,7 +128,11 @@ pub fn InProcessSessionsTransport::new_live(
     write_stdout_bytes: fn(_bytes : Bytes) -> Bool { true },
     write_stderr_line: write_stderr,
     exit_process: fn(_code : Int) -> Unit { () },
-    attach_db: sql_db::Db::attach,
+    attach_db: fn(path : String, wait_ms : Int) -> Result[sql_db::Db, sql_db::SqlError] {
+      // Clamp busy_timeout so an in-process SQLite read/write never stalls the single-threaded daemon loop for 30s.
+      let clamped = if wait_ms > 200 { 200 } else if wait_ms < 0 { 0 } else { wait_ms }
+      sql_db::Db::attach(path, clamped)
+    },
     close_db: fn(db : sql_db::Db) -> Unit { db.close() },
     stop_on_empty_wait: false,
   }
@@ -173,15 +176,6 @@ pub fn InProcessSessionsTransport::tick(self : InProcessSessionsTransport) -> Un
   self.drain_stdout()
 }
 
-/// Inject raw stdout bytes directly into the wire sink (used by framing round-trip tests).
-pub fn InProcessSessionsTransport::inject_raw_stdout(
-  self : InProcessSessionsTransport,
-  bytes : Bytes,
-) -> Unit {
-  self.sink.push_bytes(bytes)
-  self.drain_stdout()
-}
-
 /// Re-entrancy-safe pump draining queued inbound lines, `effect::Runtime::tick()`, and outbound frames.
 pub fn InProcessSessionsTransport::drain_stdout(self : InProcessSessionsTransport) -> Unit {
   if self.draining {
@@ -190,8 +184,12 @@ pub fn InProcessSessionsTransport::drain_stdout(self : InProcessSessionsTranspor
   self.draining = true
   let mut rounds = 0
   while rounds < 512 {
+    if self.host.flags.failed {
+      break
+    }
     let mut progressed = false
-    while self.pending_in_head < self.pending_in.length() {
+    let in_end = self.pending_in.length()
+    while self.pending_in_head < in_end {
       let line = self.pending_in[self.pending_in_head]
       self.pending_in_head = self.pending_in_head + 1
       progressed = true
@@ -203,13 +201,23 @@ pub fn InProcessSessionsTransport::drain_stdout(self : InProcessSessionsTranspor
           self.app.agents.told(line)
         }
       }
+      if self.host.flags.failed {
+        break
+      }
     }
     if self.pending_in_head == self.pending_in.length() && self.pending_in.length() > 0 {
       self.pending_in.clear()
       self.pending_in_head = 0
     }
+    if self.host.flags.failed {
+      break
+    }
     self.host.tick()
-    while self.sink.head < self.sink.chunks.length() {
+    if self.host.flags.failed {
+      break
+    }
+    let sink_end = self.sink.chunks.length()
+    while self.sink.head < sink_end {
       let chunk = self.sink.chunks[self.sink.head]
       self.sink.head = self.sink.head + 1
       progressed = true
@@ -219,17 +227,35 @@ pub fn InProcessSessionsTransport::drain_stdout(self : InProcessSessionsTranspor
           None => ()
         }
       })
+      if self.host.flags.failed {
+        break
+      }
     }
-    if !progressed {
+    if !progressed || self.host.flags.failed {
       break
     }
     rounds = rounds + 1
+  }
+  if rounds >= 512 && !self.host.flags.failed {
+    let _ = (self.host.transport.write_stderr_line)(
+      "sessions-host: drain_stdout hit 512-round limit; remaining work deferred",
+    )
   }
   if self.sink.head == self.sink.chunks.length() && self.sink.chunks.length() > 0 {
     self.sink.chunks.clear()
     self.sink.head = 0
   }
   self.draining = false
+  // Fail-stop contract: an unhandled runtime defect inside `SessionsApp` sets `host.flags.failed`;
+  // never swallow it silently — close the in-process app and trigger `on_exit(70)` -> `fail_and_stop`.
+  if self.host.flags.failed && !self.closed {
+    self.closed = true
+    self.app.close()
+    match self.on_exit {
+      Some(cb) => cb(70)
+      None => ()
+    }
+  }
 }
 
 pub fn InProcessSessionsTransport::post_line(
@@ -278,7 +304,6 @@ pub fn InProcessSessionsTransport::as_transport(
     set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { self.on_frame = Some(cb) },
     set_on_exit: fn(cb : (Int) -> Unit) -> Unit { self.on_exit = Some(cb) },
     is_closed: fn() -> Bool { self.closed },
-    is_stalled: fn() -> Bool { false },
     close: fn() -> Unit { self.close() },
     kill: fn() -> Unit { self.kill() },
   }

@@ -1,6 +1,7 @@
 // `ActorDispatchPorts` wiring (`store.*`, `deps.*`, `node.*`, `words`, `tell`).
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "station_ops"
 import "sql_db"
@@ -375,7 +376,7 @@ fn build_actor_dispatch_ports(
         // Align 1:1 with `mb-actor.ts:1086-1104`: keep previous turn's ask unless a card closed since `before.endedAt`.
         let turn_id = sh_arg_str(args, 0)
         let before = if args.length() > 1 { args[1] } else { base_codec::json_null() }
-        let since = sh_json_i64(before, "endedAt", -1L)
+        let since = (match station_common::json_int64_field(before, "endedAt") { Some(v) => v, None => -1L })
         if since < 0L {
           reply(Ok(base_codec::json_bool(false)))
           return
@@ -398,9 +399,9 @@ fn build_actor_dispatch_ports(
                 _ => ()
               }
             }
-            let need_s = sh_json_str(before, "need")
+            let need_s = (match station_common::json_str_field(before, "need") { Some(v) => v, None => "" })
             let about_ts = match base_codec::json_get(before, "about") {
-              Some(ab) => sh_json_str(ab, "ts")
+              Some(ab) => (match station_common::json_str_field(ab, "ts") { Some(v) => v, None => "" })
               None => ""
             }
             if turn_id.length() > 0 {

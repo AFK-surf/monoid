@@ -4,6 +4,7 @@
 // All test personas use strictly fictional example.com identities.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "form"
 import "lock"
@@ -360,11 +361,11 @@ test "security mode rig vouching: unvouched rig fails closed, rig.proof allowed,
   match base_codec::json_get(peers_before, "rigsWaiting") {
     Some(base_codec::Json::Arr(arr)) => {
       rsec_assert(arr.length() == 1, "rigsWaiting has 1 entry")
-      rsec_assert(sh_json_str(arr[0], "id") == rig_id, "rigsWaiting.id")
-      rsec_assert(sh_json_str(arr[0], "owner") == "u-alex", "rigsWaiting.owner")
-      rsec_assert(sh_json_str(arr[0], "owner_email") == "alex@example.com", "rigsWaiting.owner_email")
-      rsec_assert(sh_json_str(arr[0], "owner_name") == "Alex", "rigsWaiting.owner_name")
-      rsec_assert(sh_json_str(arr[0], "version") == "0.9.1", "rigsWaiting.version")
+      rsec_assert((match station_common::json_str_field(arr[0], "id") { Some(v) => v, None => "" }) == rig_id, "rigsWaiting.id")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner") { Some(v) => v, None => "" }) == "u-alex", "rigsWaiting.owner")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_email") { Some(v) => v, None => "" }) == "alex@example.com", "rigsWaiting.owner_email")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_name") { Some(v) => v, None => "" }) == "Alex", "rigsWaiting.owner_name")
+      rsec_assert((match station_common::json_str_field(arr[0], "version") { Some(v) => v, None => "" }) == "0.9.1", "rigsWaiting.version")
     }
     _ => rsec_assert(false, "expected rigsWaiting array")
   }
@@ -393,8 +394,8 @@ test "security mode rig vouching: unvouched rig fails closed, rig.proof allowed,
   rsec_assert(base_codec::json_get(peers_after, "rigsWaiting") is None, "rigsWaiting absent once vouched")
   match base_codec::json_get(peers_after, "rigs") {
     Some(base_codec::Json::Arr(arr)) => {
-      rsec_assert(arr.length() == 1 && sh_json_str(arr[0], "id") == rig_id, "vouched rig appears in rigs")
-      rsec_assert(sh_json_str(arr[0], "owner_email") == "alex@example.com", "vouched rig carries owner_email")
+      rsec_assert(arr.length() == 1 && (match station_common::json_str_field(arr[0], "id") { Some(v) => v, None => "" }) == rig_id, "vouched rig appears in rigs")
+      rsec_assert((match station_common::json_str_field(arr[0], "owner_email") { Some(v) => v, None => "" }) == "alex@example.com", "vouched rig carries owner_email")
     }
     _ => rsec_assert(false, "expected rigs array after vouching")
   }
@@ -705,7 +706,7 @@ test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vou
     adds1,
     now_s,
     fn(peer : String, _w : String, req : base_codec::Json, on_done : (Result[base_codec::Json, String]) -> Unit) -> Unit {
-      if sh_json_str(req, "method") == "rig.proof" {
+      if (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" }) == "rig.proof" {
         saw_rig_proof_method = true
       }
       if peer == rig_meet_id {
@@ -804,7 +805,7 @@ test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vou
     http_body,
     now_s,
     fn(peer : String, _w : String, req : base_codec::Json) -> Unit {
-      sent_targets.push((peer, sh_json_str(req, "method")))
+      sent_targets.push((peer, (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })))
     },
   )
   rsec_assert(resp_200.status == 200, "owner POST /rigs/:id/add returns 200")
@@ -1441,8 +1442,8 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
     ob,
     fn() -> Double { now_s },
     fn(peer : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
-      if peer == rig_id && sh_json_str(req, "method") == "rig.added" {
-        delivered_pin = sh_json_str(req, "pin")
+      if peer == rig_id && (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" }) == "rig.added" {
+        delivered_pin = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" })
         cb(RigOutboxSendResult::Ack)
       } else {
         cb(RigOutboxSendResult::TransientError("unexpected"))
@@ -1669,7 +1670,7 @@ test "R4 closing items: atomic tx rollback, 3-state outbox + delete-err stop + c
     rig_id,
     fn() -> Double { now_s },
     fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
-      let pin = sh_json_str(req, "pin")
+      let pin = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" })
       if pin == "bad" {
         cb(RigOutboxSendResult::PermanentReject("pin rejected by rig"))
       } else if pin == "good" {
@@ -1891,7 +1892,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
     rig_id,
     fn() -> Double { now_s },
     fn(_p : String, _w : String, req : base_codec::Json, cb : (RigOutboxSendResult) -> Unit) -> Unit {
-      let wire_reply = if sh_json_str(req, "pin") == "stale" {
+      let wire_reply = if (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "stale" {
         "{\"error\":\"the pin names no lock\"}"
       } else {
         delivered_fixed = true
@@ -2171,7 +2172,7 @@ test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never
     rig_id,
     fn() -> Double { now_s },
     fn(_p, _w, req, cb) {
-      let wire = if sh_json_str(req, "pin") == "stale" {
+      let wire = if (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "stale" {
         "{\"error\":\"the pin names no lock\"}"
       } else {
         delivered_good = true
@@ -2352,12 +2353,12 @@ test "R8 RED: legacy release->added outbox drains on {released:true} and malform
     rig_id,
     fn() -> Double { now_s },
     fn(_p, _w, req, cb) {
-      let m = sh_json_str(req, "method")
+      let m = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
       let wire = if m == "rig.release" {
         saw_release = true
         "{\"result\":{\"released\":true}}"
       } else {
-        delivered_after_release = sh_json_str(req, "pin") == "after-release"
+        delivered_after_release = (match station_common::json_str_field(req, "pin") { Some(v) => v, None => "" }) == "after-release"
         "{\"result\":{\"ok\":true}}"
       }
       let (retry, _, o_opt) = settle_outbound_reply(m, true, false, wire)
@@ -2577,7 +2578,7 @@ test "R9 RED: all 5 Node rig_outbox kinds + unknown kind + malformed/timeout/ref
     rig_id,
     fn() -> Double { now_s },
     fn(_p, _w, req, cb) {
-      let m = sh_json_str(req, "method")
+      let m = (match station_common::json_str_field(req, "method") { Some(v) => v, None => "" })
       seen_methods.push(m)
       let wire = if m == "rig.release" {
         "{\"result\":{\"released\":false}}"

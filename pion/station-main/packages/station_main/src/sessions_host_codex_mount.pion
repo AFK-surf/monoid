@@ -152,13 +152,18 @@ pub fn WholeSessionsHostBridge::mount_codex_thread_on_host_with(
     done : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
   ) -> Bool {
     let req_id = host.alloc_next_id()
+    let req_key = req_id.to_string()
     let line = encode_codex_prompt_with_id(text, entry.thread_id, req_id)
+    // Register before `post_begin`/`post_write` so a synchronous in-process reply sees `pending_turn_starts` & `busy`.
+    let prev_busy = entry.busy
+    host.pending_turn_starts.set(req_key, entry.thread_id)
+    entry.busy = true
     if !b.agents.post_begin(host.proc_n, false) || !b.agents.post_write(host.proc_n, line) {
+      let _ = host.pending_turn_starts.remove(req_key)
+      entry.busy = prev_busy
       done(Err(station_sessions_host::RpcError::simple("agents.post_write failed on codex prompt")))
       return false
     }
-    host.pending_turn_starts.set(req_id.to_string(), entry.thread_id)
-    entry.busy = true
     done(Ok(base_codec::json_bool(true)))
     true
   }
@@ -465,7 +470,7 @@ pub fn stop_adopted_runner_via_socket(rm : RegisteredRunnerMeta) -> Bool {
   station_sys::runner_sock_send_verified(rm.socket, rm.runner_pid, payload, 1000) == station_sys::RUNNER_SEND_OK
 }
 
-/// Clean shutdown of `SessionsHostBundle` and `ProcessWorkerTransport`.
+/// Clean shutdown of `SessionsHostBundle` and `InProcessSessionsTransport`.
 /// Background `#jobs` are ALWAYS detached (both normal restart and `SIGUSR2` handover) so user dev servers
 /// and long-running background jobs survive station restarts (1:1 with `whole_daemon.pion:13509-13510`).
 /// Only explicit `ShutdownReason::NormalStop` terminates identity-verified runners belonging to this

@@ -26,9 +26,9 @@
 //   - Slot 21 (`[21<<32, 22<<32)`): `DirsyncGit` (`whole_daemon_dirsync` git workers)
 //   - Slot 22 (`[22<<32, 23<<32)`): `DirsyncFsync` (`whole_daemon_dirsync` fsync workers)
 //   - Slot 23 (`[23<<32, 24<<32)`): `ClaudeProbe` (`whole_claude_probe` allowance probe workers)
-//   - Slot 24 (`[24<<32, 25<<32)`): `SessionsWorker` (`whole_daemon_sessions_host` `--sessions` child worker)
-//   - Slot 25 (`[25<<32, 26<<32)`): `SessionsLiveWatch` (`whole_daemon_sessions_host` `#live` fs watches)
-//   - Slot 26 (`[26<<32, 27<<32)`): `SessionsJobs` (`whole_daemon_sessions_host` `#jobs` child processes)
+//   - Slot 24 (`[24<<32, 25<<32)`): `SessionsWorker` (`sessions_host_*` hosted `stillfail-runner` spawns)
+//   - Slot 25 (`[25<<32, 26<<32)`): `SessionsLiveWatch` (`sessions_host_*` `#live` fs watches)
+//   - Slot 26 (`[26<<32, 27<<32)`): `SessionsJobs` (`sessions_host_*` `#jobs` child processes)
 //
 // `encode_event_id` explicitly rejects negative or `> EVENT_LOCAL_ID_MAX` local IDs so a
 // local counter can never silently overflow into an adjacent domain.

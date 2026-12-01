@@ -114,11 +114,11 @@ pub fn parse_claimed_handover_meta(name : String) -> Option[(Int, Option[Int64])
   if mid_end <= prefix.length() {
     return None
   }
-  let mid = station_connects::str_slice(name, prefix.length(), mid_end)
+  let mid = station_common::slice_bytes_str((name).to_bytes(), prefix.length(), mid_end)
   let dash = mid.index_of("-")
   if dash >= 0 {
-    let pid_str = station_connects::str_slice(mid, 0, dash)
-    let start_str = station_connects::str_slice(mid, dash + 1, mid.length())
+    let pid_str = station_common::slice_bytes_str((mid).to_bytes(), 0, dash)
+    let start_str = station_common::slice_bytes_str((mid).to_bytes(), dash + 1, mid.length())
     match (sh_parse_positive_i64(pid_str), sh_parse_positive_i64(start_str)) {
       (Some(p), Some(st_ms)) => Some((p.to_int(), Some(st_ms)))
       _ => None
@@ -273,18 +273,6 @@ pub fn reconcile_unclaimed_or_dead_claimed_handover(
   Some(HandoverDiscovery::{ winner: best_name, superseded_dead_claims: superseded })
 }
 
-/// Scan `<data>/run` directory entries for either `"handover.json"` or a crash-abandoned
-/// `"handover.claimed-<deadpid>[-<start_ms>].json"`, reconciling deterministically when multiple exist.
-pub fn discover_unclaimed_or_dead_claimed_handover(
-  run_entries : Array[String],
-  is_claim_alive : (Int, Option[Int64]) -> Bool,
-) -> Result[Option[String], String] {
-  match reconcile_unclaimed_or_dead_claimed_handover(run_entries, is_claim_alive, fn(_n : String) -> Option[Int64] { None }) {
-    Some(d) => Ok(Some(d.winner))
-    None => Ok(None)
-  }
-}
-
 /// Build the `{ "<id>": { endedAt, ... } | null }` map required by `#remote` `store.jobsEnds`
 /// (`remote_target.pion:3580-3617`).
 pub fn build_jobs_ends_map(
@@ -322,8 +310,8 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     if raw_arg.starts_with("{") {
       match base_codec::json_parse(raw_arg) {
         base_codec::JsonParseResult::Ok(j) => {
-          let root = sh_json_str(j, "root")
-          let rel = sh_json_str(j, "rel")
+          let root = (match station_common::json_str_field(j, "root") { Some(v) => v, None => "" })
+          let rel = (match station_common::json_str_field(j, "rel") { Some(v) => v, None => "" })
           if root.length() > 0 && rel.length() > 0 {
             match station_sys::unlink_under_nofollow(root, rel) {
               Ok(_) | Err(-2) => return Some(station_pool::Done::{ id: job.id, ok: true, body: "ok" })
@@ -354,10 +342,10 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
-    let root = sh_json_str(parsed, "root")
-    let rel = sh_json_str(parsed, "rel")
-    let offset = sh_json_i64(parsed, "offset", 0L)
-    let whole = sh_json_bool(parsed, "whole")
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    let offset = (match station_common::json_int64_field(parsed, "offset") { Some(v) => v, None => 0L })
+    let whole = (match station_common::json_bool_field(parsed, "whole") { Some(v) => v, None => false })
     match read_local_file_get_chunk_under(root, rel, offset, whole=whole) {
       Ok(j) => return Some(station_pool::Done::{ id: job.id, ok: true, body: base_codec::json_stringify(j) })
       Err(e) => return Some(station_pool::Done::failed(job.id, e))
@@ -372,8 +360,8 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, "invalid read args: " + e))
     }
-    let root = sh_json_str(parsed, "root")
-    let rel = sh_json_str(parsed, "rel")
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
     if root.length() == 0 || rel.length() == 0 {
       return Some(station_pool::Done::failed(job.id, "missing root/rel for packed file read"))
     }
@@ -396,9 +384,9 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Some(station_pool::Done::failed(job.id, e))
     }
-    let path = sh_json_str(parsed, "path")
-    let sep = sh_json_str(parsed, "sep", "/")
-    let limit = sh_json_i64(parsed, "limit", 0L)
+    let path = (match station_common::json_str_field(parsed, "path") { Some(v) => v, None => "" })
+    let sep = (match station_common::json_str_field(parsed, "sep") { Some(v) => v, None => "/" })
+    let limit = (match station_common::json_int64_field(parsed, "limit") { Some(v) => v, None => 0L })
     let (bytes, present, complete) = measure_tree_bytes_bounded(path, sep, limit)
     let body = base_codec::json_stringify(
       base_codec::json_obj([
@@ -421,9 +409,9 @@ pub fn run_sessions_host_pool_bulk_job(job : station_pool::Job) -> Option[statio
     // `root` MUST be the trusted session workspace root; `rel` carries the full relative path
     // (`station-back/<portable_key>/<rel>`) so `write_atomic_under_nofollow` walks EVERY mutable
     // component via dirfd `mkdirat` + `openat(O_DIRECTORY | O_NOFOLLOW)` with zero TOCTOU!
-    let root = sh_json_str(parsed, "root")
-    let rel = sh_json_str(parsed, "rel")
-    let b64 = sh_json_str(parsed, "b64")
+    let root = (match station_common::json_str_field(parsed, "root") { Some(v) => v, None => "" })
+    let rel = (match station_common::json_str_field(parsed, "rel") { Some(v) => v, None => "" })
+    let b64 = (match station_common::json_str_field(parsed, "b64") { Some(v) => v, None => "" })
     if root.length() == 0 || rel.length() == 0 {
       return Some(station_pool::Done::failed(job.id, "empty root or rel"))
     }
@@ -584,16 +572,16 @@ fn parse_configured_sandboxes_from_config(cfg_raw : base_codec::Json) -> Array[s
     Some(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         let item = items[i]
-        let name = sh_json_str(item, "name")
+        let name = (match station_common::json_str_field(item, "name") { Some(v) => v, None => "" })
         if name.length() == 0 {
           continue
         }
-        let kind_s = sh_json_str(item, "kind")
-        if kind_s == "colab" || sh_json_bool(item, "isColab", false) {
-          let gpu = sh_json_str(item, "gpu", "G4")
+        let kind_s = (match station_common::json_str_field(item, "kind") { Some(v) => v, None => "" })
+        if kind_s == "colab" || (match station_common::json_bool_field(item, "isColab") { Some(v) => v, None => false }) {
+          let gpu = (match station_common::json_str_field(item, "gpu") { Some(v) => v, None => "G4" })
           out.push(station_drivers::Sandbox::{ name: name, kind: station_drivers::SandboxKind::Colab(gpu) })
         } else {
-          let target = sh_json_str(item, "target")
+          let target = (match station_common::json_str_field(item, "target") { Some(v) => v, None => "" })
           let size_opt = match base_codec::json_get(item, "size") {
             Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
             _ => None
@@ -793,7 +781,7 @@ fn read_bounded_log_tail(path : String, lines : Int) -> String {
   if cut <= 0 {
     raw_str
   } else {
-    station_connects::str_slice(raw_str, cut, b.length())
+    station_common::slice_bytes_str((raw_str).to_bytes(), cut, b.length())
   }
 }
 
@@ -812,116 +800,11 @@ fn append_file_bytes_os(path : String, data : Bytes) -> Bool {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 4. Async Lifecycle State Machine & `WholeSessionsHostBridge`
-// ---------------------------------------------------------------------------
-
-let SESSIONS_APP_TOK_SHELL : Int = 5390
-
-pub enum SessionsHostPhase {
-  Off
-  AdoptingHandover
-  Ready
-  HandoverDrainingSpawns
-  HandoverCollecting
-  Stopped
-}
-
-/// Tracks an active `/mcp` HTTP connection waiting on `ActorsHost::actor_state_for_turn` (Invariant 6).
-struct PendingMcpStateWrite {
-  conn_id : Int
-  token : Int
-  rpc_id : base_codec::Json
-}
-
-/// Strict state machine for Codex / ACP cold-open protocol handshakes (`initialize` -> `thread/start` | `session/new` -> `ready`).
-/// Error branches transition to `Failed(reason)` (NEVER `Ready`) so late prompts fail fast.
-pub enum HandshakeState {
-  Ready
-  WaitInit
-  WaitOpen
-  WaitReady
-  Failed(String)
-}
-
-struct PendingHandshake {
-  deadline_ms : Int64
-  on_timeout : () -> Unit
-}
-
-/// Tracks an async `stillfail-runner` spawn initiated by `node.open` in `EventDomain::SessionsWorker`.
-/// One `node.open` waiting on the in-flight creation of its profile's shared Codex host, named by its actor and its
-/// positive open call ID so `node.cancelOpen` takes out exactly that open. The opener (the open that spawned) is
-/// listed too: its reply is told by the spawn itself, so `settle_codex_spawning` skips it; a cancel answers it here.
-pub struct CodexSpawnWaiter {
-  actor_key : String
-  call_id : Int
-  opener : Bool
-  cb : (Result[CodexSharedHost, station_sessions_host::RpcError]) -> Unit
-}
-
-struct PendingHostedRunnerSpawn {
-  open_call_id : Int
-  actor_key : String
-  runtime_kind : station_drivers::RuntimeKind
-  runtime_str : String
-  profile_id : String
-  profile_home : String
-  cwd : String
-  model : Option[String]
-  effort : Option[String]
-  runtime_sid : String
-  instructions : String
-  handshake_params_json : Option[String]
-  opening_meta_json : Option[String]
-  rules_dir : Option[String]
-  hermes_home : Option[String]
-  resume_lost : Bool
-  retry_fresh : Option[(String) -> Unit]
-  runners_dir : String
-  runner_id : String
-  child : station_sys::ChildProcess
-  /// The runner's own PID and OS birth time as recorded the moment `proc_spawn` returned it: the only identity a
-  /// `NormalStop` may signal for a spawn that never reported ready (never re-read from its disk record).
-  spawned_pid : Int
-  spawned_os_start_ms : Option[Int64]
-  stdout_buf : StringBuilder
-  deadline_ms : Int64
-  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit
-}
-
-/// Verified identity of a live `stillfail-runner` process owned by an actor (for safe handover reuse & stop).
-/// Records exact per-target OS birth timestamps so `NormalStop` and fast reuse never rely on a loose wall-clock window.
-pub struct RegisteredRunnerMeta {
-  pub proc_n : Int
-  pub runner_id : String
-  pub profile_id : String
-  pub runtime : String
-  pub cwd : String
-  pub pid : Int
-  pub runner_pid : Int
-  pub pgid : Int
-  pub started_at_ms : Int64
-  pub runner_os_start_ms : Option[Int64]
-  pub child_os_start_ms : Option[Int64]
-  pub pgid_os_start_ms : Option[Int64]
-  pub socket : String
-  /// This station spawned the runner (`proc_spawn`) and took `runner_os_start_ms` at that moment. A runner taken up
-  /// from disk or a handover (`false`) has no creation-time identity: `NormalStop` asks it to end its own agent
-  /// through its socket (`signal`), never signals a number.
-  pub created_by_self : Bool
-}
-
-/// Per-session thread mounted on a shared profile-scoped `CodexSharedHost` (1:1 with `codex.ts` `CodexSession`).
-pub struct CodexThreadEntry {
-  pub actor_key : String
-  pub actor_instance_id : Int
-  /// Strictly increasing per-open generation (1:1 with Node `mb-actor.ts` `nextGeneration()`): reopening the same
-  /// actor always yields a fresh generation so stale events from a closed open never pass the worker's `is_current`.
-  pub generation : Int
-  pub mut thread_id : String
-  pub mut runtime_turn_id : Option[String]
-  pub mut busy : Bool
-  pub mut live : base_codec::Json
-  pub mut disposed : Bool
+/// Active thread metadata for `node.notice` (strictly `left_at IS NULL`, with real `connect_id`).
+pub struct NoticeTarget {
+  pub tid : Int64
+  pub surface : String
+  pub channel : String
+  pub thread_ts : String
+  pub connect_id : String
 }

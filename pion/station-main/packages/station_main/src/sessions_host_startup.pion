@@ -466,7 +466,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       // Validate every entry has a UNIQUE non-empty `key` BEFORE adopting; corrupt entries fail takeover & preserve file!
       let seen_keys : Map[String, Bool] = Map::new()
       for i in 0..<total {
-        let skey = sh_json_str(ho_file.sessions[i], "key")
+        let skey = (match station_common::json_str_field(ho_file.sessions[i], "key") { Some(v) => v, None => "" })
         if skey.length() == 0 {
           handle_corrupt_handover("invalid unified handover.json: session entry missing non-empty key (preserving file)", false)
           return
@@ -506,7 +506,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
       let live_cfg = ctx.cfg_raw
       for i in 0..<total {
         let snap = ho_file.sessions[i]
-        let skey = sh_json_str(snap, "key")
+        let skey = (match station_common::json_str_field(snap, "key") { Some(v) => v, None => "" })
         // Strictly require an active (unarchived) SQLite session row and verified launch policy —
         // NEVER fall back to snapshot defaults when DB is unavailable, row is missing/archived, or cwd is missing!
         let (sdb, row, rt_kind, policy) = match st.core.store.require_open() {
@@ -525,7 +525,7 @@ fn WholeSessionsHostBridge::begin_takeover_after_remote_start(
                 self.check_adopt_complete(ctx, st)
                 continue
               }
-              let eff_rt_str = if r.runtime.length() > 0 { r.runtime } else { sh_json_str(snap, "runtime", "claude") }
+              let eff_rt_str = if r.runtime.length() > 0 { r.runtime } else { (match station_common::json_str_field(snap, "runtime") { Some(v) => v, None => "claude" }) }
               match station_drivers::runtime_kind_from_str(eff_rt_str) {
                 None => {
                   ctx.log("[sessions-host] handover adopt skipped unknown runtime " + eff_rt_str + " for " + skey)
