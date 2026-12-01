@@ -1416,8 +1416,8 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide settings-usage usage/down": 115,
   "wide settings-prices usage/down": 2,
   // Added 2026-11-28: moving live output rates below workload brings usageWorkload into view on wide settings-usage.
-  "wide settings-usage usageWorkload/workload": 39,
-  "wide settings-usage usageWorkload/down": 47,
+  "wide settings-usage usageWorkload/workload": 17,
+  "wide settings-usage usageWorkload/down": 9,
   "wide settings-prices usage/usage": 3,
   "wide settings-archive archive/down": 87,
   "wide settings-archive archive/archived": 29,
