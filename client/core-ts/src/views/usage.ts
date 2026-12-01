@@ -1,4 +1,4 @@
-// What the agents spent (views/usage.rs): every online station's usage put together for a scope's last 7 or 30
+// What the agents spent (views/usage.rs): every station's usage as last read (an offline one's held) put together for a scope's last 7 or 30
 // days, as the usage page shows it: a few totals against the days before as many, each day's cost split by the people,
 // chats, accounts or models picked (`split`), and who, which chats, which accounts and which models spent the most; all
 // of it of one person, account or model where one is picked (`only`).
@@ -24,8 +24,19 @@ const DAY_MS = 86_400_000;
 /// How many people the days are split by; the rest are 其他.
 const SERIES = 4;
 
-/// A station's usage as read, for the view.
+/// A station's usage as read, for the view: `value` as last read, held while the station is offline.
 export type Source = { address: string; name: string; online: boolean; value: Value | undefined };
+
+const okOf = (v: Value | undefined): J => (v !== undefined && "ok" in v ? v.ok : undefined);
+
+/// What an offline station last said, where it can be counted: read whole (not an error, not still preparing).
+const heldOffline = (s: Source): J => {
+  if (s.online) return undefined;
+  const value = okOf(s.value);
+  return value !== undefined && get(value, "detailsPreparing") !== true ? value : undefined;
+};
+/// Whether a station's usage is counted: online, or offline with what it last said.
+const counted = (s: Source): boolean => s.online || heldOffline(s) !== undefined;
 
 const two = (n: number) => String(n).padStart(2, "0");
 
@@ -175,14 +186,12 @@ function itemsShown(listed: Item[], total: Sum): J[] {
   });
 }
 
-const okOf = (v: Value | undefined): J => (v !== undefined && "ok" in v ? v.ok : undefined);
-
 /// Each station's prices for the models counted in the period, apart.
 export function priceTables(sources: Source[], first: string, last: string): J[] {
   return sources.map((s) => {
     const value = okOf(s.value);
     const table = get(value, "prices");
-    const note = !s.online
+    const note = !counted(s)
       ? t("core-views.usage.prices.offline")
       : table === undefined
         ? t("core-views.usage.prices.missing")
@@ -210,7 +219,7 @@ export function priceTables(sources: Source[], first: string, last: string): J[]
         ["output", t("core-views.usage.prices.output")],
       ] as [string, string][]
     ).filter(([key]) => !key.startsWith("cacheWrite") || matched.some(([, p]) => typeof get(p, key) === "number"));
-    const rows = s.online
+    const rows = counted(s)
       ? matched.map(([m, r]) => ({
           model: r !== undefined ? m : t("core-views.usage.prices.model_unpriced", { model: m }),
           rates: columns.map(([key, label]) => ({ label, value: typeof get(r, key) === "number" ? `$${r[key]}` : "—" })),
@@ -273,7 +282,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const only: { list: string; key: string } | null = typeof onlyList === "string" && ONLY.includes(onlyList) && typeof onlyKey === "string" ? { list: onlyList, key: onlyKey } : null;
   // the one day everything but the days' bars is of, where one is picked (one of the days)
   const dayOnly = typeof pick.day === "string" && dayList.includes(pick.day) ? pick.day : null;
-  const several = sources.filter((s) => s.online).length > 1;
+  const several = sources.filter(counted).length > 1;
   let reading = false;
   let detailsPreparing = false;
   const waiting: string[] = [];
@@ -317,7 +326,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // email yet takes it of one that has, so their calls are one person's on every station.
   const heard = new Map<string, J>();
   for (const s of sources) {
-    if (!s.online) continue;
+    if (!counted(s)) continue;
     const people_ = get(get(s.value, "ok"), "people");
     if (!isObject(people_)) continue;
     for (const [ref, p] of Object.entries(people_ as Record<string, J>)) {
@@ -349,8 +358,10 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const deletedChats = new Set<string>();
   for (const s of sources) {
     if (!s.online) {
-      notes.push(t("core-views.usage.note.offline", { name: s.name }));
-      continue;
+      // (what it said last is counted while it is away: a link that drops for a moment takes nothing out)
+      const held = heldOffline(s) !== undefined;
+      notes.push(t(held ? "core-views.usage.note.offline_held" : "core-views.usage.note.offline", { name: s.name }));
+      if (!held) continue;
     }
     if (s.value === undefined) {
       waiting.push(s.name);

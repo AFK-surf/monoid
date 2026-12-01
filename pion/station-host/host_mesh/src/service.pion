@@ -83,7 +83,8 @@ pub fn serve_peer_proxy(
     return Err("cannot bind local /peer/ proxy listener")
   }
   let port = tcp_local_port(w, listen_fd)
-  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
     Ok(r) => r
     Err(e) => {
       tcp_close(w, listen_fd)

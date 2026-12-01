@@ -23,6 +23,7 @@ development headers for libcurl, SQLite, and OpenSSL. From the repository root:
 pionc fmt --check pion/station-host
 pionc check --json pion/station-host
 pionc test --json pion/station-host
+pionc run pion/station-host/tests/runtime
 pionc run pion/station-host/tests/streams
 pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 ```

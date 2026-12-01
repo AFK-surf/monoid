@@ -68,7 +68,6 @@ const OVER_DELTA: Record<string, number> = {
   "chats/grown": 24,
   "chats grouped/grown": 24,
   "vaultUses/used": 128,
-  "usage/down": 88,
   "drive/file": 72,
   "chatLetters/letter": 40,
   "devices/device": 24,
