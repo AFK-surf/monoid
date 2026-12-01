@@ -17,7 +17,7 @@ import { key, signed } from "../../../station/test/lock-world-sim.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, type Signer, WEB_DEVICE_SECS, entryHash, next, shortCode } from "../src/lock.ts";
 import { bodyHash, inForce, wsTag } from "../src/lock-moved.ts";
-import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, pairs, read, roster } from "../src/views/lock.ts";
+import { added, enrolled, held, inForceOf, lockView, offOwnLock, needsAppIn, outOf, pairs, read, roster } from "../src/views/lock.ts";
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
@@ -755,6 +755,28 @@ test("a web page where the chain moved: its person's devices named by the statio
     const ids = waitingIn(w.inner, ME).approvers.get("ws") ?? [];
     assert.equal(ids.includes(told), false, `${unverified ? "several geneses" : "one genesis"}: ${ids.join(", ")}`);
   }
+});
+
+// A member's web page where the chain moved, her app put on her own log (the one the workspace binds her by) and named
+// in no chain held here (the locks' side run, locks-moved: gina's web page, her app R): it dials that app, its log the
+// one the workspace's state binds her by and holding by its signatures (views/lock.ts `boundDevices`), never a log of
+// hers the state does not bind.
+test("a member's web page where the chain moved: it dials her app on the log the workspace binds her by, never one on another log of hers", async () => {
+  const w = await setUp({ root: "alice", mine: "member", own: "none" });
+  (w.inner.host as { appKeys?: boolean }).appKeys = false;
+  await w.run(read(w.inner, "ws"));
+  // (her own log, as her stations keep it: heard, never pinned by a web page)
+  w.st.own = w.me.chain as unknown as Entry[];
+  await w.run(w.inner.adb.personal().refresh("s1"));
+  assert.equal(inForceOf(w.inner, "ws").f.persons.get("s1"), stationHash(w.me.chain[0]!), "the state binds s1 by her log");
+  const ids = waitingIn(w.inner, WEB).approvers.get("ws") ?? [];
+  assert.ok(ids.includes(ME), `her app on the log bound: ${ids.join(", ")}`);
+  assert.equal(needsAppIn(w.inner, "ws"), false, "not told to install an app");
+  // (a log of hers the state does not bind: none of its devices dialled)
+  w.st.own = w.elsewhere.chain as unknown as Entry[];
+  await w.run(w.inner.adb.personal().refresh("s1"));
+  const other = waitingIn(w.inner, WEB).approvers.get("ws") ?? [];
+  assert.ok(!other.includes(key(6112).hex), `none of another log's: ${other.join(", ")}`);
 });
 
 // A web page left out where the chain moved, a station's refusal naming whom to ask (`left`): never dialled from the web,

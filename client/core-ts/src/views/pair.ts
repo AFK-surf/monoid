@@ -52,7 +52,7 @@ import { type BoxCert, fromB64url } from "../vault/crypto.ts";
 import { type Checked, checkLock } from "../vault/lock-check.ts";
 import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
-import { Lock, approvedHere, asked, baseOf, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
+import { Lock, approvedHere, asked, baseOf, boundDevices, beginsFor, beginsHere, bindsHere, leftAppsIn, leftIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
 
@@ -1065,10 +1065,11 @@ export function waitingIn(inner: Inner, base: string): { workspaces: string[]; a
       // own devices approve it, `carriedUnbound`)
       const first = inner.host.appKeys === true && (!known.members.has(sub) || (force.said === "on" && known.persons.get(sub) !== personal.root(sub))) && !carriedUnbound(inner, ws, sub);
       const here = [...known.devices.values()].filter((d) => d.id !== base && d.kind === "app" && typeof d.sign_key === "string" && (d.sub === sub || (first && ["owner", "admin"].includes(known.members.get(d.sub)?.role ?? ""))));
-      // (only those the workspace's chain held here names, checked by its signatures: never its person's own lock as
-      // heard, which a web page cannot pin and the stations alone name, one genesis or several; a web page has no key
-      // to keep the workspace's credential back till the code)
-      const ids = new Set(here.map((d) => d.id as string));
+      // (a web page: only those the workspace's state or chain held here names, checked by its signatures, and the
+      // devices of the log of its person's that it binds them by, `boundDevices`; never its person's own lock as heard
+      // alone, nor a refusal's `left`, the stations' word: it has no key to keep the workspace's credential back till
+      // the code)
+      const ids = new Set([...here.map((d) => d.id as string), ...(inner.host.appKeys === true ? [] : boundDevices(inner, sub, known))]);
       ids.delete(base);
       approvers.set(ws, [...ids]);
       continue;

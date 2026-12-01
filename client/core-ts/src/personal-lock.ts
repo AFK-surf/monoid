@@ -3455,6 +3455,20 @@ export class PersonalLock {
     return subs.filter((s) => this.standing(s) === "outside");
   }
 
+  /// The chain of `sub`'s of genesis `root` that this device holds or last heard of their stations (pinned, seen, a
+  /// read's candidates) and that holds by its signatures, the longest; null where none. A workspace's chain binding them
+  /// by `root` says which is theirs, so its devices are bound and checked, never the stations' word alone (views/lock.ts
+  /// `boundDevices`).
+  heardOf(sub: string, root: string): Entry[] | null {
+    const all = [this.#pinned.get(sub), this.#seen.get(sub), ...(this.#candidates.get(sub) ?? []), ...(this.#lastRead.get(sub)?.elsewhere ?? [])];
+    let best: Entry[] | null = null;
+    for (const c of all) {
+      if (c === undefined || c.length === 0 || entryHash(c[0]!) !== root || checkChain(c, sub) === null) continue;
+      if (best === null || c.length > best.length) best = [...c];
+    }
+    return best;
+  }
+
   /// Who may let this device in: the devices on the lock the cloud has, as it says.
   /// A chain seen whose genesis the person said is not theirs (这不是我的, `#notMine`) stays what the stations were heard
   /// to keep (`#seenBeside`), but none of its devices is dialled: the lock pinned is gone by instead.
