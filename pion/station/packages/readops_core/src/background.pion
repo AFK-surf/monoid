@@ -256,30 +256,6 @@ pub fn policy_checks_json_str(
   }
 }
 
-fn json_to_jval(v : base_codec::Json) -> js_json::JValue {
-  match v {
-    base_codec::Json::Null => js_json::JValue::Null
-    base_codec::Json::Bool(b) => js_json::JValue::Bool(b)
-    base_codec::Json::Num(d, _) => js_json::JValue::Num(d)
-    base_codec::Json::Str(s) => js_json::JValue::Str(js_json::utf16_units(s))
-    base_codec::Json::Arr(xs) => {
-      let out : Array[js_json::JValue] = []
-      for i in 0..<xs.length() {
-        out.push(json_to_jval(xs[i]))
-      }
-      js_json::JValue::Arr(out)
-    }
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(Array[Int], js_json::JValue)] = []
-      for i in 0..<fs.length() {
-        let (k, fv) = fs[i]
-        out.push((js_json::utf16_units(k), json_to_jval(fv)))
-      }
-      js_json::JValue::Obj(out)
-    }
-  }
-}
-
 fn utf16_units_map_key(units : Array[Int]) -> String {
   let hex = "0123456789abcdef".to_bytes()
   let sb = StringBuilder::new()

@@ -1650,6 +1650,7 @@ pub struct PaceV2Snap {
 pub struct PaceScopeState {
   pub scope_hash : String
   pub mut visible_sig : String
+  pub mut data_gen : Int64
   pub mut current : PaceV2Snap
   pub mut v2 : base_codec::Json
   pub history : Map[String, PaceV2Snap]
@@ -1659,6 +1660,7 @@ pub struct PaceScopeState {
 pub struct AccountsPaceCache {
   pub mut boot_epoch : String
   pub mut seq : Int64
+  pub mut data_gen : Int64
   pub scopes : Map[String, PaceScopeState]
   pub scope_lru : Array[String]
   pub mut cached_from_hour : Int64
@@ -1674,6 +1676,7 @@ pub fn AccountsPaceCache::new(boot_epoch : String) -> AccountsPaceCache {
   AccountsPaceCache::{
     boot_epoch: boot_epoch,
     seq: 0L,
+    data_gen: 0L,
     scopes: Map::new(),
     scope_lru: [],
     cached_from_hour: -1L,
@@ -1696,6 +1699,71 @@ pub fn AccountsPaceCache::set_boot_epoch(self : AccountsPaceCache, epoch : Strin
 
 pub fn AccountsPaceCache::mark_quotas_dirty(self : AccountsPaceCache) -> Unit {
   self.dirty_quotas = true
+}
+
+/// Apply one committed `save_profile_quota_sql` row in memory when the pace cache is already warm,
+/// avoiding a full `profile_quota_hours` reload on routine quota refreshes.
+pub fn AccountsPaceCache::apply_quota(
+  self : AccountsPaceCache,
+  profile_id : String,
+  quota : base_codec::Json,
+  now_ms : Int64,
+) -> Unit {
+  let hour_wins = extract_hour_windows(quota)
+  if hour_wins.length() == 0 || self.cached_from_hour < 0L || self.dirty_quotas {
+    return
+  }
+  let hr = now_ms / ACCOUNTS_HOUR_MS
+  let cutoff = hr - ACCOUNTS_PACE_HOURS.to_int64()
+  let min_hr = if self.cached_from_hour > cutoff { self.cached_from_hour } else { cutoff }
+  let row = (profile_id, hr, now_ms, base_codec::json_arr(hour_wins))
+  let next : Array[(String, Int64, Int64, base_codec::Json)] = []
+  let mut inserted = hr < self.cached_from_hour
+  for i in 0..<self.cached_quotas.length() {
+    let q = self.cached_quotas[i]
+    if q.0 == profile_id {
+      if q.1 < min_hr || q.1 == hr {
+        continue
+      }
+      if !inserted && q.1 > hr {
+        next.push(row)
+        inserted = true
+      }
+      next.push(q)
+    } else {
+      if !inserted && q.0 > profile_id {
+        next.push(row)
+        inserted = true
+      }
+      next.push(q)
+    }
+  }
+  if !inserted {
+    next.push(row)
+  }
+  self.cached_quotas = next
+  self.data_gen = self.data_gen + 1L
+}
+
+/// Drop one deleted profile's cached quota hours in memory without reloading SQLite.
+pub fn AccountsPaceCache::forget_profile(self : AccountsPaceCache, profile_id : String) -> Unit {
+  if self.cached_from_hour < 0L || self.dirty_quotas {
+    return
+  }
+  let next : Array[(String, Int64, Int64, base_codec::Json)] = []
+  let mut dropped = false
+  for i in 0..<self.cached_quotas.length() {
+    let q = self.cached_quotas[i]
+    if q.0 == profile_id {
+      dropped = true
+    } else {
+      next.push(q)
+    }
+  }
+  if dropped {
+    self.cached_quotas = next
+    self.data_gen = self.data_gen + 1L
+  }
 }
 
 fn AccountsPaceCache::touch_scope_lru(self : AccountsPaceCache, key : String) -> Unit {
@@ -1754,84 +1822,17 @@ pub fn AccountsStorePort::production(store : WholeStore) -> AccountsStorePort {
   }
 }
 
-/// Loose-index-scan CTE matching Node `profile-hours.ts` `QUOTA_HOURS_READ`:
-/// omits `ORDER BY` so SQLite does not copy and spill `windows_json` into a `TEMP B-TREE`
-/// when the recursive CTE + `CROSS JOIN` already walks `PRIMARY KEY (profile, hour)` in order.
-let QUOTA_HOURS_READ_SQL : String =
-"WITH RECURSIVE profiles(profile) AS (" +
-"  SELECT MIN(profile) FROM profile_quota_hours " +
-"  UNION ALL " +
-"  SELECT (SELECT MIN(profile) FROM profile_quota_hours WHERE profile > p.profile) FROM profiles p WHERE p.profile IS NOT NULL" +
-") " +
-"SELECT q.profile, q.hour, q.at, q.windows_json " +
-"FROM profiles p CROSS JOIN profile_quota_hours q " +
-"WHERE p.profile IS NOT NULL AND q.profile = p.profile AND q.hour >= ?1"
-
-fn quota_row_gt(
-  a : (String, Int64, Int64, base_codec::Json),
-  b : (String, Int64, Int64, base_codec::Json),
-) -> Bool {
-  a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
-}
-
-fn sift_down_quota_rows(
-  rows : Array[(String, Int64, Int64, base_codec::Json)],
-  start : Int,
-  end_excl : Int,
-) -> Unit {
-  let mut root = start
-  while true {
-    let left = root * 2 + 1
-    if left >= end_excl {
-      break
-    }
-    let mut largest = root
-    if quota_row_gt(rows[left], rows[largest]) {
-      largest = left
-    }
-    let right = left + 1
-    if right < end_excl && quota_row_gt(rows[right], rows[largest]) {
-      largest = right
-    }
-    if largest == root {
-      break
-    }
-    let tmp = rows[root]
-    rows[root] = rows[largest]
-    rows[largest] = tmp
-    root = largest
-  }
-}
+/// Shared loose-index-scan CTE and fallback sort from `readops_core`.
+let QUOTA_HOURS_READ_SQL : String = readops_core::QUOTA_HOURS_READ_SQL
 
 fn sort_quota_rows_if_needed(
   rows : Array[(String, Int64, Int64, base_codec::Json)],
 ) -> Unit {
-  let n = rows.length()
-  if n <= 1 {
-    return
-  }
-  let mut ordered = true
-  for i in 1..<n {
-    if quota_row_gt(rows[i - 1], rows[i]) {
-      ordered = false
-      break
+  let sorted = readops_core::sort_quota_rows_if_needed(rows)
+  if sorted.length() == rows.length() {
+    for i in 0..<sorted.length() {
+      rows[i] = sorted[i]
     }
-  }
-  if ordered {
-    return
-  }
-  let mut start = n / 2 - 1
-  while start >= 0 {
-    sift_down_quota_rows(rows, start, n)
-    start = start - 1
-  }
-  let mut end_excl = n
-  while end_excl > 1 {
-    end_excl = end_excl - 1
-    let tmp = rows[0]
-    rows[0] = rows[end_excl]
-    rows[end_excl] = tmp
-    sift_down_quota_rows(rows, 0, end_excl)
   }
 }
 
@@ -1847,29 +1848,9 @@ fn read_pace_rows_sql(
     Err(_) => (qout, sout, qspeed)
     Ok(st) => {
       let _ = ensure_profile_quota_hours_table(store)
-      match st.db.all(
-        QUOTA_HOURS_READ_SQL,
-        [base_codec::json_int64(from_hour)],
-      ) {
-        Ok(rows) => {
-          for i in 0..<rows.length() {
-            let pid = match rows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-            let hr = match rows[i].get("hour") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-            let at_v = match rows[i].get("at") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
-            let wins_j = match rows[i].get("windows_json") {
-              Some(base_codec::Json::Str(s)) => match base_codec::json_parse(s) {
-                base_codec::JsonParseResult::Ok(j) => j
-                base_codec::JsonParseResult::Err(_) => base_codec::json_arr([])
-              }
-              _ => base_codec::json_arr([])
-            }
-            if pid.length() > 0 {
-              qout.push((pid, hr, at_v, wins_j))
-            }
-          }
-          sort_quota_rows_if_needed(qout)
-        }
-        Err(_) => ()
+      let qres = match readops_core::read_quota_hour_tuples(st.db, from_hour) {
+        Ok(rows) => rows
+        Err(_) => qout
       }
       // Read spend & speed strictly from indexed `usage_scope_totals × usage_15m` (never full-scan raw `usage`!).
       let has_15m = match st.db.first(
@@ -1886,18 +1867,7 @@ fn read_pace_rows_sql(
         _ => false
       }
       if has_15m {
-        let from_quarter = from_hour * 4L
-        match st.db.all(
-          "SELECT (CASE WHEN u.quarter >= 0 THEN u.quarter / 4 ELSE (u.quarter - 3) / 4 END) AS hour, " +
-          "u.profile, u.runtime, u.model, u.fast, " +
-          "SUM(u.input) AS input, SUM(u.cache_read) AS cache_read, SUM(u.cache_write) AS cache_write, " +
-          "SUM(u.cache_write_long) AS cache_write_long, SUM(u.output) AS output, " +
-          "SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output " +
-          "FROM usage_scope_totals s CROSS JOIN usage_15m u " +
-          "WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.calls > 0 " +
-          "GROUP BY 1, 2, 3, 4, 5 ORDER BY u.profile, hour",
-          [base_codec::json_int64(from_quarter)],
-        ) {
+        match st.db.all(readops_core::SPEND_HOURS_READ_SQL, [base_codec::json_int64(from_hour * 4L)]) {
           Ok(urows) => {
             for i in 0..<urows.length() {
               let pid = match urows[i].get("profile") { Some(base_codec::Json::Str(s)) => s, _ => "" }
@@ -1913,32 +1883,13 @@ fn read_pace_rows_sql(
               let gen_ms = match urows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
               let gen_out = match urows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
               if pid.length() > 0 {
-                sout.push(PaceSpendRow::{
-                  profile: pid,
-                  hour: hr,
-                  runtime: rt,
-                  model: mo,
-                  fast: fast,
-                  input: inp,
-                  cache_read: cr,
-                  cache_write: cw,
-                  cache_write_long: cwl,
-                  output: out_tok,
-                  gen_ms: gen_ms,
-                  gen_output: gen_out,
-                })
+                sout.push(PaceSpendRow::{ profile: pid, hour: hr, runtime: rt, model: mo, fast: fast, input: inp, cache_read: cr, cache_write: cw, cache_write_long: cwl, output: out_tok, gen_ms: gen_ms, gen_output: gen_out })
               }
             }
           }
           Err(_) => ()
         }
-        match st.db.all(
-          "SELECT u.quarter, u.profile, u.model, SUM(u.gen_ms) AS gen_ms, SUM(u.gen_output) AS gen_output " +
-          "FROM usage_scope_totals s CROSS JOIN usage_15m u " +
-          "WHERE u.scope = s.scope AND u.quarter >= ?1 AND u.profile <> '' AND u.model <> '' AND u.gen_ms > 0 " +
-          "GROUP BY 1, 2, 3 ORDER BY u.quarter, u.profile, u.model",
-          [base_codec::json_int64(from_speed_quarter)],
-        ) {
+        match st.db.all(readops_core::SPEED_QUARTERS_READ_SQL, [base_codec::json_int64(from_speed_quarter)]) {
           Ok(srows) => {
             for i in 0..<srows.length() {
               let qt = match srows[i].get("quarter") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
@@ -1947,20 +1898,14 @@ fn read_pace_rows_sql(
               let gen_ms = match srows[i].get("gen_ms") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
               let gen_out = match srows[i].get("gen_output") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
               if pid.length() > 0 && mo.length() > 0 && gen_ms > 0L {
-                qspeed.push(PaceSpeedRow::{
-                  at: qt,
-                  profile: pid,
-                  model: mo,
-                  gen_ms: gen_ms,
-                  gen_output: gen_out,
-                })
+                qspeed.push(PaceSpeedRow::{ at: qt, profile: pid, model: mo, gen_ms: gen_ms, gen_output: gen_out })
               }
             }
           }
           Err(_) => ()
         }
       }
-      (qout, sout, qspeed)
+      (qres, sout, qspeed)
     }
   }
 }
@@ -2017,7 +1962,7 @@ pub fn compute_pace_response(
 
   if v_param == Some("2") && cache_fresh {
     match (since_rev, cache.scopes.get(workspace_key)) {
-      (Some(sr), Some(existing)) if sr == existing.current.rev && existing.visible_sig == visible_sig => {
+      (Some(sr), Some(existing)) if sr == existing.current.rev && existing.visible_sig == visible_sig && existing.data_gen == cache.data_gen => {
         cache.touch_scope_lru(workspace_key)
         return Ok(base_codec::json_obj([
           ("unchanged", base_codec::json_bool(true)),
@@ -2039,6 +1984,7 @@ pub fn compute_pace_response(
     cache.cached_quotas = qr
     cache.cached_spend = sr
     cache.cached_speed = spq
+    cache.data_gen = cache.data_gen + 1L
     (qr, sr, spq)
   }
 
@@ -2259,6 +2205,7 @@ pub fn compute_pace_response(
           from_hour: from_hour,
         }
         existing.visible_sig = visible_sig
+        existing.data_gen = cache.data_gen
         existing.current = snap
         existing.v2 = v2_obj
         existing.history.set(rev, snap)
@@ -2277,6 +2224,7 @@ pub fn compute_pace_response(
         }
       } else {
         existing.visible_sig = visible_sig
+        existing.data_gen = cache.data_gen
       }
       cache.touch_scope_lru(workspace_key)
       existing
@@ -2305,6 +2253,7 @@ pub fn compute_pace_response(
       let st = PaceScopeState::{
         scope_hash: sh,
         visible_sig: visible_sig,
+        data_gen: cache.data_gen,
         current: snap,
         v2: v2_obj,
         history: hist,
