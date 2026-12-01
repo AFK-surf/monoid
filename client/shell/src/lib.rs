@@ -25,7 +25,7 @@ mod ffi;
 mod fs_ops;
 #[cfg(feature = "station")]
 mod image_thumb;
-#[cfg(feature = "station")]
+#[cfg(any(feature = "station", test))]
 mod station_fs;
 mod iroh_ops;
 mod istream;
