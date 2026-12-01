@@ -731,7 +731,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                 cancel_async_admin_op(ctx, st, async_st)
                 astream.mode = AdminStreamMode::Done
                 if asid < 0L {
-                  st.admin_streams.remove(asid)
+                  finish_detached_admin(st, asid, station_api::json_error(504, "admin request timed out"))
                 } else {
                   self.send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
                 }
@@ -882,6 +882,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         }
       }
 
+      flush_local_events(st, now)
       // Push live `EventsHub` broadcasts and periodic SSE keepalives to open `stillfail/admin/1` SSE streams.
       let as_keys = st.admin_streams.keys()
       for asi in 0..<as_keys.length() {
@@ -1109,6 +1110,7 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
 fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Unit {
   match self.state_opt {
     Some(st) => {
+      if st.core.ready && !st.handover_exported { events_handover_export(ctx, st.core) }
       st.secret_runs.shutdown(ctx.mux_role)
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()

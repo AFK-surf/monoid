@@ -1,0 +1,121 @@
+import "base_codec"
+import "jscase"
+import "sql_db"
+import "station_api"
+import "station_common"
+import "station_devices"
+import "station_sys"
+
+fn kept_device_body(body : base_codec::Json, viewer : station_api::Viewer, now : Int64) -> Result[base_codec::Json, station_api::ApiError] {
+  let kind = match station_devices::parse_device_kind(jstr_trim(body, "kind")) {
+    Some(k) => k
+    None => return Err(station_api::ApiError::new(422, "kind: adb, tcp, serial, airplay or android_tv"))
+  }
+  if jstr_nonempty(body, "pairId").is_some() && (kind.as_str() == "airplay" || kind.as_str() == "android_tv") {
+    return Err(station_api::ApiError::new(422, "invalid or incomplete pairing session (pairId)"))
+  }
+  let id = match station_sys::random_hex(8) { Ok(s) => s, Err(e) => return Err(api_internal(e)) }
+  let baud = match base_codec::json_get(body, "baud") {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str("")) => None
+    Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s) {
+      Some(v) if v >= 50L && v <= 4000000L => Some(v.to_int())
+      _ => return Err(station_api::ApiError::new(422, "baud: 50 to 4000000"))
+    }
+    _ => match station_common::json_strict_int64_field(body, "baud") {
+      Some(v) if v >= 50L && v <= 4000000L => Some(v.to_int())
+      _ => return Err(station_api::ApiError::new(422, "baud: 50 to 4000000"))
+    }
+  }
+  let protocols = match base_codec::json_get(body, "protocols") {
+    None => None
+    Some(base_codec::Json::Arr(xs)) => {
+      let ps : Array[String] = []
+      for x in xs {
+        match x { base_codec::Json::Str(s) => ps.push(s), _ => return Err(station_api::ApiError::new(422, "invalid device protocol")) }
+      }
+      Some(ps)
+    }
+    _ => return Err(station_api::ApiError::new(422, "invalid device protocols"))
+  }
+  let spec = station_devices::DeviceSpec::{
+    id, kind, name: jstr_trim(body, "name"), target: jstr_trim(body, "target"),
+    baud, protocols, model: jstr_nonempty(body, "model"), paired: station_common::json_bool_field(body, "paired"),
+  }
+  if base_codec::json_get(body, "paired").is_some() && spec.paired.is_none() {
+    return Err(station_api::ApiError::new(422, "paired: true or false"))
+  }
+  if station_devices::device_refusal(spec) is Some(reason) { return Err(station_api::ApiError::new(422, reason)) }
+  let fields = [
+    ("id", base_codec::json_str(id)), ("ws", base_codec::json_str(viewer.workspace)),
+    ("name", base_codec::json_str(spec.name)), ("kind", base_codec::json_str(kind.as_str())),
+    ("target", base_codec::json_str(spec.target)), ("owner", base_codec::json_str(viewer.sub)),
+    ("owner_email", base_codec::json_str(jscase::lower(viewer.email))), ("owner_name", base_codec::json_str(viewer.name)),
+    ("at", base_codec::json_int64(now / 1000L)),
+  ]
+  if baud is Some(v) { fields.push(("baud", base_codec::json_int(v))) }
+  if spec.model is Some(v) { fields.push(("model", base_codec::json_str(v))) }
+  if protocols is Some(v) { fields.push(("protocols", jstr_arr(v))) }
+  if spec.paired is Some(v) { fields.push(("paired", base_codec::json_bool(v))) }
+  Ok(base_codec::json_obj(fields))
+}
+
+fn devices_admin_op(
+  store : WholeStore, events : station_api::EventsHub, op : String, viewer : station_api::Viewer,
+  body : base_codec::Json, station : String, name : String, now : Int64,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let add = op == "devices.add"
+  if add && viewer.is_read_only() { return Err(station_api::ApiError::new(403, "read-only member")) }
+  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  let sql = fn(e : sql_db::SqlError) -> station_api::ApiError { api_internal(e.message) }
+  let ws = base_codec::json_str(viewer.workspace)
+  let shown = fn(device : base_codec::Json) -> base_codec::Json {
+    json_obj_set(json_obj_set(device, "station", Some(base_codec::json_str(station))), "stationName", Some(base_codec::json_str(name)))
+  }
+  let made = if add {
+    match kept_device_body(body, viewer, now) { Ok(v) => Some(v), Err(e) => return Err(e) }
+  } else { None }
+  let read = fn(db : sql_db::Db) -> Result[base_codec::Json, station_api::ApiError] {
+    let devices : Array[base_codec::Json] = []
+    let table = match db.first("SELECT 1 FROM sqlite_master WHERE type='table' AND name='devices'", []) {
+      Ok(v) => v.is_some()
+      Err(e) => return Err(sql(e))
+    }
+    if !table && add {
+      if db.exec("CREATE TABLE devices(id TEXT PRIMARY KEY,ws TEXT NOT NULL,body TEXT NOT NULL); CREATE INDEX devices_by_ws ON devices(ws)") is Err(e) { return Err(sql(e)) }
+    }
+    if table {
+      let rows = match db.all("SELECT body FROM devices WHERE ws=?1 ORDER BY rowid LIMIT 200", [ws]) {
+        Ok(rs) => rs
+        Err(e) => return Err(sql(e))
+      }
+      for row in rows {
+        match base_codec::json_parse(sql_row_str(row, "body")) {
+          base_codec::JsonParseResult::Ok(v) => devices.push(shown(v))
+          _ => return Err(api_internal("invalid stored device"))
+        }
+      }
+    }
+    if made is Some(device) {
+      if devices.length() >= station_devices::DEVICES_MAX { return Err(station_api::ApiError::new(422, "a station holds 200 devices at most")) }
+      let given = jstr_trim(device, "name")
+      for other in devices {
+        if jscase::lower(jstr_trim(other, "name")) == jscase::lower(given) {
+          return Err(station_api::ApiError::new(422, "a device named " + given + " is attached here already"))
+        }
+      }
+      if db.run("INSERT INTO devices(id,ws,body) VALUES(?1,?2,?3)", [base_codec::json_str(jstr_trim(device, "id")), ws, base_codec::json_str(base_codec::json_stringify(device))]) is Err(e) {
+        return Err(sql(e))
+      }
+      devices.push(shown(device))
+    }
+    Ok(base_codec::json_obj([("workspace", ws), ("station", base_codec::json_str(station)), ("devices", base_codec::json_arr(devices)), ("phones", base_codec::json_arr([]))]))
+  }
+  let result = if add { st.db.tx_err(read, sql) } else { read(st.db) }
+  match (result, made) {
+    (Ok(list), Some(device)) => {
+      let _ = events.emit("devices", list, station_api::EventTarget::with(workspace=Some(viewer.workspace)), now, Some("devices\x00" + viewer.workspace))
+      Ok(base_codec::json_obj([("device", shown(device))]))
+    }
+    (out, _) => out
+  }
+}

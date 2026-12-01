@@ -1,0 +1,104 @@
+import "base_codec"
+import "station_common"
+
+pub fn EventsHub::with_visibility(
+  run : String,
+  keeps : EventKeeps,
+  seen_store : Option[SeenStore],
+  in_vault : Option[(Viewer, String) -> Bool],
+) -> EventsHub {
+  EventsHub::{
+    log: EventLog::new(run, keeps),
+    clients: [],
+    next_id: 1,
+    overview_keys: [],
+    overview_vals: [],
+    overview_told_taken_at: -1000000000000L,
+    overview_memo: Map::new(),
+    overview_memo_keys: [],
+    overview_told_seq: Map::new(),
+    overview_told_seq_keys: [],
+    overview_full_sent_at: Map::new(),
+    overview_counts_due: Map::new(),
+    overview_counts_due_keys: [],
+    overview_missed: Map::new(),
+    dirty_overview: false,
+    dirty_overview_reasons: [],
+    dirty_overview_of: [],
+    overview_told_at: -1000000000000L,
+    overview_soon_due_at: None,
+    overview_soon_reasons: [],
+    workload_told_at: -1000000000000L,
+    workload_dirty: false,
+    host_told_at: -1000000000000L,
+    last_host_key: "",
+    shared_initialized: true,
+    shared_rows: None,
+    shared_read: None,
+    handed: false,
+    last_opened: None,
+    seen_store: seen_store,
+    in_vault: in_vault,
+    on_emit: None,
+  }
+}
+
+fn restore_shared_rows(saved : base_codec::Json, now : Int64) -> Option[Map[String, String]] {
+  let shared = match base_codec::json_get(saved, "shared") { Some(v) => v, None => return None }
+  if station_common::json_int64_field(shared, "until") is Some(until) && until < now { return None }
+  let rows = match base_codec::json_get(shared, "rows") { Some(base_codec::Json::Arr(xs)) => xs, _ => return None }
+  let result : Map[String, String] = Map::new()
+  for row in rows {
+    if row is base_codec::Json::Arr(xs) && xs.length() == 2 &&
+    (xs[0], xs[1]) is (base_codec::Json::Str(k), base_codec::Json::Str(text)) &&
+    base_codec::json_parse(text) is base_codec::JsonParseResult::Ok(value) &&
+    station_common::json_str_field(value, "id") == Some(k) {
+      result.set(k, text)
+    } else { return None }
+  }
+  Some(result)
+}
+
+fn EventsHub::shared_change(self : EventsHub, id : String, row : base_codec::Json, gone : Bool, now : Int64) -> Unit {
+  let ws = station_common::json_str_field(row, "ws")
+  let workspace_json = match ws { Some(s) => base_codec::json_str(s), None => base_codec::json_null() }
+  let key = "chat-shared\x00" + id + "\x00" + base_codec::json_stringify(workspace_json)
+  let data = if gone { base_codec::json_obj([("id", base_codec::json_str(id))]) } else { row }
+  let _ = self.emit(if gone { "chat-shared-removed" } else { "chat-shared" }, data, EventTarget::with(sees_ws=Some(ws)), now, Some(key))
+}
+
+fn EventsHub::refresh_shared(self : EventsHub, now~ : Int64) -> Unit {
+  let read = match self.shared_read { Some(f) => f, None => return }
+  let rows = match read() {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => {
+      self.shared_initialized = false
+      self.shared_rows = None
+      return
+    }
+  }
+  let previous = self.shared_rows
+  let next : Map[String, String] = Map::new()
+  for row in rows {
+    if station_common::json_str_field(row, "id") is Some(id) {
+      let text = base_codec::json_stringify(row)
+      next.set(id, text)
+      if previous is Some(before) && before.get(id) != Some(text) {
+        if before.get(id) is Some(old) && base_codec::json_parse(old) is base_codec::JsonParseResult::Ok(old_row) &&
+        station_common::json_str_field(old_row, "ws") != station_common::json_str_field(row, "ws") {
+          self.shared_change(id, old_row, true, now)
+        }
+        self.shared_change(id, row, false, now)
+      }
+    }
+  }
+  if previous is Some(before) {
+    for id in before.keys() {
+      if !next.contains(id) && before.get(id) is Some(old) && base_codec::json_parse(old) is base_codec::JsonParseResult::Ok(row) {
+        self.shared_change(id, row, true, now)
+      }
+    }
+  }
+  self.shared_rows = Some(next)
+  self.shared_initialized = true
+}
