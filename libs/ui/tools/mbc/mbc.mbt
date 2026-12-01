@@ -642,30 +642,52 @@ fn compile_args(
 }
 
 ///|
-/// A prebuild may overlap Moon with cache restoration. Never read a partial store.
-fn wait_for_store() -> Unit {
-  match getenv("MBC_STORE_WAIT") {
+/// A prebuild may overlap Moon with cache or native restoration. Never proceed while a gate file exists.
+fn wait_for_gate_result(
+  env_var : String,
+  secs_var : String,
+) -> Result[Unit, String] {
+  match getenv(env_var) {
     Some(p) if p.length() > 0 => {
-      let limit = match getenv("MBC_STORE_WAIT_SECS") {
+      let limit = match getenv(secs_var) {
         Some(v) if parse_int(strip(v)) > 0 => parse_int(strip(v))
         _ => 180
       }
       let started = now_s()
       while exists(p) {
         if exists(cat([p, b".failed"])) {
-          fatal("MBC_STORE_WAIT failed")
+          return Err("\{env_var} failed")
         }
         if now_s() - started >= limit.to_double() {
-          fatal("MBC_STORE_WAIT timed out")
+          return Err("\{env_var} timed out")
         }
         c_wait_short()
       }
       if exists(cat([p, b".failed"])) {
-        fatal("MBC_STORE_WAIT failed")
+        return Err("\{env_var} failed")
       }
+      Ok(())
     }
-    _ => ()
+    _ => Ok(())
   }
+}
+
+///|
+fn wait_for_gate(env_var : String, secs_var : String) -> Unit {
+  match wait_for_gate_result(env_var, secs_var) {
+    Ok(_) => ()
+    Err(msg) => fatal(msg)
+  }
+}
+
+///|
+fn wait_for_store() -> Unit {
+  wait_for_gate("MBC_STORE_WAIT", "MBC_STORE_WAIT_SECS")
+}
+
+///|
+fn wait_for_pass() -> Unit {
+  wait_for_gate("MBC_PASS_WAIT", "MBC_PASS_WAIT_SECS")
 }
 
 ///|
@@ -2388,6 +2410,7 @@ fn run_wrap(args : Array[String]) -> Int {
         }
       }
       if swapped && out is Some(o) {
+        wait_for_pass()
         let cmd = real.copy()
         for x in largs {
           cmd.push(x)
@@ -2404,6 +2427,7 @@ fn run_wrap(args : Array[String]) -> Int {
     }) ||
     cs.length() != 1
   if pass {
+    wait_for_pass()
     if getenv("MBC_VERBOSE") is Some(_) {
       log("as is: \{str(join_words(whole, b" "))}")
     }
@@ -2557,6 +2581,7 @@ fn run_wrap(args : Array[String]) -> Int {
   if msvc && lto is Some(_) {
     drop_brepro()
   }
+  wait_for_pass()
   link(cmd, out, [], None)
 }
 
