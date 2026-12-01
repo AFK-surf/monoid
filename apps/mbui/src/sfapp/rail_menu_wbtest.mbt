@@ -165,8 +165,10 @@ test "drag workspaces to reorder, drop onto plus to hide, and restore from its m
     (x + w / 2.0, y + h / 2.0)
   }
   let plus = @sf.t("web-main.rail.addWorkspace")
-  let hide = @sf.t("android-misc.workspace.hide")
+  let hide = @sf.t("android-misc.workspace.dragToHide")
+  let release = @sf.t("android-misc.workspace.releaseToHide")
   let drag = fn(source : String, dest : (Double, Double)) raise {
+    let over_target = dest == center(plus)
     let (x, y) = center(source)
     t.move_to(x, y)
     t.frame()
@@ -178,7 +180,7 @@ test "drag workspaces to reorder, drop onto plus to hide, and restore from its m
     assert_true(t.query(Button, label=hide) is Some(_), msg="the hide target appears before reaching it")
     t.touch_at(1, dest.0, dest.1, t.time())
     t.frame()
-    assert_true(t.query(Button, label=hide) is Some(_), msg="the target stays visible throughout the drag")
+    assert_true(t.query(Button, label=if over_target { release } else { hide }) is Some(_), msg="release is offered only over the target")
     t.touch_at(2, dest.0, dest.1, t.time())
     t.run_for(@ui.move_most_ms)
     assert_true(t.query(Button, label=plus) is Some(_), msg="release restores the add menu")

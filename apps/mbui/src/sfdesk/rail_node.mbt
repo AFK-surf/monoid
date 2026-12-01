@@ -833,6 +833,9 @@ fn rail_workspaces_node(
         let dragging = @signals.signal("", same=fn(a, b) { a == b })
         let over_hide = @signals.signal(false, same=fn(a, b) { a == b })
         let shows_hide = fn() { dragging.get() != "" && @sfbase.workspace_in_view(src).1.length() > 1 }
+        let drop_label = fn() {
+          if over_hide.get() { @sf.t("android-misc.workspace.releaseToHide") } else { @sf.t("android-misc.workspace.dragToHide") }
+        }
         let rows : Map[String, @view.View] = Map([])
         // the ＋
         let add = rail_key_node(
@@ -840,7 +843,7 @@ fn rail_workspaces_node(
           tips,
           at,
           fn() { over_hide.get() || @sfpages.workspace_menu_open() },
-          fn() { if shows_hide() { @sf.t("android-misc.workspace.hide") } else { @sf.t("web-main.rail.addWorkspace") } },
+          fn() { if shows_hide() { drop_label() } else { @sf.t("web-main.rail.addWorkspace") } },
           fn() {
             match rail_add.val {
               Some(v) => @sfpages.workspace_add_pressed(src, from=Node(v))
@@ -850,14 +853,31 @@ fn rail_workspaces_node(
           square=true,
           rest=@sfpages.workspace_menu_open,
           fn(k) {
-            // (always seen: what stands over it, what comes to this device, would else stand alone over a gap)
-            k.sq.pick(shows_hide, fn(icon, hide) {
-              @sf.icon_node(icon, if hide { "eye-off" } else { "plus" }, rail_plus_size, By(fn() {
-                if hide && over_hide.get() { @sf.theme().p.accent_text } else { (k.ink)() }
-              })) |> ignore
+            k.sq.edge(By(fn() {
+              if shows_hide() {
+                (2.0, if over_hide.get() { @sf.theme().p.accent_text } else { @sf.theme().p.muted })
+              } else {
+                (0.0, 0L)
+              }
+            })).edge_dashed(Is(true)) |> ignore
+            k.sq.pick(shows_hide, fn(slot, hide) {
+              if hide {
+                if (tips.layer)() is Some(layer) {
+                  layer.box(fn(hint) {
+                    hint.over(Is(true)).beside(k.sq.id(), side=Right, along=Middle, offset=6.0)
+                    .padding(Is((8.0, 4.0, 8.0, 4.0))).radius(Is(1.0e6))
+                    .ground(By(@sf.tip_ground)).edge(By(@sf.tip_edge)) |> ignore
+                    hint.box(fn(words) {
+                      words.words(By(drop_label), one_line=true).ink(By(@sf.tip_words)) |> ignore
+                    }) |> ignore
+                  }).lives_with(slot) |> ignore
+                }
+              } else {
+                @sf.icon_node(slot, "plus", rail_plus_size, By(k.ink)) |> ignore
+              }
             })
             // an invitation waiting: the accent's dot
-            k.sq.show(fn() { @sfpages.invitations_waiting(src).length() > 0 }, fn(m) {
+            k.sq.show(fn() { !shows_hide() && @sfpages.invitations_waiting(src).length() > 0 }, fn(m) {
               m.over(Is(true)) |> ignore
               rail_hung_node(m, at, fn() { 1.0 }, rail_invite_node, under?, glass?)
             })
