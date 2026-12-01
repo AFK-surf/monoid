@@ -87,6 +87,21 @@ test("mbui-artifact-handoff stages pages_test via R2, shrinks upload dir to nati
   assert.match(badGet.stderr, /failed SHA-256 verification/);
   assert.equal(existsSync(join(corruptDir, "sfapp_pages_test.blackbox_test.exe")), false);
 
+  // Clean consumer restore via MBUI_HANDOFF_MANIFEST into a fresh directory (zero actions/download-artifact).
+  const manifestRaw = readFileSync(join(artifactDir, "natives.r2.json"), "utf8").trim();
+  const envConsumerDir = join(dir, "env-consumer");
+  const envGet = spawnSync("bash", [script, "get", envConsumerDir, commit], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...env, MBUI_HANDOFF_MANIFEST: manifestRaw },
+  });
+  assert.equal(envGet.status, 0, `stdout:\n${envGet.stdout}\nstderr:\n${envGet.stderr}`);
+  assert.equal(existsSync(join(envConsumerDir, "natives.r2.json")), false);
+  assert.equal(existsSync(join(envConsumerDir, manifest[0].name)), false);
+  assert.equal(readFileSync(join(envConsumerDir, "sfapp_pages_test.blackbox_test.exe"), "utf8"), "binary-payload-1234567890");
+  assert.notEqual(statSync(join(envConsumerDir, "sfapp_pages_test.blackbox_test.exe")).mode & 0o111, 0);
+  assert.equal(readFileSync(join(envConsumerDir, "nested", "extra.txt"), "utf8"), "nested-ok");
+
   // Clean consumer restore unpacks all files, preserves executable bit, and removes manifest + tarball.
   const get = spawnSync("bash", [script, "get", artifactDir, commit], { cwd: root, encoding: "utf8", env });
   assert.equal(get.status, 0, `stdout:\n${get.stdout}\nstderr:\n${get.stderr}`);

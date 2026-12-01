@@ -68,10 +68,12 @@
   connection to GitHub's artifact service reset fails a check that had passed (main acb00686, 2026-11-01; #5157's
   `offscreen`, 2026-11-10). One a later job downloads does not: there the upload's failure is the job's, unless that
   job is skipped without it (monoid's betas, `monoid-upload`'s outcome in the job's outputs) or does without it (mbui-size's measures and what they measure: `record` carries the one before's for a measure
-  missing). mbui-size downloads what it measures by `scripts/download-artifact.sh --optional`, and `.github/actions/natives`
-  downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, not
+  missing). mbui-size downloads what it measures by `scripts/download-artifact.sh --optional`, `.github/actions/natives`
+  downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, and `workflows/mbui-check.yml`
+  stages its 5 test-binary directories via R2 (`scripts/mbui-artifact-handoff.sh`, passing `natives.r2.json` in job
+  `outputs.manifest` with `actions/download-artifact@v4` kept only as an empty-manifest fallback), avoiding
   actions/download-artifact, which once ended 0 with half a zip on the disk (43955196994, 2026-11-16) and can hang
-  180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 2026-12-01): each zip is
+  180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 46726962650, 2026-12-01): each zip is
   checked by its size and digest, a cut one taken on by Range, and the directory is there only when all matched zips came whole.
 - A release's deltas (`scripts/release-deltas.ts`: the `deltas-<part>` jobs, each waiting for its own part's build
   alone, `put_feed` in `scripts/release.sh`) never fail or hold back a release: what goes wrong is a warning and that

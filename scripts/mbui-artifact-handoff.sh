@@ -8,7 +8,8 @@
 #   68+ MB to Azure Blob Storage over congested self-hosted egress.
 #
 # Consumer (every runner):
-#   bash scripts/mbui-artifact-handoff.sh get <dir> <commit>
+#   [MBUI_HANDOFF_MANIFEST='[...]'] bash scripts/mbui-artifact-handoff.sh get <dir> <commit>
+#   When MBUI_HANDOFF_MANIFEST is non-empty, writes it to <dir>/natives.r2.json first (skipping actions/download-artifact).
 #   When <dir>/natives.r2.json is present, downloads and SHA-256-verifies the tarball via native-handoff.mjs get,
 #   unpacks it into <dir>, and removes the manifest and tarball. Otherwise exits 0 unchanged (direct artifact).
 set -euo pipefail
@@ -53,6 +54,10 @@ case "$op" in
   get)
     dir="${2:?usage: mbui-artifact-handoff.sh get <dir> <commit>}"
     commit="${3:?usage: mbui-artifact-handoff.sh get <dir> <commit>}"
+    if [ -n "${MBUI_HANDOFF_MANIFEST:-}" ]; then
+      mkdir -p "$dir"
+      printf '%s\n' "$MBUI_HANDOFF_MANIFEST" > "$dir/natives.r2.json"
+    fi
     if [ ! -f "$dir/natives.r2.json" ]; then
       exit 0
     fi

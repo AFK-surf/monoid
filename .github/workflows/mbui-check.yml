@@ -63,6 +63,8 @@ jobs:
     runs-on: ubuntu-24.04
     # (a push's 5 minutes, the pipeline's call of a branch's push too; the day's, its pages in one process, 10)
     timeout-minutes: ${{ github.event_name != 'schedule' && 5 || 10 }}
+    outputs:
+      manifest: ${{ steps.handoff.outputs.manifest }}
     strategy:
       fail-fast: false
       matrix:
@@ -338,23 +340,45 @@ jobs:
             TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && !startsWith(github.ref, 'refs/heads/release/') && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
           done
           exit $code
-      - if: env.GROUP == 'build' && env.PART == 'app'
+      # Stage test binaries through Cloudflare R2 and hand the ~400 B receipt manifest to downstream jobs via outputs,
+      # eliminating 44 actions/download-artifact@v4 calls (whose Node 24 @actions/http-client socket timer hangs 180 s
+      # on Azure Blob retries: #46591076588, #46692389463, #46726962650). Falls back cleanly to direct upload/download
+      # if OIDC staging is unavailable (fork PRs, workflow_run, or transient cloud errors).
+      - name: Stage test binaries via R2
+        id: handoff
+        if: ${{ always() && !cancelled() && github.event_name != 'workflow_run' && ((env.GROUP == 'build' && steps.tests.outcome == 'success') || env.GROUP == 'pkgs') }}
+        run: |
+          case "$GROUP:$PART" in
+            build:app)        part=app;        dir="$RUNNER_TEMP/app-test" ;;
+            build:realsize)   part=realsize;   dir="$RUNNER_TEMP/realsize-test" ;;
+            build:pages_test) part=pages_test; dir="$RUNNER_TEMP/pages-test" ;;
+            build:replay)     part=replay;     dir="$RUNNER_TEMP/replay-test" ;;
+            pkgs:*)           part=pkgs;       dir="$RUNNER_TEMP/pkgs-test" ;;
+            *) exit 0 ;;
+          esac
+          [ -d "$dir" ] && [ -n "$(ls -A "$dir")" ] || exit 0
+          if bash scripts/mbui-artifact-handoff.sh put "$part" "$dir" "$GITHUB_SHA"; then
+            echo "manifest=$(tr -d '\n' < "$dir/natives.r2.json")" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::mbui-artifact-handoff put failed for $part; falling back to Actions artifact upload"
+          fi
+      - if: env.GROUP == 'build' && env.PART == 'app' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test", retention-days: 1, compression-level: 6, overwrite: true }
-      - if: env.GROUP == 'build' && env.PART == 'realsize'
+      - if: env.GROUP == 'build' && env.PART == 'realsize' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test", retention-days: 1, compression-level: 6, overwrite: true }
-      - if: env.GROUP == 'build' && env.PART == 'pages_test'
+      - if: env.GROUP == 'build' && env.PART == 'pages_test' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (the small packages' test programs and their tests' lists, for app-rates' 1/4's runs: after red tests too, the
       # programs put there before they ran, so the rates' runs still say what they find; none put, the build failed.
       # A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
-      - if: always() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run'
+      - if: always() && !cancelled() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore, overwrite: true }
       # (the flows' test program and its tests' list, for the replay-fps job's runs)
-      - if: env.GROUP == 'build' && env.PART == 'replay'
+      - if: env.GROUP == 'build' && env.PART == 'replay' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test", retention-days: 1, compression-level: 6, overwrite: true }
       # (the tests stopped or failed: what they left running (moon, mbc, clang) stopped before the units are tarred and
@@ -552,6 +576,8 @@ jobs:
     name: native (app build)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      manifest: ${{ steps.handoff.outputs.manifest }}
     env:
       PART: app
       GROUP: build
@@ -566,6 +592,8 @@ jobs:
     name: native (realsize build)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      manifest: ${{ steps.handoff.outputs.manifest }}
     env:
       PART: realsize
       GROUP: build
@@ -580,6 +608,8 @@ jobs:
     name: native (pages test build)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      manifest: ${{ steps.handoff.outputs.manifest }}
     env:
       PART: pages_test
       GROUP: build
@@ -598,6 +628,8 @@ jobs:
     name: native (replay build)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      manifest: ${{ steps.handoff.outputs.manifest }}
     env:
       PART: replay
       GROUP: build
@@ -668,12 +700,15 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
-      - uses: actions/download-artifact@v4
+      - if: needs.replay-build.outputs.manifest == ''
+        uses: actions/download-artifact@v4
         with: { name: "mbui-replay-test-${{ github.run_id }}", path: "${{ runner.temp }}/replay-test" }
       - name: The flows seen again (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on replay-build's program)
+        env:
+          REPLAY_MANIFEST: ${{ needs.replay-build.outputs.manifest }}
         run: |
           set -o pipefail
-          bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/replay-test" "$GITHUB_SHA"
+          MBUI_HANDOFF_MANIFEST="$REPLAY_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/replay-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/replay-test/flows.blackbox_test.exe" "$RUNNER_TEMP/replay-test/testexe"
           TESTEXE="$RUNNER_TEMP/replay-test/testexe" \
           REPLAY_EXE="$RUNNER_TEMP/replay-test/flows.blackbox_test.exe" REPLAY_INFO="$RUNNER_TEMP/replay-test/__blackbox_test_info.json" \
@@ -737,17 +772,21 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - if: needs.app-build.outputs.manifest == ''
+        uses: actions/download-artifact@v4
         with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test" }
-      - if: env.PKGS == 'yes'
+      - if: env.PKGS == 'yes' && needs.native.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The mbui app's tests (native, app ${{ matrix.group }}, on app-build's program)
         id: tests
+        env:
+          APP_MANIFEST: ${{ needs.app-build.outputs.manifest }}
+          PKGS_MANIFEST: ${{ needs.native.outputs.manifest }}
         run: |
           set -o pipefail
-          bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/app-test" "$GITHUB_SHA"
-          [ "$PKGS" != yes ] || bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
+          MBUI_HANDOFF_MANIFEST="$APP_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/app-test" "$GITHUB_SHA"
+          [ "$PKGS" != yes ] || MBUI_HANDOFF_MANIFEST="$PKGS_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/app-test/sfapp.whitebox_test.exe" "$RUNNER_TEMP/app-test/testexe"
           [ "$PKGS" != yes ] || find "$RUNNER_TEMP/pkgs-test" -type f \( -name '*.exe' -o -name testexe \) -exec chmod +x {} +
           # (each of FPS's rates in its turn, MBUI_TEST_FPS; none said: once, as by default)
@@ -881,16 +920,20 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
-      - uses: actions/download-artifact@v4
+      - if: needs.realsize-build.outputs.manifest == ''
+        uses: actions/download-artifact@v4
         with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test" }
-      - if: env.PKGS == 'yes'
+      - if: env.PKGS == 'yes' && needs.native.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The real-size tests (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on realsize-build's program)
+        env:
+          REALSIZE_MANIFEST: ${{ needs.realsize-build.outputs.manifest }}
+          PKGS_MANIFEST: ${{ needs.native.outputs.manifest }}
         run: |
           set -o pipefail
-          bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/realsize-test" "$GITHUB_SHA"
-          [ "$PKGS" != yes ] || bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
+          MBUI_HANDOFF_MANIFEST="$REALSIZE_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/realsize-test" "$GITHUB_SHA"
+          [ "$PKGS" != yes ] || MBUI_HANDOFF_MANIFEST="$PKGS_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/realsize-test/sfapp_realsize.blackbox_test.exe" "$RUNNER_TEMP/realsize-test/testexe"
           [ "$PKGS" != yes ] || find "$RUNNER_TEMP/pkgs-test" -type f \( -name '*.exe' -o -name testexe \) -exec chmod +x {} +
           code=0
@@ -958,12 +1001,15 @@ jobs:
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}" }
-      - uses: actions/download-artifact@v4
+      - if: needs.pages-test-build.outputs.manifest == ''
+        uses: actions/download-artifact@v4
         with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test" }
       - name: The pages tests (native${{ matrix.fps && format(', at {0} fps', matrix.fps) || '' }}, on pages-test-build's program)
+        env:
+          PAGES_TEST_MANIFEST: ${{ needs.pages-test-build.outputs.manifest }}
         run: |
           set -o pipefail
-          bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pages-test" "$GITHUB_SHA"
+          MBUI_HANDOFF_MANIFEST="$PAGES_TEST_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pages-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/pages-test/sfapp_pages_test.blackbox_test.exe" "$RUNNER_TEMP/pages-test/testexe"
           code=0
           for r in ${FPS:-default}; do
@@ -1088,26 +1134,31 @@ jobs:
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-      - if: env.APP_FILES != 'none'
+      - if: env.APP_FILES != 'none' && needs.app-build.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test" }
-      - if: env.PKGS_FILES != ''
+      - if: env.PKGS_FILES != '' && needs.native.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
-      - if: env.REALSIZE_FILES != ''
+      - if: env.REALSIZE_FILES != '' && needs.realsize-build.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-realsize-test-${{ github.run_id }}", path: "${{ runner.temp }}/realsize-test" }
-      - if: env.PAGES_TEST_FILES != ''
+      - if: env.PAGES_TEST_FILES != '' && needs.pages-test-build.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test" }
       - name: The branch's changed test files (native, at ${{ matrix.fps }} frames a second, on app-build's, realsize-build's, pages-test-build's and native's programs)
+        env:
+          APP_MANIFEST: ${{ needs.app-build.outputs.manifest }}
+          PKGS_MANIFEST: ${{ needs.native.outputs.manifest }}
+          REALSIZE_MANIFEST: ${{ needs.realsize-build.outputs.manifest }}
+          PAGES_TEST_MANIFEST: ${{ needs.pages-test-build.outputs.manifest }}
         run: |
           set -o pipefail
           app="$RUNNER_TEMP/app-test" pk="$RUNNER_TEMP/pkgs-test" rs="$RUNNER_TEMP/realsize-test" pt="$RUNNER_TEMP/pages-test"
-          [ "$APP_FILES" = none ] || bash scripts/mbui-artifact-handoff.sh get "$app" "$GITHUB_SHA"
-          [ -z "$PKGS_FILES" ] || bash scripts/mbui-artifact-handoff.sh get "$pk" "$GITHUB_SHA"
-          [ -z "$REALSIZE_FILES" ] || bash scripts/mbui-artifact-handoff.sh get "$rs" "$GITHUB_SHA"
-          [ -z "$PAGES_TEST_FILES" ] || bash scripts/mbui-artifact-handoff.sh get "$pt" "$GITHUB_SHA"
+          [ "$APP_FILES" = none ] || MBUI_HANDOFF_MANIFEST="$APP_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$app" "$GITHUB_SHA"
+          [ -z "$PKGS_FILES" ] || MBUI_HANDOFF_MANIFEST="$PKGS_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$pk" "$GITHUB_SHA"
+          [ -z "$REALSIZE_FILES" ] || MBUI_HANDOFF_MANIFEST="$REALSIZE_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$rs" "$GITHUB_SHA"
+          [ -z "$PAGES_TEST_FILES" ] || MBUI_HANDOFF_MANIFEST="$PAGES_TEST_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$pt" "$GITHUB_SHA"
           find "$app" "$pk" "$rs" "$pt" -type f \( -name '*.exe' -o -name testexe \) -exec chmod +x {} + 2>/dev/null || true
           if [ "$APP_FILES" != none ]; then t=$app/testexe; e=$app/sfapp.whitebox_test.exe
           elif [ -n "$REALSIZE_FILES" ]; then t=$rs/testexe; e=none

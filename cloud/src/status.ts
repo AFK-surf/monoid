@@ -511,8 +511,10 @@ async function repositoryClaims(request: Request, env: Env): Promise<({ reposito
 
 const NATIVE_CHUNK_MAX = 32 * 1024 * 1024;
 const NATIVE_UPLOAD_TTL_SECONDS = 120;
+const MBUI_CHECK_CALLERS = ["mbui-check.yml", "pipeline.yml", "mbui-testflight.yml"];
+const MBUI_CHECK_EVENTS = new Set(["push", "workflow_dispatch", "schedule"]);
 
-/** A push of this repository's pipeline can stage a chunk for its other runners. The read receipt names only that chunk. */
+/** A trusted CI workflow can stage a chunk for its other runners. The read receipt names only that chunk. */
 export async function stageNative(request: Request, env: Env): Promise<Response> {
   const direct = request.method === "POST";
   const { RELEASES: releases, CI_NATIVE_R2_SIGNER: signer, CI_NATIVE_R2_ACCOUNT_ID: account } = env;
@@ -522,10 +524,20 @@ export async function stageNative(request: Request, env: Env): Promise<Response>
   const claims = await repositoryClaims(request, env);
   if (claims === undefined) return reply({ error: "not_found" }, 404);
   if (claims === "unavailable") return reply({ error: "jwks_unavailable" }, 503);
-  if (!claims || typeof claims.ref !== "string" || !claims.ref.startsWith("refs/heads/") || claims.ref === "refs/heads/main" ||
-    (claims.event_name !== "push" && claims.event_name !== "workflow_dispatch") ||
-    claims.workflow_ref !== `${claims.repository}/.github/workflows/pipeline.yml@${claims.ref}` ||
-    typeof claims.sha !== "string" || !/^[0-9a-f]{40}$/.test(claims.sha)) return denied();
+  const isBranchRef = typeof claims?.ref === "string" && claims.ref.startsWith("refs/heads/");
+  const isValidSha = typeof claims?.sha === "string" && /^[0-9a-f]{40}$/.test(claims.sha);
+  const pipelineBranchOk =
+    isBranchRef &&
+    claims.ref !== "refs/heads/main" &&
+    (claims.event_name === "push" || claims.event_name === "workflow_dispatch") &&
+    claims.workflow_ref === `${claims.repository}/.github/workflows/pipeline.yml@${claims.ref}`;
+  const mbuiCheckOk =
+    isBranchRef &&
+    typeof claims.event_name === "string" &&
+    MBUI_CHECK_EVENTS.has(claims.event_name) &&
+    claims.job_workflow_ref === `${claims.repository}/.github/workflows/mbui-check.yml@${claims.ref}` &&
+    MBUI_CHECK_CALLERS.some((file) => claims.workflow_ref === `${claims.repository}/.github/workflows/${file}@${claims.ref}`);
+  if (!claims || !isValidSha || (!pipelineBranchOk && !mbuiCheckOk)) return denied();
   const length = direct
     ? (await readJson(request, 256).catch(() => null))?.length
     : Number(request.headers.get("content-length"));
