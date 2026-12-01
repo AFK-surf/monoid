@@ -259,6 +259,20 @@ test "instructions: station-memory and person-memory skip symlinks, 0600, and no
 // 3. Migrations watermark + projects feature gate bitmask
 // ---------------------------------------------------------------------------
 
+test "migrations: watermark and projects gate bitmask" {
+  let latest_off = latest_told(false)
+  let latest_on = latest_told(true)
+  expect((latest_off & GATED_PROJECTS_BIT) != 0, "projects gate bit recorded when off")
+  expect((latest_on & GATED_PROJECTS_BIT) == 0, "projects gate bit cleared when on")
+  expect(!has_untold(latest_off, false), "nothing untold while projects stays off")
+  expect(has_untold(latest_off, true), "turning projects on unlocks gated notes")
+  let unlocked = untold_entries(latest_off, true)
+  expect(unlocked.length() == 2, "exactly 2 gated projects notes (186, 188)")
+  expect(unlocked[0].0 == 186 && unlocked[1].0 == 188, "notes 186 and 188 delivered")
+  let after_on = next_told(latest_off, true)
+  expect(!has_untold(after_on, true), "no longer untold after advancing with projects on")
+}
+
 // ---------------------------------------------------------------------------
 // 4. Rules folder & repo rules & Claude TUI argv compatibility
 // ---------------------------------------------------------------------------
@@ -566,7 +580,7 @@ test "runner: single-shot adoption and orphan detection" {
   expect(orphans.length() == 1 && orphans[0] == "codex-p1", "only unadopted non-terminal runner is orphan")
 }
 
-test "sandbox and colab: auto-expose and disabled account exclusion" {
+test "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts" {
   let eff = effective_sandboxes([], 1)
   expect(eff.length() == 3 && eff[0].name == "colab-g4" && eff[1].name == "colab-l4" && eff[2].name == "colab-t4", "auto-exposes 3 colab sandboxes")
 
@@ -574,13 +588,54 @@ test "sandbox and colab: auto-expose and disabled account exclusion" {
   let has_auth = fn(p : String) -> Bool { str_ends_with(p, "colab-auth.json") }
   let usable_acc = colab_accounts_for([disabled_colab], Some("ws-1"), Some("ws-home"), has_auth, "/")
   expect(usable_acc.length() == 0, "disabled colab excluded from new tasks")
+  let all_acc = all_colab_accounts([disabled_colab], has_auth, "/")
+  expect(all_acc.length() == 1 && all_acc[0].id == "colab-1", "disabled colab STILL included for reapColab")
+
+  match plan_reap_colab("/data", all_acc, false, "node", "/opt/colab-sandbox.mjs", "/") {
+    Some(_) => ()
+    None => panic("reapColab must run for disabled account")
+  }
+  match plan_reap_colab("/data", [], true, "node", "/opt/colab-sandbox.mjs", "/") {
+    Some(_) => ()
+    None => panic("reapColab must run when vms dir exists even with 0 accounts")
+  }
+  match plan_reap_colab("/data", [], false, "node", "/opt/colab-sandbox.mjs", "/") {
+    None => ()
+    Some(_) => panic("reapColab skipped when neither accounts nor vms dir exist")
+  }
+
+  let pool = ColabLeasePool::new()
+  let accs = [ColabAccount::{ id: "c1", auth_file: "/h/c1/colab-auth.json" }]
+  expect(opt_str_eq(pool.acquire(accs, "l1"), Some("c1")), "lease 1")
+  expect(opt_str_eq(pool.acquire(accs, "l2"), Some("c1")), "lease 2")
+  expect(opt_str_eq(pool.acquire(accs, "l3"), Some("c1")), "lease 3")
+  expect(!opt_str_is_some(pool.acquire(accs, "l4")), "4th lease blocked by 3-VM cap")
+  expect(pool.release("l2"), "release lease 2")
+  expect(opt_str_eq(pool.acquire(accs, "l4"), Some("c1")), "lease 4 succeeds after release")
+}
+
+test "agenthome: single-flight round coalescing and close" {
+  let coord = AgentHomeCoordinator::new("stable", true, Some("/etc/site-skills"))
+  expect(coord.feedback_enabled, "feedback enabled on stable + plane.feedback")
+  expect(coord.request_round(), "first round starts")
+  expect(!coord.request_round(), "second round coalesced while running")
+  expect(coord.finish_round(), "coalesced round triggers after finish")
+  expect(!coord.finish_round(), "idle after coalesced round")
+  expect(coord.completed_rounds == 2, "2 rounds completed")
+  coord.close()
+  expect(!coord.request_round(), "closed coordinator rejects new rounds")
 }
 
 // ---------------------------------------------------------------------------
 // 8. Accounts, Quota, Cooldowns, Profile Selection & Local+Cross-Station Caps
 // ---------------------------------------------------------------------------
 
-test "accounts: cooldowns, selection, and cross-station cap" {
+test "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap" {
+  expect(kimi_due(1000000L, 900000L, 600000L), "kimi due when < half life left")
+  expect(!kimi_due(1000000L, 900000L, 200000L), "kimi not due when > half life left")
+  expect(is_account_blocked("Account suspended for policy violation"), "blocked phrase detected")
+  expect(!is_account_blocked("temporary rate limit"), "normal error not blocked")
+
   let cds = AccountCooldowns::new()
   cds.mark("p1", 5000L, FailureReason::RateLimit)
   expect(cds.is_cooling("p1", 4999L), "cooling before expiry")
@@ -606,6 +661,12 @@ test "accounts: cooldowns, selection, and cross-station cap" {
     Err(e) => panic("pick failed: " + e)
   }
   expect(picked.id == "sub-2", "cross-station cap steers away from sub-1 to uncapped sub-2")
+
+  let fo = match failover_profile([p1, p2, p3], "sub-2", Some("claude-opus-5-5"), signals, true) {
+    Ok(p) => p
+    Err(e) => panic("failover failed: " + e)
+  }
+  expect(fo.id == "sub-1", "failover prefers paid subscription over billed-per-use API")
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +775,23 @@ test "review P1: station_tag and person_tag Unicode parity with TS" {
   expect(str_starts_with(istanbul, "_"), "İstanbul lowercased & hashed: " + istanbul)
 }
 
-test "review P1: session_instructions full template" {
+test "review P1: migrations 121-201 verbatim and session_instructions full template" {
+  let notes = migration_notes()
+  expect(notes.length() == 81, "all 81 notes 121..201 present")
+  expect(str_contains(notes[10].1, "station_use {station, reason, timeout?}"), "note 131 verbatim station_use")
+  expect(str_contains(notes[12].1, "device_use {device, reason, timeout?}"), "note 133 verbatim device_use")
+  expect(str_contains(notes[14].1, "relays {action: list|add|remove, url?}"), "note 135 verbatim relays")
+  expect(notes[72].0 == 193 && notes[72].1 == "station_tool called with no name lists every tool it reaches (with what each does): call it so first when its description names no tools.", "note 193 verbatim")
+  expect(notes[73].0 == 194 && notes[73].1 == "chat_post takes reply_to in a Feishu conversation: the ts of a message there to post under, in its thread, so a group is not interrupted; left out, the post goes where the conversation is. Choose where each post belongs.", "note 194 verbatim")
+  expect(notes[74].0 == 195 && notes[74].1 == "When choosing a specific model with chat_create, pass both its full model ID and its runtime, because passing only model uses the opening chat's runtime.", "note 195 verbatim")
+  expect(notes[notes.length() - 6].0 == 196 && str_contains(notes[notes.length() - 6].1, "stillfail -C <repos_dir>/<repo> worktree add --detach"), "note 196 present")
+  expect(notes[notes.length() - 5].0 == 197 && str_contains(notes[notes.length() - 5].1, "Unfetched files"), "note 197 present")
+  expect(notes[notes.length() - 4].0 == 198 && str_contains(notes[notes.length() - 4].1, "station_rescue"), "note 198 present")
+  expect(notes[notes.length() - 3].0 == 199 && str_contains(notes[notes.length() - 3].1, "password_use"), "note 199 present")
+  expect(notes[notes.length() - 2].0 == 200 && str_contains(notes[notes.length() - 2].1, "proactive Feishu direct message"), "note 200 present")
+  expect(notes[notes.length() - 1].0 == 201 && str_contains(notes[notes.length() - 1].1, "git_identity"), "note 201 present")
+  expect(latest_told(true) == 201, "latest_told(true) == 201")
+
   let inst = session_instructions("/ws/1", None, "/repos", "/mem/MEMORY.md", "", "", "gt1", true, true, "alice@example.com")
   expect(str_contains(inst, "End every turn with one state, given as kind on your last chat_post or with chat_state:"), "turn-ending section present")
   expect(str_contains(inst, "- all_done with done:"), "all_done rule present")
@@ -1312,7 +1389,73 @@ test "wave17b3: runner json sentinel removed last (#8954)" {
   expect(order[3].0 == "agy-chat1.json" && !order[3].1, "4th (LAST): .json sentinel")
 }
 
-test "wave17b3: Agy Stop hook env and hooks.json structure (#9058)" {
+test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)" {
+  // 1. OwnProcessStopGuard: first abort arms STOP_GRACE_MS (30s), timeout kills, exit outcome is Aborted
+  let sg = OwnProcessStopGuard::new(RuntimeKind::Claude)
+  sg.busy = true
+  match sg.abort(1000L) {
+    AbortAction::SendCancelAndArm(dl) => expect(dl == 1000L + STOP_GRACE_MS, "first abort arms 30s grace")
+    _ => panic("expected SendCancelAndArm")
+  }
+  expect(sg.tick(1000L + STOP_GRACE_MS - 1L).is_none(), "before grace expires: no kill")
+  expect(sg.tick(1000L + STOP_GRACE_MS).is_some(), "at grace expiry: kills process")
+  match sg.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Aborted) => ()
+    _ => panic("exit during stop_asked must return Aborted")
+  }
+
+  // 2. Second stop kills immediately
+  let sg2 = OwnProcessStopGuard::new(RuntimeKind::Pi)
+  sg2.busy = true
+  let _ = sg2.abort(5000L)
+  match sg2.abort(5100L) {
+    AbortAction::KillImmediately(why) => expect(why == "asked to stop again", "second stop kills immediately")
+    _ => panic("expected KillImmediately")
+  }
+
+  // 3. Adopted session with aborting=true re-arms STOP_GRACE_MS
+  let sg3 = OwnProcessStopGuard::new(RuntimeKind::Dsh)
+  sg3.busy = true
+  sg3.aborting = true
+  match sg3.adopted(9000L) {
+    Some(dl) => expect(dl == 9000L + STOP_GRACE_MS && sg3.stop_asked, "adopted re-arms stop grace")
+    None => panic("expected stop grace on adopted aborting session")
+  }
+
+  // 4. AcpTurnGuard: silent turn stalls after ACP_STALL_MS (15m) with FailureReason::Network
+  let acp = AcpTurnGuard::new(RuntimeKind::Agy)
+  let _ = acp.on_prompt(10000L)
+  expect(acp.tick(10000L + ACP_STALL_MS - 1L).is_none(), "no stall before 15m")
+  // Output resets deadline
+  let _ = acp.on_output_heard(10000L + 60000L)
+  expect(acp.tick(10000L + ACP_STALL_MS).is_none(), "output reset deadline")
+  // Open tool call seeded from snapshot holds off stall
+  let seed_json = match json_parse_opt("{\"live\":{\"open\":[\"call:t1\"]},\"children\":[[\"c1\",{\"live\":{\"open\":[\"call:sub1\"]}}]]}") {
+    Some(v) => v
+    None => panic("bad seed json")
+  }
+  acp.seed_from_state(seed_json)
+  expect(acp.open_calls.length() == 2, "seeded main + subagent tool calls")
+  let _ = acp.on_output_heard(20000L)
+  expect(acp.stall_deadline_at.is_none(), "open tool calls hold off stall deadline")
+  acp.on_live_tool_end("call:t1")
+  acp.on_live_tool_end("sub:c1:call:sub1")
+  // Background tasks also hold off stall
+  acp.on_live_tasks(1)
+  let _ = acp.on_output_heard(30000L)
+  expect(acp.stall_deadline_at.is_none(), "background tasks hold off stall")
+  acp.on_live_tasks(0)
+  let _ = acp.on_output_heard(40000L)
+  expect(acp.tick(40000L + ACP_STALL_MS).is_some(), "silent 15m with no tool/bg kills process")
+  match acp.on_exited("SIGTERM", "") {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
+      expect(str_contains(msg, "15 minutes"), "stalled ACP turn fails with Network reason")
+    }
+    _ => panic("expected Failed(Network) for stalled ACP turn")
+  }
+}
+
+test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {
   // 1. agy_scrubbed includes STILLFAIL_AGY_STATE_DIR; build_agy_launch sets it for normal sessions and omits for text_only
   expect(arr_contains_str(agy_scrubbed(), "STILLFAIL_AGY_STATE_DIR"), "STILLFAIL_AGY_STATE_DIR scrubbed")
   let p_agy = Profile::{
@@ -1363,6 +1506,92 @@ test "wave17b3: Agy Stop hook env and hooks.json structure (#9058)" {
     },
     "merge_agy_hooks_json replaces stillfail key with exact Node structure",
   )
+
+  // 3. parse_agy_stop_hook_payload validates hookEventName, conversationId, fullyIdle
+  match parse_agy_stop_hook_payload("{\"hookEventName\":\"Stop\",\"conversationId\":\"conv_123\",\"fullyIdle\":false}") {
+    Some((cid, idle)) => expect(cid == "conv_123" && !idle, "valid Stop payload")
+    None => panic("expected valid Stop payload")
+  }
+  expect(parse_agy_stop_hook_payload("{\"hookEventName\":\"Stop\",\"conversationId\":\"../bad\",\"fullyIdle\":false}").is_none(), "reject traversal conversationId")
+
+  // 4. find_agy_state_dir picks newest mtime
+  let found_dir = find_agy_state_dir(
+    "/data",
+    "agy-chat1",
+    "conv_123",
+    "/",
+    fn(_p : String) -> Array[String] { ["run-old", "run-new"] },
+    fn(f : String) -> Option[Int64] {
+      if str_contains(f, "run-old") { Some(100L) } else if str_contains(f, "run-new") { Some(500L) } else { None }
+    },
+  )
+  expect(opt_str_eq(found_dir, Some("/data/run/agy-state/agy-chat1/run-new")), "find_agy_state_dir picks newest mtime")
+
+  // 5. AgyStateTracker sync_holding re-read race guard + holding_since preservation + snapshot/restore (#9058)
+  let tr = AgyStateTracker::new("conv_123", Some("/data/run/agy-state/agy-chat1/run-1"))
+  let mut reads = 0
+  // First read sees fullyIdle: false; re-read after attaching watcher sees fullyIdle: true => never misses transition!
+  let changed_race = tr.sync_holding(
+    "/",
+    fn(_f : String) -> Option[String] {
+      reads = reads + 1
+      if reads == 1 {
+        Some("{\"fullyIdle\":false,\"at\":1000}")
+      } else {
+        Some("{\"fullyIdle\":true,\"at\":1005}")
+      }
+    },
+    1010L,
+    true,
+  )
+  expect(reads == 2 && !tr.holding && !tr.watching && !changed_race, "re-read after watch catches immediate fullyIdle: true")
+
+  // Steady fullyIdle: false holds session & keeps watcher open & preserves holding_since
+  let changed1 = tr.sync_holding("/", fn(_f : String) -> Option[String] { Some("{\"fullyIdle\":false,\"at\":2000}") }, 2010L, true)
+  expect(changed1 && tr.holding && tr.watching && tr.background().length() == 1, "holding=true exposes background task")
+  let changed2 = tr.sync_holding("/", fn(_f : String) -> Option[String] { Some("{\"fullyIdle\":false,\"at\":3000}") }, 3010L, true)
+  expect(!changed2 && tr.holding, "consecutive fullyIdle: false keeps holding")
+  match tr.holding_since {
+    Some(ts) => expect(ts == 2000L, "holding_since preserved across consecutive stops")
+    None => panic("expected holding_since")
+  }
+  // Snapshot & restore roundtrip
+  let snap = tr.snapshot_json()
+  let tr_restored = AgyStateTracker::new("conv_123", None)
+  tr_restored.restore_from_snapshot(snap)
+  expect(tr_restored.holding && opt_str_eq(tr_restored.state_dir, Some("/data/run/agy-state/agy-chat1/run-1")), "snapshot restores stateDir and holding")
+
+  // 6. Shared in-flight stateDir removal across exited(), settled(), and dispose() (#9120)
+  let r1 = match tr.on_exited() {
+    Some((rid, dir)) => {
+      expect(dir == "/data/run/agy-state/agy-chat1/run-1", "exited starts removing stateDir")
+      rid
+    }
+    None => panic("exited must start removal")
+  }
+  expect(tr.holding, "exited keeps holding intact so actor sees died background work")
+  expect(tr.has_pending_settle(), "settled() must wait on in-flight stateDir removal")
+  // dispose() called while removal is still in-flight MUST share the same rid (never return None early!)
+  match tr.on_dispose() {
+    Some((rid2, _)) => expect(rid2 == r1, "dispose shares in-flight removal id with exited")
+    None => panic("dispose must join in-flight removal")
+  }
+  expect(tr.complete_remove_state_dir(r1), "complete removal")
+  expect(!tr.has_pending_settle() && tr.removed_dirs.length() == 1, "settled clears after removal finishes")
+
+  // 7. Crash-recovery set_state_dir after exited() triggers removal, but after handover/detach does NOT (#9120)
+  let tr_crash = AgyStateTracker::new("conv_crash", None)
+  let _ = tr_crash.on_exited()
+  match tr_crash.set_state_dir("/data/run/agy-state/agy-c/late") {
+    Some((rid_late, dir_late)) => {
+      expect(dir_late == "/data/run/agy-state/agy-c/late", "late set_state_dir after exit triggers removal")
+      expect(tr_crash.complete_remove_state_dir(rid_late), "late removal completes")
+    }
+    None => panic("late set_state_dir after exit must remove dir")
+  }
+  let tr_handover = AgyStateTracker::new("conv_ho", None)
+  tr_handover.on_handover_or_detach()
+  expect(tr_handover.set_state_dir("/data/run/agy-state/agy-h/keep").is_none(), "handover/detach keeps stateDir alive")
 }
 
 test "claude keeps its temporary files in the session's own room when given one" {
@@ -1446,8 +1675,8 @@ test "subscription overage credits keep 100% window usable after included subscr
     models: ["gpt-6.2-astra"],
     priority: Some(0),
   }
-  let full_win = QuotaWindow::{ label: "每周", used_percent: 100, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
-  let inc_win = QuotaWindow::{ label: "每周", used_percent: 20, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
+  let full_win = QuotaWindow::{ label: "每周", used_percent: 100, resets_at: Some(9000000L), minutes: Some(10080), model_scope: None }
+  let inc_win = QuotaWindow::{ label: "每周", used_percent: 20, resets_at: Some(9000000L), minutes: Some(10080), model_scope: None }
   let over_health = ProfileHealth::{
     check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
     quota: Some(ProfileQuota::{

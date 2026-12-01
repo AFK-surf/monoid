@@ -1,13 +1,10 @@
-// Accounts, model catalog, multi-vendor quota & reset parsing (`claude`, `codex`,
-// `agy`, `opencode`, `kimi`, `colab`, `cursor`, `copilot`), pace weights, cooldowns,
-// and profile selection / failover with local + cross-station `maxConcurrentSessions`
-// slot coordination.
+// Accounts, model catalog, stored quota & overage-credit helpers, pace weights,
+// cooldowns, and profile selection / failover with local + cross-station
+// `maxConcurrentSessions` slot coordination.
 
 import "base_codec"
 import "crypto"
 
-pub let DAY_MINUTES : Int = 1440
-pub let WEEK_MINUTES : Int = 10080
 pub let DAY_MS : Int64 = 86400000L
 pub let CROWDED_PERCENT : Int = 80
 pub let NEAR_EXHAUSTED_PERCENT : Int = 96
@@ -122,16 +119,6 @@ pub enum ResetKind {
   Credit
 }
 
-pub fn reset_kind_to_str(k : ResetKind) -> String {
-  match k {
-    ResetKind::Session => "session"
-    ResetKind::Weekly => "weekly"
-    ResetKind::Model => "model"
-    ResetKind::Full => "full"
-    ResetKind::Credit => "credit"
-  }
-}
-
 pub struct QuotaReset {
   pub id : String
   pub kind : ResetKind
@@ -219,6 +206,33 @@ fn parse_epoch_ms(item : Option[base_codec::Json]) -> Option[Int64] {
     }
     _ => None
   }
+}
+
+pub fn is_account_blocked(text : String) -> Bool {
+  let lower = ascii_lower(text)
+  any_contains(
+    lower,
+    [
+      "on hold",
+      "restricted",
+      "suspend",
+      "disabled",
+      "deactivat",
+      "banned",
+      "terminated",
+      "violat",
+      "can't receive replies",
+      "cannot receive replies",
+      "verification portal",
+    ],
+  )
+}
+
+/// Kimi token renewal due check: less than half its life left (min 5 minutes).
+pub fn kimi_due(expires_at : Int64, life_ms : Int64, now_ms : Int64) -> Bool {
+  let half = life_ms / 2L
+  let margin = if half > 300000L { half } else { 300000L }
+  expires_at - now_ms < margin
 }
 
 // ---------------------------------------------------------------------------
@@ -958,6 +972,23 @@ fn rank_better(
     return share_a < share_b
   }
   (signals.last_picked_fn)(pa.id) < (signals.last_picked_fn)(pb.id)
+}
+
+/// Failover to the next best profile after `failed_id` hit a limit or error.
+pub fn failover_profile(
+  candidates : Array[Profile],
+  failed_id : String,
+  model : Option[String],
+  signals : PoolSignals,
+  strict : Bool,
+) -> Result[Profile, String] {
+  let rest : Array[Profile] = []
+  for i in 0..<candidates.length() {
+    if candidates[i].id != failed_id {
+      rest.push(candidates[i])
+    }
+  }
+  pick_profile(rest, model, signals, strict)
 }
 
 /// 1:1 aligned with `station/src/sessions/config.ts` `profilesFor`:

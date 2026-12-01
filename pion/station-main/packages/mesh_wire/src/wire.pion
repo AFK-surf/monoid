@@ -1,25 +1,18 @@
-// Generic mesh stream wire framing: JSON head lines, binary bodies, hop headers,
-// 4-byte length-prefixed pipe frames, and front stream handoff headers.
+// Generic mesh stream wire framing: JSON head lines and hop-by-hop header filtering.
 // Program-agnostic: zero station business imports and zero product names.
 
 import "base_codec"
 
 pub let MAX_HEAD : Int = 16384
-pub let MAX_BODY : Int = 67108864
 pub let MAX_PEER_MESSAGE : Int = 1048576
 pub let MAX_HTTP_HEAD : Int = 262144
 
 pub enum WireError {
   HeadTooLarge(Int)
-  BodyTooLarge(Int)
   EndedMidLine
   InvalidJson(String)
-  FrameTooLarge(Int)
-  FrameFailed(String)
-  StreamClosed
   Refused(String)
   HttpRefusal(Int, String, Bool)
-  DeviceRefused(Int, String)
 }
 
 pub fn ascii_lower(s : String) -> String {
@@ -228,22 +221,19 @@ pub fn encode_line(v : base_codec::Json) -> Bytes {
   (base_codec::json_stringify(v) + "\n").to_bytes()
 }
 
-/// Incremental JSON-line + binary-rest stream reader backed by an amortized O(1)-append `ChunkQueue`.
+/// Incremental JSON-line + binary-carry stream reader backed by an amortized O(1)-append `ChunkQueue`.
 /// Mirrors `station/src/mesh/wire.ts` `Reader` semantics without quadratic re-copying.
 pub struct LineStreamReader {
   pub max_line : Int
-  pub max_body : Int
   q : ChunkQueue
   mut eof : Bool
 }
 
 pub fn LineStreamReader::new(
   max_line : Int = MAX_HEAD,
-  max_body : Int = MAX_BODY,
 ) -> LineStreamReader {
   LineStreamReader::{
     max_line: max_line,
-    max_body: max_body,
     q: ChunkQueue::new(),
     eof: false,
   }

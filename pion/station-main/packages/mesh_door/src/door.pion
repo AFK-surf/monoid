@@ -1,5 +1,5 @@
 // Program-agnostic mesh door (control-stream hello/renew + per-stream requests + gone/expiry guards),
-// front.sock stream reordering/control protocol, and direct iroh shell call adapters aligned with
+// front.sock reply types, and direct iroh shell call adapters aligned with
 // `client/shell/src/iroh_ops.rs`.
 // Zero station business imports, zero product names, zero RC cycles.
 
@@ -471,7 +471,6 @@ pub fn DoorConn::poll_deadlines(
   actions
 }
 
-/// Notify that the underlying transport connection has closed.
 // ── Front control-socket NDJSON replies (`front.sock`) ──
 
 pub enum FrontReply {

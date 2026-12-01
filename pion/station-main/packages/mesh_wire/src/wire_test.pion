@@ -13,7 +13,7 @@ fn one_byte(b : Bytes, i : Int) -> Bytes {
 }
 
 test "line stream reader handles byte-by-byte split and preserves binary carry" {
-  let r = LineStreamReader::new(max_line=1024, max_body=4096)
+  let r = LineStreamReader::new(max_line=1024)
   let raw = "{\"ok\":true,\"n\":42}\nBINARY_TAIL".to_bytes()
   let mut parsed : Option[base_codec::Json] = None
   for i in 0..<raw.length() {
@@ -38,7 +38,7 @@ test "line stream reader handles byte-by-byte split and preserves binary carry" 
 }
 
 test "line stream reader handles 64 MiB chunked body in linear time" {
-  let r = LineStreamReader::new(max_line=1024, max_body=MAX_BODY)
+  let r = LineStreamReader::new(max_line=1024)
   r.feed("{\"ok\":true}\n".to_bytes())
   match r.try_line() {
     Ok(Some(_)) => ()
@@ -53,14 +53,14 @@ test "line stream reader handles 64 MiB chunked body in linear time" {
 }
 
 test "line stream reader rejects head too large and mid-line eof" {
-  let r1 = LineStreamReader::new(max_line=8, max_body=16)
+  let r1 = LineStreamReader::new(max_line=8)
   r1.feed("{\"too\":\"long\"}\n".to_bytes())
   match r1.try_line() {
     Err(WireError::HeadTooLarge(8)) => ()
     _ => panic("expected HeadTooLarge")
   }
 
-  let r3 = LineStreamReader::new(max_line=64, max_body=64)
+  let r3 = LineStreamReader::new(max_line=64)
   r3.feed("{\"partial\":".to_bytes())
   r3.mark_eof()
   match r3.try_line() {
@@ -68,7 +68,7 @@ test "line stream reader rejects head too large and mid-line eof" {
     _ => panic("expected EndedMidLine")
   }
 
-  let r4 = LineStreamReader::new(max_line=64, max_body=64)
+  let r4 = LineStreamReader::new(max_line=64)
   r4.mark_eof()
   match r4.try_line() {
     Ok(None) => ()
