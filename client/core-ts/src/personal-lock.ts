@@ -839,7 +839,18 @@ export class PersonalLock {
       if (kept !== false) return made;
       yield* step(Effect.gen({ self: this }, function* () {
         const said = (yield* env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null;
-        const entries = Array.isArray(said?.entries) ? said.entries : [];
+        let entries = Array.isArray(said?.entries) ? said.entries : [];
+        const pinned = this.#pinned.get(sub) ?? [];
+        if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
+          // Active Cloud root differs from our pinned root: also read our retired root's linear history so Cloud-coordinated
+          // `device.remove` revocations on `oldRoot` reach other `oldRoot` devices during normal reconnect/refresh.
+          const oldGot = (yield* Effect.orElseSucceed(
+            env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
+            () => null,
+          )) as { entries?: Entry[] } | null;
+          const oldEntries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
+          if (oldEntries.length > 0 && rootOf(oldEntries) === rootOf(pinned)) entries = oldEntries;
+        }
         if (entries.length > 0) this.#recordCandidates(sub, [entries], false);
         yield* this.#heard(sub, entries, [], { chains: null, n, no });
         // (none of them answered, or there are none: older stations only, the cloud's word as before; never where a
@@ -2394,11 +2405,12 @@ export class PersonalLock {
   /// advancing same-root pins monotonically and refreshing unpinned approvers without ever trusting Cloud to replace a
   /// pinned root.
   cloudNotified(sub: string, head: unknown): void {
-    if (!this.#loaded.has(sub)) return;
+    const pinnedNow = this.#pinned.get(sub) ?? [];
+    if (!this.#loaded.has(sub) && pinnedNow.length === 0) return;
+    if (head === null && pinnedNow.length === 0 && !this.#cloudSeen.has(sub)) return;
     if (isObject(head) && typeof head.seq === "number" && typeof head.hash === "string" && typeof head.genesis === "string") {
-      const pinned = this.#pinned.get(sub) ?? [];
-      const at = pinned[head.seq];
-      if (pinned.length > 0 && rootOf(pinned) === head.genesis && at !== undefined && entryHash(at) === head.hash) {
+      const at = pinnedNow[head.seq];
+      if (pinnedNow.length > 0 && rootOf(pinnedNow) === head.genesis && at !== undefined && entryHash(at) === head.hash) {
         return;
       }
     }
@@ -2424,8 +2436,17 @@ export class PersonalLock {
     return Effect.gen({ self: this }, function* () {
       const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
       if (this.#beginning.has(sub)) return;
-      const entries = Array.isArray(got?.entries) ? got.entries : [];
+      let entries = Array.isArray(got?.entries) ? got.entries : [];
       const pinned = this.#pinned.get(sub) ?? [];
+      if (pinned.length > 0 && entries.length > 0 && rootOf(entries) !== rootOf(pinned)) {
+        // Active Cloud root differs from our pinned root: pull our pinned root's archived linear history (`?root=`)
+        // so `device.remove` revocations committed on `oldRoot` reach other `oldRoot` devices via `/v1/events` push.
+        const oldGot = (yield* Effect.orElseSucceed(
+          this.#env.cloud(sub, "GET", `${PATH}?root=${encodeURIComponent(rootOf(pinned))}`, null),
+          () => null,
+        )) as { entries?: Entry[] } | null | undefined;
+        entries = Array.isArray(oldGot?.entries) ? oldGot.entries : [];
+      }
       if (entries.length === 0) {
         if (pinned.length === 0 && this.#cloudSeen.delete(sub)) {
           this.#putSeen(sub, null);

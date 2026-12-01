@@ -2502,6 +2502,7 @@ export class CloudSync {
           core.status.socketUp(sub);
           // Nothing is replayed: what changed while it was closed is read now.
           core.scheduler.enqueue("cloud", self.#meKey(sub), Priority.shown, self.#account(sub));
+          if (!self.#isConsole(sub)) self.onPersonalLock(sub, null);
           let woke = false;
           let idle = false;
           let beside: Effect.Effect<Ev> | null = null;

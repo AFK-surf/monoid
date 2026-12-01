@@ -228,12 +228,23 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     assert.equal(badOldRootAdd.status, 409);
     assert.equal(((await badOldRootAdd.json()) as any).error, "lock_refused");
 
-    // Pure monotonic `device.remove` on archived old root `g1Hash` IS linearized by Cloud CAS without altering active `g2`!
+    // Pure monotonic `device.remove` on archived old root `g1Hash` IS linearized by Cloud CAS without altering active `g2`,
+    // broadcasts `personal_lock` on `/v1/events`, wakes member stations, and is readable via `?root=` and `person_lock.get { root }`!
+    await aliceEvents.take();
+    await st1.drain();
     const revokeK2 = pEntry(aliceSub, k1, 2, e1Hash, "device.remove", { key: k2.id });
     const competingRevoke = pEntry(aliceSub, k1, 2, e1Hash, "device.remove", { key: k1.id });
     const rev1 = await alice("POST", "/v1/me/personal-lock", { entries: [revokeK2], cas: true, root: g1Hash });
     assert.equal(rev1.status, 200);
     assert.equal(((await rev1.json()) as any).entries.length, 3);
+    const revEvents = await aliceEvents.take();
+    assert.ok(revEvents.some((e) => e.type === "personal_lock" && e.head?.genesis === g1Hash && e.head?.seq === 2), "replaced-root revoke broadcasts personal_lock to /v1/events");
+    const st1RevWake = await st1.drain();
+    assert.ok(st1RevWake.some((f) => f.type === "person_lock" && f.sub === aliceSub), "replaced-root revoke wakes member station");
+    st1.socket.send(JSON.stringify({ type: "person_lock.get", sub: aliceSub, root: g1Hash }));
+    const oldRootFrame = await st1.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.equal(oldRootFrame.head?.genesis, g1Hash);
+    assert.equal(oldRootFrame.entries.length, 3, "person_lock.get with root reads archived linear revocations");
     // Competing seq-2 revocation on g1Hash gets 409 lock_conflict with g1's linear chain (ZERO forks on old root!).
     const revConflict = await alice("POST", "/v1/me/personal-lock", { entries: [competingRevoke], cas: true, root: g1Hash });
     assert.equal(revConflict.status, 409);
@@ -241,6 +252,10 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     assert.equal(revConflictJson.error, "lock_conflict");
     assert.equal(revConflictJson.head.genesis, g1Hash);
     assert.equal(revConflictJson.entries.length, 3);
+    // Resurrecting retired root g1 with a shorter chain is refused (409 lock_exists), preserving g1's revocations!
+    const resurrect = await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true, replace: g2Hash });
+    assert.equal(resurrect.status, 409);
+    assert.equal(((await resurrect.json()) as any).error, "lock_exists");
     // Active root on Cloud remains g2 untouched!
     const activeStillG2 = (await (await alice("GET", "/v1/me/personal-lock")).json()) as any;
     assert.equal(activeStillG2.head.genesis, g2Hash);
@@ -249,6 +264,18 @@ test("personal lock CAS prevents silent second genesis, pushes stateless wakeups
     const oldRootState = (await (await alice("GET", `/v1/me/personal-lock?root=${encodeURIComponent(g1Hash)}`)).json()) as any;
     assert.equal(oldRootState.head.genesis, g1Hash);
     assert.equal(oldRootState.entries.length, 3);
+    // Replacing active root > 8 times NEVER evicts retired g1Hash!
+    let curRoot = g2Hash;
+    for (let i = 0; i < 10; i++) {
+      const kn = edKey();
+      const gn = pEntry(aliceSub, kn, 0, null, "genesis", { sub: aliceSub, device: pDevice(kn, (0x50 + i).toString(16).padStart(2, "0").repeat(32)) });
+      const rep = await alice("POST", "/v1/me/personal-lock", { entries: [gn], cas: true, replace: curRoot });
+      assert.equal(rep.status, 200);
+      curRoot = pHash(gn);
+    }
+    const stillArchived = (await (await alice("GET", `/v1/me/personal-lock?root=${encodeURIComponent(g1Hash)}`)).json()) as any;
+    assert.equal(stillArchived.head.genesis, g1Hash);
+    assert.equal(stillArchived.entries.length, 3, "g1Hash is NEVER evicted even after 10+ replacements");
   } finally {
     await h.close();
   }
