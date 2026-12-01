@@ -2479,11 +2479,17 @@ fn fx_cc_with(more : Array[(String, Json)]) -> Array[(String, Json)] {
         ("quota", obj([("state", str("blocked")), ("detail", str("本周额度已用完")), ("windows", []), ("checkedAt", Json::number(0.0))])),
       ]
     "login" =>
-      [
-        issue("需要重新登录", "登录已过期", "", "login", "登录"),
-        ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
-        ("checkText", str("需要登录")),
-      ]
+      if fx.cc_enabled {
+        [
+          issue("需要重新登录", "登录已过期", "", "login", "登录"),
+          ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
+          ("checkText", str("需要登录")),
+        ]
+      } else {
+        [
+          ("check", obj([("state", str("login")), ("detail", str("登录已过期")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))])),
+        ]
+      }
     _ => []
   })
 }
