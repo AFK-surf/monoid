@@ -16,20 +16,24 @@ fn f4_assert(cond : Bool, msg : String) -> Unit {
   }
 }
 
+fn f4_bytes(xs : Array[Int]) -> Bytes {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i] as Byte
+  }
+  b
+}
+
 test "C8: format_outbound_payload_for_alpn preserves raw binary Zstd bytes with 0x0A when has_bytes=true" {
   // Zstd magic (28 B5 2F FD) + payload ending in 0x0A (must NOT be stripped or doubled)
-  let raw_with_lf = Bytes::from_array([
-    0x28 as Byte, 0xB5 as Byte, 0x2F as Byte, 0xFD as Byte, 0x00 as Byte, 0x0A as Byte,
-  ])
+  let raw_with_lf = f4_bytes([0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x0A])
   let out1 = format_outbound_payload_for_alpn(raw_with_lf, station_mesh::PEER_BYTES_ALPN, has_bytes=true)
   f4_assert(out1.length() == raw_with_lf.length(), "raw bytes with trailing 0x0A must keep exact length")
   for i in 0..<raw_with_lf.length() {
     f4_assert(out1[i] == raw_with_lf[i], "raw byte " + i.to_string() + " must be untouched")
   }
   // Zstd frame NOT ending in 0x0A (must NOT have 0x0A appended)
-  let raw_no_lf = Bytes::from_array([
-    0x28 as Byte, 0xB5 as Byte, 0x2F as Byte, 0xFD as Byte, 0x01 as Byte, 0x02 as Byte,
-  ])
+  let raw_no_lf = f4_bytes([0x28, 0xB5, 0x2F, 0xFD, 0x01, 0x02])
   let out2 = format_outbound_payload_for_alpn(raw_no_lf, station_mesh::PEER_BYTES_ALPN, has_bytes=true)
   f4_assert(out2.length() == raw_no_lf.length(), "raw bytes without 0x0A must not get trailing LF")
   // Line-based RPC payload (has_bytes=false) still appends trailing 0x0A on PEER_BYTES_ALPN
@@ -73,7 +77,7 @@ test "C5: DeviceBuildsCache records -1, enforces monotonic max, skips same-day n
   f4_assert(cache.saw(None, "dev-1", Some(9100), day2), "next day persists updated at")
   f4_assert(cache.rows.get("dev-1") == Some((9200, day2)), "build remains monotonic max 9200 on next day")
   // Unmoved CloudStore returns floor 0
-  let cloud = station_cloud::CloudStore::in_memory()
+  let cloud = station_cloud::CloudStore::open("/data", station_cloud::MemCloudFs::new().as_fs())
   f4_assert(moved_workspace_floor(cloud, "ws-1", day1.to_double()) == 0, "unmoved workspace floor is 0")
 }
 
