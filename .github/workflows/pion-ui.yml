@@ -38,7 +38,7 @@ on:
       - "libs/ui/src/view/**"
       - "libs/ui/src/webpage/**"
       - "libs/ui/src/zip/**"
-      - "apps/mbui/src/host/core_api.h"
+      - "apps/mbui/src/host/**"
       - "apps/mbui/src/core/**"
       - "apps/mbui/src/sfcore/**"
       - "apps/mbui/src/gallery/**"
@@ -1136,7 +1136,10 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            apps/mbui/src/host/core_api.h
+            apps/mbui/src/host
+            apps/mbui/src/sfcore/apple_product.h
+            libs/ui/src/host/mini_json.h
+            libs/ui/src/host/post_api.h
             pion/ui
             pion/app
             pion/client-core
@@ -1300,15 +1303,16 @@ jobs:
           ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
           # Verify key zero-Hermes host + core_runtime symbols are compiled into libstillfail_host_linux.a
           nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
-          for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_post; do
+          for sym in pion_stillfail_host_attach pion_core_runtime_start mb_core_start mb_core_screen_ack_wait stillfail_host_station_linux_init mb_post; do
             if ! grep -q " $sym\$" "$RUNNER_TEMP/host_syms.txt"; then
               echo "::error::Missing expected symbol $sym in libstillfail_host_linux.a" >&2
               exit 1
             fi
           done
-          # Link and execute `stillfail_host` `readonly_test` on Linux against a minimal CI-only
-          # `sf_shell_*` link stub so BOTH full Linux link integrity AND `MBUI_READONLY=1` startup
-          # env reads via `hostapi::startup_default_host()` are guarded on every push.
+          # Link and execute `stillfail_host` tests (`readonly_test` + `host_parity_test`) on Linux
+          # against a minimal CI-only `sf_shell_*` link stub so full Linux link integrity,
+          # `MBUI_READONLY=1/0` startup env reads via `hostapi::startup_default_host()`, and
+          # `local_station` native bridge parity are guarded on every push.
           cat > "$RUNNER_TEMP/sf_shell_ci_stub.c" << 'STUB'
           #include <stddef.h>
           #include <stdint.h>
@@ -1319,6 +1323,7 @@ jobs:
           void sf_shell_call(const void *s, uint64_t i, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, const uint8_t *b, size_t bl) { (void)s;(void)i;(void)o;(void)ol;(void)j;(void)jl;(void)b;(void)bl; }
           uint8_t *sf_shell_call_sync(const void *s, const uint8_t *o, size_t ol, const uint8_t *j, size_t jl, size_t *out) { (void)s;(void)o;(void)ol;(void)j;(void)jl; if (out) *out = 0; return NULL; }
           uint8_t sf_shell_screen_ack(const void *s, uint64_t c, double t) { (void)s;(void)c;(void)t; return 0; }
+          uint8_t sf_shell_screen_ack_wait(const void *s, uint64_t c, double t, uint32_t w) { (void)s;(void)c;(void)t;(void)w; return 0; }
           uint8_t sf_shell_screen_input(const void *s, uint64_t c, const uint8_t *j, size_t l) { (void)s;(void)c;(void)j;(void)l; return 0; }
           void sf_free(uint8_t *p, size_t l) { (void)p;(void)l; }
           STUB
