@@ -530,14 +530,22 @@ test "screens registry enumerates desktop screens and terminal frame codec round
   debug_assert(le.terminals.length() == 0, "empty workspace sees zero terminals")
 }
 
-test "mcp_api_call never echoes Authorization Bearer or bot token" {
-  let channels : Map[String, ChannelRecord] = Map::new()
-  channels.set("sl-sec", ChannelRecord::new("sl-sec", connects_proto::ConnectKind::Slack, true, "xoxb-secret-token-never-echo", ""))
-  channels.set("fs-sec", ChannelRecord::new("fs-sec", connects_proto::ConnectKind::Feishu, true, "t-feishu-secret-never-echo", ""))
-  let r_sl = mcp_api_call_for_channels(channels, "slack")
-  let r_fs = mcp_api_call_for_channels(channels, "feishu")
-  let s_sl = match r_sl { Ok(v) => v; Err(e) => e }
-  let s_fs = match r_fs { Ok(v) => v; Err(e) => e }
-  debug_assert(!s_sl.contains("Bearer") && !s_sl.contains("xoxb-secret-token-never-echo") && !s_sl.contains("Authorization"), "slack mcp_api_call leaked token: " + s_sl)
-  debug_assert(!s_fs.contains("Bearer") && !s_fs.contains("t-feishu-secret-never-echo") && !s_fs.contains("Authorization"), "feishu mcp_api_call leaked token: " + s_fs)
+test "mcp_api_call request builder and token scrubber never leak bot token" {
+  let ch_sl = ChannelRecord::new("sl-sec", connects_proto::ConnectKind::Slack, true, "xoxb-secret-token-never-echo", "http://127.0.0.1:9999/api")
+  let ch_fs = ChannelRecord::new("fs-sec", connects_proto::ConnectKind::Feishu, true, "t-feishu-secret-never-echo", "http://127.0.0.1:9999")
+  match build_mcp_channel_request(ch_sl, "slack", "{\"method\":\"auth.test\",\"params\":{\"team\":\"T1\"}}") {
+    Ok(b) => {
+      debug_assert(b.method == "POST" && b.url == "http://127.0.0.1:9999/api/auth.test", "slack url")
+      debug_assert(b.auth_header == "Bearer xoxb-secret-token-never-echo", "internal wire header only")
+      let scrubbed = scrub_token("echo xoxb-secret-token-never-echo", ch_sl.bot_token)
+      debug_assert(!scrubbed.contains("xoxb-secret-token-never-echo"), "token scrubbed")
+    }
+    Err(e) => debug_assert(false, "slack build failed: " + e)
+  }
+  match build_mcp_channel_request(ch_fs, "feishu", "{\"method\":\"GET\",\"path\":\"/open-apis/bot/v3/info\"}") {
+    Ok(b) => debug_assert(b.method == "GET" && b.url == "http://127.0.0.1:9999/open-apis/bot/v3/info", "feishu url")
+    Err(e) => debug_assert(false, "feishu build failed: " + e)
+  }
+  debug_assert(build_mcp_channel_request(ch_sl, "slack", "{\"method\":\"../evil\"}").is_err(), "reject traversal")
+  debug_assert(build_mcp_channel_request(ch_fs, "feishu", "{\"path\":\"/open-apis/../secret\"}").is_err(), "reject feishu traversal")
 }

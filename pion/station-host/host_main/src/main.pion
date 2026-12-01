@@ -199,6 +199,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Ok(_) => ()
           }
         } else { failed.store(1) }
+        host_runtime::cancel(session_stop)
+        host_sessions::wake()
         host_runtime::cancel(token)
       })
     } else { failed.store(1) }

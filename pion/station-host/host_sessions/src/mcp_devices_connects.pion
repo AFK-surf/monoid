@@ -35,39 +35,11 @@ fn session_workspace_dir(db : sql_db::Db, session : String) -> String {
   }
 }
 
-fn mcp_phone_use_json(w : World, session : String, ws : String, args : base_codec::Json) -> Result[String, String] {
-  if ws == "" { return Err("workspace required") }
-  let reason = field(args, "reason").trim()
-  if reason == "" { return Err("reason is required") }
-  let owner = field(args, "owner").trim()
-  let device = field(args, "device").trim()
-  let now = clock_now_ms(w)
-  let req = base_codec::json_obj([
-    ("id", base_codec::json_str("req-" + session + "-" + now.to_string())),
-    ("session", base_codec::json_str(session)),
-    ("chat", base_codec::json_str(session)),
-    ("owner", base_codec::json_str(owner)),
-    ("reason", base_codec::json_str(reason)),
-    ("at", base_codec::json_int64(now)),
-    ("status", base_codec::json_str("pending")),
-    ("workspace", base_codec::json_str(ws)),
-    ("device", base_codec::json_str(device)),
-  ])
-  Ok(base_codec::json_stringify(req))
-}
-
-fn mcp_station_use_json(session : String, ws : String, args : base_codec::Json) -> Result[String, String] {
-  if ws == "" { return Err("workspace required") }
-  let station = field(args, "station").trim()
-  let reason = field(args, "reason").trim()
-  if station == "" || reason == "" { return Err("station and reason are required") }
-  let req = base_codec::json_obj([
-    ("station", base_codec::json_str(station)),
-    ("session", base_codec::json_str(session)),
-    ("workspace", base_codec::json_str(ws)),
-    ("reason", base_codec::json_str(reason)),
-  ])
-  Ok(base_codec::json_stringify(req))
+fn int64_field(args : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(args, key) {
+    Some(Num(f, _)) => f.to_int64()
+    _ => 0L
+  }
 }
 
 // Returns Some(Some(result_json)) for synchronous completion, Some(None) when
@@ -112,23 +84,18 @@ fn call_devices_or_connects_tool(
         let body = if host_runtime::cancelled(stop) {
           text_result("station stopping", true)
         } else {
-          match (move svc_async).start_phone_send(req) {
+          match (move svc_async).start_phone_send_cancellable(req, stop) {
             Ok(handle) => {
               let transfer_id = handle.transfer_id
-              if host_runtime::cancelled(stop) {
-                host_runtime::cancel(handle.cancel_token)
-                text_result("station stopping", true)
-              } else {
-                match handle.result_chan.recv() {
-                  Some(Ok(out)) => text_result(
-                    "{\"transferId\":" + base_codec::json_stringify(base_codec::json_str(transfer_id)) +
-                    ",\"savedPath\":" + base_codec::json_stringify(base_codec::json_str(out.saved_path)) +
-                    ",\"size\":" + out.size.to_string() + "}",
-                    false,
-                  )
-                  Some(Err(e)) => text_result(e, true)
-                  None => text_result("phone_send stopped", true)
-                }
+              match handle.result_chan.recv() {
+                Some(Ok(out)) => text_result(
+                  "{\"transferId\":" + base_codec::json_stringify(base_codec::json_str(transfer_id)) +
+                  ",\"savedPath\":" + base_codec::json_stringify(base_codec::json_str(out.saved_path)) +
+                  ",\"size\":" + out.size.to_string() + "}",
+                  false,
+                )
+                Some(Err(e)) => text_result(e, true)
+                None => text_result("phone_send stopped", true)
               }
             }
             Err(e) => text_result(e, true)
@@ -149,16 +116,14 @@ fn call_devices_or_connects_tool(
         let rigs = svc.get_rigs(ws).unwrap_or("{\"rigs\":[]}")
         text_result("{\"phones\":" + phones + ",\"rigs\":" + rigs + "}", false)
       }
-      "device_use" => match mcp_phone_use_json(w, session, ws, args) {
+      "device_use" => match svc.ask_phone_grant_for_mcp(session, ws, field(args, "device").trim(), field(args, "reason").trim(), clock_now_ms(w)) {
+        Ok(v) => text_result(v, false)
         Err(e) => text_result(e, true)
-        Ok(raw) => match svc.ask_phone_grant_json(raw) {
-          Ok(v) => text_result(v, false)
-          Err(e) => text_result(e, true)
-        }
       }
-      "station_use" => match mcp_station_use_json(session, ws, args) {
-        Err(e) => text_result(e, true)
-        Ok(raw) => match svc.ask_station_use_json(raw, "") {
+      "station_use" => {
+        let dev = optional(field(args, "device").trim())
+        let timeout_secs = int64_field(args, "timeout")
+        match svc.ask_station_use_for_mcp(session, ws, field(args, "station").trim(), dev, field(args, "reason").trim(), timeout_secs) {
           Ok(v) => text_result(v, false)
           Err(e) => text_result(e, true)
         }

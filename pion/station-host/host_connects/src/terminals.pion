@@ -59,6 +59,7 @@ pub let TERM_KIND_INPUT : Int = 16
 pub let TERM_KIND_RESIZE : Int = 17
 pub let TERM_KIND_CONTROL : Int = 18
 pub let TERM_MAX_IN : Int = 65536
+pub let TERM_MAX_FRAME_WIRE : Int = 65541
 pub let TERM_MAX_HEAD : Int = 16384
 pub let TERM_MAX_PTY_TX : Int = 65536
 pub let TERM_MOST : Int = 16
@@ -251,6 +252,8 @@ pub fn serve_terminal_duplex(
     if head_buf.length() > TERM_MAX_HEAD {
       let nl_check = head_buf.index_of("\n")
       if nl_check < 0 || nl_check > TERM_MAX_HEAD {
+        let _ = client.enqueue("{\"status\":413,\"error\":\"terminal head exceeds max size\"}\n")
+        let _ = client.drain(w)
         reactor.close(w)
         return Err("terminal head exceeds max size")
       }
@@ -258,6 +261,8 @@ pub fn serve_terminal_duplex(
     let nl = head_buf.index_of("\n")
     if nl >= 0 {
       if nl > TERM_MAX_HEAD {
+        let _ = client.enqueue("{\"status\":413,\"error\":\"terminal head exceeds max size\"}\n")
+        let _ = client.drain(w)
         reactor.close(w)
         return Err("terminal head exceeds max size")
       }
@@ -266,6 +271,8 @@ pub fn serve_terminal_duplex(
       match terminals_proto::TerminalHead::from_json(line) {
         Ok(h) => head_parsed = Some(h)
         Err(e) => {
+          let _ = client.enqueue("{\"status\":400,\"error\":\"invalid terminal head\"}\n")
+          let _ = client.drain(w)
           reactor.close(w)
           return Err("invalid terminal head: " + e)
         }
@@ -316,6 +323,9 @@ pub fn serve_terminal_duplex(
     }
     match abort_err {
       Some(msg) => {
+        let status_code = if msg.contains("max size") { "413" } else { "400" }
+        let _ = client.enqueue("{\"status\":" + status_code + ",\"error\":\"" + msg + "\"}\n")
+        let _ = client.drain(w)
         reactor.close(w)
         return Err(msg)
       }
@@ -460,9 +470,10 @@ pub fn serve_terminal_duplex(
     }
     // Strict bidirectional backpressure:
     // - Pause PTY EV_READ whenever client write buffer or overflow is non-empty.
-    // - Pause Client EV_READ whenever pending PTY stdin buffer reaches TERM_MAX_PTY_TX (64 KiB).
+    // - Allow in_buf to accumulate up to TERM_MAX_FRAME_WIRE (65541 B = 65536 + 5) so max valid
+    //   input frames never deadlock; pause Client EV_READ only when pty_tx >= 65536 or in_buf >= 65541.
     let client_want_write = client.pending() > 0 || client_overflow.length() > 0
-    let client_want_read = pty_tx.length() < TERM_MAX_PTY_TX && in_buf.length() < TERM_MAX_PTY_TX
+    let client_want_read = pty_tx.length() < TERM_MAX_PTY_TX && in_buf.length() < TERM_MAX_FRAME_WIRE
     let pty_want_read = !pty_eof && !client_want_write
     let _ = reactor.interest(w, client.fd, client_want_read, client_want_write)
     if !pty_removed {

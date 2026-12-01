@@ -1,0 +1,147 @@
+import "grant_proto"
+import "host_devices"
+import "host_runtime"
+import "rig_proto"
+import "rig_use_proto"
+
+fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
+  let db = temp_db_path(w, "mcp_use")
+  let now_ms = clock_now_ms(w)
+  let ws_dir = "/tmp/hd_mcp_ws_" + clock_monotonic_us().to_string()
+  let _ = fs_mkdir_p(w, ws_dir)
+  let file_path = ws_dir + "/payload.bin"
+  let _ = fs_write(w, file_path, "hello-cancel-test")
+  match host_devices::DevicesStore::open(db, "ws-mcp") {
+    Ok(st) => {
+      debug_assert(st.upsert_session("sess-mcp", ws_dir, Some("ws-mcp"), None).is_ok(), "seed sess-mcp")
+      st.close()
+    }
+    Err(e) => { debug_assert(false, "open db: " + e); return }
+  }
+
+  scope(w, fn(s : Scope) -> Unit {
+    let tok = host_runtime::CancelToken::new()
+    let cfg = host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-mcp", self_pid: 0 }
+    let svc = match host_devices::DevicesService::start(w, s, cfg, tok) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, "start devices: " + e); return }
+    }
+
+    // 1. Register a rig in ws-mcp and call ask_station_use_for_mcp with public MCP args
+    debug_assert(
+      svc.register_rig("rig-mcp-1", "ws-mcp", "owner@example.com", "user-owner", rig_proto::StationMode::Tasks, false).is_ok(),
+      "register rig",
+    )
+    let su_json = match svc.ask_station_use_for_mcp("sess-mcp", "ws-mcp", "rig-mcp-1", None, "run build", 1800L) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, "ask_station_use_for_mcp: " + e); svc.stop(); return }
+    }
+    let su_rec = match rig_use_proto::StationUseRecord::from_json(su_json) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, "parse StationUseRecord: " + e); svc.stop(); return }
+    }
+    debug_assert(su_rec.rig == "rig-mcp-1" && su_rec.ws == "ws-mcp" && su_rec.owner == "owner@example.com", "station_use record fields")
+    // Cross-workspace rig request MUST fail closed!
+    debug_assert(svc.ask_station_use_for_mcp("sess-mcp", "ws-other", "rig-mcp-1", None, "hijack", 1800L).is_err(), "cross-ws station_use rejected")
+
+    // 2. Share a phone in ws-mcp (connected to a stalling mock transport) & call ask_phone_grant_for_mcp
+    let mock_l = tcp_listen(w, "127.0.0.1", 0)
+    let mock_port = tcp_local_port(w, mock_l)
+    let mock_stop = host_runtime::CancelToken::new()
+    let held_srv = AtomicInt::new(-1)
+    spawn(s, fn() -> Unit {
+      let _ = tcp_set_nonblock(w, mock_l, true)
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, mock_stop)
+      match opened {
+        Ok(r) => {
+          let _ = r.add(w, mock_l, 1, 1)
+          while !host_runtime::cancelled(mock_stop) {
+            match r.wait(w, 100) {
+              Ok(xs) => {
+                for ev in xs {
+                  match ev {
+                    host_runtime::Ready::Source(1, _) => {
+                      let fd = tcp_accept_nb(w, mock_l)
+                      if fd >= 0 { held_srv.store(fd) }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              Err(_) => break
+            }
+          }
+          r.close(w)
+        }
+        Err(_) => ()
+      }
+      let hfd = held_srv.load()
+      if hfd >= 0 { tcp_close(w, hfd) }
+      tcp_close(w, mock_l)
+    })
+
+    let share_l = tcp_listen(w, "127.0.0.1", 0)
+    let share_port = tcp_local_port(w, share_l)
+    let p_cfd = tcp_connect(w, "127.0.0.1", share_port)
+    let p_sfd = tcp_accept(w, share_l)
+    tcp_close(w, share_l)
+    let _ = tcp_write(w, p_cfd, "{\"op\":\"share\",\"device\":\"Pixel-MCP\",\"android\":\"15\"}\n")
+    let shared = match svc.share_phone(p_sfd, "pk-mcp", "lin@example.com", "Lin", "ws-mcp", "127.0.0.1", mock_port) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, "share_phone: " + e); host_runtime::cancel(mock_stop); svc.stop(); return }
+    }
+
+    // Workspace-filtered device_list: ws-mcp sees Pixel-MCP, ws-other sees []!
+    debug_assert(svc.list_phones_for_workspace_json("ws-mcp").contains("Pixel-MCP"), "ws-mcp sees phone")
+    debug_assert(svc.list_phones_for_workspace_json("ws-other") == "[]", "ws-other isolated from phone")
+
+    // Public MCP device_use resolves authoritative owner from workspace online phone
+    let pu_json = match svc.ask_phone_grant_for_mcp("sess-mcp", "ws-mcp", "Pixel-MCP", "install apk", now_ms) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, "ask_phone_grant_for_mcp: " + e); host_runtime::cancel(mock_stop); svc.stop(); return }
+    }
+    let pu_rec = match grant_proto::PhoneRequestRecord::from_json(pu_json) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, "parse PhoneRequestRecord: " + e); host_runtime::cancel(mock_stop); svc.stop(); return }
+    }
+    debug_assert(pu_rec.owner == "lin@example.com" && pu_rec.session == "sess-mcp", "device_use resolved owner")
+
+    // Approve grant as authentic owner, then start cancellable phone_send against stalling mock transport
+    let dec = grant_proto::PhoneDecideRequest::{
+      request_id: pu_rec.id,
+      email: "lin@example.com",
+      workspace: "ws-mcp",
+      grant_scope: Some(grant_proto::GrantScope::Hour),
+      thread: None,
+      card_n: None,
+    }
+    debug_assert(svc.decide_phone_grant(dec).is_ok(), "owner approves device_use")
+
+    let caller_stop = host_runtime::CancelToken::new()
+    let send_req = host_devices::PhoneSendRequest::{
+      session_key: "sess-mcp",
+      owner: "lin@example.com",
+      workspace_dir: ws_dir,
+      file_path: file_path,
+      file_name: "payload.bin",
+      chunk_size: 65536,
+    }
+    let handle = match svc.start_phone_send_cancellable(send_req, caller_stop) {
+      Ok(h) => h
+      Err(e) => { debug_assert(false, "start_phone_send_cancellable: " + e); host_runtime::cancel(mock_stop); svc.stop(); return }
+    }
+    let t0 = clock_monotonic_us()
+    host_runtime::cancel(caller_stop)
+    let res = handle.result_chan.recv()
+    let cancel_ms = (clock_monotonic_us() - t0) / 1000L
+    debug_assert(res.is_some() && cancel_ms < 500L, "cancellable phone_send aborted promptly (" + cancel_ms.to_string() + "ms)")
+    let _ = shared
+
+    tcp_close(w, p_cfd)
+    host_runtime::cancel(mock_stop)
+    svc.stop()
+  })
+  let _ = fs_remove(w, file_path)
+  cleanup_db(w, db)
+  io_println(w, "PASS 5: MCP device_use/station_use SQLite pending + ws isolation + cancellable phone_send <500ms")
+}

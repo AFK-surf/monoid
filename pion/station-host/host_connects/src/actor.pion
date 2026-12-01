@@ -485,33 +485,6 @@ fn connects_actor_loop(
   reactor.close(w)
 }
 
-fn mcp_api_call_for_channels(channels : Map[String, ChannelRecord], kind_name : String) -> Result[String, String] {
-  let want_slack = kind_name == "slack"
-  let want_feishu = kind_name == "feishu"
-  let mut matched_id = ""
-  for k in channels.keys() {
-    match channels.get(k) {
-      Some(ch) if ch.enabled => {
-        let ok = match ch.kind {
-          connects_proto::ConnectKind::Slack => want_slack
-          connects_proto::ConnectKind::Feishu => want_feishu
-          _ => false
-        }
-        if ok {
-          matched_id = ch.id
-          break
-        }
-      }
-      _ => ()
-    }
-  }
-  if matched_id == "" {
-    Err("no enabled " + kind_name + " connect configured")
-  } else {
-    Err(kind_name + " outbound transport unavailable for connect " + matched_id)
-  }
-}
-
 fn dispatch_cmd(
   w : World,
   browser_scope : Scope,
@@ -573,8 +546,8 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    McpApiCall(kind_name, _raw_args, reply) => {
-      let _ = reply.send(mcp_api_call_for_channels(channels, kind_name))
+    McpApiCall(kind_name, raw_args, reply) => {
+      let _ = reply.send(mcp_api_call_for_channels(w, channels, kind_name, raw_args))
     }
     RegisterDriveRoot(id, abs_path, writable, reply) => {
       let _ = reply.send(drive_roots.register_root(id, abs_path, writable))

@@ -265,7 +265,7 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
         return
       }
 
-      // (3b) Adversarial oversized terminal head (>16 KiB without newline) MUST be rejected and closed!
+      // (3b) Adversarial oversized terminal head (>16 KiB without newline) MUST immediately return 413 and close!
       let fd_big = tcp_connect(w, "127.0.0.1", port)
       if fd_big < 0 { err_msg = Some("connect big head failed"); host_runtime::cancel(http_tok); return }
       let big_sb = StringBuilder()
@@ -274,8 +274,146 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       let _ = tcp_write(w, fd_big, big_sb.to_string())
       let big_resp = tcp_read(w, fd_big, 4096)
       tcp_close(w, fd_big)
-      if big_resp.contains("\"status\":200") {
-        err_msg = Some("oversized terminal head was unexpectedly accepted: " + big_resp)
+      if !big_resp.contains("413") || big_resp.contains("\"status\":200") {
+        err_msg = Some("oversized terminal head expected immediate 413, got: " + big_resp)
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (3c) Fragmented 65,536-byte max valid TERM_KIND_INPUT frame (65,541 wire bytes) MUST NOT deadlock!
+      let fd_max = tcp_connect(w, "127.0.0.1", port)
+      if fd_max < 0 { err_msg = Some("connect max frame failed"); host_runtime::cancel(http_tok); return }
+      let max_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
+      let _ = tcp_write(w, fd_max, max_req)
+      let payload_sb = StringBuilder()
+      // 64 comment lines of 1020 bytes each (65,280 B) + trailing command so Linux canonical PTY (4096 B line limit) accepts all 65,536 B!
+      for _l in 0..<64 {
+        payload_sb.write_string("# ")
+        for _i in 0..<1017 { payload_sb.write_string("z") }
+        payload_sb.write_string("\n")
+      }
+      payload_sb.write_string("# ")
+      for _i in 0..<229 { payload_sb.write_string("z") }
+      payload_sb.write_string("\nprintf '%s%s\\n' MAX_ OK\n")
+      let big_payload = payload_sb.to_string()
+      if big_payload.length() != 65536 {
+        tcp_close(w, fd_max)
+        err_msg = Some("test bug: expected 65536-byte payload, got " + big_payload.length().to_string())
+        host_runtime::cancel(http_tok)
+        return
+      }
+      let big_frame = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, big_payload)
+      // Send in 4 fragmented chunks to prove in_buf accumulates full 65,541 wire bytes without pausing EV_READ.
+      let q1 = big_frame.length() / 4
+      let q2 = big_frame.length() / 2
+      let q3 = (big_frame.length() * 3) / 4
+      let _ = tcp_write(w, fd_max, big_frame.slice(0, q1))
+      let _ = tcp_write(w, fd_max, big_frame.slice(q1, q2))
+      let _ = tcp_write(w, fd_max, big_frame.slice(q2, q3))
+      let _ = tcp_write(w, fd_max, big_frame.slice(q3, big_frame.length()))
+      let _ = tcp_set_nonblock(w, fd_max, true)
+      let max_tok = host_runtime::CancelToken::new()
+      let max_r_res : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, max_tok)
+      let max_r = match max_r_res {
+        Ok(r) => r
+        Err(e) => { tcp_close(w, fd_max); err_msg = Some(e); host_runtime::cancel(http_tok); return }
+      }
+      let _ = max_r.add(w, fd_max, 1, net::EV_READ)
+      let mut max_rx = ""
+      let mut max_200 = false
+      let mut saw_max_ok = false
+      let mut out_bytes = 0
+      let mut saw_eof = false
+      let mut m_rounds = 0
+      let deadline_us = clock_monotonic_us() + 5000000L
+      while clock_monotonic_us() < deadline_us && !saw_max_ok && !saw_eof {
+        m_rounds = m_rounds + 1
+        match max_r.wait(w, 100) {
+          Ok(xs) => {
+            for ev in xs {
+              match ev {
+                host_runtime::Ready::Source(1, _) => {
+                  while true {
+                    let sb = StringBuilder()
+                    let n = tcp_read_nb(w, fd_max, sb, 16384)
+                    if n == 0 { saw_eof = true; break }
+                    if n < 0 { break }
+                    max_rx = max_rx + sb.to_string()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(_) => break
+        }
+        if !max_200 {
+          let nl = max_rx.index_of("\n")
+          if nl >= 0 {
+            max_200 = max_rx.slice(0, nl).contains("\"status\":200")
+            max_rx = max_rx.slice(nl + 1, max_rx.length())
+          }
+        }
+        if max_200 {
+          while true {
+            match host_connects::decode_terminal_frame(max_rx) {
+              Ok(Some((kind, payload, rest))) => {
+                max_rx = rest
+                if kind == host_connects::TERM_KIND_OUT {
+                  out_bytes = out_bytes + payload.length()
+                  if payload.contains("MAX_OK") { saw_max_ok = true }
+                }
+              }
+              _ => break
+            }
+          }
+        }
+      }
+      max_r.close(w)
+      tcp_close(w, fd_max)
+      if !saw_max_ok {
+        err_msg = Some("65536-byte fragmented input frame failed: max_200=" + max_200.to_string() + " eof=" + saw_eof.to_string() + " out_bytes=" + out_bytes.to_string() + " rounds=" + m_rounds.to_string())
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (3d) Real loopback outbound HTTP E2E for slack_api: injects Authorization on wire,
+      //      returns upstream business JSON only, NEVER echoes Bearer or bot_token to MCP!
+      let mock_l = tcp_listen(w, "127.0.0.1", 0)
+      if mock_l < 0 { err_msg = Some("mock slack listen failed"); host_runtime::cancel(http_tok); return }
+      let mock_port = tcp_local_port(w, mock_l)
+      let mock_saw_auth = AtomicInt::new(0)
+      let mock_saw_path = AtomicInt::new(0)
+      spawn(s, fn() -> Unit {
+        let mfd = tcp_accept(w, mock_l)
+        if mfd >= 0 {
+          let mreq = tcp_read(w, mfd, 8192)
+          if mreq.contains("Authorization: Bearer xoxb-loopback-secret-999") { mock_saw_auth.store(1) }
+          if mreq.contains("POST /api/auth.test HTTP/1.1") { mock_saw_path.store(1) }
+          let body = "{\"ok\":true,\"team\":\"T_LOOP\",\"echo\":\"xoxb-loopback-secret-999\"}"
+          let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + body.length().to_string() + "\r\nConnection: close\r\n\r\n" + body
+          let _ = tcp_write(w, mfd, resp)
+          tcp_close(w, mfd)
+        }
+        tcp_close(w, mock_l)
+      })
+      h.register_channel("sl-loop", connects_proto::ConnectKind::Slack, true, "xoxb-loopback-secret-999", "http://127.0.0.1:" + mock_port.to_string() + "/api")
+      match h.mcp_api_call("slack", "{\"method\":\"auth.test\",\"params\":{\"team\":\"T_LOOP\"}}") {
+        Ok(res_body) => {
+          if !res_body.contains("\"team\":\"T_LOOP\"") || res_body.contains("Bearer") || res_body.contains("xoxb-loopback-secret-999") {
+            err_msg = Some("mcp_api_call returned invalid or token-leaking body: " + res_body)
+            host_runtime::cancel(http_tok)
+            return
+          }
+        }
+        Err(e) => {
+          err_msg = Some("mcp_api_call loopback failed: " + e)
+          host_runtime::cancel(http_tok)
+          return
+        }
+      }
+      if mock_saw_auth.load() != 1 || mock_saw_path.load() != 1 {
+        err_msg = Some("mock slack did not observe expected wire auth/path")
         host_runtime::cancel(http_tok)
         return
       }

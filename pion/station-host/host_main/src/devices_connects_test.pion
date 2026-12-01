@@ -1,0 +1,37 @@
+import "sqlite_ffi"
+
+test "verify_bearer_caller rejects anonymous/revoked/archived and resolves verified member identity" {
+  let db_path = "/tmp/host_main_auth_test_" + clock_monotonic_us().to_string() + ".db"
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags()) {
+    Ok(d) => d
+    Err(e) => { debug_assert(false, "open db: " + e.message); return }
+  }
+  debug_assert(
+    db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, created_by TEXT, token TEXT NOT NULL UNIQUE, archived_at INTEGER, ws TEXT)").is_ok(),
+    "create sessions",
+  )
+  debug_assert(
+    db.exec("INSERT INTO sessions(key, created_by, token, archived_at, ws) VALUES('s-owner', 'owner@example.com', 'tok-valid-1', NULL, 'ws-1')").is_ok(),
+    "insert active session",
+  )
+  debug_assert(
+    db.exec("INSERT INTO sessions(key, created_by, token, archived_at, ws) VALUES('s-arch', 'old@example.com', 'tok-arch-1', 12345, 'ws-1')").is_ok(),
+    "insert archived session",
+  )
+  let _ = db.close()
+
+  debug_assert(verify_bearer_caller(db_path, "ws-1", "").is_none(), "anonymous rejected")
+  debug_assert(verify_bearer_caller(db_path, "ws-1", "Bearer unknown").is_none(), "unknown token rejected")
+  debug_assert(verify_bearer_caller(db_path, "ws-1", "Bearer revoked:tok-valid-1").is_none(), "revoked prefix rejected")
+  debug_assert(verify_bearer_caller(db_path, "ws-1", "Bearer tok-arch-1").is_none(), "archived session rejected")
+
+  match verify_bearer_caller(db_path, "ws-home", "Bearer tok-valid-1") {
+    Some(c) => {
+      debug_assert(c.session == "s-owner", "session matches")
+      debug_assert(c.email == "owner@example.com", "email matches")
+      debug_assert(c.workspace == "ws-1", "workspace derived from DB")
+      debug_assert(c.writable, "verified member is writable")
+    }
+    None => debug_assert(false, "valid token must authenticate")
+  }
+}

@@ -2,6 +2,14 @@ import "host_connects"
 import "host_devices"
 import "host_http"
 import "json"
+import "sqlite_ffi"
+
+struct VerifiedCaller {
+  session : String
+  email : String
+  workspace : String
+  writable : Bool
+}
 
 fn home_workspace_id(w : World, data : String) -> String {
   match state_file(w, data + "/mesh/cloud.json") {
@@ -10,11 +18,54 @@ fn home_workspace_id(w : World, data : String) -> String {
   }
 }
 
-// Local loopback HTTP has no verified member credential; never forge writable
-// member identity from request headers or local-admin flags. Fail closed until
-// authenticated member identity is supplied by the mesh/auth layer.
-fn unauthenticated_viewer(_req : host_http::Request) -> host_connects::TerminalViewer {
-  host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+fn extract_bearer(auth : String) -> String {
+  let trimmed = auth.trim()
+  if trimmed.length() <= 7 { return "" }
+  let prefix = trimmed.slice(0, 7)
+  if prefix != "Bearer " && prefix != "bearer " { return "" }
+  let tok = trimmed.slice(7, trimmed.length()).trim()
+  if tok == "" || tok.starts_with("revoked:") { "" } else { tok }
+}
+
+fn verify_bearer_caller(db_path : String, home_ws : String, auth_header : String) -> Option[VerifiedCaller] {
+  let token = extract_bearer(auth_header)
+  if token == "" { return None }
+  // 1 == SQLITE_OPEN_READONLY
+  let db = match sqlite_ffi::Db::open(db_path, 1) {
+    Ok(d) => d
+    Err(_) => return None
+  }
+  let stmt = match db.prepare("SELECT key, COALESCE(created_by, ''), COALESCE(ws, '') FROM sessions WHERE token=?1 AND archived_at IS NULL LIMIT 1") {
+    Ok(s) => s
+    Err(_) => { let _ = db.close(); return None }
+  }
+  let bound = stmt.bind_text(1, token)
+  let found = if bound != sqlite_ffi::SQLITE_OK {
+    None
+  } else if stmt.step() == sqlite_ffi::SQLITE_ROW {
+    let sess = stmt.column_text(0)
+    let email = stmt.column_text(1)
+    let row_ws = stmt.column_text(2)
+    let ws = if row_ws != "" { row_ws } else { home_ws }
+    if ws == "" { None } else { Some(VerifiedCaller::{ session: sess, email: email, workspace: ws, writable: true }) }
+  } else {
+    None
+  }
+  let _ = stmt.finalize()
+  let _ = db.close()
+  found
+}
+
+fn viewer_for_request(db_path : String, home_ws : String, req : host_http::Request) -> host_connects::TerminalViewer {
+  match verify_bearer_caller(db_path, home_ws, req.head.header("authorization").unwrap_or("")) {
+    Some(c) => host_connects::TerminalViewer::{
+      name: if c.email != "" { c.email } else { c.session },
+      email: c.email,
+      workspace: c.workspace,
+      read_only: !c.writable,
+    }
+    None => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+  }
 }
 
 fn json_err(status : Int, msg : String) -> host_http::Reply {
@@ -22,10 +73,6 @@ fn json_err(status : Int, msg : String) -> host_http::Reply {
     status: status,
     body: json::stringify(obj([json::field("error", json::JsonValue::JStr(msg))])),
   }
-}
-
-fn require_member_auth(_req : host_http::Request) -> host_http::Handler {
-  host_http::Handler::Respond(json_err(403, "authenticated member identity required"))
 }
 
 fn register_devices_connects(
@@ -36,7 +83,11 @@ fn register_devices_connects(
   connects : host_connects::ConnectsHandle,
   _local_admin : Bool,
 ) -> Unit {
-  host_connects::ConnectsRoutes::new(connects.clone(), unauthenticated_viewer).register(routes)
+  let db_path = data + "/stillfail.db"
+  let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
+    viewer_for_request(db_path, home_workspace_id(w, data), req)
+  }
+  host_connects::ConnectsRoutes::new(connects.clone(), viewer_of).register(routes)
 
   routes.get("/rigs", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     let ws = home_workspace_id(w, data)
@@ -57,11 +108,79 @@ fn register_devices_connects(
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: devices.list_phones_for_workspace_json(ws) })
   }))
 
-  // Write/approval routes fail closed on unauthenticated local HTTP; never pass
-  // caller-supplied workspace/email/owner straight into device or rig mutations.
-  routes.add("POST", "/mode", host_http::Route::Handle(require_member_auth))
-  routes.add("POST", "/admin-api/devices/phones/ask", host_http::Route::Handle(require_member_auth))
-  routes.add("POST", "/admin-api/devices/phones/decide", host_http::Route::Handle(require_member_auth))
-  routes.add("POST", "/admin-api/devices/rigs/use", host_http::Route::Handle(require_member_auth))
-  routes.add("POST", "/admin-api/devices/rigs/decide", host_http::Route::Handle(require_member_auth))
+  routes.add("POST", "/mode", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let home_ws = home_workspace_id(w, data)
+    let caller = match verify_bearer_caller(db_path, home_ws, req.head.header("authorization").unwrap_or("")) {
+      Some(c) if c.writable && home_ws != "" && c.workspace == home_ws => c
+      Some(_) => return host_http::Handler::Respond(json_err(403, "forbidden"))
+      None => return host_http::Handler::Respond(json_err(401, "authentication required"))
+    }
+    let _ = caller
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.post_mode_json(json::stringify(v)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin-api/devices/phones/ask", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let caller = match verify_bearer_caller(db_path, home_workspace_id(w, data), req.head.header("authorization").unwrap_or("")) {
+      Some(c) => c
+      None => return host_http::Handler::Respond(json_err(401, "authentication required"))
+    }
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.ask_phone_grant_for_mcp(caller.session, caller.workspace, string_field(v, "device"), string_field(v, "reason"), clock_now_ms(w)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin-api/devices/phones/decide", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let caller = match verify_bearer_caller(db_path, home_workspace_id(w, data), req.head.header("authorization").unwrap_or("")) {
+      Some(c) if c.email != "" => c
+      Some(_) => return host_http::Handler::Respond(json_err(403, "verified member email required"))
+      None => return host_http::Handler::Respond(json_err(401, "authentication required"))
+    }
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      // Force email and workspace from the verified caller; never trust request body identity.
+      let enforced = replace_field(replace_field(v, "email", json::JsonValue::JStr(caller.email)), "workspace", json::JsonValue::JStr(caller.workspace))
+      match devices.decide_phone_grant_json(json::stringify(enforced)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(403, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin-api/devices/rigs/use", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let caller = match verify_bearer_caller(db_path, home_workspace_id(w, data), req.head.header("authorization").unwrap_or("")) {
+      Some(c) => c
+      None => return host_http::Handler::Respond(json_err(401, "authentication required"))
+    }
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      let dev_s = string_field(v, "device")
+      let dev = if dev_s == "" { None } else { Some(dev_s) }
+      let t = json::as_int(field_value(v, "timeout")).unwrap_or(3600L)
+      match devices.ask_station_use_for_mcp(caller.session, caller.workspace, string_field(v, "station"), dev, string_field(v, "reason"), t) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin-api/devices/rigs/decide", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let caller = match verify_bearer_caller(db_path, home_workspace_id(w, data), req.head.header("authorization").unwrap_or("")) {
+      Some(c) if c.email != "" => c
+      Some(_) => return host_http::Handler::Respond(json_err(403, "verified member email required"))
+      None => return host_http::Handler::Respond(json_err(401, "authentication required"))
+    }
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      let enforced = replace_field(replace_field(v, "viewer", json::JsonValue::JStr(caller.email)), "workspace", json::JsonValue::JStr(caller.workspace))
+      match devices.decide_station_use_json(json::stringify(enforced), caller.email) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(403, e)
+      }
+    })
+  }))
 }

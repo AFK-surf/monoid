@@ -1,0 +1,104 @@
+import "grant_proto"
+import "rig_use_proto"
+
+fn handle_ask_phone_grant_for_mcp(
+  store : DevicesStore,
+  phones : Map[String, ActivePhone],
+  seq : Int64,
+  session : String,
+  workspace : String,
+  device : String,
+  reason : String,
+  at_ms : Int64,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  if workspace == "" || reason.trim() == "" {
+    let _ = reply.send(Err("workspace and reason are required"))
+    return
+  }
+  let mut resolved_owner = ""
+  for k in phones.keys() {
+    match phones.get(k) {
+      Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace => {
+        if device == "" || ph.serial == device || ph.device_name == device || ph.key == device {
+          resolved_owner = ph.owner_email
+          break
+        }
+      }
+      _ => ()
+    }
+  }
+  if resolved_owner == "" {
+    let _ = reply.send(Err("no matching online phone in workspace"))
+    return
+  }
+  let id = random_id("adb_", seq)
+  let pending_req = grant_proto::PhoneRequestRecord::{
+    id: id,
+    session: session,
+    chat: session,
+    owner: resolved_owner,
+    reason: reason.trim(),
+    at: at_ms,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    link: None,
+    told_link: None,
+  }
+  match store.create_phone_request(pending_req) {
+    Ok(_) => { let _ = reply.send(Ok(pending_req.to_json())) }
+    Err(e) => { let _ = reply.send(Err(e)) }
+  }
+}
+
+fn handle_ask_station_use_for_mcp(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  seq : Int64,
+  now_secs : Int64,
+  session : String,
+  workspace : String,
+  station : String,
+  device : Option[String],
+  reason : String,
+  timeout_secs : Int64,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  if workspace == "" || reason.trim() == "" {
+    let _ = reply.send(Err("workspace and reason are required"))
+    return
+  }
+  let mut resolved_rig = ""
+  let mut resolved_owner = ""
+  for k in rigs.keys() {
+    match rigs.get(k) {
+      Some(r) if r.workspace == workspace => {
+        if station == "" || r.rig_id == station {
+          resolved_rig = r.rig_id
+          resolved_owner = r.owner
+          break
+        }
+      }
+      _ => ()
+    }
+  }
+  if resolved_rig == "" {
+    let _ = reply.send(Err("no matching rig in workspace"))
+    return
+  }
+  let req = rig_use_proto::StationUseRequest::{
+    workspace: workspace,
+    station: resolved_rig,
+    session: session,
+    rig_id: resolved_rig,
+    device_id: device,
+    reason: reason.trim(),
+    timeout_secs: if timeout_secs > 0L { timeout_secs } else { 3600L },
+  }
+  handle_ask_station_use(store, seq, now_secs, req, resolved_owner, reply)
+}

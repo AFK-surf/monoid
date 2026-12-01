@@ -119,6 +119,9 @@ fn handle_command(
       sb.write_string("]")
       let _ = reply.send(sb.to_string())
     }
+    DeviceCommand::AskPhoneGrantForMcp(session, workspace, device, reason, at_ms, reply) => {
+      handle_ask_phone_grant_for_mcp(store, phones, seq, session, workspace, device, reason, at_ms, reply)
+    }
     DeviceCommand::AskPhoneGrant(req, reply) => {
       let pending_req = grant_proto::PhoneRequestRecord::{
         id: req.id,
@@ -160,8 +163,8 @@ fn handle_command(
     DeviceCommand::AdmitGrantDoorConn(grant_id, expected_workspace, runners_csv, accepted_fd, reply) => {
       handle_admit_grant_door_conn(cfg, store, doors, now_ms, grant_id, expected_workspace, runners_csv, accepted_fd, reply)
     }
-    DeviceCommand::StartPhoneSend(req, reply) => {
-      handle_start_phone_send(w, s, store, phones, sends, seq, now_ms, req, reply)
+    DeviceCommand::StartPhoneSend(req, caller_stop, reply) => {
+      handle_start_phone_send(w, s, store, phones, sends, seq, now_ms, req, caller_stop, reply)
     }
     DeviceCommand::CancelPhoneSend(tid, reply) => {
       match sends.get(tid) {
@@ -219,6 +222,9 @@ fn handle_command(
     }
     DeviceCommand::AskStationUse(req, owner, reply) => {
       handle_ask_station_use(store, seq, now_secs, req, owner, reply)
+    }
+    DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_secs, reply) => {
+      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_secs, reply)
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
@@ -518,6 +524,7 @@ fn handle_start_phone_send(
   seq : Int64,
   now_ms : Int64,
   req : PhoneSendRequest,
+  caller_stop : Option[host_runtime::CancelToken],
   reply : Channel[Result[PhoneSendHandle, String]],
 ) -> Unit {
   let live_grants = match store.load_live_phone_grants(req.owner, now_ms) {
@@ -563,7 +570,7 @@ fn handle_start_phone_send(
     Ok(_) => ()
   }
   let tid = random_id("send_", seq)
-  let send_tok = host_runtime::CancelToken::new()
+  let send_tok = match caller_stop { Some(t) => t; None => host_runtime::CancelToken::new() }
   let alive = AtomicInt::new(1)
   let done : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
   sends.set(tid, ActiveSend::{ token: send_tok, alive: alive })

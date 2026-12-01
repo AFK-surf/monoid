@@ -86,9 +86,14 @@ jobs:
         with: { slot: station-host }
       - name: Install host development headers
         run: |
-          if ! pkg-config --exists libcurl sqlite3 openssl; then
-            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
-            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          missing=""
+          for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
+          done
+          if [ -n "$missing" ]; then
+            export DEBIAN_FRONTEND=noninteractive
+            sudo apt-get -o Dir::Etc::sourcelist="sources.list" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            sudo apt-get install -y --no-install-recommends $missing
           fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
