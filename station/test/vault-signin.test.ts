@@ -9,7 +9,8 @@ import { test } from "node:test";
 import type { Driven, FormField, FormValues } from "../src/browser/signin-form.ts";
 import type { Request } from "../src/vault/crypto.ts";
 import { SignIns, siteOf } from "../src/vault/signin.ts";
-import { type SignInTarget, signInTargetOf, targetAllowsUrl, targetFitsSite } from "../src/browser/psl.ts";
+import { type LoginRule, loginMatches, loginRulesOf } from "../src/browser/login-match.ts";
+import { TabForm, drive } from "../src/browser/signin-form.ts";
 import { vaultTools } from "../src/vault/tool.ts";
 import { installSigninSaveIndex, queueSigninSave, stepSigninSaveIndex } from "./reference/backfill/signin-save-index.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
@@ -22,7 +23,7 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
   const withdrawn: string[] = [];
   const told: string[] = [];
   const driven: { values: FormValues; used: FormField[] }[] = [];
-  const targets: (SignInTarget | undefined)[] = [];
+  const rules: (readonly LoginRule[] | undefined)[] = [];
   const kept: { site: string; made: (r: string) => void }[] = [];
   const used: string[] = [];
   const answers: Driven[] = [];
@@ -66,9 +67,9 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
     browser: {
       tabs: () => tabs,
       look: async () => form,
-      drive: async (_s, _t, _site, values, usedFields, target) => {
+      drive: async (_s, _t, _site, values, usedFields, given) => {
         driven.push({ values: { ...values }, used: [...usedFields] });
-        targets.push(target);
+        rules.push(given);
         const a = answers.shift() ?? { state: "left" };
         for (const k of ["username", "password", "code"] as const) if (values[k] !== undefined && a.state !== "person") usedFields.add(k);
         return a;
@@ -86,7 +87,7 @@ function world(o: { listed?: string; held?: string; surface?: string; db?: Datab
     },
   });
   return {
-    db, hub, signIns, cards, withdrawn, told, driven, targets, kept, used, answers, timers, hideCard: () => { hidden = true; }, showCard: () => { hidden = false; }, pass: (ms: number) => { now += ms; },
+    db, hub, signIns, cards, withdrawn, told, driven, rules, kept, used, answers, timers, hideCard: () => { hidden = true; }, showCard: () => { hidden = false; }, pass: (ms: number) => { now += ms; },
     setTabs: (t: typeof tabs) => void (tabs = t), setForm: (f: typeof form) => void (form = f),
     archive: (s: string) => {
       sessions.set(s, { archivedAt: 1 });
@@ -439,41 +440,96 @@ test("withdrawn by the agent via sign_in {site, cancel: true}: closes the card w
   db.close();
 });
 
-test("a login given for a target (a password manager's match): refused where it does not fit the sign-in's site, held to it for each fill, a code alone keeping it", async () => {
+test("a password manager's login (fill-for): for the card's own site, the record replaced whole, typed under its rules; no account or password but another such login after it", async () => {
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, { host: "gitlab.com", match: "domain" })!, /not for github.com/);
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, { host: "gist.github.com", match: "host" })!, /not for github.com/);
+  const rules: LoginRule[] = [{ uri: "https://github.com/login", match: 1 }];
+  const pat = { username: "pat", password: "pw" };
+  // the card's own host, exactly
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "gist.github.com", rules })!, /for github.com, not gist.github.com/);
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }, { site: "github.com", rules })!, /gives its password/);
   assert.equal(w.driven.length, 0);
   w.answers.push({ state: "code" });
-  const target: SignInTarget = { host: "www.github.com", match: "host" };
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }, target), null);
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rules }), null);
   await tick();
-  assert.deepEqual(w.targets, [target]);
-  w.answers.push({ state: "left" });
+  assert.deepEqual(w.rules, [rules]);
+  // a login of its own after it: refused; a code typed on the card goes on under the same rules
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { password: "other" })!, /only another such login/);
+  w.answers.push({ state: "code" });
   assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }), null);
   await tick();
-  assert.deepEqual(w.targets, [target, target]);
+  assert.deepEqual(w.rules, [rules, rules]);
+  assert.deepEqual(w.driven[1], { values: { username: "pat", password: "pw", code: "123456" }, used: ["username", "password"] });
+  // another login replaces the whole record: its values alone, nothing taken as typed, its rules
+  const other: LoginRule[] = [{ uri: "github.com", match: 0 }];
+  w.answers.push({ state: "left" });
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw2" }, { site: "github.com", rules: other }), null);
+  await tick();
+  assert.deepEqual(w.driven[2], { values: { password: "pw2" }, used: [] });
+  assert.deepEqual(w.rules[2], other);
 });
 
-test("a sign-in's target: what it is, which sites it fits, which pages may take its login", () => {
-  assert.deepEqual(signInTargetOf({ host: "GitHub.com", match: "domain" }), { host: "github.com", match: "domain" });
-  // (a domain target is a registrable domain, private suffixes included: never a suffix or a host under one)
-  assert.equal(signInTargetOf({ host: "github.io", match: "domain" }), null);
-  assert.equal(signInTargetOf({ host: "alice.github.io", match: "domain" })?.host, "alice.github.io");
-  assert.equal(signInTargetOf({ host: "www.github.com", match: "domain" }), null);
-  assert.equal(signInTargetOf({ host: "x.com", match: "exact" }), null);
-  assert.equal(signInTargetOf(null), null);
-  assert.equal(targetFitsSite({ host: "github.com", match: "domain" }, "gist.github.com"), true);
-  assert.equal(targetFitsSite({ host: "alice.github.io", match: "domain" }, "mallory.github.io"), false);
-  assert.equal(targetFitsSite({ host: "www.github.com", match: "host" }, "github.com"), true);
-  assert.equal(targetFitsSite({ host: "github.com", match: "host" }, "gist.github.com"), false);
-  assert.equal(targetAllowsUrl({ host: "github.com", match: "domain" }, "https://gist.github.com/login"), true);
-  assert.equal(targetAllowsUrl({ host: "github.com", match: "domain" }, "https://github.com.evil.test/login"), false);
-  assert.equal(targetAllowsUrl({ host: "alice.github.io", match: "domain" }, "https://mallory.github.io/"), false);
-  assert.equal(targetAllowsUrl({ host: "www.github.com", match: "host" }, "https://www.github.com/login"), true);
-  assert.equal(targetAllowsUrl({ host: "www.github.com", match: "host" }, "https://github.com/login"), false);
-  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "https://github.com:8443/login"), false);
-  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "https://github.com:443/login"), true);
-  assert.equal(targetAllowsUrl({ host: "github.com", match: "host" }, "not a url"), false);
+test("a filled-by-login sign-in whose login was let go takes no code without it", async () => {
+  const w = world();
+  await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  w.answers.push({ state: "code" });
+  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw" }, { site: "github.com", rules: [{ uri: "github.com", match: 0 }] }), null);
+  await tick();
+  for (const f of w.timers.splice(0)) f();
+  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" })!, /no longer held/);
+});
+
+test("a login's rules decide the page as Bitwarden does: base domain with private suffixes, host and port, starts with, exact, regular expression, never", () => {
+  const m = (url: string, uri: string, match: LoginRule["match"]) => loginMatches(url, [{ uri, match }]);
+  assert.equal(m("https://gist.github.com/x", "https://github.com/login", 0), true);
+  assert.equal(m("https://github.com.evil.test/", "https://github.com", 0), false);
+  assert.equal(m("https://mallory.github.io/", "https://alice.github.io", 0), false);
+  assert.equal(m("https://alice.github.io/app", "alice.github.io", 0), true);
+  assert.equal(m("https://GitHub.com./", "github.com", 0), true);
+  assert.equal(m("https://xn--bcher-kva.example/", "https://bücher.example", 1), true);
+  assert.equal(m("https://www.github.com/", "https://github.com", 1), false);
+  assert.equal(m("https://github.com:8443/", "https://github.com", 1), false);
+  assert.equal(m("https://github.com:8443/", "https://github.com:8443/x", 1), true);
+  assert.equal(m("https://github.com/login?x=1", "https://github.com/login", 2), true);
+  assert.equal(m("https://github.com/logout", "https://github.com/login", 2), false);
+  assert.equal(m("https://github.com/login", "https://github.com/login", 3), true);
+  assert.equal(m("https://github.com/login?x", "https://github.com/login", 3), false);
+  assert.equal(m("https://github.com/session", String.raw`^https://github\.com/(login|session)`, 4), true);
+  assert.equal(m("https://evil.test/?https://github.com/login", String.raw`^https://github\.com/`, 4), false);
+  assert.equal(m("https://github.com/", "(", 4), false);
+  assert.equal(m("https://github.com/", "https://github.com", 5), false);
+  assert.equal(m("javascript:alert(1)", "github.com", 0), false);
+  assert.deepEqual(loginRulesOf([{ uri: " github.com ", match: 0 }]), [{ uri: "github.com", match: 0 }]);
+  assert.equal(loginRulesOf([]), null);
+  assert.equal(loginRulesOf([{ uri: "github.com", match: null }]), null);
+  assert.equal(loginRulesOf([{ uri: "github.com", match: 6 }]), null);
+});
+
+test("a tab's form decides on its address read once just before typing, by the login's rules, and types nothing before", async () => {
+  const sent: { method: string; params: any }[] = [];
+  let url = "https://github.com/login";
+  const cdp = {
+    send: async (method: string, params: any) => {
+      sent.push({ method, params });
+      if (method === "Target.getTargetInfo") return { targetInfo: { url } };
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F1" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: 1 };
+      if (method === "Runtime.evaluate") return { result: { value: String(params.expression).startsWith("((kind") ? "done" : { username: false, password: true, code: false, blocked: false } } };
+      return {};
+    },
+    close: () => {},
+  } as any;
+  const form = new TabForm(cdp, "S", "T");
+  assert.equal(await form.type("password", "pw"), false, "nothing typed before the page is decided");
+  assert.equal(await form.on("github.com", [{ uri: "https://github.com/session", match: 3 }]), false);
+  assert.equal(await form.on("github.com", [{ uri: "https://github.com/login", match: 3 }]), true);
+  sent.length = 0;
+  assert.equal(await form.type("password", "pw"), true);
+  // the origin decided on carried into the page's own check, no second read of the address
+  assert.equal(sent.filter((s) => s.method === "Target.getTargetInfo").length, 0);
+  assert.ok(sent.find((s) => s.method === "Runtime.evaluate")!.params.expression.endsWith(`"https://github.com", true)`));
+  // a page the rules do not let the login into takes nothing
+  url = "https://github.com/logout";
+  const got = await drive(form, "github.com", { password: "pw" }, new Set(), async () => {}, [{ uri: "https://github.com/login", match: 3 }]);
+  assert.deepEqual(got, { state: "person", why: "elsewhere" });
 });

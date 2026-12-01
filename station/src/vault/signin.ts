@@ -16,7 +16,8 @@ import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 import type { Driven, FormAsks, FormField, FormValues } from "../browser/signin-form.ts";
-import { type SignInTarget, isPublicSuffix, sameSiteHost, targetFitsSite } from "../browser/psl.ts";
+import type { LoginRule } from "../browser/login-match.ts";
+import { isPublicSuffix, sameSiteHost } from "../browser/psl.ts";
 import type { Request } from "./crypto.ts";
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { SigninSaveBuilder } from "./signin-save-builder.ts";
@@ -43,6 +44,8 @@ export type SignInAsk = {
   /// Whether the person chose to keep it in their vault; the request that keeps it, once asked.
   keep?: boolean; save?: string; kept?: Request["status"];
   thread?: number; cardTs?: string;
+  /// Filled from a password manager's login with its URI rules (`fill-for`): only another such login replaces it.
+  byLogin?: boolean;
 };
 
 /// What an undecided ask lasts, and what the app's login is held for after its last use.
@@ -76,7 +79,7 @@ export type SignInDeps = {
   browser: {
     tabs(session: string): { id: string; url: string }[];
     look(session: string, tab: string): Promise<FormAsks>;
-    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>, target?: SignInTarget): Promise<Driven>;
+    drive(session: string, tab: string, site: string, values: FormValues, used: Set<FormField>, rules?: readonly LoginRule[]): Promise<Driven>;
   };
   /// The vault (secrets.ts): a sign-in it keeps for a site this session may ask for, asked for; one held already; a
   /// sign-in kept from the chat's browser with no card of its own (its request told to `made`).
@@ -100,7 +103,9 @@ export type SignInDeps = {
 export class Refused extends Error {}
 
 /// What an ask's app gave and what of it was typed; let go HELD_MS after its last use (`drop`).
-type Held = { values: FormValues; used: Set<FormField>; drop: () => void; target?: SignInTarget };
+/// What the app gave for an ask, held while it is filled: what was typed of it (`used`), and a password manager's
+/// login's URI rules (`fill-for`), the page decided on by them just before each typing step. One record, replaced whole.
+type Held = { values: FormValues; used: Set<FormField>; drop: () => void; rules?: readonly LoginRule[] };
 
 /// A site as asked: its host, lower case, no scheme, path, port or `www.`.
 export function siteOf(given: string): string {
@@ -386,23 +391,35 @@ export class SignIns {
   /// From the person's app (`email`): the login their password manager gave (`values`), typed into the tab's form; or,
   /// with a code alone, the one the page asks. `keep`: kept in their vault once signed in. Why not, or null; how it goes
   /// is said on the card.
-  /// `target`: what the login may be typed into (`fill-for`, a password manager's match): refused where it does not fit
-  /// the sign-in's site, and held to the tab's address just before typing.
-  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, target?: SignInTarget): string | null {
+  /// `login` (`fill-for`): a password manager's login, for the card's own site (`site`, its host exactly) with its URI
+  /// rules: the whole record held replaced by it, and typed only into a page its rules let it into. A sign-in filled so
+  /// takes no account or password without them; a code alone (the one the page asks, typed on the card) goes on under
+  /// the rules held, and none is typed once they are let go.
+  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, login?: { site: string; rules: readonly LoginRule[] }): string | null {
     const x = this.#theirs(email, ws, id);
     if (typeof x === "string") return x;
     if (x.status === "filling") return "the sign-in is being filled";
-    if (target !== undefined && !targetFitsSite(target, x.site)) return `the login is not for ${x.site}`;
     const given: FormValues = {};
     for (const k of ["username", "password", "code"] as const) {
       const v = values[k];
       if (typeof v === "string" && v !== "" && v.length <= 4096) given[k] = v;
     }
     if (Object.keys(given).length === 0) return "nothing to fill: give username, password or code";
-    const held: Held = this.#held.get(id) ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
-    // (a login given for a target is held to it; a later code alone keeps it)
-    if (target !== undefined) held.target = target;
-    else if (given.username !== undefined || given.password !== undefined) delete held.target;
+    const before = this.#held.get(id);
+    let held: Held;
+    if (login !== undefined) {
+      if (login.site !== x.site) return `the sign-in is for ${x.site}, not ${login.site}`;
+      if (given.password === undefined) return "a password manager's login gives its password";
+      this.#forget(id);
+      held = { values: given, used: new Set<FormField>(), drop: () => {}, rules: login.rules };
+      x.byLogin = true;
+    } else if (x.byLogin === true) {
+      if (given.username !== undefined || given.password !== undefined) return "the sign-in was filled from a password manager's login: only another such login (fill-for) replaces it";
+      if (before?.rules === undefined) return "the password manager's login is no longer held: pick it again on the card";
+      held = before;
+    } else {
+      held = before ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
+    }
     // (a code is typed once; a new one may be asked again)
     if (given.code !== undefined) held.used.delete("code");
     held.values = { ...held.values, ...given };
@@ -432,7 +449,7 @@ export class SignIns {
   }
 
   async #drive(x: SignInAsk, held: Held) {
-    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used, held.target);
+    const driven = await this.#d.browser.drive(x.session, x.tab, x.site, held.values, held.used, held.rules);
     const now = this.get(x.id);
     if (now === null || now.status !== "filling") return;
     this.#hold(x.id, held);

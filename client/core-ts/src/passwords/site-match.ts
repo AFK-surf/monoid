@@ -1,89 +1,75 @@
-// Which of a Bitwarden login's URIs fill a site's sign-in card, by each URI's own match detection, as Bitwarden's
-// clients decide it (https://bitwarden.com/help/uri-match-detection/): 0 base domain (the registrable domain of the
-// public suffix list, its private domains included as Bitwarden's `allowPrivateDomains`, so `alice.github.io` is not
-// `mallory.github.io`), 1 host (the host, exactly, on the scheme's own port), 5 never. `null` follows the account's
-// default, which this device cannot read (Bitwarden keeps it in each client's own settings): it is taken as host, the
-// narrower. The card knows only the site's host, never the page's whole address, so 2 starts with, 3 exact and 4
-// regular expression match nothing here. A rule that fills gives the target the station checks the tab's address
-// against just before typing (`SiteTarget`).
+// A Bitwarden login's URIs with their match detection (https://bitwarden.com/help/uri-match-detection/), as a site's
+// sign-in card sends them with the login: the station decides on them, on the tab's own address just before typing
+// (station/src/browser/login-match.ts). Here they only choose which logins the card lists for a site, the card knowing
+// the site's host and not the page's whole address. A URI kept without its own match detection follows the default
+// the person sets in the plugin's settings (Bitwarden keeps the account's in each of its clients, never in a sync, so it
+// cannot be read here), the base domain unless they set another, as Bitwarden's.
 import { getDomain } from "tldts";
 
-/// A URI's match detection as Bitwarden keeps it (`login.uris[].match`).
+/// A URI's match detection as Bitwarden keeps it (`login.uris[].match`): 0 base domain, 1 host, 2 starts with, 3 exact,
+/// 4 regular expression, 5 never; null the default.
 export type UriMatch = 0 | 1 | 2 | 3 | 4 | 5 | null;
+export type Match = Exclude<UriMatch, null>;
 
 export type UriRule = { readonly uri: string; readonly match: UriMatch };
 
-/// What a login may be typed into, as the station checks the tab's address just before typing: `domain`, any host of
-/// `host`'s registrable domain; `host`, `host` itself on its scheme's own port.
-export type SiteTarget = { readonly host: string; readonly match: "domain" | "host" };
+/// A URI rule as the station takes it, the default put in.
+export type SentRule = { readonly uri: string; readonly match: Match };
+
+/// What a URI kept without its own match detection follows unless the person sets another: Bitwarden's default.
+export const DEFAULT_MATCH: Match = 0;
 
 const PSL = { allowPrivateDomains: true } as const;
 
-/// `host`'s registrable domain, private suffixes included; null where it has none (an address, `localhost`).
-export const baseDomainOf = (host: string): string | null => getDomain(host, PSL);
+/// A host as compared: lower case, no trailing dot.
+const normal = (host: string) => host.trim().toLowerCase().replace(/\.+$/, "");
 
-/// The host and port of `uri` (lower case, no trailing dot; port "" where none is said or it is the scheme's own), as
-/// Bitwarden's clients read one kept without a scheme (`example.com/login`, taken as https) too; null where it names
-/// no web host.
-export function hostPortOf(uri: string): { host: string; port: string } | null {
-  let rest = uri.trim();
-  let scheme = "https";
-  const said = /^([a-z][a-z0-9+.-]*):\/\//i.exec(rest);
-  if (said) {
-    scheme = said[1]!.toLowerCase();
-    if (scheme !== "http" && scheme !== "https") return null;
-    rest = rest.slice(said[0].length);
+/// `host`'s registrable domain, private suffixes included (`alice.github.io`); itself where it has none (an address,
+/// `localhost`).
+const domainOf = (host: string): string => getDomain(host, PSL) ?? host;
+
+/// The host of `uri` as Bitwarden reads one (kept without a scheme, as http); null where it names no web host.
+export function hostOf(uri: string): string | null {
+  const text = uri.trim();
+  let u: URL;
+  try {
+    u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : `http://${text}`);
+  } catch {
+    return null;
   }
-  const end = rest.search(/[/?#]/);
-  let authority = end < 0 ? rest : rest.slice(0, end);
-  const at = authority.lastIndexOf("@");
-  if (at >= 0) authority = authority.slice(at + 1);
-  let host = authority;
-  let port = "";
-  const colon = authority.lastIndexOf(":");
-  if (colon >= 0 && !authority.startsWith("[")) {
-    host = authority.slice(0, colon);
-    port = authority.slice(colon + 1);
-    if (!/^[0-9]*$/.test(port)) return null;
-    if ((scheme === "https" && port === "443") || (scheme === "http" && port === "80")) port = "";
-  }
-  host = host.toLowerCase().replace(/\.$/, "");
-  if (host === "" || /[\s/\\]/.test(host)) return null;
-  return { host, port };
+  if (u.protocol !== "http:" && u.protocol !== "https:") return null;
+  const h = normal(u.hostname);
+  return h === "" ? null : h;
 }
 
-const noWww = (host: string) => host.replace(/^www\./, "");
-
-/// What the URI rule `r` lets a sign-in to `site` (a host as the station names it: no scheme, port, path or `www.`)
-/// be typed into; null where it does not fill it.
-export function ruleTarget(r: UriRule, site: string): SiteTarget | null {
-  const wanted = noWww(site.trim().toLowerCase().replace(/\.$/, ""));
-  if (wanted === "") return null;
-  const hp = hostPortOf(r.uri);
-  if (hp === null) return null;
+/// Whether the rule `r` (its default put in) may fill some page of `site` (a host as the station names a sign-in's:
+/// no scheme, port, path or `www.`): the card lists the login; whether it fills the page is the station's.
+export function ruleMayFill(r: SentRule, site: string): boolean {
+  const wanted = normal(site);
+  if (wanted === "") return false;
   switch (r.match) {
-    case 0: {
-      // (no registrable domain, an address or `localhost`: its host alone)
-      const a = baseDomainOf(hp.host);
-      const b = baseDomainOf(wanted);
-      if (a === null || b === null) return hp.port === "" && noWww(hp.host) === wanted ? { host: hp.host, match: "host" } : null;
-      return a === b ? { host: a, match: "domain" } : null;
+    case 4:
+      try {
+        const re = new RegExp(r.uri, "i");
+        return re.test(`https://${wanted}/`) || re.test(`https://www.${wanted}/`);
+      } catch {
+        return false;
+      }
+    case 5:
+      return false;
+    default: {
+      const h = hostOf(r.uri);
+      if (h === null) return false;
+      if (r.match === 0) return domainOf(h) === domainOf(wanted);
+      // (host, starts with, exact: on the site, or a host under it of the same registrable domain)
+      return (h === wanted || h.endsWith(`.${wanted}`)) && domainOf(h) === domainOf(wanted);
     }
-    case null:
-    case 1:
-      return hp.port === "" && noWww(hp.host) === wanted ? { host: hp.host, match: "host" } : null;
-    default:
-      return null;
   }
 }
 
-/// What a login's URI rules let a sign-in to `site` be typed into (its first rule that fills it); null where none does.
-export function siteTarget(rules: readonly UriRule[], site: string): SiteTarget | null {
-  for (const r of rules) {
-    const t = ruleTarget(r, site);
-    if (t !== null) return t;
-  }
-  return null;
+/// A login's rules as sent with it, a URI kept without match detection given `fallback`.
+export function sentRules(rules: readonly UriRule[], fallback: Match): SentRule[] {
+  return rules.map((r) => ({ uri: r.uri, match: r.match ?? fallback }));
 }
 
 /// A URI's `match` as Bitwarden sends it (a number 0 to 5; anything else the default).

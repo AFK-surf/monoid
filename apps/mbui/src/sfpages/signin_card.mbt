@@ -160,7 +160,7 @@ fn signin_op(_core : @settings.Core, _station : String, ask : SignInAsk, args : 
 fn signin_pick(core : @settings.Core, station : String, ask : SignInAsk, l : @hostapi.PasswordLogin) -> Unit {
   let r = signin_run(ask.id)
   if r.source == "bitwarden" {
-    signin_bitwarden(core, station, r.session, ask, item=l.id, expect=r.expect)
+    signin_bitwarden(core, station, r.session, ask, item=l.id, account=l.username, expect=r.expect)
     return
   }
   r.choices.set([])
@@ -184,7 +184,8 @@ fn signin_bitwarden_on(core : @settings.Core, station : String) -> Bool {
 ///|
 /// 用 Bitwarden 登录 pressed: the core matches the site's logins in the plugin, and they come to be picked (one too),
 /// saying the station each would go to. One of them picked (`item`), the core asks the person's presence naming the
-/// account and the station, and sends its account, password and code to the station itself. Locked with biometrics,
+/// account and the station (the pick held to the station and account the list showed), and sends its account,
+/// password, code and URI rules to the station itself, which decides by them which page takes it. Locked with biometrics,
 /// the core unlocks it first; else it says where.
 fn signin_bitwarden(
   core : @settings.Core,
@@ -192,6 +193,7 @@ fn signin_bitwarden(
   session : String,
   ask : SignInAsk,
   item? : String = "",
+  account? : String = "",
   expect? : String = "",
 ) -> Unit {
   signin_stop(ask.id)
@@ -207,6 +209,7 @@ fn signin_bitwarden(
   if item != "" {
     params.push(("itemId", @settings.str(item)))
     params.push(("confirmed", Json::boolean(true)))
+    params.push(("account", @settings.str(account)))
     params.push(("expect", @settings.str(expect)))
   }
   (core.call)("password.signinFill", @settings.obj(params), fn(r) {

@@ -15,9 +15,10 @@
 //   to `request.box` with `PASSWORD_SEAL_INFO`, signs `PasswordGrant` under `stillfail-password-grant/1` with the
 //   device's lock `Signer`, and posts to `POST /passwords/grants`.
 // - A site's sign-in card (station/src/vault/signin.ts 登录态) may be answered from Bitwarden too
-//   (`password.signinFill`): the logins whose URIs match its site, picked on the card where there are more than one,
-//   their account, password and one-time code (passwords/totp.ts) sent to the station's `/browser/sign-ins/<id>/fill`
-//   from here, after the person's presence, so none of it passes through the app's UI.
+//   (`password.signinFill`): the logins whose URIs may fill its site, picked on the card, their account, password,
+//   one-time code (passwords/totp.ts) and URI rules sent to the station's `/browser/sign-ins/<id>/fill-for` from here,
+//   after the person's presence, so none of it passes through the app's UI; the station decides by the rules which page
+//   takes it.
 import { Effect } from "effect";
 import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
@@ -71,7 +72,7 @@ import {
   signPasswordObject,
 } from "../passwords/crypto.ts";
 import { totpCode } from "../passwords/totp.ts";
-import { type SiteTarget, siteTarget } from "../passwords/site-match.ts";
+import { DEFAULT_MATCH, type Match, ruleMayFill, sentRules, uriMatchOf } from "../passwords/site-match.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -92,6 +93,8 @@ export type BitwardenConfig = {
   unlockMethod: UnlockMethod;
   timeoutMinutes: number;
   folderName?: string;
+  /// What a login's URI kept without its own match detection follows on a sign-in card (passwords/site-match.ts).
+  defaultMatch?: Match;
 };
 
 type StoredPinBlob = {
@@ -748,6 +751,7 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
     unlockMethod: m.config?.unlockMethod ?? "biometric",
     timeoutMinutes: m.config?.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES,
     folderName: m.config?.folderName ?? "",
+    defaultMatch: m.config?.defaultMatch ?? DEFAULT_MATCH,
     folders: m.unlocked ? folderNames(m) : [],
     itemCount: m.unlocked ? visibleItems(m).length : 0,
     requests,
@@ -755,17 +759,14 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
   };
 }
 
-/// The personal logins of `items` (with a password) whose URIs fill a sign-in to `site` by their match detection
-/// (passwords/site-match.ts; a URI kept without it by the account's default, the base domain).
-function siteLogins(items: readonly BitwardenItem[], site: string): { item: BitwardenItem; target: SiteTarget }[] {
-  const out: { item: BitwardenItem; target: SiteTarget }[] = [];
-  for (const item of items) {
-    if (item.cipherType !== 1 || !item.password) continue;
-    const target = siteTarget(item.uriRules ?? item.uris.map((uri) => ({ uri, match: null })), site);
-    if (target !== null) out.push({ item, target });
-  }
-  return out;
+/// The personal logins of `items` (with a password) a sign-in card for `site` lists: those whose URI rules may fill a
+/// page of it (passwords/site-match.ts, a URI without its own match detection by `fallback`); the station decides on
+/// the page itself.
+function siteLogins(items: readonly BitwardenItem[], site: string, fallback: Match): BitwardenItem[] {
+  return items.filter((item) => item.cipherType === 1 && !!item.password && rulesOf(item, fallback).some((r) => ruleMayFill(r, site)));
 }
+
+const rulesOf = (item: BitwardenItem, fallback: Match) => sentRules(item.uriRules ?? item.uris.map((uri) => ({ uri, match: null })), fallback);
 
 /// The name of the station at `address` as its workspace names it (else its id's start): who a sign-in's login goes to.
 function stationNameOf(inner: Inner, address: string): string {
@@ -774,10 +775,8 @@ function stationNameOf(inner: Inner, address: string): string {
   const listed = (get(workspaceView(inner, ws), "stations") as unknown[] | undefined) ?? [];
   const nameOf = (s: unknown) => (isObject(s) && typeof s.name === "string" ? s.name : "");
   const name = nameOf(listed.find((s) => isObject(s) && s.id === id));
-  if (name === "") return id.slice(0, 8);
-  // (two of the workspace's stations of one name: which one, by its id's start)
-  const twin = listed.some((s) => isObject(s) && s.id !== id && nameOf(s) === name);
-  return twin ? `${name} (${id.slice(0, 6)})` : name;
+  // (always with its id's start: two of one name told apart whatever the list this device holds)
+  return name === "" ? id.slice(0, 8) : `${name} (${id.slice(0, 6)})`;
 }
 
 function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknown, CoreError> {
@@ -1105,11 +1104,14 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           yield* storeUserKeyForMethod(inner, userKey, nextMethod, typeof p.pin === "string" ? p.pin : undefined);
           mem(inner).pinLockedOut = false;
         }
+        const nextMatch = p.defaultMatch === undefined ? config.defaultMatch : uriMatchOf(p.defaultMatch);
         const nextConfig: BitwardenConfig = {
           ...config,
           timeoutMinutes: nextTimeout,
           unlockMethod: nextMethod,
         };
+        if (nextMatch !== null && nextMatch !== undefined && nextMatch !== DEFAULT_MATCH) nextConfig.defaultMatch = nextMatch;
+        else delete nextConfig.defaultMatch;
         if (nextFolderName !== "") nextConfig.folderName = nextFolderName;
         else delete nextConfig.folderName;
         yield* saveConfig(inner, nextConfig);
@@ -1236,12 +1238,15 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return { request: r.id, provider: providerId, matchedName, exp: grant.exp };
       }
 
-      // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, confirmed?, keep?}`).
-      // Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the station the
-      // login would go to (`{station, choices}`: names and accounts, nothing secret); picked on the card, which names
-      // the station and account, the person's presence is asked, the plugin read again, and the login's account,
-      // password and one-time code sent to that station, which types them into the chat's tab. The chat's station is
-      // the one it is on now (a chat moved: its card's, never the page's it was opened from).
+      // A site's sign-in card answered from Bitwarden (`{station, session?, id, site, itemId?, account?, expect?,
+      // confirmed?, keep?}`). Asked first (nothing picked and confirmed), it answers the site's logins to pick from and the
+      // station they would go to (`{station, stationAddress, choices}`: names and accounts, nothing secret). Picked on the
+      // card, which names the station and account, the pick is held to both (`expect`, the station's address the list
+      // gave; `account`, the account it showed): the chat moved since, or the login's account changed, the list again.
+      // Then the person's presence is asked, the plugin read again (held to both again), and the login's account,
+      // password, one-time code and URI rules sent to that station's `fill-for` with the card's site: the station decides
+      // by the rules, on the tab's own address just before typing, which page takes it. The chat's station is the one it
+      // is on now (a chat moved: its card's, never the page's it was opened from).
       case "signinFill": {
         const given = typeof p.station === "string" ? p.station : "";
         const session = typeof p.session === "string" ? p.session : "";
@@ -1261,48 +1266,54 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-        const logins = siteLogins(visibleItems(m), site);
-        // (what the card lists: the station each pick goes to, by its address, which a pick is held to)
-        const listed = () => ({ station: stationName, stationAddress: station, choices: logins.slice(0, 10).map(({ item: it }) => ({ id: it.id, name: it.name, username: it.username ?? "" })) });
+        const fallback = m.config.defaultMatch ?? DEFAULT_MATCH;
+        const logins = siteLogins(visibleItems(m), site, fallback);
+        // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
+        const listed = (of: readonly BitwardenItem[]) => ({
+          station: stationName,
+          stationAddress: station,
+          choices: of.slice(0, 10).map((it) => ({ id: it.id, name: it.name, username: it.username ?? "" })),
+        });
         if (logins.length === 0) {
           if (isConfiguredFolderMissing(m)) {
             return yield* fail("password_folder_missing", t("core-views.passwords.folderMissing", { folder: m.config.folderName!.trim() }));
           }
-          if (m.config.folderName?.trim() && siteLogins(m.items, site).length > 0) {
+          if (m.config.folderName?.trim() && siteLogins(m.items, site, fallback).length > 0) {
             return yield* fail("password_outside_folder", t("core-views.passwords.outsideFolder", { folder: m.config.folderName!.trim() }));
           }
           return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         }
         const itemId = typeof p.itemId === "string" ? p.itemId : "";
-        // (a pick is for the station the list named: the chat moved since, the list again, naming where it is now)
+        const account = typeof p.account === "string" ? p.account : "";
         const expect = typeof p.expect === "string" ? p.expect : "";
-        if (itemId === "" || p.confirmed !== true || expect !== station) return listed();
-        const picked = logins.find(({ item: it }) => it.id === itemId)?.item;
+        if (itemId === "" || p.confirmed !== true || expect !== station) return listed(logins);
+        const picked = logins.find((it) => it.id === itemId);
         if (!picked) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        const shownAccount = picked.username ?? "";
+        if ((picked.username ?? "") !== account) return listed(logins);
         yield* askPerson(
           inner,
           t("core-views.passwords.signinReason", { name: picked.name, account: picked.username || "—", host: site, station: stationName }),
           "password_refused",
         );
-        // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes)
+        // (read again as the person answered: the plugin locked, turned off or its folder changed meanwhile, nothing goes;
+        // its account changed by a sync meanwhile, not the one the person was shown: the list again)
         const m1 = mem(inner);
         if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-        const fresh = siteLogins(visibleItems(m1), site).find(({ item: it }) => it.id === itemId);
-        if (!fresh) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
-        const { item, target } = fresh;
-        // (its account changed by a sync meanwhile: not the one the person was shown; the list again)
-        if ((item.username ?? "") !== shownAccount) return { ...listed(), choices: siteLogins(visibleItems(m1), site).slice(0, 10).map(({ item: it }) => ({ id: it.id, name: it.name, username: it.username ?? "" })) };
+        const fallback1 = m1.config.defaultMatch ?? DEFAULT_MATCH;
+        const now = siteLogins(visibleItems(m1), site, fallback1);
+        const item = now.find((it) => it.id === itemId);
+        if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
+        if ((item.username ?? "") !== account) return listed(now);
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
         const body: Record<string, unknown> = {
           ...(item.username ? { username: item.username } : {}),
           password: item.password!,
           ...(code ? { code } : {}),
           ...(typeof p.keep === "boolean" ? { keep: p.keep } : {}),
-          // (what it may be typed into: the station checks the sign-in's site and, just before typing, the tab's address)
-          target,
+          site,
+          rules: rulesOf(item, fallback1).slice(0, 100),
         };
-        // (to the route that checks the target: a station from before it has none and types nothing, said so; what a
+        // (to the route that decides by the rules: a station from before it has none and types nothing, said so; what a
         // station said in refusing is not said on: told in fixed words, nothing of what was sent echoed)
         yield* Effect.mapError(
           askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill-for`, body, ctx),
