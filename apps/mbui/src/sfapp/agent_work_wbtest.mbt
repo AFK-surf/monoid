@@ -251,6 +251,7 @@ test "the history's tiles: a figure longer than six characters, on its smaller l
   let card : Json = { "cost": "$1,234.56", "cache": { "text": "91%" } }
   for scale in [1.0, words_large_scale] {
     new_run()
+    @sf.set_words(fill)
     let t = @ui.Tester::new(fn(c) { @sf.begin(c) |> ignore }, w=390.0, h=300.0, platform=2)
     if scale != 1.0 {
       t.set_font_scale(scale)
@@ -711,6 +712,7 @@ test "the history's tiles: 6-char numbers ($1,911, 430.5K) on a 360dp row shrink
   }
   for scale in [1.0, words_large_scale] {
     new_run()
+    @sf.set_words(fill)
     let t = @ui.Tester::new(
       fn(_) {  },
       tree=fn(root) {

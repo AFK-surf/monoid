@@ -58,12 +58,34 @@ fn fixture_named(v : Json) -> Json {
 let table : Ref[Map[String, Array[(Map[String, Json], Json)]]?] = Ref(None)
 
 ///|
+///|
+/// Lexicographical (code-unit) comparison so sorting is identical in MoonBit and Pion (unlike MoonBit's shortlex `String::compare`).
+fn cmp_lex(a : String, b : String) -> Int {
+  let la = a.length()
+  let lb = b.length()
+  let n = if la < lb { la } else { lb }
+  for i in 0..<n {
+    let ca = a[i].to_int()
+    let cb = b[i].to_int()
+    if ca != cb {
+      return ca - cb
+    }
+  }
+  la - lb
+}
+
+///|
 fn values() -> Map[String, Array[(Map[String, Json], Json)]] {
   match table.val {
     Some(t) => t
     None => {
+      // Sort by canonical raw asked-JSON string in code-unit lexicographical order (cmp_lex) so lookup
+      // order on multi-entry topics (`usageWorkload`, `profile`, `stationMove`) is deterministic and
+      // independent of compiler cross-file `fn init` order across MoonBit and Pion.
+      let sorted = put_raw.copy()
+      sorted.sort_by(fn(a, b) { cmp_lex(a.0, b.0) })
       let t : Map[String, Array[(Map[String, Json], Json)]] = Map([])
-      for raw in put_raw {
+      for raw in sorted {
         match (@json.parse(raw.0) catch { _ => Json::null() }) {
           Object(params) =>
             match params.get("topic") {
@@ -147,8 +169,19 @@ fn put_changes(asked : String, cause : String, messages : String) -> Unit {
 /// and its messages (with the fixture's names, as `real_size_value`'s values), each file once. A file whose JSON does
 /// not read is here with no messages.
 pub fn real_size_changes() -> Array[(String, Map[String, Json], String, Array[Json])] {
+  // Total-order sort by (cause desc, asked-JSON desc) so change order is deterministic and independent
+  // of both compiler cross-file `fn init` order and sort stability across MoonBit and Pion.
+  let sorted = changes_raw.copy()
+  sorted.sort_by(fn(a, b) {
+    let c = cmp_lex(b.1, a.1)
+    if c != 0 {
+      c
+    } else {
+      cmp_lex(b.0, a.0)
+    }
+  })
   let out : Array[(String, Map[String, Json], String, Array[Json])] = []
-  for raw in changes_raw {
+  for raw in sorted {
     let params = match (@json.parse(raw.0) catch { _ => Json::null() }) {
       Object(p) => p
       _ => Map([])
