@@ -28,6 +28,8 @@ mod fs_ops;
 mod image_thumb;
 #[cfg(any(feature = "station", test))]
 mod station_fs;
+#[cfg(any(feature = "station", test))]
+mod worktree_warm;
 mod iroh_ops;
 mod istream;
 mod keep;

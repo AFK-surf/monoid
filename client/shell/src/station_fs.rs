@@ -73,6 +73,82 @@ fn is_tar_extract_bin(name: &[u8]) -> bool {
     name.len() > 16 && name.starts_with(b"tar-extract-") && name.ends_with(b".bin")
 }
 
+fn is_hex40_lower(b: &[u8]) -> bool {
+    b.len() == 40
+        && b.iter()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+}
+
+fn is_safe_single_name(b: &[u8]) -> bool {
+    !b.is_empty()
+        && b != b"."
+        && b != b".."
+        && !b.iter().any(|&c| c == b'/' || c == b'\\' || c == 0)
+}
+
+pub(crate) fn clone_file_rs(from: &str, to: &str, excl: bool) -> Result<i32, i32> {
+    let (Ok(fc), Ok(tc)) = (std::ffi::CString::new(from), std::ffi::CString::new(to)) else {
+        return Err(-1);
+    };
+    let rc = unsafe { imp::sts_clone_file(fc.as_ptr(), tc.as_ptr(), i32::from(excl)) };
+    if rc > 0 { Ok(rc) } else { Err(rc) }
+}
+
+pub(crate) fn clone_file_only_rs(from: &str, to: &str, excl: bool) -> Result<(), i32> {
+    let (Ok(fc), Ok(tc)) = (std::ffi::CString::new(from), std::ffi::CString::new(to)) else {
+        return Err(-1);
+    };
+    let rc = unsafe { imp::sts_clone_file_only(fc.as_ptr(), tc.as_ptr(), i32::from(excl)) };
+    if rc == 1 { Ok(()) } else { Err(rc) }
+}
+
+pub(crate) fn flock_shared_nofollow_rs(path: &str) -> i64 {
+    let Ok(cs) = std::ffi::CString::new(path) else {
+        return -22;
+    };
+    unsafe { imp::sts_flock_shared_nofollow(cs.as_ptr()) }
+}
+
+pub(crate) fn flock_try_nofollow_rs(path: &str, create: bool) -> i64 {
+    let Ok(cs) = std::ffi::CString::new(path) else {
+        return -22;
+    };
+    unsafe { imp::sts_flock_try_nofollow(cs.as_ptr(), i32::from(create)) }
+}
+
+pub(crate) fn flock_unlock_rs(handle: i64) -> i32 {
+    unsafe { imp::sts_flock_unlock(handle) }
+}
+
+pub(crate) fn clone_verified_rs(
+    donor_root: &str,
+    donor_rel: &str,
+    expected_size: i64,
+    expected_hash: &str,
+    blobs_dir: &str,
+    tmp_name: &str,
+) -> i32 {
+    let (Ok(rc_root), Ok(rc_rel), Ok(rc_hash), Ok(rc_blobs), Ok(rc_tmp)) = (
+        std::ffi::CString::new(donor_root),
+        std::ffi::CString::new(donor_rel),
+        std::ffi::CString::new(expected_hash),
+        std::ffi::CString::new(blobs_dir),
+        std::ffi::CString::new(tmp_name),
+    ) else {
+        return -6;
+    };
+    unsafe {
+        imp::sts_clone_verified(
+            rc_root.as_ptr(),
+            rc_rel.as_ptr(),
+            expected_size,
+            rc_hash.as_ptr(),
+            rc_blobs.as_ptr(),
+            rc_tmp.as_ptr(),
+        )
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sts_random_bytes(buf: *mut u8, len: i64) -> i32 {
     if len < 0 {
@@ -1103,6 +1179,40 @@ mod imp {
             return -1;
         }
         flock_fd(fd)
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_flock_shared_nofollow(path: *const c_char) -> i64 {
+        let Some(p) = c_str(path) else { return -1 };
+        let fd = retry_fd(|| {
+            libc::open(
+                p.as_ptr(),
+                libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                0 as libc::c_uint,
+            )
+        });
+        if fd < 0 {
+            return if matches!(errno(), libc::ENOENT | libc::ENOTDIR) {
+                -2
+            } else {
+                -1
+            };
+        }
+        if !fstat_fd(fd).is_ok_and(|st| is_reg(st.st_mode)) {
+            libc::close(fd);
+            return -1;
+        }
+        if let Err(e) = retry_rc(|| libc::flock(fd, libc::LOCK_SH | libc::LOCK_NB)) {
+            libc::close(fd);
+            return if e == libc::EWOULDBLOCK || e == libc::EAGAIN {
+                0
+            } else {
+                -1
+            };
+        }
+        let id = NEXT_FLOCK_ID.fetch_add(1, Ordering::Relaxed);
+        FLOCKS.lock().unwrap().insert(id, fd);
+        id
     }
 
     #[unsafe(no_mangle)]
@@ -2474,11 +2584,283 @@ mod imp {
     #[cfg(target_os = "macos")]
     unsafe extern "C" {
         fn clonefile(src: *const c_char, dst: *const c_char, flags: c_int) -> c_int;
+        fn fclonefileat(
+            srcfd: c_int,
+            dst_dirfd: c_int,
+            dst: *const c_char,
+            flags: u32,
+        ) -> c_int;
+        fn acl_get_fd_np(fd: c_int, acl_type: c_int) -> *mut c_void;
+        fn acl_get_entry(
+            acl: *mut c_void,
+            entry_id: c_int,
+            entry_p: *mut *mut c_void,
+        ) -> c_int;
+        fn acl_free(obj: *mut c_void) -> c_int;
     }
     #[cfg(target_os = "macos")]
     const CLONE_NOFOLLOW: c_int = 0x0001;
+    #[cfg(target_os = "macos")]
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    #[cfg(target_os = "macos")]
+    const ACL_FIRST_ENTRY: c_int = 0;
     #[cfg(target_os = "linux")]
     const FICLONE: libc::Ioctl = 0x4004_9409 as libc::Ioctl;
+
+    #[cfg(target_os = "macos")]
+    unsafe fn has_extended_acl(fd: c_int) -> bool {
+        let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED);
+        if acl.is_null() {
+            return errno() != libc::ENOENT;
+        }
+        let mut ent: *mut c_void = null_mut();
+        let rc = acl_get_entry(acl, ACL_FIRST_ENTRY, &mut ent);
+        let _ = acl_free(acl);
+        rc == 0
+    }
+
+    #[cfg(target_os = "macos")]
+    unsafe fn is_clean_apfs_fd(fd: c_int, st: &libc::stat) -> bool {
+        is_reg(st.st_mode)
+            && st.st_flags == 0
+            && (st.st_mode & 0o7000) == 0
+            && libc::flistxattr(fd, null_mut(), 0, 0) == 0
+            && !has_extended_acl(fd)
+    }
+
+    unsafe fn verify_fd_gitblob(fd: c_int, expected_size: i64, expected_hash: &[u8]) -> Result<bool, c_int> {
+        use sha1::Digest;
+        if libc::lseek(fd, 0, libc::SEEK_SET) != 0 {
+            return Err(errno());
+        }
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(format!("blob {expected_size}\0").as_bytes());
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total = 0i64;
+        loop {
+            let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+            if n < 0 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                return Err(e);
+            }
+            if n == 0 {
+                break;
+            }
+            total += n as i64;
+            if total > expected_size {
+                return Ok(false);
+            }
+            hasher.update(&buf[..n as usize]);
+        }
+        if total != expected_size {
+            return Ok(false);
+        }
+        let got = hex::encode(hasher.finalize());
+        Ok(got.as_bytes() == expected_hash)
+    }
+
+    unsafe fn copy_and_verify_fd(
+        sfd: c_int,
+        dfd: c_int,
+        expected_size: i64,
+        expected_hash: &[u8],
+    ) -> Result<bool, c_int> {
+        use sha1::Digest;
+        if libc::lseek(sfd, 0, libc::SEEK_SET) != 0 {
+            return Err(errno());
+        }
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(format!("blob {expected_size}\0").as_bytes());
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut total = 0i64;
+        loop {
+            let n = libc::read(sfd, buf.as_mut_ptr().cast(), buf.len());
+            if n < 0 {
+                let e = errno();
+                if e == libc::EINTR {
+                    continue;
+                }
+                return Err(e);
+            }
+            if n == 0 {
+                break;
+            }
+            total += n as i64;
+            if total > expected_size {
+                return Ok(false);
+            }
+            let chunk = &buf[..n as usize];
+            hasher.update(chunk);
+            write_all(dfd, chunk.as_ptr(), chunk.len())?;
+        }
+        if total != expected_size {
+            return Ok(false);
+        }
+        let got = hex::encode(hasher.finalize());
+        Ok(got.as_bytes() == expected_hash)
+    }
+
+    /// Safely clones (CoW where clean & supported, else clean byte copy) a verified regular file
+    /// under `donor_root/donor_rel` into `<blobs_dir>/<tmp_name>` (created exclusively) and verifies
+    /// its exact size and Git blob SHA-1.
+    /// Returns: `1` = CoW cloned & verified, `2` = clean byte-copied & verified, `0` = miss/mismatch/non-regular, `< 0` = error.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_clone_verified(
+        donor_root: *const c_char,
+        donor_rel: *const c_char,
+        expected_size: i64,
+        expected_hash: *const c_char,
+        blobs_dir: *const c_char,
+        tmp_name: *const c_char,
+    ) -> i32 {
+        if expected_size < 0 || expected_size > (1i64 << 30) {
+            return -6;
+        }
+        let (Some(eh), Some(bd), Some(tn)) = (c_str(expected_hash), c_str(blobs_dir), c_str(tmp_name)) else {
+            return -6;
+        };
+        if !is_hex40_lower(eh.to_bytes()) || !is_safe_single_name(tn.to_bytes()) {
+            return -6;
+        }
+        let Some((parent_dfd, leaf)) = walk_dir_nofollow(donor_root, donor_rel, false) else {
+            return 0;
+        };
+        let donor_fd = retry_fd(|| {
+            libc::openat(
+                parent_dfd,
+                leaf.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                0 as libc::c_uint,
+            )
+        });
+        libc::close(parent_dfd);
+        if donor_fd < 0 {
+            return 0;
+        }
+        let donor_fd = Fd(donor_fd);
+        let Ok(dst_st) = fstat_fd(donor_fd.0) else {
+            return 0;
+        };
+        if !is_reg(dst_st.st_mode) || dst_st.st_size as i64 != expected_size {
+            return 0;
+        }
+        let blobs_dfd = retry_fd(|| {
+            libc::open(
+                bd.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0 as libc::c_uint,
+            )
+        });
+        if blobs_dfd < 0 {
+            return map_clone_err(errno());
+        }
+        let blobs_dfd = Fd(blobs_dfd);
+
+        #[cfg(target_os = "macos")]
+        {
+            if is_clean_apfs_fd(donor_fd.0, &dst_st)
+                && fclonefileat(donor_fd.0, blobs_dfd.0, tn.as_ptr(), CLONE_NOFOLLOW as u32) == 0
+            {
+                let tfd = retry_fd(|| {
+                    libc::openat(
+                        blobs_dfd.0,
+                        tn.as_ptr(),
+                        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                        0 as libc::c_uint,
+                    )
+                });
+                if tfd >= 0 {
+                    let tfd = Fd(tfd);
+                    if let Ok(tst) = fstat_fd(tfd.0) {
+                        if tst.st_size as i64 == expected_size && is_clean_apfs_fd(tfd.0, &tst) {
+                            let _ = libc::fchmod(tfd.0, 0o600 as libc::mode_t);
+                            match verify_fd_gitblob(tfd.0, expected_size, eh.to_bytes()) {
+                                Ok(true) => return 1,
+                                Ok(false) => {
+                                    drop(tfd);
+                                    libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                                    return 0;
+                                }
+                                Err(_) => {
+                                    drop(tfd);
+                                    libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                                    return -1;
+                                }
+                            }
+                        }
+                    }
+                    drop(tfd);
+                }
+                // Cloned temp file failed clean metadata re-check: remove and fall back to clean byte copy from donor_fd.
+                libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+            }
+        }
+
+        let tfd = retry_fd(|| {
+            libc::openat(
+                blobs_dfd.0,
+                tn.as_ptr(),
+                libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                0o600 as libc::c_uint,
+            )
+        });
+        if tfd < 0 {
+            return map_clone_err(errno());
+        }
+        let _ = libc::fchmod(tfd, 0o600 as libc::mode_t);
+
+        #[cfg(target_os = "linux")]
+        {
+            if libc::ioctl(tfd, FICLONE, donor_fd.0) == 0 {
+                match verify_fd_gitblob(tfd, expected_size, eh.to_bytes()) {
+                    Ok(true) => {
+                        if libc::close(tfd) != 0 {
+                            let e = errno();
+                            libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                            return map_clone_err(e);
+                        }
+                        return 1;
+                    }
+                    Ok(false) => {
+                        libc::close(tfd);
+                        libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                        return 0;
+                    }
+                    Err(e) => {
+                        libc::close(tfd);
+                        libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                        return map_clone_err(e);
+                    }
+                }
+            }
+            let _ = libc::ftruncate(tfd, 0);
+            let _ = libc::lseek(tfd, 0, libc::SEEK_SET);
+        }
+
+        match copy_and_verify_fd(donor_fd.0, tfd, expected_size, eh.to_bytes()) {
+            Ok(true) => {
+                if libc::close(tfd) != 0 {
+                    let e = errno();
+                    libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                    return map_clone_err(e);
+                }
+                2
+            }
+            Ok(false) => {
+                libc::close(tfd);
+                libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                0
+            }
+            Err(e) => {
+                libc::close(tfd);
+                libc::unlinkat(blobs_dfd.0, tn.as_ptr(), 0);
+                map_clone_err(e)
+            }
+        }
+    }
 
     unsafe fn copy_fd(sfd: c_int, dfd: c_int) -> Result<(), c_int> {
         let mut buf = vec![0u8; 256 * 1024];
@@ -3653,6 +4035,43 @@ mod imp {
         }
         let mut ov = ov_at(0);
         if LockFileEx(h, 3, 0, u32::MAX, u32::MAX, &mut ov) == 0 {
+            let e = GetLastError();
+            CloseHandle(h);
+            return if e == 33 { 0 } else { -1 };
+        }
+        let id = NEXT_FLOCK_ID.fetch_add(1, Ordering::Relaxed);
+        FLOCKS.lock().unwrap().insert(id, SendH(h));
+        id
+    }
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_flock_shared_nofollow(path: *const c_char) -> i64 {
+        let Some(p) = c_path(path) else { return -1 };
+        let h = CreateFileW(
+            wide(p).as_ptr(),
+            GEN_R,
+            SH_ALL,
+            null_mut(),
+            OPEN_EXIST,
+            FL_REP,
+            null_mut(),
+        );
+        if h == INV_H {
+            return if matches!(GetLastError(), 2 | 3) {
+                -2
+            } else {
+                -1
+            };
+        }
+        let mut bi = std::mem::zeroed::<BY_HANDLE_FILE_INFORMATION>();
+        if GetFileInformationByHandle(h, &mut bi) == 0
+            || (bi.dwFileAttributes & (ATTR_DIR | ATTR_REP)) != 0
+        {
+            CloseHandle(h);
+            return -1;
+        }
+        let mut ov = ov_at(0);
+        // LOCKFILE_FAIL_IMMEDIATELY (1), shared (no LOCKFILE_EXCLUSIVE_LOCK)
+        if LockFileEx(h, 1, 0, u32::MAX, u32::MAX, &mut ov) == 0 {
             let e = GetLastError();
             CloseHandle(h);
             return if e == 33 { 0 } else { -1 };
@@ -4899,6 +5318,84 @@ mod imp {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sts_clone_tree(_: *const c_char, _: *const c_char) -> i32 {
         -8
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_clone_verified(
+        donor_root: *const c_char,
+        donor_rel: *const c_char,
+        expected_size: i64,
+        expected_hash: *const c_char,
+        blobs_dir: *const c_char,
+        tmp_name: *const c_char,
+    ) -> i32 {
+        use sha1::Digest;
+        if expected_size < 0 || expected_size > (1i64 << 30) {
+            return -6;
+        }
+        let (Some(r), Some(rl), Some(eh), Some(bd), Some(tn)) = (
+            c_path_str(donor_root),
+            c_path_str(donor_rel),
+            c_str(expected_hash),
+            c_path_str(blobs_dir),
+            c_path_str(tmp_name),
+        ) else {
+            return -6;
+        };
+        if !is_hex40_lower(eh.to_bytes()) || !is_safe_single_name(tn.as_bytes()) {
+            return -6;
+        }
+        let Ok((sh, sbi)) = open_reg_under(r, rl, false, GEN_R, OPEN_EXIST) else {
+            return 0;
+        };
+        let fsz = (((sbi.nFileSizeHigh as u64) << 32) | sbi.nFileSizeLow as u64) as i64;
+        if fsz != expected_size {
+            return 0;
+        }
+        let Ok((dh, _)) = open_reg_under(bd, tn, false, GEN_W | R_ATTR, CREATE_NEW) else {
+            return -1;
+        };
+        let tmp_full = if bd.ends_with(['/', '\\']) {
+            format!("{bd}{tn}")
+        } else {
+            format!("{bd}\\{tn}")
+        };
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(format!("blob {expected_size}\0").as_bytes());
+        let mut buf = vec![0u8; 256 * 1024];
+        let mut off = 0i64;
+        loop {
+            let want = ((expected_size - off) as usize).min(buf.len());
+            let got = match pread_ov(sh.0, buf.as_mut_ptr(), want.max(1), off) {
+                Ok(n) => n,
+                Err(_) => {
+                    drop(dh);
+                    DeleteFileW(wide(&tmp_full).as_ptr());
+                    return -1;
+                }
+            };
+            if got == 0 {
+                break;
+            }
+            off += got as i64;
+            if off > expected_size {
+                drop(dh);
+                DeleteFileW(wide(&tmp_full).as_ptr());
+                return 0;
+            }
+            hasher.update(&buf[..got]);
+            if !write_seq(dh.0, buf.as_ptr(), got) {
+                drop(dh);
+                DeleteFileW(wide(&tmp_full).as_ptr());
+                return -1;
+            }
+        }
+        drop(dh);
+        if off != expected_size || hex::encode(hasher.finalize()).as_bytes() != eh.to_bytes() {
+            DeleteFileW(wide(&tmp_full).as_ptr());
+            return 0;
+        }
+        2
     }
 
     unsafe fn check_rep(w: &[u16]) -> Result<bool, i32> {

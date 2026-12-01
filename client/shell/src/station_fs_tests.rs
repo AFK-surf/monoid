@@ -690,6 +690,180 @@ fn test_clone_and_utimes_and_stale_tar_cleanup() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_flock_shared_and_exclusive_interop() {
+    let dir = temp_dir("flock_shared");
+    let lock_path = dir.join("gen.lock");
+    let lock_c = cs(&lock_path);
+    unsafe {
+        // Missing lock file -> -2.
+        assert_eq!(sts_flock_shared_nofollow(lock_c.as_ptr()), -2);
+        std::fs::write(&lock_path, b"").unwrap();
+        // Multiple shared locks succeed concurrently.
+        let s1 = sts_flock_shared_nofollow(lock_c.as_ptr());
+        let s2 = sts_flock_shared_nofollow(lock_c.as_ptr());
+        assert!(s1 > 0 && s2 > 0 && s1 != s2);
+        // Exclusive lock is busy (0) while any shared lock is held.
+        assert_eq!(sts_flock_try_nofollow(lock_c.as_ptr(), 0), 0);
+        assert_eq!(sts_flock_unlock(s1), 1);
+        // Still busy while second shared lock is held.
+        assert_eq!(sts_flock_try_nofollow(lock_c.as_ptr(), 0), 0);
+        assert_eq!(sts_flock_unlock(s2), 1);
+        // Now exclusive lock succeeds, and shared lock returns busy (0).
+        let ex = sts_flock_try_nofollow(lock_c.as_ptr(), 0);
+        assert!(ex > 0);
+        assert_eq!(sts_flock_shared_nofollow(lock_c.as_ptr()), 0);
+        assert_eq!(sts_flock_unlock(ex), 1);
+        // Shared lock succeeds again after exclusive unlock.
+        let s3 = sts_flock_shared_nofollow(lock_c.as_ptr());
+        assert!(s3 > 0);
+        assert_eq!(sts_flock_unlock(s3), 1);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_clone_verified_clean_mismatch_symlink_and_apfs_xattr() {
+    use sha1::Digest;
+    let dir = temp_dir("clone_verified");
+    let donor_root = dir.join("donor");
+    let blobs_dir = dir.join("blobs");
+    std::fs::create_dir_all(donor_root.join("sub")).unwrap();
+    std::fs::create_dir_all(&blobs_dir).unwrap();
+    let payload: Vec<u8> = (0..(128 * 1024)).map(|i| ((i * 31 + 7) & 0xff) as u8).collect();
+    let donor_file = donor_root.join("sub/data.bin");
+    std::fs::write(&donor_file, &payload).unwrap();
+    let mut h = sha1::Sha1::new();
+    h.update(format!("blob {}\0", payload.len()).as_bytes());
+    h.update(&payload);
+    let good_hash = hex::encode(h.finalize());
+    let bad_hash = "0000000000000000000000000000000000000000";
+
+    let (dr_c, bd_c, rel_c, gh_c, bh_c) = (
+        cs(&donor_root),
+        cs(&blobs_dir),
+        cstr("sub/data.bin"),
+        cstr(&good_hash),
+        cstr(bad_hash),
+    );
+    unsafe {
+        // 1. Clean verified clone succeeds (1 = CoW on Btrfs/APFS, 2 = clean copy on tmpfs/Windows).
+        let rc = sts_clone_verified(
+            dr_c.as_ptr(),
+            rel_c.as_ptr(),
+            payload.len() as i64,
+            gh_c.as_ptr(),
+            bd_c.as_ptr(),
+            cstr("ok.tmp").as_ptr(),
+        );
+        assert!(rc == 1 || rc == 2, "expected 1 or 2, got {rc}");
+        assert_eq!(std::fs::read(blobs_dir.join("ok.tmp")).unwrap(), payload);
+
+        // 2. Hash mismatch returns 0 and leaves no temp file behind.
+        let rc_bad = sts_clone_verified(
+            dr_c.as_ptr(),
+            rel_c.as_ptr(),
+            payload.len() as i64,
+            bh_c.as_ptr(),
+            bd_c.as_ptr(),
+            cstr("bad.tmp").as_ptr(),
+        );
+        assert_eq!(rc_bad, 0);
+        assert!(!blobs_dir.join("bad.tmp").exists());
+
+        // 3. Size mismatch returns 0.
+        let rc_sz = sts_clone_verified(
+            dr_c.as_ptr(),
+            rel_c.as_ptr(),
+            (payload.len() as i64) - 1,
+            gh_c.as_ptr(),
+            bd_c.as_ptr(),
+            cstr("sz.tmp").as_ptr(),
+        );
+        assert_eq!(rc_sz, 0);
+        assert!(!blobs_dir.join("sz.tmp").exists());
+
+        // 4. Traversal / bad tmpName rejected.
+        assert_eq!(
+            sts_clone_verified(
+                dr_c.as_ptr(),
+                cstr("../escape").as_ptr(),
+                payload.len() as i64,
+                gh_c.as_ptr(),
+                bd_c.as_ptr(),
+                cstr("t.tmp").as_ptr(),
+            ),
+            0
+        );
+        assert_eq!(
+            sts_clone_verified(
+                dr_c.as_ptr(),
+                rel_c.as_ptr(),
+                payload.len() as i64,
+                gh_c.as_ptr(),
+                bd_c.as_ptr(),
+                cstr("../evil").as_ptr(),
+            ),
+            -6
+        );
+
+        // 5. Symlink donor rejected (returns 0).
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&donor_file, donor_root.join("sub/link.bin")).unwrap();
+            let rc_lnk = sts_clone_verified(
+                dr_c.as_ptr(),
+                cstr("sub/link.bin").as_ptr(),
+                payload.len() as i64,
+                gh_c.as_ptr(),
+                bd_c.as_ptr(),
+                cstr("lnk.tmp").as_ptr(),
+            );
+            assert_eq!(rc_lnk, 0);
+            assert!(!blobs_dir.join("lnk.tmp").exists());
+        }
+
+        // 6. macOS APFS: donor with extended attribute MUST NOT clone xattr into blob; must fall back to clean copy (rc == 2) with 0 xattrs!
+        #[cfg(target_os = "macos")]
+        {
+            let xattr_file = donor_root.join("sub/with_xattr.bin");
+            std::fs::write(&xattr_file, &payload).unwrap();
+            let xf_c = cs(&xattr_file);
+            let xname = cstr("com.stillfail.test.secret");
+            let xval = b"sensitive-xattr";
+            assert_eq!(
+                libc::setxattr(
+                    xf_c.as_ptr(),
+                    xname.as_ptr(),
+                    xval.as_ptr().cast(),
+                    xval.len(),
+                    0,
+                    0
+                ),
+                0
+            );
+            let rc_x = sts_clone_verified(
+                dr_c.as_ptr(),
+                cstr("sub/with_xattr.bin").as_ptr(),
+                payload.len() as i64,
+                gh_c.as_ptr(),
+                bd_c.as_ptr(),
+                cstr("xattr_out.tmp").as_ptr(),
+            );
+            assert_eq!(rc_x, 2, "donor with xattr on APFS must fall back to clean byte copy");
+            let out_p = blobs_dir.join("xattr_out.tmp");
+            assert_eq!(std::fs::read(&out_p).unwrap(), payload);
+            let out_c = cs(&out_p);
+            assert_eq!(
+                libc::listxattr(out_c.as_ptr(), std::ptr::null_mut(), 0, 0),
+                0,
+                "cloned/copied blob must have zero extended attributes"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------------------------------------------------------------------
 // RW streaming handles, async fsync/publish & deterministic cancel gate
 // ---------------------------------------------------------------------------

@@ -350,9 +350,9 @@ async fn Actors::apply_plan(
           if left == 0 {
             self.rename(blob, temp)
           } else {
-            ignore(self.fs("fs.copy", { "from": jstr(blob), "to": jstr(temp) }))
+            ignore(self.fs("fs.clone", { "from": jstr(blob), "to": jstr(temp) }))
           }
-        Some(f) => ignore(self.fs("fs.copy", { "from": jstr(self.rjoin([mirror, f])), "to": jstr(temp) }))
+        Some(f) => ignore(self.fs("fs.clone", { "from": jstr(self.rjoin([mirror, f])), "to": jstr(temp) }))
       }
       ignore(self.fs("fs.chmod", { "path": jstr(temp), "mode": jnum(if mode == exec_mode { 0o755.to_double() } else { 0o644.to_double() }) }))
     }
@@ -905,4 +905,213 @@ async fn Actors::with_submodules(self : Actors, manifest_path : String, command 
   lines.push(")")
   lines.push(command)
   Some(lines.join("\n"))
+}
+
+///|
+let max_reuse_batch : Int = 2000
+
+///|
+let max_reuse_files_per_sync : Int = 50000
+
+///|
+let max_reuse_verify_bytes_per_sync : Double = 536870912.0 // 512 MiB
+
+///|
+let max_reuse_wall_ms_per_sync : Double = 5000.0
+
+///|
+/// Same-room `sync.have` CoW blob reuse: strictly searches `<room>/mirrors/*.json` (excluding `current_mirror`),
+/// verifies each donor regular file via `fs.clone_verified` into a private `.reuse-*` temp file under `<sync>/blobs`,
+/// re-checks active sync ownership via `check_active` before atomic `rename`, and enforces per-sync file/byte/wall caps.
+async fn Actors::sync_have(
+  self : Actors,
+  room : String,
+  work : String,
+  current_mirror : String,
+  syncing : String,
+  sync_id : String,
+  blobs_req : Json,
+  check_active : async () -> Unit raise,
+) -> Json raise {
+  let req_items = match blobs_req {
+    Array(a) => a
+    _ => raise refusal("blobs array is required")
+  }
+  if req_items.length() > max_reuse_batch {
+    raise refusal("too many blobs in sync.have")
+  }
+  // Parse, validate, and deduplicate requested [hash, size] pairs.
+  let seen_req : Map[String, Bool] = {}
+  let wanted : Array[(String, Double)] = []
+  for item in req_items {
+    guard item is Array([String(hash), Number(sz, ..), ..]) && is_blob_id(hash) && sz >= 0.0 && sz <= max_file && sz.floor() == sz else {
+      raise refusal("bad sync.have entry")
+    }
+    if !seen_req.contains(hash) {
+      seen_req[hash] = true
+      wanted.push((hash, sz))
+    }
+  }
+  let blobs_dir = self.rjoin([syncing, "blobs"])
+  self.mkdirs(blobs_dir)
+  // Load or initialize per-sync cumulative reuse budget (bound strictly to this `sync_id`).
+  let budget_path = self.rjoin([syncing, "reuse_budget.json"])
+  let now0 = self.remote_now()
+  let prev_budget = self.read_json(budget_path) catch { _ => Json::null() }
+  let mut used_files = if text_of(prev_budget, "id") == sync_id { as_u64(field_of(prev_budget, "files")).unwrap_or(0.0).to_int() } else { 0 }
+  let mut used_bytes = if text_of(prev_budget, "id") == sync_id { as_u64(field_of(prev_budget, "bytes")).unwrap_or(0.0) } else { 0.0 }
+  let started_at = if text_of(prev_budget, "id") == sync_id { as_u64(field_of(prev_budget, "startedAt")).unwrap_or(now0) } else { now0 }
+  if used_files >= max_reuse_files_per_sync || used_bytes >= max_reuse_verify_bytes_per_sync || (now0 - started_at) >= max_reuse_wall_ms_per_sync {
+    return { "have": Json::array([]), "cow": jnum(0.0), "copy": jnum(0.0), "budgetExhausted": jbool(true) }
+  }
+  let mut exhausted = false
+  // Build same-room donor index ONLY from `<room>/mirrors/*.json` (excluding current mirror).
+  let donors : Map[String, Array[(String, String, Double)]] = {}
+  let mirrors_dir = self.rjoin([room, "mirrors"])
+  let self_file = "\{current_mirror}.json"
+  for entry in self.readdir_names(mirrors_dir) {
+    if exhausted || (self.remote_now() - started_at) >= max_reuse_wall_ms_per_sync {
+      exhausted = true
+      break
+    }
+    if !entry.has_suffix(".json") || entry == self_file {
+      continue
+    }
+    let other_name = entry.view(end_offset=entry.length() - 5).to_string()
+    if other_name == "" {
+      continue
+    }
+    let manifest = self.read_manifest(self.rjoin([mirrors_dir, entry])) catch { _ => None }
+    if manifest is None {
+      continue
+    }
+    let mut scan_checked = 0
+    for rel, ent in files_of(manifest) {
+      if (scan_checked & 63) == 0 && (self.remote_now() - started_at) >= max_reuse_wall_ms_per_sync {
+        exhausted = true
+        break
+      }
+      scan_checked += 1
+      let h = match entry_at(ent, 0) { String(s) => s; _ => "" }
+      let mode = match entry_at(ent, 1) { String(s) => s; _ => "" }
+      let sz = match entry_at(ent, 2) { Number(n, ..) => n; _ => -1.0 }
+      if !is_blob_id(h) || (mode != file_mode && mode != exec_mode) || sz < 0.0 || sz > max_file {
+        continue
+      }
+      if !seen_req.contains(h) {
+        continue
+      }
+      match donors.get(h) {
+        Some(list) => if list.length() < 2 { list.push((other_name, rel, sz)) }
+        None => donors[h] = [(other_name, rel, sz)]
+      }
+    }
+  }
+  let donor_roots : Map[String, String?] = {}
+  let have : Array[Json] = []
+  let mut cow_hits = 0
+  let mut copy_hits = 0
+  let sid_short = if sync_id.length() > 8 { sync_id.view(end_offset=8).to_string() } else { sync_id }
+  for w in wanted {
+    if exhausted {
+      break
+    }
+    let (hash, sz) = w
+    let now = self.remote_now()
+    if used_files >= max_reuse_files_per_sync || (now - started_at) >= max_reuse_wall_ms_per_sync {
+      exhausted = true
+      break
+    }
+    used_files += 1
+    let final_blob = self.rjoin([blobs_dir, hash])
+    if self.there(final_blob) {
+      have.push(jstr(hash))
+      continue
+    }
+    guard donors.get(hash) is Some(cands) else { continue }
+    for cand in cands {
+      let (donor_name, donor_rel, donor_sz) = cand
+      if donor_sz != sz {
+        continue
+      }
+      if used_bytes + sz > max_reuse_verify_bytes_per_sync || (self.remote_now() - started_at) >= max_reuse_wall_ms_per_sync {
+        exhausted = true
+        break
+      }
+      let donor_root_opt = match donor_roots.get(donor_name) {
+        Some(r) => r
+        None => {
+          let resolved = try {
+            let p = self.file_path(work, donor_name, false)
+            if self.there(p) { Some(p) } else { None }
+          } catch { _ => None }
+          donor_roots[donor_name] = resolved
+          resolved
+        }
+      }
+      guard donor_root_opt is Some(donor_root) else { continue }
+      used_bytes += sz
+      let h_short = hash.view(end_offset=12).to_string()
+      let tmp_name = ".reuse-\{h_short}-\{sid_short}-\{self.random_hex(4)}.tmp"
+      let tmp_path = self.rjoin([blobs_dir, tmp_name])
+      let res = try {
+        self.fs("fs.clone_verified", {
+          "donorRoot": jstr(donor_root),
+          "donorRel": jstr(donor_rel),
+          "size": jnum(sz),
+          "hash": jstr(hash),
+          "blobsDir": jstr(blobs_dir),
+          "tmpName": jstr(tmp_name),
+        })
+      } catch { _ => Json::null() }
+      if field_of(res, "ok") is True {
+        // Re-verify active sync session and slot ownership BEFORE atomic publish into `<sync>/blobs/<hash>`.
+        try check_active() catch {
+          e => {
+            try self.remove(tmp_path) catch { _ => () }
+            raise e
+          }
+        }
+        let published = try {
+          self.rename(tmp_path, final_blob)
+          true
+        } catch {
+          _ => {
+            try self.remove(tmp_path) catch { _ => () }
+            self.there(final_blob)
+          }
+        }
+        if published {
+          have.push(jstr(hash))
+          if text_of(res, "kind") == "cow" {
+            cow_hits += 1
+          } else {
+            copy_hits += 1
+          }
+          break
+        }
+      }
+      if used_bytes >= max_reuse_verify_bytes_per_sync || (self.remote_now() - started_at) >= max_reuse_wall_ms_per_sync {
+        exhausted = true
+        break
+      }
+    }
+    if exhausted {
+      break
+    }
+  }
+  try {
+    self.write_json(budget_path, {
+      "id": jstr(sync_id),
+      "files": jnum(used_files.to_double()),
+      "bytes": jnum(used_bytes),
+      "startedAt": jnum(started_at),
+    })
+  } catch { _ => () }
+  {
+    "have": Json::array(have),
+    "cow": jnum(cow_hits.to_double()),
+    "copy": jnum(copy_hits.to_double()),
+    "budgetExhausted": jbool(exhausted),
+  }
 }

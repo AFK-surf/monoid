@@ -1042,6 +1042,7 @@ pub fn dirsync_sync_dir_k(
             return
           }
           let handoff = match sessions_core::field_of(begun, "handoff") { base_codec::Json::Bool(true) => true; _ => false }
+          let blob_reuse = (sessions_core::num_of(sessions_core::jget(begun, "blobReuse"))).unwrap_or(0.0) >= 1.0 && sessions_core::truthy(sessions_core::field_of(begun, "blobReuseDonors"))
           let id = match sessions_core::field_of(begun, "id") {
             base_codec::Json::Str(s) => s
             base_codec::Json::Null => ""
@@ -1110,36 +1111,45 @@ pub fn dirsync_sync_dir_k(
                             ("session", sessions_core::jstr(session)),
                             ("key", sessions_core::jstr(key)),
                           ]
-                          dirsync_send_blobs_k(host, station, req_base, id, dir, need_list, fn(sbex) {
-                            bind_k(sbex, k, fn(sent) {
-                              let commits = sync_commit_pages(host.js_text, id, set, remove, listing.submodules, PAGE_BYTES)
-                              let mut answer = base_codec::json_null()
-                              for_each_k(commits, fn(_pi, commit, pk) {
-                                ask_k("sync.commit", commit, fn(cex) { bind_k(cex, pk, fn(ans) { answer = ans; pk(effect::Exit::Succeeded(())) }) })
-                              }, fn(cex) {
-                                bind_k(cex, k, fn(_) {
-                                  (host.remote_now_k)(fn(t1ex) {
-                                    bind_k(t1ex, k, fn(t1) {
-                                      let skipped_cap = if listing.skipped.length() < 50 { listing.skipped.length() } else { 50 }
-                                      let skipped_arr : Array[base_codec::Json] = []
-                                      for i in 0..<skipped_cap {
-                                        let (sp, why) = listing.skipped[i]
-                                        skipped_arr.push(base_codec::json_obj([("path", sessions_core::jstr(sp)), ("why", sessions_core::jstr(why))]))
-                                      }
-                                      let written = (sessions_core::num_of(sessions_core::jget(answer, "written"))).unwrap_or(0.0)
-                                      let removed = (sessions_core::num_of(sessions_core::jget(answer, "removed"))).unwrap_or(0.0)
-                                      k(effect::Exit::Succeeded(base_codec::json_obj([
-                                        ("files", sessions_core::jnum(listing.files.length().to_double())),
-                                        ("git", sessions_core::jbool(listing.git)),
-                                        ("sent", sent),
-                                        ("written", sessions_core::jnum(written)),
-                                        ("removed", sessions_core::jnum(removed)),
-                                        ("skipped", base_codec::json_arr(skipped_arr)),
-                                        ("skippedCount", sessions_core::jnum(listing.skipped.length().to_double())),
-                                        ("submodules", sessions_core::jnum(listing.submodules.length().to_double())),
-                                        ("prefix", sessions_core::jstr(listing.prefix)),
-                                        ("ms", sessions_core::jnum(t1 - t0)),
-                                      ])))
+                          dirsync_reuse_blobs_k(ask_k, id, blob_reuse, need_list, fn(rsex) {
+                            bind_k(rsex, k, fn(rs_pair) {
+                              let (need_after, reused_j) = rs_pair
+                              dirsync_send_blobs_k(host, station, req_base, id, dir, need_after, fn(sbex) {
+                                bind_k(sbex, k, fn(sent) {
+                                  let commits = sync_commit_pages(host.js_text, id, set, remove, listing.submodules, PAGE_BYTES)
+                                  let mut answer = base_codec::json_null()
+                                  for_each_k(commits, fn(_pi, commit, pk) {
+                                    ask_k("sync.commit", commit, fn(cex) { bind_k(cex, pk, fn(ans) { answer = ans; pk(effect::Exit::Succeeded(())) }) })
+                                  }, fn(cex) {
+                                    bind_k(cex, k, fn(_) {
+                                      (host.remote_now_k)(fn(t1ex) {
+                                        bind_k(t1ex, k, fn(t1) {
+                                          let skipped_cap = if listing.skipped.length() < 50 { listing.skipped.length() } else { 50 }
+                                          let skipped_arr : Array[base_codec::Json] = []
+                                          for i in 0..<skipped_cap {
+                                            let (sp, why) = listing.skipped[i]
+                                            skipped_arr.push(base_codec::json_obj([("path", sessions_core::jstr(sp)), ("why", sessions_core::jstr(why))]))
+                                          }
+                                          let written = (sessions_core::num_of(sessions_core::jget(answer, "written"))).unwrap_or(0.0)
+                                          let removed = (sessions_core::num_of(sessions_core::jget(answer, "removed"))).unwrap_or(0.0)
+                                          let out_fields : Array[(String, base_codec::Json)] = [
+                                            ("files", sessions_core::jnum(listing.files.length().to_double())),
+                                            ("git", sessions_core::jbool(listing.git)),
+                                            ("sent", sent),
+                                            ("written", sessions_core::jnum(written)),
+                                            ("removed", sessions_core::jnum(removed)),
+                                            ("skipped", base_codec::json_arr(skipped_arr)),
+                                            ("skippedCount", sessions_core::jnum(listing.skipped.length().to_double())),
+                                            ("submodules", sessions_core::jnum(listing.submodules.length().to_double())),
+                                            ("prefix", sessions_core::jstr(listing.prefix)),
+                                            ("ms", sessions_core::jnum(t1 - t0)),
+                                          ]
+                                          if (sessions_core::num_of(sessions_core::jget(reused_j, "files"))).unwrap_or(0.0) > 0.0 {
+                                            out_fields.push(("reused", reused_j))
+                                          }
+                                          k(effect::Exit::Succeeded(base_codec::json_obj(out_fields)))
+                                        })
+                                      })
                                     })
                                   })
                                 })

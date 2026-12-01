@@ -3,7 +3,7 @@
 // them, and what each sends a target to bring a mirror up to date, request by request, the bytes after them unpacked.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
@@ -687,5 +687,83 @@ describe("the program's directory sync, as the TypeScript's", { concurrency: tru
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(diskLowCalls, 0, `stale sweep snapshot must not spawn run_idle_dedup (diskLowCalls=${diskLowCalls})`);
     assert.deepEqual(dedupLogs, [], `stale sweep snapshot must invoke zero fs.dedup, got: ${dedupLogs.join(", ")}`);
+  });
+
+  test("sync.have same-room blob reuse skips redundant sync.put bytes and strictly isolates across rooms", async () => {
+    const p = await pair();
+    const base = tempdir();
+    const dir1 = join(base, "proj-a");
+    const dir2 = join(base, "proj-b");
+    const dir3 = join(base, "proj-c");
+    mkdirSync(join(dir1, "assets"), { recursive: true });
+    mkdirSync(join(dir2, "assets"), { recursive: true });
+    mkdirSync(join(dir3, "assets"), { recursive: true });
+    const shared1 = randomBytes(128 * 1024);
+    const shared2 = randomBytes(64 * 1024);
+    writeFileSync(join(dir1, "assets/shared1.bin"), shared1);
+    writeFileSync(join(dir1, "assets/shared2.bin"), shared2);
+    writeFileSync(join(dir1, "only-a.txt"), "from-a\n");
+
+    writeFileSync(join(dir2, "assets/shared1.bin"), shared1);
+    writeFileSync(join(dir2, "assets/shared2.bin"), shared2);
+    writeFileSync(join(dir2, "only-b.txt"), "from-b\n");
+
+    writeFileSync(join(dir3, "assets/shared1.bin"), shared1);
+    writeFileSync(join(dir3, "assets/shared2.bin"), shared2);
+
+    // 1. First mirror in room ("ws", "s1"): no other donor mirror yet -> 0 sync.have calls.
+    p.state.record = true;
+    p.state.sent = [];
+    const r1 = await p.run("reuse-a", dir1, "true");
+    assert.equal(p.state.sent.filter((s) => s.request.method === "sync.have").length, 0);
+    assert.equal(r1.sync.sent.files, 3);
+
+    // 2. Second distinct mirror in the SAME room ("ws", "s1"): reuses both shared blobs via sync.have!
+    p.state.sent = [];
+    const r2 = await p.run("reuse-b", dir2, "true");
+    assert.ok(p.state.sent.filter((s) => s.request.method === "sync.have").length >= 1, "expected sync.have RPC");
+    assert.equal(r2.sync.reused?.files, 2, `expected 2 reused blobs, got ${JSON.stringify(r2.sync)}`);
+    assert.equal(r2.sync.reused?.bytes, shared1.length + shared2.length);
+    assert.equal(r2.sync.sent.files, 1, "only only-b.txt should be uploaded via sync.put");
+    // Verify mirror 2 on disk has exact bytes!
+    const m2Root = p.mirror("proj-b");
+    assert.deepEqual(readFileSync(join(m2Root, "assets/shared1.bin")), shared1);
+    assert.deepEqual(readFileSync(join(m2Root, "assets/shared2.bin")), shared2);
+    assert.equal(readFileSync(join(m2Root, "only-b.txt"), "utf8"), "from-b\n");
+
+    // 3. Different session ("s2") in the same workspace MUST NOT reuse blobs from room "s1"
+    //    (even if a client explicitly sends room "s1"'s hashes in sync.have!).
+    p.state.sent = [];
+    const prepOther = await p.a.remote.ask(p.B, {
+      workspace: "ws",
+      session: "s2",
+      key: "reuse-c",
+      method: "task.prepare",
+      spec: { command: "true", dir: dir3 },
+    });
+    assert.ok(prepOther.key === "reuse-c");
+    const beginOther = await p.a.remote.ask(p.B, {
+      workspace: "ws",
+      session: "s2",
+      key: "reuse-c",
+      method: "sync.begin",
+    });
+    assert.equal(beginOther.blobReuseDonors, undefined, "isolated room s2 must not advertise donors from room s1");
+    const gitBlobId = (buf: Buffer) => createHash("sha1").update(`blob ${buf.length}\0`).update(buf).digest("hex");
+    const wantedBlobs: [string, number][] = [
+      [gitBlobId(shared1), shared1.length],
+      [gitBlobId(shared2), shared2.length],
+    ];
+    const haveOther = await p.a.remote.ask(p.B, {
+      workspace: "ws",
+      session: "s2",
+      key: "reuse-c",
+      method: "sync.have",
+      id: beginOther.id,
+      blobs: wantedBlobs,
+    });
+    assert.deepEqual(haveOther.have, [], "different session room must have zero cross-room blob reuse");
+    assert.equal(haveOther.cow, 0);
+    assert.equal(haveOther.copy, 0);
   });
 });

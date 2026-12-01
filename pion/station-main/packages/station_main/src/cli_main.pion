@@ -896,6 +896,28 @@ fn build_production_cli_ports(
     clone_file: clone_file_fn,
     clone_tree: clone_tree_fn,
     is_executable: Some(station_sys::is_executable),
+    warm_os: Some(station_cli::WarmOsOps::{
+      run_warm: fn(repo, from, clear) {
+        let req = base_codec::json_stringify(base_codec::json_obj([("repo", base_codec::json_str(repo)), ("from", base_codec::json_str(from)), ("clear", base_codec::json_bool(clear))]))
+        match station_sys::worktree_warm_json(req) {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => (json_int_field(j, "code", fallback=1), json_str_field(j, "stdout"), json_str_field(j, "stderr"))
+            _ => (1, "", "stillfail worktree warm: bad native response\n")
+          }
+          None => (1, "", "stillfail worktree warm: native call failed\n")
+        }
+      },
+      apply_warm: fn(common_dir, abs_path) {
+        let req = base_codec::json_stringify(base_codec::json_obj([("commonDir", base_codec::json_str(common_dir)), ("absPath", base_codec::json_str(abs_path))]))
+        match station_sys::worktree_warm_apply_json(req) {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => (json_int_field(j, "applied", fallback=0), json_str_field(j, "stderr"))
+            _ => (0, "")
+          }
+          None => (0, "")
+        }
+      },
+    }),
   }
 }
 

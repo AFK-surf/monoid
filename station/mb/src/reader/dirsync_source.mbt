@@ -581,6 +581,7 @@ async fn Actors::sync_dir(self : Actors, station : String, workspace : String, s
     v => js_text(v)
   }
   let handoff = field_of(begun, "handoff") is True
+  let blob_reuse = num_of(begun.value("blobReuse")).unwrap_or(0.0) >= 1.0 && field_of(begun, "blobReuseDonors") is True
   let listing = self.list_local(dir)
   let there = sync_pages(ask, "sync.manifest", id)
   let base = sync_pages(ask, "sync.base", id)
@@ -631,6 +632,55 @@ async fn Actors::sync_dir(self : Actors, station : String, workspace : String, s
     local[f.path] = true
   }
   let remove = base.keys().filter(p => !local.contains(p)).collect()
+  // Same-room CoW blob reuse (3A): ask target for regular-file blobs already in another mirror of the same room.
+  let mut reused_files = 0
+  let mut reused_bytes = 0.0
+  let mut reused_cow = 0
+  let mut reused_copy = 0
+  if blob_reuse && need.length() > 0 {
+    let candidates : Array[Local] = []
+    for _, f in need {
+      if f.mode != link_mode {
+        candidates.push(f)
+      }
+    }
+    let mut ci = 0
+    while ci < candidates.length() {
+      let end = if ci + max_pieces < candidates.length() { ci + max_pieces } else { candidates.length() }
+      let batch : Array[Json] = []
+      for j = ci; j < end; j = j + 1 {
+        let cf = candidates[j]
+        batch.push(Json::array([jstr(cf.hash), jnum(cf.size.to_double())]))
+      }
+      let ans = try {
+        Some(ask("sync.have", { "id": jstr(id), "blobs": Json::array(batch) }))
+      } catch { _ => None }
+      match ans {
+        Some(res) => {
+          reused_cow += num_of(res.value("cow")).unwrap_or(0.0).to_int()
+          reused_copy += num_of(res.value("copy")).unwrap_or(0.0).to_int()
+          match field_of(res, "have") {
+            Array(hits) =>
+              for hit in hits {
+                if hit is String(h) {
+                  if need.get(h) is Some(rf) {
+                    reused_files += 1
+                    reused_bytes += rf.size.to_double()
+                    need.remove(h)
+                  }
+                }
+              }
+            _ => ()
+          }
+          if field_of(res, "budgetExhausted") is True {
+            break
+          }
+        }
+        None => break
+      }
+      ci = end
+    }
+  }
   let sent = self.send_blobs(station, { "workspace": jstr(workspace), "session": jstr(session), "key": jstr(key) }, id, dir, need.values().collect())
   let commits = sync_commit_pages(id, set, remove, listing.submodules)
   let mut answer = Json::null()
@@ -638,7 +688,7 @@ async fn Actors::sync_dir(self : Actors, station : String, workspace : String, s
     answer = ask("sync.commit", commit)
   }
   let skipped = listing.skipped
-  {
+  let out : Map[String, Json] = {
     "files": jnum(listing.files.length().to_double()),
     "git": jbool(listing.git),
     "sent": sent,
@@ -650,6 +700,15 @@ async fn Actors::sync_dir(self : Actors, station : String, workspace : String, s
     "prefix": jstr(listing.prefix),
     "ms": jnum(self.remote_now() - t0),
   }
+  if reused_files > 0 {
+    out["reused"] = {
+      "files": jnum(reused_files.to_double()),
+      "bytes": jnum(reused_bytes),
+      "cow": jnum(reused_cow.to_double()),
+      "copy": jnum(reused_copy.to_double()),
+    }
+  }
+  Json::object(out)
 }
 
 ///|
