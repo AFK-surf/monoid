@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 133.64 |
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [253298f0c](https://github.com/AFK-surf/monoid/commit/253298f0c68906e39309eaf5723e2d2090a118c1) fix(screens): use canonical viewer lockId when mat | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
 | [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 3.04 | 4.16 | 17.71 | 40.2 | 62.86 | 35.33 | 72.11 | 121.83 | 141.4 |
-| [ff421e0fe](https://github.com/AFK-surf/monoid/commit/ff421e0fe3925a5b2cba788b28549a8d537385b7) feat(cloud,core): coordinate locks and safe-mode c | 3.04 | 4.16 | 17.7 | 40.19 | 62.85 | 35.32 | 72.09 | 122.21 | 137.62 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [beb724be4](https://github.com/AFK-surf/monoid/commit/beb724be48cf26e7188edf9aadce006a264c3e22) fix(station): resolve Windows commands that alread | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
 | [a46cf7ee3](https://github.com/AFK-surf/monoid/commit/a46cf7ee308c8a81824836296a17500b85f9f6b0) feat(station): add the Pion host upkeep actor (#96 | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
 | [f32816222](https://github.com/AFK-surf/monoid/commit/f328162221ece27789a77e2514756eadd6f56479) fix(pion,ci): add fail-closed --warn-upstream-drif | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.49 |
 | [253298f0c](https://github.com/AFK-surf/monoid/commit/253298f0c68906e39309eaf5723e2d2090a118c1) fix(screens): use canonical viewer lockId when mat | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [23fd7d7ac](https://github.com/AFK-surf/monoid/commit/23fd7d7acf586b27b5e923e53dd680ab241ee77f) fix(station): stop infinite auth_retry and open_ov | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
 | [dc1c658a0](https://github.com/AFK-surf/monoid/commit/dc1c658a0f162d24dbd669a058d680b9a3acaa43) fix(pion-station): index GET /vault/uses via build | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
 | [0a9921317](https://github.com/AFK-surf/monoid/commit/0a992131727d5de35fdaeb5e3ff1137ddcc8a5f1) fix(mbui,ui): stabilize upload/download rate and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
-| [ff421e0fe](https://github.com/AFK-surf/monoid/commit/ff421e0fe3925a5b2cba788b28549a8d537385b7) feat(cloud,core): coordinate locks and safe-mode c | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.07 |
