@@ -1,0 +1,190 @@
+// Generic Cloud-Channel connector: maps external `thread_key` 1:1 to isolated session
+// `channel:<thread_key>`, defines SQLite schema for inbound dedupe/metadata and reliable
+// outbound outbox with bounded backoff, and encodes/decodes channel WS frames.
+
+import "base_codec"
+import "station_common"
+
+pub let CLOUD_CHANNEL_PREFIX : String = "channel:"
+pub let CLOUD_CHANNEL_MAX_ATTEMPTS : Int = 5
+
+pub let CLOUD_CHANNEL_SCHEMA_SQL : String =
+"CREATE TABLE IF NOT EXISTS cloud_channel_inbound (" +
+"  id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, thread_key TEXT NOT NULL, metadata_json TEXT NOT NULL, at INTEGER NOT NULL" +
+");" +
+"CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);" +
+"CREATE TABLE IF NOT EXISTS cloud_channel_outbox (" +
+"  id TEXT PRIMARY KEY, thread_key TEXT NOT NULL, chat_key TEXT NOT NULL, text TEXT NOT NULL, metadata_json TEXT NOT NULL, at INTEGER NOT NULL," +
+"  attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL DEFAULT 0" +
+");"
+
+pub let CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS : Array[String] = [
+  "ALTER TABLE cloud_channel_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE cloud_channel_outbox ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0",
+  "CREATE INDEX IF NOT EXISTS cloud_channel_outbox_next_at ON cloud_channel_outbox (next_at ASC, at ASC)",
+  "DROP TRIGGER IF EXISTS cloud_channel_outbox_after_entry",
+  "CREATE TRIGGER IF NOT EXISTS cloud_channel_outbox_after_entry AFTER INSERT ON entries WHEN NEW.kind = 'message' AND NEW.author_kind = 'agent' AND NEW.text IS NOT NULL AND length(NEW.text) > 0 AND EXISTS (SELECT 1 FROM threads WHERE id = NEW.thread AND home LIKE 'channel:%') BEGIN INSERT OR IGNORE INTO cloud_channel_outbox (id, thread_key, chat_key, text, metadata_json, at, attempts, next_at) SELECT CAST(NEW.thread AS TEXT) || ':' || COALESCE(NULLIF(NEW.ts, ''), CAST(NEW.n AS TEXT)), substr(t.home, 9), t.home, NEW.text, '{}', NEW.at, 0, 0 FROM threads t WHERE t.id = NEW.thread AND t.home LIKE 'channel:%'; END;",
+]
+
+pub fn cloud_channel_session_key(thread_key : String) -> String {
+  CLOUD_CHANNEL_PREFIX + thread_key
+}
+
+pub fn cloud_channel_thread_key(session_key : String) -> Option[String] {
+  if session_key.starts_with(CLOUD_CHANNEL_PREFIX) && session_key.length() > CLOUD_CHANNEL_PREFIX.length() {
+    Some(session_key.slice(CLOUD_CHANNEL_PREFIX.length(), session_key.length()))
+  } else {
+    None
+  }
+}
+
+pub struct CloudChannelInbound {
+  pub id : String
+  pub workspace_id : String
+  pub thread_key : String
+  pub title : String
+  pub sender : String
+  pub text : String
+  pub metadata : base_codec::Json
+  pub attachments : Array[base_codec::Json]
+}
+
+pub struct ChannelOutboundAck {
+  pub id : String
+  pub ok : Bool
+  pub error : String
+  pub retryable : Option[Bool]
+}
+
+pub enum OutboxAckAction {
+  Drop
+  Retry(Int, Int64)
+}
+
+pub fn build_channel_mcp_meta(thread_key : String, metadata : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([
+    ("thread_key", base_codec::json_str(thread_key)),
+    ("metadata", metadata),
+  ])
+}
+
+/// Fail-closed check for active-turn batch metadata:
+/// - Empty batch -> `None` (never falls back to undelivered messages).
+/// - Single delivered message -> `Some(metas[0])`.
+/// - Multi-message batch -> `Some(metas[0])` ONLY when every message shares the exact same
+///   `source_message_id` and `trusted_origin` (and `sender`); otherwise `None` (fail-closed).
+pub fn cloud_channel_check_batch_meta(metas : Array[base_codec::Json]) -> Option[base_codec::Json] {
+  if metas.length() == 0 { return None }
+  if metas.length() == 1 { return Some(metas[0]) }
+  let sig0 = cloud_channel_meta_origin_sig(metas[0])
+  for i in 1..<metas.length() {
+    if cloud_channel_meta_origin_sig(metas[i]) != sig0 { return None }
+  }
+  Some(metas[0])
+}
+
+fn cloud_channel_meta_origin_sig(m : base_codec::Json) -> String {
+  let smid = match base_codec::json_get(m, "source_message_id") { Some(v) => base_codec::json_stringify(v), None => "" }
+  let orig = match base_codec::json_get(m, "trusted_origin") { Some(v) => base_codec::json_stringify(v), None => "" }
+  let snd = match base_codec::json_get(m, "sender") { Some(v) => base_codec::json_stringify(v), None => "" }
+  smid + "|" + orig + "|" + snd
+}
+
+pub fn parse_channel_outbound_ack(frame : base_codec::Json) -> Option[ChannelOutboundAck] {
+  let id = station_common::json_str_field(frame, "id").unwrap_or("").trim()
+  if id.length() == 0 { return None }
+  Some(ChannelOutboundAck::{
+    id: id,
+    ok: station_common::json_bool_field(frame, "ok").unwrap_or(false),
+    error: station_common::json_str_field(frame, "error").unwrap_or("").trim(),
+    retryable: station_common::json_bool_field(frame, "retryable"),
+  })
+}
+
+pub fn cloud_channel_is_permanent_error(err : String, retryable : Option[Bool]) -> Bool {
+  if retryable == Some(false) { return true }
+  let e = station_common::ascii_lower(err.trim())
+  e == "cmft_mcp_not_enabled" || e == "not_managed" || e == "project_inactive" ||
+  e == "thread_not_found" || e == "cross_project_thread_forbidden" || e == "empty_outbound_text" ||
+  e == "invalid_channel_outbound" || e == "salix_im_unavailable" ||
+  e == "control_plane_disabled" || e == "managed_mode_disabled" || e == "workspace_mismatch"
+}
+
+pub fn cloud_channel_retry_backoff_ms(attempt : Int) -> Int64 {
+  if attempt <= 1 { 2000L }
+  else if attempt == 2 { 8000L }
+  else if attempt == 3 { 30000L }
+  else if attempt == 4 { 120000L }
+  else { 300000L }
+}
+
+pub fn cloud_channel_decide_ack(ack : ChannelOutboundAck, prev_attempts : Int, now_ms : Int64) -> OutboxAckAction {
+  if ack.ok { return OutboxAckAction::Drop }
+  if cloud_channel_is_permanent_error(ack.error, ack.retryable) { return OutboxAckAction::Drop }
+  let next_attempts = prev_attempts + 1
+  if next_attempts >= CLOUD_CHANNEL_MAX_ATTEMPTS { return OutboxAckAction::Drop }
+  OutboxAckAction::Retry(next_attempts, now_ms + cloud_channel_retry_backoff_ms(next_attempts))
+}
+
+pub fn parse_channel_inbound(frame : base_codec::Json) -> Result[CloudChannelInbound, String] {
+  let id = station_common::json_str_field(frame, "id").unwrap_or("").trim()
+  if id.length() == 0 { return Err("channel_inbound: missing id") }
+  let thread_key = station_common::json_str_field(frame, "thread_key").unwrap_or("").trim()
+  if thread_key.length() == 0 { return Err("channel_inbound: missing thread_key") }
+  let workspace_id = station_common::json_str_field(frame, "workspace_id").unwrap_or("").trim()
+  let title = station_common::json_str_field(frame, "title").unwrap_or("").trim()
+  let sender = station_common::json_str_field(frame, "sender").unwrap_or("").trim()
+  let text = station_common::json_str_field(frame, "text").unwrap_or("")
+  let metadata = match base_codec::json_get(frame, "metadata") { Some(m) => m, None => base_codec::json_obj([]) }
+  let attachments = match base_codec::json_get(frame, "attachments") { Some(base_codec::Json::Arr(a)) => a, _ => [] }
+  if text.trim().length() == 0 && attachments.length() == 0 {
+    return Err("channel_inbound: missing text and attachments")
+  }
+  Ok(CloudChannelInbound::{
+    id: id, workspace_id: workspace_id, thread_key: thread_key,
+    title: title, sender: sender, text: text, metadata: metadata, attachments: attachments,
+  })
+}
+
+pub fn format_cloud_channel_text(msg : CloudChannelInbound) -> String {
+  if msg.attachments.length() == 0 { return msg.text }
+  let sb = StringBuilder::new()
+  if msg.text.length() > 0 { sb.write_string(msg.text) }
+  for i in 0..<msg.attachments.length() {
+    let a = msg.attachments[i]
+    let name = station_common::json_str_field(a, "name").unwrap_or("attachment")
+    let url = station_common::json_str_field(a, "url").unwrap_or("")
+    if sb.to_string().length() > 0 { sb.write_string("\n") }
+    if url.length() > 0 { sb.write_string("[attachment: " + name + "](" + url + ")") }
+    else { sb.write_string("[attachment: " + name + "]") }
+  }
+  sb.to_string()
+}
+
+pub fn encode_channel_inbound_ack(id : String, ok : Bool, chat_key : String, error~ : Option[String] = None) -> String {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("type", base_codec::json_str("channel_inbound_ack")),
+    ("id", base_codec::json_str(id)),
+    ("ok", base_codec::json_bool(ok)),
+    ("chat_key", base_codec::json_str(chat_key)),
+  ]
+  match error { Some(e) if e.length() > 0 => fields.push(("error", base_codec::json_str(e))), _ => () }
+  base_codec::json_stringify(base_codec::json_obj(fields))
+}
+
+pub fn encode_channel_outbound(
+  id : String,
+  thread_key : String,
+  chat_key : String,
+  text : String,
+  metadata : base_codec::Json,
+) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("channel_outbound")),
+    ("id", base_codec::json_str(id)),
+    ("thread_key", base_codec::json_str(thread_key)),
+    ("chat_key", base_codec::json_str(chat_key)),
+    ("text", base_codec::json_str(text)),
+    ("metadata", metadata),
+  ]))
+}

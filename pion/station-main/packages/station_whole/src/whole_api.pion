@@ -406,8 +406,10 @@ pub fn build_overview_with_counts(
   path_sep : String = "/",
   os_name : String = "",
   connect_status_of : Option[(String) -> Option[(String, Option[String])]] = None,
+  managed_profiles : Option[ManagedProfiles] = None,
 ) -> base_codec::Json {
-  let raw_cfg = read_config_raw(cfg_opt)
+  let base_cfg = read_config_raw(cfg_opt)
+  let raw_cfg = match managed_profiles { Some(mp) => mp.merge_into_config(base_cfg), None => base_cfg }
   let raw_profiles = jarr_field(raw_cfg, "profiles")
   let profile_inputs : Array[station_api::ProfileOverviewInput] = []
   let manages = viewer.manages_station()
@@ -1273,6 +1275,8 @@ pub struct WholeApi {
   pub host_cache : station_api::HostCache
   pub cpu_window : station_api::CpuWindow
   pub mut read_only_handover : Bool
+  pub mut managed_profiles_active_fn : Option[() -> Bool]
+  pub mut managed_profiles_is_managed_fn : Option[(String) -> Bool]
   pub mut edge_status_fn : Option[() -> base_codec::Json]
   pub mut health_status_fn : Option[() -> station_api::HealthStatus]
   pub hooks : WholeApiRuntimeHooks
@@ -2181,6 +2185,8 @@ pub fn WholeApi::new(
     host_cache: host_cache,
     cpu_window: cpu_window,
     read_only_handover: true,
+    managed_profiles_active_fn: Some(fn() -> Bool { agents.managed_profiles.opt_in_enabled() }),
+    managed_profiles_is_managed_fn: Some(fn(pid : String) -> Bool { agents.managed_profiles.is_managed_id(pid) }),
     edge_status_fn: None,
     health_status_fn: None,
     hooks: hooks,
@@ -2419,6 +2425,13 @@ pub fn WholeApi::handle_authenticated_api_with_status(
     return station_http::HandlerAction::Respond(
       station_api::json_error(403, "station is in read-only handover mode"),
     )
+  }
+  match self.managed_profiles_active_fn {
+    Some(f) => {
+      let is_m = match self.managed_profiles_is_managed_fn { Some(g) => g, None => fn(_s : String) -> Bool { false } }
+      match managed_profiles_check_mutation(f(), is_m, method, norm_path) { Some(a) => return a, None => () }
+    }
+    None => ()
   }
 
   // 3. `GET /status` (or `/api/status`): workspace-scoped `LocalStatus` gated by `OLDEST_CORE`.

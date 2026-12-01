@@ -93,6 +93,8 @@ pub struct RequestsDeps {
   pub chat_title : (String, String) -> Option[String]
   pub next_id : () -> String
   pub bring : (RigRequest) -> Result[Int64, BringError]
+  /// A grant approved did not reach its rig this time: it is brought again later (`RigRetries`).
+  pub unreached : (RigRequest) -> Unit
   pub release_remote : (RigRequest, Option[(Signed[RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit
   pub notify : (String, String) -> Unit
   pub told : (RigRequest) -> Unit
@@ -179,6 +181,18 @@ pub fn RigRequests::of(
   out
 }
 
+///| The granted requests of a workspace's rig it has not taken yet (not reached as they were approved).
+pub fn RigRequests::undelivered(self : RigRequests, ws : String, rig : String) -> Array[RigRequest] {
+  let out : Array[RigRequest] = []
+  let xs = self.granted_for_rig(rig, ws)
+  for i in 0..<xs.length() {
+    if !xs[i].delivered {
+      out.push(xs[i])
+    }
+  }
+  out
+}
+
 pub fn RigRequests::granted_for_rig(self : RigRequests, rig : String, ws : String) -> Array[RigRequest] {
   let out : Array[RigRequest] = []
   let vals = self.records.values()
@@ -214,6 +228,11 @@ pub fn RigRequests::ask(
   }
   let open = self.of(session, rig.id, dev_id)
   if open.length() > 0 {
+    // Approved but not taken by the rig yet: brought to it again first (the agent asking is a sign it is wanted now).
+    if open[0].status is RequestStatus::Granted && !open[0].delivered {
+      self.deliver(open[0].id)
+      return Ok(self.get(open[0].id).unwrap_or(open[0]))
+    }
     return Ok(open[0])
   }
   let trimmed = trim_js(reason)
@@ -392,6 +411,9 @@ pub fn RigRequests::deliver(self : RigRequests, id : String) -> Unit {
               if !now_r.delivered && !now_r.told_away {
                 now_r.told_away = true
                 self.settle(now_r, RequestStatus::Granted, true)
+              }
+              if !now_r.delivered {
+                (self.deps.unreached)(now_r)
               }
             }
             _ => ()

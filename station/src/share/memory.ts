@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, readdir, readFile, rm, rmdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import type { Clock } from "effect";
 import type { Cloud } from "../cloud/state.ts";
 import { Fibers } from "../ops/fibers.ts";
@@ -41,7 +41,9 @@ type Json = any;
 /// is shared whatever its own); `origin`: what a station had before the memory was shared (its first
 /// look), merged with another such without a version both were made from.
 export type Rec = { hash: string; at: number; by: string; prev: string[]; size: number; mode: number; origin?: true };
-type Kept = { clock: number; files: Record<string, Rec> };
+/// `dir`: where in the agents' home the files were last looked at ("" the home itself, `workspaces/<id>` a joined
+/// workspace's), so that a change of the station's home workspace is not taken for edits (`#placed`).
+type Kept = { clock: number; files: Record<string, Rec>; dir?: string };
 
 /// A file is shared up to this size, a skill up to SKILL_MOST bytes and SKILL_FILES files: past them it is kept here
 /// as it is and not sent (its copies elsewhere stay as they were).
@@ -94,6 +96,15 @@ export function recOf(raw: unknown): Rec | null {
 }
 
 const history = (r: Rec) => [r.hash, ...r.prev].filter((h) => h !== "");
+/// Whether `a` was made after `b` (an edit of it, its deletion, or a file made again after it was deleted). `prev`
+/// names versions by their content, which comes back (a file made again as it was, an edit undone), so `b`'s version
+/// in `a.prev` may be one before `b`: only a clock past `b`'s says `a` came after `b` itself (each record is made past
+/// the one it follows: `#tick`, a merge's `at`). A deletion is followed by what names the version it deleted.
+/// Same as `station/mb/src/memory/decide.mbt` `descends`.
+export const descends = (a: Rec, b: Rec): boolean => {
+  const head = b.hash !== "" ? b.hash : (b.prev[0] ?? "");
+  return a.at > b.at && head !== "" && a.prev.includes(head);
+};
 const after = (r: Rec, prev: string[]) => [...new Set([r.hash, ...prev, ...r.prev].filter((h) => h !== ""))].slice(0, PREV_MOST);
 
 /// What one station's record of a file and another's make, as the program decides it (mb/src/memory decide.mbt): the
@@ -234,7 +245,7 @@ export class MemorySync {
         const rec = recOf(r);
         if (rec !== null && memoryPath(path)) files[path] = rec;
       }
-      kept = { clock: Number.isSafeInteger(raw?.clock) ? raw.clock : 0, files };
+      kept = { clock: Number.isSafeInteger(raw?.clock) ? raw.clock : 0, files, ...(typeof raw?.dir === "string" ? { dir: raw.dir } : {}) };
     } catch {}
     const fresh = kept === null;
     kept ??= { clock: 0, files: {} };
@@ -310,7 +321,10 @@ export class MemorySync {
     const kept = this.#kept.get(ws)!;
     const me = this.#me;
     if (me === "") return false;
-    const { files, held } = await this.#read(await this.#home(ws), kept.files);
+    const dir = await this.#home(ws);
+    // (files of another workspace's where this one's now are: none of them its own, not even as it had them before)
+    const fresh = !(await this.#placed(ws, dir, state.fresh)) && state.fresh;
+    const { files, held } = await this.#read(dir, kept.files);
     const isHeld = (path: string) => held.has(path) || [...held].some((h) => h.endsWith("/") && path.startsWith(h));
     let changed = false;
     let projectsChanged = false;
@@ -320,15 +334,15 @@ export class MemorySync {
       if (rec?.hash === hash) continue;
       if (rec === undefined && path === "MEMORY.md" && f.empty === true) continue;
       // What it had before the memory was shared (its first look) goes as when it was last changed; anything after, as now.
-      const origin = state.fresh && rec === undefined;
-      const at = origin ? this.#tick(ws, f.mtime) : this.#tick(ws);
+      const origin = fresh && rec === undefined;
+      const at = origin ? this.#tick(ws, f.mtime) : this.#tick(ws, rec === undefined ? 0 : rec.at + 1);
       kept.files[path] = { hash, at, by: me, prev: rec === undefined ? [] : after(rec, []), size: f.size, mode: f.mode, ...(origin ? { origin: true as const } : {}) };
       changed = true;
       if (path === PROJECTS_INFO_PATH && !origin) projectsChanged = true;
     }
     for (const [path, rec] of Object.entries(kept.files)) {
       if (rec.hash === "" || files.has(path) || isHeld(path)) continue;
-      kept.files[path] = { hash: "", at: this.#tick(ws), by: me, prev: after(rec, []), size: 0, mode: rec.mode };
+      kept.files[path] = { hash: "", at: this.#tick(ws, rec.at + 1), by: me, prev: after(rec, []), size: 0, mode: rec.mode };
       changed = true;
       if (path === PROJECTS_INFO_PATH) projectsChanged = true;
     }
@@ -336,6 +350,91 @@ export class MemorySync {
     if (changed || state.fresh) this.#save(ws);
     if (projectsChanged) this.#deps.onProjectsChanged?.(ws);
     return changed;
+  }
+
+  /// `ws`'s files brought to `dir` where they were last looked at elsewhere: the station's home workspace changed
+  /// (cloud/state.ts `succeed`, an enrolment anew), so the agents' home or workspaces/<id> is `ws`'s now and holds
+  /// another workspace's files, or none. Nothing there is taken for an edit or a deletion of `ws`'s: what is not of
+  /// `ws`'s records is moved aside (share/memory/aside/), and `ws`'s records are written there from what blobs/ keeps
+  /// (one that cannot be is forgotten, for the other stations to bring again). The same where `ws` is looked at the
+  /// first time in a directory another workspace's records say is theirs. Whether it was so.
+  async #placed(ws: string, dir: string, fresh: boolean): Promise<boolean> {
+    const kept = this.#kept.get(ws)!;
+    const at = this.#at(dir);
+    if (kept.dir === at) return false;
+    const was = kept.dir;
+    kept.dir = at;
+    // (records from before `dir` was kept were made here)
+    if (was === undefined && !(fresh && (await this.#claimed(ws, at)))) {
+      if (!fresh) this.#save(ws);
+      return false;
+    }
+    const { files, held } = await this.#read(dir, kept.files);
+    const aside = join(this.#root(), "aside", `${ws}-${this.#time.now()}`);
+    let moved = 0;
+    for (const [path, f] of files) {
+      if (f.empty === true || kept.files[path]?.hash === f.hash) continue;
+      const full = join(dir, ...path.split("/"));
+      // (a MEMORY.md of nothing yet, sessions/agent-home.ts's: written over)
+      if (path === "MEMORY.md" && EMPTY.has(((await readFile(full).catch(() => null))?.toString("utf8") ?? "\0").trim())) continue;
+      await mkdir(dirname(join(aside, path)), { recursive: true });
+      await renameRetrying(full, join(aside, ...path.split("/")));
+      moved++;
+      for (let d = dirname(full); path.startsWith("skills/") && d.length > join(dir, "skills").length; d = dirname(d)) {
+        if (!(await rmdir(d).then(() => true, () => false))) break;
+      }
+    }
+    let lost = 0;
+    for (const [path, rec] of Object.entries(kept.files)) {
+      if (rec.hash === "" || files.get(path)?.hash === rec.hash) continue;
+      const old = was === undefined ? null : await readFile(join(this.#deps.agentHome(), ...was.split("/"), ...path.split("/"))).catch(() => null);
+      const content = (await this.#content(rec.hash)) ?? (old !== null && sha(old) === rec.hash ? old : null);
+      if (content === null || held.has(path) || [...held].some((h) => h.endsWith("/") && path.startsWith(h))) {
+        delete kept.files[path];
+        lost++;
+        continue;
+      }
+      const full = join(dir, ...path.split("/"));
+      await mkdir(dirname(full), { recursive: true });
+      const tmp = `${full}.${process.pid}.memory-tmp`;
+      try {
+        await writeFile(tmp, content, { mode: rec.mode });
+        await chmod(tmp, rec.mode);
+        await renameRetrying(tmp, full);
+      } catch (error) {
+        await rm(tmp, { force: true }).catch(() => {});
+        throw error;
+      }
+      await this.#keepBlob(rec.hash, content);
+    }
+    this.#mendedClean.delete(ws);
+    this.#save(ws);
+    log.info("memory", "the memory's files brought to where the workspace's now are", { workspace: ws, from: was ?? null, to: at, aside: moved === 0 ? null : aside, forgotten: lost });
+    return true;
+  }
+
+  /// Where `dir` is in the agents' home, as `Kept.dir` says it.
+  #at(dir: string): string {
+    return relative(this.#deps.agentHome(), dir).split(sep).join("/");
+  }
+
+  /// Whether another workspace's records say `at` of the agents' home is where its files are.
+  async #claimed(ws: string, at: string): Promise<boolean> {
+    let names: string[] = [];
+    try {
+      names = await readdir(this.#root());
+    } catch {
+      return false;
+    }
+    for (const name of names) {
+      const other = name.endsWith(".json") ? name.slice(0, -".json".length) : null;
+      if (other === null || other === ws) continue;
+      const dir = this.#kept.has(other)
+        ? this.#kept.get(other)!.dir
+        : await readFile(join(this.#root(), name), "utf8").then((t) => JSON.parse(t)?.dir, () => undefined);
+      if (dir === at) return true;
+    }
+    return false;
   }
 
   /// Runs `#look(ws)` unless a look started strictly after `needAfter` already completed cleanly for `ws`.
@@ -384,7 +483,7 @@ export class MemorySync {
       for (const extra of group.slice(1)) {
         for (const [path, r] of Object.entries(kept.files)) {
           if (!path.startsWith(`skills/${extra.skill}/`) || r.hash === "") continue;
-          if (await this.#write(ws, path, { hash: "", at: this.#tick(ws), by: this.#me, prev: after(r, []), size: 0, mode: r.mode }, null)) changed = true;
+          if (await this.#write(ws, path, { hash: "", at: this.#tick(ws, r.at + 1), by: this.#me, prev: after(r, []), size: 0, mode: r.mode }, null)) changed = true;
         }
         gone.add(extra.skill);
         log.info("memory", "a skill kept apart twice made one", { workspace: ws, kept: group[0]!.skill, gone: extra.skill });
@@ -424,6 +523,11 @@ export class MemorySync {
     const full = join(dir, ...path.split("/"));
     const run = async (): Promise<boolean> => {
       const kept = this.#kept.get(ws)!;
+      // (the home workspace changed since the last look: its files are brought where they now are first)
+      if (kept.dir !== undefined && kept.dir !== this.#at(dir)) {
+        this.#again(ws);
+        return false;
+      }
       const parts = path.split("/");
       // A skill this station has as a link (a deployment's, one borrowed from a share) stays as it is: the record is kept.
       if (parts[0] === "skills") {
@@ -485,19 +589,9 @@ export class MemorySync {
     let projectsUpdated = false;
     for (const [path, rec] of Object.entries(theirs)) {
       const mine = kept.files[path];
-      // Short-circuit guaranteed Keep decisions locally (matching decide.mbt:409-417) so syncing workspaces with
+      // Short-circuit guaranteed Keep decisions locally (matching decide.mbt `decide`) so syncing workspaces with
       // hundreds of unchanged skills does not issue a serial stdio IPC round-trip per file.
-      if (mine !== undefined) {
-        if (mine.hash === rec.hash) {
-          if (!newer(rec, mine)) continue;
-        } else if (
-          rec.hash !== "" &&
-          mine.prev.includes(rec.hash) &&
-          !(mine.hash !== "" && rec.prev.includes(mine.hash))
-        ) {
-          continue;
-        }
-      }
+      if (mine !== undefined && (mine.hash === rec.hash ? !newer(rec, mine) : descends(mine, rec))) continue;
       // What it brought of the versions this decision may read (the rest are blobs/'s), and the stations' names.
       const brought: Record<string, string> = {};
       for (const h of new Set([rec.hash, ...rec.prev, ...history(mine ?? rec)])) {
@@ -694,7 +788,8 @@ export class MemorySync {
     const give: [string, Rec][] = Object.entries(files).filter(([path, r]) => {
       if (r.size > FILE_MOST) return false;
       if (path === PROJECTS_INFO_PATH && !peerSupportsProjects) return false;
-      return theirs[path]?.hash !== r.hash && !theirs[path]?.prev.includes(r.hash);
+      const t = theirs[path];
+      return t === undefined || (t.hash !== r.hash && !descends(t, r));
     });
     return { give, synced: this.#word(ws) };
   }
@@ -721,14 +816,14 @@ export class MemorySync {
       const seenHashes = new Set<string>();
       for (const [path, rec] of Object.entries(theirs)) {
         const mine = kept.files[path];
-        if (rec.hash === "" || mine?.hash === rec.hash || mine?.prev.includes(rec.hash)) continue;
+        if (rec.hash === "" || mine?.hash === rec.hash || (mine !== undefined && descends(mine, rec))) continue;
         if (!seenHashes.has(rec.hash)) {
           seenHashes.add(rec.hash);
           maybe.push(rec);
         }
         // Made beside this station's: the version both came from too, where this station keeps it not (what a merge
         // reads to take only what each changed).
-        if (mine !== undefined && mine.hash !== "" && !rec.prev.includes(mine.hash)) {
+        if (mine !== undefined && mine.hash !== "" && !descends(rec, mine)) {
           const common = history(mine).find((h) => history(rec).includes(h));
           if (common !== undefined && !seenHashes.has(common)) {
             seenHashes.add(common);

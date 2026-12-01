@@ -71,9 +71,64 @@ pub fn switch_workspace(src : Source, ws : String, closes? : () -> Unit = fn() {
 /// The workspace sheet; compact headings may request a content-sized panel instead of the usual tall list. What it
 /// holds nodes of the window's tree, made once as it opens (@sf.panel_nodes), each bound to what the core says now.
 pub fn open_workspaces(src : Source, from : @sf.Anchor, compact? : Bool = false, along? : @ui.Along = Start) -> Unit {
+  workspace_panel(src, from, compact, along, None)
+}
+
+///|
+priv struct WorkspaceDrag {
+  opener : @view.View
+  rows : Map[String, (@view.View, () -> Unit)]
+  over : @signals.Signal[String?]
+}
+
+///|
+fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> String? {
+  for id, row in self.rows {
+    if row.0.seen_place() is Some({ seen: Some((left, top, w, h)), .. }) &&
+      x >= left && x < left + w && y >= top && y < top + h {
+      return Some(id)
+    }
+  }
+  None
+}
+
+///|
+/// Claim a downward touch on the Home button. The panel owns the rows for this drag.
+pub fn workspace_pull_node(button : @view.View, src : Source) -> Unit {
+  let active : Ref[WorkspaceDrag?] = Ref(None)
+  button.claims(@sf.menu_pull_down)
+  .on_drag(fn(d) {
+    match d.kind {
+      Down => {
+        let drag : WorkspaceDrag = { opener: button, rows: {}, over: @signals.signal(None) }
+        active.val = Some(drag)
+        workspace_panel(src, @sf.Anchor::Node(button), false, End, Some(drag))
+      }
+      Moved => if active.val is Some(drag) { drag.over.set(drag.row_at(d.wx, d.wy)) }
+      // (let go over a row of the list still open: that row's; anywhere else: the list closed. Called off (another
+      // finger, something presented over it, the system's cancel) or let go once the list was closed meanwhile: nothing
+      // done, what is open left as it is, never closing what was presented over it)
+      Up | Off => if active.val is Some(drag) {
+        active.val = None
+        drag.over.set(None)
+        let picked = if d.kind == Up && drag.row_at(d.wx, d.wy) is Some(id) { drag.rows.get(id) } else { None }
+        drag.rows.clear()
+        if d.kind == Up && @sf.presented_from(@sf.Anchor::Node(button)) {
+          match picked {
+            Some((_, pick)) => pick()
+            None => @sf.close_presented()
+          }
+        }
+      }
+    }
+  }) |> ignore
+}
+
+///|
+fn workspace_panel(src : Source, from : @sf.Anchor, compact : Bool, along : @ui.Along, drag : WorkspaceDrag?) -> Unit {
   @sf.panel_nodes(
     @sf.t("android-misc.workspace.sheet.title"),
-    fn(v, close) { workspaces_list(v, src, close, compact~) },
+    fn(v, close) { workspaces_list(v, src, close, compact~, drag~) },
     from~,
     along~,
     tall=if compact { 0.0 } else { workspaces_tall },
@@ -96,7 +151,8 @@ let workspaces_tall : Double = 0.7
 /// now. As tall as what it holds up to a share of the window, the list scrolls in it (@sf.panel_list_node), its foot
 /// staying under it: more workspaces than the share holds are reached by scrolling, not cut off. Nothing while none is in view (the prefs not
 /// read yet).
-fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : Bool) -> Unit {
+fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : Bool, drag~ : WorkspaceDrag?) -> Unit {
+  if drag is Some(d) { v.continue_drag_from(d.opener) }
   // (what each workspace has waiting, as the one in use's marks say it)
   let marks_now = fn() {
     match @sfbase.workspace_in_view(src).0 {
@@ -166,6 +222,20 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
       }
     }
     let in_use = fn() { in_use_id() == id }
+    let pick = fn() {
+      if @signals.untracked(in_use) {
+        close()
+      } else {
+        hold()
+        switch_workspace(src, id, closes=close)
+      }
+    }
+    if drag is Some(d) {
+      d.rows[id] = (b, pick)
+      // (a row of the same workspace made again while this one leaves keeps its place)
+      b.owns(fn() { if d.rows.get(id) is Some((row, _)) && row.id() == b.id() { d.rows.remove(id) } }) |> ignore
+    }
+    let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
     @sfbase.workspace_row_node(
       b,
       fn() { w().name },
@@ -174,16 +244,8 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
       lead=fn(l) { ws_mark_node(l, w) },
       // (what the one in use has waiting is on its own screen: the others' alone)
       after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { Json::null() } else { field(marks(), id).unwrap_or(Json::null()) } }) },
-      // (the one in use pressed: the list closed, it is in view already; another: the sheet closed as the switch is
-      // done, with it, showing till then what it showed at the press: sfbase's switch_workspace_to)
-      fn() {
-        if @signals.untracked(in_use) {
-          close()
-        } else {
-          hold()
-          switch_workspace(src, id, closes=close)
-        }
-      },
+      lit~,
+      pick,
     )
   }
   v.show(fn() { in_view().0 is Some(_) }, fn(h) {

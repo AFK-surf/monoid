@@ -18,7 +18,8 @@ pub fn workspace_label_node(parent : @view.View, label : () -> String, loc~ : So
 
 ///|
 /// A row of the workspaces' list in `parent`: what (`label`), a line under it (`sub`, none where ""), the one in use
-/// (`checked`, as it says now) checked where it stands, read out selected; before it what `lead` makes (a workspace's
+/// (`checked`, as it says now) checked where it stands, read out selected; lit as pressed while `lit` says so (a finger
+/// that opened the list held over it); before it what `lead` makes (a workspace's
 /// mark: workspace_mark_node) or an icon; after its words what `after` makes (what a workspace has waiting: as tall as their first line), each on the first line of its
 /// words, never across both. `press` done as it is pressed, rippling (clip(Smooth(
 /// LIST_ROW_CORNER)).clickable); read out a button named `label`. Its mark and words on a panel's words' line, every
@@ -30,6 +31,7 @@ pub fn workspace_row_node(
   sub : () -> String,
   press : () -> Unit,
   checked? : () -> Bool = fn() { false },
+  lit? : () -> Bool = fn() { false },
   lead? : (@view.View) -> Unit,
   icon? : String = "",
   after? : (@view.View) -> Unit,
@@ -47,6 +49,10 @@ pub fn workspace_row_node(
       // (its ripple a card's corner in a panel)
       let corner = r.concentric_radius(fn() { @sf.card_corner })
       @sf.pressed_box_node(r, press, corner, Button, label, selected=fn() { Some(checked()) })
+      // (under a finger that opened the list and slid onto it: lit as a pointer's press lights it, to its corners)
+      r.show(lit, at_once=true, fn(k) {
+        k.over(Is(true)).radius(corner).ground(By(fn() { @motion.pointer_veil(@motion.ripple_ink) })) |> ignore
+      })
       // (its mark, or an icon in the same square a mark stands in: the rows' words on one line, a workspace's or an
       // action's)
       let lead_square = fn(make : (@view.View) -> Unit) {

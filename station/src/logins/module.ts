@@ -136,7 +136,8 @@ export const LoginsLive = Layer.effectDiscard(
     // The chat's starter: whom the agent works for.
     const starterOf = (session: string): Starter => {
       const row = store.getSession(session);
-      const email = row?.createdBy ?? "";
+      // (a platform's starter, `slack:<connect>:<user>`, by the email it said of them: sessions/starter.ts)
+      const email = hub.memberEmailOf(session) ?? row?.createdBy ?? "";
       // Its chat's name, as the chat list calls it (sender).
       let chatTitle: string | null = null;
       try {

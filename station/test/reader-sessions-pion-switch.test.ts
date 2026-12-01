@@ -295,6 +295,13 @@ if (spawnedPid <= 0) {
 }
 console.log(JSON.stringify({ mode, pid: spawnedPid, binary: spawnedBinary }));
 if (mode === "kill") {
+  // Keep Node's event loop alive until ActorsProgram.#lost() calls process.exit(70):
+  // once the initial { db } handshake settles, ActorsProgram unrefs the idle --sessions child,
+  // so without a ref'd handle Node can exit 0 before SIGKILL's child "exit" event fires.
+  setTimeout(() => {
+    console.error("TIMEOUT_WAITING_FOR_EXIT_70");
+    process.exit(3);
+  }, 10_000);
   try { process.kill(spawnedPid, "SIGKILL"); } catch {}
 } else {
   // Recovery boot: verify ActorsProgram comes up cleanly on the same DB and exits 0.

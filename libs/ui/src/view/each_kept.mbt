@@ -161,41 +161,47 @@ fn[K : Hash + Eq, T] each_kept_parks(
 /// it read or whose reads changed meanwhile worked out anew, in their places.
 fn[K : Hash + Eq, T] each_kept_settle(slot : View, kept : EachKept[K, T]?) -> Unit {
   guard kept is Some(e) else { return }
-  let gone = e.put_by.keys().filter(fn(k) { !e.keys.contains(k) }).collect()
-  for k in gone {
-    match e.put_by.get(k) {
-      Some((v, _, _, holding)) => {
-        if holding.val {
+  if !e.put_by.is_empty() {
+    let gone = e.put_by.keys().filter(fn(k) { !e.keys.contains(k) }).collect()
+    for k in gone {
+      match e.put_by.get(k) {
+        Some((v, _, _, holding)) => {
+          if holding.val {
+            holding.val = false
+            e.pool.remove_holding(v)
+          }
+          e.put_by.remove(k)
+          if v.alive() {
+            if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
+              v.retire_parked()
+            } else {
+              v.let_go()
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    if !e.put_by.is_empty() {
+      for k, entry in e.put_by {
+        let (v, _, wakes, holding) = entry
+        if holding.val && !(e.keeps_holds)(k) {
           holding.val = false
           e.pool.remove_holding(v)
-        }
-        e.put_by.remove(k)
-        if v.alive() {
-          if slot.tree.in_events > 0 || slot.tree.ways_going_at(slot.tree.logic) {
-            v.retire_parked()
-          } else {
-            v.let_go()
+          if v.alive() {
+            wakes.push(slot.tree.rest_begin(v.at, drop_holds=true))
           }
         }
       }
-      None => ()
     }
   }
-  for k, entry in e.put_by {
-    let (v, _, wakes, holding) = entry
-    if holding.val && !(e.keeps_holds)(k) {
-      holding.val = false
-      e.pool.remove_holding(v)
-      if v.alive() {
-        wakes.push(slot.tree.rest_begin(v.at, drop_holds=true))
-      }
+  if !e.wakes.is_empty() {
+    let wakes = e.wakes.copy()
+    e.wakes.clear()
+    e.wakes.release_unused(placeholder=run_gone)
+    for w in wakes {
+      w()
     }
-  }
-  let wakes = e.wakes.copy()
-  e.wakes.clear()
-  e.wakes.release_unused(placeholder=run_gone)
-  for w in wakes {
-    w()
   }
 }
 

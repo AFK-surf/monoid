@@ -398,3 +398,23 @@ test("a_day_picked_the_lists_parts_and_each_allowance_beside_what_it_spent", () 
   assert.deepEqual(with_.accounts.map((a: J) => [a.key, a.costText, a.quota.windows[0].left]), [["a@claude", "$5.00", 60]]);
   assert.ok("ok" in conform("UsageView", with_));
 });
+
+test("an_offline_station_counts_as_last_read_so_a_dropped_link_never_moves_the_totals", () => {
+  const away = (value: Source["value"]): Source => ({ address: "ws/b", name: "beta", online: false, value });
+  const here: Source = { address: "ws/a", name: "alpha", online: true, value: ok(station([row("2026-10-02", "a@x", 7, "cc", "claude-opus-5-5", 1, 3)])) };
+  const read = ok(station([row("2026-10-01", "b@x", 7, "cc", "claude-opus-5-5", 2, 5)]));
+  const both = usageView([here, { ...away(read), online: true }], 7, NOW, 480, {}, []);
+  const left = usageView([here, away(read)], 7, NOW, 480, {}, []);
+  // (the same totals, people and prices with its link down as up: only a note says it is away)
+  assert.deepEqual([left.tiles[0].value, left.lists[0].items.length], [both.tiles[0].value, both.lists[0].items.length]);
+  assert.equal(left.tiles[0].value, "$8.00");
+  assert.deepEqual(left.notes, ["beta 离线，按上次读到的用量计入"]);
+  assert.deepEqual(priceTables([away(read)], "2026-09-26", "2026-10-02")[0].rows, priceTables([{ ...away(read), online: true }], "2026-09-26", "2026-10-02")[0].rows);
+  // (one never read, or read while still preparing, is not counted and says so)
+  for (const value of [undefined, ok({ ...station([]), detailsPreparing: true }), { err: new CoreError("http_500", "no", 500) }]) {
+    const v = usageView([here, away(value)], 7, NOW, 480, {}, []);
+    assert.equal(v.tiles[0].value, "$3.00");
+    assert.deepEqual(v.notes, ["beta 离线，其用量未计入"]);
+    assert.notEqual(v.detailsPreparing, true);
+  }
+});

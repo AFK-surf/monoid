@@ -1,0 +1,102 @@
+import "base_codec"
+import "builders_vault"
+import "host_runtime"
+import "js_json"
+import "jscase"
+import "sql_db"
+
+pub struct VaultReply {
+  pub status : Int
+  pub body : String
+}
+
+fn reply(status : Int, body : String) -> VaultReply { VaultReply::{ status: status, body: body } }
+
+fn empty_page() -> VaultReply { reply(200, "{\"uses\":[]}") }
+
+fn valid_workspace(ws : String) -> Bool {
+  if ws.length() == 0 || ws.length() > 128 { return false }
+  for i in 0..<ws.length() {
+    let c = ws.code_unit_at(i)
+    if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 95) { return false }
+  }
+  true
+}
+
+// The member door supplies the workspace and email from its verified viewer.
+// Session tokens belong to the agents door and do not authenticate a member.
+pub struct UsesQuery {
+  pub workspace : String
+  pub email : String
+  pub vault : String
+  pub limit : Int
+}
+
+fn string_field(r : js_json::JValue, name : String, value : String) -> Bool {
+  match r.get(name) {
+    Some(Str(units)) => js_json::units_eq(units, js_json::utf16_units(value))
+    _ => false
+  }
+}
+
+fn use_page(rows : Array[(String, String)], vault : String, owner : String) -> VaultReply {
+  let uses : Array[js_json::JValue] = []
+  for row in rows {
+    let (status, raw) = row
+    let r = match js_json::parse(raw) {
+      Ok(v) => v
+      Err(_) => continue
+    }
+    if !string_field(r, "vault", vault) || (vault == "plain" && !string_field(r, "owner", owner)) { continue }
+    let mut meta = false
+    for name in ["save", "describe", "remove", "browse", "cross"] {
+      match r.get(name) {
+        None | Some(Null) => ()
+        _ => meta = true
+      }
+    }
+    if meta { continue }
+    let fields : Array[(Array[Int], js_json::JValue)] = []
+    for key in ["item", "at", "session", "mode", "command"] {
+      fields.push((js_json::utf16_units(key), r.get(key).unwrap_or(js_json::JValue::Null)))
+    }
+    fields.push((js_json::utf16_units("chatTitle"), js_json::JValue::Null))
+    fields.push((js_json::utf16_units("hosts"), js_json::JValue::Arr(js_json::jval_arr(r.get("hosts")))))
+    fields.push((js_json::utf16_units("denied"), js_json::JValue::Bool(status == "denied")))
+    uses.push(js_json::JValue::Obj(fields))
+  }
+  reply(200, "{\"uses\":" + js_json::stringify(js_json::JValue::Arr(uses)) + "}")
+}
+
+struct Prepare {
+  ws : String
+  done : Channel[Bool]
+}
+pub struct Read {
+  query : UsesQuery
+  cancel : host_runtime::CancelToken
+  result : ReplyTo
+}
+
+fn read_page(db : sql_db::Db, writer : Channel[Prepare], job : Read, stop : host_runtime::CancelToken) -> VaultReply {
+  let ask = job.query
+  let owner = jscase::lower(ask.email)
+  let q = builders_vault::UseRead::{
+    ws: base_codec::json_str(ask.workspace), vault: js_json::utf16_units(ask.vault),
+    owner: if ask.vault == "plain" { Some(js_json::utf16_units(owner)) } else { None },
+    limit: base_codec::json_int(ask.limit)
+  }
+  while !host_runtime::cancelled(stop) && !host_runtime::cancelled(job.cancel) {
+    match builders_vault::try_read_uses_with_status(db, q) {
+      Ok(Some(rows)) => return use_page(rows, ask.vault, owner)
+      Err(_) => return reply(500, "cannot read vault use history")
+      Ok(None) => {
+        let done : Channel[Bool] = Channel::new(1)
+        if !writer.send(Prepare::{ ws: ask.workspace, done: done }) || done.recv() != Some(true) {
+          return reply(500, "cannot prepare vault use history")
+        }
+      }
+    }
+  }
+  reply(499, "vault read cancelled")
+}

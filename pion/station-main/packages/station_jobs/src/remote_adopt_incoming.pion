@@ -263,6 +263,31 @@ pub fn RemoteManager::adopt_incoming_tasks(
       }
       _ => ()
     }
+    let uploads_invalidated = station_common::json_bool_field(parsed, "uploadsInvalidated").unwrap_or(false)
+    let pool : Option[String] = match base_codec::json_get(parsed, "pool") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let slot_gen = match base_codec::json_get(parsed, "slotGen") {
+      Some(base_codec::Json::Num(d, _)) => d.to_int()
+      _ => 0
+    }
+    let sync_id : Option[String] = match base_codec::json_get(parsed, "syncId") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+    let sync_version : Option[Int] = match base_codec::json_get(parsed, "syncVersion") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
+      _ => None
+    }
+    let synced_at : Option[Int64] = match base_codec::json_get(parsed, "syncedAt") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+      _ => None
+    }
+    let upload_at : Option[Int64] = match base_codec::json_get(parsed, "uploadAt") {
+      Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
+      _ => None
+    }
     let rec = RemoteTaskRecord::{
       task_id: task_id,
       key: key,
@@ -280,6 +305,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
       small: small,
       push_ref: push_ref,
       uploads: uploads_map,
+      uploads_invalidated: uploads_invalidated,
+      pool: pool,
+      slot_gen: slot_gen,
+      sync_id: sync_id,
+      sync_version: sync_version,
+      synced_at: synced_at,
+      upload_at: upload_at,
       synced: synced,
       collected: collected,
       state: state,
@@ -599,6 +631,13 @@ pub fn RemoteManager::adopt_incoming_tasks(
         small: small,
         push_ref: push_ref,
         uploads: Map::new(),
+        uploads_invalidated: false,
+        pool: None,
+        slot_gen: 0,
+        sync_id: None,
+        sync_version: None,
+        synced_at: None,
+        upload_at: None,
         synced: synced,
         collected: collected,
         state: state,

@@ -56,7 +56,7 @@ import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
-import { usageView } from "./usage.ts";
+import { usageView, type Source } from "./usage.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
@@ -141,7 +141,7 @@ type StationShown = { full: Derived<J>; profile: Derived<J>; settings: Derived<J
 /// A station of a scope, as the workspace lists it.
 /// `joined`: the station's home is another workspace, this one it joined.
 /// `icon` is its system's (station-os.ts) where its workspace gave it no mark: `osIcon` then.
-export type StationInfo = { address: string; id: string; name: string; emoji: string | null; icon: string | null; osIcon?: true; online: boolean; lastSeen: J; version: J; joined: boolean };
+export type StationInfo = { address: string; id: string; name: string; emoji: string | null; icon: string | null; osIcon?: true; online: boolean; lastSeen: number | null; version: J; joined: boolean };
 
 /// Whether a station is taken for down: its link found it so, or — not found out yet this time — it was, last.
 export function down(link: J): boolean {
@@ -1131,6 +1131,8 @@ export type ViewsEnv = {
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
+  /// Last confirmed contact with the station on this device, in seconds.
+  lastSeen?: (station: string) => number | null;
   /// Local reconnect diagnostics of a station's link (`station/link.ts` `Link.diag`).
   linkDiag?: (station: string) => LinkDiag | null;
   /// Local mesh dial diagnostics of a station (`mesh.ts` `Mesh.diag`).
@@ -1168,6 +1170,7 @@ export function envOf(core: Inner): ViewsEnv {
     progressOf: (workspace) => core.progress.shown(workspace),
     gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
+    lastSeen: (station) => core.stations.lastSeen(station),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
     peerDiag: (station) => {
       try {
@@ -1760,7 +1763,6 @@ export class Views implements Owner {
       case "chatOutline":
         return [{ topic: "overview", station }, { topic: "workspace", workspace: ofAddress(station) }];
       case "chatSubchats": {
-        const ws = ofAddress(station);
         const out: Topic[] = [
           { topic: "chatRows", station },
           { topic: "archivedRows", station },
@@ -1769,10 +1771,10 @@ export class Views implements Owner {
         const parent = this.#parentRow(station, u64(view.thread), str(view.session));
         const trimmed = String(view.q ?? "").trim();
         const stationsSeen = new Set<string>();
+        // (each one's station where it is now, as its entry is found: #openedAt)
         for (const o of arr(get(parent, "opened"))) {
-          const there = str(get(o, "station"));
-          const at = there !== null && there !== "" ? `${ws}/${there}` : station;
-          if (stationsSeen.has(at)) continue;
+          const at = this.#openedAt(station, o)?.at;
+          if (at === undefined || stationsSeen.has(at)) continue;
           stationsSeen.add(at);
           if (at !== station) {
             out.push({ topic: "chatRows", station: at }, { topic: "archivedRows", station: at }, { topic: "link", station: at });
@@ -1938,7 +1940,7 @@ export class Views implements Owner {
       const own = str(get(s, "icon")) || null;
       // None given it: its system's, where that is known (station-os.ts).
       const os = emoji === null && own === null ? osIcon(systems[id]) : null;
-      return [{ address, id, name: str(get(s, "name")) ?? id, emoji, icon: own ?? os, ...(os !== null ? { osIcon: true as const } : {}), online: this.#core.store.select({ topic: "link", station: address }, stationOnline), lastSeen: get(s, "last_seen") ?? null, version: get(s, "version") ?? null, joined: get(s, "joined") === true }];
+      return [{ address, id, name: str(get(s, "name")) ?? id, emoji, icon: own ?? os, ...(os !== null ? { osIcon: true as const } : {}), online: this.#core.store.select({ topic: "link", station: address }, stationOnline), lastSeen: u64(get(s, "last_seen")), version: get(s, "version") ?? null, joined: get(s, "joined") === true }];
     });
   }
 
@@ -2002,6 +2004,13 @@ export class Views implements Owner {
       if (Array.isArray(formerly) && formerly.includes(id)) return s.address;
     }
     return address;
+  }
+
+  /// Each station's usage as last read, offline or not: a link that drops for a moment never takes a station's spending
+  /// out of the totals (2026-12-01: a phone on a cellular network saw a 38-station workspace's week jump between $50k
+  /// and $80k as its links came and went). The view says which are offline (views/usage.ts).
+  #usageSources(stations: StationInfo[]): Source[] {
+    return stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: this.value({ topic: "stationUsage", station: s.address }) }));
   }
 
   #stationsOr(scope: string): StationInfo[] | Value | undefined {
@@ -2527,7 +2536,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
+        const sources = this.#usageSources(stations);
         const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
         const now = this.#core.host.nowMs();
         const listed = this.#profilesView(scope);
@@ -2563,7 +2572,7 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        // what they did over the last 7 days, as the usage page has it
+        // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
         const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();
         const usage = usageView(sources, 7, now, this.#core.host.utcOffsetMin(now), this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")));
@@ -3876,19 +3885,29 @@ export class Views implements Owner {
     return null;
   }
 
+  /// Where a chat of a row's `opened` (a row of `station`) is now: on the station the entry names (its `station`; none:
+  /// the row's own), or where the stations said it went from there (data.ts chatNow, any number of hops). The opener's
+  /// station keeps naming a chat it handed away as it was opened, as its own too (`opened_chats` child_station ''), and
+  /// lists no row of it: looked up there, the chat was shown on the station it left with no mark or line of where it
+  /// stands, and one at work folded away among the ended ones (the app's `subchat_is_done`).
+  #openedAt(station: string, o: J): { at: string; session: string } | null {
+    const session = str(get(o, "session"));
+    if (session === null) return null;
+    const there = str(get(o, "station"));
+    const named = there !== null && there !== "" ? `${ofAddress(station)}/${there}` : station;
+    return { at: this.#core.data.chatNow(named, { session })?.station ?? named, session };
+  }
+
   /// Each chat a chat's agent opened, as #opened lists it. `archivedRecords` false: an archived one is titled and threaded
   /// of its columns, its record not read (Data.chatNamedMany): what is shown of it is its title and that it is archived.
   #openedEntries(station: string, raw: J, opts?: { archivedRecords?: boolean }): { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] {
     const items: { item: J; at: string; row: J | undefined; thread: number | null; idx: number }[] = [];
     const rawOpened = arr(get(raw, "opened"));
     if (rawOpened.length === 0) return items;
-    const ws = ofAddress(station);
-    // (each one's station and session, its chat found with the others' at once)
+    // (each one's station where it is now (#openedAt) and session, its chat found with the others' at once)
     const asked: ({ o: J; at: string; session: string } | null)[] = rawOpened.map((o) => {
-      const session = str(get(o, "session"));
-      if (session === null) return null;
-      const there = str(get(o, "station"));
-      return { o, at: there !== null && there !== "" ? `${ws}/${there}` : station, session };
+      const where = this.#openedAt(station, o);
+      return where === null ? null : { o, ...where };
     });
     const named = this.#core.data.chatNamedMany(asked.flatMap((a) => (a === null ? [] : [[a.at, a.session] as const])), { archivedRecords: opts?.archivedRecords });
     for (let idx = 0; idx < asked.length; idx++) {
@@ -4471,6 +4490,7 @@ export class Views implements Owner {
     const guard = this.#core.guard?.(scope) ?? null;
     const row = kind === "row";
     const items = stations.filter((s) => only === undefined || s.address === only).map((s) => {
+      const lastSeen = s.online ? s.lastSeen : this.#lastSeen(s.address, s.lastSeen);
       const parts = this.#stationShownOf(s.address);
       // A row reads only its overview's parts it shows (`undefined`: not read; null: not readable here), and whether
       // this core can read the rest: it says so as its page does, its overview none, as before it was a row.
@@ -4509,7 +4529,7 @@ export class Views implements Owner {
       else if (lockBlocked) summary = t("core-views.station.lock_short");
       else if (!s.online && cause === "unreached") summary = t("core-views.station.unreachable_short");
       else if (!s.online) {
-        summary = typeof s.lastSeen === "number" ? t("core-views.station.offline_since", { ago: format.relativeTime(s.lastSeen * 1000, c.now, c.offsetMin) }) : t("core-views.station.offline_short");
+        summary = lastSeen !== null ? t("core-views.station.offline_since", { ago: format.relativeTime(lastSeen * 1000, c.now, c.offsetMin) }) : t("core-views.station.offline_short");
       } else if (unreadable) summary = t("core-views.station.incompatible_short");
       else if (host !== null) {
         const running = u64(get(get(overview, "counts"), "running")) ?? 0;
@@ -4544,8 +4564,8 @@ export class Views implements Owner {
         line: lockBlocked ? t("core-views.station.lock_short") : s.online && unreadable ? t("core-views.station.incompatible_short") : looks.stationLine(s.online, host),
         online: s.online,
         reconnecting: s.online && state !== "online" && state !== "error",
-        ...stationState(s.online, blocked !== null || cause === "updating", summary, typeof s.lastSeen === "number" ? s.lastSeen : null, read !== undefined, running, c),
-        problems: stationProblems(s.online, silent, blocked, typeof s.lastSeen === "number", cause === "updating", unreadable, typeof cause === "string" ? cause : null),
+        ...stationState(s.online, blocked !== null || cause === "updating", summary, lastSeen, read !== undefined, running, c),
+        problems: stationProblems(s.online, silent, blocked, lastSeen !== null, cause === "updating", unreadable, typeof cause === "string" ? cause : null),
         ...(unprotected ? { unprotected: true } : {}),
         // Not named by its workspace's safe mode: its 保护 where it is shown, where the viewer could protect it from here
         // (the user, 2026-11-15: 「在 station 这里要能点成受保护」, 「不需要写不受保护」: the button alone, no words).
@@ -4553,7 +4573,7 @@ export class Views implements Owner {
         ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         // Down for a security mode: why, in place of the page's 离线 words.
         ...(blocked !== null ? { blocked } : {}),
-        lastSeen: s.lastSeen,
+        lastSeen,
         version: s.version,
         overview: shown,
         host: row ? parts.hostRow.get() : host,
@@ -4585,6 +4605,12 @@ export class Views implements Owner {
     return { ok: items };
   }
 
+  #lastSeen(station: string, cloud: number | null): number | null {
+    const local = this.#core.lastSeen?.(station) ?? null;
+    if (local === null) return cloud;
+    return cloud === null ? local : Math.max(cloud, local);
+  }
+
   /// Local connection diagnostics for one station (`stationDiag`).
   #stationDiag(station: string): J {
     const ws = ofAddress(station);
@@ -4602,7 +4628,7 @@ export class Views implements Owner {
       id,
       name: str(get(st, "name")) ?? id,
       version: str(get(st, "version")),
-      lastSeenSec: typeof get(st, "lastSeen") === "number" ? (get(st, "lastSeen") as number) : null,
+      lastSeenSec: this.#lastSeen(station, u64(get(st, "last_seen"))),
       link,
       linkDiag,
       peerDiag,
@@ -6249,7 +6275,7 @@ export function stationDiagView(input: {
   const summary = t(`core-views.station.diag.summary.${cause}`, { name: brand.name() });
   const msg = str(get(link, "message"));
   const detail = msg !== null && msg !== "" ? msg : (linkDiag?.lastEnd ?? null);
-  const lastOnlineMs = lastSeenSec !== null ? lastSeenSec * 1000 : (linkDiag?.downAt ?? null);
+  const lastOnlineMs = lastSeenSec !== null ? lastSeenSec * 1000 : null;
   const lastOnlineText =
     lastOnlineMs !== null
       ? t("core-views.station.diag.last_online", {

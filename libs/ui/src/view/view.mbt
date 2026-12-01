@@ -1189,6 +1189,7 @@ pub struct Tree {
   mut modals_due : Bool
   /// the node a finger is held on (View::on_drag), from its down till it is let go, called off or the node goes
   mut held : NodeId?
+  mut drag_destination : NodeId?
   /// whether a gesture's finger let go was its tap (View::gesture: not moved past its slop, not held, not called off),
   /// as the event being taken told it: the host's, to tell the window's taps by (Tree::tapped)
   mut gesture_tapped : Bool
@@ -1917,6 +1918,7 @@ pub fn Tree::new(
     afters: [],
     modals_due: false,
     held: None,
+    drag_destination: None,
     gesture_tapped: false,
     held_tracks: {},
     through: None,
@@ -3848,9 +3850,17 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool = true) -> Unit {
   }
   // (where it is drawn off in what holds it, as it changes, whatever else of its place was told before: the middle of
   // what each that holds it draws, not its own)
-  let off = (n.look.dx + n.moved.0 + n.flip_across.0, n.look.dy + n.moved.1 + n.flip_in.0, n.look.sx, n.look.sy)
-  if n.drawn_off != off {
-    n.drawn_off = off
+  let ox = n.look.dx + n.moved.0 + n.flip_across.0
+  let oy = n.look.dy + n.moved.1 + n.flip_in.0
+  let sx = n.look.sx
+  let sy = n.look.sy
+  let prev = n.drawn_off
+  if prev.0 != ox || prev.1 != oy || prev.2 != sx || prev.3 != sy {
+    n.drawn_off = if ox == 0.0 && oy == 0.0 && sx == 0.0 && sy == 0.0 {
+      zero_quad_d
+    } else {
+      (ox, oy, sx, sy)
+    }
     self.drawn_stale_from(n.parent)
   }
 }
@@ -5314,9 +5324,12 @@ fn[T : Eq] View::bind(
           }
           let work = tree.work
           work.bound = work.bound + 1
-          if last.val == Some(v) {
-            work.same = work.same + 1
-            return
+          match last.val {
+            Some(prev) if prev == v => {
+              work.same = work.same + 1
+              return
+            }
+            _ => ()
           }
           last.val = Some(v)
           apply(v)
@@ -8650,13 +8663,27 @@ fn Tree::withins_restored(self : Tree) -> Unit {
 }
 
 ///|
+/// Let the finger held on the opener finish its drag into this panel.
+pub fn View::continue_drag_from(self : View, opener : View) -> Unit {
+  if physical_equal(self.tree, opener.tree) && self.tree.held == Some(opener.id()) {
+    self.tree.drag_destination = Some(self.id())
+  }
+}
+
+///|
+fn Tree::drag_continues(self : Tree) -> Bool {
+  self.drag_destination is Some(to) && self.modal_top() is Some(layer) &&
+    self.holds(layer, to) && self.allows(to)
+}
+
+///|
 fn Tree::modals_now(self : Tree) -> Unit {
   // (the layers that give the focus: given back from those gone, then to the topmost of those opened, what had it kept
   // first, before what a modal layer keeps from the focus lets it go)
   self.layers_focus_told()
   if !self.modals.is_empty() {
     match self.held {
-      Some(h) if !self.allows(h) => self.hold_lost_in(0)
+      Some(h) if !self.allows(h) && !self.drag_continues() => self.hold_lost_in(0)
       _ => ()
     }
     match self.focused {
@@ -10036,7 +10063,7 @@ pub fn Tree::drag_at(
             told(Off, g, drag_still)
           }
         }
-        if self.pressless_at(id.at) {
+        if self.pressless_own_at(id.at) || (!self.allows(id) && !(holding && self.drag_continues())) {
           if holding {
             off()
           }
@@ -19554,6 +19581,7 @@ fn Tree::held_to(self : Tree, h : NodeId?, immediate? : Bool = false) -> Unit {
     _ => ()
   }
   if was != h {
+    self.drag_destination = None
     self.pressing = h
     self.hand_told(was, fn(n) { n.pressed_cell }, false)
     self.hand_told(h, fn(n) { n.pressed_cell }, true)
@@ -20162,6 +20190,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     return
   }
   self.hand_ends.insert(at)
+  self.hand_ends_add(at)
   let live = Ref(true)
   self.timeline.push(
     Once(
@@ -20169,11 +20198,12 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
         at,
         f: fn() {
           self.hand_ends.remove(at)
+          let rem_max = self.hand_ends_remove(at)
           if at > self.hand_ends_done {
             self.hand_ends_done = at
           }
           // (worked out once all that goes then is at rest: a later end still to come does it then)
-          if self.hand_ends.iter().any(fn(e) { e > at }) {
+          if rem_max > at {
             return
           }
           self.hand_owed = true
@@ -20200,13 +20230,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
 /// ui's tester_focus_off.mbt), never an app's: what is built or done reads no motion's state (the app's AGENTS.md:
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
-  let mut end = -1.0
-  for e in self.hand_ends {
-    if e > end {
-      end = e
-    }
-  }
-  end
+  self.hand_ends_max()
 }
 
 ///|
