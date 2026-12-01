@@ -18,7 +18,7 @@ import {
 import { deviceVerifyCode, pairs, signerKnown } from "../src/views/lock.ts";
 import { serveTrusted, tryOne, trying } from "../src/views/pair.ts";
 import {
-  pairBoxCerts, personalLockOf, previewHandoverVaults, vaultAsks, vaultCome, vaultsView,
+  pairBoxCerts, previewHandoverVaults, vaultAsks, vaultCome, vaultsView,
 } from "../src/views/vault.ts";
 import { account, call, subscribe } from "./helpers.ts";
 import { ME, PHONE, genesis, grant, pipe, rig, withoutMesh } from "./lock-rig.ts";
@@ -469,38 +469,6 @@ test("non-safe-mode workspace vault creation ignores and prunes out-of-workspace
   const stored = alice.core.inner.data.record("vault", "ws") as { memberChains?: Record<string, unknown>; memberRoles?: Record<string, unknown> };
   assert.equal(stored.memberChains?.outsider, undefined, "stale out-of-workspace memberChain should be pruned");
   assert.equal(stored.memberRoles?.outsider, undefined, "stale out-of-workspace memberRole should be pruned");
-});
-
-// A teammate whose stations keep two chains told apart by nothing signed (GET /vault/boxes gives both, a list of
-// chains: station/src/cloud/vault-lock.ts `personalVaultChains`): only the device on both is let in, the one on a
-// chain alone not, whichever came first; this device's own chains given as several, a refusal says what to do.
-test("non-safe-mode: a teammate's two chains told apart by nothing: only the device on both counts; own chains several, kept for the refusal's words", async () => {
-  const aliceSeed = fill(111), bobSeed = fill(112), otherSeed = fill(113);
-  const aliceDev = "a2".repeat(32), bobDev = "b2".repeat(32), otherDev = "b3".repeat(32);
-  const aliceKey = edKey(aliceSeed), bobKey = edKey(bobSeed), otherKey = edKey(otherSeed);
-  const aliceChain = makePersonalChain("alice", { devId: aliceDev, personalSeed: fill(114), signKeyId: aliceKey.id, label: "Alice Mac" });
-  const bobA = makePersonalChain("bob", { devId: bobDev, personalSeed: fill(115), signKeyId: bobKey.id, label: "Bob Mac" });
-  const bobB = makePersonalChain("bob", { devId: bobDev, personalSeed: fill(116), signKeyId: bobKey.id, label: "Bob Mac" });
-  const bobC = makePersonalChain("bob", { devId: otherDev, personalSeed: fill(117), signKeyId: otherKey.id, label: "Bob Phone" });
-  const wsMembers = [
-    { sub: "alice", email: "alice@example.com", name: "Alice Chen", role: "owner" },
-    { sub: "bob", email: "bob@example.com", name: "Bob Lin", role: "member" },
-  ];
-  for (const bob of [[bobA, bobB], [bobB, bobA], [bobA, bobC]]) {
-    const st = sharedStation({ safeMode: false, roles: { alice: "owner", bob: "member" }, chains: { alice: [aliceChain, aliceChain] as never, bob: bob as never } });
-    const alice = await makeMemberDevice({
-      sub: "alice", email: "alice@example.com", devId: aliceDev, deviceName: "Alice Mac",
-      signerSeed: aliceSeed, personalSeed: fill(114), st, wsMembers, safeMode: false, personalChain: aliceChain,
-    });
-    await alice.sync();
-    const lock = personalLockOf(alice.core.inner, "ws");
-    assert.ok(!(lock instanceof Error));
-    const bobs = [...lock.devices.values()].filter((d) => d.sub === "bob").map((d) => d.id);
-    assert.deepEqual(bobs, bob.includes(bobC) ? [] : [bobDev], "only a device on every chain of bob's");
-    const stored = alice.core.inner.data.record("vault", "ws") as { ownSeveral?: boolean; memberAlso?: Record<string, unknown[]> };
-    assert.equal(stored.memberAlso?.bob?.length, 1);
-    assert.equal(stored.ownSeveral, true);
-  }
 });
 
 test("pairing flow: LockPair.thisDeviceCode === LockPairing.deviceCode, build, willSign, and handoverVaults match actual handover", async () => {

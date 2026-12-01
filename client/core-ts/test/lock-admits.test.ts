@@ -758,6 +758,21 @@ test("a web page where the chain moved: its person's devices named by the statio
   }
 });
 
+// A web page left out where the chain moved, a station's refusal naming whom to ask (`left`): never dialled from the web,
+// which has no key to keep the workspace's credential back till the code; it asks only its person's apps the chain it
+// holds names, and none such, its page says to approve it from their app (views/lock.ts `needsAppIn`) and asks nobody.
+test("a web page left out where the chain moved: the devices the stations' refusal names are not dialled; nobody of theirs on the chain held, approve it from their app", async () => {
+  const w = await asking("on");
+  (w.inner.host as { appKeys?: boolean }).appKeys = false;
+  const waiting = waitingIn(w.inner, ME);
+  assert.ok(!(waiting.approvers.get("ws") ?? []).includes(w.ALICE_APP), "the refusal's list not dialled");
+  assert.deepEqual(waiting.needsApp, ["ws"], "nobody of theirs on the chain held: approve it from their app");
+  const { error } = await w.pair();
+  assert.equal(error?.code, "lock_needs_app");
+  assert.deepEqual(w.dialled, [], "nobody dialled");
+  assert.equal(lockView(w.inner, "ws").me.needsAppText, t("core-misc.lock.needsApp"));
+});
+
 test("the new device already on its person's log: no log begun, nobody asked, its hello carries that log", async () => {
   const w = await asking("on");
   const before = w.asked();

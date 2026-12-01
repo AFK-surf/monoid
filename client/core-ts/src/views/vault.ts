@@ -398,12 +398,6 @@ type Held = {
   /// Non-safe-mode teammates' personal chains returned by `GET /vault/boxes` (folded & verified locally in
   /// `personalLockOf`; never replaces this person's own pinned personal lock).
   memberChains?: Record<string, Entry[]>;
-  /// Of a teammate whose stations keep several personal chains told apart by nothing signed (`mergeMemberChains`):
-  /// the others beside `memberChains`' one; only the devices on all of them count (`personalChecked`).
-  memberAlso?: Record<string, Entry[][]>;
-  /// This device's person's own chains as the stations give them are several told apart by nothing signed: a device
-  /// not on all of them is refused there, and the refusal says what to do (`trustRefused`).
-  ownSeveral?: boolean;
   /// Non-safe-mode workspace member roles returned by `GET /vault/boxes`.
   memberRoles?: Record<string, string>;
   /// Cross-workspace personal secret uses recorded on each station of this workspace (by station id).
@@ -540,11 +534,6 @@ const fail = (code: string, message: string) => Effect.fail(new CoreError(code, 
 const isLockTrustRefusal = (e: CoreError): boolean =>
   e.code === "lock_unconfirmed" || e.code === "vault_not_device" || e.code === "vault_invalid";
 
-/// What a station's refusal of this device under the lock it goes by says: where its stations keep several chains of
-/// this device's person's told apart by nothing signed (`ownSeveral`), that only a device on all of them counts there
-/// until one says which the others moved to, and what to do; else `key`'s words.
-const trustRefused = (inner: Inner, ws: string, key: string): string => (held(inner, ws).ownSeveral === true ? t("core-misc.vault.heldBack") : t(key));
-
 /// A station write failure that means the station cannot back up this version now (offline, no link, 5xx, handing over,
 /// old station 404, or lock not pinned there yet), as opposed to a protocol conflict (`vault_conflict`) or rules refusal
 /// (`vault_invalid`, `vault_not_owner`, etc.): the device keeps what it signed locally and spreads it once a station can.
@@ -677,7 +666,7 @@ function activeVaultSubs(h: Held): Set<string> {
 /// `memberRoles` and overlays authoritative cloud workspace `members` roles; never includes `sub`'s own chain.
 /// When cloud workspace members are loaded, excludes cached chains/roles from other workspaces unless referenced by an
 /// active vault already held here.
-function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: Record<string, readonly Entry[]>; memberRoles: Record<string, string>; memberAlso: Record<string, readonly (readonly Entry[])[]> } {
+function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: Record<string, readonly Entry[]>; memberRoles: Record<string, string> } {
   const h = held(inner, ws);
   const cloudSubs = cloudMemberSubs(inner, ws);
   const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
@@ -695,9 +684,7 @@ function personalExtras(inner: Inner, ws: string, sub: string): { memberChains: 
   for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
     if (mSub !== sub && Array.isArray(mChain) && mChain.length > 0 && allowed(mSub)) memberChains[mSub] = mChain;
   }
-  const memberAlso: Record<string, readonly (readonly Entry[])[]> = {};
-  for (const [mSub, also] of Object.entries(h.memberAlso ?? {})) if (memberChains[mSub] !== undefined && Array.isArray(also) && also.length > 0) memberAlso[mSub] = also;
-  return { memberChains, memberRoles, memberAlso };
+  return { memberChains, memberRoles };
 }
 
 /// The lock a workspace's vault goes by where it is not in safe mode, as its stations make it (station/src/cloud/
@@ -723,7 +710,7 @@ function lockUnread(inner: Inner, ws: string): boolean {
   const personal = inner.adb.personal();
   return sub !== null && typeof personal.loaded === "function" && typeof personal.whenLoaded === "function" && !personal.loaded(sub);
 }
-export function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
+function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
   const sub = inner.workspaces.owner(ws);
   if (sub === null) return new CoreError("vault_no_account", t("core-misc.vault.notTrusted"));
   const personal = inner.adb.personal();
@@ -732,8 +719,9 @@ export function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
   if (standing === "outside" || standing === "replaced") return new CoreError("vault_personal_outside", t("core-misc.vault.notTrusted"));
   const entries = personal.pinnedOf(sub);
   const last = entries[entries.length - 1];
-  const { memberChains, memberRoles, memberAlso } = personalExtras(inner, ws, sub);
-  const chainSig = Object.keys(memberChains).sort().flatMap((k) => [memberChains[k]!, ...(memberAlso[k] ?? [])].map((ch) => {
+  const { memberChains, memberRoles } = personalExtras(inner, ws, sub);
+  const chainSig = Object.keys(memberChains).sort().map((k) => {
+    const ch = memberChains[k]!;
     const tail = ch[ch.length - 1];
     let h = "bad";
     if (isObject(tail)) {
@@ -744,113 +732,83 @@ export function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
       }
     }
     return `${k}:${ch.length}:${h}`;
-  })).join(",");
+  }).join(",");
   const roleSig = Object.keys(memberRoles).sort().map((k) => `${k}:${memberRoles[k]!}`).join(",");
   const at = `${standing}/${sub}/${entries.length}/${last === undefined ? "" : entryHash(last)}|${chainSig}|${roleSig}`;
   let of = personalLocks.get(inner);
   if (of === undefined) personalLocks.set(inner, (of = new Map()));
   const had = of.get(ws);
   if (had?.at === at) return had.lock;
-  const lock = personalChecked(ws, sub, entries, memberChains, memberRoles, memberAlso);
+  const lock = personalChecked(ws, sub, entries, memberChains, memberRoles);
   of.set(ws, { at, lock });
   return lock;
 }
 
-type FoldedDevice = { id: string; sign_key?: string; sign_keys?: string[] };
-
-/// The devices let in of several chains of one person's (`mergeMemberChains`): one chain's all; of several, those on
-/// every one of them with the signing keys every one says for them (station/src/cloud/vault-lock.ts `shared`).
-export function sharedDevices(chains: readonly FoldedDevice[][]): FoldedDevice[] {
-  if (chains.length === 1) return chains[0]!;
-  const keysOf = (d: FoldedDevice) => [...(d.sign_keys ?? []), ...(typeof d.sign_key === "string" ? [d.sign_key] : [])];
-  return (chains[0] ?? []).flatMap((d) => {
-    const keys = chains.slice(1).reduce((ks, c) => {
-      const o = c.find((x) => x.id === d.id);
-      return o === undefined ? [] : ks.filter((k) => keysOf(o).includes(k));
-    }, keysOf(d));
-    return keys.length === 0 ? [] : [{ id: d.id, ...(typeof d.sign_key === "string" && keys.includes(d.sign_key) ? { sign_key: d.sign_key } : {}), sign_keys: (d.sign_keys ?? []).filter((k) => keys.includes(k)) }];
-  });
-}
-
-/// The chains of a teammate's (`sub`) the core goes by, of those held (`existing`) and those a station gives now
-/// (`incoming`; several where it keeps several told apart by nothing, station/src/cloud/vault-lock.ts
-/// `personalVaultChains`), outside security mode: those of one genesis merged by the rules' fork choice (`keep`); of
-/// several geneses, the same rule as the station's `chosen`: those any active vault owned by `sub` is signed by, of
-/// them those any valid `BoxCert` checks against (where some do), never by the order they came in nor by a time a
-/// signer wrote (issue #9639). Several left, all of them, the smallest genesis hash first: only the devices on every
-/// one count (`personalChecked`'s `memberAlso`). Null where none holds.
-export function mergeMemberChains(
-  existing: readonly (readonly Entry[])[],
-  incoming: readonly (readonly Entry[])[],
+/// Merges a teammate's personal lock chain `incoming` into `existing` (outside security mode):
+/// - Same genesis: applies the exact rules fork choice (`rules.person_chain_js` via `lock-keep.ts` `keep` +
+///   `personRules`, one vote per device with `device.remove` semantics) so a revoked device's longer fork can NEVER
+///   override the removal branch.
+/// - Different genesis (e.g. teammate reopened their personal lock): mirrors `station/src/cloud/vault-lock.ts`
+///   `chosen` (active vault owned by `sub` -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash).
+function mergeMemberChain(
+  existing: readonly Entry[] | undefined,
+  incoming: readonly Entry[],
   sub: string,
   ws: string,
   vaults: Record<string, Vault>,
   boxes: readonly BoxCert[],
-): Entry[][] | null {
-  const byRoot = new Map<string, Entry[]>();
-  for (const c of [...existing, ...incoming]) {
-    if (c.length === 0) continue;
-    try {
-      if ("error" in (timed("vault.personal", () => rules.person_fold_js(c, sub, personCrypto)) as J)) continue;
-      const root = entryHash(c[0]!);
-      const had = byRoot.get(root);
-      byRoot.set(root, had === undefined ? [...c] : keep({ entries: had, aside: [] }, c, personRules(sub, root)).kept.entries);
-    } catch {
-      // (a chain that does not hold counts for nothing)
+): Entry[] | null {
+  if (incoming.length === 0) return null;
+  try {
+    const incOut = timed("vault.personal", () => rules.person_fold_js(incoming, sub, personCrypto)) as J;
+    if ("error" in incOut) return null;
+    if (!existing || existing.length === 0) return [...incoming];
+    const curOut = timed("vault.personal", () => rules.person_fold_js(existing, sub, personCrypto)) as J;
+    if ("error" in curOut) return [...incoming];
+    const curRoot = entryHash(existing[0]!);
+    const incRoot = entryHash(incoming[0]!);
+    if (curRoot === incRoot) {
+      const merged = keep({ entries: [...existing], aside: [] }, incoming, personRules(sub, curRoot));
+      return merged.kept.entries;
     }
-  }
-  if (byRoot.size === 0) return null;
-  const logs = [...byRoot].map(([root, chain]) => {
-    const out = timed("vault.personal", () => rules.person_fold_js(chain, sub, personCrypto)) as J;
-    return { root, chain, devices: Array.isArray(out.devices) ? (out.devices as FoldedDevice[]) : [] };
-  });
-  const hasKey = (devs: FoldedDevice[], key: string | undefined) =>
-    typeof key === "string" && devs.some((d) => d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key)));
-  const owned = Object.values(vaults).filter((v) => v.owner === sub && !v.deleted);
-  const signed = logs.filter((l) => owned.some((v) => hasKey(l.devices, v.sig?.key)));
-  const pool = signed.length > 0 ? signed : logs;
-  const lockFor = (devs: FoldedDevice[]): Checked => {
-    const dMap = new Map<string, LockDevice>();
-    const sMap = new Map<string, string[]>();
-    for (const d of devs) {
-      dMap.set(d.id, { id: d.id, sub, kind: "app" as const, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), own: true });
-      sMap.set(d.id, Array.isArray(d.sign_keys) ? d.sign_keys : []);
+    const devicesOf = (out: J) => (Array.isArray(out.devices) ? (out.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) : []);
+    const curDevs = devicesOf(curOut);
+    const incDevs = devicesOf(incOut);
+    const matchesKey = (devs: { sign_key?: string; sign_keys?: string[] }[], key: string | undefined) =>
+      typeof key === "string" && devs.some((d) => d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key)));
+    for (const v of Object.values(vaults)) {
+      if (v.owner !== sub || v.deleted) continue;
+      const curHit = matchesKey(curDevs, v.sig?.key);
+      const incHit = matchesKey(incDevs, v.sig?.key);
+      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
     }
-    return { ws, head: "", genesis: "", members: new Map([[sub, "member"]]), devices: dMap, passkeys: new Map(), signed: new Set([sub]), signKeys: sMap, origins: [], rp_id: "", disabled: false, cloudKeys: null };
-  };
-  const certed = pool.filter((l) => {
-    const lock = lockFor(l.devices);
-    return boxes.some((cert) => lock.devices.has(cert.device) && rules.cert_ok_js(lock, cert, false, rulesCrypto) === null);
-  });
-  return (certed.length > 0 ? certed : pool).sort((a, b) => (a.root < b.root ? -1 : a.root > b.root ? 1 : 0)).map((l) => l.chain);
-}
-
-/// What `GET /vault/boxes` says of one person's chains: one chain, or several (a list of chains, `mergeMemberChains`).
-export const chainsOf = (said: unknown): Entry[][] =>
-  !Array.isArray(said) || said.length === 0 ? [] : Array.isArray(said[0]) ? (said as unknown[]).filter((c): c is Entry[] => Array.isArray(c) && c.length > 0) : [said as Entry[]];
-
-/// Teammates' chains a station gave now (`incoming`, `chainsOf`) taken into `h` with those held, of those still
-/// `allowed` here (`mergeMemberChains`): the first of what is left in `memberChains`, any others in `memberAlso`.
-function takeMemberChains(h: Held, ws: string, incoming: Record<string, Entry[][]>, allowed: (sub: string) => boolean, boxes: readonly BoxCert[]): void {
-  const allBoxes = [...Object.values(h.boxes), ...boxes];
-  const chains: Record<string, Entry[]> = {};
-  const also: Record<string, Entry[][]> = {};
-  for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
-    if (!allowed(mSub)) continue;
-    chains[mSub] = mChain;
-    if ((h.memberAlso?.[mSub]?.length ?? 0) > 0) also[mSub] = h.memberAlso![mSub]!;
+    const lockFor = (devs: { id: string; sign_key?: string; sign_keys?: string[] }[]): Checked => {
+      const dMap = new Map<string, LockDevice>();
+      const sMap = new Map<string, string[]>();
+      for (const d of devs) {
+        dMap.set(d.id, { id: d.id, sub, kind: "app" as const, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), own: true });
+        sMap.set(d.id, Array.isArray(d.sign_keys) ? d.sign_keys : []);
+      }
+      return {
+        ws, head: "", genesis: "", members: new Map([[sub, "member"]]), devices: dMap, passkeys: new Map(),
+        signed: new Set([sub]), signKeys: sMap, origins: [], rp_id: "", disabled: false, cloudKeys: null,
+      };
+    };
+    const curLock = lockFor(curDevs);
+    const incLock = lockFor(incDevs);
+    const sortedBoxes = [...boxes].sort((a, b) => b.at - a.at);
+    for (const cert of sortedBoxes) {
+      const curHit = curLock.devices.has(cert.device) && rules.cert_ok_js(curLock, cert, false, rulesCrypto) === null;
+      const incHit = incLock.devices.has(cert.device) && rules.cert_ok_js(incLock, cert, false, rulesCrypto) === null;
+      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
+    }
+    const curAt = typeof existing[existing.length - 1]?.at === "number" ? existing[existing.length - 1]!.at : 0;
+    const incAt = typeof incoming[incoming.length - 1]?.at === "number" ? incoming[incoming.length - 1]!.at : 0;
+    if (incAt !== curAt) return incAt > curAt ? [...incoming] : [...existing];
+    return incRoot > curRoot ? [...incoming] : [...existing];
+  } catch {
+    return null;
   }
-  for (const [mSub, mChains] of Object.entries(incoming)) {
-    if (!allowed(mSub)) continue;
-    const chosen = mergeMemberChains(chains[mSub] === undefined ? [] : [chains[mSub]!, ...(also[mSub] ?? [])], mChains, mSub, ws, h.vaults, allBoxes);
-    if (chosen === null) continue;
-    chains[mSub] = chosen[0]!;
-    if (chosen.length > 1) also[mSub] = chosen.slice(1);
-    else delete also[mSub];
-  }
-  h.memberChains = chains;
-  if (Object.keys(also).length > 0) h.memberAlso = also;
-  else delete h.memberAlso;
 }
 
 /// `sub`'s own lock of `entries` (none: one naming no device) merged with verified teammates' personal chains and
@@ -861,7 +819,6 @@ function personalChecked(
   entries: readonly Entry[],
   memberChains?: Record<string, readonly Entry[]>,
   memberRoles?: Record<string, string>,
-  memberAlso?: Record<string, readonly (readonly Entry[])[]>,
 ): Checked | CoreError {
   const ownRole = memberRoles?.[sub] ?? "owner";
   const members = new Map<string, string>([[sub, ownRole]]);
@@ -892,10 +849,7 @@ function personalChecked(
       try {
         const mout = timed("vault.personal", () => rules.person_fold_js(mChain, mSub, personCrypto)) as J;
         if (!("error" in mout) && Array.isArray(mout.devices)) {
-          // (several chains told apart by nothing signed: only the devices on every one of them, `sharedDevices`)
-          const also = (memberAlso?.[mSub] ?? []).map((c) => timed("vault.personal", () => rules.person_fold_js(c, mSub, personCrypto)) as J);
-          const ds = sharedDevices([mout, ...also].map((o) => ("error" in o || !Array.isArray(o.devices) ? [] : (o.devices as FoldedDevice[]))));
-          for (const d of ds) {
+          for (const d of mout.devices as { id: string; sign_key?: string; sign_keys?: string[] }[]) {
             if (typeof d?.id !== "string" || devices.has(d.id)) continue;
             devices.set(d.id, { id: d.id, sub: mSub, kind: "app" as const, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), own: true });
             signKeys.set(d.id, Array.isArray(d.sign_keys) ? d.sign_keys : []);
@@ -1107,7 +1061,7 @@ function prefixTook(inner: Inner, ws: string, v: Vault, entries: readonly Entry[
     waitingChecks.count++;
     try {
       const prefix = own && sub !== null
-        ? personalChecked(ws, sub, entries.slice(0, n), extras!.memberChains, extras!.memberRoles, extras!.memberAlso)
+        ? personalChecked(ws, sub, entries.slice(0, n), extras!.memberChains, extras!.memberRoles)
         : checkLock(entries.slice(0, n) as Entry[], nowS(inner));
       if (!(prefix instanceof CoreError) && !prefix.disabled && trusted(prefix, v)) was = prefix;
     } catch {
@@ -1493,9 +1447,8 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     let boxes: BoxCert[] = [];
     let keyAsks: KeyAsk[] = [];
     let joinsRes: { joins: JoinAsk[]; dismisses: JoinDismiss[]; nextDismissCursor?: { vault: string; sub: string } } | null = null;
-    const incomingChains: Record<string, Entry[][]> = {};
+    const incomingChains: Record<string, Entry[]> = {};
     const incomingRoles: Record<string, string> = {};
-    let ownSeveral = held(inner, ws).ownSeveral === true;
     if (vaults._tag === "Failure") {
       const e = vaults.failure;
       if (e.status !== undefined && e.status >= 400 && e.status < 500) change(inner, ws, (h) => {
@@ -1515,9 +1468,8 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
       const rawChains = get(boxesRes, "chains");
       if (isObject(rawChains)) {
         for (const [mSub, mChain] of Object.entries(rawChains as Record<string, unknown>)) {
-          if (mSub !== ownerSub && chainsOf(mChain).length > 0) incomingChains[mSub] = chainsOf(mChain);
+          if (mSub !== ownerSub && Array.isArray(mChain) && mChain.length > 0) incomingChains[mSub] = mChain as Entry[];
         }
-        ownSeveral = ownerSub !== null && chainsOf((rawChains as Record<string, unknown>)[ownerSub]).length > 1;
       }
       const rawRoles = get(boxesRes, "roles");
       if (isObject(rawRoles)) {
@@ -1531,13 +1483,23 @@ function readStationChecked(inner: Inner, address: string, opts?: { force?: bool
     // Merge teammates' personal chains and roles before computing `fit`, so their BoxCerts and workspace vaults are
     // verified on the very first station read. Prune cached entries outside this workspace when cloud members are known.
     const cloudSubs = cloudMemberSubs(inner, ws);
-    if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null || ownSeveral !== (held(inner, ws).ownSeveral === true)) {
+    if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
       change(inner, ws, (h) => {
         const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
         const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
-        if (ownSeveral) h.ownSeveral = true;
-        else delete h.ownSeveral;
-        if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) takeMemberChains(h, ws, incomingChains, allowed, boxes);
+        if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
+          const allBoxes = [...Object.values(h.boxes), ...boxes];
+          const nextChains: Record<string, Entry[]> = {};
+          for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
+            if (allowed(mSub)) nextChains[mSub] = mChain;
+          }
+          for (const [mSub, mChain] of Object.entries(incomingChains)) {
+            if (!allowed(mSub)) continue;
+            const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, allBoxes);
+            if (chosen !== null) nextChains[mSub] = chosen;
+          }
+          h.memberChains = nextChains;
+        }
         if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
           const nextRoles: Record<string, string> = {};
           for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
@@ -1796,15 +1758,13 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
       if (boxesRes !== null && cap.isValid()) {
         refreshedBoxes = arr(get(boxesRes, "boxes")) as BoxCert[];
         const ownerSub = inner.workspaces.owner(ws);
-        const incomingChains: Record<string, Entry[][]> = {};
+        const incomingChains: Record<string, Entry[]> = {};
         const incomingRoles: Record<string, string> = {};
-        let ownSeveral = held(inner, ws).ownSeveral === true;
         const rawChains = get(boxesRes, "chains");
         if (isObject(rawChains)) {
           for (const [mSub, mChain] of Object.entries(rawChains as Record<string, unknown>)) {
-            if (mSub !== ownerSub && chainsOf(mChain).length > 0) incomingChains[mSub] = chainsOf(mChain);
+            if (mSub !== ownerSub && Array.isArray(mChain) && mChain.length > 0) incomingChains[mSub] = mChain as Entry[];
           }
-          ownSeveral = ownerSub !== null && chainsOf((rawChains as Record<string, unknown>)[ownerSub]).length > 1;
         }
         const rawRoles = get(boxesRes, "roles");
         if (isObject(rawRoles)) {
@@ -1813,14 +1773,24 @@ function readJoins(inner: Inner, address: string): Effect.Effect<void> {
           }
         }
         const cloudSubs = cloudMemberSubs(inner, ws);
-        if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null || ownSeveral !== (held(inner, ws).ownSeveral === true)) {
+        if (Object.keys(incomingChains).length > 0 || Object.keys(incomingRoles).length > 0 || cloudSubs !== null) {
           cap.commit(() => {
             change(inner, ws, (h) => {
               const vaultSubs = cloudSubs === null ? null : activeVaultSubs(h);
               const allowed = (mSub: string) => cloudSubs === null || cloudSubs.has(mSub) || vaultSubs!.has(mSub);
-              if (ownSeveral) h.ownSeveral = true;
-              else delete h.ownSeveral;
-              if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) takeMemberChains(h, ws, incomingChains, allowed, refreshedBoxes);
+              if (Object.keys(incomingChains).length > 0 || (cloudSubs !== null && h.memberChains !== undefined)) {
+                const allBoxes = [...Object.values(h.boxes), ...refreshedBoxes];
+                const nextChains: Record<string, Entry[]> = {};
+                for (const [mSub, mChain] of Object.entries(h.memberChains ?? {})) {
+                  if (allowed(mSub)) nextChains[mSub] = mChain;
+                }
+                for (const [mSub, mChain] of Object.entries(incomingChains)) {
+                  if (!allowed(mSub)) continue;
+                  const chosen = mergeMemberChain(nextChains[mSub], mChain, mSub, ws, h.vaults, allBoxes);
+                  if (chosen !== null) nextChains[mSub] = chosen;
+                }
+                h.memberChains = nextChains;
+              }
               if (Object.keys(incomingRoles).length > 0 || (cloudSubs !== null && h.memberRoles !== undefined)) {
                 const nextRoles: Record<string, string> = {};
                 for (const [mSub, mRole] of Object.entries(h.memberRoles ?? {})) {
@@ -3176,8 +3146,8 @@ export function handoverForApproved(
       const chain = !safeMode(inner, ws) && ownerSub !== null ? opts.chains?.[ownerSub] : undefined;
       const lock = chain && chain.length > 0
         ? (() => {
-            const { memberChains, memberRoles, memberAlso } = personalExtras(inner, ws, ownerSub!);
-            return personalChecked(ws, ownerSub!, chain, memberChains, memberRoles, memberAlso);
+            const { memberChains, memberRoles } = personalExtras(inner, ws, ownerSub!);
+            return personalChecked(ws, ownerSub!, chain, memberChains, memberRoles);
           })()
         : lockOf(inner, ws);
       if (lock instanceof CoreError) continue;
@@ -6279,7 +6249,7 @@ export class Vaults {
         // A station that answered and turned the ask down (this device is not on the lock it goes by, or the ask does
         // not hold under it) is not one that is offline: say what the person can do about it.
         if (errs.some(isLockTrustRefusal)) {
-          return yield* fail("vault_ask_refused", trustRefused(inner, self.ws, "core-misc.vault.askRefused"));
+          return yield* fail("vault_ask_refused", t("core-misc.vault.askRefused"));
         }
         const forbidden = errs.find((e) => e.status === 403);
         if (forbidden !== undefined) return yield* Effect.fail(forbidden);
@@ -6699,7 +6669,7 @@ export class Vaults {
           return yield* fail("vault_unknown", t("core-misc.vault.unknown"));
         }
         if (errs.some(isLockTrustRefusal)) {
-          return yield* fail("vault_ask_refused", trustRefused(inner, self.ws, "core-misc.vault.joinRefused"));
+          return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
         }
         const forbidden = errs.find((e) => e.status === 403);
         if (forbidden !== undefined) return yield* Effect.fail(forbidden);
@@ -6773,7 +6743,7 @@ export class Vaults {
           return yield* fail("vault_station_old", t("core-misc.vault.joinStationOld"));
         }
         if (errs.some(isLockTrustRefusal)) {
-          return yield* fail("vault_ask_refused", trustRefused(inner, self.ws, "core-misc.vault.joinRefused"));
+          return yield* fail("vault_ask_refused", t("core-misc.vault.joinRefused"));
         }
         const forbidden = errs.find((e) => e.status === 403);
         if (forbidden !== undefined) return yield* Effect.fail(forbidden);

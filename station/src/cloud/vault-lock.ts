@@ -82,32 +82,22 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
   };
 }
 
-/// Which of `sub`'s logs are theirs here, never by the order they or the vaults are kept in nor by a time a signer
-/// wrote: those any own vault of theirs is signed by (a signer may be on several, a device that joined a second lock:
-/// issue #9639); of those (or all, where none is), those any of their box certificates checks against (where some do).
-/// Several left are told apart by nothing signed: until a signed word says which one the others moved to, only the
-/// devices on every one of them are let in (`shared`, `makeLock`), the smallest genesis hash said, and `GET
-/// /vault/boxes` gives them all (`personalVaultChains`; the core's `mergeMemberChains` goes by the same rule).
-function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded[] {
-  const signers = (vaults ?? []).filter((v) => v.owner === sub && !v.deleted).map((v) => v.sig?.key);
-  const signed = logs.filter((l) => l.devices.some((d) => signers.some((key) => d.sign_keys.includes(key) || d.sign_key === key)));
-  const pool = signed.length > 0 ? signed : logs;
-  const certed = pool.filter((l) => (boxes ?? []).some((cert) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert)));
-  return [...(certed.length > 0 ? certed : pool)].sort((a, b) => (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0));
-}
-
-/// The devices let in of a person's logs left (`chosen`): one log's all; of several, those on every one of them with
-/// the signing keys every one says for them (the device that joined a second lock), none another log alone names.
-function shared(fs: Folded[]): Folded["devices"] {
-  if (fs.length === 1) return fs[0]!.devices;
-  const keysOf = (d: Folded["devices"][number]) => [...d.sign_keys, ...(d.sign_key !== undefined ? [d.sign_key] : [])];
-  return fs[0]!.devices.flatMap((d) => {
-    const keys = fs.slice(1).reduce((ks, f) => {
-      const o = f.devices.find((x) => x.id === d.id);
-      return o === undefined ? [] : ks.filter((k) => keysOf(o).includes(k));
-    }, keysOf(d));
-    return keys.length === 0 ? [] : [{ id: d.id, label: d.label, ...(d.sign_key !== undefined && keys.includes(d.sign_key) ? { sign_key: d.sign_key } : {}), sign_keys: d.sign_keys.filter((k) => keys.includes(k)) }];
-  });
+/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by, else the one their newest box
+/// certificate checks against, else the newest.
+function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
+  if (logs.length === 1) return logs[0]!;
+  for (const v of vaults ?? []) {
+    if (v.owner !== sub || v.deleted) continue;
+    const key = v.sig?.key;
+    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    if (by !== undefined) return by;
+  }
+  const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
+  for (const cert of certs) {
+    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+    if (by !== undefined) return by;
+  }
+  return [...logs].sort((a, b) => a.at - b.at).at(-1)!;
 }
 
 function selectLogs(
@@ -115,7 +105,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded[]> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -144,20 +134,18 @@ function selectLogs(
   // (read only where they say something: a person with more than one log)
   const several = [...logs.values()].some((l) => l.length > 1);
   const boxes = held === undefined || !several ? null : held.boxes(ws);
-  const picked = new Map<string, Folded[]>();
+  const picked = new Map<string, Folded>();
   for (const [sub, of] of logs) {
     picked.set(sub, chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false)));
   }
   return { vaults, picked };
 }
 
-/// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode);
-/// where several are left (`chosen`), all of them, a list of chains, smallest genesis first: the core lets in the
-/// devices on every one (`shared`), and a core of before, reading no chain in it, none of that person's.
+/// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
 export function personalVaultChains(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[]> {
   const { picked } = selectLogs(ws, from, held);
   const out: Record<string, unknown[]> = {};
-  for (const [sub, fs] of picked) out[sub] = fs.length === 1 ? fs[0]!.chain : fs.map((f) => f.chain);
+  for (const [sub, f] of picked) out[sub] = f.chain;
   return out;
 }
 
@@ -181,10 +169,10 @@ function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockSta
   const devices = new Map<string, Device>();
   const signKeys = new Map<string, string[]>();
   const persons = new Map<string, string>();
-  for (const [sub, fs] of picked) {
+  for (const [sub, f] of picked) {
     name(sub);
-    persons.set(sub, fs[0]!.genesis);
-    for (const d of shared(fs)) {
+    persons.set(sub, f.genesis);
+    for (const d of f.devices) {
       const had = devices.get(d.id);
       const sameSub = had?.sub === sub;
       const prev = sameSub ? (signKeys.get(d.id) ?? []) : [];

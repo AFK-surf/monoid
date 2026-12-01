@@ -83,19 +83,13 @@ test("a workspace not in security mode: its vault's lock is its members' own, of
   assert.equal(after.devices.get(bob.base.hex)?.sub, "bob");
 });
 
-test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against; nothing telling them apart, only devices on both: a log brought later takes neither by itself", () => {
+test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against, then the newest: a log brought later takes neither", () => {
   const first = person("alice", 1000);
   const later = { ...person("alice", 2000) };
   const s = sources([first, later], { alice: "alice@x.com" });
   const devicesOf = (l: ReturnType<typeof personalVaultLock>) => [...l.devices.keys()];
-  // Neither said by anything of the vault's: neither theirs until a signed word says which, never the newer by a time
-  // its signer wrote, so only a device on both is let in (none here); GET /vault/boxes gives both, smallest genesis
-  // first, for the core to let in the same.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), []);
-  assert.equal(personalVaultLock({}, WS, s).persons.get("alice"), [first.genesis, later.genesis].sort()[0]);
-  assert.deepEqual(personalVaultChains(WS, s).alice, [first, later].sort((a, b) => (a.genesis < b.genesis ? -1 : 1)).map((p) => p.chain));
-  // Certificates of each log's device: neither narrows by the time its signer wrote, both stay.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert(5000), later.cert(1000)]))), []);
+  // Neither said by anything of the vault's: the newest.
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), [later.base.hex]);
   // Their box certificate, signed by the first log's device.
   assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), [first.base.hex]);
   // Their vault, signed by the first log's device's signer, over a certificate of the later one's.
@@ -808,32 +802,5 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     assert.match(h.secrets.deny(safeLock, "alice", safeHomeDeny, "alice@x.com")!, /one of their devices in the lock/);
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
-  }
-});
-
-// Issue #9639: the device whose signer signed the vault is on two logs of its person's (it joined the second, its entry
-// there signed by the phone that began it). Which log is theirs does not follow the order the station keeps them in:
-// of the logs the vault's signer is on, certificates checking against different ones tell them apart by nothing
-// (never by a time their signer wrote): until a signed word says which the desktop moved to, only it, on both, is let
-// in, the phone on its log alone refused.
-test("a vault's signer on two of its person's logs: only the device on both let in, whatever the certificates and whichever order they are kept in", () => {
-  const desk = person("alice", 1000);
-  const phone = person("alice", 1500);
-  // (the desktop put on the phone's log by the phone)
-  const add = { v: 1, ws: "person:alice", seq: 1, prev: entryHash(phone.chain[0]!), at: 2000, kind: "device", body: { key: desk.log.id, id: desk.base.hex, label: "desk", sign_key: desk.signer.id } } as Omit<Entry, "sig">;
-  const both = { ...phone, chain: [...phone.chain, { ...add, sig: { key: phone.log.id, alg: "Ed25519" as const, sig: phone.log.sign(lockBytes(entryHash(add as Entry))) } } as Entry] };
-  const vault: Vault = signed(
-    { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "个人", members: ["alice"], epoch: 0, keys: [{ cert: desk.cert(), wrapped: seal(desk.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000 },
-    TAG.vault, desk.signer,
-  );
-  const genesisOf = (l: ReturnType<typeof personalVaultLock>) => l.persons.get("alice");
-  for (const order of [[desk, both], [both, desk]]) {
-    const s = sources(order, { alice: "alice@x.com" });
-    for (const certs of [[desk.cert(3000), phone.cert(2500)], [desk.cert(1000), phone.cert(2500)], [desk.cert(3000)]]) {
-      const l = personalVaultLock({}, WS, s, held([vault], certs));
-      assert.equal(genesisOf(l), [desk.genesis, phone.genesis].sort()[0]);
-      assert.deepEqual([...l.devices.keys()], [desk.base.hex]);
-      assert.deepEqual(l.signKeys.get(desk.base.hex), [desk.signer.id]);
-    }
   }
 });
