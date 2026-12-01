@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [0c5d33f53](https://github.com/AFK-surf/monoid/commit/0c5d33f5301f2ffb505c2d5817c7f61a7ea6474b) fix(station): restore Codex title regeneration (#9 | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
-| [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
 | [0c5d33f53](https://github.com/AFK-surf/monoid/commit/0c5d33f5301f2ffb505c2d5817c7f61a7ea6474b) fix(station): restore Codex title regeneration (#9 | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.08 |
 | [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.03 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
 | [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.85 |
 | [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
-| [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
