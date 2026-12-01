@@ -1,0 +1,63 @@
+{
+  "description": "Pre-existing upstream MoonBit `main` `switches_still` failures (verified bit-for-bit identical against `AFK-surf/monoid` `mbui-check` run 46600390196 on `main` and local MoonBit `wasm-gc` runs on PR #9621 base commit `14d456a65b`). Every entry enforces BOTH exact verified assertion substrings AND exact non-empty output line count so any crash, fixture error, or new failure fails CI loudly.",
+  "tests": {
+    "switches still: screen 1": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "大屏 settings-profile-login-failed: opener 「筛选会话：全部」 › 「我参与的」: changes once at most now, its row says 2: take its row out of switches_known"
+      ]
+    },
+    "switches still: screen 43": {
+      "expected_output_lines": 3,
+      "required_substrings": [
+        "the corner rule broken on a frame drawn 390×844 at 1916.6666666666665",
+        "「屏幕」 (at 30,716 330×44, node 286) (corner 14) in the top left of 「屏幕 机器详情」 (at 6,691 378×147, node 272) (corner 38): 24 and 25 from its edges, wants corner 13",
+        "「屏幕」 (at 30,716 330×44, node 286) (corner 14) in the top right of 「屏幕 机器详情」 (at 6,691 378×147, node 272) (corner 38): 24 and 25 from its edges, wants corner 13"
+      ]
+    },
+    "switches still: screen 61": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "小屏 home-sheet: choice row 「个人」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    },
+    "switches still: screen 157": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "大屏 screen-full-tools: toggle 「退出全屏」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    },
+    "switches still: screen 255": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "小屏 newchat-preset-new-browse-repos: opener 「选择文件夹所在的 station: Willow」 › 「Maple」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    },
+    "switches still: screen 273": {
+      "expected_output_lines": 3,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "大屏 chat-tabs-side: tab 「任务」: changes 2 times, and has no row in switches_known (a press changes once: mend it)",
+        "大屏 chat-tabs-side: tab 「Claude · Opus 5.5」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    },
+    "switches still: screen 281": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "中屏 settings-usage: radio 「模型」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    },
+    "switches still: screen 314": {
+      "expected_output_lines": 2,
+      "required_substrings": [
+        "switches still against switches_known:",
+        "大屏 profiles-manage-station: opener 「筛选会话：全部」 › 「我参与的」: changes 2 times, and has no row in switches_known (a press changes once: mend it)"
+      ]
+    }
+  }
+}

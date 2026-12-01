@@ -16,9 +16,11 @@ on:
       - "libs/ui/src/effect/**"
       - "libs/ui/src/figure/**"
       - "libs/ui/src/flex/**"
+      - "libs/ui/src/font/**"
       - "libs/ui/src/glass/**"
       - "libs/ui/src/halt/**"
       - "libs/ui/src/headless/**"
+      - "libs/ui/src/host/**"
       - "libs/ui/src/hostapi/**"
       - "libs/ui/src/kit/**"
       - "libs/ui/src/motion/**"
@@ -27,10 +29,14 @@ on:
       - "libs/ui/src/pixels/**"
       - "libs/ui/src/player/**"
       - "libs/ui/src/runfs/**"
+      - "libs/ui/src/shape/**"
       - "libs/ui/src/signals/**"
+      - "libs/ui/src/skia/**"
+      - "libs/ui/src/svg/**"
       - "libs/ui/src/text/**"
       - "libs/ui/src/ui/**"
       - "libs/ui/src/view/**"
+      - "libs/ui/src/webpage/**"
       - "libs/ui/src/zip/**"
       - "apps/mbui/src/host/core_api.h"
       - "apps/mbui/src/core/**"
@@ -49,6 +55,8 @@ on:
       - "apps/mbui/src/sfrealsize/**"
       - "apps/mbui/src/sfapp_realsize/**"
       - "apps/mbui/src/sfscreens/**"
+      - "apps/mbui/src/sfstorybook/**"
+      - "apps/mbui/src/stillfail/**"
       - "apps/mbui/screens/text-mac.textrec"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
@@ -145,7 +153,9 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
+            python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py
           ) &
           PID_STATIC=$!
           (
@@ -254,7 +264,7 @@ jobs:
           restore-keys: |
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Pion workspace check (all 26 pkgs), pion/ui + core app tests & wasm32 builds
+      - name: Pion workspace check (all 28 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -264,7 +274,8 @@ jobs:
           cat "$RUNNER_TEMP/check_ui.json"
           cat "$RUNNER_TEMP/check_app.json"
           T1="$(date +%s)"
-          echo "Phase pionc check (26 pkgs): $((T1 - T0))s"
+          echo "Phase pionc check (28 pkgs): $((T1 - T0))s"
+          python3 pion/tools/mbt2pion-monoid/test_ci_run_sharded_tests.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           (
@@ -712,7 +723,7 @@ jobs:
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp link & runtime smoke (chat_images + screens/text-mac)
+      - name: Run sfapp smoke + stillfail (11) + sfstorybook (32, exact 3-item upstream-red sig gate)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -720,8 +731,12 @@ jobs:
           T0="$(date +%s)"
           "$PIONC" test --release --json --filter "picture coming pill" pion/app/packages/sfapp
           "$PIONC" test --release --json --filter "settings-home" pion/app/packages/sfapp
+          "$PIONC" test --release --json pion/app/packages/stillfail
+          python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+            --shard 1/1 \
+            --known-fail-file pion/tools/mbt2pion-monoid/sfstorybook_known_upstream_red.json
           T1="$(date +%s)"
-          echo "Phase sfapp smoke: $((T1 - T0))s"
+          echo "Phase sfapp smoke + stillfail + sfstorybook: $((T1 - T0))s"
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget

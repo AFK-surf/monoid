@@ -1,7 +1,8 @@
 # Full sharded Pion Wave 4C test sweep (sfreplay_flows 93, sfapp_realsize 60,
-# sfapp normal 3,724, sfapp corners 5, sfapp switches_still 320 with explicit
-# 8-item upstream-red allowlist). Runs daily on schedule and on workflow_dispatch
-# so heavy sweeps do not block PR push latency while ensuring zero silent regressions.
+# sfapp normal 3,719, sfapp contrast 1, sfapp corners 9, sfapp switches_still 320 with
+# exact-signature 8-item upstream-red verification). Runs daily on schedule and on
+# workflow_dispatch so heavy sweeps do not block PR push latency while ensuring zero
+# silent regressions.
 name: pion-app-nightly
 
 on:
@@ -274,7 +275,93 @@ jobs:
           python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}/8" \
             --exclude-file-substr switches_still \
-            --exclude-file-substr corners_wbtest
+            --exclude-file-substr corners_wbtest \
+            --exclude-file-substr contrast_wbtest
+
+  sfapp-contrast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PION_CACHE_MAX_MB: "1024"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
+            apps/mbui/e2e/traces
+            apps/mbui/screens
+
+      - name: Read pinned mbt2pion commit
+        id: pin
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "use_seed=$([ "$sha" = "$seed_sha" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore pinned Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Configure git auth & build pinned pionc (cache miss only)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
+          if [ "${{ steps.toolchain-cache.outputs.cache-hit }}" != "true" ] && [ ! -x "$PREFIX/bin/pionc" ]; then
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=$([ "${{ steps.pin.outputs.use_seed }}" = "true" ] && echo "--use-seed" || echo "")
+            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            rm -rf "$PION_SRC"
+          fi
+          echo "$PREFIX/bin" >> "$GITHUB_PATH"
+          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-git-v6-
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+
+      - name: Run sfapp contrast_wbtest sweep (all screens, dark theme)
+        run: |
+          set -euo pipefail
+          export MBUI_APP_MOD="$PWD/apps/mbui"
+          "$PIONC" fetch pion/app >/dev/null
+          python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfapp \
+            --shard 1/1 \
+            --include-file-substr contrast_wbtest \
+            --chunk-size 1 \
+            --jobs 1
 
   sfapp-corners:
     runs-on: ubuntu-24.04
@@ -441,7 +528,7 @@ jobs:
             pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Run sfapp switches_still shard ${{ matrix.shard }}/16 (enforcing 8-item upstream-red allowlist)
+      - name: Run sfapp switches_still shard ${{ matrix.shard }}/16 (enforcing exact 8-item upstream-red signatures)
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -449,4 +536,5 @@ jobs:
           python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfapp \
             --shard "${{ matrix.shard }}/16" \
             --include-file-substr switches_still \
-            --known-fail-file pion/tools/mbt2pion-monoid/switches_known_upstream_red.txt
+            --chunk-size 1 \
+            --known-fail-file pion/tools/mbt2pion-monoid/switches_known_upstream_red.json

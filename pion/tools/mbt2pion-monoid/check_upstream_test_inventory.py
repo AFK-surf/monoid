@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Audit 100% upstream MoonBit test inventory coverage in `pion/ui` + `pion/app`.
+
+Enumerates every `test "..."` across `apps/mbui/src/**/*.mbt` and
+`libs/ui/src/controls/**/*.mbt` by `(mapped_pion_pkg, test_name, multiplicity)`,
+separates JS-only (`targets: ["js"]`) tests against `upstream_js_only_tests.json`,
+and fails loudly if ANY native-applicable upstream test is missing from the
+corresponding `pion/ui/packages/*` or `pion/app/packages/*` package.
+"""
+from __future__ import annotations
+import collections
+import json
+import os
+import re
+import sys
+
+
+TEST_RE = re.compile(r'^test\s+"((?:\\.|[^"\\])*)"\s*\{', re.M)
+SRC_TO_PION_PKGS = {
+    "libs/ui/src/controls": ("pion/ui/packages/sf", "pion/ui/packages/sf_test"),
+    "apps/mbui/src/core": ("pion/app/packages/core",),
+    "apps/mbui/src/sfapp": ("pion/app/packages/sfapp",),
+    "apps/mbui/src/sfapp/settings": ("pion/app/packages/settings",),
+    "apps/mbui/src/sfapp_pages_test": ("pion/app/packages/sfapp_pages_test",),
+    "apps/mbui/src/sfapp_realsize": ("pion/app/packages/sfapp_realsize",),
+    "apps/mbui/src/sfbase": ("pion/app/packages/sfbase",),
+    "apps/mbui/src/sfcore": ("pion/app/packages/sfcore",),
+    "apps/mbui/src/sfdesk": ("pion/app/packages/sfdesk",),
+    "apps/mbui/src/sffixture": ("pion/app/packages/sffixture",),
+    "apps/mbui/src/sfgraphic": ("pion/app/packages/sfgraphic",),
+    "apps/mbui/src/sfpages": ("pion/app/packages/sfpages",),
+    "apps/mbui/src/sfreplay": ("pion/app/packages/sfreplay",),
+    "apps/mbui/src/sfreplay/flows": ("pion/app/packages/sfreplay_flows",),
+    "apps/mbui/src/sfstorybook": ("pion/app/packages/sfstorybook",),
+    "apps/mbui/src/stillfail": ("pion/app/packages/stillfail",),
+}
+
+
+def extract_tests(path: str) -> list[str]:
+    text = open(path, encoding="utf-8").read()
+    out: list[str] = []
+    for m in TEST_RE.finditer(text):
+        raw = m.group(1)
+        try:
+            out.append(json.loads(f'"{raw}"'))
+        except Exception:
+            out.append(raw)
+    return out
+
+
+def main() -> int:
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_root = os.path.abspath(os.path.join(script_dir, "..", "..", ".."))
+    js_manifest_path = os.path.join(script_dir, "upstream_js_only_tests.json")
+    js_manifest = json.load(open(js_manifest_path, encoding="utf-8"))
+    js_allowed = collections.Counter(
+        (entry["source_file"], entry["name"]) for entry in js_manifest["tests"]
+    )
+
+    upstream_total = 0
+    upstream_js_seen: collections.Counter[tuple[str, str]] = collections.Counter()
+    upstream_native_by_target: dict[tuple[str, ...], collections.Counter[str]] = collections.defaultdict(
+        collections.Counter
+    )
+    unmapped_dirs: dict[str, int] = {}
+
+    for root_rel in ("apps/mbui/src", "libs/ui/src/controls"):
+        root_abs = os.path.join(repo_root, root_rel)
+        for dp, _, fns in os.walk(root_abs):
+            rel_dir = os.path.relpath(dp, repo_root).replace(os.sep, "/")
+            for fn in sorted(fns):
+                if not fn.endswith(".mbt"):
+                    continue
+                rel_file = f"{rel_dir}/{fn}"
+                names = extract_tests(os.path.join(dp, fn))
+                if not names:
+                    continue
+                upstream_total += len(names)
+                pion_pkgs = SRC_TO_PION_PKGS.get(rel_dir)
+                if not pion_pkgs:
+                    unmapped_dirs[rel_dir] = unmapped_dirs.get(rel_dir, 0) + len(names)
+                    continue
+                for name in names:
+                    key = (rel_file, name)
+                    if upstream_js_seen[key] < js_allowed[key]:
+                        upstream_js_seen[key] += 1
+                    else:
+                        upstream_native_by_target[pion_pkgs][name] += 1
+
+    errors: list[str] = []
+    for d, cnt in sorted(unmapped_dirs.items()):
+        errors.append(f"unmapped upstream directory with {cnt} test(s): {d}")
+    for key, cnt in sorted(js_allowed.items()):
+        if upstream_js_seen[key] != cnt:
+            errors.append(
+                f"stale JS-only manifest entry {key}: expected {cnt} occurrence(s), found {upstream_js_seen[key]}"
+            )
+
+    pion_by_pkg: dict[str, collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    pion_total_all = 0
+    for root_rel in ("pion/ui/packages", "pion/app/packages"):
+        root_abs = os.path.join(repo_root, root_rel)
+        for pkg in sorted(os.listdir(root_abs)):
+            src_dir = os.path.join(root_abs, pkg, "src")
+            if not os.path.isdir(src_dir):
+                continue
+            pkg_rel = f"{root_rel}/{pkg}"
+            for fn in sorted(os.listdir(src_dir)):
+                if not fn.endswith(".pion"):
+                    continue
+                names = extract_tests(os.path.join(src_dir, fn))
+                pion_total_all += len(names)
+                for name in names:
+                    pion_by_pkg[pkg_rel][name] += 1
+
+    native_total = 0
+    native_matched = 0
+    for target_pkgs, expected_counts in sorted(upstream_native_by_target.items()):
+        actual_counts: collections.Counter[str] = collections.Counter()
+        for pkg_rel in target_pkgs:
+            actual_counts.update(pion_by_pkg.get(pkg_rel, collections.Counter()))
+        label = "+".join(target_pkgs)
+        for name, exp_n in sorted(expected_counts.items()):
+            native_total += exp_n
+            got_n = actual_counts.get(name, 0)
+            if got_n < exp_n:
+                errors.append(f"MISSING in {label}: {name!r} (upstream={exp_n}, pion={got_n})")
+            else:
+                native_matched += exp_n
+
+    if errors:
+        sys.stderr.write(f"FAIL: upstream test inventory audit found {len(errors)} gap(s):\n")
+        for e in errors[:30]:
+            sys.stderr.write(f"  - {e}\n")
+        if len(errors) > 30:
+            sys.stderr.write(f"  ... (+{len(errors) - 30} more)\n")
+        return 1
+
+    print(
+        f"OK: upstream test inventory audit passed — "
+        f"upstream={upstream_total} (native={native_matched}/{native_total} [100.0%], "
+        f"js_only_audited={sum(upstream_js_seen.values())}), "
+        f"total_pion_tests={pion_total_all}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,27 @@
+{
+  "description": "Pre-existing upstream MoonBit `main` `sfstorybook` failures (verified bit-for-bit identical against local pinned `moon 0.1.20261126` `wasm-gc --release -p stillfail/sfstorybook` on PR #9621 base commit `14d456a65b`: 29/32 PASS, 3/32 FAIL). Every entry enforces BOTH exact verified assertion substrings AND exact non-empty output line count.",
+  "tests": {
+    "环境 switches the size of words, the input and the language at once, and 恢复默认 puts them back": {
+      "expected_output_lines": 1,
+      "required_substrings": [
+        "390, 环境 open at 1.3: 「环境 字号 1.0× 1.3× 2.0× 操控方…」 (at 6,622 378×272, node 268) (corner 38): wants corner 40, for 「恢复默认」 (at 263,838 97×32, node 345) (round, corner 16) in its bottom right, 24 from both edges"
+      ]
+    },
+    "a finger's native input draws the matrix's controls at its sizes, a mouse's at its own": {
+      "expected_output_lines": 1,
+      "required_substrings": [
+        "a finger's switch wider: 63 → 63"
+      ]
+    },
+    "what the overlays' stories open keeps every rule, at 390 and 1280": {
+      "expected_output_lines": 5,
+      "required_substrings": [
+        "sheet › 选择工作站 at 390: apart: 「云端沙箱」 (a node of the window's tree's at 22,678 346×54, made at ui/src/controls/choice_row_node.mbt:70, in what was asked for at ui/src/controls/choice_row_node.mbt:70) and 「添加工作站」 (a node of the window's tree's at 22,724 346×36, made at ui/src/controls/panel_parts_node.mbt:386, in what was asked for at stillfail/src/sfstorybook/stories_overlays.mbt:184) are drawn over each other by 346×8",
+        "panel › 工作站概况 at 390: 「tokyo-mac-studio-0 东京办公室…」 (at 6,604 378×234, node 100) (corner 38): wants corner 40, for 「复制地址」 (at 30,782 99×32, node 126) (round, corner 16) in its bottom left, 24 from both edges",
+        "panel › 工作站概况 at 1280: rule 9: 「在线 · 18 核 · 已用 83% 内存剩 3…」 (at 298,321 284×68, node 1560) and 「复制地址」 (at 298,389 99×32, node 1566) meet",
+        "panel › 工作站概况 at 1280: 「tokyo-mac-studio-0 在线 · …」 (at 292,285 296×142, node 1552) (corner 24): wants corner 22, for 「复制地址」 (at 298,389 99×32, node 1566) (round, corner 16) in its bottom left, 6 from both edges",
+        "panel-parts › 面板设置 at 390: 「同步偏好 同步选项 自动同步记忆 改动后几秒内同…」 (at 6,524 378×314, node 79) (corner 38): wants corner 42, for 「立即同步」 (at 36,784 68×24, node 130) (round, corner 12) in its bottom left, 30 from both edges"
+      ]
+    }
+  }
+}
