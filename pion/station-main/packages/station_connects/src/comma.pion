@@ -431,7 +431,7 @@ pub fn comma_build_capabilities(cfg : CommaCapabilitiesConfig) -> base_codec::Js
     ("execution_boundary", base_codec::json_str("stillfail-connect")),
     ("runtime_probe", base_codec::json_bool(false)),
     ("tasks", base_codec::json_int(COMMA_TASKS_VERSION)),
-    ("comma_memory", base_codec::json_int(1)),
+    ("comma_memory", base_codec::json_int(2)),
     ("task_models", base_codec::json_obj(model_fields)),
   ]
   if cfg.stats_index {
@@ -665,13 +665,13 @@ pub fn CommaConnector::task_by_thread(
   }
 }
 
-pub fn CommaConnector::task_memory(
-  self : CommaConnector,
-  thread_ts : String,
-) -> Option[String] {
+pub fn CommaConnector::task_memory(self : CommaConnector, thread_ts : String) -> Option[String] {
+  if thread_ts == "" {
+    return None
+  }
   match self.task_by_thread(thread_ts) {
-    Some(t) => t.comma_memory
-    None => None
+    Some(t) => Some(t.comma_memory.unwrap_or(""))
+    None => Some("")
   }
 }
 

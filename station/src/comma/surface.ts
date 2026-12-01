@@ -657,7 +657,7 @@ export class CommaSurface extends ConnectedSurface {
       execution_boundary: "stillfail-connect",
       runtime_probe: false,
       tasks: TASKS_VERSION,
-      comma_memory: 1,
+      comma_memory: 2,
       task_models: models,
       ...(this.stats === null ? {} : { stats_index: 1, task_index: 1 }),
       ...(this.chats === null ? {} : { task_say_cas: 1, ...(this.chats.readFile ? { task_read_file: 1 } : {}) }),
@@ -1030,9 +1030,10 @@ export class CommaSurface extends ConnectedSurface {
     return null;
   }
 
-  /// Comma-managed memory for a Task thread on this connect, or null when not managed by Comma.
+  /// Comma-managed memory for a Task thread on this connect (defaults to empty overlay when `start.memory` was omitted).
   taskMemory(threadTs: string): TaskMemory | null {
-    return validTaskMemory(this.tasks.byThread(this.id, threadTs)?.start.memory);
+    if (threadTs === "") return null;
+    return validTaskMemory(this.tasks.byThread(this.id, threadTs)?.start.memory) ?? { mode: "comma", content: "" };
   }
 
   mention(user: string): string {

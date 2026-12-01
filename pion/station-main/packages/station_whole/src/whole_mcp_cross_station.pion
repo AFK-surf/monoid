@@ -2615,14 +2615,12 @@ pub fn mcp_handle_session_history_cross(
   }
 }
 
-/// `skill_read` cross-station routing (strictly enforces Comma isolation before any peer lookup;
-/// returns `None` when targeting local station).
+/// `skill_read` cross-station routing (returns `None` when targeting local station).
 pub fn mcp_handle_skill_read_cross(
   agents : WholeAgents,
   session : String,
   caller_ws : String,
   args : base_codec::Json,
-  comma_managed : Bool,
 ) -> Option[station_tools::ToolReply] {
   let name = match cs_trim_nonempty(args, "name") {
     Some(n) => n
@@ -2642,13 +2640,6 @@ pub fn mcp_handle_skill_read_cross(
   }
   if !is_safe_skill_component(file) || !file.ends_with(".md") {
     return Some(station_tools::error_reply("file must be a listed Markdown filename"))
-  }
-  if comma_managed {
-    if !is_builtin_skill(name) {
-      return Some(station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task"))
-    }
-    // Comma-managed sessions always read builtin skills from local release assets only (never remote).
-    return None
   }
   let st_ref = match cs_trim_nonempty(args, "station") {
     Some(s) => s

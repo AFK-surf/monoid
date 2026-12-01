@@ -562,6 +562,8 @@ export class Hub {
   }
 
   /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
+  /// Any Comma Task session (`<connect>:TASK:<threadTs>`) defaults to empty read-only overlay mode even when
+  /// `start.memory` was omitted or the Comma connector is currently offline.
   commaMemory(key: string): CommaMemory | null {
     const persisted = this.taskMemoryReader?.(key) ?? null;
     if (persisted !== null) return persisted;
@@ -572,7 +574,7 @@ export class Hub {
     const connect = key.slice(0, idx);
     const threadTs = key.slice(idx + marker.length);
     if (threadTs === "") return null;
-    return this.chatOf(connect)?.taskMemory?.(threadTs) ?? null;
+    return this.chatOf(connect)?.taskMemory?.(threadTs) ?? { mode: "comma", content: "" };
   }
 
   /// Drops a session's cached idle-rebuildable measurement (called on archive or delete).

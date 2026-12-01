@@ -257,15 +257,12 @@ pub fn prepare_bridge_runtime_files(
 
 pub fn resolve_session_skills_dir(
   agent_home : String,
-  comma_memory : Option[String],
+  _comma_memory : Option[String],
   sep : String,
 ) -> Option[String] {
-  match comma_memory {
-    Some(_) => None
-    None => if agent_home.length() > 0 {
-      Some(nodepath::join(sep, [agent_home, "skills"]))
-    } else {
-      None
-    }
+  if agent_home.length() > 0 {
+    Some(nodepath::join(sep, [agent_home, "skills"]))
+  } else {
+    None
   }
 }

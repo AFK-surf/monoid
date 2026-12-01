@@ -432,10 +432,10 @@ test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatc
     Some(m) => debug_assert(m == "", "empty comma memory stays Some(\"\")")
     None => debug_assert(false, "expected Some(\"\")")
   }
-  // Non-comma mode ignored -> None
+  // Omitted start.memory (e.g. personal Comma) still enters read-only overlay mode as Some("")
   match conn.task_memory(tts) {
-    None => ()
-    Some(_) => debug_assert(false, "legacy invite without memory must be None")
+    Some(m) => debug_assert(m == "", "invite without start.memory must default to Some(\"\")")
+    None => debug_assert(false, "expected Some(\"\") for Comma task without start.memory")
   }
 }
 
@@ -1462,7 +1462,7 @@ test "Wave B3b: Comma metadata capabilities, OwnerActivity, stats.index/task.ind
   match mock.ws_sent[0] {
     WsFrame::Text(s) => {
       debug_assert(station_common::str_contains(s, "\"type\":\"metadata\""), "metadata frame sent first")
-      debug_assert(station_common::str_contains(s, "\"comma_memory\":1"), "comma_memory advertised")
+      debug_assert(station_common::str_contains(s, "\"comma_memory\":2"), "comma_memory advertised")
       debug_assert(station_common::str_contains(s, "\"stats_index\":1"), "stats_index advertised")
       debug_assert(station_common::str_contains(s, "\"task_index\":1"), "task_index advertised")
       debug_assert(station_common::str_contains(s, "\"task_models\":"), "task_models advertised")
