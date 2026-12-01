@@ -1581,7 +1581,10 @@ export class Choose implements Owner {
       let newest: J;
       let last: J;
       for (const h of history) {
-        const ran = get(h, "runtime") === rt ? optionOf(runs, text(get(h, "model"))) : undefined;
+        if (get(h, "runtime") !== rt) continue;
+        const hm = text(get(h, "model"));
+        const tiered = rt === "agy" || rt === "devin" ? matchTiered(runs, hm) : null;
+        const ran = tiered !== null && tiered.runtime === rt ? tiered.entry : optionOf(runs, hm);
         if (ran !== undefined && (last === undefined || (h.last ?? 0) > (last.last ?? 0))) {
           newest = ran;
           last = h;
@@ -2209,6 +2212,7 @@ export class Choose implements Owner {
   set(station: string, oName: string, params: J): void {
     const o = of(oName);
     const key = topicKey({ topic: "pick", station, of: oName });
+    const runtimeOnly = typeof params.runtime === "string" && get(params, "model") === undefined;
     if (get(params, "model") !== undefined || get(params, "clear") === true) this.#lent.delete(key);
     if (get(params, "clear") === true && o.kind === "connectNew") this.#adding.delete(`${station}\u0001${o.form}`);
     if (get(params, "clear") === true && o.kind === "board") this.#env.data.forgetRecord(TABLE, this.#boardKey(station, o.id));
@@ -2217,12 +2221,38 @@ export class Choose implements Owner {
       this.#otherStations.delete(key);
       this.#hand.delete(key);
       this.#handWas.delete(key);
-    } else if (get(params, "open") === false || (get(params, "model") !== undefined && get(params, "profiles") === undefined && get(params, "profile") === undefined)) {
+    } else if (
+      get(params, "open") === false ||
+      ((get(params, "model") !== undefined || runtimeOnly) && get(params, "profiles") === undefined && get(params, "profile") === undefined)
+    ) {
       const cur = this.#drafts.get(key);
-      if (cur !== undefined && Array.isArray(cur.profiles) && normProfiles(cur.profiles) === null) {
+      if (get(params, "open") === false && o.kind === "session" && (this.#saving.get(key) ?? 0) === 0 && cur !== undefined && "runtime" in cur && !("model" in cur)) {
+        this.#drafts.delete(key);
+        this.#hand.delete(key);
+        this.#handWas.delete(key);
+      } else if (cur !== undefined && Array.isArray(cur.profiles) && normProfiles(cur.profiles) === null) {
         delete cur.profiles;
         delete cur.profile;
         if (Object.keys(cur).length === 0) this.#drafts.delete(key);
+      }
+    }
+    if (runtimeOnly) {
+      const now = this.#now(station, o);
+      if (now !== undefined) {
+        const [own, value, , fixed] = now;
+        const opts = this.#withWorkspace(station, own, fixed && typeof value.runtime === "string" ? value.runtime : null);
+        const runsHere = (id: unknown): boolean => {
+          const raw = text(id);
+          if (raw === null) return false;
+          const fusion = model.splitDevinFusion(raw);
+          const target = fusion !== null && params.runtime !== "devin" ? fusion.lead : raw;
+          const opt = optionOf(opts, target);
+          return opt !== undefined && opt.availability !== "borrowable" && runsOn(opt, params.runtime);
+        };
+        const lent = this.#lentFor(station, oName);
+        if (lent !== undefined && !runsHere(lent.model)) this.#lent.delete(key);
+        const cur = this.#drafts.get(key);
+        if (cur !== undefined && "model" in cur && !runsHere(cur.model)) delete cur.model;
       }
     }
     if (get(params, "otherStations") === true) this.#otherStations.add(key);
@@ -2332,6 +2362,20 @@ export class Choose implements Owner {
       this.#hand.set(key, { ...was, ...Object.fromEntries(set.map((f) => [f, params[f]])) });
     } else {
       this.#handWas.delete(key);
+    }
+    // In an existing session, choosing a runtime (or tweaking options under a held runtime draft before pressing a model)
+    // narrows the list and holds the draft without switching the session yet; the station is only told once a model row
+    // is pressed (or an already-drafted model is explicitly saved with no fields). New chats keep committing right away.
+    const holdingSessionRuntime =
+      o.kind === "session" &&
+      get(params, "model") === undefined &&
+      next.runtime !== v.value.runtime &&
+      (typeof params.runtime === "string" ||
+        ((set.length > 0 || get(params, "profile") !== undefined || get(params, "profiles") !== undefined) &&
+          !("model" in (this.#drafts.get(key) ?? {}))));
+    if (holdingSessionRuntime) {
+      this.#changed();
+      return { done: { saved: false } };
     }
     // A chat can run Claude's default model. Its mode alone can change without naming a model or touching its account.
     const modeOnly = o.kind === "session" && typeof params.tui === "boolean" && set.length === 1 && get(params, "model") === undefined;

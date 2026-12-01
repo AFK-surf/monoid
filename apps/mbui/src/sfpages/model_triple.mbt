@@ -985,7 +985,7 @@ fn triple_body_node(
     } else {
       triple.open = ""
       close()
-      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") {
+      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") || text(field(vv, "value"), "runtime") != text(field(vv, "draft"), "runtime") {
         let p : Map[String, Json] = { "model": Json::string(id) }
         match field(oo, "usual") {
           Some(Object(u)) =>
@@ -2639,7 +2639,7 @@ fn triple_model_row_node(
       // made what it runs on at once, as it last ran here, and the panel closed: nothing of it left to confirm
       triple.open = ""
       close()
-      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") {
+      if text(vv, "option") != id || text(field(vv, "value"), "model") != text(field(vv, "draft"), "model") || text(field(vv, "value"), "runtime") != text(field(vv, "draft"), "runtime") {
         let p : Map[String, Json] = { "model": Json::string(id) }
         match field(oo, "usual") {
           Some(Object(u)) =>
