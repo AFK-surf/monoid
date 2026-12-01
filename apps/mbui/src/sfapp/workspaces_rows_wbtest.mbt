@@ -13,7 +13,7 @@ test "the workspace sheet: every row's mark in one column and its words on one l
   }
   let (sx, sy, sw, sh) = sheet.rect
   let within = fn(x : Double, y : Double) { x >= sx && x <= sx + sw && y >= sy && y <= sy + sh }
-  let names = ["星火工作室", "个人", @sf.t("android-misc.workspace.addAccount"), @sf.t("android-misc.workspace.new")]
+  let names = ["星火工作室", "个人", @sf.t("android-misc.workspace.addAccount"), @sf.t("android-misc.workspace.manage"), @sf.t("android-misc.workspace.new")]
   let xs : Array[Double] = []
   for n in names {
     guard t.words().iter().find_first(fn(w) { w.0 == n && within(w.1, w.2) }) is Some(w) else { fail("no \{n} in the sheet") }
@@ -499,4 +499,22 @@ test "the workspaces, nine: on each screen, narrow, in large words and in Englis
   ws_kept(ws_many_over(320.0, 680.0, platform=2), "320x680")
   ws_kept(ws_many_over(390.0, 844.0, platform=2, scale=1.3), "words at 1.3")
   ws_kept(ws_many_over(390.0, 844.0, platform=2, lang="en"), "English")
+}
+
+///|
+test "manage workspaces hides and restores a workspace in place" {
+  let src = fixture("home")
+  let t = ws_list_over(src, platform=2, wide=false)
+  let tap = fn(label : String) raise {
+    t.run_for(@ui.move_most_ms)
+    let (x, y) = ws_at(t, label, "manage")
+    t.tap(x, y)
+    t.frame()
+    t.run_for(@ui.move_most_ms)
+  }
+  tap(@sf.t("android-misc.workspace.manage"))
+  tap(@sf.t("android-misc.workspace.hide"))
+  assert_eq(workspace_in_view(src).1.map(fn(w) { w.id }), ["ws1"])
+  tap(@sf.t("android-misc.workspace.show"))
+  assert_eq(workspace_in_view(src).1.map(fn(w) { w.id }), ["ws1", "ws2"])
 }

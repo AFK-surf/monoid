@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Effect } from "effect";
 import { personStations, personalStations, read as readLock } from "../src/views/lock.ts";
 import { t } from "../src/i18n.ts";
-import { call } from "./helpers.ts";
+import { apply, call, subscribe, v } from "./helpers.ts";
 import { Status, base, started, stationReplies } from "./station-fixture.ts";
 
 const S = "ws/st";
@@ -184,6 +184,30 @@ test("with otherWorkspaces off, a station asked not answering beside a workspace
     assert.equal(o?.code, "personal_unknown");
     assert.equal(o?.message, t("core-misc.personal.unknown"));
     assert.equal(personal.standing(sub), "none");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("workspace visibility patches merge by ID and leave station links active", async () => {
+  const s = await started(base());
+  const ui = s.core.connect();
+  try {
+    subscribe(s.core, ui, 1, { topic: "prefs" });
+    await s.host.settle();
+    const values = new Map();
+    apply(s.host, values);
+    assert.deepEqual(v(values, 1).hiddenWorkspaces, {});
+    call(s.core, ui, 2, "prefs.set", { hiddenWorkspaces: { ws: true } });
+    call(s.core, ui, 3, "prefs.set", { hiddenWorkspaces: { other: true } });
+    await s.host.settle();
+    apply(s.host, values);
+    assert.deepEqual(v(values, 1).hiddenWorkspaces, { ws: true, other: true });
+    assert.ok(s.core.inner.stations.link(S));
+    call(s.core, ui, 4, "prefs.set", { hiddenWorkspaces: { ws: null } });
+    await s.host.settle();
+    apply(s.host, values);
+    assert.deepEqual(v(values, 1).hiddenWorkspaces, { other: true });
   } finally {
     s.core.close();
   }

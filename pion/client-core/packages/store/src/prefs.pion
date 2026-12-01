@@ -22,7 +22,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
@@ -35,7 +35,7 @@ fn is_map_pref_field(f : String) -> Bool {
   f == "listFilter" || f == "boardViews" || f == "boardGroups" || f == "boardShowEmpty" ||
   f == "boardDrafts" || f == "keys" || f == "lastChat" || f == "chatTabs" ||
   f == "dropFiles" || f == "driveViews" || f == "filesTabs" || f == "remoteTabs" ||
-  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "resume" ||
+  f == "driveFavorites" || f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" ||
   f == "lockNotice" || f == "rails" || f == "barsBy" || f == "previewSizes" ||
   f == "sidebars" || f == "trouble" || f == "jobsSeen" || f == "failsGone" ||
   f == "moveTo" || f == "experimental"
@@ -563,6 +563,12 @@ pub fn apply_prefs_patch(
           match entry {
             base_codec::Json::Str(s) => if !is_board_group(s) { return Err("invalid:boardGroups." + sk) }
             _ => return Err("invalid:boardGroups." + sk)
+          }
+        }
+        if field == "hiddenWorkspaces" {
+          match entry {
+            base_codec::Json::Bool(true) => ()
+            _ => return Err("invalid:hiddenWorkspaces." + sk)
           }
         }
         if field == "boardShowEmpty" {

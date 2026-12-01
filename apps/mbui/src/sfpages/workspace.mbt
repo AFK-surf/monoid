@@ -240,12 +240,54 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
         (src.sign_in)()
       },
     )
+    foot.show(fn() { manageable_workspaces(src).length() > 0 }, fn(r) {
+      @sfbase.workspace_row_node(r, fn() { @sf.t("android-misc.workspace.manage") }, fn() { "" }, icon="eye", fn() {
+        close()
+        manage_workspaces(src)
+      })
+    })
     // (in place of the list: one over another is not stacked)
     @sfbase.workspace_row_node(foot, fn() { @sf.t("android-misc.workspace.new") }, fn() { "" }, icon="plus", fn() {
       close()
       open_new_workspace(src)
     })
   })
+}
+
+///|
+fn manageable_workspaces(src : Source) -> Array[Workspace] {
+  let current = @sfbase.workspace_in_view(src).0.map(fn(w) { w.id })
+  @sfbase.workspaces_of(src.topic("workspaces", {}).get().value).0.filter(fn(w) { Some(w.id) != current })
+}
+
+///|
+fn manage_workspaces(src : Source) -> Unit {
+  @sf.panel_nodes(
+    @sf.t("android-misc.workspace.manage"),
+    fn(v, _) {
+      let rows = v.keyed_by(fn() { manageable_workspaces(src) }, fn(w) { w.id })
+      @sf.panel_list_node(v, fn() { rows.keys() }, fn(row, id) {
+        let hidden = fn() { flag(field(src.topic("prefs", {}).get().value, "hiddenWorkspaces"), id) }
+        @sfbase.workspace_row_node(
+          row,
+          fn() { rows.get(id).map(fn(w) { w.name }).unwrap_or("") },
+          fn() { if hidden() { @sf.t("android-misc.workspace.show") } else { @sf.t("android-misc.workspace.hide") } },
+          checked=fn() { !hidden() },
+          fn() {
+            let value = if @signals.untracked(hidden) { Json::null() } else { Json::boolean(true) }
+            (src.call)("prefs.set", obj([("hiddenWorkspaces", obj([(id, value)]))]), fn(result) {
+              if result is Err(e) {
+                toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))]))
+              }
+            })
+          },
+        )
+      }, est=ws_block_est) |> ignore
+    },
+    from=Unanchored,
+    tall=workspaces_tall,
+    hugs=true,
+  )
 }
 
 ///|
@@ -648,6 +690,9 @@ pub fn workspace_add_pressed(src : Source, from~ : @sf.Beside) -> Unit {
     Some(@sf.menu_item_of(@sf.t("web-pages.workspace.create"), chose(fn() { open_new_workspace(src) }), icon="plus")),
     Some(@sf.menu_item_of(@sf.t("web-pages.workspace.addAccount"), chose(fn() { (src.sign_in)() }), icon="user-plus")),
   ]
+  if manageable_workspaces(src).length() > 0 {
+    items.push(Some(@sf.menu_item_of(@sf.t("android-misc.workspace.manage"), chose(fn() { manage_workspaces(src) }), icon="eye", further=true)))
+  }
   let pending = invitations_waiting(src)
   if pending.length() > 0 {
     items.push(None)
