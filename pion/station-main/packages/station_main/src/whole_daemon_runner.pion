@@ -2467,10 +2467,11 @@ pub struct SessionLaunchPolicy {
 
 /// Reads the live hot-reloaded `config.json` from `core.config_file` (never a stale startup copy).
 pub fn live_config_raw(core : station_whole::WholeCore, fallback : base_codec::Json) -> base_codec::Json {
-  match core.config_file {
+  let base = match core.config_file {
     Some(cf) => cf.raw()
     None => fallback
   }
+  core.agents.managed_profiles.merge_into_config(base)
 }
 
 /// Single authoritative policy resolver for fresh spawns, reuse, adoption, and steers (R5 Invariant 1).

@@ -1632,6 +1632,8 @@ pub fn WholeApi::new_with_ports(
     host_cache: station_api::HostCache::new(),
     cpu_window: station_api::CpuWindow::new(),
     read_only_handover: true,
+    managed_profiles_active_fn: None,
+    managed_profiles_is_managed_fn: None,
     edge_status_fn: None,
     health_status_fn: None,
     hooks: WholeApiRuntimeHooks::new(),

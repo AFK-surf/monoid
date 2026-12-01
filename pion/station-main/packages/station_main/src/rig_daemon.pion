@@ -3,7 +3,6 @@ import "station_common"
 // built on the shared `daemon_core` transport & lifecycle core and assembling `station_store`,
 // `station_rules_bridge`, `station_jobs`, `station_vault`, and `station_rig` aligned with
 // `station/src/rig/main.ts`.
-
 import "base64"
 import "base_codec"
 import "form"
@@ -1425,6 +1424,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
+    on_control_frame: None,
     on_carried: fn(_ctx : DaemonCtx, _v : base_codec::Json) -> Unit { () },
     on_handover_start: fn(_ctx : DaemonCtx) -> Result[Unit, String] { Ok(()) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit {

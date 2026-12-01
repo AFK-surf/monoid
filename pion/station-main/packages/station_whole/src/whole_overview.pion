@@ -92,6 +92,7 @@ fn build_whole_overview(
     path_sep=path_sep,
     os_name=os_name,
     connect_status_of=hooks.connect_status_of,
+    managed_profiles=Some(agents.managed_profiles),
   )
   let ov_out = match hooks.copies_restoring_json {
     Some(f) => match f(viewer.workspace) {
@@ -120,7 +121,7 @@ fn build_whole_overview(
     }
     None => base_ov
   }
-  overview_parts(ov_out, hooks, viewer, whole_store, agents, updates, read_config_raw(cfg_opt), lang)
+  overview_parts(ov_out, hooks, viewer, whole_store, agents, updates, agents.managed_profiles.merge_into_config(read_config_raw(cfg_opt)), lang)
 }
 
 fn overview_parts(

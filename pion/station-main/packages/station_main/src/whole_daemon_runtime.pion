@@ -649,9 +649,7 @@ fn WholeDaemonRuntime::on_loop_step(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       }
       copilot_start_queued(ctx, st)
       let _ = st.mcp_srv.tick(st.mcp_cb)
-      let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool {
-        st.mcp_srv.is_deferred_open(cid)
-      })
+      let _ = st.managed_mcp.cancel_disconnected_calls(fn(cid : Int) -> Bool { st.mcp_srv.is_deferred_open(cid) })
     }
     None => ()
   }
@@ -663,6 +661,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
   match self.state_opt {
     Some(st) => {
       st.core.on_tick(wall)
+      control_plane_on_tick(ctx, st, wall)
       if st.core.rig.grants.load_failed && !st.core.rig.grants.held() && now >= st.next_grants_retry_ms {
         st.next_grants_retry_ms = now + 5000L
         if st.core.try_recover_rig_grants() {
@@ -1047,6 +1046,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       // Immediately re-check every live `stillfail/http/1` peer-http / `device:` tunnel on fresh cloud roster,
       // station removal, OR rig grant/freeze change (preserving full-workspace tunnels during pure cloud outages).
       self.recheck_live_proxy_streams(ctx, st, now_s, ctx.cloud.peers_current || ctx.cloud.removed())
+      control_plane_on_cloud_changed(ctx, st, w_ms, connected)
       if !connected {
         st.memory_sync.on_cloud_changed(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), host_shim::now_ms(), w_ms, false)
         return

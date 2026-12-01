@@ -97,6 +97,7 @@ pub struct DaemonCtx {
   current_front_and_online_fn : () -> (station_ops::FrontLink, Bool)
   relay_load_fn : () -> Option[station_jobs::RelayLoad]
   reconnect_presence_fn : (String) -> Unit
+  send_presence_text_fn : (String) -> Bool
   pub device_tools : DeviceTools
   pub bg_sync : BgSyncState
   pub mut on_bg_release_feed : Option[(String, Result[(Int, Bytes), String]) -> Unit]
@@ -109,6 +110,10 @@ pub fn DaemonCtx::log(self : DaemonCtx, msg : String) -> Unit {
 
 pub fn DaemonCtx::reconnect_presence(self : DaemonCtx, reason : String) -> Unit {
   (self.reconnect_presence_fn)(reason)
+}
+
+pub fn DaemonCtx::send_presence_text(self : DaemonCtx, text : String) -> Bool {
+  (self.send_presence_text_fn)(text)
 }
 
 pub fn DaemonCtx::persist_ways(self : DaemonCtx) -> Result[Unit, String] {
@@ -628,6 +633,8 @@ pub struct DaemonRoleHooks {
   pub on_tick : (DaemonCtx, Int64, Int64) -> Unit
   /// Notify role when `cloud.json` / presence roster changes (`wall_sec`, `wall_ms`, `connected`).
   pub on_cloud_changed : (DaemonCtx, Int64, Int64, Bool) -> Unit
+  /// Optional handler for control-plane WS frames (`managed_profiles`, `managed_profiles_refresh`, `managed_mcp_servers`, `channel_inbound`).
+  pub on_control_frame : Option[(DaemonCtx, String, base_codec::Json, Int64) -> Unit]
   /// Called when the launcher delivers a `carried` payload from the predecessor (`control.on_carried`).
   pub on_carried : (DaemonCtx, base_codec::Json) -> Unit
   /// Called when the launcher requests a graceful handover (`control.on("handover")`).

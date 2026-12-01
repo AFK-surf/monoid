@@ -661,9 +661,18 @@ fn WholeDaemonRuntime::handle_mcp_http(
                         )
                         None => ()
                       }
+                      let cp_meta = match self.state_opt {
+                        Some(st) => match control_plane_mcp_call_guard_and_meta(ctx, st, session_key, tname, host_shim::wall_ms()) {
+                          Ok(m) => m
+                          Err(refusal) => return station_http::HandlerAction::Respond(
+                            station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id_v, refusal, true)),
+                          )
+                        }
+                        None => None
+                      }
                       let prev_h = core.agents.mcp.heard(session_key)
                       core.agents.mcp.heard_by.set(session_key, prev_h + 1)
-                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
+                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None, meta=cp_meta) {
                         Ok(_) => return station_http::HandlerAction::Defer
                         Err(err_reply) => {
                           let c_arr : Array[base_codec::Json] = []
@@ -701,6 +710,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let mut is_chat_state = false
     let mut is_chat_create = false
     let mut post_to_raw = ""
+    let mut post_text_raw = ""
     match parsed_rpc_opt {
       Some(j) if json_str_field(j, "method") == "tools/call" => {
         rpc_id_opt = base_codec::json_get(j, "id")
@@ -714,6 +724,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
               match base_codec::json_get(p, "arguments") {
                 Some(a) => {
                   post_to_raw = json_str_field(a, "to").trim()
+                  post_text_raw = json_str_field(a, "text")
                   post_kind_opt = json_opt_str_field(a, "kind")
                   post_for_opt = json_opt_str_field(a, "for")
                   let rt = json_str_field(a, "reply_to").trim()
@@ -979,6 +990,37 @@ fn WholeDaemonRuntime::handle_mcp_http(
                             if tid > 0L {
                               st.sessions_host.notify_thread_delivered(ctx, st, tid)
                               st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+                              let is_held = station_common::json_bool_field(pj, "held").unwrap_or(false)
+                              if is_chat_post && !is_held {
+                                match core.store.require_open() {
+                                  Ok(st_db) => match st_db.db.first("SELECT home FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+                                    Ok(Some(row)) => match row.get("home") {
+                                      Some(base_codec::Json::Str(home_key)) => {
+                                        let fallback_ts = host_shim::wall_ms().to_string()
+                                        let ts_q = station_common::json_str_field(pj, "ts").unwrap_or(fallback_ts)
+                                        let stored_text = if post_text_raw.length() > 0 {
+                                          ""
+                                        } else {
+                                          match st_db.db.first(
+                                            "SELECT text FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+                                            [sql_db::int64_to_json(tid), base_codec::json_str(ts_q)],
+                                          ) {
+                                            Ok(Some(erow)) => match erow.get("text") { Some(base_codec::Json::Str(t)) => t, _ => "" }
+                                            _ => ""
+                                          }
+                                        }
+                                        match cp_resolve_channel_outbound(pj, post_text_raw, stored_text, fallback_ts) {
+                                          Some((msg_id, out_text)) => control_plane_on_channel_chat_post(ctx, st, home_key, tid.to_string() + ":" + msg_id, out_text)
+                                          None => ()
+                                        }
+                                      }
+                                      _ => ()
+                                    }
+                                    _ => ()
+                                  }
+                                  Err(_) => ()
+                                }
+                              }
                             }
                             if is_chat_create {
                               let skey = station_common::json_str_field(pj, "key").unwrap_or("")
