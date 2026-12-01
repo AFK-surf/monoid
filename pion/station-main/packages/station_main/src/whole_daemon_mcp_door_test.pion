@@ -1,0 +1,146 @@
+// Unit tests for loopback agents' door security guards (`check_local_door_origin` and
+// `local_preview_port_allowed` in `whole_daemon_mcp_door.pion`).
+
+import "station_jobs"
+import "station_screens"
+import "station_sys"
+import "station_whole"
+
+fn md_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    abort("whole_daemon_mcp_door_test failed: " + msg)
+  }
+}
+
+test "check_local_door_origin refuses Origin headers and non-loopback or wrong-port Host" {
+  let ports = [4750]
+  // Any Origin header (including null or empty) must be refused (403) to block browser DNS rebinding.
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), Some("http://evil.test"), ports).is_some(),
+    "must refuse cross-origin Origin header",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), Some("null"), ports).is_some(),
+    "must refuse Origin: null",
+  )
+  md_assert(
+    check_local_door_origin(Some("localhost:4750"), Some(""), ports).is_some(),
+    "must refuse empty Origin header",
+  )
+  // Missing or non-loopback Host must be refused.
+  md_assert(
+    check_local_door_origin(None, None, ports).is_some(),
+    "must refuse missing Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("evil.test:4750"), None, ports).is_some(),
+    "must refuse DNS-rebound domain Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("192.168.1.10:4750"), None, ports).is_some(),
+    "must refuse LAN IP Host",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:9999"), None, ports).is_some(),
+    "must refuse wrong loopback port",
+  )
+  // Valid loopback Host (with door port or bare loopback for raw local HTTP clients) without Origin passes.
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1:4750"), None, ports).is_none(),
+    "must allow 127.0.0.1:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("localhost:4750"), None, ports).is_none(),
+    "must allow localhost:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("[::1]:4750"), None, ports).is_none(),
+    "must allow [::1]:<door_port>",
+  )
+  md_assert(
+    check_local_door_origin(Some("127.0.0.1"), None, ports).is_none(),
+    "must allow bare 127.0.0.1",
+  )
+  md_assert(
+    check_local_door_origin(Some("LOCALHOST"), None, ports).is_none(),
+    "must allow case-insensitive bare localhost",
+  )
+}
+
+test "local_preview_port_allowed refuses unauthorized localhost ports by default and always refuses own ports" {
+  let mem_fs = station_screens::MemDriveFs::new()
+  let data_dir = "/mem/preview-guard/data"
+  mem_fs.put_dir(data_dir)
+  let cfg = station_whole::WholeCoreConfig::{
+    station_id: "st-preview-guard",
+    station_build: "0.1.0-test",
+    data_dir: data_dir,
+    drive_roots: [data_dir],
+    drive_protected: [data_dir],
+    assets_dir: data_dir + "/assets",
+    runner_bin: data_dir + "/runner",
+    mcp_port: 4750,
+    home_workspace: "ws-home",
+    allowed_workspaces: ["ws-home"],
+    rig_workspaces: [],
+    rig_owner_email: "owner@example.com",
+    rig_owner_name: "Owner",
+    rig_person_lock_id: "lock-owner",
+  }
+  let clock_fn = fn() -> Int64 { 1700000000000L }
+  let job_fs = station_jobs::FsPort::{
+    read_file: fn(_p : String) -> Option[Bytes] { None },
+    write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
+    append_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    remove_dir_all: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_path: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    symlink_path: fn(_t : String, _l : String) -> Result[Unit, String] { Ok(()) },
+    read_link: fn(_p : String) -> Option[String] { None },
+    realpath: fn(p : String) -> Option[String] { Some(p) },
+    stat_path: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+    lstat_path: fn(_p : String) -> Option[station_jobs::FsStat] { None },
+    read_dir: fn(_p : String) -> Result[Array[station_jobs::FsDirEntry], String] { Ok([]) },
+    truncate_file: fn(_p : String, _sz : Int64) -> Result[Unit, String] { Ok(()) },
+    now_ms: clock_fn,
+  }
+  let proc_be = station_jobs::ProcBackend::{
+    spawn_proc: fn(_id : Int64, _opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
+      Err("no spawn")
+    },
+    kill_handle: fn(_cp : station_sys::ChildProcess, _sig : Int, _g : Bool) -> Int { 0 },
+    close_handle: fn(_cp : station_sys::ChildProcess) -> Bool { true },
+    kill_pid: fn(_pid : Int, _sig : Int, _g : Bool) -> Int { 0 },
+    proc_start_time_ms: fn(_pid : Int) -> Option[Int64] { None },
+    base_env: fn() -> Array[String] { [] },
+    random_token: fn() -> Result[String, String] { Ok("tok-test-preview-guard") },
+  }
+  let core = station_whole::WholeCore::init_pre_handover_with_deps(
+    cfg,
+    mem_fs.fs(),
+    None,
+    job_fs,
+    proc_be,
+    fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
+    None,
+    clock_ms=clock_fn,
+  )
+  let own_ports = [4750, 4751]
+  // Production default (local_admin=false): arbitrary localhost port 5173 must be refused.
+  match local_preview_port_allowed(core, "ws-home", 5173, own_ports, false) {
+    Err(_) => ()
+    Ok(()) => md_assert(false, "production default must refuse arbitrary localhost port 5173")
+  }
+  // Own station ports must always be refused even when local_admin=true.
+  match local_preview_port_allowed(core, "ws-home", 4750, own_ports, true) {
+    Err(_) => ()
+    Ok(()) => md_assert(false, "must always refuse own MCP port")
+  }
+  // Local admin test mode (STILLFAIL_LOCAL_ADMIN=1) permits non-own test ports.
+  match local_preview_port_allowed(core, "ws-home", 5173, own_ports, true) {
+    Ok(()) => ()
+    Err(e) => md_assert(false, "local_admin=true should allow non-own port 5173: " + e)
+  }
+  core.shutdown_pre_handover()
+}

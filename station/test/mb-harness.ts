@@ -41,7 +41,10 @@ let stationWrapper: string | null | undefined;
 export function mbStationBinary(): string | null {
   if (stationWrapper !== undefined) return stationWrapper;
   const override = process.env.STILLFAIL_MB_STATION_BIN;
-  if (override !== undefined && override !== "" && existsSync(override)) {
+  if (override !== undefined && override !== "") {
+    if (!existsSync(override)) {
+      throw new Error(`STILLFAIL_MB_STATION_BIN does not exist: ${override}`);
+    }
     const reader = mbReaderBinary();
     if (process.platform === "win32" || reader === null) {
       stationWrapper = override;

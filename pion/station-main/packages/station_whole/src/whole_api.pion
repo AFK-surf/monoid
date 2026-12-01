@@ -794,8 +794,11 @@ fn build_whole_overview(
 /// Authenticated caller identity established by the transport/mesh layer.
 pub enum PeerIdentity {
   Unknown
+  /// `(viewer, key_id)` where `key_id` is `ed25519:<64hex>` or `p256:<b64url>`.
   AuthenticatedMember(station_api::Viewer, String)
+  /// `(station_id, workspace, is_home)`.
   AuthenticatedStation(String, String, Bool)
+  /// Loopback-only owner identity for `STILLFAIL_LOCAL_ADMIN=1` on the agents' door (never from mesh peers).
   LocalOwner(station_api::Viewer)
 }
 
@@ -832,15 +835,7 @@ pub fn PeerAuthPolicy::set_home_workspace(self : PeerAuthPolicy, ws : String) ->
 }
 
 fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
-  if ws.length() == 0 {
-    return false
-  }
-  for i in 0..<allowed.length() {
-    if allowed[i] == ws {
-      return true
-    }
-  }
-  false
+  ws.length() > 0 && station_common::str_array_contains(allowed, ws)
 }
 
 /// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,

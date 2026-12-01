@@ -92,11 +92,7 @@ pub fn OpsFs::exists(self : OpsFs, path : String) -> Bool {
 }
 
 pub fn ops_bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 pub fn ops_slice_str(s : String, start : Int, end : Int) -> String {

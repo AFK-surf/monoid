@@ -170,7 +170,7 @@ export type SessionDeps = {
   chat(connect: string): Surface | undefined;
   driver(runtime: RuntimeKind): AgentDriver;
   /// The profile a session's runtime starts on now: its own while usable, else another that can take it on (`holding`:
-  /// its process has work going in the background, kept on an account nearly full; `across`: before a turn, so another
+  /// its process has work going in the background, kept on its account unless that cannot run it; `across`: before a turn, so another
   /// runtime's when none of its own can run it, accounts.ts `runOn`; `forceCap`: bypasses account concurrency caps).
   runOn(key: string, holding?: boolean, across?: boolean, forceCap?: boolean): Profile & { spelling?(model: string): string | null };
   /// Async version of `runOn` that claims a cross-station concurrency slot when the chosen profile is borrowed.

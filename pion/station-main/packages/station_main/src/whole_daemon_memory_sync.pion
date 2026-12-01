@@ -43,12 +43,7 @@ fn mds_is_hex64(s : String) -> Bool {
 }
 
 fn mds_str_in(xs : Array[String], target : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == target {
-      return true
-    }
-  }
-  false
+  station_common::str_array_contains(xs, target)
 }
 
 fn mds_is_temp_leaf(leaf : String) -> Bool {

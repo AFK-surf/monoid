@@ -46,7 +46,7 @@ pub fn MuxTransport::host() -> MuxTransport {
     call_async: host_shim::shell_call,
     call_sync: host_shim::shell_sync,
     write_stdout_line: fn(line : String) -> Bool {
-      host_shim::write_stdout_line(escape_line_separators(line))
+      host_shim::write_stdout_line(host_shim::escape_line_separators(line))
     },
     write_stdout_frame: host_shim::write_stdout_frame,
     now_ms: host_shim::now_ms,

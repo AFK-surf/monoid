@@ -503,16 +503,7 @@ pub fn WholeAgents::token_for_session(self : WholeAgents, session_key : String) 
   None
 }
 
-pub fn WholeAgents::resolve_token_ct_in_store(self : WholeAgents, whole_store : WholeStore, candidate : String) -> Option[String] {
-  match self.resolve_token_ct(candidate) {
-    Some(sk) => return Some(sk)
-    None => ()
-  }
-  if candidate.length() == 0 || candidate.starts_with("revoked:") || self.revoked_tokens.get(candidate).is_some() { return None }
-  let _ = self.adopt_all_active_tokens_from_store(whole_store)
-  self.resolve_token_ct(candidate)
-}
-
+/// Constant-time lookup of `candidate` token against all active tokens.
 pub fn WholeAgents::resolve_token_ct(self : WholeAgents, candidate : String) -> Option[String] {
   if candidate.length() == 0 || candidate.starts_with("revoked:") { return None }
   let mut matched : Option[String] = None

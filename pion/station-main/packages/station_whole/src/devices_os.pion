@@ -19,11 +19,7 @@ pub let DEVICES_DEFAULT_ADB_MAX_BYTES : Int = 4194304
 pub let DEVICES_STOP_GRACE_MS : Int64 = 500L
 
 fn dev_bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn dev_concat_bytes(parts : Array[Bytes]) -> Bytes {

@@ -1,6 +1,7 @@
 // 1:1 port of `station/mb/src/readops/background.mbt`.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "sql_db"
 
@@ -321,7 +322,7 @@ pub fn recent_connect_people(
     for j in 0..<people.length() {
       let p = people[j]
       if p.starts_with(prefix) {
-        stripped.push(base_codec::json_str(str_slice_bytes(p, prefix_len, p.to_bytes().length())))
+        stripped.push(base_codec::json_str(host_shim::str_slice_bytes(p, prefix_len, p.to_bytes().length())))
       }
     }
     out.push(

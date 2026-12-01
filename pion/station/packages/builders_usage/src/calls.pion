@@ -31,13 +31,6 @@ pub struct CallState {
   pub mut speed : Speed
 }
 
-pub fn opt_str_eq(a : Option[String], b : String) -> Bool {
-  match a {
-    Some(v) => v == b
-    None => false
-  }
-}
-
 pub fn opt_d_eq(a : Option[Double], b : Double) -> Bool {
   match a {
     Some(v) => v == b
@@ -148,18 +141,6 @@ pub fn parse_line(line : String) -> Option[base_codec::Json] {
     Ok(v) => Some(jvalue_to_json_lossy(v))
     Err(_) => None
   }
-}
-
-pub fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
-  if start >= end || start < 0 || end > b.length() {
-    return Bytes::new(0)
-  }
-  let n = end - start
-  let out = Bytes::new(n)
-  for i in 0..<n {
-    out[i] = b[start + i]
-  }
-  out
 }
 
 pub fn bytes_holds(b : Bytes, p : Bytes) -> Bool {
@@ -395,7 +376,7 @@ fn handle_agy(
   out : Array[Call],
 ) -> Unit {
   let kind = jstr(jget(rec, "type"))
-  if opt_str_eq(kind, "user") {
+  if host_shim::opt_str_eq(kind, Some("user")) {
     match jget(rec, "steered") {
       Some(base_codec::Json::Bool(true)) => return
       _ => ()
@@ -404,7 +385,7 @@ fn handle_agy(
       Some(t) => state.speed.agy = Some(AgySpeed::{ turn_start: Some(t), invalid: false, usages: [], tools: [] })
       None => state.speed.agy = Some(AgySpeed::{ turn_start: None, invalid: true, usages: [], tools: [] })
     }
-  } else if opt_str_eq(kind, "tool") {
+  } else if host_shim::opt_str_eq(kind, Some("tool")) {
     match state.speed.agy {
       Some(agy) => {
         if !agy.invalid {
@@ -429,7 +410,7 @@ fn handle_agy(
       }
       None => ()
     }
-  } else if opt_str_eq(kind, "usage") {
+  } else if host_shim::opt_str_eq(kind, Some("usage")) {
     let usage = jget(rec, "usage")
     let id = match jstr(jget(rec, "run")) {
       Some(v) => v
@@ -558,7 +539,7 @@ fn handle_dsh(
   out : Array[Call],
 ) -> Unit {
   let data = jget(rec, "data")
-  if opt_str_eq(jstr(jget(rec, "type")), "request/context") {
+  if host_shim::opt_str_eq(jstr(jget(rec, "type")), Some("request/context")) {
     match told(jget(data, "contextWindow")) {
       Some(w) => state.window = Some(w)
       None => ()
@@ -608,7 +589,7 @@ fn handle_claude(
   at_index : Map[String, Int],
   out : Array[Call],
 ) -> Unit {
-  if !opt_str_eq(jstr(jget(rec, "type")), "assistant") {
+  if !host_shim::opt_str_eq(jstr(jget(rec, "type")), Some("assistant")) {
     return
   }
   let m = jget(rec, "message")
@@ -655,7 +636,7 @@ fn handle_claude(
   let side = subagent || is_sidechain
   let input = jint_n(jget(usage, "input_tokens"))
   let cache_read = jint_n(jget(usage, "cache_read_input_tokens"))
-  if !side && !opt_str_eq(state.speed.open_id, id) {
+  if !side && !host_shim::opt_str_eq(state.speed.open_id, Some(id)) {
     state.speed.open_id = Some(id)
     state.speed.open_start = state.speed.since
   }
@@ -664,7 +645,7 @@ fn handle_claude(
     at: at,
     model: Some(name),
     subagent: side,
-    fast: opt_str_eq(jstr(jget(usage, "speed")), "fast"),
+    fast: host_shim::opt_str_eq(jstr(jget(usage, "speed")), Some("fast")),
     input: input,
     cache_read: cache_read,
     cache_write: short,
@@ -696,17 +677,17 @@ fn handle_codex(
 ) -> Unit {
   let p = jget(rec, "payload")
   let kind = jstr(jget(rec, "type"))
-  if opt_str_eq(kind, "session_meta") {
+  if host_shim::opt_str_eq(kind, Some("session_meta")) {
     match jstr(jget(p, "id")) {
       Some(id) => state.codex_id = Some(id)
       None => ()
     }
-  } else if opt_str_eq(kind, "turn_context") {
+  } else if host_shim::opt_str_eq(kind, Some("turn_context")) {
     match jstr(jget(p, "model")) {
       Some(model) => state.model = Some(model)
       None => ()
     }
-  } else if opt_str_eq(kind, "event_msg") && opt_str_eq(jstr(jget(p, "type")), "token_count") {
+  } else if host_shim::opt_str_eq(kind, Some("event_msg")) && host_shim::opt_str_eq(jstr(jget(p, "type")), Some("token_count")) {
     let info = jget(p, "info")
     let last = match info {
       None => None
@@ -764,13 +745,13 @@ pub fn calls_of(runtime : String, text : Bytes, subagent : Bool, state : CallSta
     }
     let next = end + 1
     let stop = if end > start && (text[end - 1].to_int() & 0xFF) == 13 { end - 1 } else { end }
-    let line = bytes_slice(text, start, stop)
+    let line = host_shim::slice_bytes_range(text, start, stop)
     start = next
     speed_line(runtime, line, state.speed)
     if !wanted(runtime, line) {
       continue
     }
-    let r = match parse_line(sql_db::decode_utf8_lossy_bytes(line)) {
+    let r = match parse_line(host_shim::decode_utf8_lossy_bytes(line)) {
       Some(v) => v
       None => continue
     }

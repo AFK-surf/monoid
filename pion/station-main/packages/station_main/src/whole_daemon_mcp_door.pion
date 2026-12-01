@@ -16,6 +16,10 @@ import "station_store"
 import "station_sys"
 import "station_whole"
 
+let LOCAL_PREVIEW_TOK_OPEN : Int = 5395
+let LOCAL_PREVIEW_TOK_READ : Int = 5396
+let LOCAL_PREVIEW_TOK_CLOSE : Int = 5397
+
 struct LocalPreviewReq {
   conn_id : Int
   gen : Int64
@@ -31,7 +35,100 @@ struct LocalPreviewState {
 }
 
 fn LocalPreviewState::new() -> LocalPreviewState {
-  LocalPreviewState::{ opening: Map::new(), streaming: Map::new(), by_conn: Map::new(), next_id: 1000000 }
+  LocalPreviewState::{
+    opening: Map::new(),
+    streaming: Map::new(),
+    by_conn: Map::new(),
+    next_id: 1,
+  }
+}
+
+/// DNS-rebinding & browser-origin guard for non-`/mcp` routes on the loopback agents' door
+/// (1:1 with Node `station/src/tools/http.ts:71-76` `notFromHere`, also accepting bare
+/// loopback `Host` without `:port` for raw local HTTP clients).
+pub fn check_local_door_origin(
+  host_hdr : Option[String],
+  origin_hdr : Option[String],
+  door_ports : Array[Int],
+) -> Option[String] {
+  if origin_hdr.is_some() {
+    return Some("only programs on this machine reach this")
+  }
+  let host_raw = match host_hdr {
+    Some(h) => station_common::ascii_lower(h.trim())
+    None => return Some("only programs on this machine reach this")
+  }
+  let (host_only, port_opt) : (String, Option[Int]) = if host_raw.starts_with("[::1]") {
+    if host_raw == "[::1]" {
+      ("[::1]", None)
+    } else if host_raw.starts_with("[::1]:") {
+      match base_codec::parse_int64_str(host_raw.slice(6, host_raw.length())) {
+        Some(n) if n >= 1L && n <= 65535L => ("[::1]", Some(n.to_int()))
+        _ => return Some("only programs on this machine reach this")
+      }
+    } else {
+      return Some("only programs on this machine reach this")
+    }
+  } else {
+    let colon = host_raw.index_of(":")
+    if colon < 0 {
+      (host_raw, None)
+    } else {
+      let hpart = host_raw.slice(0, colon)
+      match base_codec::parse_int64_str(host_raw.slice(colon + 1, host_raw.length())) {
+        Some(n) if n >= 1L && n <= 65535L => (hpart, Some(n.to_int()))
+        _ => return Some("only programs on this machine reach this")
+      }
+    }
+  }
+  if host_only != "127.0.0.1" && host_only != "localhost" && host_only != "[::1]" {
+    return Some("only programs on this machine reach this")
+  }
+  match port_opt {
+    Some(p) => {
+      let mut any_expected = false
+      let mut matched = false
+      for i in 0..<door_ports.length() {
+        if door_ports[i] > 0 {
+          any_expected = true
+          if door_ports[i] == p {
+            matched = true
+          }
+        }
+      }
+      if any_expected && !matched {
+        return Some("only programs on this machine reach this")
+      }
+    }
+    None => ()
+  }
+  None
+}
+
+/// Authorizes `/preview/<port>/*` on the loopback agents' door:
+/// - ALWAYS rejects `own_ports` (even when `local_admin == true`).
+/// - Production default (`local_admin == false`): strictly requires `authorize_preview_port`
+///   (an active `Running` `job_start(port=...)` service in `home_ws`).
+/// - Test mode (`STILLFAIL_LOCAL_ADMIN=1`): allows non-own loopback test servers.
+pub fn local_preview_port_allowed(
+  core : station_whole::WholeCore,
+  home_ws : String,
+  pv_port : Int,
+  own_ports : Array[Int],
+  local_admin : Bool,
+) -> Result[Unit, String] {
+  if pv_port < 1 || pv_port > 65535 {
+    return Err("invalid preview port")
+  }
+  for pi in 0..<own_ports.length() {
+    if own_ports[pi] > 0 && own_ports[pi] == pv_port {
+      return Err("preview port refused")
+    }
+  }
+  if local_admin {
+    return Ok(())
+  }
+  authorize_preview_port(core, home_ws, pv_port, own_ports)
 }
 
 fn local_preview_on_conn_closed(ctx : DaemonCtx, lp : LocalPreviewState, conn_id : Int) -> Unit {
@@ -39,28 +136,54 @@ fn local_preview_on_conn_closed(ctx : DaemonCtx, lp : LocalPreviewState, conn_id
     Some(stream_id) => {
       lp.by_conn.remove(conn_id)
       lp.streaming.remove(stream_id)
-      let _ = station_http::HttpClient::new(ctx.mux_role).stream_close_async(stream_id)
+      let _ = station_http::HttpClient::new(ctx.mux_role).stream_close_async(
+        stream_id,
+        kind=LOCAL_PREVIEW_TOK_CLOSE,
+      )
     }
     None => ()
   }
 }
 
-fn local_preview_accept(ctx : DaemonCtx, st : WholeRuntimeState, req : station_http::HttpRequest) -> station_http::HandlerAction {
+fn local_preview_accept(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  req : station_http::HttpRequest,
+) -> station_http::HandlerAction {
   let (pv_port, pv_target) = match station_jobs::preview_target(req.path) {
     Some(t) => t
     None => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "not found"))
   }
-  if !is_valid_preview_method(req.method) { return station_http::HandlerAction::Respond(station_http::HttpResponse::text(400, "invalid HTTP method")) }
+  if !is_valid_preview_method(req.method) {
+    return station_http::HandlerAction::Respond(station_http::HttpResponse::text(400, "invalid HTTP method"))
+  }
   let q_idx = req.raw_target.index_of("?")
   let q_str = if q_idx >= 0 { req.raw_target.slice(q_idx, req.raw_target.length()) } else { "" }
   let pv_full_path = match validate_preview_target_path(pv_target + q_str) {
     Ok(p) => p
     Err(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(400, why))
   }
-  let own_ports : Array[Int] = [ctx.loopback_port(), ctx.shown_loopback_port(), st.mcp_srv.port(), st.core.agents.config.mcp_port]
-  match ctx.args.launcher.ports { Some(lp) => { own_ports.push(lp.admin); own_ports.push(lp.mcp) }, None => () }
-  for pi in 0..<own_ports.length() {
-    if own_ports[pi] > 0 && own_ports[pi] == pv_port { return station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "preview port refused")) }
+  let own_ports : Array[Int] = [
+    ctx.loopback_port(),
+    ctx.shown_loopback_port(),
+    st.mcp_srv.port(),
+    st.core.agents.config.mcp_port,
+  ]
+  match ctx.args.launcher.ports {
+    Some(lp) => {
+      own_ports.push(lp.admin)
+      own_ports.push(lp.mcp)
+    }
+    None => ()
+  }
+  let home_ws = match ctx.cloud.state {
+    Some(cs) if cs.workspace.length() > 0 => cs.workspace
+    _ => st.core.config.home_workspace
+  }
+  let local_admin = station_sys::env_get("STILLFAIL_LOCAL_ADMIN") == Some("1")
+  match local_preview_port_allowed(st.core, home_ws, pv_port, own_ports, local_admin) {
+    Err(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, why))
+    Ok(()) => ()
   }
   let gen = match st.mcp_srv.connection_generation(req.conn_id) {
     Some(g) => g
@@ -70,53 +193,110 @@ fn local_preview_accept(ctx : DaemonCtx, st : WholeRuntimeState, req : station_h
   hdrs.push(("host", "localhost:" + pv_port.to_string()))
   let opts = station_http::FetchOptions::{
     ..station_http::FetchOptions::get("http://127.0.0.1:" + pv_port.to_string() + pv_full_path),
-    method: req.method, headers: hdrs, body: if req.body.length() > 0 { Some(req.body) } else { None }, timeout_ms: Some(120000L), redirect: "manual",
+    method: req.method,
+    headers: hdrs,
+    body: if req.body.length() > 0 { Some(req.body) } else { None },
+    timeout_ms: Some(120000L),
+    redirect: "manual",
   }
   let id = st.local_previews.next_id
   st.local_previews.next_id = id + 1
-  let lang = match req.header("stillfail-lang") { Some(l) if l.trim().length() > 0 => l.trim(), _ => "zh" }
-  st.local_previews.opening.set(id, LocalPreviewReq::{ conn_id: req.conn_id, gen: gen, port: pv_port, lang: lang })
-  let _ = station_http::HttpClient::new(ctx.mux_role).stream_open_async(id, opts)
+  let lang = match req.header("stillfail-lang") {
+    Some(l) if l.trim().length() > 0 => l.trim()
+    _ => "zh"
+  }
+  st.local_previews.opening.set(
+    id,
+    LocalPreviewReq::{ conn_id: req.conn_id, gen: gen, port: pv_port, lang: lang },
+  )
+  let _ = station_http::HttpClient::new(ctx.mux_role).stream_open_async(
+    id,
+    opts,
+    kind=LOCAL_PREVIEW_TOK_OPEN,
+  )
   station_http::HandlerAction::Defer
 }
 
-fn local_preview_stream_done(ctx : DaemonCtx, st : WholeRuntimeState, tok : builders_core::MuxToken, done : host_shim::ShellDone) -> Bool {
-  let (id, kind) = match tok { builders_core::MuxToken::Tagged(i, k, _) => (i, k), _ => return false }
+fn local_preview_stream_done(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  tok : builders_core::MuxToken,
+  done : host_shim::ShellDone,
+) -> Bool {
+  let (id, kind) = match tok {
+    builders_core::MuxToken::Tagged(i, k, _) => (i, k)
+    _ => return false
+  }
   let client = station_http::HttpClient::new(ctx.mux_role)
-  if kind == station_http::CLIENT_TOK_STREAM_OPEN {
-    let op = match st.local_previews.opening.get(id) { Some(o) => o, None => return false }
+  if kind == LOCAL_PREVIEW_TOK_CLOSE {
+    return true
+  }
+  if kind == LOCAL_PREVIEW_TOK_OPEN {
+    let op = match st.local_previews.opening.get(id) {
+      Some(o) => o
+      None => return false
+    }
     st.local_previews.opening.remove(id)
     let head = match station_http::decode_stream_open_done(done) {
       Ok(h) => h
       Err(err) => {
         if st.mcp_srv.connection_generation(op.conn_id) == Some(op.gen) {
-          let msg = if op.lang == "en" { "localhost:" + op.port.to_string() + " did not answer: " + err.message } else { "localhost:" + op.port.to_string() + " 无响应：" + err.message }
-          let _ = st.mcp_srv.respond_with_callbacks(op.conn_id, station_http::HandlerAction::Respond(station_http::HttpResponse::text(502, msg)), st.mcp_cb)
+          let msg = if op.lang == "en" {
+            "localhost:" + op.port.to_string() + " did not answer: " + err.message
+          } else {
+            "localhost:" + op.port.to_string() + " 无响应：" + err.message
+          }
+          let _ = st.mcp_srv.respond_with_callbacks(
+            op.conn_id,
+            station_http::HandlerAction::Respond(station_http::HttpResponse::text(502, msg)),
+            st.mcp_cb,
+          )
         }
         return true
       }
     }
-    if st.mcp_srv.connection_generation(op.conn_id) != Some(op.gen) { let _ = client.stream_close_async(head.id); return true }
+    if st.mcp_srv.connection_generation(op.conn_id) != Some(op.gen) {
+      let _ = client.stream_close_async(head.id, kind=LOCAL_PREVIEW_TOK_CLOSE)
+      return true
+    }
     let filtered = filter_preview_http_resp_headers(head.headers, op.port)
     let out_hdrs : Array[http1::Header] = []
-    for hi in 0..<filtered.length() { out_hdrs.push(http1::Header::new(filtered[hi].0, filtered[hi].1)) }
-    if st.mcp_srv.respond_with_callbacks(op.conn_id, station_http::HandlerAction::StartChunked(head.status, out_hdrs), st.mcp_cb) {
+    for hi in 0..<filtered.length() {
+      out_hdrs.push(http1::Header::new(filtered[hi].0, filtered[hi].1))
+    }
+    if st.mcp_srv.respond_with_callbacks(
+      op.conn_id,
+      station_http::HandlerAction::StartChunked(head.status, out_hdrs),
+      st.mcp_cb,
+    ) {
       st.local_previews.streaming.set(head.id, op)
       st.local_previews.by_conn.set(op.conn_id, head.id)
-      let _ = client.stream_read_async(head.id, Some(120000L))
-    } else { let _ = client.stream_close_async(head.id) }
+      let _ = client.stream_read_async(head.id, Some(120000L), kind=LOCAL_PREVIEW_TOK_READ)
+    } else {
+      let _ = client.stream_close_async(head.id, kind=LOCAL_PREVIEW_TOK_CLOSE)
+    }
     return true
   }
-  if kind != station_http::CLIENT_TOK_STREAM_READ { return false }
-  let op = match st.local_previews.streaming.get(id) { Some(o) => o, None => return false }
+  if kind != LOCAL_PREVIEW_TOK_READ {
+    return false
+  }
+  let op = match st.local_previews.streaming.get(id) {
+    Some(o) => o
+    None => return false
+  }
   if st.mcp_srv.connection_generation(op.conn_id) == Some(op.gen) {
     match station_http::decode_stream_read_done(done) {
-      Ok(station_http::StreamChunk::Data(bytes)) => if st.mcp_srv.send_chunk(op.conn_id, bytes) { let _ = client.stream_read_async(id, Some(120000L)); return true }
-      Ok(station_http::StreamChunk::End) => { let _ = st.mcp_srv.finish_chunked_with_callbacks(op.conn_id, [], st.mcp_cb) }
+      Ok(station_http::StreamChunk::Data(bytes)) => if st.mcp_srv.send_chunk(op.conn_id, bytes) {
+        let _ = client.stream_read_async(id, Some(120000L), kind=LOCAL_PREVIEW_TOK_READ)
+        return true
+      }
+      Ok(station_http::StreamChunk::End) => {
+        let _ = st.mcp_srv.finish_chunked_with_callbacks(op.conn_id, [], st.mcp_cb)
+      }
       Err(_) => st.mcp_srv.abort_response(op.conn_id, op.gen, st.mcp_cb)
     }
   }
-  let _ = client.stream_close_async(id)
+  let _ = client.stream_close_async(id, kind=LOCAL_PREVIEW_TOK_CLOSE)
   st.local_previews.streaming.remove(id)
   st.local_previews.by_conn.remove(op.conn_id)
   true
@@ -206,17 +386,27 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   }
   if req.path.starts_with("/parts/overview/") {
     let field = req.path.slice(16, req.path.length())
-    match self.handle_local_admin_http(ctx, core, station_http::HttpRequest::{ ..req, method: "GET", body: Bytes::new(0) }, "/overview") {
-      station_http::HandlerAction::Respond(resp) if resp.status == 200 => match base_codec::json_parse(resp.body.to_string()) {
-        base_codec::JsonParseResult::Ok(j) => {
-          let fval = match base_codec::json_get(j, field) { Some(v) => v, None => base_codec::json_null() }
-          return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, base_codec::json_stringify(fval)))
+    let ov_req = station_http::HttpRequest::{ ..req, method: "GET", body: Bytes::new(0) }
+    match self.handle_local_admin_http(ctx, core, ov_req, "/overview") {
+      station_http::HandlerAction::Respond(resp) => {
+        if resp.status != 200 {
+          return station_http::HandlerAction::Respond(resp)
         }
-        _ => ()
+        match base_codec::json_parse(resp.body.to_string()) {
+          base_codec::JsonParseResult::Ok(j) => {
+            let fval = match base_codec::json_get(j, field) {
+              Some(v) => v
+              None => base_codec::json_null()
+            }
+            return station_http::HandlerAction::Respond(
+              station_http::HttpResponse::json(200, base_codec::json_stringify(fval)),
+            )
+          }
+          _ => return station_http::HandlerAction::Respond(station_api::json_error(500, "invalid overview json"))
+        }
       }
-      _ => ()
+      other => return other
     }
-    return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, "null"))
   }
   if req.path.starts_with("/parts/peer/") {
     let method = req.path.slice(12, req.path.length())
@@ -244,20 +434,6 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   station_http::HandlerAction::Respond(station_api::json_error(404, "no such place"))
 }
 
-fn handle_local_ui_ask_http(req : station_http::HttpRequest, expected_tok : String) -> station_http::HandlerAction {
-  let auth = match req.header("authorization") { Some(a) => a, None => "" }
-  if !station_whole::ct_eq_str(auth, "Bearer " + expected_tok) {
-    return station_http::HandlerAction::Respond(station_http::HttpResponse::text(401, ""))
-  }
-  let op = match base_codec::json_parse(req.body_text()) {
-    base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "op") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    _ => ""
-  }
-  station_http::HandlerAction::Respond(
-    station_http::HttpResponse::json(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unsupported ui-ask op: " + op))]))),
-  )
-}
-
 fn WholeDaemonRuntime::handle_mcp_http(
   self : WholeDaemonRuntime,
   ctx : DaemonCtx,
@@ -278,107 +454,119 @@ fn WholeDaemonRuntime::handle_mcp_http(
   if req.path.starts_with("/copilot-api/") {
     return copilot_accept(ctx, core, mcp_srv, copilot_door, req)
   }
-  if (req.path == "/admin-api" || req.path.starts_with("/admin-api/")) && station_sys::env_get("STILLFAIL_LOCAL_ADMIN") == Some("1") {
-    let sub = if req.raw_target == "/admin-api" { "/" } else if req.raw_target.starts_with("/admin-api?") { "/" + req.raw_target.slice(10, req.raw_target.length()) } else { req.raw_target.slice(10, req.raw_target.length()) }
+  let door_ports : Array[Int] = [mcp_srv.port(), core.agents.config.mcp_port]
+  match ctx.args.launcher.ports {
+    Some(lp) if lp.mcp > 0 => door_ports.push(lp.mcp)
+    _ => ()
+  }
+  if (req.path == "/admin-api" || req.path.starts_with("/admin-api/")) &&
+  station_sys::env_get("STILLFAIL_LOCAL_ADMIN") == Some("1") {
+    match check_local_door_origin(req.header("host"), req.header("origin"), door_ports) {
+      Some(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(403, why))
+      None => ()
+    }
+    let sub = if req.raw_target == "/admin-api" {
+      "/"
+    } else if req.raw_target.starts_with("/admin-api?") {
+      "/" + req.raw_target.slice(10, req.raw_target.length())
+    } else {
+      req.raw_target.slice(10, req.raw_target.length())
+    }
     return self.handle_local_admin_http(ctx, core, req, sub)
   }
   if req.path.starts_with("/preview/") {
+    match check_local_door_origin(req.header("host"), req.header("origin"), door_ports) {
+      Some(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(403, why))
+      None => ()
+    }
     match self.state_opt {
       Some(st) => return local_preview_accept(ctx, st, req)
       None => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(503, "station not ready"))
     }
   }
   if req.path.starts_with("/parts/") && station_sys::env_get("STILLFAIL_PARTS_DOOR") == Some("1") {
-    return self.handle_local_parts_http(ctx, core, req)
-  }
-  if req.path == "/ui-ask" || req.path.starts_with("/ui-ask/") {
-    match station_sys::env_get("STILLFAIL_TEST_UI_ASK") {
-      Some(tok) if tok.length() > 0 => return handle_local_ui_ask_http(req, tok)
-      _ => ()
+    match check_local_door_origin(req.header("host"), req.header("origin"), door_ports) {
+      Some(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(403, why))
+      None => ()
     }
+    return self.handle_local_parts_http(ctx, core, req)
   }
   if req.path == "/mcp" || req.path.starts_with("/mcp/") {
     let req_body = req.body_text()
     let host_hdr = req.header("host")
     let origin_hdr = req.header("origin")
     let auth_hdr = req.header("authorization")
+    let parsed_rpc_opt : Option[base_codec::Json] = match base_codec::json_parse(req_body) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      _ => None
+    }
     // Wave 17E-4A: Non-blocking deferred dispatch for exposed managed MCP `tools/call`
     // strictly AFTER ready + local-origin + Bearer auth + call-guard checks.
     if core.ready && req.method == "POST" && req.path == "/mcp" {
       if station_tools::check_local_origin(host_hdr, origin_hdr, [core.agents.config.mcp_port]).is_none() {
         let bearer = station_tools::extract_bearer_token(auth_hdr)
         let auth_sess = if bearer.length() > 0 { core.agents.resolve_token_ct_in_store(core.store, bearer) } else { None }
-        match auth_sess {
-          Some(session_key) => match base_codec::json_parse(req_body) {
-            base_codec::JsonParseResult::Ok(j) => {
-              let mname = match base_codec::json_get(j, "method") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              }
-              if mname == "tools/call" {
-                match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
-                  (Some(rpc_id_v), Some(p)) => {
-                    let mut tname = match base_codec::json_get(p, "name") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    }
-                    let mut targs = match base_codec::json_get(p, "arguments") {
-                      Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
-                      _ => base_codec::json_obj([])
-                    }
-                    // Support `station_tool` indirect forwarding to exposed managed MCP tools.
-                    if tname == station_tools::INDIRECT_TOOL {
-                      match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
-                        (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
-                          if managed_mcp.lookup_exposed_tool(inner_name).is_some() {
-                            tname = inner_name
-                            targs = base_codec::json_obj(inner_args)
-                          }
-                        }
-                        _ => ()
-                      }
-                    }
-                    match managed_mcp.lookup_exposed_decl(tname) {
-                      Some(decl) => {
-                        let coerced_args = station_tools::typed_args(targs, decl.input_schema)
-                        let call_ctx = station_tools::CallContext::{
-                          session: session_key,
-                          unbound_reason: if core.agents.bound_to_workspace { None } else { Some(station_tools::UNBOUND_REFUSAL) },
-                        }
-                        match station_tools::check_call_guard(call_ctx, tname, true, coerced_args) {
-                          Some(refusal) => return station_http::HandlerAction::Respond(
-                            station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id_v, refusal, true)),
-                          )
-                          None => ()
-                        }
-                        let prev_h = core.agents.mcp.heard(session_key)
-                        core.agents.mcp.heard_by.set(session_key, prev_h + 1)
-                        match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
-                          Ok(_) => return station_http::HandlerAction::Defer
-                          Err(err_reply) => {
-                            let c_arr : Array[base_codec::Json] = []
-                            for ci in 0..<err_reply.content.length() {
-                              c_arr.push(station_tools::content_item_to_json(err_reply.content[ci]))
-                            }
-                            let err_rpc = base_codec::json_obj([
-                              ("jsonrpc", base_codec::json_str("2.0")),
-                              ("id", rpc_id_v),
-                              ("result", base_codec::json_obj([("isError", base_codec::json_bool(true)), ("content", base_codec::json_arr(c_arr))])),
-                            ])
-                            return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)))
-                          }
+        match (auth_sess, parsed_rpc_opt) {
+          (Some(session_key), Some(j)) => {
+            if json_str_field(j, "method") == "tools/call" {
+              match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
+                (Some(rpc_id_v), Some(p)) => {
+                  let mut tname = json_str_field(p, "name")
+                  let mut targs = match base_codec::json_get(p, "arguments") {
+                    Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
+                    _ => base_codec::json_obj([])
+                  }
+                  // Support `station_tool` indirect forwarding to exposed managed MCP tools.
+                  if tname == station_tools::INDIRECT_TOOL {
+                    match (base_codec::json_get(targs, "name"), base_codec::json_get(targs, "arguments")) {
+                      (Some(base_codec::Json::Str(inner_name)), Some(base_codec::Json::Obj(inner_args))) => {
+                        if managed_mcp.lookup_exposed_tool(inner_name).is_some() {
+                          tname = inner_name
+                          targs = base_codec::json_obj(inner_args)
                         }
                       }
-                      None => ()
+                      _ => ()
                     }
                   }
-                  _ => ()
+                  match managed_mcp.lookup_exposed_decl(tname) {
+                    Some(decl) => {
+                      let coerced_args = station_tools::typed_args(targs, decl.input_schema)
+                      let call_ctx = station_tools::CallContext::{
+                        session: session_key,
+                        unbound_reason: if core.agents.bound_to_workspace { None } else { Some(station_tools::UNBOUND_REFUSAL) },
+                      }
+                      match station_tools::check_call_guard(call_ctx, tname, true, coerced_args) {
+                        Some(refusal) => return station_http::HandlerAction::Respond(
+                          station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id_v, refusal, true)),
+                        )
+                        None => ()
+                      }
+                      let prev_h = core.agents.mcp.heard(session_key)
+                      core.agents.mcp.heard_by.set(session_key, prev_h + 1)
+                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
+                        Ok(_) => return station_http::HandlerAction::Defer
+                        Err(err_reply) => {
+                          let c_arr : Array[base_codec::Json] = []
+                          for ci in 0..<err_reply.content.length() {
+                            c_arr.push(station_tools::content_item_to_json(err_reply.content[ci]))
+                          }
+                          let err_rpc = base_codec::json_obj([
+                            ("jsonrpc", base_codec::json_str("2.0")),
+                            ("id", rpc_id_v),
+                            ("result", base_codec::json_obj([("isError", base_codec::json_bool(true)), ("content", base_codec::json_arr(c_arr))])),
+                          ])
+                          return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, base_codec::json_stringify(err_rpc)))
+                        }
+                      }
+                    }
+                    None => ()
+                  }
                 }
+                _ => ()
               }
             }
-            _ => ()
           }
-          None => ()
+          _ => ()
         }
       }
     }
@@ -393,31 +581,29 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let mut is_chat_state = false
     let mut is_chat_create = false
     let mut post_to_raw = ""
-    match base_codec::json_parse(req_body) {
-      base_codec::JsonParseResult::Ok(j) => {
-        let mname = match base_codec::json_get(j, "method") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-        if mname == "tools/call" {
-          rpc_id_opt = base_codec::json_get(j, "id")
-          match base_codec::json_get(j, "params") {
-            Some(p) => {
-              let tname = match base_codec::json_get(p, "name") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-              if tname == "chat_create" { is_chat_create = true }
-              if tname == "chat_post" || tname == "chat_state" {
-                is_chat_post = tname == "chat_post"
-                is_chat_state = tname == "chat_state"
-                match base_codec::json_get(p, "arguments") {
-                  Some(a) => {
-                    match base_codec::json_get(a, "to") { Some(base_codec::Json::Str(s)) => post_to_raw = s.trim(), _ => () }
-                    match base_codec::json_get(a, "kind") { Some(base_codec::Json::Str(s)) => post_kind_opt = Some(s), _ => () }
-                    match base_codec::json_get(a, "for") { Some(base_codec::Json::Str(s)) => post_for_opt = Some(s), _ => () }
-                    match base_codec::json_get(a, "reply_to") { Some(base_codec::Json::Str(s)) if s.trim().length() > 0 => post_reply_to_opt = Some(s.trim()), _ => () }
-                  }
-                  None => ()
+    match parsed_rpc_opt {
+      Some(j) if json_str_field(j, "method") == "tools/call" => {
+        rpc_id_opt = base_codec::json_get(j, "id")
+        match base_codec::json_get(j, "params") {
+          Some(p) => {
+            let tname = json_str_field(p, "name")
+            if tname == "chat_create" { is_chat_create = true }
+            if tname == "chat_post" || tname == "chat_state" {
+              is_chat_post = tname == "chat_post"
+              is_chat_state = tname == "chat_state"
+              match base_codec::json_get(p, "arguments") {
+                Some(a) => {
+                  post_to_raw = json_str_field(a, "to").trim()
+                  post_kind_opt = json_opt_str_field(a, "kind")
+                  post_for_opt = json_opt_str_field(a, "for")
+                  let rt = json_str_field(a, "reply_to").trim()
+                  if rt.length() > 0 { post_reply_to_opt = Some(rt) }
                 }
+                None => ()
               }
             }
-            None => ()
           }
+          None => ()
         }
       }
       _ => ()
@@ -426,10 +612,20 @@ fn WholeDaemonRuntime::handle_mcp_http(
     if is_chat_post && core.ready {
       match post_reply_to_opt {
         Some(rt_ts) => {
-          let bearer = if station_tools::check_local_origin(host_hdr, origin_hdr, [core.agents.config.mcp_port]).is_none() {
+          let bearer = if station_tools::check_local_origin(
+            host_hdr,
+            origin_hdr,
+            [core.agents.config.mcp_port],
+          ).is_none() {
             station_tools::extract_bearer_token(auth_hdr)
-          } else { "" }
-          let caller_sess_opt = if bearer.length() > 0 { core.agents.resolve_token_ct_in_store(core.store, bearer) } else { None }
+          } else {
+            ""
+          }
+          let caller_sess_opt = if bearer.length() > 0 {
+            core.agents.resolve_token_ct_in_store(core.store, bearer)
+          } else {
+            None
+          }
           match caller_sess_opt {
             Some(caller_sess) => match core.store.require_open() {
               Ok(st_db) => {
@@ -437,8 +633,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
                 let mut exists_msg = false
                 let slash = station_connects::str_index_of(post_to_raw, "/", 0)
                 if slash > 0 {
-                  let ch = station_connects::str_slice(post_to_raw, 0, slash)
-                  let tts = station_connects::str_slice(post_to_raw, slash + 1, post_to_raw.to_bytes().length())
+                  let pb = post_to_raw.to_bytes()
+                  let ch = station_common::slice_bytes_str(pb, 0, slash)
+                  let tts = station_common::slice_bytes_str(pb, slash + 1, pb.length())
                   // Align with TS `conversations.ts:105-110`: allow pointing to any existing Feishu
                   // thread visible in the authenticated session's workspace (not only threads already joined).
                   let caller_ws = match st_db.get_session(caller_sess) {
@@ -607,8 +804,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
               match remote_connects.get(cid) {
                 Some(rec) => {
                   let at_idx = station_connects::str_index_of(cid, "@", 0)
-                  let raw_id = if at_idx > 0 { station_connects::str_slice(cid, 0, at_idx) } else { cid }
-                  let raw_origin = if at_idx > 0 { station_connects::str_slice(cid, at_idx + 1, cid.to_bytes().length()) } else { rec.station }
+                  let cb = cid.to_bytes()
+                  let raw_id = if at_idx > 0 { station_common::slice_bytes_str(cb, 0, at_idx) } else { cid }
+                  let raw_origin = if at_idx > 0 { station_common::slice_bytes_str(cb, at_idx + 1, cb.length()) } else { rec.station }
                   let ws_for = if vp.ws.length() > 0 { vp.ws } else { core.config.home_workspace }
                   let call_req = build_connect_call_post_request(
                     ws_for,

@@ -6,6 +6,7 @@ import "base_codec"
 import "crypto"
 import "form"
 import "lock"
+import "station_common"
 import "station_rules_bridge"
 import "vault"
 
@@ -255,12 +256,7 @@ pub fn lock_view_of(l : lock::LockState) -> vault::LockView {
 }
 
 fn str_in_list(xs : Array[String], s : String) -> Bool {
-  for i in 0..<xs.length() {
-    if xs[i] == s {
-      return true
-    }
-  }
-  false
+  station_common::str_array_contains(xs, s)
 }
 
 /// Why a standalone per-vault `KeyAsk` record is invalid for `lock`, or `None` when valid (1:1 with `askOk`).

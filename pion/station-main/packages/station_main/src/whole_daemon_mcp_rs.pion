@@ -23,14 +23,7 @@ import "station_tools"
 import "station_whole"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
-  let hex = "0123456789abcdef".to_bytes()
-  let out = Bytes::new(b.length() * 2)
-  for i in 0..<b.length() {
-    let v = b[i].to_int() & 0xFF
-    out[i * 2] = hex[(v >> 4) & 0xF]
-    out[i * 2 + 1] = hex[v & 0xF]
-  }
-  out.to_string()
+  crypto::bytes_to_hex(b)
 }
 
 fn dm_json_str(j : base_codec::Json, key : String) -> String {

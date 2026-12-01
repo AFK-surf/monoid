@@ -702,7 +702,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     next_grants_retry_ms: 0L,
     prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
-    rig_put_streams: Map::new(),
     updates_restore: UpdatesRestoreRuntime::new(),
     secret_runs: secret_runs,
     peer_inbound: PeerInboundState::new(),
