@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
 | [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 3.05 | 4.18 | 17.79 | 40.41 | 63.06 | 35.52 | 72.32 | 122.9 | 217.04 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7f56b44b2](https://github.com/AFK-surf/monoid/commit/7f56b44b2af2fdd14e19cc2d202b32aed3676e19) fix(station): evict idle remote mirrors and rooms  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.26 | 140.55 |
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.36 | 136.47 |
-| [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.77 |
 | [ff708ad9e](https://github.com/AFK-surf/monoid/commit/ff708ad9ebb01617c50ff8eef8feab435a35fddb) feat(cloud,core): route personal and workspace loc | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.93 |
 | [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.61 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.03 |
 | [7f56b44b2](https://github.com/AFK-surf/monoid/commit/7f56b44b2af2fdd14e19cc2d202b32aed3676e19) fix(station): evict idle remote mirrors and rooms  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.87 |
-| [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
