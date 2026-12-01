@@ -3,7 +3,6 @@
 
 import "base_codec"
 import "js_json"
-import "station_common"
 import "sql_db"
 import "station_common"
 
@@ -42,10 +41,6 @@ fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
-fn trim_ascii(s : String) -> String {
-  js_json::trim_js(s)
-}
-
 fn has_forbidden_label_char(s : String) -> Bool {
   let b = s.to_bytes()
   for i in 0..<b.length() {
@@ -59,7 +54,7 @@ fn has_forbidden_label_char(s : String) -> Bool {
 
 /// Normalizes a project name matching `station/src/store/rows.ts` `normalizeProject`.
 pub fn normalize_project(raw : String) -> Result[String, String] {
-  let s = trim_ascii(raw)
+  let s = js_json::trim_js(raw)
   if js_json::utf16_len(s) > MAX_PROJECT_NAME {
     return Err("project name must be at most " + MAX_PROJECT_NAME.to_string() + " characters")
   }
@@ -73,7 +68,7 @@ pub fn normalize_project(raw : String) -> Result[String, String] {
 pub fn normalize_tags(raw : Array[String], strict : Bool = false) -> Result[Array[String], String] {
   let out : Array[String] = []
   for i in 0..<raw.length() {
-    let s = trim_ascii(raw[i])
+    let s = js_json::trim_js(raw[i])
     if s.length() == 0 {
       continue
     }

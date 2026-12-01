@@ -1,29 +1,26 @@
-// Shared device tools (`process.list`/`start`/`write`/`stop`/`tail` + unified admission) and
-// background control-plane sync (model catalog `/v1/models` -> `ModelCatalogStore` + `model-catalog.json`,
-// release feed `/releases/station*.json` -> Ed25519 verify + `UpdatesState`).
+// OS process/event glue for shared device tools (`station_devices::*`) and background control-plane
+// sync (model catalog `/v1/models` -> `ModelCatalogStore` + `model-catalog.json`, release feed
+// `/releases/station*.json` -> Ed25519 verify + `UpdatesState`).
 
 import "base_codec"
 import "builders_core"
 import "host_shim"
 import "nodepath"
 import "station_cloud"
+import "station_cli"
 import "station_common"
+import "station_devices"
 import "station_drivers"
 import "station_http"
 import "station_ops"
 import "station_sys"
+import "station_whole"
 
 let BG_TOK_CATALOG_FETCH : Int = 4901
 let BG_TOK_RELEASE_FETCH : Int = 4902
 
-/// Maximum output bytes retained per kept device-tool process (`station/src/device/tools.ts` `PROCESS_KEEP`).
-pub let DEVICE_TOOL_PROCESS_KEEP : Int = 4194304
-
-/// Maximum concurrent kept device-tool processes (`station/src/device/tools.ts` `MAX_PROCESSES`).
-pub let DEVICE_TOOL_MAX_PROCESSES : Int = 32
-
-/// Cap on `model-catalog.json` writes performed on the main loop (2 MiB).
-let MODEL_CATALOG_MAX_BYTES : Int = 2097152
+/// Cap on `model-catalog.json` response size aligned with Node `station/src/models/module.ts` (16 MiB).
+let MODEL_CATALOG_MAX_BYTES : Int = 16777216
 
 pub struct KeptDeviceProc {
   pub id : String
@@ -31,9 +28,7 @@ pub struct KeptDeviceProc {
   pub ev_id : Int64
   pub child : station_sys::ChildProcess
   pub started_at_ms : Int64
-  pub chunks : Array[Bytes]
-  pub mut base : Int
-  pub mut total : Int
+  pub buf : station_devices::DeviceProcBuf
   pub mut exited : Bool
   pub mut exit_code : Option[Int]
   pub mut closed : Bool
@@ -60,107 +55,26 @@ pub fn DeviceTools::new(data_dir : String, sep : String = "/", home_dir : String
   }
 }
 
-fn dt_err(code : String, msg : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("ok", base_codec::json_bool(false)),
-    (
-      "error",
-      base_codec::json_obj([
-        ("code", base_codec::json_str(code)),
-        ("message", base_codec::json_str(msg)),
-      ]),
-    ),
-  ])
-}
-
-fn dt_ok(result : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
-    ("ok", base_codec::json_bool(true)),
-    ("result", result),
-  ])
-}
-
-/// Shared admission check for both presence-socket device tools and `comma/tools/1` ALPN
-/// (1:1 with `station/src/mesh/mesh.ts:291,308` & `station/src/mesh/tools.ts`).
+/// Shared admission wrapper delegating pure policy checks to `station_devices::validate_device_tools_admission_raw`.
 pub fn validate_device_tools_admission(
   cloud : station_cloud::CloudStore,
   cfg_raw : base_codec::Json,
   head : base_codec::Json,
   remote_id_opt : Option[String],
 ) -> Result[(String, String, base_codec::Json), base_codec::Json] {
-  let cs = match cloud.state {
-    Some(s) => s
-    None => return Err(dt_err("forbidden", "this station takes no device tools"))
+  let (has_cloud, home_ws, gws) = match cloud.state {
+    Some(cs) => (true, cs.workspace, cs.gateway_keys.unwrap_or([]))
+    None => (false, "", [])
   }
-  if cloud.removed() {
-    return Err(dt_err("forbidden", "station removed"))
-  }
-  match remote_id_opt {
-    Some(remote_id) => {
-      let mut is_gateway = false
-      match cs.gateway_keys {
-        Some(gws) => {
-          for i in 0..<gws.length() {
-            if gws[i] == remote_id {
-              is_gateway = true
-              break
-            }
-          }
-        }
-        None => ()
-      }
-      if !is_gateway {
-        return Err(dt_err("forbidden", "not a gateway of this station's control plane"))
-      }
-    }
-    None => ()
-  }
-  let op = station_common::json_str_field(head, "op").unwrap_or("")
-  if op.length() == 0 {
-    return Err(dt_err("invalid_request", "a request names its op"))
-  }
-  let ctx_obj = match base_codec::json_get(head, "context") {
-    Some(c) => c
-    None => base_codec::json_obj([])
-  }
-  let req_ws = station_common::json_str_field(ctx_obj, "workspace").unwrap_or("")
-  if req_ws != cs.workspace || req_ws.length() == 0 {
-    return Err(dt_err("forbidden", "the request is for another workspace than this station's"))
-  }
-  if !comma_tools_op_known(op) {
-    return Err(dt_err("unknown_op", "unknown op " + op))
-  }
-  let access = comma_tools_access_of(cfg_raw)
-  if !comma_tools_op_permitted(access, op) {
-    let msg = if access == "off" {
-      "device tools are turned off on this station"
-    } else {
-      op + " needs full access; this station allows " + access
-    }
-    return Err(dt_err("forbidden", msg))
-  }
-  let args = match base_codec::json_get(head, "args") {
-    Some(a) => a
-    None => base_codec::json_obj([])
-  }
-  Ok((op, req_ws, args))
-}
-
-fn dt_trim_trailing_sep(path : String, sep : String) -> String {
-  let mut p = path
-  while p.length() > 1 && p.ends_with(sep) {
-    p = station_common::slice_bytes_str(p.to_bytes(), 0, p.length() - sep.length())
-  }
-  p
-}
-
-fn dt_path_within(candidate : String, root : String, sep : String) -> Bool {
-  let c = dt_trim_trailing_sep(candidate, sep)
-  let r = dt_trim_trailing_sep(root, sep)
-  if r.length() == 0 {
-    return false
-  }
-  c == r || c.starts_with(r + sep)
+  station_devices::validate_device_tools_admission_raw(
+    has_cloud,
+    cloud.removed(),
+    home_ws,
+    gws,
+    cfg_raw,
+    head,
+    remote_id_opt,
+  )
 }
 
 fn dt_resolve_real(path : String) -> String {
@@ -170,102 +84,22 @@ fn dt_resolve_real(path : String) -> String {
   }
 }
 
-/// Pure path-containment check against protected station roots (used by `device_tool_path_protected` and unit tests).
-pub fn device_tool_path_protected_pure(
-  asked : String,
-  data_dir : String,
-  home_dir : String,
-  sep : String,
-) -> Bool {
-  let roots : Array[String] = []
-  if data_dir.length() > 0 {
-    roots.push(data_dir)
-  }
-  if home_dir.length() > 0 {
-    roots.push(nodepath::join(sep, [home_dir, ".claude"]))
-    roots.push(nodepath::join(sep, [home_dir, ".codex"]))
-    roots.push(nodepath::join(sep, [home_dir, ".claude.json"]))
-  }
-  for i in 0..<roots.length() {
-    if dt_path_within(asked, roots[i], sep) {
-      return true
-    }
-  }
-  false
-}
-
-/// Returns true iff `asked` (or its resolved realpath) falls inside any protected root
-/// (`station/src/device/tools.ts:158-173`: station data dir and machine runtime login dirs).
+/// Returns true iff `asked` (or its resolved realpath) falls inside any protected root.
 pub fn device_tool_path_protected(
   asked : String,
   data_dir : String,
   home_dir : String,
   sep : String,
 ) -> Bool {
-  if device_tool_path_protected_pure(asked, data_dir, home_dir, sep) {
+  if station_devices::device_tool_path_protected_pure(asked, data_dir, home_dir, sep) {
     return true
   }
   let found = dt_resolve_real(asked)
   let real_data = if data_dir.length() > 0 { dt_resolve_real(data_dir) } else { "" }
   let real_home = if home_dir.length() > 0 { dt_resolve_real(home_dir) } else { "" }
-  device_tool_path_protected_pure(found, real_data, real_home, sep) ||
-  device_tool_path_protected_pure(asked, real_data, real_home, sep) ||
-  device_tool_path_protected_pure(found, data_dir, home_dir, sep)
-}
-
-/// Append a stdout/stderr chunk to a kept process's bounded output ring buffer (`PROCESS_KEEP`).
-pub fn KeptDeviceProc::take_chunk(self : KeptDeviceProc, chunk : Bytes) -> Unit {
-  if chunk.length() == 0 {
-    return
-  }
-  self.chunks.push(chunk)
-  self.total = self.total + chunk.length()
-  let mut held = self.total - self.base
-  while held > DEVICE_TOOL_PROCESS_KEEP && self.chunks.length() > 1 {
-    let dropped = self.chunks[0]
-    let rest : Array[Bytes] = []
-    for i in 1..<self.chunks.length() {
-      rest.push(self.chunks[i])
-    }
-    self.chunks.clear()
-    for i in 0..<rest.length() {
-      self.chunks.push(rest[i])
-    }
-    self.base = self.base + dropped.length()
-    held = held - dropped.length()
-  }
-}
-
-/// Slice bytes from the ring buffer starting at `since_raw` (`station/src/device/tools.ts:409-418`).
-pub fn KeptDeviceProc::tail_slice(self : KeptDeviceProc, since_raw : Int) -> Bytes {
-  let since = if since_raw > self.base { since_raw } else { self.base }
-  let mut total_len = 0
-  for i in 0..<self.chunks.length() {
-    total_len = total_len + self.chunks[i].length()
-  }
-  let offset = since - self.base
-  if offset >= total_len {
-    return Bytes::new(0)
-  }
-  let out_len = total_len - offset
-  let out = Bytes::new(out_len)
-  let mut pos = 0
-  let mut out_pos = 0
-  for i in 0..<self.chunks.length() {
-    let c = self.chunks[i]
-    let clen = c.length()
-    if pos + clen <= offset {
-      pos = pos + clen
-      continue
-    }
-    let start_in = if offset > pos { offset - pos } else { 0 }
-    for j in start_in..<clen {
-      out[out_pos] = c[j]
-      out_pos = out_pos + 1
-    }
-    pos = pos + clen
-  }
-  out
+  station_devices::device_tool_path_protected_pure(found, real_data, real_home, sep) ||
+  station_devices::device_tool_path_protected_pure(asked, real_data, real_home, sep) ||
+  station_devices::device_tool_path_protected_pure(found, data_dir, home_dir, sep)
 }
 
 pub fn DeviceTools::on_sys_event(
@@ -278,8 +112,8 @@ pub fn DeviceTools::on_sys_event(
     Some(pid_str) => {
       match self.procs.get(pid_str) {
         Some(p) => match sev {
-          station_sys::SysEvent::ProcStdout(chunk) => p.take_chunk(chunk)
-          station_sys::SysEvent::ProcStderr(chunk) => p.take_chunk(chunk)
+          station_sys::SysEvent::ProcStdout(chunk) => p.buf.take_chunk(chunk)
+          station_sys::SysEvent::ProcStderr(chunk) => p.buf.take_chunk(chunk)
           station_sys::SysEvent::ProcExit(es) => {
             p.exited = true
             p.exit_code = Some(es.code)
@@ -318,21 +152,11 @@ pub fn DeviceTools::stop_all(self : DeviceTools) -> Unit {
   self.by_ev.clear()
 }
 
-fn dt_parse_env_arg(args : base_codec::Json) -> Result[Option[Array[String]], base_codec::Json] {
-  match base_codec::json_get(args, "env") {
-    None | Some(base_codec::Json::Null) => Ok(None)
-    Some(base_codec::Json::Obj(entries)) => {
-      if entries.length() == 0 {
-        return Ok(None)
-      }
-      let extra : Array[(String, String)] = []
-      for i in 0..<entries.length() {
-        let (k, v) = entries[i]
-        match v {
-          base_codec::Json::Str(s) => extra.push((k, s))
-          _ => return Err(dt_err("invalid_request", "env values must be strings"))
-        }
-      }
+fn dt_build_spawn_env(args : base_codec::Json) -> Result[Option[Array[String]], base_codec::Json] {
+  match station_devices::dt_parse_env_entries(args) {
+    Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Ok(Some(extra)) => {
       let env_list : Array[String] = []
       let base_env = station_sys::env_all()
       for i in 0..<base_env.length() {
@@ -344,7 +168,6 @@ fn dt_parse_env_arg(args : base_codec::Json) -> Result[Option[Array[String]], ba
       }
       Ok(Some(env_list))
     }
-    _ => Err(dt_err("invalid_request", "env must be an object of string values"))
   }
 }
 
@@ -360,81 +183,65 @@ pub fn DeviceTools::dispatch_process_op(
     for i in 0..<ks.length() {
       match self.procs.get(ks[i]) {
         Some(p) => {
-          let exit_j = match p.exit_code {
-            Some(c) => base_codec::json_int(c)
-            None => base_codec::json_null()
-          }
           items.push(
-            base_codec::json_obj([
-              ("process_id", base_codec::json_str(p.id)),
-              ("command", base_codec::json_str(p.command)),
-              ("pid", base_codec::json_int(p.child.pid)),
-              ("started_at_ms", base_codec::json_int64(p.started_at_ms)),
-              ("exited", base_codec::json_bool(p.exited)),
-              ("exit_code", exit_j),
-            ]),
+            station_devices::dt_process_list_item(
+              p.id,
+              p.command,
+              p.child.pid,
+              p.started_at_ms,
+              p.exited,
+              p.exit_code,
+            ),
           )
         }
         None => ()
       }
     }
-    return Some(dt_ok(base_codec::json_obj([("processes", base_codec::json_arr(items))])))
+    return Some(station_devices::dt_ok(base_codec::json_obj([("processes", base_codec::json_arr(items))])))
   }
   if op == "process.start" {
-    let cmd = station_common::json_str_field(args, "command").unwrap_or("")
+    let cmd = station_common::json_str_field(args, "command").unwrap_or("").trim()
     if cmd.length() == 0 {
-      return Some(dt_err("invalid_request", "command is required"))
+      return Some(station_devices::dt_err("invalid_request", "command is required"))
     }
-    let env_opt = match dt_parse_env_arg(args) {
-      Ok(e) => e
-      Err(err_j) => return Some(err_j)
-    }
-    if self.procs.length() >= DEVICE_TOOL_MAX_PROCESSES {
-      let ks = self.procs.keys()
-      for i in 0..<ks.length() {
-        if self.procs.length() < DEVICE_TOOL_MAX_PROCESSES {
-          break
-        }
-        match self.procs.get(ks[i]) {
-          Some(p) if p.exited => {
-            let _ = self.procs.remove(ks[i])
-            let _ = self.by_ev.remove(p.ev_id)
-          }
-          _ => ()
-        }
-      }
-      if self.procs.length() >= DEVICE_TOOL_MAX_PROCESSES {
-        return Some(
-          dt_err(
-            "too_many_processes",
-            "at most " + DEVICE_TOOL_MAX_PROCESSES.to_string() + " processes are kept; stop one first",
-          ),
-        )
+    let mut running_count = 0
+    let ks = self.procs.keys()
+    for i in 0..<ks.length() {
+      match self.procs.get(ks[i]) {
+        Some(p) if !p.exited => running_count = running_count + 1
+        _ => ()
       }
     }
-    let raw_cwd = station_common::json_str_field(args, "cwd").unwrap_or("")
-    let cwd = if raw_cwd.length() == 0 {
-      self.home_dir
-    } else if nodepath::is_absolute(self.sep, raw_cwd) {
-      raw_cwd
-    } else {
-      nodepath::join(self.sep, [self.home_dir, raw_cwd])
+    if running_count >= station_devices::DEVICE_TOOL_MAX_PROCESSES {
+      return Some(
+        station_devices::dt_err(
+          "too_many_processes",
+          station_devices::DEVICE_TOOL_MAX_PROCESSES.to_string() + " processes are already running; stop one first",
+        ),
+      )
     }
+    let cwd_raw = station_common::json_str_field(args, "cwd").unwrap_or("").trim()
+    let cwd = if cwd_raw.length() > 0 { cwd_raw } else { self.home_dir }
     if device_tool_path_protected(cwd, self.data_dir, self.home_dir, self.sep) {
       return Some(
-        dt_err(
+        station_devices::dt_err(
           "forbidden",
           "the station's own data and the machine's logins are not reachable through device tools",
         ),
       )
     }
-    let seq = self.next_id
-    self.next_id = seq + 1L
-    let pid_str = "p" + seq.to_string()
-    let ev_id = match encode_event_id(EventDomain::DeviceTools, seq) {
-      Ok(id) => id
-      Err(e) => return Some(dt_err("failed", e))
+    let env_opt = match dt_build_spawn_env(args) {
+      Ok(v) => v
+      Err(err_j) => return Some(err_j)
     }
+    let local_id = self.next_id
+    self.next_id = self.next_id + 1L
+    let ev_id = match encode_event_id(EventDomain::DeviceTools, local_id) {
+      Ok(eid) => eid
+      Err(e) => return Some(station_devices::dt_err("failed", e))
+    }
+    let pid_str = "p" + local_id.to_string()
+    let started_at_ms = host_shim::wall_ms()
     let opts = station_sys::SpawnOptions::{
       program: "/bin/sh",
       args: ["-c", cmd],
@@ -448,104 +255,95 @@ pub fn DeviceTools::dispatch_process_op(
     }
     match station_sys::proc_spawn(ev_id, opts) {
       Ok(child) => {
-        let kp = KeptDeviceProc::{
+        let kept = KeptDeviceProc::{
           id: pid_str,
           command: cmd,
           ev_id: ev_id,
           child: child,
-          started_at_ms: host_shim::wall_ms(),
-          chunks: [],
-          base: 0,
-          total: 0,
+          started_at_ms: started_at_ms,
+          buf: station_devices::DeviceProcBuf::new(),
           exited: false,
           exit_code: None,
           closed: false,
         }
-        self.procs.set(pid_str, kp)
+        self.procs.set(pid_str, kept)
         self.by_ev.set(ev_id, pid_str)
-        return Some(dt_ok(base_codec::json_obj([("process_id", base_codec::json_str(pid_str))])))
+        return Some(
+          station_devices::dt_ok(
+            base_codec::json_obj([
+              ("process_id", base_codec::json_str(pid_str)),
+              ("pid", base_codec::json_int(child.pid)),
+            ]),
+          ),
+        )
       }
-      Err(e) => return Some(dt_err("failed", "spawn failed: " + e))
+      Err(e) => return Some(station_devices::dt_err("failed", "spawn failed: " + e))
     }
   }
   if op == "process.write" {
-    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("")
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
     if pid_str.length() == 0 {
-      return Some(dt_err("invalid_request", "process_id is required"))
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
     }
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(dt_err("not_found", "no process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
-    let data_b64 = match station_common::json_str_field(args, "data_base64") {
+    if p.exited {
+      return Some(station_devices::dt_err("exited", "process " + pid_str + " has exited"))
+    }
+    let b64 = match station_common::json_str_field(args, "data_base64") {
       Some(s) => s
-      None => return Some(dt_err("invalid_request", "data_base64 is required"))
+      None => return Some(station_devices::dt_err("invalid_request", "data_base64 is required"))
     }
-    let data = match base_codec::base64_decode(data_b64) {
+    let bytes = match base_codec::base64_decode(b64) {
       Some(b) => b
-      None => return Some(dt_err("invalid_request", "invalid base64"))
+      None => return Some(station_devices::dt_err("invalid_request", "invalid data_base64"))
     }
-    if p.exited || p.closed {
-      return Some(dt_err("exited", "process " + p.id + " has exited"))
+    if bytes.length() == 0 {
+      return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(0))])))
     }
-    // Let `station_sys.c`'s 64 MiB `STS_STDIN_QUEUE_MAX` naturally enforce stdin backpressure.
-    if !p.child.write_stdin(data) {
+    // Natural 64 MiB backpressure enforced by `station_sys.c` `STS_STDIN_QUEUE_MAX`.
+    if !p.child.write_stdin(bytes) {
       let _ = p.child.kill(station_sys::SIG_KILL, true)
-      let _ = p.child.close()
+      if !p.closed {
+        let _ = p.child.close()
+        p.closed = true
+      }
       p.exited = true
-      p.closed = true
-      return Some(dt_err("failed", "process input is closed"))
+      return Some(station_devices::dt_err("failed", "process input is closed"))
     }
-    return Some(dt_ok(base_codec::json_obj([])))
+    return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(bytes.length()))])))
   }
-  if op == "process.stop" {
-    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("")
-    if pid_str.length() == 0 {
-      return Some(dt_err("invalid_request", "process_id is required"))
-    }
+  if op == "process.kill" || op == "process.stop" {
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(dt_err("not_found", "no process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
     if !p.exited {
-      let _ = p.child.kill(station_sys::SIG_TERM, true)
+      let _ = p.child.kill(station_sys::SIG_KILL, true)
+      p.exited = true
     }
-    return Some(
-      dt_ok(
-        base_codec::json_obj([
-          ("process_id", base_codec::json_str(p.id)),
-          ("exited", base_codec::json_bool(p.exited)),
-        ]),
-      ),
-    )
+    if !p.closed {
+      let _ = p.child.close()
+      p.closed = true
+    }
+    return Some(station_devices::dt_ok(base_codec::json_obj([("killed", base_codec::json_bool(true))])))
   }
   if op == "process.tail" {
-    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("")
-    if pid_str.length() == 0 {
-      return Some(dt_err("invalid_request", "process_id is required"))
-    }
+    let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(dt_err("not_found", "no process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
     }
     let since_raw = match station_common::json_int_field(args, "since") {
       Some(n) if n >= 0 => n
       _ => 0
     }
-    let slice = p.tail_slice(since_raw)
-    let out_fields : Array[(String, base_codec::Json)] = [
-      ("data_base64", base_codec::json_str(base_codec::base64_encode(slice))),
-      ("next", base_codec::json_int(p.total)),
-      ("exited", base_codec::json_bool(p.exited)),
-    ]
-    if p.exited {
-      let exit_j = match p.exit_code {
-        Some(c) => base_codec::json_int(c)
-        None => base_codec::json_null()
-      }
-      out_fields.push(("exit_code", exit_j))
-    }
-    return Some(dt_ok(base_codec::json_obj(out_fields)))
+    let slice = p.buf.tail_slice(since_raw)
+    let data_b64 = base_codec::base64_encode(slice)
+    return Some(station_devices::dt_tail_result(data_b64, p.buf.total, p.exited, p.exit_code))
   }
   None
 }
@@ -563,7 +361,7 @@ pub fn DeviceTools::handle_presence(
   }
   match self.dispatch_process_op(op, args) {
     Some(resp) => resp
-    None => dt_err("unavailable", "device tool " + op + " is not yet wired on Pion station")
+    None => station_devices::dt_err("unavailable", "device tool " + op + " is not yet wired on Pion station")
   }
 }
 
@@ -816,7 +614,15 @@ pub fn BgSyncState::on_catalog_fetch_done(
   self.catalog_inflight = false
   match station_http::decode_fetch_done(d) {
     Ok(resp) if resp.status >= 200 && resp.status < 300 => {
-      if resp.body.length() <= MODEL_CATALOG_MAX_BYTES {
+      if resp.body.length() > MODEL_CATALOG_MAX_BYTES {
+        ctx.log(
+          "model catalog response ignored: size " +
+          resp.body.length().to_string() +
+          " exceeds " +
+          MODEL_CATALOG_MAX_BYTES.to_string() +
+          " byte limit",
+        )
+      } else {
         let mut etag_opt : Option[String] = None
         for i in 0..<resp.headers.length() {
           if station_common::ascii_lower(resp.headers[i].0) == "etag" {
@@ -872,7 +678,24 @@ pub fn BgSyncState::on_release_fetch_done(
   }
   match ctx.on_bg_release_feed {
     Some(cb) => cb(ch, fetch_res)
-    None => ()
+    None => {
+      // Rig mode (`rig/main.ts:175-180`): verify Ed25519 signature of the release feed.
+      match fetch_res {
+        Ok((status, body)) if status >= 200 && status < 300 => {
+          match base_codec::json_parse(station_common::slice_bytes_str(body, 0, body.length())) {
+            base_codec::JsonParseResult::Ok(feed_j) => {
+              match station_cli::verify_feed(feed_j, live_trusted_release_keys(), verify_fn=ctx.cloud.verify_fn) {
+                Ok(_) => ()
+                Err(msg) => ctx.log("rig release feed rejected (" + ch + "): " + msg)
+              }
+            }
+            _ => ctx.log("rig release feed invalid json (" + ch + ")")
+          }
+        }
+        Ok((status, _)) => ctx.log("rig release feed HTTP " + status.to_string() + " (" + ch + ")")
+        Err(msg) => ctx.log("rig release feed failed (" + ch + "): " + msg)
+      }
+    }
   }
 }
 
@@ -927,21 +750,13 @@ fn DaemonLoop::on_presence_frame_extra(
   }
 }
 
-/// Resolve the Feishu API base URL: explicit connect config wins, else `STILLFAIL_FEISHU_API` env override.
-pub fn resolve_feishu_base_url(cfg_base : String) -> Option[String] {
-  if cfg_base.length() > 0 {
-    return Some(cfg_base)
-  }
-  match station_sys::env_get("STILLFAIL_FEISHU_API") {
-    Some(u) => if u.trim().length() > 0 { Some(u.trim()) } else { None }
-    None => None
-  }
-}
-
-/// Load persisted `<data>/model-catalog.json` into `ModelCatalogStore` on startup and wire
-/// background sync callbacks so release feed & model catalog fetches feed real station consumers.
+/// Load persisted `<data>/model-catalog.json` into `ModelCatalogStore` on startup (seeding
+/// `ctx.bg_sync.catalog_etag` for `if-none-match`) and wire background sync callbacks.
 pub fn wire_bg_sync_callbacks(ctx : DaemonCtx, core : station_whole::WholeCore) -> Unit {
-  let _ = load_persisted_model_catalog(core.agents.drivers.models, ctx.data, ctx.sep)
+  match load_persisted_model_catalog(core.agents.drivers.models, ctx.data, ctx.sep) {
+    Some(etag) if etag.length() > 0 => ctx.bg_sync.catalog_etag = Some(etag)
+    _ => ()
+  }
   ctx.on_bg_model_catalog = Some(fn(models_j : base_codec::Json, _etag_opt : Option[String]) -> Unit {
     let n = apply_model_catalog_json(core.agents.drivers.models, models_j)
     if n > 0 {
@@ -967,46 +782,4 @@ pub fn wire_bg_sync_callbacks(ctx : DaemonCtx, core : station_whole::WholeCore) 
       core.api.events.overview_changed("updates")
     }
   })
-}
-
-fn str_array_eq(a : Option[Array[String]], b : Option[Array[String]]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(xs), Some(ys)) => {
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if xs[i] != ys[i] {
-          return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
-}
-
-fn DaemonLoop::reconnect_presence_now(self : DaemonLoop, reason : String) -> Unit {
-  let w_ms = host_shim::wall_ms()
-  let w_s = w_ms / 1000L
-  let now_m = host_shim::now_ms()
-  let ctx = self.ctx()
-  match self.ws_guard.invalidate() {
-    Some(wid) => {
-      let _ = self.ws_client.close_async(wid)
-      let _ = self.presence.on_close(None, reason, w_s, now_m)
-      self.write_presence_status_if_changed()
-    }
-    None => ()
-  }
-  let has_origin = match self.cloud.state {
-    Some(s) => s.origin.length() > 0 && !self.cloud.removed()
-    None => false
-  }
-  if has_origin {
-    self.next_ws_connect_ms = now_m
-  }
-  self.write_health_if_allowed()
-  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, self.ws_guard.handle is Some(_))
 }

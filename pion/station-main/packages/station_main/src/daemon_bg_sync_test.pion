@@ -52,45 +52,6 @@ test "DeviceTools: admission shared between presence and ALPN" {
   assert(validate_device_tools_admission(cloud, cfg_full, req_list, Some("gw-bad")) is Err(_))
 }
 
-test "DeviceTools: protect blocks station data and runtime login paths" {
-  assert(device_tool_path_protected_pure("/tmp/sf-data", "/tmp/sf-data", "/home/u", "/"))
-  assert(device_tool_path_protected_pure("/tmp/sf-data/mesh/cloud.json", "/tmp/sf-data", "/home/u", "/"))
-  assert(device_tool_path_protected_pure("/home/u/.claude", "/tmp/sf-data", "/home/u", "/"))
-  assert(device_tool_path_protected_pure("/home/u/.codex/auth.json", "/tmp/sf-data", "/home/u", "/"))
-  assert(!device_tool_path_protected_pure("/tmp/work/proj", "/tmp/sf-data", "/home/u", "/"))
-}
-
-test "DeviceTools: KeptDeviceProc ring buffer tail_slice and 4 MiB trim" {
-  assert(DEVICE_TOOL_MAX_PROCESSES == 32)
-  assert(DEVICE_TOOL_PROCESS_KEEP == 4 * 1024 * 1024)
-  let p = KeptDeviceProc::{
-    id: "p1",
-    ev_id: 1L,
-    command: "cat",
-    started_at_ms: 100L,
-    child: station_sys::ChildProcess::{ handle: 0L, pid: 42 },
-    chunks: [],
-    base: 0,
-    total: 0,
-    exited: false,
-    exit_code: None,
-    closed: false,
-  }
-  p.take_chunk("hello ".to_bytes())
-  p.take_chunk("world".to_bytes())
-  assert(p.total == 11)
-  assert(p.tail_slice(0).to_string() == "hello world")
-  assert(p.tail_slice(6).to_string() == "world")
-  assert(p.tail_slice(11).length() == 0)
-  // Overflow ring buffer (> 4 MiB): oldest chunks are dropped and `base` advances.
-  let big = Bytes::new(2 * 1024 * 1024)
-  p.take_chunk(big)
-  p.take_chunk(big)
-  p.take_chunk(big)
-  assert(p.base > 0)
-  assert(p.total - p.base <= DEVICE_TOOL_PROCESS_KEEP)
-}
-
 test "DeviceTools: EventDomain::DeviceTools is registered and disjoint" {
   let base = event_domain_base(EventDomain::DeviceTools)
   assert(base == (27L << 32))

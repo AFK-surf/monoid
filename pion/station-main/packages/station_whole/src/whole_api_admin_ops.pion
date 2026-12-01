@@ -59,6 +59,34 @@ fn admin_is_portable_name(s : String) -> Bool {
   true
 }
 
+fn admin_slug(name : String, fallback : String) -> String {
+  let lower = station_common::ascii_lower(name)
+  let sb = StringBuilder::new()
+  let mut last_dash = true
+  let mut count = 0
+  for i in 0..<lower.length() {
+    if count >= 32 {
+      break
+    }
+    let c = lower.code_unit_at(i)
+    let is_alnum = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    if is_alnum {
+      sb.write_byte(c.to_byte())
+      last_dash = false
+      count = count + 1
+    } else if !last_dash {
+      sb.write_byte(45.to_byte())
+      last_dash = true
+      count = count + 1
+    }
+  }
+  let mut out = sb.to_string()
+  while out.ends_with("-") {
+    out = out.slice(0, out.length() - 1)
+  }
+  if out.length() == 0 { fallback } else { out }
+}
+
 fn admin_is_finite_nonneg(d : Double) -> Bool {
   d >= 0.0 && d == d && d < 1.0 / 0.0
 }
@@ -1665,43 +1693,17 @@ fn dispatch_connects_and_workspaces_op(
     )
   }
   if op == "feishu.connects.secret.put" && params.length() >= 1 {
-    if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can update Feishu secrets")))
-    }
-    let id = params[0]
-    let secret = jstr_trim(body, "appSecret")
-    if secret.length() == 0 {
-      return Some(Err(api_bad("appSecret is required")))
-    }
-    match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let connects = jarr_field(raw, "connects")
-      let next : Array[base_codec::Json] = []
-      let mut found = false
-      for i in 0..<connects.length() {
-        let c = connects[i]
-        if station_common::json_str_field(c, "id") == Some(id) {
-          if !connect_belongs_to_viewer(c, req.viewer, auth_policy.home_workspace) || station_common::json_str_field(c, "kind") != Some("feishu") {
-            return Err(api_not_found("unknown connect " + id))
-          }
-          let cur_f = match base_codec::json_get(c, "feishu") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
-          let next_f = json_obj_set(cur_f, "appSecret", Some(base_codec::json_str(secret)))
-          next.push(json_obj_set(c, "feishu", Some(next_f)))
-          found = true
-        } else {
-          next.push(c)
-        }
-      }
-      if !found {
-        return Err(api_not_found("unknown connect " + id))
-      }
-      Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
-    }) {
-      Ok(_) => {
-        hooks_notify_overview(hooks, "connects")
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(
+      handle_feishu_connects_secret_put(
+        req,
+        params[0],
+        body,
+        auth_policy.home_workspace,
+        cfg_opt,
+        cfg_open_err,
+        hooks,
+      ),
+    )
   }
   if op == "workspaces.join" {
     if !req.viewer.manages_station() {

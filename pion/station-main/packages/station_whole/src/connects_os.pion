@@ -60,6 +60,16 @@ fn conn_encode_headers(headers : Array[(String, String)]) -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
+fn conn_clamp_i32(ms : Int64) -> Int {
+  if ms < 0L {
+    0
+  } else if ms > 2147483647L {
+    2147483647
+  } else {
+    ms.to_int()
+  }
+}
+
 fn conn_build_http_args_json(
   method_name : String,
   url : String,
@@ -3149,25 +3159,7 @@ pub fn ConnectsOsRuntime::tick(self : ConnectsOsRuntime, now_ms : Int64) -> Arra
             actions.push(cid + ":feishu_catch_up")
           }
         }
-        if f.tokens.cached(now_ms) is None &&
-        f.machine.is_connected() &&
-        !map_has_str_value(self.pending_feishu_refresh, cid) {
-          let req = station_connects::feishu_tenant_token_request(
-            f.tokens.base_url,
-            f.tokens.app_id,
-            f.tokens.app_secret,
-          )
-          let rid = self.bridge.hub.next_id()
-          let call_id = self.bridge.hub.call_async_raw(
-            builders_core::MuxToken::Tagged(rid, CONNECTS_TOK_FEISHU_TOKEN, 0L),
-            "fetch",
-            conn_build_http_args_json(req.method, req.url, req.headers, req.timeout_ms),
-            req.body,
-          )
-          self.pending_feishu_refresh.set(call_id, cid)
-          self.pending_async_calls.set(call_id, "feishu_token")
-          actions.push(cid + ":token_refresh_dispatched")
-        }
+        self.maybe_dispatch_feishu_token_refresh(cid, f, now_ms, actions)
         match f.machine.tick(now_ms) {
           station_connects::SocketAction::SendPing => {
             match f.ws_handle {

@@ -765,6 +765,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
     device_tools: lp.device_tools,
+    bg_sync: lp.bg_sync,
     on_bg_release_feed: None,
     on_bg_model_catalog: None,
   }

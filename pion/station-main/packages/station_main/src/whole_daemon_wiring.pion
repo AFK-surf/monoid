@@ -41,30 +41,8 @@ pub let ASYNC_UPKEEP_INTERVAL_MS : Int64 = 3600000L
 pub let DAEMON_RELAY_CHECK_INTERVAL_MS : Int64 = 30000L
 
 // ---------------------------------------------------------------------------
-// 1. Devices OS Tunnel Resolution (replaces `501` placeholder in `whole_daemon.pion`)
+// 1. Devices OS Tunnel Resolution (types & spec diff in `whole_daemon_devices_tunnel.pion`)
 // ---------------------------------------------------------------------------
-
-pub enum ResolvedDeviceTunnel {
-  /// Dial a local/LAN TCP target `(ip_or_host, port)`.
-  Tcp(String, Int)
-  /// Serial port device ready (`(path, baud)`).
-  Serial(String, Int)
-  /// AirPlay HTTP control target handled by `DevicesOsRuntime::handle_airplay_http`.
-  AirPlay(station_whole::AirPlayDeviceRefOs)
-  /// Android TV HTTP/ADB multiplexed target `(dev_ref, adb_host, adb_port)`.
-  AndroidTv(station_whole::AndroidTvDeviceRefOs, String, Int)
-  /// Refusal `(http_status, message)`.
-  Refuse(Int, String)
-}
-
-fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::DeviceSpec) -> Bool {
-  a.name != b.name ||
-  a.target != b.target ||
-  a.baud != b.baud ||
-  a.model != b.model ||
-  a.paired != b.paired ||
-  !str_array_eq(a.protocols, b.protocols)
-}
 
 /// Sync `spec` into `devices.registry` (refreshing if changed in SQLite) and resolve via
 /// `DevicesOsRuntime::reach_device_os`.

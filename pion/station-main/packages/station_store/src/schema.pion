@@ -354,7 +354,7 @@ pub fn headed_from(text : String) -> (String, Option[String]) {
   } else {
     first_line
   }
-  head = trim_ascii(head)
+  head = js_json::trim_js(head)
   if head.ends_with("：") {
     let hb = head.to_bytes()
     head = str_slice_bytes(head, 0, hb.length() - "：".to_bytes().length())

@@ -1684,7 +1684,7 @@ fn load_connects_from_config(
         station_connects::FeishuDomain::Feishu
       }
       let cfg_base = get_nested_str(it, sub, "baseUrl")
-      let base_opt : Option[String] = resolve_feishu_base_url(cfg_base)
+      let base_opt : Option[String] = station_whole::resolve_feishu_base_url(cfg_base)
       if app_id.length() > 0 && app_sec.length() > 0 {
         match connects.register_feishu(cid, app_id, app_sec, domain=dom, base_url=base_opt) {
           Ok(_) => {
