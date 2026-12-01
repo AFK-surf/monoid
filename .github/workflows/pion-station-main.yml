@@ -80,13 +80,16 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Install host development headers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          if ! pkg-config --exists libcurl sqlite3 openssl; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
       - name: Install the native station shell for SessionsApp
         env:
           GH_TOKEN: ${{ github.token }}
