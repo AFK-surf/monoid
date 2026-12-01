@@ -1,0 +1,742 @@
+// Non-blocking copies/replica restore runner (S3 streaming, local-kept chunked ticks, and peer RPC).
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "nodepath"
+import "station_http"
+import "station_replica"
+import "station_sys"
+
+/// Determine whether an S3 restore item is streamed directly to disk via `Sfb1StreamOpener` + `write_at`
+/// (true for batches, chat attachments, and transcripts — zero 64 MiB cap / zero whole-object RAM buffer)
+/// vs. small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`).
+fn upd_restore_s3_item_stream_spec(
+  sep : String,
+  stage_dir : String,
+  gen : String,
+  item : RestoreFetchItem,
+) -> Option[(String, String, Option[String])] {
+  match item {
+    RestoreFetchItem::Batch(b) =>
+    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), None))
+    RestoreFetchItem::ChatFile(h) =>
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
+    RestoreFetchItem::TranscriptFile(h) =>
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), None))
+    _ => None
+  }
+}
+
+/// Reset per-item streaming/chunked cursors on `CopiesRestoreJob`.
+fn upd_restore_clear_restore_item_cursors(job : CopiesRestoreJob) -> Unit {
+  job.chunks = []
+  job.total_bytes = 0
+  job.status = 0
+  job.s3_streaming = false
+  job.s3_opener = None
+  job.s3_part_path = None
+  job.s3_final_path = None
+  job.s3_write_offset = 0L
+  job.s3_hasher = None
+  job.kept_src_path = None
+  job.kept_part_path = None
+  job.kept_final_path = None
+  job.kept_offset = 0L
+  job.kept_hasher = None
+  job.kept_meta_chunks = []
+  job.kept_meta_bytes = 0
+}
+
+/// Pure per-tick budget guard for `LocalKept` metadata JSON (`head.json` / manifests):
+/// if this tick has already done work (`items_done > 0`) and reading `next_file_size` would exceed
+/// `UPD_RESTORE_KEPT_TICK_BYTE_BUDGET` (2 MiB), yield to the next tick instead of reading up to 16 MiB on 1 byte left!
+pub fn upd_restore_kept_should_yield_before_read(bytes_done : Int64, items_done : Int, next_file_size : Int64) -> Bool {
+  items_done > 0 && bytes_done + next_file_size > UPD_RESTORE_KEPT_TICK_BYTE_BUDGET
+}
+
+fn upd_restore_unget_restore_item(job : CopiesRestoreJob, item : RestoreFetchItem) -> Unit {
+  match item {
+    RestoreFetchItem::ManifestRoot(_) | RestoreFetchItem::ManifestLeaf(_, _) => {
+      if job.manifest_idx > 0 { job.manifest_idx = job.manifest_idx - 1 }
+    }
+    _ => {
+      if job.queue_idx > 0 { job.queue_idx = job.queue_idx - 1 }
+    }
+  }
+}
+
+fn upd_restore_parse_lstat_file_size(raw : String) -> Option[Int64] {
+  if !raw.starts_with("file|") { return None }
+  let parts = raw.split("|")
+  if parts.length() < 2 || parts[1].length() == 0 { return None }
+  match base_codec::json_parse(parts[1]) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+/// Drive the next item of `CopiesRestoreJob`:
+/// - S3: non-blocking `stream.open` (`5334`) with per-object 60s stall timeout and streaming decryption to `.part`.
+/// - LocalKept: yields to `on_tick` (bounded 256 KiB chunked copy, <= 2 MiB / 8 items per tick).
+fn upd_restore_pump_restore_job(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  match job.source {
+    RestoreSourceKind::LocalKept(_) => return
+    _ => ()
+  }
+  upd_restore_step_restore_once(ctx, st, job)
+}
+
+/// Advance `LocalKept` restore within a bounded per-tick I/O budget (256 KiB chunks, <= 2 MiB & 8 items/tick),
+/// so small transcript files finish quickly while large files never stall the event loop.
+fn upd_restore_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  let kept_base = match job.source {
+    RestoreSourceKind::LocalKept(b) => b
+    _ => return
+  }
+  let mut bytes_done : Int64 = 0L
+  let mut items_done = 0
+  while bytes_done < UPD_RESTORE_KEPT_TICK_BYTE_BUDGET && items_done < UPD_RESTORE_KEPT_TICK_ITEM_CAP {
+    // 1. Continue an in-progress chunked file copy if one is active.
+    match (job.current_item, job.kept_src_path, job.kept_part_path, job.kept_final_path) {
+      (Some(it), Some(src_p), Some(part_p), Some(final_p)) => {
+        match station_sys::read_range_meta(src_p, job.kept_offset, UPD_RESTORE_KEPT_CHUNK_BYTES) {
+          Err(-2) => {
+            let _ = station_sys::unlink(part_p)
+            upd_restore_clear_restore_item_cursors(job)
+            job.current_item = None
+            match it {
+              RestoreFetchItem::TranscriptFile(_) => {
+                upd_restore_bump_restore_done(st, job)
+                items_done = items_done + 1
+                continue
+              }
+              _ => { fail_copies_restore_job(ctx, st, "kept restore file vanished: " + src_p, "gone"); return }
+            }
+          }
+          Err(code) => {
+            let _ = station_sys::unlink(part_p)
+            fail_copies_restore_job(ctx, st, "kept restore read failed (errno " + code.to_string() + ")", "error")
+            return
+          }
+          Ok((chunk, total_sz, _)) => {
+            if chunk.length() > 0 {
+              match station_sys::write_at(part_p, job.kept_offset, chunk, job.kept_offset == 0L, None, None, false) {
+                Err(code) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore write failed (errno " + code.to_string() + ")", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+              match job.kept_hasher {
+                Some(h) => h.update(chunk)
+                None => ()
+              }
+              job.kept_offset = job.kept_offset + chunk.length().to_int64()
+              bytes_done = bytes_done + chunk.length().to_int64()
+            } else if job.kept_offset == 0L {
+              // Empty 0-byte file: create empty `.part`.
+              match station_sys::write_at(part_p, 0L, Bytes::new(0), true, None, Some(0L), false) {
+                Err(code) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore empty write failed (errno " + code.to_string() + ")", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+            }
+            if job.kept_offset >= total_sz || chunk.length() == 0 {
+              match (it, job.kept_hasher) {
+                (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                  if h.finalize_hex() != expected_h {
+                    let _ = station_sys::unlink(part_p)
+                    fail_copies_restore_job(ctx, st, "kept restore sha256 mismatch for " + expected_h, "error")
+                    return
+                  }
+                }
+                _ => ()
+              }
+              match station_sys::sync_file(part_p) {
+                Err(_) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, "kept restore fsync failed", "error")
+                  return
+                }
+                Ok(_) => ()
+              }
+              if !station_sys::rename(part_p, final_p) {
+                let _ = station_sys::unlink(part_p)
+                fail_copies_restore_job(ctx, st, "kept restore rename failed", "error")
+                return
+              }
+              upd_restore_clear_restore_item_cursors(job)
+              job.current_item = None
+              upd_restore_bump_restore_done(st, job)
+              items_done = items_done + 1
+            }
+            continue
+          }
+        }
+      }
+      // 1b. Continue an in-progress chunked metadata JSON read (`Head` / `ManifestRoot` / `ManifestLeaf` > 2 MiB).
+      (Some(it), Some(src_p), None, None) => {
+        match station_sys::read_range_meta(src_p, job.kept_offset, UPD_RESTORE_KEPT_CHUNK_BYTES) {
+          Err(-2) => {
+            upd_restore_clear_restore_item_cursors(job)
+            job.current_item = None
+            upd_restore_handle_restore_item_bytes(ctx, st, job, it, 404, Bytes::new(0), false)
+            return
+          }
+          Err(code) => {
+            fail_copies_restore_job(ctx, st, "kept restore metadata read failed (errno " + code.to_string() + ")", "error")
+            return
+          }
+          Ok((chunk, total_sz, _)) => {
+            if total_sz > UPD_RESTORE_RESTORE_SMALL_JSON_CAP.to_int64()
+            || job.kept_meta_bytes + chunk.length() > UPD_RESTORE_RESTORE_SMALL_JSON_CAP {
+              fail_copies_restore_job(ctx, st, "kept restore metadata JSON exceeded 16 MiB cap", "error")
+              return
+            }
+            if chunk.length() > 0 {
+              job.kept_meta_chunks.push(chunk)
+              job.kept_meta_bytes = job.kept_meta_bytes + chunk.length()
+              job.kept_offset = job.kept_offset + chunk.length().to_int64()
+              bytes_done = bytes_done + chunk.length().to_int64()
+            }
+            if job.kept_offset >= total_sz || chunk.length() == 0 {
+              let full = live_concat_chunks(job.kept_meta_chunks, job.kept_meta_bytes)
+              upd_restore_clear_restore_item_cursors(job)
+              job.current_item = None
+              upd_restore_handle_restore_item_bytes(ctx, st, job, it, 200, full, false)
+              if st.updates_restore.restore_job.is_none() { return }
+              items_done = items_done + 1
+            }
+            continue
+          }
+        }
+      }
+      _ => ()
+    }
+    // 2. Otherwise dequeue next item.
+    let item = match upd_restore_next_restore_item(job) {
+      Some(it) => it
+      None => {
+        upd_restore_commit_restore_and_restart(ctx, st, job)
+        return
+      }
+    }
+    let rel_sub = match item {
+      RestoreFetchItem::Head => job.gen + "/head.json"
+      RestoreFetchItem::ManifestRoot(h) => "files/" + h
+      RestoreFetchItem::ManifestLeaf(_, h) => "files/" + h
+      RestoreFetchItem::Batch(b) => job.gen + "/log/" + b
+      RestoreFetchItem::ChatFile(h) => "files/" + h
+      RestoreFetchItem::TranscriptFile(h) => "files/" + h
+    }
+    match upd_restore_check_no_symlink(kept_base, rel_sub) {
+      Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      Ok(_) => ()
+    }
+    let full_p = nodepath::join(ctx.sep, [kept_base, rel_sub])
+    match upd_restore_s3_item_stream_spec(ctx.sep, job.stage_dir, job.gen, item) {
+      Some((_, dst_p, expected_hash_opt)) => {
+        // Chunked file copy (batches / attachments / transcripts)
+        job.current_item = Some(item)
+        job.kept_src_path = Some(full_p)
+        job.kept_part_path = Some(dst_p + ".part")
+        job.kept_final_path = Some(dst_p)
+        job.kept_offset = 0L
+        job.kept_hasher = match expected_hash_opt { Some(_) => Some(crypto::Sha256::new()), None => None }
+      }
+      None => {
+        // Small JSON metadata (`Head`, `ManifestRoot`, `ManifestLeaf`):
+        // Stat first to enforce 16 MiB cap + remaining per-tick budget BEFORE reading;
+        // if > 2 MiB (or if remaining budget is too small on a non-first item), yield or chunk at 256 KiB!
+        match station_sys::lstat_raw_err(full_p) {
+          Err(-2) => {
+            upd_restore_handle_restore_item_bytes(ctx, st, job, item, 404, Bytes::new(0), false)
+            return
+          }
+          Err(code) => {
+            fail_copies_restore_job(ctx, st, "kept restore metadata stat failed (errno " + code.to_string() + ")", "error")
+            return
+          }
+          Ok(raw_meta) => match upd_restore_parse_lstat_file_size(raw_meta) {
+            None => {
+              fail_copies_restore_job(ctx, st, "kept restore metadata is not a regular file", "error")
+              return
+            }
+            Some(file_sz) => {
+              if file_sz > UPD_RESTORE_RESTORE_SMALL_JSON_CAP.to_int64() {
+                fail_copies_restore_job(ctx, st, "kept restore metadata JSON exceeded 16 MiB cap", "error")
+                return
+              }
+              if upd_restore_kept_should_yield_before_read(bytes_done, items_done, file_sz) {
+                upd_restore_unget_restore_item(job, item)
+                return
+              }
+              // Read in bounded 256 KiB chunks (respects 2 MiB per-tick budget even for >2 MiB manifests).
+              job.current_item = Some(item)
+              job.kept_src_path = Some(full_p)
+              job.kept_part_path = None
+              job.kept_final_path = None
+              job.kept_offset = 0L
+              job.kept_meta_chunks = []
+              job.kept_meta_bytes = 0
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn upd_restore_step_restore_once(ctx : DaemonCtx, st : WholeRuntimeState, job : CopiesRestoreJob) -> Unit {
+  let item = match upd_restore_next_restore_item(job) {
+    Some(it) => it
+    None => {
+      upd_restore_commit_restore_and_restart(ctx, st, job)
+      return
+    }
+  }
+  upd_restore_clear_restore_item_cursors(job)
+  job.current_item = Some(item)
+  job.stall_deadline_ms = host_shim::now_ms() + UPD_RESTORE_RESTORE_OBJ_STALL_MS
+
+  match job.source {
+    RestoreSourceKind::S3(target, enc_key, ws_tag, origin_tag) => {
+      let obj_rel = match item {
+        RestoreFetchItem::Head => ws_tag + "/" + origin_tag + "/head/" + job.gen + ".enc"
+        RestoreFetchItem::ManifestRoot(h) => ws_tag + "/" + origin_tag + "/files/" + station_replica::s3_file_tag(enc_key, h) + ".enc"
+        RestoreFetchItem::ManifestLeaf(_, h) => ws_tag + "/" + origin_tag + "/files/" + station_replica::s3_file_tag(enc_key, h) + ".enc"
+        RestoreFetchItem::Batch(b) => ws_tag + "/" + origin_tag + "/log/" + job.gen + "/" + b + ".enc"
+        RestoreFetchItem::ChatFile(h) => ws_tag + "/" + origin_tag + "/files/" + station_replica::s3_file_tag(enc_key, h) + ".enc"
+        RestoreFetchItem::TranscriptFile(h) => ws_tag + "/" + origin_tag + "/files/" + station_replica::s3_file_tag(enc_key, h) + ".enc"
+      }
+      let full_key = upd_restore_s3_object_key(target, obj_rel)
+      let signed = station_replica::sign_s3_request(target, "GET", full_key, Map::new(), Bytes::new(0), Map::new(), host_shim::wall_ms())
+      let hdr_pairs : Array[(String, String)] = []
+      let hks = signed.headers.keys()
+      for i in 0..<hks.length() {
+        match signed.headers.get(hks[i]) {
+          Some(v) => hdr_pairs.push((hks[i], v))
+          None => ()
+        }
+      }
+      let _ = ctx.mux_role.call_async_raw(
+        builders_core::MuxToken::Tagged(0, UPD_RESTORE_TOK_RESTORE_S3_OPEN, job.job_id),
+        "stream.open",
+        live_build_stream_open_args("GET", signed.url, hdr_pairs, UPD_RESTORE_RESTORE_OBJ_STALL_MS),
+        None,
+      )
+    }
+    RestoreSourceKind::LocalKept(_) => ()
+  }
+}
+
+/// Sweep stale `<data>/restore/.staging-*` directories left by a previous crash.
+fn upd_restore_sweep_stale_restore_staging(restore_root : String, sep : String) -> Unit {
+  match station_sys::read_dir(restore_root) {
+    Some(entries) => {
+      for i in 0..<entries.length() {
+        if entries[i].starts_with(".staging-") {
+          upd_restore_remove_tree(nodepath::join(sep, [restore_root, entries[i]]))
+        }
+      }
+    }
+    None => ()
+  }
+}
+
+/// Start a non-blocking `copies.restore` job (returns `Ok({"restoring": true})` immediately for HTTP 202).
+/// Non-self `from.station` (remote peer keeper) returns an explicit synchronous `501` because outbound
+/// `PEER_BYTES_ALPN` streaming is not yet implemented in `daemon_core` (never returns 202 + fake `offline`/`gone`).
+pub fn start_copies_restore_job(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  ws : String,
+  origin : String,
+  gen : String,
+  from_kind : String,
+  from_id : String,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  match upd_restore_station_is_empty(st) {
+    Ok(true) => ()
+    Ok(false) => return Err(station_api::ApiError::new(409, "this station has chats of its own: a copy is taken back only into a new one"))
+    Err(e) => return Err(station_api::ApiError::new(500, e))
+  }
+  match st.updates_restore.restoring_view {
+    Some(rv) if rv.error.is_none() && st.updates_restore.restore_job.is_some() => {
+      return Err(station_api::ApiError::new(409, "a restore is under way"))
+    }
+    _ => ()
+  }
+  // Honest synchronous 501 for remote peer keeper (before touching `restoring_view` or returning 202).
+  let self_id = match ctx.cloud.state { Some(cs) => cs.station, None => ctx.station_key.id }
+  if from_kind != "s3" && from_id != self_id {
+    return Err(
+      station_api::ApiError::new(
+        501,
+        "restoring from a remote keeper station requires PEER_BYTES_ALPN streaming (not yet implemented in Pion station)",
+      ),
+    )
+  }
+  let from_label = if from_kind == "s3" { "s3:" + from_id } else { from_id }
+  let rv = RestoringView::{
+    origin: origin,
+    name: "",
+    workspace: ws,
+    gen: gen,
+    from_label: from_label,
+    done: 0,
+    total: 0,
+    error: None,
+    reason: None,
+    restart: false,
+  }
+  st.updates_restore.restoring_view = Some(rv)
+
+  let mut target_name = from_id
+  let source_res : Result[RestoreSourceKind, (String, String)] = if from_kind == "s3" {
+    let saved = station_replica::read_backup_config(ctx.config_file.raw()).s3
+    let mut target_opt : Option[station_replica::NormalizedS3Target] = None
+    for i in 0..<saved.length() {
+      if saved[i].id == from_id {
+        target_opt = Some(saved[i])
+        break
+      }
+    }
+    match target_opt {
+      None => Err(("S3 target " + from_id + " is not configured", "gone"))
+      Some(t) => {
+        if t.name.length() > 0 { target_name = t.name }
+        match upd_restore_hex_to_bytes32(t.encryption_key) {
+          Some(k) => Ok(RestoreSourceKind::S3(t, k, station_replica::s3_ws_tag(k, ws), station_replica::s3_origin_tag(k, origin)))
+          None => Err(("S3 target encryptionKey is invalid", "error"))
+        }
+      }
+    }
+  } else {
+    let kept_base = nodepath::join(ctx.sep, [ctx.data, "replica", "kept", ws, origin])
+    Ok(RestoreSourceKind::LocalKept(kept_base))
+  }
+  let target_kind = if from_kind == "s3" { "s3" } else { "station" }
+  let source = match source_res {
+    Ok(s) => s
+    Err((msg, reason)) => {
+      // 1:1 with Node `copies.ts:1751-1770`: 202 accepted, then fails asynchronously into `restoring` + history + SSE!
+      rv.error = Some(msg)
+      rv.reason = Some(reason)
+      upd_restore_record_restore_history(ctx, ws, target_kind, from_id, target_name, reason, msg)
+      st.core.api.events.overview_changed("copies")
+      return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+    }
+  }
+  match upd_restore_check_no_symlink(ctx.data, "restore") {
+    Ok(_) => ()
+    Err(e) => {
+      rv.error = Some(e)
+      rv.reason = Some("error")
+      upd_restore_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", e)
+      st.core.api.events.overview_changed("copies")
+      return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+    }
+  }
+  let restore_root = nodepath::join(ctx.sep, [ctx.data, "restore"])
+  if !station_sys::mkdir_p(restore_root) {
+    rv.error = Some("failed to create restore directory")
+    rv.reason = Some("error")
+    upd_restore_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "failed to create restore directory")
+    st.core.api.events.overview_changed("copies")
+    return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+  }
+  upd_restore_sweep_stale_restore_staging(restore_root, ctx.sep)
+  let suffix = match station_sys::random_hex(8) {
+    Ok(h) => h
+    Err(e) => {
+      rv.error = Some("CSPRNG failed: " + e)
+      rv.reason = Some("error")
+      upd_restore_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "CSPRNG failed: " + e)
+      st.core.api.events.overview_changed("copies")
+      return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+    }
+  }
+  let stage_dir = nodepath::join(ctx.sep, [restore_root, ".staging-" + suffix])
+  if !station_sys::mkdir_p(nodepath::join(ctx.sep, [stage_dir, gen, "log"]))
+  || !station_sys::mkdir_p(nodepath::join(ctx.sep, [stage_dir, "files"])) {
+    upd_restore_remove_tree(stage_dir)
+    rv.error = Some("failed to create restore staging directory")
+    rv.reason = Some("error")
+    upd_restore_record_restore_history(ctx, ws, target_kind, from_id, target_name, "error", "failed to create restore staging directory")
+    st.core.api.events.overview_changed("copies")
+    return Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+  }
+  let jid = upd_restore_alloc_job_id(st.updates_restore)
+  let now_m = host_shim::now_ms()
+  let job = CopiesRestoreJob::{
+    job_id: jid,
+    ws: ws,
+    origin: origin,
+    gen: gen,
+    from_label: from_label,
+    target_kind: target_kind,
+    target_id: from_id,
+    target_name: target_name,
+    source: source,
+    stage_dir: stage_dir,
+    manifest_budget: station_replica::ManifestBudget::new(),
+    name: origin,
+    head_raw: None,
+    manifest_queue: [],
+    manifest_idx: 0,
+    queue: [RestoreFetchItem::Head],
+    queue_idx: 0,
+    current_item: None,
+    stream_id: None,
+    status: 0,
+    chunks: [],
+    total_bytes: 0,
+    stall_deadline_ms: now_m + UPD_RESTORE_RESTORE_OBJ_STALL_MS,
+    last_progress_push_ms: now_m,
+    s3_streaming: false,
+    s3_opener: None,
+    s3_part_path: None,
+    s3_final_path: None,
+    s3_write_offset: 0L,
+    s3_hasher: None,
+    kept_src_path: None,
+    kept_part_path: None,
+    kept_final_path: None,
+    kept_offset: 0L,
+    kept_hasher: None,
+    kept_meta_chunks: [],
+    kept_meta_bytes: 0,
+  }
+  st.updates_restore.restore_job = Some(job)
+  st.core.api.events.overview_changed("copies")
+  upd_restore_pump_restore_job(ctx, st, job)
+  Ok(base_codec::json_obj([("restoring", base_codec::json_bool(true))]))
+}
+
+// ---------------------------------------------------------------------------
+// 4. Real XShare Reconciler (`xshare.list` + `xshare.roster` + Backoff + Inbound RPC)
+// ---------------------------------------------------------------------------
+
+fn copies_restore_handle_role_done(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  kind : Int,
+  sid : Int64,
+  d : host_shim::ShellDone,
+) -> Bool {
+  if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN || kind == UPD_RESTORE_TOK_RESTORE_S3_READ {
+    match st.updates_restore.restore_job {
+      None => {
+        if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN {
+          close_orphaned_async_stream_open(ctx, d)
+        }
+        return true
+      }
+      Some(job) => {
+        if job.job_id != sid {
+          if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN {
+            close_orphaned_async_stream_open(ctx, d)
+          }
+          return true
+        }
+        if kind == UPD_RESTORE_TOK_RESTORE_S3_OPEN {
+          match station_http::decode_stream_open_done(d) {
+            Err(e) => {
+              fail_copies_restore_job(ctx, st, "S3 restore request failed: " + e.message, "offline")
+              return true
+            }
+            Ok(head) => {
+              job.stream_id = Some(head.id)
+              job.status = head.status
+              job.stall_deadline_ms = host_shim::now_ms() + UPD_RESTORE_RESTORE_OBJ_STALL_MS
+              // For batches, chat attachments, and transcripts on HTTP 2xx, stream-decrypt directly
+              // to `<dst>.part` via `Sfb1StreamOpener::push` + `write_at` (zero 64 MiB memory cap!).
+              if head.status >= 200 && head.status < 300 {
+                match (job.current_item, job.source) {
+                  (Some(it), RestoreSourceKind::S3(_, enc_key, _, _)) => {
+                    match upd_restore_s3_item_stream_spec(ctx.sep, job.stage_dir, job.gen, it) {
+                      Some((logical_path, final_p, expected_hash_opt)) => {
+                        match station_replica::Sfb1StreamOpener::new(
+                          enc_key,
+                          station_replica::Sfb1Context::{ ws: job.ws, origin: job.origin, logical_path: logical_path },
+                        ) {
+                          Err(e) => {
+                            fail_copies_restore_job(ctx, st, "sfb1 init failed: " + e, "error")
+                            return true
+                          }
+                          Ok(opener) => {
+                            job.s3_streaming = true
+                            job.s3_opener = Some(opener)
+                            job.s3_part_path = Some(final_p + ".part")
+                            job.s3_final_path = Some(final_p)
+                            job.s3_write_offset = 0L
+                            job.s3_hasher = match expected_hash_opt {
+                              Some(_) => Some(crypto::Sha256::new())
+                              None => None
+                            }
+                          }
+                        }
+                      }
+                      None => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
+              let read_args = base_codec::json_stringify(base_codec::json_obj([
+                ("id", base_codec::json_int(head.id)),
+                ("stallMs", base_codec::json_int(UPD_RESTORE_RESTORE_OBJ_STALL_MS.to_int())),
+              ]))
+              let _ = ctx.mux_role.call_async_raw(
+                builders_core::MuxToken::Tagged(0, UPD_RESTORE_TOK_RESTORE_S3_READ, job.job_id),
+                "stream.read",
+                read_args,
+                None,
+              )
+              return true
+            }
+          }
+        }
+        match station_http::decode_stream_read_done(d) {
+          Err(e) => {
+            fail_copies_restore_job(ctx, st, "S3 restore read failed: " + e.message, "offline")
+            return true
+          }
+          Ok(chunk) => match chunk {
+            station_http::StreamChunk::End => {
+              match job.stream_id {
+                Some(id) => {
+                  let _ = ctx.edge_hub.call_async_discard("stream.close", "{\"id\":" + id.to_string() + "}", None)
+                  job.stream_id = None
+                }
+                None => ()
+              }
+              if job.s3_streaming {
+                let it = match job.current_item {
+                  Some(x) => x
+                  None => { fail_copies_restore_job(ctx, st, "restore state machine missing current item", "error"); return true }
+                }
+                let opener = match job.s3_opener {
+                  Some(o) => o
+                  None => { fail_copies_restore_job(ctx, st, "missing sfb1 opener on stream end", "error"); return true }
+                }
+                let part_p = match job.s3_part_path {
+                  Some(p) => p
+                  None => { fail_copies_restore_job(ctx, st, "missing s3 part path", "error"); return true }
+                }
+                let final_p = match job.s3_final_path {
+                  Some(p) => p
+                  None => { fail_copies_restore_job(ctx, st, "missing s3 final path", "error"); return true }
+                }
+                match opener.finish() {
+                  Err(e) => { fail_copies_restore_job(ctx, st, "sfb1 auth tag failed: " + e, "error"); return true }
+                  Ok(_) => ()
+                }
+                if job.s3_write_offset == 0L {
+                  match station_sys::write_at(part_p, 0L, Bytes::new(0), true, None, Some(0L), false) {
+                    Err(code) => { fail_copies_restore_job(ctx, st, "s3 restore empty write failed (errno " + code.to_string() + ")", "error"); return true }
+                    Ok(_) => ()
+                  }
+                }
+                match (it, job.s3_hasher) {
+                  (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+                    if h.finalize_hex() != expected_h {
+                      fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + expected_h, "error")
+                      return true
+                    }
+                  }
+                  _ => ()
+                }
+                match station_sys::sync_file(part_p) {
+                  Err(_) => { fail_copies_restore_job(ctx, st, "s3 restore fsync failed", "error"); return true }
+                  Ok(_) => ()
+                }
+                if !station_sys::rename(part_p, final_p) {
+                  fail_copies_restore_job(ctx, st, "s3 restore rename failed", "error")
+                  return true
+                }
+                upd_restore_clear_restore_item_cursors(job)
+                job.current_item = None
+                upd_restore_bump_restore_done(st, job)
+                upd_restore_pump_restore_job(ctx, st, job)
+                return true
+              }
+              let full = live_concat_chunks(job.chunks, job.total_bytes)
+              match job.current_item {
+                Some(it) => {
+                  job.current_item = None
+                  upd_restore_handle_restore_item_bytes(ctx, st, job, it, job.status, full, true)
+                }
+                None => fail_copies_restore_job(ctx, st, "restore state machine missing current item", "error")
+              }
+              return true
+            }
+            station_http::StreamChunk::Data(data) => {
+              if data.length() > 0 {
+                if job.s3_streaming {
+                  let opener = match job.s3_opener {
+                    Some(o) => o
+                    None => { fail_copies_restore_job(ctx, st, "missing sfb1 opener", "error"); return true }
+                  }
+                  let part_p = match job.s3_part_path {
+                    Some(p) => p
+                    None => { fail_copies_restore_job(ctx, st, "missing s3 part path", "error"); return true }
+                  }
+                  let plain_parts = match opener.push(data) {
+                    Ok(ps) => ps
+                    Err(e) => { fail_copies_restore_job(ctx, st, "sfb1 decrypt failed: " + e, "error"); return true }
+                  }
+                  for pi in 0..<plain_parts.length() {
+                    let pt = plain_parts[pi]
+                    if pt.length() == 0 { continue }
+                    match station_sys::write_at(part_p, job.s3_write_offset, pt, job.s3_write_offset == 0L, None, None, false) {
+                      Err(code) => { fail_copies_restore_job(ctx, st, "s3 restore write_at failed (errno " + code.to_string() + ")", "error"); return true }
+                      Ok(_) => ()
+                    }
+                    match job.s3_hasher {
+                      Some(h) => h.update(pt)
+                      None => ()
+                    }
+                    job.s3_write_offset = job.s3_write_offset + pt.length().to_int64()
+                  }
+                } else {
+                  if job.total_bytes + data.length() > UPD_RESTORE_RESTORE_SMALL_JSON_CAP {
+                    fail_copies_restore_job(ctx, st, "S3 restore metadata JSON exceeded 16 MiB cap", "error")
+                    return true
+                  }
+                  job.chunks.push(data)
+                  job.total_bytes = job.total_bytes + data.length()
+                }
+              }
+              job.stall_deadline_ms = host_shim::now_ms() + UPD_RESTORE_RESTORE_OBJ_STALL_MS
+              let stream_id = match job.stream_id {
+                Some(id) => id
+                None => { fail_copies_restore_job(ctx, st, "S3 restore stream closed", "offline"); return true }
+              }
+              let read_args = base_codec::json_stringify(base_codec::json_obj([
+                ("id", base_codec::json_int(stream_id)),
+                ("stallMs", base_codec::json_int(UPD_RESTORE_RESTORE_OBJ_STALL_MS.to_int())),
+              ]))
+              let _ = ctx.mux_role.call_async_raw(
+                builders_core::MuxToken::Tagged(0, UPD_RESTORE_TOK_RESTORE_S3_READ, job.job_id),
+                "stream.read",
+                read_args,
+                None,
+              )
+              return true
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Signed included-changes manifest fetch (`5336` / `5337`)
+  false
+}

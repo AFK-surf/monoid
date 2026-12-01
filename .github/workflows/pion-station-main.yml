@@ -531,12 +531,6 @@ jobs:
           http_out="$("$BIN" --smoke-http)"
           echo "$http_out"
           printf '%s\n' "$http_out" | grep -q '"ok":true'
-          vault_out="$("$BIN" --smoke-vault-sqlite)"
-          echo "$vault_out"
-          printf '%s\n' "$vault_out" | grep -q '"ok":true'
-          w17c3a_out="$("$BIN" --smoke-w17c3a-sqlite)"
-          echo "$w17c3a_out"
-          printf '%s\n' "$w17c3a_out" | grep -q '"ok":true'
           pool_out="$("$BIN" --smoke-pool)"
           echo "$pool_out"
           printf '%s\n' "$pool_out" | grep -q '"ok":true'

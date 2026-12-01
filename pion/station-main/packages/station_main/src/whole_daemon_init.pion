@@ -704,7 +704,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     prev_rig_owners: snapshot_rig_owners(ctx.cloud, (host_shim::wall_ms() / 1000L).to_double()),
     drive_rpc_puts: Map::new(),
     rig_put_streams: Map::new(),
-    w17e4d: W17e4dRuntime::new(),
+    updates_restore: UpdatesRestoreRuntime::new(),
     secret_runs: secret_runs,
     peer_inbound: PeerInboundState::new(),
     memory_sync: WholeMemorySyncManager::production(),
@@ -812,7 +812,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     resolve_station_update_channel(ctx.config_file.raw(), ctx.ops_fs, ctx.args.app, ctx.sep)
   })
   core.api.hooks.on_updates_wait_changed = Some(fn(check_after : Bool) -> Unit {
-    w17e4d_trigger_wait_feed_check(ctx, st_made, check_after)
+    upd_restore_trigger_wait_feed_check(ctx, st_made, check_after)
   })
   core.api.hooks.on_copies_restore = Some(fn(
     ws : String,
@@ -824,12 +824,12 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     start_copies_restore_job(ctx, st_made, ws, origin, gen, from_kind, from_id)
   })
   core.api.hooks.copies_restoring_json = Some(fn(ws : String) -> Option[base_codec::Json] {
-    w17e4d_copies_overview_json(ctx, st_made, ws)
+    upd_restore_copies_overview_json(ctx, st_made, ws)
   })
   core.api.hooks.on_xshare_reconcile = Some(fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
-    w17e4d_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
+    upd_restore_reconcile_xshare_host(ctx, st_made, own_ws, host_st, target_ws)
   })
-  w17e4d_follow_started_on_boot(ctx, st_made)
+  upd_restore_follow_started_on_boot(ctx, st_made)
   replica_daemon_wire_hooks(ctx, st_made)
   self.state_opt = Some(st_made)
   Ok(())
@@ -1047,7 +1047,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
           recover_pending_workspace_join(ctx, st)
           run_pending_project_rename_continuations(ctx, st)
-          w17e4d_on_predecessor_gone(ctx, st)
+          upd_restore_on_predecessor_gone(ctx, st)
           // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
           st.remote_outbox.load_pending_closes(
             host_shim::now_ms(),

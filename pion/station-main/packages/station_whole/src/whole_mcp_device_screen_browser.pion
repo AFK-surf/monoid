@@ -331,30 +331,6 @@ pub struct DsbStorePort {
   pub vault_held_browser : (String, String, Int64) -> Option[String]
 }
 
-pub struct DsbMemStoreState {
-  pub sessions : Map[String, DsbSessionInfo]
-  pub asks : Map[String, (String, String, String)] // id -> (session, status, raw_body)
-  pub card_edits : Array[(Int64, String, String, Bool)] // (thread, card_ts, outcome_json, close)
-  pub closed_cards : Array[(Int64, String)] // (thread, card_ts)
-  pub notices : Array[(String, String)] // (session, text)
-  pub vault_held : Map[String, String] // (session + "\x00" + site) -> message
-  pub open_card_threads : Map[Int64, Bool] // thread -> has unanswered card (`CARD_OCCUPIED`)
-  pub thread_sse_events : Array[base_codec::Json] // emitted `"thread"` SSE payloads
-}
-
-pub fn DsbMemStoreState::new() -> DsbMemStoreState {
-  DsbMemStoreState::{
-    sessions: Map::new(),
-    asks: Map::new(),
-    card_edits: [],
-    closed_cards: [],
-    notices: [],
-    vault_held: Map::new(),
-    open_card_threads: Map::new(),
-    thread_sse_events: [],
-  }
-}
-
 /// Build the `"thread"` SSE payload matching `client/core-ts/src/station/sync.ts:2321-2325`
 /// (`{"id": <thread_id>, "entries": [<entry>]}`).
 pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> base_codec::Json {
@@ -362,117 +338,6 @@ pub fn signin_thread_sse_payload(tid : Int64, entry_j : base_codec::Json) -> bas
     ("id", sql_db::int64_to_json(tid)),
     ("entries", base_codec::json_arr([entry_j])),
   ])
-}
-
-/// Pure in-memory `DsbStorePort` (zero SQLite FFI, zero OS FFI) wired to `agents.hub` so unit
-/// tests verify `SessionActor::enqueue_internal_notice` + `closed_cards` + unknown JSON preservation.
-pub fn DsbStorePort::in_memory(
-  mem : DsbMemStoreState,
-  agents : WholeAgents,
-) -> DsbStorePort {
-  DsbStorePort::{
-    get_session_info: fn(session : String) -> Result[Option[DsbSessionInfo], String] {
-      Ok(mem.sessions.get(session))
-    },
-    sync_ws_devices: fn(_ws : String, _devices : DevicesOsRuntime, _rig_ids : Map[String, Bool]) -> Result[Unit, String] {
-      Ok(())
-    },
-    get_signin_ask: fn(id : String) -> Result[Option[(String, String)], String] {
-      match mem.asks.get(id) {
-        Some((_, st_s, raw)) => Ok(Some((st_s, raw)))
-        None => Ok(None)
-      }
-    },
-    list_open_signin_asks: fn(session : String) -> Result[Array[(String, String)], String] {
-      let out : Array[(String, String)] = []
-      let ks = mem.asks.keys()
-      for i in 0..<ks.length() {
-        match mem.asks.get(ks[i]) {
-          Some((sess, st_s, raw)) => {
-            if sess == session && is_open_signin_status(st_s) {
-              out.push((ks[i], raw))
-            }
-          }
-          None => ()
-        }
-      }
-      Ok(out)
-    },
-    insert_signin_ask: fn(
-      id : String,
-      session : String,
-      _owner : String,
-      status : String,
-      raw_body : String,
-      tid : Int64,
-      card_ts : String,
-      text : String,
-      card_json : String,
-      now_ms : Int64,
-    ) -> Result[Unit, String] {
-      match mem.open_card_threads.get(tid) {
-        Some(true) => return Err("CARD_OCCUPIED: this thread already has an unanswered card")
-        _ => ()
-      }
-      mem.asks.set(id, (session, status, raw_body))
-      mem.open_card_threads.set(tid, true)
-      let card_parsed = match base_codec::json_parse(card_json) {
-        base_codec::JsonParseResult::Ok(j) => j
-        _ => base_codec::json_obj([])
-      }
-      let entry_j = base_codec::json_obj([
-        ("thread", sql_db::int64_to_json(tid)),
-        ("n", sql_db::int64_to_json(1L)),
-        ("kind", base_codec::json_str("message")),
-        ("ts", base_codec::json_str(card_ts)),
-        ("authorKind", base_codec::json_str("agent")),
-        ("author", base_codec::json_str(session)),
-        ("text", base_codec::json_str(text)),
-        ("card", card_parsed),
-        ("at", sql_db::int64_to_json(now_ms)),
-      ])
-      mem.thread_sse_events.push(signin_thread_sse_payload(tid, entry_j))
-      Ok(())
-    },
-    settle_signin_ask: fn(
-      id : String,
-      next_body : base_codec::Json,
-      close_card : Bool,
-      _now_ms : Int64,
-    ) -> Result[Unit, String] {
-      let next_status = match json_field_str(next_body, "status") { Some(s) => s, None => "ended" }
-      let session = match json_field_str(next_body, "session") { Some(s) => s, None => "" }
-      mem.asks.set(id, (session, next_status, base_codec::json_stringify(next_body)))
-      let tid_opt : Option[Int64] = match base_codec::json_get(next_body, "thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
-      let cts_opt = json_field_str(next_body, "cardTs")
-      match (tid_opt, cts_opt) {
-        (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
-          mem.card_edits.push((tid, cts, base_codec::json_stringify(signin_outcome_json(next_body)), close_card))
-          if close_card {
-            mem.closed_cards.push((tid, cts))
-          }
-        }
-        _ => ()
-      }
-      Ok(())
-    },
-    notify_session_internal: fn(session : String, notice : String, _now_ms : Int64) -> Unit {
-      mem.notices.push((session, notice))
-      match mem.sessions.get(session) {
-        Some(si) if !si.archived => {
-          let actor = agents.hub.ensure_actor(session, si.runtime)
-          actor.enqueue_internal_notice(notice)
-        }
-        _ => ()
-      }
-    },
-    vault_held_browser: fn(session : String, site : String, _now_ms : Int64) -> Option[String] {
-      mem.vault_held.get(session + "\x00" + site)
-    },
-  }
 }
 
 /// Production SQLite `DsbStorePort` backed by `WholeStore`, `card_outbox`, `drain_card_outbox_once`,
@@ -784,50 +649,8 @@ pub struct DeviceScreenBrowserPorts {
   pub device_fs : DeviceFsPort
 }
 
-/// Pure dependency-injected ports (zero OS/SQLite FFI) matching production defaults:
-/// all unimplemented async backends (`wake_browser_target`, `ensure_session_browser`,
-/// `step_async_signin_fill`, `computer_act`, `helper_permissions`, `phone_send_file`) are `None`.
-pub fn DeviceScreenBrowserPorts::in_memory() -> DeviceScreenBrowserPorts {
-  let seq : Array[Int] = [1]
-  DeviceScreenBrowserPorts::{
-    os_name: fn() -> String { "linux" },
-    random_hex: fn(n : Int) -> String {
-      let c = seq[0]
-      seq[0] = c + 1
-      let hex = "0123456789abcdef"
-      let sb = StringBuilder::new()
-      for i in 0..<(n * 2) {
-        let idx = (c * 7 + i * 3 + 1) % 16
-        sb.write_string(hex.slice(idx, idx + 1))
-      }
-      sb.to_string()
-    },
-    door_url: fn() -> Option[String] { Some("http://127.0.0.1:39123/mcp") },
-    screen_base_url: fn() -> Option[String] { None },
-    browser_available: fn() -> Bool { false },
-    wake_browser_target: None,
-    ensure_session_browser: None,
-    stop_session_browser: fn(_session : String) -> Bool { false },
-    async_signin_driver_available: fn() -> Bool { false },
-    has_live_session_tab: fn(_session : String, _tab : String) -> Bool { false },
-    step_async_signin_fill: None,
-    computer_act: None,
-    helper_permissions: None,
-    phone_send_file: None,
-    device_control_available: fn() -> Bool { false },
-    rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
-    device_fs: DeviceFsPort::{
-      stat_size: fn(_p : String) -> Result[Int64, String] { Err("not found") },
-      read_file: fn(_p : String) -> Result[Bytes, String] { Err("not found") },
-      write_file: fn(_p : String, _b : Bytes) -> Result[Unit, String] { Ok(()) },
-      tmpdir: fn() -> String { "/tmp" },
-    },
-  }
-}
-
 pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
   DeviceScreenBrowserPorts::{
-    ..DeviceScreenBrowserPorts::in_memory(),
     os_name: station_sys::os_name,
     random_hex: fn(n : Int) -> String {
       match station_sys::random_bytes(n) {
@@ -845,6 +668,19 @@ pub fn DeviceScreenBrowserPorts::default_os() -> DeviceScreenBrowserPorts {
       }
     },
     door_url: fn() -> Option[String] { None },
+    screen_base_url: fn() -> Option[String] { None },
+    browser_available: fn() -> Bool { false },
+    wake_browser_target: None,
+    ensure_session_browser: None,
+    stop_session_browser: fn(_session : String) -> Bool { false },
+    async_signin_driver_available: fn() -> Bool { false },
+    has_live_session_tab: fn(_session : String, _tab : String) -> Bool { false },
+    step_async_signin_fill: None,
+    computer_act: None,
+    helper_permissions: None,
+    phone_send_file: None,
+    device_control_available: fn() -> Bool { false },
+    rig_device_approved: fn(_ws : String, _session : String, _dev_id : String) -> Bool { false },
     device_fs: device_fs_os(),
   }
 }

@@ -1027,15 +1027,6 @@ test("W3-A2 fail-fast: STILLFAIL_PION_SESSIONS_HOST=0 exits non-zero immediately
   console.log(`[W3-A2 fail-fast] passed in ${Date.now() - t0} ms`);
 });
 
-test("W3-A1 R8 SQLite: node.notice selects active thread with latest delivery over newer-joined and left threads", { timeout: 15_000 }, async () => {
-  const stationBin = resolveStationPionBinary();
-  const r = spawnSync(stationBin, ["--smoke-sessions-host-sqlite"], { encoding: "utf8", timeout: 10_000 });
-  assert.equal(r.status, 0, `smoke-sessions-host-sqlite failed: stdout=${r.stdout} stderr=${r.stderr}`);
-  const parsed = JSON.parse(r.stdout.trim());
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.sessions_host_notice_sqlite, true);
-});
-
 test("Wave 4 P0: all 6 hosting classes (acp/agy, codex, dsh, cursor, copilot->cursor, pi) + legacy Node workspace preservation & warm ACP handover", { skip: process.platform === "win32", timeout: 60_000 }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();

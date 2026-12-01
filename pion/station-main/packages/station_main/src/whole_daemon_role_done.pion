@@ -33,8 +33,8 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
       || kind == LIVE_OP_TOK_HTTP_READ
       || kind == ACCOUNTS_TOK_HTTP_OPEN
       || kind == ACCOUNTS_TOK_HTTP_READ
-      || kind == W17E4D_TOK_UPDATE_FEED_OPEN
-      || kind == W17E4D_TOK_UPDATE_FEED_READ {
+      || kind == UPD_RESTORE_TOK_UPDATE_FEED_OPEN
+      || kind == UPD_RESTORE_TOK_UPDATE_FEED_READ {
         let mut handled = false
         match st.admin_streams.get(sid) {
           None => ()
@@ -56,12 +56,12 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
             _ => ()
           }
         }
-        if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == ACCOUNTS_TOK_HTTP_OPEN || kind == W17E4D_TOK_UPDATE_FEED_OPEN) {
+        if !handled && (kind == LIVE_OP_TOK_HTTP_OPEN || kind == ACCOUNTS_TOK_HTTP_OPEN || kind == UPD_RESTORE_TOK_UPDATE_FEED_OPEN) {
           close_orphaned_async_stream_open(ctx, d)
         }
         return
       }
-      if w17e4d_handle_role_done(ctx, st, kind, sid, d) {
+      if upd_restore_handle_role_done(ctx, st, kind, sid, d) {
         return
       }
       if replica_daemon_handle_role_done(ctx, st, kind, sid, d) {
