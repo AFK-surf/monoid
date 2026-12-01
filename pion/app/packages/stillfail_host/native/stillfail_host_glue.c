@@ -206,9 +206,9 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * 1. Populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
- * 2. Enable process-env lookup in `core` package init so `stillfail`'s top-level `MBUI_READONLY`,
- *    `MBUI_CALL_LOG`, and `MBUI_CORE_DUMP` flags reflect the real process environment. */
+ * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
+ * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * `invar/packages/hostapi` (`startup_default_host()` -> `mbt_compat::mbt_get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
@@ -217,7 +217,6 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #elif !defined(__ANDROID__)
     host_posix_init_env();
 #endif
-    pion_mbc_enable_process_env();
 }
 #endif
 
@@ -230,7 +229,6 @@ void pion_stillfail_host_attach(void) {
 #if defined(_WIN32)
     host_win_init_env();
 #endif
-    pion_mbc_enable_process_env();
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
