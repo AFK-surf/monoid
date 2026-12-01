@@ -3686,6 +3686,26 @@ pub fn is_profile_borrowed(entry : base_codec::Json) -> Bool {
   }
 }
 
+fn profile_put_refusal(entry : base_codec::Json, body : base_codec::Json, borrowed : Bool) -> Option[station_api::ApiError] {
+  if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
+    return Some(api_bad("a machine login cannot be paused here"))
+  }
+  if base_codec::json_get(body, "withheld").is_some() && base_codec::json_get(body, "workspaces").is_some() {
+    return Some(api_bad("cannot specify both withheld and workspaces"))
+  }
+  if borrowed {
+    match body {
+      base_codec::Json::Obj(fields) => {
+        for i in 0..<fields.length() {
+          if fields[i].0 != "enabled" { return Some(station_api::ApiError::new(409, "shared profile can only toggle enabled")) }
+        }
+      }
+      _ => return Some(api_bad("body must be an object"))
+    }
+  }
+  None
+}
+
 fn normalized_profile_withheld(value : base_codec::Json) -> Result[Option[base_codec::Json], station_api::ApiError] {
   match value {
     base_codec::Json::Null => Ok(None)
@@ -3706,18 +3726,15 @@ fn normalized_profile_withheld(value : base_codec::Json) -> Result[Option[base_c
   }
 }
 
-/// Whether a borrowed copy is shared into the active workspace by its host.
-pub fn live_profile_shared_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
-  let at = if ws.length() > 0 { ws } else { home_ws.unwrap_or("") }
-  if at.length() == 0 || !is_profile_borrowed(entry) { return true }
-  match base_codec::json_get(entry, "share") {
-    Some(sh) => station_common::json_str_list(sh, "workspaces").contains(at)
-    None => false
-  }
-}
-
-/// Whether the profile serves sessions in the active workspace.
+/// Whether the profile serves sessions in the active workspace. A copy follows the host's share.
 pub fn live_profile_allowed_in_ws(entry : base_codec::Json, ws : String, home_ws : Option[String]) -> Bool {
   let at = if ws.length() > 0 { ws } else { home_ws.unwrap_or("") }
-  at.length() == 0 || (live_profile_shared_in_ws(entry, at, None) && !station_common::json_str_list(entry, "withheld").contains(at))
+  if at.length() == 0 { return true }
+  if is_profile_borrowed(entry) {
+    return match base_codec::json_get(entry, "share") {
+      Some(sh) => station_common::json_str_list(sh, "workspaces").contains(at)
+      None => false
+    }
+  }
+  !station_common::json_str_list(entry, "withheld").contains(at)
 }

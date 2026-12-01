@@ -268,15 +268,9 @@ pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bo
     Some(w) => Some(w)
     None => home
   }
-  if p.borrowed {
-    match at {
-      Some(a) => if !station_common::str_array_contains(p.share_workspaces, a) { return false }
-      None => ()
-    }
-  }
   match at {
     None => true
-    Some(a) => !station_common::str_array_contains(p.withheld, a)
+    Some(a) => if p.borrowed { station_common::str_array_contains(p.share_workspaces, a) } else { !station_common::str_array_contains(p.withheld, a) }
   }
 }
 
@@ -290,19 +284,7 @@ pub fn profile_serves_workspace(p : Profile, workspace : Option[String], home_wo
     Some(h) => if h != "" { Some(h) } else { None }
     None => None
   }
-  if opt_str_is_some(home) {
-    return allowed_in(p, ws, home)
-  }
-  if p.borrowed {
-    match ws {
-      Some(w) => if !station_common::str_array_contains(p.share_workspaces, w) { return false }
-      None => ()
-    }
-  }
-  match ws {
-    None => true
-    Some(w) => !station_common::str_array_contains(p.withheld, w)
-  }
+  allowed_in(p, ws, home)
 }
 
 fn is_colab_profile(p : Profile) -> Bool {

@@ -3896,29 +3896,11 @@ test "profileWithheld station lists all full workspaces (including home) and tog
 }
 
 ///|
-test "borrowed copy on profileWithheld station toggles withheld per workspace without touching enabled" {
-  let calls : Array[(String, Json)] = []
-  let t = setting_tester(Profile("ws1/st1", "bx"), 1280.0, h=2400.0, mode="settings-profile-copy-workspaces", over=fn(s) {
-    {
-      ..s,
-      call: fn(name, params, done) {
-        calls.push((name, params))
-        (s.call)(name, params, done)
-      },
-    }
-  })
-  assert_true(t.find("Workspace") is Some(_), msg="borrowed copy shows Workspace section on profileWithheld station")
-  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On))
-  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
-  t.click(Switch, label="星火工作室")
-  t.frame()
-  assert_eq(calls.length(), 1)
-  assert_eq(calls[0].0, "profile.put")
-  assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
-  assert_eq(field(field(Some(calls[0].1), "input"), "enabled"), None, msg="does not toggle global enabled")
-  assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
-  assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On))
-  assert_true(t.find("此 workspace 已停用") is Some(_))
+test "borrowed profile has no workspace switches" {
+  let t = setting_tester(Profile("ws1/st1", "bx"), 1280.0, h=2400.0, mode="settings-profile-copy-workspaces")
+  assert_true(t.find("Workspace") is None)
+  assert_true(t.find("星火工作室") is None)
+  assert_true(t.find("个人") is None)
   assert_eq(t.audit(), [])
 }
 

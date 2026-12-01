@@ -68,9 +68,6 @@ export const groupTitle = (kind: (typeof GROUPS)[number]) => t(`core-views.profi
 /// `station`: the `stations` view's item (`station`) or the station page's (`address`).
 function listedProfiles(overview: J, station: J): J[] {
   const profiles = Array.isArray(overview?.profiles) ? overview.profiles : [];
-  // Newer stations (`profileWithheld`) already omit borrowed copies not shared into the viewer's workspace;
-  // any borrowed copy present here with `serves: false` is locally withheld and stays listed for management.
-  if (overview?.profileWithheld === true) return profiles;
   const ws = String(station?.station ?? station?.address ?? "").split("/")[0] ?? "";
   const joined = station?.joined === true;
   return profiles.filter((p: J) => !(isObject(p?.share) && p.share.role === "user" && !profileServes(p, ws, joined)));
@@ -155,15 +152,12 @@ export function workspaceProfiles(stations: J[]): J {
     // and link, preferring a local copy where equally well; one broken copy must not make the whole station look broken.
     const byStation = new Map<string, { i: number; rank: number }>();
     for (const [i, m] of members.entries()) {
-      const [station, profile] = list[i]!;
-      const locallyWithheld = m.role === "user" && station.overview?.profileWithheld === true && !servesHere[i];
-      if (!servesHere[i] && !locallyWithheld) continue;
-      const share = profile.share;
+      if (!servesHere[i]) continue;
+      const share = list[i]![1].share;
       const authoritative = m.role === "user" ? shares.get(String(share.id)) : undefined;
-      const hostBlocks = authoritative !== undefined && !authoritative.serves && (authoritative.share.role === "host" || !locallyWithheld);
-      if (m.role === "user" && (hostBlocks || !allowed(authoritative?.share ?? share, m.stationId))) continue;
+      if (m.role === "user" && ((authoritative && !authoritative.serves) || !allowed(authoritative?.share ?? share, m.stationId))) continue;
       const trouble = troubled(i) || m.checkTone === "red" || m.checkTone === "amber";
-      const rank = locallyWithheld ? -1 : m.usable ? (trouble ? 2 : 3) : (m.online ? 1 : 0);
+      const rank = m.usable ? (trouble ? 2 : 3) : (m.online ? 1 : 0);
       const before = byStation.get(m.stationId);
       if (!before || rank > before.rank || (rank === before.rank && owns(m) && !owns(members[before.i]))) byStation.set(m.stationId, { i, rank });
     }

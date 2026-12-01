@@ -359,8 +359,9 @@ pub fn personal_lock_node(
           col.show(fn() { state() == "" || state() == "none" || state() == "failed" || state() == "done" }, fn(s) {
             primary(s, tr("web-pages.security.request"), "adb.personalJoin")
           })
-          // (no device of theirs to be found: only then)
-          col.show(fn() { state() == "none" || state() == "failed" }, fn(s) {
+          // (no device of theirs to be found: only then, or where there is none to ask at all, nothing kept of theirs
+          // holding by its signatures, the core's `personal_unheld`)
+          col.show(fn() { state() == "none" || state() == "failed" || (state() == "" && approvers().length() == 0) }, fn(s) {
             @sf.button_node(s, fn() { tr("android-misc.personal.restart") }, fn() {
               act(core, tr("android-misc.personal.restart"), "adb.personalRestart", @signals.untracked(said))
             }, tone=Ghost, disabled=doing)
@@ -372,6 +373,17 @@ pub fn personal_lock_node(
           col.show(fn() { !(state() is ("code" | "wrong" | "checking")) && approvers().length() > 0 }, fn(room) {
             personal_approvers_node(room, approvers)
           })
+          // (their names the stations' word alone, before it asks and while it looks, as the code step says it)
+          col.show(
+            fn() {
+              !(state() is ("code" | "wrong" | "checking")) && approvers().length() > 0 && text(p(), "approversUnverifiedText") != ""
+            },
+            fn(u) {
+              @sf.words_node(u, fn() { text(p(), "approversUnverifiedText") }, fn() { personal_note_centred })
+              .words_centered(Is(true))
+              |> ignore
+            },
+          )
         })
         |> ignore
       }

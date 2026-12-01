@@ -28,7 +28,7 @@ const LIST: Topic = { topic: "profiles", scope: "ws" };
 
 /// The rows of every station of the workspace as the list makes them in each language, and their digest (conform.ts
 /// textKey): another whenever rows are made otherwise, when KEPT.profileRow.making is to be raised with it.
-const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "58567.1f94281.1x2zi9i" };
+const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "58567.1f94281.1x2zi9i", 7: "58527.13swlrl.7gb812" };
 
 /// The real-size workspace written to a database as a core holds it, the core then stopped; its host, and when.
 async function written(): Promise<{ host: FakeHost; base: number }> {
@@ -86,7 +86,7 @@ test("a_switched_to_workspace_answers_its_accounts_of_rows_kept_beside_their_par
   assert.equal(kept.text, warm.text);
 });
 
-test("the accounts list keeps a locally withheld borrowed copy with its profile link", async () => {
+test("the accounts list omits a borrowed copy that does not serve the workspace", async () => {
   const { host, base } = await written();
   const { t } = await listAnew(host, base);
   try {
@@ -117,12 +117,7 @@ test("the accounts list keeps a locally withheld borrowed copy with its profile 
     assert.equal(place().profileId, "", "legacy stations omit copies that do not serve here");
 
     t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy], profileWithheld: true });
-    await t.read(u, 2);
-    assert.equal((t.data.overviewProfiled(borrower!) as J).profileWithheld, true);
-    assert.deepEqual(t.views.profileRowsNow(borrower!)?.rows.profiles[0].withheld, ["ws"]);
-    assert.equal(place().profileId, "withheld-copy");
-    assert.equal(place().usable, false);
-    assert.deepEqual(place().state, { text: "此 workspace 已停用", tone: "neutral" });
+    assert.equal(place().profileId, "");
   } finally {
     t.store.runner.shutdown();
   }

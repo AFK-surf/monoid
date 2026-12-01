@@ -253,7 +253,6 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["allowAuto", opt("bool"), { doc: "Who may use it follows the workspace's whitelist (stations taking automatically assigned chats, and its host):\n`allow` is then the stations that makes now. Absent: `allow` is a list chosen by hand (or every station)." }],
     ["reachable", opt("bool"), { doc: "For a copy: whether its host answered lately (absent on the host)." }],
     ["pausable", opt("bool"), { doc: "For a copy: its station pauses it (`profile.put` `enabled`), since 2026-11-11; absent on a station from before, which refuses that." }],
-    ["workspaces", opt(vec("String")), { doc: "For a copy: the workspaces its host shares it in on this station." }],
     ["users", vec("String"), { default: true, doc: "On its host: the stations that have it (a copy, or borrowing it)." }],
   ], { doc: "How a profile is shared between the workspace's stations." }),
   ProfileTrouble: struct([

@@ -305,7 +305,7 @@ function profileOf(now: number, station: number, n: number, kind: string, k: num
   // (each lent to the next stations; the first of each station's kept to those it is lent to, as a manager narrows it: share/index.ts `allow`)
   const shared = (users: number): J => {
     const to = Array.from({ length: users }, (_, j) => pick(STATIONS, station + j + 1).id);
-    return { share: { id: `share-${id}`, role: "host", host: STATIONS[station]!.id, users: to, ...(k === 0 ? { allow: [STATIONS[station]!.id, ...to], ...(station === 0 && kind === "claude" ? { workspaces: ["ws"] } : {}) } : {}) } };
+    return { share: { id: `share-${id}`, role: "host", host: STATIONS[station]!.id, users: to, ...(k === 0 ? { allow: [STATIONS[station]!.id, ...to] } : {}) } };
   };
   switch (kind) {
     case "claude":

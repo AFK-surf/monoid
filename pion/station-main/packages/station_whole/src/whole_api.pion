@@ -420,9 +420,9 @@ pub fn build_overview_with_counts(
   }
   for pi in 0..<raw_profiles.length() {
     let pe = raw_profiles[pi]
-    if !live_profile_shared_in_ws(pe, viewer.workspace, home_opt) { continue }
     let pserves = live_profile_allowed_in_ws(pe, viewer.workspace, home_opt)
-    let raw_wh = station_common::json_str_list(pe, "withheld")
+    if is_profile_borrowed(pe) && !pserves { continue }
+    let raw_wh = if is_profile_borrowed(pe) { [] } else { station_common::json_str_list(pe, "withheld") }
     let pwithheld : Array[String] = if manages { raw_wh } else if raw_wh.contains(viewer.workspace) { [viewer.workspace] } else { [] }
     let pid = station_common::json_str_field(pe, "id").unwrap_or("")
     if pid.length() == 0 {
@@ -792,14 +792,9 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
     Some(share) => {
       let is_borrowed = station_common::json_bool_field(share, "borrowed").unwrap_or(false)
       if is_borrowed {
-        match base_codec::json_get(share, "workspaces") {
-          Some(base_codec::Json::Arr(only)) => {
-            match eff_ws {
-              Some(at) => if !json_str_arr_has(only, at) { return false }
-              None => ()
-            }
-          }
-          _ => ()
+        return match (eff_ws, base_codec::json_get(share, "workspaces")) {
+          (Some(at), Some(base_codec::Json::Arr(only))) => json_str_arr_has(only, at)
+          _ => true
         }
       }
     }

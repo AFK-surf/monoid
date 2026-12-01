@@ -2231,7 +2231,7 @@ fn profile_settings_node(
 
 ///|
 /// Per-workspace switches for a profile on a multi-workspace station. On stations advertising `profileWithheld`, lists
-/// all full workspaces (including home, and on borrowed copies the host-shared workspaces) and writes `input.withheld`;
+/// all full workspaces for an owned profile (including home) and writes `input.withheld`;
 /// on older stations, lists joined workspaces on owned profiles and writes legacy `input.workspaces`.
 fn profile_workspaces_section_node(
   x : @view.View,
@@ -2246,29 +2246,21 @@ fn profile_workspaces_section_node(
   let busy = fn() { is_doing(core, ["profile.put"], on) }
   let supports_withheld = fn() { flag(o(), "profileWithheld") }
   let rows = fn() -> Array[Json] {
+    if profile_copy(p()) { return [] }
     let m = (core.topic)("memberships", { "station": str(address) }).get().value
     if !flag(m, "manages") {
       return []
     }
     if supports_withheld() {
       let full = items(m, "workspaces").filter(fn(w) { text(Some(w), "mode") != "tasks" })
-      let share = field(p(), "share")
-      let eligible = if profile_copy(p()) && field(share, "workspaces") is Some(Array(_)) {
-        let allow = strings(share, "workspaces")
-        full.filter(fn(w) { allow.contains(text(Some(w), "workspace")) })
-      } else {
-        full
-      }
       let withheld = strings(p(), "withheld")
-      if eligible.length() > 1 || eligible.iter().any(fn(w) {
+      if full.length() > 1 || full.iter().any(fn(w) {
         !flag(Some(w), "home") || withheld.contains(text(Some(w), "workspace"))
       }) {
-        eligible
+        full
       } else {
         []
       }
-    } else if profile_copy(p()) {
-      []
     } else {
       items(m, "workspaces").filter(fn(w) { !flag(Some(w), "home") })
     }

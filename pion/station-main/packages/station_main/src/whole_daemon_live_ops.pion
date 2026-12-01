@@ -1304,7 +1304,7 @@ fn live_profile_visible_ws(entry : base_codec::Json, viewer : station_api::Viewe
   } else {
     Some("\u{0}other-home")
   }
-  station_whole::live_profile_shared_in_ws(entry, viewer.workspace, home_opt)
+  station_whole::live_profile_allowed_in_ws(entry, viewer.workspace, home_opt)
 }
 
 fn live_find_profile_by_id(raw_cfg : base_codec::Json, id : String) -> Option[base_codec::Json] {

@@ -36,7 +36,7 @@ import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
-import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel, sharedInWorkspace } from "../sessions/config.ts";
+import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
@@ -136,9 +136,6 @@ const QUOTA_STANDS_MS = 30 * 60_000;
 const PROBE_EVERY_MS = 60 * 60_000;
 /// How soon a person asking the same allowance again by hand has it probed again.
 const PROBE_AGAIN_MS = 60_000;
-/// How long a borrowed subscription's previous `ok` check stands while its host does not answer (e.g. during a host
-/// handover or transient drop), before background checks mark it failed.
-const BORROWED_HOST_STANDS_MS = 10 * 60_000;
 /// A Claude token handed to a process (or lent to another station) that cannot renew it is renewed first when it would
 /// last less than this, so it is not swapped soon after.
 const HANDED_MARGIN_MS = 3600_000;
@@ -385,7 +382,7 @@ export class Accounts {
   /// thread: `codexAccountRead`), and the reads under way.
   private readonly codexAccounts = new Map<string, { home: string; account: string | null }>();
   private readonly codexAccountReads = new Map<string, { home: string; read: Promise<void> }>();
-  private borrowedUnreachableSince = new Map<string, number>();
+  private borrowedUnreachableLogged = new Set<string>();
   private borrowFailed = new Set<string>();
   /// What each profile's home said when last read (`HomeSays`), by profile, with what it was read for: the overview is
   /// made again at each change for each viewer, and read every profile's files on the thread each time (a few dozen
@@ -730,7 +727,7 @@ export class Accounts {
 
   /// PUT /profiles/:id: a profile made or edited. Its new state is checked after (in the background). `withheld`:
   /// the workspaces (home or joined) where this profile is disabled on this station ([] or null: none), set by
-  /// those who manage the station only; works on both owned profiles and borrowed copies. Legacy `workspaces`: the
+  /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
   /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     if (given.enabled !== undefined && typeof given.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean");
@@ -745,13 +742,34 @@ export class Accounts {
     if (givenWithheld !== undefined && givenWithheld !== null && (!Array.isArray(givenWithheld) || !givenWithheld.every(wsIdOk))) {
       throw new Refusal(400, "withheld must be workspace ids");
     }
-    // A copy of another station's is edited there; only whether this station uses it (`enabled`) or withholds it from
-    // specific workspaces (`withheld`) is its own to say (kept as its host's copy is refreshed: share/index.ts placeProfile).
-    const keys = Object.keys(given);
-    const localOnly = keys.length > 0 && keys.every((k) => k === "enabled" || k === "withheld");
-    if (!localOnly) this.own(id, lang);
+    // A copy of another station's is edited there; only whether this station uses it is its own to say (paused here,
+    // kept as its host's copy is refreshed: share/index.ts placeProfile).
+    const pausing = Object.keys(given).every((k) => k === "enabled") && given.enabled !== undefined;
+    if (!pausing) this.own(id, lang);
     const before = this.profile(id);
     if (given.enabled !== undefined && before?.machine === true) throw new Refusal(400, "a machine login cannot be paused here");
+    if (pausing && before !== undefined && borrowed(this.rawProfile(id))) {
+      await this.save(viewer, `profile ${id}`, (raw) => {
+        const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+        const existing = list.find((p) => p?.id === id);
+        if (!existing) return;
+        // Disabled by its host: said so (`hostOff`, share/index.ts placeProfile), or disabled with no pause here, as a
+        // copy placed before `hostOff` was written has it (only its host disabled one then).
+        const hostOff = existing.share.hostOff === true || (existing.enabled === false && existing.share.paused !== true);
+        if (hostOff) existing.share.hostOff = true;
+        if (given.enabled === false) existing.share.paused = true;
+        else delete existing.share.paused;
+        if (given.enabled === false || hostOff) existing.enabled = false;
+        else delete existing.enabled;
+        raw.profiles = list;
+      });
+      if (before.enabled !== false && given.enabled === false) {
+        this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a paused copy failed", { profile: id, error: (error as Error).message }));
+      } else if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
+        this.deps.loginBack?.(id);
+      }
+      return;
+    }
     const allWorkspaces = this.deps.workspaces?.() ?? [];
     const resolveWithheld = (prev: string[]): string[] => {
       if (givenWithheld === null) return [];
@@ -762,45 +780,6 @@ export class Accounts {
       }
       return prev;
     };
-    if (localOnly && before !== undefined && borrowed(this.rawProfile(id))) {
-      await this.save(viewer, `profile ${id}`, (raw) => {
-        const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
-        const existing = list.find((p) => p?.id === id);
-        if (!existing) return;
-        if (given.enabled !== undefined) {
-          // Disabled by its host: said so (`hostOff`, share/index.ts placeProfile), or disabled with no pause here, as a
-          // copy placed before `hostOff` was written has it (only its host disabled one then).
-          const hostOff = existing.share.hostOff === true || (existing.enabled === false && existing.share.paused !== true);
-          if (hostOff) existing.share.hostOff = true;
-          if (given.enabled === false) existing.share.paused = true;
-          else delete existing.share.paused;
-          if (given.enabled === false || hostOff) existing.enabled = false;
-          else delete existing.enabled;
-        }
-        if (givenWithheld !== undefined) {
-          const prev: string[] = Array.isArray(existing.withheld) ? existing.withheld : [];
-          const nextWithheld = resolveWithheld(prev);
-          if (nextWithheld.length > 0) existing.withheld = nextWithheld;
-          else delete existing.withheld;
-        }
-        raw.profiles = list;
-      });
-      if (before.enabled !== false && given.enabled === false) {
-        this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a paused copy failed", { profile: id, error: (error as Error).message }));
-      } else {
-        if (before.enabled === false && given.enabled === true && this.profile(id)?.enabled !== false) {
-          this.deps.loginBack?.(id);
-        }
-        if (givenWithheld !== undefined && this.profile(id)?.enabled !== false) {
-          const prevSet = new Set(before.withheld ?? []);
-          const newlyWithheld = (this.profile(id)?.withheld ?? []).filter((w) => !prevSet.has(w));
-          if (newlyWithheld.length > 0) {
-            this.deps.hub?.profileGone?.(id, newlyWithheld).catch((error) => log.warn("accounts", "moving sessions off a withheld copy failed", { profile: id, error: (error as Error).message }));
-          }
-        }
-      }
-      return;
-    }
     await this.save(viewer, `profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
       const existing: Json | undefined = list.find((p) => p?.id === id);
@@ -1837,7 +1816,7 @@ export class Accounts {
   }
 
   /// A borrowed profile's host could not lend a sign-in (share/index.ts `notLent`): mark it unavailable right away
-  /// (bypassing the background `BORROWED_HOST_STANDS_MS` grace window) so sessions fail over to another profile without
+  /// so sessions fail over to another profile without
   /// revoking the login or alerting managers. Cleared once the host answers again.
   markBorrowUnavailable(id: string) {
     const profile = this.profile(id);
@@ -1845,7 +1824,7 @@ export class Accounts {
     const order = this.checkOrder(id);
     this.checkKept(id, order);
     this.borrowFailed.add(id);
-    this.borrowedUnreachableSince.set(id, this.background.now() - BORROWED_HOST_STANDS_MS);
+    this.borrowedUnreachableLogged.add(id);
     const host = this.deps.shared?.hostName?.(profile) ?? "";
     const previous = this.checks.get(id);
     const check: ProfileCheck = {
@@ -2165,8 +2144,8 @@ export class Accounts {
     return check;
   }
 
-  /// A copy of another station's subscription: how it is doing is what its host says (unusable while it does not answer,
-  /// after a transient grace period for background checks).
+  /// A copy of another station's subscription: how it is doing is what its host says (background checks keep a prior
+  /// ok check when the host does not answer; real lend failures mark it unavailable via `markBorrowUnavailable`).
   private async checkBorrowed(profile: Profile, lang: Lang, stands = false): Promise<ProfileCheck> {
     let check: ProfileCheck;
     const order = this.checkOrder(profile.id);
@@ -2176,7 +2155,7 @@ export class Accounts {
       const got = await this.deps.shared!.status(profile);
       if (this.checkStale(profile.id, order)) return older();
       this.checkKept(profile.id, order);
-      this.borrowedUnreachableSince.delete(profile.id);
+      this.borrowedUnreachableLogged.delete(profile.id);
       this.borrowFailed.delete(profile.id);
       check = isObject(got.check) ? (got.check as ProfileCheck) : { state: "unknown", detail: "", models: null, checkedAt: 0 };
       // Unless what the borrowed login read here is newer.
@@ -2203,17 +2182,16 @@ export class Accounts {
       if (this.checkStale(profile.id, order)) return older();
       const host = this.deps.shared!.hostName?.(profile) ?? "";
       const previous = this.checks.get(profile.id);
-      const now = this.background.now();
+      // Background checks (5-minute UI quota polls, startup, reconnect) never flip a working borrowed profile to
+      // `failed`: unsharing is pushed via `share.changed`, new sessions already steer away via `hostUnreachable`,
+      // and existing sessions keep running on their valid lent token until an actual lend/runtime error (`notLent`
+      // -> `markBorrowUnavailable`, or `auth_retry`). Explicit manual checks (`stands = false`) still report offline.
       if (stands && previous?.state === "ok" && !previous.codexRevoked) {
-        let since = this.borrowedUnreachableSince.get(profile.id);
-        if (since === undefined) {
-          since = now;
-          this.borrowedUnreachableSince.set(profile.id, since);
-        }
-        if (now - since < BORROWED_HOST_STANDS_MS) {
+        if (!this.borrowedUnreachableLogged.has(profile.id)) {
+          this.borrowedUnreachableLogged.add(profile.id);
           log.warn("accounts", "borrowed profile host did not answer; keeping previous check", { profile: profile.id, host, error: e instanceof Error ? e.message : String(e) });
-          return previous;
         }
+        return previous;
       }
       this.checkKept(profile.id, order);
       check = { state: "failed", detail: tr(lang, "station.share.hostOffline", { host }), models: null, checkedAt: 0 };
@@ -2484,6 +2462,9 @@ export class Accounts {
     // stands keeps its `checkedAt`.
     const before = this.quotas.get(id);
     if (stands && unanswered === true && before?.state === "ok" && this.background.now() - before.checkedAt < QUOTA_STANDS_MS) {
+      if (!this.quotaUnanswered.has(id)) {
+        log.warn("accounts", "allowance read unanswered; keeping previous reading", { profile: id, runtime: profile.runtime, detail: asked.detail ?? "" });
+      }
       this.quotaUnanswered.set(id, { detail: asked.detail ?? "", at: this.background.now() });
       return before;
     }
@@ -2504,6 +2485,9 @@ export class Accounts {
     const read = { ...current, checkedAt: this.background.now() };
     this.quotas.set(id, read);
     this.#keepQuota(id, read);
+    if ((read.state === "unavailable" || read.state === "blocked") && (before?.state !== read.state || before?.detail !== read.detail)) {
+      log.warn("accounts", "allowance read failed", { profile: id, runtime: profile.runtime, state: read.state, detail: read.detail ?? "" });
+    }
     if (before?.state === "blocked" && read.state === "ok") this.deps.loginBack?.(id);
     this.changed();
     // A subscription's plan said otherwise (Pro to Free, say): its tier's models are checked again, so the hub stops
@@ -2911,7 +2895,7 @@ export class Accounts {
     const viewerWs = viewer?.workspace ?? home;
     const visible = viewer === undefined
       ? config.profiles
-      : config.profiles.filter((p) => !borrowed(p) || sharedInWorkspace(p, joined, home ?? viewer.workspace));
+      : config.profiles.filter((p) => !borrowed(p) || allowedIn(p, joined, home ?? viewer.workspace));
     this.readHomesSoon(visible);
     const views = visible.map((p) => {
       const says = this.homeSays(p);
@@ -2968,19 +2952,14 @@ export class Accounts {
         login: this.logins.get(p.id),
         quota: this.quotas.get(p.id) ?? null,
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
-        share: (() => {
-          const sv = this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null;
-          if (sv && !canManage && Array.isArray(sv.workspaces)) {
-            return { ...sv, workspaces: sv.workspaces.filter((w: string) => w === viewerWs) };
-          }
-          return sv;
-        })(),
+        share: this.deps.shared?.view(p, viewer?.workspace ?? null) ?? null,
         // Whether its login can be lent to the workspace's other stations (share/index.ts shareRefusal): its page says
         // so where it cannot, rather than a switch that is refused.
         shareable: shareRefusal(p, this.services) === null,
         // The joined workspaces whose sessions may run on it (legacy), workspaces withheld from it, and whether the viewer's may.
         workspaces: others.filter((w) => allowedIn(p, w, home)),
         ...(() => {
+          if (borrowed(p)) return {};
           const rawW = (p.withheld ?? []).filter((w) => allWorkspaces.length === 0 || allWorkspaces.includes(w));
           const shownW = canManage ? rawW : rawW.filter((w) => w === viewerWs);
           return shownW.length > 0 ? { withheld: shownW } : {};

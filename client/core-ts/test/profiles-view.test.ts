@@ -476,7 +476,7 @@ test("a share withheld from this workspace does not make its stations usable her
   assert.deepEqual(open.places.map((p: any) => p.stationName), ["Office", "Laptop"], "a joined station may share when this workspace is allowed");
 });
 
-test("a profile withheld from this workspace (home or borrowed copy on profileWithheld station) shows neutral disabledHere state without attention", () => {
+test("a profile withheld from this workspace on its home station shows neutral disabledHere state without attention", () => {
   const C = "c".repeat(64);
   const withheldHome = profile("cc", { email: "a@x.test", runtime: "claude", serves: false, withheld: ["ws"] });
   const withheldCopy = profile("sh-1", {
@@ -489,7 +489,7 @@ test("a profile withheld from this workspace (home or borrowed copy on profileWi
   const base = station(A, "Office", true, [withheldHome, withheldCopy]);
   const st = { ...base, overview: { ...base.overview!, profileWithheld: true } };
   const view = workspaceProfiles([st]);
-  assert.equal(view.items.length, 2, "locally withheld borrowed copy remains listed when station advertises profileWithheld");
+  assert.equal(view.items.length, 1, "only the owned profile remains listed");
   assert.equal(view.attention, 0, "withheld profiles do not raise attention");
   for (const item of view.items) {
     assert.equal(item.usable, false);
@@ -500,7 +500,7 @@ test("a profile withheld from this workspace (home or borrowed copy on profileWi
   const page = { id: A, address: st.station, name: "Office", online: true, joined: false };
   const summary = stationProfileSummary(st.overview, page, new Map([[A, page]]));
   assert.deepEqual(summary.profileStates["cc"], { text: "此 workspace 已停用", tone: "neutral" });
-  assert.deepEqual(summary.profileStates["sh-1"], { text: "此 workspace 已停用", tone: "neutral" });
+  assert.equal(summary.profileStates["sh-1"], undefined);
 });
 
 test("a locally withheld borrowed copy is still omitted from places when the host does not serve this workspace", () => {

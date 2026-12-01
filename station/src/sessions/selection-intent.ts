@@ -62,13 +62,13 @@ function modelPool(profile: RunOn, checkedModels?: string[] | null): string[] {
   return all.filter((m) => !modelDisabled(profile, m));
 }
 
-/// Picks a haiku-tier model on a Claude-capable profile when one is known, else Claude's built-in `haiku` alias
-/// (never when every model or any haiku model is disabled on the profile).
+/// Use Claude's built-in alias only when the profile has no model list to choose from.
 export function pickHaikuModel(profile: RunOn, checkedModels?: string[] | null): string | undefined {
   if (allModelsDisabled(profile)) return undefined;
   const pool = modelPool(profile, checkedModels);
   const explicit = pool.find((m) => m.toLowerCase().includes("haiku"));
   if (explicit) return profile.spelling(explicit) ?? explicit;
+  if (pool.length > 0) return undefined;
   if (modelDisabled(profile, "haiku") || (profile.disabledModels ?? []).some((d) => d.toLowerCase().includes("haiku"))) {
     return undefined;
   }

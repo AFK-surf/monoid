@@ -7,7 +7,7 @@
 // bots are in) takes what it lacks by ts, numbered on. What was put in is said (`Made`), so that a hand-over that fails
 // takes it out again, and counted, so that the station it leaves can compare it with what it sent.
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "./rows.ts";
 
 type Json = any;
@@ -202,9 +202,13 @@ export const newCtx = (c: Omit<ImportCtx, "threads" | "made" | "counts">): Impor
 
 const moved = (path: unknown, from: string, to: string): unknown => {
   if (typeof path !== "string" || from === "" || from === to) return path;
-  const f = from.endsWith(sep) ? from.slice(0, -1) : from;
+  const f = from.endsWith("/") || from.endsWith("\\") ? from.slice(0, -1) : from;
   if (path === f) return to;
-  return path.startsWith(f + sep) || path.startsWith(`${f}/`) ? join(to, path.slice(f.length + 1)) : path;
+  const back = path.startsWith(`${f}\\`);
+  if (!back && !path.startsWith(`${f}/`)) return path;
+  const raw = path.slice(f.length + 1);
+  const rest = back || from.includes("\\") ? raw.replaceAll("\\", "/") : raw;
+  return join(to, rest);
 };
 
 /// A connect as it is here: one the move maps, the station's own chats' as named now.

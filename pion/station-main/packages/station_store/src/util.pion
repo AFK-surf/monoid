@@ -41,6 +41,25 @@ fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
   station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
+fn strip_trailing_sep(s : String) -> String {
+  let b = s.to_bytes()
+  let n = b.length()
+  if n > 0 && ((b[n - 1].to_int() & 0xFF) == 47 || (b[n - 1].to_int() & 0xFF) == 92) {
+    station_common::slice_bytes_str(b, 0, n - 1)
+  } else {
+    s
+  }
+}
+
+fn replace_sep_byte(s : String, from_b : Int, to_b : Int) -> String {
+  let b = s.to_bytes()
+  let sb = StringBuilder::with_capacity(b.length())
+  for i in 0..<b.length() {
+    sb.write_byte(if (b[i].to_int() & 0xFF) == from_b { to_b.to_byte() } else { b[i] })
+  }
+  sb.to_string()
+}
+
 fn has_forbidden_label_char(s : String) -> Bool {
   let b = s.to_bytes()
   for i in 0..<b.length() {

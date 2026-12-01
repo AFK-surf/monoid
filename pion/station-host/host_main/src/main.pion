@@ -1,8 +1,11 @@
+import "net"
 import "host_http"
 import "host_runtime"
 import "sqlite_ffi"
 import "json"
 
+extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
+extern "C" fn host_local_mode() -> Int
 extern "C" fn host_signal_fd() -> Int
 extern "C" fn host_run_lock(path : Ptr) -> Int
 extern "C" fn host_status_listener(path : Ptr) -> Int
@@ -20,39 +23,24 @@ fn opt(args : Array[String], key : String) -> Option[String] {
 fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
 
 pub fn main(w : World) -> Int {
+  let _ = host_local_mode()
   let args = world_args(w)
   if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
-  if args.length() < 2 || args[1] != "run" { return error(w, "Usage: stillfail-station-host run --data-dir DIR | admin COMMAND") }
-  let data = opt(args, "--data-dir").unwrap_or(opt(args, "--data").unwrap_or(""))
-  if data == "" { return error(w, "run requires --data-dir DIR") }
+  if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
+  let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
+  if data == "" { return error(w,"missing station data directory") }
+  if args[1] != "run" { return cli(w,args,data) }
   let dir = data + "/run"
-  let _ = fs_mkdir_p(w, dir)
-  let lock = host_run_lock(dir.as_cstr())
-  if lock < 0 { io_eprintln(w, "cannot exclusively open " + dir); return 3 }
-  let external = opt(args, "--launcher-fds") == None
-  for name in ["hub.json", "station.json"] {
-    if external || name == "hub.json" {
-      let record = fs_read(w, dir + "/" + name).unwrap_or("")
-      match json::parse(record) {
-        Ok(j) => {
-          let pid = json::as_int(field_value(j, "pid")).unwrap_or(0L)
-          if pid > 0L && pid <= 2147483647L && kill(pid.to_int(), 0) == 0 {
-            tcp_close(w, lock)
-            io_eprintln(w, "station data directory is in use")
-            return 3
-          }
-        }
-        Err(_) => ()
-      }
-    }
+  if !fs_mkdir_p(w,dir) { return error(w,"cannot create run directory") }
+  match run(w,args,data,dir) {
+    Ok(code) => code
+    Err(e) => error(w,e)
   }
-  let res = run(w, args, data, dir)
-  tcp_close(w, lock)
-  match res { Err(e) => error(w, e); Ok(_) => 0 }
 }
 
 fn version(w : World, args : Array[String]) -> String {
   let build = fs_read(w, opt(args, "--app").unwrap_or(".") + "/BUILD").unwrap_or("0").trim()
+  if build == "" { return "0.1.0" }
   for i in 0..<build.length() {
     let c = build.code_unit_at(i)
     if c < 48 || c > 57 { return "0.1.0" }
@@ -60,7 +48,7 @@ fn version(w : World, args : Array[String]) -> String {
   "0.1." + build
 }
 
-fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Unit, String] {
+fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Int, String] {
   let launch = opt(args, "--launcher-fds")
   let fds = match launch { Some(v) => v.split(","); None => [] }
   if launch != None && fds.length() != 3 { return Err("expected three launcher descriptors") }
@@ -77,15 +65,31 @@ fn run(w : World, args : Array[String], data : String, dir : String) -> Result[U
     mcp = tcp_listen(w, "127.0.0.1", 0)
     api = tcp_listen(w, "127.0.0.1", 0)
   }
-  let path = dir + "/status.sock"
-  let status = host_status_listener(path.as_cstr())
   let signals = host_signal_fd()
-  let result = if mcp < 0 || api < 0 || status < 0 || signals < 0 { Err("cannot open station listeners") } else {
-    serve_station(w, data, dir, version(w, args), mcp, api, status, control, signals)
+  let watch = host_watch_dir(dir.as_cstr())
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:obj([])}
+  let ver = version(w,args)
+  let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
+    let lock = acquire(w,dir,ver,channel,signals,watch)
+    match lock {
+      Ok(fd) if fd >= 0 => {
+        let path = dir + "/status.sock"
+        let status = host_status_listener(path.as_cstr())
+        let reader = env_get(w,"STILLFAIL_MB_READER").unwrap_or(opt(args,"--app").unwrap_or(".") + "/station/stillfail-reader")
+        let served = if status < 0 { Err("cannot open status socket") } else {
+          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader)
+        }
+        if status >= 0 { tcp_close(w,status); let _ = fs_remove(w,path) }
+        for name in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w,dir + "/" + name) }
+        tcp_close(w,fd)
+        match served { Ok(_) => Ok(0); Err(e) => Err(e) }
+      }
+      Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
+      Ok(_) => Ok(0)
+      Err(e) => Err(e)
+    }
   }
-  for fd in [status, mcp, api, signals] { if fd >= 0 { tcp_close(w, fd) } }
-  if status >= 0 { let _ = fs_remove(w, path) }
-  for p in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w, dir + "/" + p) }
+  for fd in [mcp,api,signals,watch] { if fd >= 0 { tcp_close(w,fd) } }
   result
 }
 
@@ -100,7 +104,10 @@ fn decimal_fd(s : String) -> Int {
   if n < 3 { -1 } else { n }
 }
 
-fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Int, signals : Int) -> Result[Unit, String] {
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String) -> Result[Unit, String] {
+  let history = dir + "/admin-events.json"
+  if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
+  open_schema(w,data + "/stillfail.db")?
   let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
     Ok(db) => db
     Err(err) => return Err(err.message)
@@ -117,18 +124,10 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
     for i in 0..<3 {
       let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
       let box = boxes[i]
-      let carry = if i == 1 { Some(dir + "/events.json") } else { None }
+      let carry = if i == 1 { Some(history) } else { None }
       spawn(s, fn() -> Unit {
         let report = fn() -> String {
-          match db.prepare("PRAGMA user_version") {
-            Err(_) => "{\"error\":\"database unavailable\"}"
-            Ok(stmt) => {
-              let rc = stmt.step()
-              let schema = stmt.column_int64(0)
-              let _ = stmt.finalize()
-              if rc == sqlite_ffi::SQLITE_ROW { "{\"version\":\"" + ver + "\",\"schemaVersion\":" + schema.to_string() + "}" } else { "{\"error\":\"status read failed\"}" }
-            }
-          }
+          station_status(w,db,data,ver)
         }
         let result = host_http::serve(w, carry, token, fd, door, box, report, ready)
         match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
@@ -139,7 +138,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
     let mut ok = true
     for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
     if ok {
-      match supervise(w, dir, ver, mcp, api, control, signals, token, boxes[1]) {
+      match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
         Err(e) => { io_eprintln(w, e); failed.store(1) }
         Ok(_) => ()
       }
@@ -151,68 +150,9 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
 }
 
-enum Control { Signal; Launcher }
-
-fn supervise(w : World, dir : String, ver : String, mcp : Int, api : Int, control : Int, signals : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
-  let r : host_runtime::Reactor[Control] = host_runtime::Reactor::open(w, token)?
-  let res = supervise_with(w, dir, ver, mcp, api, control, signals, r, events)
-  r.close(w)
-  res
-}
-
-fn supervise_with(w : World, dir : String, ver : String, mcp : Int, api : Int, control : Int, signals : Int, r : host_runtime::Reactor[Control], events : host_runtime::Mailbox[host_http::Publication]) -> Result[Unit, String] {
-  if !r.add(w, signals, Signal, 1) || (control >= 0 && !r.add(w, control, Launcher, 1)) { return Err("cannot watch launcher") }
-  let pid = getpid().to_string()
-  let a = tcp_local_port(w, api).to_string()
-  let m = tcp_local_port(w, mcp).to_string()
-  fs_write_atomic_bytes(dir + "/ports.json", ("{\"admin\":" + a + "}").to_bytes())?
-  fs_write_atomic_bytes(dir + "/hub.json", ("{\"pid\":" + pid + "}").to_bytes())?
-  fs_write_atomic_bytes(dir + "/health.json", health(w,pid).to_bytes())?
-  fs_write_atomic_bytes(dir + "/mcp.json", ("{\"port\":" + m + "}").to_bytes())?
-  if control >= 0 {
-    let lines = "{\"ready\":true,\"version\":\"" + ver + "\"}\n{\"serving\":\"admin\",\"port\":" + a + "}\n{\"serving\":\"mcp\",\"port\":" + m + "}\n"
-    if tcp_write(w, control, lines) != lines.length() { return Err("launcher disconnected") }
-  }
-  if !events.send(host_http::Publication::{name: "ready", data: "{\"pid\":" + pid + "}"}) { return Err("events actor exited") }
-  let mut pending = ""
-  let mut next_heartbeat = clock_monotonic_us() + 1000000L
-  while true {
-    let left = next_heartbeat - clock_monotonic_us()
-    if left <= 0L {
-      let update = health(w, pid)
-      fs_write_atomic_bytes(dir + "/health.json", update.to_bytes())?
-      if !events.send(host_http::Publication::{name: "health", data: update}) { return Err("events actor exited") }
-      if control >= 0 { let ping = "{\"heartbeat\":true}\n"; if tcp_write(w,control,ping) != ping.length() { return Ok(()) } }
-      next_heartbeat = clock_monotonic_us() + 1000000L
-      continue
-    }
-    for event in r.wait(w, ((left + 999L) / 1000L).to_int())? {
-      match event {
-        Cancelled => return Ok(())
-        Source(Signal, _) => return Ok(())
-        Source(Launcher, _) => {
-          let data = tcp_read(w, control, 4096)
-          if data.length() == 0 { return Ok(()) }
-          pending = pending + data
-          if pending.length() > 65536 { return Err("oversized launcher message") }
-          let lines = pending.split("\n")
-          for i in 0..<lines.length() - 1 {
-            let msg = json::parse(lines[i])?
-            match json::obj_get(msg,"op") { Some(json::JsonValue::JStr("stop")) => return Ok(());
-              Some(json::JsonValue::JStr("handover")) => { return Ok(()) }; _ => () }
-          }
-          pending = lines[lines.length()-1]
-        }
-        Timeout => ()
-      }
-    }
-  }
-  Ok(())
-}
-
 extern "C" fn host_open_fds() -> Int
 extern "C" fn host_rss_bytes() -> Int64
 
-fn health(w : World, pid : String) -> String {
-  "{\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
+fn health(w : World, pid : String, ver : String) -> String {
+  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
 }

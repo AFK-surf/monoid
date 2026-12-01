@@ -147,7 +147,7 @@ test("a shared key profile is copied to the other station, key and all; stopping
   assert.equal(copy.id, id);
   assert.equal(copy.access.key, "sk-secret");
   assert.equal(copy.share.borrowed, true);
-  assert.deepEqual(b.sharing.profileView(copy), { id, role: "user", host: A, allow: null, reachable: true, pausable: true, workspaces: ["w"] });
+  assert.deepEqual(b.sharing.profileView(copy), { id, role: "user", host: A, allow: null, reachable: true, pausable: true });
   // An edit on its host reaches the copy.
   a.config.update((raw) => (raw.profiles[0].access.key = "sk-new"));
   await settle(a, b);
@@ -929,7 +929,7 @@ test("a moved account serves there only the workspaces it served here, including
   await b.sharing.close();
 });
 
-test("a borrowed copy preserves local per-workspace withheld across host refreshes", async () => {
+test("a borrowed copy follows host workspace decisions across refreshes", async () => {
   const { cloud, h, o, r1, r2, every } = joinedWorkspaces();
   // Put O in W2 as well so O has a borrowed copy serving both W1 and W2.
   cloud.rosters.W2 = [...cloud.rosters.W2, { id: O, name: "studio" }];
@@ -948,10 +948,9 @@ test("a borrowed copy preserves local per-workspace withheld across host refresh
   await settle(...every);
   const copy = o.config.raw().profiles.find((p: any) => p.share?.id === id);
   assert.equal(copy.name, "DeepSeek Updated");
-  assert.deepEqual(copy.withheld, ["W1"], "local per-workspace withheld survives host refresh");
-  assert.equal(allowedIn(copy, "W1", "W1"), false);
+  assert.equal(copy.withheld, undefined);
+  assert.equal(allowedIn(copy, "W1", "W1"), true);
   assert.equal(allowedIn(copy, "W2", "W1"), true);
-  assert.deepEqual(o.sharing.profileView(copy, "W1")?.workspaces, ["W1", "W2"]);
   // Host withholding its own home workspace W1 withdraws the share from W1-only borrowers while keeping W2.
   h.config.update((raw) => {
     raw.profiles[0].withheld = ["W1"];

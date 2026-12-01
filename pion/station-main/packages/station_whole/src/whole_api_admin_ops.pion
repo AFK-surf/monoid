@@ -448,23 +448,8 @@ fn dispatch_accounts_op(
         return Err(api_not_found("unknown profile " + id))
       }
       let mut entry = cur[idx]
-      if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
-        return Err(api_bad("a machine login cannot be paused here"))
-      }
-      if base_codec::json_get(body, "withheld").is_some() && base_codec::json_get(body, "workspaces").is_some() {
-        return Err(api_bad("cannot specify both withheld and workspaces"))
-      }
       let borrowed = is_borrowed_profile(entry)
-      if borrowed {
-        match body {
-          base_codec::Json::Obj(bfs) => {
-            for bi in 0..<bfs.length() {
-              if bfs[bi].0 != "enabled" && bfs[bi].0 != "withheld" { return Err(station_api::ApiError::new(409, "shared profile can only toggle enabled or withheld")) }
-            }
-          }
-          _ => return Err(api_bad("body must be an object"))
-        }
-      }
+      if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
         Some(base_codec::Json::Str(n)) => {
@@ -491,9 +476,11 @@ fn dispatch_accounts_op(
       }
       match base_codec::json_get(body, "runtime") {
         None => ()
-        Some(base_codec::Json::Str(rt)) => match station_drivers::runtime_kind_from_str(rt) {
-          Some(rk) => entry = json_obj_set(entry, "runtime", Some(base_codec::json_str(station_drivers::runtime_kind_to_str(rk))))
-          None => return Err(api_bad("unknown runtime " + rt))
+        Some(base_codec::Json::Str(rt)) => {
+          match station_drivers::runtime_kind_from_str(rt) {
+            Some(rk) => entry = json_obj_set(entry, "runtime", Some(base_codec::json_str(station_drivers::runtime_kind_to_str(rk))))
+            None => return Err(api_bad("unknown runtime " + rt))
+          }
         }
         Some(_) => return Err(api_bad("runtime must be a string"))
       }

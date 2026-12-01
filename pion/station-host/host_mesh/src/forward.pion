@@ -1,0 +1,790 @@
+import "host_runtime"
+import "http"
+import "http1"
+import "net"
+
+extern "C" fn mesh_write_fin(fd : Int) -> Int
+extern "C" fn mesh_abort_rst(fd : Int) -> Int
+extern "C" fn mesh_wake_new() -> Int
+extern "C" fn mesh_wake_signal(fd : Int) -> Unit
+
+let MAX_PEER_HEAD_BYTES : Int = 262144
+pub let DEFAULT_HEAD_TIMEOUT_MS : Int = 15000
+pub let DEFAULT_DIAL_TIMEOUT_MS : Int = 20000
+
+// Send-safe, bounded, cancellable CSP transport dialer for reaching an authenticated
+// remote peer station's target port. Initiators NEVER dial local 127.0.0.1:<target_port>.
+// Single-mutex slot `[abandoned, responded, reply_fd]` guarantees:
+// - `mesh_wake_signal(reply_fd)` only runs while `reply_fd` is open under the lock;
+// - `reply_fd` and any dialed fd are closed exactly once by the last side to finish.
+pub struct DialRequest {
+  pub workspace : String
+  pub peer_id : String
+  pub target_port : Int
+  reply : Channel[Result[Int, (Int, String)]]
+  slot : Mutex[Array[Int]]
+}
+
+// Respond to a DialRequest under the shared slot lock. If the caller already cancelled
+// or timed out (`s[0] != 0 || s[2] < 0`), closes any newly opened fd and never touches `reply_fd`.
+pub fn DialRequest::respond(self : DialRequest, w : World, res : Result[Int, (Int, String)]) -> Unit {
+  let s = self.slot.lock()
+  s[1] = 1
+  if s[0] != 0 || s[2] < 0 {
+    match res {
+      Ok(fd) => if fd >= 0 { tcp_close(w, fd) }
+      Err(_) => ()
+    }
+    self.slot.unlock()
+    return
+  }
+  let _ = self.reply.send(res)
+  mesh_wake_signal(s[2])
+  self.slot.unlock()
+}
+
+pub struct PeerDialer {
+  req_ch : Channel[DialRequest]
+  in_flight : AtomicInt
+  max_queue : Int
+}
+
+// Internally allocates its bounded channel with the exact `max_queue` capacity so
+// enqueueing can never block past `max_queue`.
+pub fn PeerDialer::new(max_queue : Int) -> PeerDialer {
+  let cap = if max_queue < 1 { 1 } else { max_queue }
+  PeerDialer::{ req_ch: Channel::new(cap), in_flight: AtomicInt::new(0), max_queue: cap }
+}
+
+// Dequeue the next pending DialRequest on the dialer actor side, releasing one queue slot.
+pub fn PeerDialer::recv_request(self : PeerDialer) -> Option[DialRequest] {
+  match self.req_ch.recv() {
+    Some(req) => {
+      let _ = self.in_flight.fetch_add(-1)
+      Some(req)
+    }
+    None => None
+  }
+}
+
+// Caller is always the sole closer of `reply_fd` under `slot.lock()`, preventing any
+// eventfd leak even if a dialer never responds.
+fn abandon_dial_slot(
+  w : World,
+  slot : Mutex[Array[Int]],
+  reply : Channel[Result[Int, (Int, String)]],
+) -> Unit {
+  let s = slot.lock()
+  s[0] = 1
+  if s[2] >= 0 {
+    tcp_close(w, s[2])
+    s[2] = -1
+  }
+  if s[1] != 0 {
+    match reply.recv() {
+      Some(Ok(fd)) => if fd >= 0 { tcp_close(w, fd) }
+      _ => ()
+    }
+  }
+  slot.unlock()
+}
+
+// Dial a remote peer port with bounded non-blocking enqueue backpressure, CancelToken,
+// and timeout control. Never blocks when the dialer queue is full or the caller cancels.
+pub fn PeerDialer::dial_cancellable(
+  self : PeerDialer,
+  w : World,
+  token : host_runtime::CancelToken,
+  workspace : String,
+  peer_id : String,
+  target_port : Int,
+  timeout_ms : Int,
+) -> Result[Int, (Int, String)] {
+  if host_runtime::cancelled(token) {
+    return Err((499, "dial cancelled"))
+  }
+  let prev = self.in_flight.fetch_add(1)
+  if prev >= self.max_queue {
+    let _ = self.in_flight.fetch_add(-1)
+    return Err((503, "peer dialer queue overloaded"))
+  }
+  let reply_fd = mesh_wake_new()
+  if reply_fd < 0 {
+    let _ = self.in_flight.fetch_add(-1)
+    return Err((500, "cannot open dial wake fd"))
+  }
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => {
+      let _ = self.in_flight.fetch_add(-1)
+      tcp_close(w, reply_fd)
+      return Err((500, e))
+    }
+  }
+  if !reactor.add(w, reply_fd, 1, net::EV_READ) {
+    reactor.close(w)
+    let _ = self.in_flight.fetch_add(-1)
+    tcp_close(w, reply_fd)
+    return Err((500, "cannot watch dial reply"))
+  }
+  let reply : Channel[Result[Int, (Int, String)]] = Channel::new(1)
+  let slot = Mutex::new([0, 0, reply_fd])
+  let req = DialRequest::{
+    workspace: workspace,
+    peer_id: peer_id,
+    target_port: target_port,
+    reply: reply,
+    slot: slot,
+  }
+  if !self.req_ch.send(req) {
+    reactor.close(w)
+    let _ = self.in_flight.fetch_add(-1)
+    tcp_close(w, reply_fd)
+    return Err((502, "peer dialer transport closed"))
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while true {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      abandon_dial_slot(w, slot, reply)
+      return Err((504, "peer dial timed out"))
+    }
+    let wait_ms = ((remaining + 999L) / 1000L).to_int()
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        abandon_dial_slot(w, slot, reply)
+        return Err((500, e))
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          abandon_dial_slot(w, slot, reply)
+          return Err((499, "dial cancelled"))
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          abandon_dial_slot(w, slot, reply)
+          return Err((504, "peer dial timed out"))
+        }
+        host_runtime::Ready::Source(_, _) => {
+          reactor.close(w)
+          let res = match reply.recv() {
+            Some(v) => v
+            None => Err((502, "peer dialer closed before reply"))
+          }
+          let s = slot.lock()
+          if s[2] >= 0 {
+            tcp_close(w, s[2])
+            s[2] = -1
+          }
+          slot.unlock()
+          return res
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  abandon_dial_slot(w, slot, reply)
+  Err((504, "peer dial timed out"))
+}
+
+pub fn PeerDialer::in_flight_count(self : PeerDialer) -> Int {
+  self.in_flight.load()
+}
+
+pub fn PeerDialer::close(self : PeerDialer) -> Unit {
+  self.req_ch.close()
+}
+
+pub struct PeerTargetPath {
+  pub station : String
+  pub port : Int
+  pub forward_path : String
+}
+
+fn parse_port(s : String) -> Option[Int] {
+  if s.length() == 0 || s.length() > 5 {
+    return None
+  }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d < 0 || d > 9 {
+      return None
+    }
+    n = n * 10 + d
+  }
+  if n < 1 || n > 65535 {
+    None
+  } else {
+    Some(n)
+  }
+}
+
+pub fn parse_peer_path(raw_path : String) -> Result[PeerTargetPath, (Int, String)] {
+  if raw_path.length() < 7 || raw_path.slice(0, 6) != "/peer/" {
+    return Err((404, "path does not start with /peer/"))
+  }
+  let rest = raw_path.slice(6, raw_path.length())
+  let mut slash1 = -1
+  for i in 0..<rest.length() {
+    if rest.code_unit_at(i) == 47 {
+      slash1 = i
+      break
+    }
+  }
+  if slash1 <= 0 {
+    return Err((400, "missing station or port in /peer/ path"))
+  }
+  let station = rest.slice(0, slash1)
+  let after_station = rest.slice(slash1 + 1, rest.length())
+  let mut slash2 = -1
+  for i in 0..<after_station.length() {
+    if after_station.code_unit_at(i) == 47 {
+      slash2 = i
+      break
+    }
+  }
+  let (port_str, fwd_path) = if slash2 < 0 {
+    (after_station, "/")
+  } else {
+    (after_station.slice(0, slash2), after_station.slice(slash2, after_station.length()))
+  }
+  let port = match parse_port(port_str) {
+    Some(p) => p
+    None => return Err((400, "invalid target port in /peer/ path"))
+  }
+  Ok(PeerTargetPath::{ station: station, port: port, forward_path: fwd_path })
+}
+
+// Match host_http/src/routes.pion local Host authority + no-Origin check.
+pub fn local_authority_allowed(req : http1::Request, listen_port : Int) -> Bool {
+  if req.header("origin") != None {
+    return false
+  }
+  if listen_port <= 0 {
+    return true
+  }
+  let host = match req.header("host") {
+    Some(h) => h
+    None => return false
+  }
+  let mut split_at = host.length() - 1
+  while split_at >= 0 && host.code_unit_at(split_at) != 58 {
+    split_at = split_at - 1
+  }
+  if split_at < 0 {
+    return false
+  }
+  let name = http::ascii_lower(host.slice(0, split_at))
+  if name != "localhost" && name != "127.0.0.1" && name != "[::1]" {
+    return false
+  }
+  match parse_port(host.slice(split_at + 1, host.length())) {
+    Some(p) => p == listen_port
+    None => false
+  }
+}
+
+// Receiver-side admission gate matching station/src/mesh/peer-http.ts:429,454,512,537-543:
+// - Verifies caller_peer_id is authorized in workspace (including pending-pin, moved-lock,
+//   and pinned-lock station checks).
+// - Refuses tasks-only/rig callers (403) before any local service access.
+// - When THIS receiving station is a rig (`receiver_is_rig == true`), enforces the rig's
+//   grant decision (`rig_grant_refusal`: None allows, Some(why) refuses 403).
+// - Validates port bounds and refuses station's own ports or peer_forward ports.
+pub fn admit_inbound_peer_port(
+  mesh : MeshHandle,
+  caller_peer_id : String,
+  workspace : String,
+  target_port : Int,
+  own_ports : Array[Int],
+  forwarded_ports : Array[Int],
+  receiver_is_rig : Bool,
+  rig_grant_refusal : Option[String],
+) -> Result[Unit, (Int, String)] {
+  let caller = mesh.authorize_peer(caller_peer_id, workspace)?
+  if caller.is_rig {
+    return Err((403, "tasks-only rig caller is not permitted to reach peer services"))
+  }
+  if receiver_is_rig {
+    match rig_grant_refusal {
+      Some(why) => return Err((403, "that machine refused: " + why))
+      None => ()
+    }
+  }
+  if target_port < 1 || target_port > 65535 {
+    return Err((400, "port: 1 to 65535"))
+  }
+  for p in own_ports {
+    if p == target_port {
+      return Err((403, "port " + target_port.to_string() + " is the station's own"))
+    }
+  }
+  for p in forwarded_ports {
+    if p == target_port {
+      return Err((403, "port " + target_port.to_string() + " is a peer_forward port"))
+    }
+  }
+  Ok(())
+}
+
+fn is_hop_header(lower_name : String) -> Bool {
+  lower_name == "connection" ||
+  lower_name == "keep-alive" ||
+  lower_name == "proxy-connection" ||
+  lower_name == "upgrade" ||
+  lower_name == "te" ||
+  lower_name == "trailer" ||
+  lower_name == "host" ||
+  lower_name == "expect"
+}
+
+// Non-blocking cancellable write of a complete buffer using Reactor + WriteQueue + CancelToken.
+fn write_all_nb_cancellable(
+  w : World,
+  token : host_runtime::CancelToken,
+  fd : Int,
+  data : String,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  if data.length() == 0 {
+    return Ok(())
+  }
+  if !tcp_set_nonblock(w, fd, true) {
+    return Err("cannot set socket nonblocking")
+  }
+  let q = net::write_queue_new()
+  net::wq_push(q, data)
+  let first = net::wq_flush(w, fd, q)
+  if first < 0 {
+    return Err("socket write failed")
+  }
+  if first == 1 {
+    return Ok(())
+  }
+  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  if !reactor.add(w, fd, 1, net::EV_WRITE) {
+    reactor.close(w)
+    return Err("cannot watch socket for write")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while net::wq_pending(q) > 0 {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err("write timed out")
+    }
+    let wait_ms = ((remaining + 999L) / 1000L).to_int()
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err("write cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err("write timed out")
+        }
+        host_runtime::Ready::Source(_, _) => {
+          let rc = net::wq_flush(w, fd, q)
+          if rc < 0 {
+            reactor.close(w)
+            return Err("socket write failed")
+          }
+          if rc == 1 {
+            reactor.close(w)
+            return Ok(())
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Ok(())
+}
+
+fn send_http_error(w : World, token : host_runtime::CancelToken, fd : Int, status : Int, msg : String) -> Unit {
+  let reason = if status == 400 {
+    "Bad Request"
+  } else if status == 403 {
+    "Forbidden"
+  } else if status == 404 {
+    "Not Found"
+  } else if status == 408 {
+    "Request Timeout"
+  } else if status == 409 {
+    "Conflict"
+  } else if status == 502 {
+    "Bad Gateway"
+  } else if status == 503 {
+    "Service Unavailable"
+  } else if status == 504 {
+    "Gateway Timeout"
+  } else {
+    "Error"
+  }
+  let body = msg + "\n"
+  let resp = "HTTP/1.1 " + status.to_string() + " " + reason + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
+  let _ = write_all_nb_cancellable(w, token, fd, resp, 2000)
+}
+
+fn find_header_end(buf : String) -> Int {
+  let n = buf.length()
+  if n < 4 {
+    return -1
+  }
+  for i in 0..<(n - 3) {
+    if buf.code_unit_at(i) == 13 &&
+    buf.code_unit_at(i + 1) == 10 &&
+    buf.code_unit_at(i + 2) == 13 &&
+    buf.code_unit_at(i + 3) == 10 {
+      return i + 4
+    }
+  }
+  -1
+}
+
+// Non-blocking cancellable HTTP/1.1 head reader backed by host_runtime::Reactor + CancelToken.
+fn read_http_head_nb(
+  w : World,
+  token : host_runtime::CancelToken,
+  client_fd : Int,
+  timeout_ms : Int,
+) -> Result[(String, String), (Int, String)] {
+  if !tcp_set_nonblock(w, client_fd, true) {
+    return Err((500, "cannot set client nonblocking"))
+  }
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => return Err((500, e))
+  }
+  if !reactor.add(w, client_fd, 1, net::EV_READ) {
+    reactor.close(w)
+    return Err((500, "cannot watch client socket"))
+  }
+  let head_buf = StringBuilder()
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while true {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err((408, "request head timed out"))
+    }
+    let wait_ms = ((remaining + 999L) / 1000L).to_int()
+    let batch = match reactor.wait(w, wait_ms) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err((500, e))
+      }
+    }
+    for ev in batch {
+      match ev {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err((499, "proxy cancelled"))
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err((408, "request head timed out"))
+        }
+        host_runtime::Ready::Source(_, _) => {
+          let n = tcp_read_nb(w, client_fd, head_buf, 4096)
+          if n == 0 {
+            reactor.close(w)
+            return Err((400, "client closed before request head"))
+          }
+          if n < 0 && n != net::IO_AGAIN {
+            reactor.close(w)
+            return Err((400, "client read error"))
+          }
+          if n > 0 {
+            let cur = head_buf.to_string()
+            if cur.length() > MAX_PEER_HEAD_BYTES {
+              reactor.close(w)
+              return Err((400, "request head exceeds limit"))
+            }
+            let end_idx = find_header_end(cur)
+            if end_idx >= 0 {
+              reactor.close(w)
+              return Ok((cur.slice(0, end_idx), cur.slice(end_idx, cur.length())))
+            }
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Err((408, "request head timed out"))
+}
+
+// Stream a `/peer/<station>/<port>/<path>` HTTP/1.1 connection through `dialer`
+// over host_runtime::Stream + io_copy_duplex + CancelToken with zero body buffering cap.
+pub fn proxy_peer_http_conn(
+  w : World,
+  mesh : MeshHandle,
+  dialer : PeerDialer,
+  token : host_runtime::CancelToken,
+  client_fd : Int,
+  listen_port : Int,
+  preferred_ws : Option[String],
+  head_timeout_ms : Int,
+  io_timeout_ms : Int,
+) -> Result[Unit, String] {
+  let (head_part, carry) = match read_http_head_nb(w, token, client_fd, head_timeout_ms) {
+    Ok(pair) => pair
+    Err((code, msg)) => {
+      if code == 499 {
+        let _ = mesh_abort_rst(client_fd)
+      } else {
+        send_http_error(w, token, client_fd, code, msg)
+        tcp_close(w, client_fd)
+      }
+      return Err(msg)
+    }
+  }
+  let req = match http1::parse_request(head_part.to_bytes()) {
+    Ok(http1::ParseStatus::Complete(parsed, _)) => parsed
+    _ => {
+      send_http_error(w, token, client_fd, 400, "malformed HTTP request")
+      tcp_close(w, client_fd)
+      return Err("malformed HTTP request")
+    }
+  }
+  if !local_authority_allowed(req, listen_port) {
+    send_http_error(w, token, client_fd, 403, "local authority required and Origin refused")
+    tcp_close(w, client_fd)
+    return Err("authority or origin refused")
+  }
+  let target = match parse_peer_path(req.path) {
+    Ok(t) => t
+    Err((code, msg)) => {
+      send_http_error(w, token, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  let (peer_id, resolved_ws) = match mesh.resolve_peer(target.station, preferred_ws) {
+    Ok(pair) => pair
+    Err((code, msg)) => {
+      send_http_error(w, token, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  match mesh.authorize_peer(peer_id, resolved_ws) {
+    Ok(_) => ()
+    Err((code, msg)) => {
+      send_http_error(w, token, client_fd, code, msg)
+      tcp_close(w, client_fd)
+      return Err(msg)
+    }
+  }
+  let upstream_fd = match dialer.dial_cancellable(w, token, resolved_ws, peer_id, target.port, head_timeout_ms) {
+    Ok(fd) => fd
+    Err((code, msg)) => {
+      if code == 499 {
+        let _ = mesh_abort_rst(client_fd)
+      } else {
+        send_http_error(w, token, client_fd, code, msg)
+        tcp_close(w, client_fd)
+      }
+      return Err(msg)
+    }
+  }
+  let out_head = StringBuilder()
+  out_head.write_string(req.method)
+  out_head.write_string(" ")
+  out_head.write_string(target.forward_path)
+  out_head.write_string(" HTTP/1.1\r\nHost: 127.0.0.1:")
+  out_head.write_string(target.port.to_string())
+  out_head.write_string("\r\nConnection: close\r\n")
+  for h in req.headers {
+    let lower = http::ascii_lower(h.name)
+    if !is_hop_header(lower) {
+      out_head.write_string(h.name)
+      out_head.write_string(": ")
+      out_head.write_string(h.value)
+      out_head.write_string("\r\n")
+    }
+  }
+  out_head.write_string("\r\n")
+  let head_and_carry = out_head.to_string() + carry
+  match write_all_nb_cancellable(w, token, upstream_fd, head_and_carry, io_timeout_ms) {
+    Ok(_) => ()
+    Err(e) => {
+      let _ = mesh_abort_rst(upstream_fd)
+      if host_runtime::cancelled(token) {
+        let _ = mesh_abort_rst(client_fd)
+      } else {
+        send_http_error(w, token, client_fd, 502, "failed writing upstream head")
+        tcp_close(w, client_fd)
+      }
+      return Err(e)
+    }
+  }
+  let copy_res = host_runtime::io_copy_duplex(
+    w,
+    token,
+    host_runtime::Stream::new(client_fd),
+    host_runtime::Stream::new(upstream_fd),
+    io_timeout_ms,
+  )
+  match copy_res {
+    Ok(_) => {
+      tcp_close(w, client_fd)
+      tcp_close(w, upstream_fd)
+      Ok(())
+    }
+    Err(e) => {
+      let _ = mesh_abort_rst(client_fd)
+      let _ = mesh_abort_rst(upstream_fd)
+      Err(e)
+    }
+  }
+}
+
+enum ForwardSource {
+  Listen
+}
+
+// Unified streaming `peer_forward` TCP forwarder: binds strictly on 127.0.0.1,
+// verifies peer authorization on every accepted connection, dials the remote peer
+// via cancellable `PeerDialer`, and pumps bytes via host_runtime::Stream + io_copy_duplex.
+pub fn serve_peer_forward(
+  w : World,
+  mesh : MeshHandle,
+  dialer : PeerDialer,
+  forward_id : String,
+  workspace : String,
+  peer_id : String,
+  remote_port : Int,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+  ready_port : Channel[Int],
+) -> Result[Unit, String] {
+  match mesh.authorize_peer(peer_id, workspace) {
+    Ok(_) => ()
+    Err((_, msg)) => {
+      let _ = ready_port.send(-1)
+      return Err(msg)
+    }
+  }
+  let listen_fd = tcp_listen(w, "127.0.0.1", 0)
+  if listen_fd < 0 {
+    let _ = ready_port.send(-1)
+    return Err("cannot bind local peer_forward listener")
+  }
+  let local_port = tcp_local_port(w, listen_fd)
+  let spec = PeerForwardSpec::{
+    id: forward_id,
+    workspace: workspace,
+    peer_id: peer_id,
+    local_port: local_port,
+    remote_port: remote_port,
+    active: true,
+  }
+  match mesh.register_forward(spec) {
+    Ok(_) => ()
+    Err((_, msg)) => {
+      tcp_close(w, listen_fd)
+      let _ = ready_port.send(-1)
+      return Err(msg)
+    }
+  }
+  let reactor : host_runtime::Reactor[ForwardSource] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => {
+      let _ = mesh.unregister_forward(forward_id)
+      tcp_close(w, listen_fd)
+      let _ = ready_port.send(-1)
+      return Err(e)
+    }
+  }
+  if !tcp_set_nonblock(w, listen_fd, true) || !reactor.add(w, listen_fd, ForwardSource::Listen, net::EV_READ) {
+    reactor.close(w)
+    let _ = mesh.unregister_forward(forward_id)
+    tcp_close(w, listen_fd)
+    let _ = ready_port.send(-1)
+    return Err("cannot watch peer_forward listener")
+  }
+  let _ = ready_port.send(local_port)
+  scope(w, fn(s : Scope) -> Unit {
+    let mut running = true
+    while running {
+      let batch = match reactor.wait(w, 2000) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      for ev in batch {
+        match ev {
+          host_runtime::Ready::Cancelled => {
+            running = false
+            break
+          }
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(ForwardSource::Listen, _) => {
+            while true {
+              let client_fd = tcp_accept_nb(w, listen_fd)
+              if client_fd < 0 {
+                break
+              }
+              spawn(s, fn() -> Unit {
+                match mesh.authorize_peer(peer_id, workspace) {
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    return
+                  }
+                  Ok(_) => ()
+                }
+                let up_fd = match dialer.dial_cancellable(w, token, workspace, peer_id, remote_port, timeout_ms) {
+                  Ok(fd) => fd
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    return
+                  }
+                }
+                let res = host_runtime::io_copy_duplex(
+                  w,
+                  token,
+                  host_runtime::Stream::new(client_fd),
+                  host_runtime::Stream::new(up_fd),
+                  timeout_ms,
+                )
+                match res {
+                  Ok(_) => {
+                    tcp_close(w, client_fd)
+                    tcp_close(w, up_fd)
+                  }
+                  Err(_) => {
+                    let _ = mesh_abort_rst(client_fd)
+                    let _ = mesh_abort_rst(up_fd)
+                  }
+                }
+              })
+            }
+          }
+        }
+      }
+    }
+  })
+  reactor.close(w)
+  if !mesh.is_stopped() && !host_runtime::cancelled(mesh.token) {
+    let _ = mesh.unregister_forward(forward_id)
+  }
+  tcp_close(w, listen_fd)
+  Ok(())
+}

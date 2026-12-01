@@ -868,7 +868,7 @@ test "accounts.profiles.priorities batch updates owned profile priorities and re
   }
 }
 
-test "accounts.profiles.put updates withheld on owned and borrowed profiles" {
+test "accounts.profiles.put allows workspace edits only on owned profiles" {
   let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
   let seed = "{\"profiles\":[{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"aaaa\",\"workspaces\":[\"ws-home\",\"ws-joined\"]}}]}"
@@ -879,10 +879,10 @@ test "accounts.profiles.put updates withheld on owned and borrowed profiles" {
     Ok(_) => ()
     Err(e) => panic("withheld put failed: " + e.message)
   }
-  // Borrowed copy: local withheld allowed
+  // Only the host may change workspace scope.
   match (api.admin.host.call)("accounts.profiles.put", req, ["p-bor"], base_codec::json_obj([("withheld", base_codec::json_arr([base_codec::json_str("ws-joined")]))])) {
-    Ok(_) => ()
-    Err(e) => panic("borrowed withheld put failed: " + e.message)
+    Ok(_) => panic("borrowed workspace edit must fail")
+    Err(e) => if e.status != 409 { panic("borrowed workspace edit must return 409") }
   }
   match (mem_fs.ops().read_bytes)("/tmp/w17c2-api-test/config.json") {
     Ok(b) => {
