@@ -27,6 +27,12 @@ interface LookupWorker extends EventEmitter {
 }
 type StartLookupWorker = (binary: string, args: string[], priority: SharedArrayBuffer | undefined, pauseMs: number) => LookupWorker;
 
+const PERIODIC_MS = 5_000;
+/// When only ongoing `page-letter-gc` maintenance remains and decision sessions are settled, local thread deletions
+/// already wake the builder via `store.subscribe`; back off the out-of-process periodic probe so `PRAGMA schema_version`
+/// does not run on the station's main thread every 5 s indefinitely.
+const PAGE_LETTER_GC_PERIODIC_MS = 5 * 60_000;
+
 /// Keep an old store readable during handover. One builder takes turns preparing its missing entry lookups, so one
 /// steadily changing lookup cannot starve another and their transactions still yield to foreground writes. By the
 /// MoonBit builder (station/mb, src/legacy; `MbBackfill`; `binary`: the program, a test's own where it gives one).
@@ -41,12 +47,16 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
   let decisionSessionsReady = Promise.withResolvers<boolean>();
   let decisionSessionsSettled = false;
   let decisionProbeCancel: (() => void) | null = null;
+  let allowed = false, handoverFailed = false, closed = false, requested = false, retryMs = 250, next = 0, periodicMs = 0;
+  let off: () => void = () => {}, periodicCancel: () => void = () => {};
+  let schedulePeriodic = () => {};
   const finishDecisionSessions = (value: boolean) => {
     if (!decisionSessionsSettled) {
       decisionSessionsSettled = true;
       decisionSessionsReady.resolve(value);
       decisionProbeCancel?.();
       decisionProbeCancel = null;
+      if (periodicMs !== 0) schedulePeriodic();
     }
   };
   const checkDecisionSessions = () => {
@@ -86,8 +96,11 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
   const work = new Fibers("old message lookup", store.clock);
   let worker: LookupWorker | null = null;
   let retryCancel: (() => void) | null = null;
-  let allowed = false, handoverFailed = false, closed = false, requested = false, retryMs = 250, next = 0;
-  let off: () => void = () => {}, periodicCancel: () => void = () => {};
+  const periodicInterval = () =>
+    decisionSessionsSettled && lookups.every((lookup) => lookup.kind === "page-letter-gc")
+      ? PAGE_LETTER_GC_PERIODIC_MS
+      : PERIODIC_MS;
+  const stopPeriodic = () => { periodicCancel(); periodicCancel = () => {}; periodicMs = 0; };
   // Login, policy, decision keys and jobs' ends are kept current by their triggers and have no later reconciliation queue. Once
   // published, these scans cannot become unfinished again; stop probing them on each message and periodic wake.
   const retireComplete = () => {
@@ -103,7 +116,8 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     // The native index may have appeared between the first check and retiring the session lookup.
     checkDecisionSessions();
     if (next >= lookups.length) next = 0;
-    if (lookups.length === 0) { off(); off = () => {}; periodicCancel(); }
+    if (lookups.length === 0) { off(); off = () => {}; stopPeriodic(); }
+    else if (periodicMs !== 0 && periodicInterval() !== periodicMs) schedulePeriodic();
   };
   const nextLookup = (): Lookup | null => {
     retireComplete();
@@ -195,17 +209,14 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
     send();
   };
   const wake = () => { requested = true; start(); };
-  // Garbage collection is ongoing maintenance, not an old lookup whose readiness delays startup.
-  if (lookups.every((lookup) => lookup.kind === "page-letter-gc")) resolve(true);
-  if (lookups.length > 0) {
-    off = store.subscribe((change) => {
-      // Ordinary messages cannot add page-letter garbage. If that is the only maintenance left, do not probe the
-      // database on every message; thread deletion wakes it, and the periodic check covers older connections.
-      if ((change.type === "thread" && change.entries.length > 0 && lookups.some((lookup) => lookup.kind !== "page-letter-gc"))
-        || change.type === "threadRemoved") wake();
-    });
-    // An older connection's writes do not notify this Store. Probe one indexed key periodically once handover ends.
-    periodicCancel = work.every(5_000, () => {
+  schedulePeriodic = () => {
+    if (closed || lookups.length === 0) { stopPeriodic(); return; }
+    const nextMs = periodicInterval();
+    if (periodicMs === nextMs) return;
+    stopPeriodic();
+    periodicMs = nextMs;
+    // timer: periodic maintenance probe for out-of-process legacy lookup and page-letter-gc writes
+    periodicCancel = work.every(nextMs, () => {
       if (closed || worker !== null) return;
       try {
         checkDecisionSessions();
@@ -216,6 +227,18 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
       }
       catch (error) { log.warn("store", "the old message lookup could not be checked", { error: (error as Error).message }); retry(); }
     });
+  };
+  // Garbage collection is ongoing maintenance, not an old lookup whose readiness delays startup.
+  if (lookups.every((lookup) => lookup.kind === "page-letter-gc")) resolve(true);
+  if (lookups.length > 0) {
+    off = store.subscribe((change) => {
+      // Ordinary messages cannot add page-letter garbage. If that is the only maintenance left, do not probe the
+      // database on every message; thread deletion wakes it, and the periodic check covers older connections.
+      if ((change.type === "thread" && change.entries.length > 0 && lookups.some((lookup) => lookup.kind !== "page-letter-gc"))
+        || change.type === "threadRemoved") wake();
+    });
+    // An older connection's writes do not notify this Store. Probe one indexed key periodically once handover ends.
+    schedulePeriodic();
   } else resolve(true);
   // A session index can disappear after all startup work has retired, so keep the handover state even for an idle
   // builder. A later reader can add a bounded repair without starting a second worker.
@@ -234,6 +257,7 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
       needsWork: () => !store.decisionSessionsReady() && decisionSessionIndexNeedsWork(store.db) });
     if (decisionSessionRepairNeedsWork(store.db)) add({ kind: "legacy-decision-session-repair",
       needsWork: () => !store.decisionSessionsReady() && decisionSessionRepairNeedsWork(store.db) });
+    schedulePeriodic();
     wake();
   };
   return {
@@ -269,7 +293,7 @@ function buildLookups(store: Store, previous: Promise<void>, kinds: readonly Kin
       closed = true;
       finishDecisionSessions(false);
       resolve(false);
-      off(); retryCancel?.();
+      off(); stopPeriodic(); retryCancel?.();
       await work.close();
       if (worker !== null) await worker.terminate();
     },
