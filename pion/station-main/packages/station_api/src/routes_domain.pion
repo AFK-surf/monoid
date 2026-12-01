@@ -16,6 +16,9 @@ pub fn dispatch_domain_route(
     return None
   }
   let head = segs[0]
+  if head == "devices" && n == 1 && (m == "GET" || m == "POST") {
+    return Some(call_with_json(host, if m == "POST" { "devices.add" } else { "devices.list" }, r, []))
+  }
 
   // Third-party password managers (Bitwarden, etc.) — separate from the built-in vault.
   if head == "passwords" && n == 2 {

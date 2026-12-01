@@ -131,10 +131,7 @@ pub fn compute_allow_among(
     shown.set(among[i], true)
   }
   let yes : Map[String, Bool] = Map::new()
-  let yes_src = match allow {
-    Some(a) => a
-    None => among
-  }
+  let yes_src = allow.unwrap_or(among)
   for i in 0..<yes_src.length() {
     yes.set(yes_src[i], true)
   }
@@ -375,4 +372,22 @@ pub fn handle_accounts_profiles_share(
     Some(ov) => ov(req.viewer, req.lang)
     None => Ok(jok_json())
   }
+}
+
+fn borrowed_profile_view(profile : base_codec::Json) -> Option[base_codec::Json] {
+  if !is_profile_borrowed(profile) { return None }
+  let share = jobj_field(profile, "share")
+  let id = match jstr_nonempty(share, "id") { Some(s) => s, None => return None }
+  let host = match jstr_nonempty(share, "host") { Some(s) => s, None => return None }
+  let fields = [
+    ("id", base_codec::json_str(id)),
+    ("role", base_codec::json_str("user")),
+    ("host", base_codec::json_str(host)),
+    ("allow", base_codec::json_null()),
+    ("reachable", base_codec::json_null()),
+  ]
+  let host_off = station_common::json_bool_field(share, "hostOff") == Some(true) ||
+  (station_common::json_bool_field(profile, "enabled") == Some(false) && station_common::json_bool_field(share, "paused") != Some(true))
+  if !host_off { fields.push(("pausable", base_codec::json_bool(true))) }
+  Some(base_codec::json_obj(fields))
 }

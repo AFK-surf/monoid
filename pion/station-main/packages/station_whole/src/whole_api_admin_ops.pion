@@ -2287,27 +2287,6 @@ fn validate_plain_item(
   None
 }
 
-/// Project a decided `vault_requests` record to minimal `Use` JSON matching `secrets.ts:1184`.
-fn project_vault_use(r : base_codec::Json) -> base_codec::Json {
-  let item = match base_codec::json_get(r, "item") { Some(v) => v, None => base_codec::json_str("") }
-  let at = match base_codec::json_get(r, "at") { Some(v) => v, None => base_codec::json_int(0) }
-  let session = match base_codec::json_get(r, "session") { Some(v) => v, None => base_codec::json_str("") }
-  let mode = match base_codec::json_get(r, "mode") { Some(v) => v, None => base_codec::json_str("") }
-  let command = match base_codec::json_get(r, "command") { Some(v) => v, None => base_codec::json_null() }
-  let hosts = match base_codec::json_get(r, "hosts") { Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs), _ => base_codec::json_arr([]) }
-  let denied = station_common::json_str_field(r, "status") == Some("denied")
-  base_codec::json_obj([
-    ("item", item),
-    ("at", at),
-    ("session", session),
-    ("chatTitle", base_codec::json_null()),
-    ("mode", mode),
-    ("command", command),
-    ("hosts", hosts),
-    ("denied", base_codec::json_bool(denied)),
-  ])
-}
-
 fn json_is_non_null(j : base_codec::Json, key : String) -> Bool {
   match base_codec::json_get(j, key) {
     None | Some(base_codec::Json::Null) => false
@@ -2320,101 +2299,6 @@ fn json_is_truthy(j : base_codec::Json, key : String) -> Bool {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => false
     Some(_) => true
   }
-}
-
-/// Filter & project `vault_requests` rows for `GET /vault/uses` (`secrets.ts:1151-1184`).
-fn filter_and_project_uses(
-  rows : Array[base_codec::Json],
-  vault : String,
-  plain_owner : Option[String],
-) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    let status = station_common::json_str_field(r, "status").unwrap_or("")
-    if status != "granted" && status != "denied" {
-      continue
-    }
-    if station_common::json_str_field(r, "vault") != Some(vault) {
-      continue
-    }
-    match plain_owner {
-      Some(em) => {
-        let ro = match station_common::json_str_field(r, "owner") {
-          Some(o) => station_common::ascii_lower(o)
-          None => ""
-        }
-        if ro != em {
-          continue
-        }
-      }
-      None => ()
-    }
-    let is_meta = json_is_truthy(r, "save") ||
-    json_is_non_null(r, "describe") ||
-    json_is_non_null(r, "remove") ||
-    json_is_non_null(r, "browse") ||
-    json_is_non_null(r, "cross")
-    if is_meta {
-      continue
-    }
-    out.push(project_vault_use(r))
-  }
-  out
-}
-
-/// Filter & project `vault_requests` rows for `GET /vault/cross-uses` (`secrets.ts:1189-1215` & `vault.ts:3180-3184`).
-fn filter_and_project_cross_uses(
-  rows : Array[base_codec::Json],
-  owner_email : String,
-) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  for i in 0..<rows.length() {
-    let r = rows[i]
-    let status = station_common::json_str_field(r, "status").unwrap_or("")
-    if status != "granted" && status != "denied" {
-      continue
-    }
-    let cross_obj = match base_codec::json_get(r, "cross") {
-      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
-      _ => continue
-    }
-    let ro = match station_common::json_str_field(r, "owner") {
-      Some(o) => station_common::ascii_lower(o)
-      None => ""
-    }
-    if ro != owner_email {
-      continue
-    }
-    let req_id = station_common::json_str_field(r, "id").unwrap_or(station_common::json_str_field(r, "request").unwrap_or(""))
-    let src_ws = match station_common::json_str_field(cross_obj, "workspace") {
-      Some(s) => s
-      None => station_common::json_str_field(cross_obj, "sourceWorkspace").unwrap_or("")
-    }
-    let src_vault = match station_common::json_str_field(r, "vault") {
-      Some(s) if s.length() > 0 => s
-      _ => match station_common::json_str_field(cross_obj, "sourceVault") {
-        Some(s) if s.length() > 0 => s
-        _ => station_common::json_str_field(cross_obj, "vault").unwrap_or("")
-      }
-    }
-    let base = project_vault_use(r)
-    let projected = json_obj_set(
-      json_obj_set(
-        json_obj_set(
-          json_obj_set(base, "request", Some(base_codec::json_str(req_id))),
-          "sourceWorkspace",
-          Some(base_codec::json_str(src_ws)),
-        ),
-        "sourceVault",
-        Some(base_codec::json_str(src_vault)),
-      ),
-      "cross",
-      Some(cross_obj),
-    )
-    out.push(projected)
-  }
-  out
 }
 
 /// Narrow storage port for `vault_plain`, `vault_plain_lasts`, and read-only `vault_requests` views.
@@ -2458,7 +2342,7 @@ fn vp_normalize_kept(
 
 pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   match db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
-    Ok(_) => Ok(())
+    Ok(_) => ensure_vault_use_index_schema(db)
     Err(e) => Err(api_internal(e.message))
   }
 }
@@ -2598,46 +2482,7 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         Err(e) => return Err(api_unavail(e))
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
-      let mut sql = "SELECT status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') AND json_valid(body)"
-      let qparams : Array[base_codec::Json] = [base_codec::json_str(ws)]
-      let mut p_idx = 2
-      match vault_opt {
-        Some(v) => {
-          sql = sql + " AND json_extract(body, '$.vault') = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(v))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      match owner_opt {
-        Some(o) => {
-          sql = sql + " AND lower(json_extract(body, '$.owner')) = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(station_common::ascii_lower(o)))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      if cross_only {
-        sql = sql + " AND json_type(body, '$.cross') = 'object'"
-      }
-      sql = sql + " ORDER BY id DESC LIMIT 500"
-      match st.db.all(sql, qparams) {
-        Ok(rows) => {
-          let out : Array[base_codec::Json] = []
-          for i in 0..<rows.length() {
-            let status = sql_row_str(rows[i], "status")
-            match rows[i].get("body") {
-              Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-                base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
-                _ => ()
-              }
-              _ => ()
-            }
-          }
-          Ok(out)
-        }
-        Err(e) => Err(api_internal(e.message))
-      }
+      list_decided_requests_indexed(st.db, ws, vault_opt, owner_opt, cross_only)
     },
     seed_request_for_test: fn(_ws : String, _id : String, _sess : String, _st : String, _b : base_codec::Json) -> Unit { () },
   }
@@ -2827,10 +2672,7 @@ fn dispatch_vault_requests_and_plain_op(
         None => now_sec
       }
       let r_vault = station_common::json_str_field(r_json, "vault").unwrap_or("")
-      let sess_ended = match (vd.is_session_ended)(r_sess) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let sess_ended = (vd.is_session_ended)(r_sess)?
       let needs_held = match base_codec::json_get(r_json, "save") {
         Some(base_codec::Json::Obj(fs)) => {
           let s_obj = base_codec::json_obj(fs)
@@ -2934,6 +2776,20 @@ fn dispatch_vault_requests_and_plain_op(
     let rows = match (vp.list_decided_requests)(ws, Some(vid), plain_owner_opt, false) {
       Ok(xs) => xs
       Err(e) => return Some(Err(e))
+    }
+    // Re-verify lock and vault membership after index preparation/read (`secrets.ts:1150`).
+    if vid != "plain" {
+      let still_locked = match hooks.lock_of {
+        Some(f) => f(ws).is_some()
+        None => false
+      }
+      let still_member = match whole_store.vault_store {
+        Some(vs) => vs.in_vault(ws, req.viewer.sub, vid)
+        None => false
+      }
+      if !still_locked || !still_member {
+        return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr([]))])))
+      }
     }
     let uses = filter_and_project_uses(rows, vid, plain_owner_opt)
     return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))

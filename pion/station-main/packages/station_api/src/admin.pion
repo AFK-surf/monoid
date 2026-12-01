@@ -382,10 +382,7 @@ pub fn AdminApi::handle_http(
   let mut active_idem_key = ""
   if keyed {
     self.evict_expired_slots(now_ms)
-    let k = match idem_key_opt {
-      Some(v) => v
-      None => ""
-    }
+    let k = idem_key_opt.unwrap_or("")
     active_idem_key = k
     let priv_tag = if r.viewer.manages_station() {
       "mgr"

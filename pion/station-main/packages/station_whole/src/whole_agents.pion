@@ -4406,7 +4406,7 @@ pub fn WholeAgents::build_domain_handlers(
       for i in 0..<list.length() {
         out.push(list[i].to_json())
       }
-      return mcp_json_reply(base_codec::json_obj([("jobs", base_codec::json_arr(out))]))
+      return if out.length() == 0 { station_tools::text_reply("No jobs.") } else { mcp_json_reply(base_codec::json_arr(out)) }
     }
     if tool == "job_stop" || tool == "job_log" {
       let id = match station_common::json_str_field(args, "id") {

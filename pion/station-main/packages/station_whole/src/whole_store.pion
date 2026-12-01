@@ -287,10 +287,7 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => return Err("invalid handover snapshot JSON: " + e)
   }
-  let version = match json_strict_int(j, "version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let version = json_strict_int(j, "version")?
   if version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + version.to_string())
   }
@@ -321,18 +318,9 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     }
     Some(_) => return Err("invalid non-array sessions in handover snapshot")
   }
-  let active_job_ids = match parse_str_array_field_strict(j, "activeJobIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let active_vault_grant_ids = match parse_str_array_field_strict(j, "activeVaultGrantIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let handed_station_ids = match parse_str_array_field_strict(j, "handedStationIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
+  let active_job_ids = parse_str_array_field_strict(j, "activeJobIds")?
+  let active_vault_grant_ids = parse_str_array_field_strict(j, "activeVaultGrantIds")?
+  let handed_station_ids = parse_str_array_field_strict(j, "handedStationIds")?
   Ok(WholeHandoverSnapshot::{
     version: version,
     exported_at: exported_at,
@@ -388,6 +376,13 @@ pub struct WholeStore {
   /// Queued outbound Connects posts for Vault approval cards on non-`chat` surfaces.
   pub pending_vault_connect_posts : Array[PendingVaultConnectPost]
   pub mut vault_plain_schema_ready : Bool
+  pub mut vault_uses_backfill_done : Bool
+  pub mut vault_uses_backfill_backoff : Option[(Int64, Int64)]
+  pub mut vault_uses_backfill_last_error : Option[String]
+  pub mut vault_uses_backfill_hook : Option[(WholeStore, Int64) -> Bool]
+  pub vault_uses_wake_ws : Array[String]
+  pub vault_uses_seen_ws : Map[String, Bool]
+  pub vault_uses_waiters : Array[VaultUsesWaiter]
   pub mut before_store_ran : Bool
   pub mut last_restored_handover_at : Option[Int64]
   pub mut active_vault_grant_ids : Array[String]
@@ -418,6 +413,13 @@ pub fn WholeStore::new_pre_handover_with_sep(data_dir : String, sep : String) ->
     vault_held_meta: Map::new(),
     pending_vault_connect_posts: [],
     vault_plain_schema_ready: false,
+    vault_uses_backfill_done: false,
+    vault_uses_backfill_backoff: None,
+    vault_uses_backfill_last_error: None,
+    vault_uses_backfill_hook: None,
+    vault_uses_wake_ws: [],
+    vault_uses_seen_ws: Map::new(),
+    vault_uses_waiters: [],
     before_store_ran: false,
     last_restored_handover_at: None,
     active_vault_grant_ids: [],
@@ -496,10 +498,7 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
 ) -> Result[Unit, String] {
-  let should_open = match self.check_open_guard(predecessor_gone, before_store) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let should_open = self.check_open_guard(predecessor_gone, before_store)?
   if !should_open {
     return Ok(())
   }
@@ -519,7 +518,7 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
           return Err("failed to initialize SQLite VaultStore: " + e)
         }
       }
-      match st.db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
+      match ensure_vault_plain_schema(st.db) {
         Ok(_) => ()
         Err(e) => {
           let _ = st.close()
@@ -543,6 +542,9 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
             Err(_) => false
           }
         },
+      })
+      self.vault_uses_backfill_hook = Some(fn(ws_self : WholeStore, ts : Int64) -> Bool {
+        ws_self.backfill_vault_uses_step_db(db_ref, now_ms=ts)
       })
       self.vault_plain_schema_ready = true
       self.phase = StorePhase::PrimaryOpen
@@ -761,10 +763,7 @@ pub fn WholeStore::persist_job(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::insert_job(st.db, job_record_to_store(rec)) {
     Ok(_) => Ok(())
     Err(e) => Err("persist_job failed: " + e.message)
@@ -776,10 +775,7 @@ pub fn WholeStore::update_job_state(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::update_job_state(
     st.db,
     rec.id,
@@ -1011,10 +1007,7 @@ pub fn WholeStore::load_active_jobs(
   self : WholeStore,
   jobs : station_jobs::JobManager,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let running = match station_store::list_adoptable_jobs(st.db) {
     Ok(rows) => rows
     Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
@@ -1035,10 +1028,7 @@ pub fn WholeStore::adopt_active_jobs(
   jobs : station_jobs::JobManager,
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let running = match station_store::list_adoptable_jobs(st.db) {
     Ok(rows) => rows
     Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
@@ -1077,10 +1067,7 @@ pub fn WholeStore::adopt_active_jobs(
 }
 
 pub fn WholeStore::handed_stations(self : WholeStore) -> Result[Array[String], String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::handed_stations(st.db) {
     Ok(list) => Ok(list)
     Err(e) => Err("handed_stations failed: " + e.message)
@@ -1122,10 +1109,7 @@ pub fn WholeStore::apply_handover_restore(
   if snap.version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + snap.version.to_string())
   }
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let snap_json = base_codec::json_stringify(snap.to_json())
   match station_store::save_handover_in(st.db, "whole-core-last", snap_json) {
     Ok(_) => ()
@@ -1138,6 +1122,7 @@ pub fn WholeStore::apply_handover_restore(
 
 /// Cleanly flush and close the primary SQLite connection.
 pub fn WholeStore::close(self : WholeStore) -> Unit {
+  self.vault_uses_waiters.clear()
   self.vault_store = None
   match self.store {
     Some(st) => {

@@ -2514,12 +2514,12 @@ pub let file_progress_corner : Double = 14.0
 pub let surface2_dark : Int64 = 0x2C2D31FFL
 
 ///|
-/// 安装: an APK handed to the system's installer, which asks the person to confirm, once
-/// its bytes are here (fetched first when it was only told of). What the system says of it comes later (app.mbt
-/// system_said): the leave to install apps asked for (its page opened), 允许 still.fail 安装应用后，再次点击安装; a
-/// failure, 无法安装：…. Asked by a node of the window's tree (its press, its bytes come: viewer_tree.mbt), as that is
-/// done, once.
+/// 安装: an APK on Android handed to the system's installer, which asks the person to confirm, once its bytes are here
+/// (fetched first when it was only told of). What the system says of it comes later (app.mbt system_said): the leave to
+/// install apps asked for (its page opened), 允许 still.fail 安装应用后，再次点击安装; a failure, 无法安装：…. Asked by
+/// a node of the window's tree (its press, its bytes come: viewer_tree.mbt), as that is done, once.
 pub fn Viewer::ask_install(self : Viewer) -> Unit {
+  if @ui.platform() != 2 { return }
   self.bytes.get() |> ignore
   match self.whole_here() {
     Some(b) => @ui.install_package(self.file.name, b)

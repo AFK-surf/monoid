@@ -307,10 +307,7 @@ pub fn RigGrants::grant(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's grant"))
   }
   let b = s.body
-  let self_ws = match self.check_envelope(workspace, Kind::Grant, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(sw) => sw
-    Err(e) => return Err(e)
-  }
+  let self_ws = self.check_envelope(workspace, Kind::Grant, signed_json, b.sub, b.ws, b.rig, s.sig.key)?
   if b.station != peer {
     return Err(refusal_err(RefusalCode::WrongPeer, "a grant is brought by its chat's own station"))
   }
@@ -405,10 +402,7 @@ pub fn RigGrants::settings(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's settings"))
   }
   let b = s.body
-  let self_ws = match self.check_envelope(workspace, Kind::Settings, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(sw) => sw
-    Err(e) => return Err(e)
-  }
+  let self_ws = self.check_envelope(workspace, Kind::Settings, signed_json, b.sub, b.ws, b.rig, s.sig.key)?
   self.purge_stale_person_state(workspace, self_ws)
   match b.device {
     Some(dev_id) => {
@@ -501,10 +495,7 @@ pub fn RigGrants::device(
     None => return Err(refusal_err(RefusalCode::Malformed, "not a rig's device"))
   }
   let b = s.body
-  let self_ws = match self.check_envelope(workspace, Kind::Device, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
-    Ok(sw) => sw
-    Err(e) => return Err(e)
-  }
+  let self_ws = self.check_envelope(workspace, Kind::Device, signed_json, b.sub, b.ws, b.rig, s.sig.key)?
   self.purge_stale_person_state(workspace, self_ws)
   self.kept.ws_persons.set(workspace, self_ws.person)
   let id = b.device.id

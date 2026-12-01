@@ -17,10 +17,7 @@ pub fn heard_waiting(cloud : CloudRoster, method : String, ws : Option[String]) 
   let target_ws = match ws {
     Some(w) => w
     None => {
-      match cloud.home() {
-        Some(h) => h
-        None => ""
-      }
+      cloud.home().unwrap_or("")
     }
   }
   target_ws.length() > 0 && cloud.rig_in(target_ws) && (method == "rig.added" || method == "rig.proof")
@@ -259,10 +256,7 @@ pub fn decode_peer_request(j : base_codec::Json) -> Result[PeerRequestEnvelope, 
     Some(r) => r
     None => base_codec::json_null()
   }
-  let has_bytes = match base_codec::json_get(j, "bytes") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let has_bytes = station_common::json_bool_field(j, "bytes").unwrap_or(false)
   Ok(PeerRequestEnvelope::{ workspace: ws, request: req, has_bytes: has_bytes })
 }
 
@@ -322,10 +316,7 @@ pub fn route_incoming_peer(
   hears_outside : Bool,
   has_mesh_directory : Bool,
 ) -> Result[PeerRouteTarget, String] {
-  let method = match base_codec::json_get(env.request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(env.request, "method").unwrap_or("")
   let local_is_rig = cloud.rig_in(env.workspace)
   let in_peers = if cloud.peers_current {
     match cloud.membership(env.workspace) {
@@ -358,10 +349,7 @@ pub fn route_incoming_peer(
     Err(_) => false
   }
   if in_peers || (is_ours && !hears_outside) {
-    match member(cloud, peer, Some(env.workspace)) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = member(cloud, peer, Some(env.workspace))?
     let waiting_ws : Option[String] = match cloud.home() {
       Some(h) => if env.workspace == h { None } else { Some(env.workspace) }
       None => Some(env.workspace)

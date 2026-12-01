@@ -1949,3 +1949,46 @@ test "an iPhone Duo on its side: a web service over the whole window keeps its b
   assert_true(hy + hh >= 669.0 - 0.5, msg="webview foot at \{hy + hh}, expected 669")
   assert_eq(t.audit(), [])
 }
+
+///|
+test "an iPhone Duo upright or on its side: sub-chats stays on the composer capsule alone and its popover stands over that capsule even after a native bar tap" {
+  for pose in [("upright", 669.0, 951.0, 0.0, 59.0, 90.0), ("sideways", 951.0, 669.0, 84.0, 0.0, 20.0)] {
+    let (at, w, h, side, top, bottom) = pose
+    let t = native_chat(w, h, true, side~, mode="chat-subchats-jobs")
+    t.post(@hostapi.system_channel, "{\"bars\":{\"top\":\{top},\"bottom\":\{bottom},\"left\":0,\"right\":\{side}}}")
+    t.run_for(@ui.move_most_ms)
+    if @sfdesk.wide.tape_at.get() != @sfdesk.TapePane::Page {
+      guard covered(t, "收起侧边栏") is Some((px, _)) else { fail("\{at}: page strip missing") }
+      t.tap(px + 20.0, 400.0)
+      t.run_for(@ui.move_most_ms)
+    }
+    let said = t.nav_said()
+    assert_false(said.contains("chat/subchats"), msg="\{at}: duplicate subchats in native bar: \{said}")
+    assert_false(said.contains(@sf.t("web-pages.chat.subchats")), msg="\{at}: duplicate subchats label in native bar: \{said}")
+    // Simulate an earlier top-left native bar tap so native_mark_node sits at top-left.
+    t.post(@hostapi.system_channel, "{\"nav\":\"page/chat/info\",\"at\":[16,18,44,44]}")
+    t.run_for(@ui.move_most_ms)
+    t.post(@hostapi.system_channel, "{\"nav\":\"page/chat/info\",\"at\":[16,18,44,44]}")
+    t.run_for(@ui.move_most_ms)
+    guard t.query(Button, label=@sf.t("web-pages.chat.subchats")) is Some(pill) else {
+      fail("\{at}: composer subchats capsule missing")
+    }
+    assert_true(pill.rect.1 > h * 0.5, msg="\{at}: subchats capsule should sit above composer: \{Repr(pill.rect)}")
+    t.click(Button, label=@sf.t("web-pages.chat.subchats"))
+    t.run_for(@ui.move_most_ms)
+    let dialogs = t.all(Dialog)
+    assert_true(dialogs.length() > 0, msg="\{at}: expected subchats popover dialog")
+    let d = dialogs[dialogs.length() - 1].rect
+    assert_true(
+      d.1 >= 0.0 && d.1 < pill.rect.1 && d.1 + d.3 <= pill.rect.1 + pill.rect.3 + 1.0 && d.1 + d.3 >= pill.rect.1 - 12.0,
+      msg="\{at}: subchats popover must stand upward in-place from its capsule: \{Repr(d)} vs \{Repr(pill.rect)}",
+    )
+    let pill_end = pill.rect.0 + pill.rect.2
+    let pop_end = d.0 + d.2
+    assert_true(
+      (pop_end - pill_end).abs() <= 2.0,
+      msg="\{at}: subchats popover right edge must align with its capsule: \{Repr(d)} vs \{Repr(pill.rect)}",
+    )
+    assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [], msg=at)
+  }
+}

@@ -94,10 +94,7 @@ pub fn reset_joined_lock(
   now_secs : Int64,
   ports : CliPorts,
 ) -> Bool {
-  match reset_joined_lock_checked(data, ws, now_secs, ports) {
-    Ok(v) => v
-    Err(_) => false
-  }
+  reset_joined_lock_checked(data, ws, now_secs, ports).unwrap_or(false)
 }
 
 fn reset_home_lock_checked(

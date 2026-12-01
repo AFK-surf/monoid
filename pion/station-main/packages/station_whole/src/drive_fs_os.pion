@@ -134,10 +134,7 @@ pub fn os_drive_fs() -> station_screens::DriveFs {
     },
     read_bytes: fn(path : String) -> Result[Bytes, station_ops::FsErr] {
       let meta = match station_sys::stat_raw_err(path) {
-        Ok(raw) => match parse_stat_meta(raw) {
-          Ok(m) => m
-          Err(e) => return Err(e)
-        }
+        Ok(raw) => parse_stat_meta(raw)?
         Err(code) => return Err(map_sys_err(code))
       }
       if meta.is_dir {

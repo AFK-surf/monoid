@@ -45,10 +45,7 @@ pub fn lang_of_browser(headers : Array[(String, String)]) -> Lang {
     Some(said) => return lang_of(Some(said))
     None => ()
   }
-  let raw = match header_get_ci(headers, "accept-language") {
-    Some(v) => v
-    None => ""
-  }
+  let raw = header_get_ci(headers, "accept-language").unwrap_or("")
   let mut end = raw.length()
   for i in 0..<raw.length() {
     let c = raw.code_unit_at(i) & 0xFF

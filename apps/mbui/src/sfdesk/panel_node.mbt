@@ -836,10 +836,25 @@ fn side_own_node(
         // (over the whole window, the command key not held as it was pressed: sfbase's tab_full.mbt; not in the panel
         // yet, only to go there, lone)
         let full = @sfbase.full_asked()
-        let lone = full && !side_now(src, r).0.contains("service:" + job)
-        side_tab_open(src, r, "service:" + job)
+        let tab_key = "service:" + job
+        let in_panel = side_now(src, r).0.contains(tab_key) && tab_is_live(r, tab_key)
+        let lone = full && !in_panel
+        if lone {
+          if @sfbase.tab_window_front(r, tab_key) is Some(_) {
+            return
+          }
+          side_under(src, r, "open", tab_key)
+          @sfbase.tab_full_open(r, tab_key, lone=true)
+          return
+        }
+        let keep_lone = full &&
+          @signals.untracked(fn() { @sfbase.tab_full_is(r.station, r.session, tab_key) }) &&
+          @sfbase.tab_full_lone()
+        if !keep_lone {
+          side_tab_open(src, r, tab_key)
+        }
         if full {
-          @sfbase.tab_full_open(r, "service:" + job, lone~)
+          @sfbase.tab_full_open(r, tab_key, lone=keep_lone)
         }
       })
       // (what its press asked, taken over by what it read as it was made: side_front_pressed)

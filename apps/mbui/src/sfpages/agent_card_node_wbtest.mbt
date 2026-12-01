@@ -331,6 +331,37 @@ test "the model and account row lights as the mouse enters it and clears as it r
 }
 
 ///|
+test "an agent's card shows the localized mark for a single weekly quota" {
+  let src = agent_src(
+    fn(a) {
+      agent_said_as(a, [
+        ("account", { "name": "example@example.com", "planText": "Pro 100", "quota": {
+          "state": "ok",
+          "windows": [{ "label": "每周", "mark": "W", "left": 88, "level": "ok" }],
+        } }),
+      ])
+    },
+    fn(s) { s },
+    fn(card) { card },
+  )
+  let t = agent_new(src, fn(b, src, tips, card) { agent_card_node(b, src, agent_ref(), agent_at, tips, card) })
+  for (lang, mark) in [("zh", "周"), ("en", "W")] {
+    @sf.set_language(Some(lang))
+    t.run_for(@sf.dur_ms)
+    let shown = t.words()
+    guard shown.filter(fn(w) { w.0 == mark }) is [label] else {
+      @halt.saying("missing or duplicate quota mark: " + mark)
+    }
+    guard shown.filter(fn(w) { w.0 == "88%" }) is [percent] else {
+      @halt.saying("missing or duplicate quota percentage")
+    }
+    assert_true(label.1 < percent.1)
+    assert_eq(label.2, percent.2)
+  }
+  @sf.set_language(None)
+}
+
+///|
 test "an agent's card as nodes: in each state; its figures' row in three shares" {
   let faults = []
   for case in agent_cases() {

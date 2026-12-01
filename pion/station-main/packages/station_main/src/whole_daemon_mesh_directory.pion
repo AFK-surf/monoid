@@ -201,10 +201,7 @@ pub fn mesh_directory_store_sql(db : sql_db::Db) -> MeshDirectoryStore {
             made_by: row_str_col(row, "made_by"),
             revoked: 1,
           }
-          let signed = match sign_fn(reg) {
-            Ok(s) => s
-            Err(e) => return Err(e)
-          }
+          let signed = sign_fn(reg)?
           let updated = match tx.run(
             "UPDATE mesh_relay_registrations SET revoked = 1, generation = ?1 WHERE scope = ?2 AND node = ?3 AND issuer = ?4",
             [

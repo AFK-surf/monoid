@@ -32,15 +32,9 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     match peer_id {
       station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
         let req_len = match norm_query.get("length") {
-          Some(s) => match base_codec::parse_int64_str(s) {
-            Some(n) => n
-            None => 65536L
-          }
+          Some(s) => base_codec::parse_int64_str(s).unwrap_or(65536L)
           None => match norm_query.get("len") {
-            Some(s) => match base_codec::parse_int64_str(s) {
-              Some(n) => n
-              None => 65536L
-            }
+            Some(s) => base_codec::parse_int64_str(s).unwrap_or(65536L)
             None => 65536L
           }
         }
@@ -66,10 +60,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             }
           }
           let start_off = match norm_query.get("offset") {
-            Some(s) => match base_codec::parse_int64_str(s) {
-              Some(n) => n
-              None => 0L
-            }
+            Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L)
             None => 0L
           }
           let ws_drive = st.core.api.drive_for_workspace(v.workspace)
@@ -818,6 +809,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
   let later_sid = astream.sid
   astream.mode = AdminStreamMode::WaitingRead
   self.read_sid = later_sid
+  st.core.api.read_offload.set_request_wanted(Some(fn() -> Bool {
+    later_sid != 0L && match st.admin_streams.get(later_sid) {
+      Some(a) => match a.mode { AdminStreamMode::WaitingRead => true, _ => false }
+      None => false
+    }
+  }))
   let action = st.core.handle_peer_http(
     peer_id,
     head.method,

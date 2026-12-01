@@ -97,10 +97,7 @@ pub fn select_keeper_targets(
       continue
     }
     out.push(s)
-    let is_off = match offline.get(s) {
-      Some(true) => true
-      _ => false
-    }
+    let is_off = offline.get(s) is Some(true)
     if !is_off {
       reached = reached + 1
     }

@@ -46,10 +46,7 @@ fn sync_membership_station_ids(
   ws : String,
   now_secs : Double,
 ) -> Option[Array[String]] {
-  let m = match cloud.membership(ws, now_secs) {
-    Some(mem) => mem
-    None => return None
-  }
+  let m = cloud.membership(ws, now_secs)?
   let ids : Array[String] = []
   if sync_is_lower_hex64(self_station_id) {
     ids.push(self_station_id)
@@ -649,10 +646,7 @@ fn handle_whole_peer_person_lock_sync(
         return Ok((0, [], false))
       }
     }
-    match store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = store_person_chain_and_save(cloud, genesis, took.kept, ws, took.changed, now_secs)?
     let is_on = entries_all_on_chain(took.kept.entries, form_entries)
     Ok((took.taken, took.kept.entries, is_on))
   }
@@ -863,10 +857,7 @@ pub fn handle_whole_peer_lock_sync(
       if locked_opt is None {
         return Err("this station has no workspace lock")
       }
-      let form_entries = match parse_wire_entries(entries) {
-        Ok(es) => es
-        Err(e) => return Err(e)
-      }
+      let form_entries = parse_wire_entries(entries)?
       match cloud.take_lock(form_entries, Some(now_secs), ws=ws_opt, fork=true) {
         Ok(taken) => {
           let (n_seq, n_head) = current_head_seq()
@@ -876,10 +867,7 @@ pub fn handle_whole_peer_lock_sync(
       }
     },
     fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
-      let form_entries = match parse_wire_entries(entries) {
-        Ok(es) => es
-        Err(e) => return Err(e)
-      }
+      let form_entries = parse_wire_entries(entries)?
       if locked_opt is None {
         match cloud.lock_off(ws=ws_opt) {
           Some(off) => {
@@ -1077,14 +1065,8 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
   }
 
   if method == "meshRelays.exchange" {
-    let give_pairs = match parse_signed_pairs(base_codec::json_get(req, "give"), "invalid relay record exchange", "invalid relay record") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
-    let want_ids = match parse_want_hex64(base_codec::json_get(req, "want"), "invalid relay record exchange") {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
+    let give_pairs = parse_signed_pairs(base_codec::json_get(req, "give"), "invalid relay record exchange", "invalid relay record")?
+    let want_ids = parse_want_hex64(base_codec::json_get(req, "want"), "invalid relay record exchange")?
     let verified : Array[(station_mesh::RelayRegistration, station_mesh::SignedRelayRecord)] = []
     for i in 0..<give_pairs.length() {
       let (body, sig) = give_pairs[i]
@@ -1095,15 +1077,9 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       }
     }
     if verified.length() > 0 {
-      match (store.upsert_relays)(scope_id, verified) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (store.upsert_relays)(scope_id, verified)?
     }
-    let rows = match (store.list_relays)(scope_id) {
-      Ok(rs) => rs
-      Err(e) => return Err(e)
-    }
+    let rows = (store.list_relays)(scope_id)?
     let versions_fields : Array[(String, base_codec::Json)] = []
     let records_arr : Array[base_codec::Json] = []
     for i in 0..<rows.length() {
@@ -1138,10 +1114,7 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       }
     }
   }
-  let relay_rows = match (store.list_relays)(scope_id) {
-    Ok(rs) => rs
-    Err(e) => return Err(e)
-  }
+  let relay_rows = (store.list_relays)(scope_id)?
   for i in 0..<relay_rows.length() {
     let row = relay_rows[i]
     match station_mesh::verify_relay_record(
@@ -1165,14 +1138,8 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       Err(_) => ()
     }
   }
-  let give_pairs = match parse_signed_pairs(base_codec::json_get(req, "give"), "invalid mesh directory exchange", "invalid mesh announcement") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
-  let want_ids = match parse_want_hex64(base_codec::json_get(req, "want"), "invalid mesh directory exchange") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let give_pairs = parse_signed_pairs(base_codec::json_get(req, "give"), "invalid mesh directory exchange", "invalid mesh announcement")?
+  let want_ids = parse_want_hex64(base_codec::json_get(req, "want"), "invalid mesh directory exchange")?
   for i in 0..<want_ids.length() {
     if !sync_str_in(allowed_nodes, want_ids[i]) {
       return Err("invalid mesh directory exchange")
@@ -1183,10 +1150,7 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
     let (body, sig) = give_pairs[i]
     match station_mesh::verify_mesh_announcement(body, sig, scope_id, allowed_nodes, min_generation=0L) {
       Ok((node, rev, b_gen)) => {
-        let min_g = match min_gens.get(node) {
-          Some(g) => g
-          None => 0L
-        }
+        let min_g = min_gens.get(node).unwrap_or(0L)
         if b_gen < min_g {
           return Err("stale mesh binding generation")
         }
@@ -1195,10 +1159,7 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       Err(e) => return Err(e)
     }
   }
-  let mut ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
-    Ok(rs) => rs
-    Err(e) => return Err(e)
-  }
+  let mut ann_rows = (store.list_announcements)(scope_id, allowed_nodes)?
   if verified_anns.length() > 0 {
     let existing_revs : Map[String, Int64] = Map::new()
     for i in 0..<ann_rows.length() {
@@ -1211,10 +1172,7 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
       let cur_rev = match pending_anns.get(node) {
         Some((r, _, _)) => r
         None => {
-          match existing_revs.get(node) {
-            Some(r) => r
-            None => 0L
-          }
+          existing_revs.get(node).unwrap_or(0L)
         }
       }
       if rev > cur_rev {
@@ -1234,14 +1192,8 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
           None => ()
         }
       }
-      match (store.upsert_announcements)(scope_id, to_upsert) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-      ann_rows = match (store.list_announcements)(scope_id, allowed_nodes) {
-        Ok(rs) => rs
-        Err(e) => return Err(e)
-      }
+      let _ = (store.upsert_announcements)(scope_id, to_upsert)?
+      ann_rows = (store.list_announcements)(scope_id, allowed_nodes)?
     }
   }
   let versions_fields : Array[(String, base_codec::Json)] = []
@@ -1250,10 +1202,7 @@ pub fn handle_whole_peer_mesh_directory_sync_with_store(
     let row = ann_rows[i]
     match station_mesh::verify_mesh_announcement(row.body, row.signature, scope_id, allowed_nodes, min_generation=0L) {
       Ok((node, rev, b_gen)) => {
-        let min_g = match min_gens.get(node) {
-          Some(g) => g
-          None => 0L
-        }
+        let min_g = min_gens.get(node).unwrap_or(0L)
         if b_gen >= min_g {
           versions_fields.push((node, base_codec::json_int64(rev)))
           if sync_str_in(want_ids, node) {

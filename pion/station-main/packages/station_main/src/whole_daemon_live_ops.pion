@@ -1101,7 +1101,7 @@ fn live_finish_claude_refresh_lock(
             }
             let resp = finish_idem_claim(st, wstate, base_resp)
             if wsid < 0L {
-              st.admin_streams.remove(wsid)
+              finish_detached_admin(st, wsid, resp)
             } else {
               let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
               ctx.write_peer_http_chunk(wsid, head_b)
@@ -1513,7 +1513,7 @@ pub fn live_claude_probes_ended(
               }
               let resp = finish_idem_claim(st, async_st, station_api::json_ok(body))
               if sid < 0L {
-                st.admin_streams.remove(sid)
+                finish_detached_admin(st, sid, resp)
               } else {
                 send_resp(ctx, sid, resp)
               }

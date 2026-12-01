@@ -230,14 +230,8 @@ pub fn RigRequests::ask(
     Some(c) => c
     None => return Err("this session has no chat to ask in")
   }
-  let title = match (self.deps.chat_title)(session, chat) {
-    Some(t) => t
-    None => ""
-  }
-  let by = match (self.deps.session_starter)(session) {
-    Some(b) => b
-    None => ""
-  }
+  let title = (self.deps.chat_title)(session, chat).unwrap_or("")
+  let by = (self.deps.session_starter)(session).unwrap_or("")
   let r = RigRequest::{
     id: (self.deps.next_id)(),
     ws: ws,
@@ -557,10 +551,7 @@ pub fn said(r : RigRequest) -> String {
   }
   match r.device {
     Some(dev_id) => {
-      let dname = match r.device_name {
-        Some(n) => n
-        None => dev_id
-      }
+      let dname = r.device_name.unwrap_or(dev_id)
       let what = "the device " + dname + " (on the tasks-only station " + r.rig_name + ")"
       match r.status {
         RequestStatus::Granted => {
@@ -578,10 +569,7 @@ pub fn said(r : RigRequest) -> String {
           "Your request " + r.id + " for " + what + " was refused" + suffix + "."
         }
         RequestStatus::Ended => {
-          let w = match r.why {
-            Some(x) => x
-            None => "ended"
-          }
+          let w = r.why.unwrap_or("ended")
           "Your grant " + r.id + " of " + what + " ended (" + w + "): its port here is closed. Ask again with device_use if it is still needed."
         }
         RequestStatus::Pending => {
@@ -606,10 +594,7 @@ pub fn said(r : RigRequest) -> String {
           "Your request " + r.id + " for the tasks-only station " + r.rig_name + " was refused" + suffix + "."
         }
         RequestStatus::Ended => {
-          let w = match r.why {
-            Some(x) => x
-            None => "ended"
-          }
+          let w = r.why.unwrap_or("ended")
           "Your grant " + r.id + " of the tasks-only station " + r.rig_name + " ended (" + w + "): what this chat ran there was stopped, and it takes nothing more from this chat. What a task left there (its log, files to bring back) is still read with station_task and station_file. Ask again with station_use if it is still needed."
         }
         RequestStatus::Pending => {

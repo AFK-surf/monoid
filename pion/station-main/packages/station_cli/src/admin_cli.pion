@@ -110,10 +110,7 @@ pub fn resolve_proxy_for_url(url_str : String, env : Map[String, String]) -> Opt
     Some(s) => if s != "" { Some(s) } else { env.get("no_proxy") }
     None => env.get("no_proxy")
   }
-  let host = match parsed.host_str() {
-    Some(h) => h
-    None => ""
-  }
+  let host = parsed.host_str().unwrap_or("")
   if is_no_proxy(host, no_proxy) {
     return None
   }
@@ -399,15 +396,9 @@ pub fn run_admin_cli(
     Some(k) => if k != "" { k } else { "" }
     None => match env.get("STILLFAIL_ADMIN_KEY") {
       Some(k) => if k != "" { k } else {
-        match env.get("STILLFAIL_SECRET") {
-          Some(s) => s
-          None => ""
-        }
+        env.get("STILLFAIL_SECRET").unwrap_or("")
       }
-      None => match env.get("STILLFAIL_SECRET") {
-        Some(s) => s
-        None => ""
-      }
+      None => env.get("STILLFAIL_SECRET").unwrap_or("")
     }
   }
   if api_key == "" {
@@ -468,10 +459,7 @@ pub fn run_admin_cli(
   }
 
   let resolve_user = fn(ref_str : String) -> Result[base_codec::Json, (Int, String)] {
-    let data = match call("GET", "/v1/admin/users", None) {
-      Ok(d) => d
-      Err(e) => return Err(e)
-    }
+    let data = call("GET", "/v1/admin/users", None)?
     let lower = cli_ascii_lower(ref_str)
     match base_codec::json_get(data, "users") {
       Some(base_codec::Json::Arr(users)) => {
@@ -495,10 +483,7 @@ pub fn run_admin_cli(
     if is_ulid(ref_str) {
       return Ok(ref_str)
     }
-    let data = match call("GET", "/v1/admin/feedback/" + station_common::encode_uri_component(ref_str), None) {
-      Ok(d) => d
-      Err(e) => return Err(e)
-    }
+    let data = call("GET", "/v1/admin/feedback/" + station_common::encode_uri_component(ref_str), None)?
     match base_codec::json_get(data, "item") {
       Some(item) => {
         let id = cli_json_str(base_codec::json_get(item, "id"), "")
@@ -922,10 +907,7 @@ pub fn run_admin_cli(
         Ok(d) => d
         Err((c, m)) => return admin_err_result(c, m, api_key)
       }
-      let filter = match tf.flags.get("--filter") {
-        Some(f) => f
-        None => "all"
-      }
+      let filter = tf.flags.get("--filter").unwrap_or("all")
       let state_of = fn(c : base_codec::Json) -> String {
         let used_at = match base_codec::json_get(c, "used_at") {
           Some(base_codec::Json::Null) => false
@@ -1045,10 +1027,7 @@ pub fn run_admin_cli(
         Ok(d) => d
         Err((c, m)) => return admin_err_result(c, m, api_key)
       }
-      let status_f = match tf.flags.get("--status") {
-        Some(s) => s
-        None => "all"
-      }
+      let status_f = tf.flags.get("--status").unwrap_or("all")
       let area_f = tf.flags.get("--area")
       let q = cli_ascii_lower(tf.flags.get("--query").unwrap_or(""))
       let num_s = fn(o : base_codec::Json) -> String {

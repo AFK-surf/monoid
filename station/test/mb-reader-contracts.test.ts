@@ -547,10 +547,10 @@ test("Agents stdout protocol: mb-agents.ts #said() handles all 8 frame types and
 // ── MB reader source SHA-256 drift manifest (alerts when MoonBit reader changes without Pion sync) ──
 
 const MB_READER_SHA256_MANIFEST: Record<string, string> = {
-  "actors.mbt": "0f7474d2bdbf636910a67047ed175c2f3ae22ba735f8e4585fe083fc82ed8a24",
+  "actors.mbt": "507850b2712fab3862c64cefca5ae26f6b1bf70f454eb6b957e4c37b7a426283",
   "actor_base.mbt": "927db1daab02f103d4a3221bfff6ce9ef8272c1a1b39533b21cd497cece8d2ad",
   "actor_store.mbt": "ff1a2ed085f37d4db234e76c29aea86f563aaa219bd5b148871064cd602313cd",
-  "actor_run.mbt": "1782fdf76ac002685bc115e2b94a63a329a0cd8bcf4e415f5165f3f69cc587d4",
+  "actor_run.mbt": "d5590fea6d44e69c1aee9dfd7f233baf5bb91dc3fd86ce8f3948d60ed2b23736",
   "jobs.mbt": "736b7df74c87a85c343e343afd9666a46d9c161a3cbe93ef3fe29b01ef90b818",
   "live.mbt": "adca5f31d70d745251d1768939d282269f67114bca3e565d598bfd12993f2171",
   "remote.mbt": "d8573ab63fd84f6d89b47d7a427c3a3a5c592282af00f9b94e6d713a32f4bc7a",

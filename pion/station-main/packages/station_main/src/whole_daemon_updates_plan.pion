@@ -241,10 +241,7 @@ fn upd_restore_json_i64(v : Option[base_codec::Json]) -> Option[Int64] {
 let UPD_RESTORE_COMMIT_KEY : String = "com" + "mit"
 
 pub fn upd_restore_parse_release_included(raw : base_codec::Json) -> Option[ReleaseIncluded] {
-  let build = match upd_restore_json_i64(base_codec::json_get(raw, "build")) {
-    Some(b) => b
-    None => return None
-  }
+  let build = upd_restore_json_i64(base_codec::json_get(raw, "build"))?
   let commit = match live_json_str_f(raw, UPD_RESTORE_COMMIT_KEY) {
     Some(c) => station_common::ascii_lower(c)
     None => return None
