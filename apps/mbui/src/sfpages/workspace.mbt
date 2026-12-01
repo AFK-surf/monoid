@@ -226,10 +226,9 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
     }
     if drag is Some(d) {
       d.rows[id] = (b, pick)
-      b.owns(fn() { d.rows.remove(id) })
-      .ground(By(fn() { if d.over.get() == Some(id) { @sf.theme().p.neutral_bg } else { 0L } }))
-      |> ignore
+      b.owns(fn() { d.rows.remove(id) }) |> ignore
     }
+    let lit = fn() { drag is Some(d) && d.over.get() == Some(id) }
     @sfbase.workspace_row_node(
       b,
       fn() { w().name },
@@ -238,6 +237,7 @@ fn workspaces_list(v : @view.View, src : Source, close : () -> Unit, compact~ : 
       lead=fn(l) { ws_mark_node(l, w) },
       // (what the one in use has waiting is on its own screen: the others' alone)
       after=fn(r) { ws_mark_counts_node(r, fn() { if in_use() { Json::null() } else { field(marks(), id).unwrap_or(Json::null()) } }) },
+      lit~,
       pick,
     )
   }
