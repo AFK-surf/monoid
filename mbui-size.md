@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.24 | 136.36 |
 | [800ffa50a](https://github.com/AFK-surf/monoid/commit/800ffa50a8fc51c91b3736decc5a99aea79ab908) fix(ci): reset pion/station-main/size-ratchet.json | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.24 | 136.36 |
 | [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.49 | 136.76 |
 | [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.39 | 136.68 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [0c5d33f53](https://github.com/AFK-surf/monoid/commit/0c5d33f5301f2ffb505c2d5817c7f61a7ea6474b) fix(station): restore Codex title regeneration (#9 | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
-| [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.23 |
 | [800ffa50a](https://github.com/AFK-surf/monoid/commit/800ffa50a8fc51c91b3736decc5a99aea79ab908) fix(ci): reset pion/station-main/size-ratchet.json | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.15 |
 | [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.03 |
 | [3ac0d62f0](https://github.com/AFK-surf/monoid/commit/3ac0d62f086f62695dfda70848f5235585bdc5eb) Connect host vault tools, workspace leases, and ch | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.77 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
 | [00039bc57](https://github.com/AFK-surf/monoid/commit/00039bc573263bcf4abf704b5c736a47565168f3) fix(mbui): render Poke replies with chat Markdown  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
 | [0c5d33f53](https://github.com/AFK-surf/monoid/commit/0c5d33f5301f2ffb505c2d5817c7f61a7ea6474b) fix(station): restore Codex title regeneration (#9 | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.08 |
-| [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.03 |
