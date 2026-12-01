@@ -74,7 +74,7 @@ fn DaemonLoop::front_send_or_cancel_outbound(self : DaemonLoop, oid : Int64, ob 
   front_out_by_sock.set(sock_id, oid)
   ob.sock_id = Some(sock_id)
   ob.sent = true
-  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn)
+  let wire_payload = format_outbound_payload_for_alpn(ob.payload, ob.alpn, has_bytes=ob.has_bytes)
   let framed = concat_bytes_local(front_encode_frames(wire_payload), front_encode_end_frame())
   let _ = mux_mesh.call_async_raw(
     builders_core::MuxToken::Tagged(0, FRONT_TOK_OUT_WRITE, oid),

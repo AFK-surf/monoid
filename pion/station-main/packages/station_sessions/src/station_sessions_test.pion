@@ -34,7 +34,7 @@ fn opt_eq_dims(a : Option[(Int, Int)], b : Option[(Int, Int)]) -> Bool {
 
 test "actor serial queue, idle->prompt, running->steer, starting->queue" {
   let a = SessionActor::new("s-1", "claude")
-  expect(!a.is_busy(), "starts idle")
+  expect(!a.is_active(), "starts idle")
 
   // Idle -> StartPrompt
   let r1 = a.submit_input("hello")
@@ -42,7 +42,7 @@ test "actor serial queue, idle->prompt, running->steer, starting->queue" {
     InputRoute::StartPrompt => ()
     _ => panic("expected StartPrompt when idle")
   }
-  expect(a.is_busy(), "running is busy")
+  expect(a.is_active(), "running is busy")
 
   // Running -> Steer
   let r2 = a.submit_input("wait, change plan")

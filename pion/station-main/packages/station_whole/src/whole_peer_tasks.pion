@@ -328,11 +328,6 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
   }
 }
 
-/// Mirror exclusivity guard (`station/mb/src/reader/remote_target.mbt:88-114,206-218`):
-/// refuses concurrent `task.start` / `task.clean` on `mirror_name` while another task is
-/// `Queued`/`Running`/`Stopping`, has uncollected `pending_results`, OR has a live in-progress
-/// sync (`remote.has_live_sync`). When `for_sync_begin=true`, allows `sync.begin` to reach
-/// `begin_mirror_sync` so an abandoned unstarted sync can be cleanly taken over (Opus M1).
 fn require_peer_session_and_key(params : form::Json) -> Result[(String, String), String] {
   let session = match require_peer_session_form(params) {
     Ok(s) => s

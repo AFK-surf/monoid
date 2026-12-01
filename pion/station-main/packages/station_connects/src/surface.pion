@@ -21,11 +21,6 @@ pub let MAX_BACKOFF_MS : Int64 = 60000.to_int64()
 // String / byte utilities (pure Pion, zero external regex dependency)
 // ---------------------------------------------------------------------------
 
-/// Compat export retained for `station_main` callers; `station_connects` calls `station_common::slice_bytes_str` directly.
-pub fn str_slice(s : String, start : Int, end : Int) -> String {
-  station_common::slice_bytes_str(s.to_bytes(), start, end)
-}
-
 pub fn str_index_of(s : String, needle : String, from : Int = 0) -> Int {
   let a = s.to_bytes()
   let b = needle.to_bytes()

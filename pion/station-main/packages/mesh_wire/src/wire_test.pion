@@ -34,7 +34,7 @@ test "line stream reader handles byte-by-byte split and preserves binary carry" 
     None => panic("expected parsed json line")
   }
   r.mark_eof()
-  assert(bytes_to_str(r.take_carry()) == "BINARY_TAIL")
+  assert(bytes_to_str(r.q.consume(r.q.total_len)) == "BINARY_TAIL")
 }
 
 test "line stream reader handles 64 MiB chunked body in linear time" {
@@ -49,7 +49,7 @@ test "line stream reader handles 64 MiB chunked body in linear time" {
     r.feed(chunk)
   }
   r.mark_eof()
-  assert(r.take_carry().length() == 67108864)
+  assert(r.q.consume(r.q.total_len).length() == 67108864)
 }
 
 test "line stream reader rejects head too large and mid-line eof" {

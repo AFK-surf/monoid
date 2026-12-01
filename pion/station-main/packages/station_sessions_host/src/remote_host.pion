@@ -330,10 +330,6 @@ pub fn RemoteHost::put_out_bytes(self : RemoteHost, data : Bytes) -> Int {
   id
 }
 
-pub fn RemoteHost::active_landed_count(self : RemoteHost) -> Int {
-  self.active_landed.keys().length()
-}
-
 /// Returns `true` while any `writing` manifest barrier is active for `path_or_mirror`.
 pub fn RemoteHost::is_writing(self : RemoteHost, path_or_mirror : String) -> Bool {
   match self.writing_barriers.get(path_or_mirror) {
@@ -348,25 +344,6 @@ pub fn RemoteHost::is_asking(self : RemoteHost, path : String) -> Bool {
     Some(n) => n > 0
     None => false
   }
-}
-
-pub fn RemoteHost::pending_written_waiters(self : RemoteHost) -> Int {
-  let keys = self.written_waiters.keys()
-  let mut total = 0
-  for i in 0..<keys.length() {
-    match self.written_waiters.get(keys[i]) {
-      Some(arr) => total = total + arr.length()
-      None => ()
-    }
-  }
-  let akeys = self.asking_waiters.keys()
-  for i in 0..<akeys.length() {
-    match self.asking_waiters.get(akeys[i]) {
-      Some(arr) => total = total + arr.length()
-      None => ()
-    }
-  }
-  total
 }
 
 /// Public async barrier waiter (`remote.ts:247` `written(path)`):
@@ -811,21 +788,13 @@ pub fn RemoteHost::handle_peer_request(
   })
 }
 
-/// 7b. Convenience wrapper over `handle_peer_request` for JSON-only peer requests (still strips
-/// `landed` and enforces the sandbox gate).
-pub fn RemoteHost::handle(
+pub fn RemoteHost::changed_there(
   self : RemoteHost,
   workspace : String,
-  peer : String,
   request : base_codec::Json,
   on_done : (Result[base_codec::Json, String]) -> Unit,
 ) -> Unit {
-  self.handle_peer_request(workspace, peer, request, None, fn(res : Result[HandleResult, RpcError]) -> Unit {
-    match res {
-      Ok(hr) => on_done(Ok(hr.response))
-      Err(e) => on_done(Err(e.message))
-    }
-  })
+  let _ = self.call_remote("changed", [base_codec::json_str(workspace), request], on_done)
 }
 
 /// 14. `start(root)`

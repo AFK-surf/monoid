@@ -544,6 +544,7 @@ pub fn handle_whole_lock_root(
   read_only_handover : Bool,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
   self_station_id : String = "",
+  builds_json : Option[form::Json] = None,
 ) -> (station_http::HttpResponse, Bool) {
   let ws_opt = lock_http_joined_ws(cloud, v.workspace)
   if method == "GET" {
@@ -572,17 +573,7 @@ pub fn handle_whole_lock_root(
     }
     // Advertise ONLY genuinely implemented & tested capabilities.
     fields.push(("takes", form::Json::Arr([form::Json::Str("person")])))
-    fields.push((
-      "serves",
-      form::Json::Arr([
-        form::Json::Str("person"),
-        form::Json::Str("device-keys"),
-        form::Json::Str("devices"),
-        form::Json::Str("forks"),
-        form::Json::Str("bodies"),
-        form::Json::Str("heads"),
-      ]),
-    ))
+    append_lock_root_serves_and_builds(fields, builds_json)
     return (station_http::HttpResponse::json(200, form::json_stringify(form::Json::Obj(fields))), false)
   }
   if method != "POST" {
@@ -1423,6 +1414,7 @@ fn try_dispatch_whole_lock_ways_marks(
   body : Bytes,
   v : station_api::Viewer,
   now_w : Int64,
+  on_lock_changed : Option[() -> Unit] = None,
 ) -> Option[station_http::HttpResponse] {
   let now_secs = now_w / 1000L
   let now_d = now_secs.to_double()
@@ -1445,6 +1437,7 @@ fn try_dispatch_whole_lock_ways_marks(
       read_only_ho,
       on_device_keys_cleared=on_dk_cleared,
       self_station_id=ctx.station_key.id,
+      builds_json=if method == "GET" { build_lock_builds_json(ctx, st, v.workspace, now_d) } else { None },
     )
     if changed {
       let ws_opt = lock_http_joined_ws(ctx.cloud, v.workspace)
@@ -1456,6 +1449,7 @@ fn try_dispatch_whole_lock_ways_marks(
         now_w,
         Some("lock\u{0}" + v.workspace),
       )
+      match on_lock_changed { Some(f) => f(); None => () }
     }
     return Some(resp)
   }
@@ -1480,6 +1474,7 @@ fn try_dispatch_whole_lock_ways_marks(
           now_w,
           Some("person\u{0}" + genesis),
         )
+        match on_lock_changed { Some(f) => f(); None => () }
       }
       None => ()
     }
@@ -1497,6 +1492,7 @@ fn try_dispatch_whole_lock_ways_marks(
         now_w,
         Some("lock\u{0}" + v.workspace),
       )
+      match on_lock_changed { Some(f) => f(); None => () }
     }
     return Some(resp)
   }
