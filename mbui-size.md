@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [96818ac6a](https://github.com/AFK-surf/monoid/commit/96818ac6ac8e6303ab450d72c033d79336ca99fd) feat(station): add host_http Hijack primitive and  | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [d518d00a6](https://github.com/AFK-surf/monoid/commit/d518d00a619fbc5d2141f9fd1a78ccd8114f2d9d) fix(ci): hand off mbui-check test binaries via R2  | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [b09cee4f8](https://github.com/AFK-surf/monoid/commit/b09cee4f805a16488f14c1ead7270aa30e6f0c2f) feat(station): carry tasks, files and forwarded po | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.24 | 136.36 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
-| [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [96818ac6a](https://github.com/AFK-surf/monoid/commit/96818ac6ac8e6303ab450d72c033d79336ca99fd) feat(station): add host_http Hijack primitive and  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.29 |
 | [d518d00a6](https://github.com/AFK-surf/monoid/commit/d518d00a619fbc5d2141f9fd1a78ccd8114f2d9d) fix(ci): hand off mbui-check test binaries via R2  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.97 |
 | [b09cee4f8](https://github.com/AFK-surf/monoid/commit/b09cee4f805a16488f14c1ead7270aa30e6f0c2f) feat(station): carry tasks, files and forwarded po | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59 |
 | [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.23 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
 | [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.46 |
-| [4af4db6aa](https://github.com/AFK-surf/monoid/commit/4af4db6aa3a7004aed20d785438b42deed68874b) feat(station): stream host requests and drain the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.93 |
