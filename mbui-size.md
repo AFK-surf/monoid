@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.26 | 123.37 | 143.63 |
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 3.05 | 4.18 | 17.77 | 40.37 | 63 | 35.5 | 72.26 | 123.37 | 141.96 |
 | [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
 | [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.03 | 119.93 |
 | [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 3.04 | 4.16 | 17.72 | 40.21 | 62.87 | 35.34 | 72.16 | 121.91 | 133.91 |
-| [0814bf002](https://github.com/AFK-surf/monoid/commit/0814bf0029c057dcb670a5328ee6f8e83560672d) fix(mbui): show APK install button only on Android | 3.04 | 4.16 | 17.72 | 40.21 | 62.87 | 35.34 | 72.16 | 121.75 | 135.03 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.9 |
 | [6a9e40845](https://github.com/AFK-surf/monoid/commit/6a9e408455dea99670a40e9feb0535ca55a69232) fix(station): keep recreated, reverted and re-home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.85 |
 | [f05b66507](https://github.com/AFK-surf/monoid/commit/f05b66507d02b1cc5dddc67e187e286158dd995c) fix(mbui): align sign-in actions with both card ed | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.67 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
 | [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
 | [f7749af4c](https://github.com/AFK-surf/monoid/commit/f7749af4cd64c681e181013dda7783b80b45a153) fix(cloud): retry Cloudflare authorization server  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.26 |
-| [0814bf002](https://github.com/AFK-surf/monoid/commit/0814bf0029c057dcb670a5328ee6f8e83560672d) fix(mbui): show APK install button only on Android | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.21 |
