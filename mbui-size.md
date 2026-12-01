@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 3.05 | 4.18 | 17.79 | 40.41 | 63.06 | 35.52 | 72.32 | 122.9 | 217.04 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
 | [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.29 | 123.08 | 132.42 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 3.05 | 4.18 | 17.79 | 40.39 | 63.06 | 35.5 | 72.26 | 123.37 | 143.63 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.36 | 136.47 |
 | [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
-| [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.03 | 119.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [806fba56d](https://github.com/AFK-surf/monoid/commit/806fba56dc9970927067279f2005eb70132f0fcb) feat(station): add resumable Linux FIDEDUPERANGE C | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [8c221797b](https://github.com/AFK-surf/monoid/commit/8c221797b9aec7f3ddbe5891892a0faf7221a60e) feat(pion/app): Wave 5B pure-Pion Metal host (stil | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.61 |
 | [4bdfe4027](https://github.com/AFK-surf/monoid/commit/4bdfe4027a27800019eff50774af3e6d1d5aabfe) fix(ui): scope Apple frost backdrops and view-move | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [34ba3df34](https://github.com/AFK-surf/monoid/commit/34ba3df34cfb3f37a61676874685be1d14564134) fix(mbui): build Windows folder breadcrumbs from t | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 58.9 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.87 |
 | [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [c28fb42a9](https://github.com/AFK-surf/monoid/commit/c28fb42a9c6efc5d232c3e27c705fc36eb17f31c) fix(web): preserve SqlError across WasmSql reset a | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
-| [d91a97470](https://github.com/AFK-surf/monoid/commit/d91a9747034807f5a26f3f26249f09810d7c376a) fix(station,i18n): replace hardcoded Chinese stati | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
