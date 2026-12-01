@@ -493,3 +493,24 @@ test "chat_list indexed window, keyed lookups, local overlays, and account_doc" 
   }
   debug_assert(opt_str_eq(unwrap_s(get_account_doc(sqldb, "me")), "{\"email\":\"a@b.com\"}"), "account_doc")
 }
+
+test "the profile table can ungroup providers and restore the default" {
+  let key = "profileProviderGroups"
+  let empty = base_codec::json_obj([])
+  let off = base_codec::json_obj([(key, base_codec::json_str("off"))])
+  let prefs = match apply_prefs_patch(empty, off, false, test_now()) {
+    Ok(value) => value
+    Err(message) => panic(message)
+  }
+  debug_assert(base_codec::json_get(prefs, key) is Some(base_codec::Json::Str("off")), "off is saved")
+  let cleared = base_codec::json_obj([(key, base_codec::json_null())])
+  match apply_prefs_patch(prefs, cleared, false, test_now()) {
+    Ok(value) => debug_assert(base_codec::json_get(value, key) is None, "default restored")
+    Err(message) => panic(message)
+  }
+  let invalid = base_codec::json_obj([(key, base_codec::json_str("other"))])
+  match apply_prefs_patch(prefs, invalid, false, test_now()) {
+    Err(message) => debug_assert(message == "invalid:profileProviderGroups", "unknown value rejected")
+    Ok(_) => panic("accepted unknown grouping")
+  }
+}

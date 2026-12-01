@@ -27,7 +27,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
   f == "failsGone" || f == "fillOff" || f == "fillMax" || f == "shareLook" ||
-  f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
+  f == "profileProviderGroups" || f == "cpuDial" || f == "sendKey" || f == "moveTo" || f == "experimental" ||
   f == "reports"
 }
 
@@ -750,6 +750,11 @@ pub fn apply_prefs_patch(
     Some(base_codec::Json::Str(s)) =>
     if s != "file" && s != "path" { return Err("invalid:dropAs") }
     Some(_) => return Err("invalid:dropAs")
+    None => ()
+  }
+  match prefs.get("profileProviderGroups") {
+    Some(base_codec::Json::Str("off")) => ()
+    Some(_) => return Err("invalid:profileProviderGroups")
     None => ()
   }
   match prefs.get("cpuDial") {

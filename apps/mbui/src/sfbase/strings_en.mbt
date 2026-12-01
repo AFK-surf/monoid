@@ -2966,6 +2966,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.manage.allStations": "All stations",
   "web-pages.profiles.manage.allStatus": "All statuses",
   "web-pages.profiles.manage.allTypes": "All types",
+  "web-pages.profiles.manage.groupByProvider": "Group by provider",
   "web-pages.profiles.manage.delete": "Delete",
   "web-pages.profiles.manage.deleteBody": "Permanently deletes {n} accounts: {list}. This can't be undone.",
   "web-pages.profiles.manage.deleteBody.one": "Permanently deletes 1 account: {list}. This can't be undone.",

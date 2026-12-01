@@ -150,9 +150,15 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let exporter_pid = AtomicInt::new(0)
   let admin_events = boxes[1]
   let session_events = boxes[0]
+  let upkeep = actors.upkeep
+  let vault = actors.vault
+  let devices = actors.devices
+  let connects = actors.connects
   scope(w, fn(owners : Scope) -> Unit {
+    let sess_devices = devices.clone()
+    let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(actors.upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:actors.vault,stop:token,station:station_id})) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -165,6 +171,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
           let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
           let box = boxes[i]
           let carry = if i == 1 { Some(dir + "/admin-events.json") } else { None }
+          let door_devices = devices.clone()
+          let door_connects = connects.clone()
           spawn(s, fn() -> Unit {
             let report = fn() -> String {
               station_status(w,db,data,ver)
@@ -174,8 +182,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_sessions::register(routes,sessions,local_admin)
               if parts {
                 host_sessions::register_upkeep(routes,sessions)
-                register_memory(w,routes,exporter_pid,actors.upkeep.memory)
+                register_memory(w,routes,exporter_pid,upkeep.memory)
               }
+            }
+            if i == 1 || (i == 0 && local_admin) {
+              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin)
             }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
@@ -192,6 +203,8 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             Ok(_) => ()
           }
         } else { failed.store(1) }
+        host_runtime::cancel(session_stop)
+        host_sessions::wake()
         host_runtime::cancel(token)
       })
     } else { failed.store(1) }

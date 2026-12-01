@@ -1520,6 +1520,7 @@ pub fn View::scrolls(
   self.box(fn(held) {
     inner.val = Some(held)
     self.tree.nodes[self.at].scroll_held = held.at
+    self.tree.paint_map_set(held.at, PAINT_MAP_SCROLL_HELD)
     self.tree.kids_seek_invalidate()
     self.tree.nodes[self.at].scroll_across = across
     self.tree.soft_min_applied(self.at)
