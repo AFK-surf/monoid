@@ -794,10 +794,9 @@ fn build_whole_overview(
 /// Authenticated caller identity established by the transport/mesh layer.
 pub enum PeerIdentity {
   Unknown
-  /// `(viewer, key_id)` where `key_id` is `ed25519:<64hex>` or `p256:<b64url>`.
   AuthenticatedMember(station_api::Viewer, String)
-  /// `(station_id, workspace, is_home)`.
   AuthenticatedStation(String, String, Bool)
+  LocalOwner(station_api::Viewer)
 }
 
 /// Authorization & cryptographic verification policy for `WholeApi`.
@@ -2669,6 +2668,7 @@ fn WholeApi::authenticate_peer(
 ) -> Result[station_api::Viewer, station_http::HttpResponse] {
   match peer {
     PeerIdentity::Unknown => Err(station_api::json_error(403, "unauthenticated peer rejected"))
+    PeerIdentity::LocalOwner(viewer) => Ok(station_api::Viewer::{ ..viewer, home: true })
     PeerIdentity::AuthenticatedMember(viewer, key_id) => {
       if viewer.email.length() == 0 || viewer.workspace.length() == 0 {
         return Err(station_api::json_error(403, "incomplete member identity"))

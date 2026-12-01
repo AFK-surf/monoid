@@ -503,26 +503,25 @@ pub fn WholeAgents::token_for_session(self : WholeAgents, session_key : String) 
   None
 }
 
-/// Constant-time lookup of `candidate` token against all active tokens.
-pub fn WholeAgents::resolve_token_ct(self : WholeAgents, candidate : String) -> Option[String] {
-  if candidate.length() == 0 || candidate.starts_with("revoked:") {
-    return None
+pub fn WholeAgents::resolve_token_ct_in_store(self : WholeAgents, whole_store : WholeStore, candidate : String) -> Option[String] {
+  match self.resolve_token_ct(candidate) {
+    Some(sk) => return Some(sk)
+    None => ()
   }
+  if candidate.length() == 0 || candidate.starts_with("revoked:") || self.revoked_tokens.get(candidate).is_some() { return None }
+  let _ = self.adopt_all_active_tokens_from_store(whole_store)
+  self.resolve_token_ct(candidate)
+}
+
+pub fn WholeAgents::resolve_token_ct(self : WholeAgents, candidate : String) -> Option[String] {
+  if candidate.length() == 0 || candidate.starts_with("revoked:") { return None }
   let mut matched : Option[String] = None
   for i in 0..<self.active_tokens.length() {
     let (tok, sk) = self.active_tokens[i]
-    if ct_eq_str(tok, candidate) {
-      matched = Some(sk)
-    }
+    if ct_eq_str(tok, candidate) { matched = Some(sk) }
   }
   match matched {
-    Some(sk) => {
-      if self.revoked_tokens.get(candidate).is_some() {
-        None
-      } else {
-        Some(sk)
-      }
-    }
+    Some(sk) => if self.revoked_tokens.get(candidate).is_some() { None } else { Some(sk) }
     None => None
   }
 }
@@ -5578,6 +5577,7 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
   body : String,
   handlers : station_tools::DomainHandlers,
   defer_tools : Array[String],
+  resolve_token_override : Option[(String) -> Option[String]] = None,
 ) -> McpHttpOrDefer {
   if path != "/mcp" {
     return McpHttpOrDefer::Immediate(
@@ -5601,7 +5601,7 @@ pub fn WholeAgents::handle_mcp_http_with_handlers_or_defer(
     None => ()
   }
   let tools_host = station_tools::ToolsHost::{
-    resolve_token: fn(tok : String) -> Option[String] { self.resolve_token_ct(tok) },
+    resolve_token: match resolve_token_override { Some(f) => f, None => fn(tok : String) -> Option[String] { self.resolve_token_ct(tok) } },
     call_context: fn(session : String) -> station_tools::CallContext {
       let bound = match self.is_workspace_bound {
         Some(f) => f(session)
@@ -5652,16 +5652,8 @@ pub fn WholeAgents::handle_mcp_http_or_defer(
   vault_deps : Option[VaultMcpDeps] = None,
 ) -> McpHttpOrDefer {
   let handlers = self.build_domain_handlers(whole_store, now_ms, vault_deps=vault_deps)
-  self.handle_mcp_http_with_handlers_or_defer(
-    method,
-    path,
-    host_header,
-    origin_header,
-    authorization,
-    body,
-    handlers,
-    defer_tools,
-  )
+  let resolve_tok = fn(tok : String) -> Option[String] { self.resolve_token_ct_in_store(whole_store, tok) }
+  self.handle_mcp_http_with_handlers_or_defer(method, path, host_header, origin_header, authorization, body, handlers, defer_tools, resolve_token_override=Some(resolve_tok))
 }
 
 pub struct DeferredSessionFile {

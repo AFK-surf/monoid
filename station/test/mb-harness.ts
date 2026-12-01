@@ -40,6 +40,27 @@ let stationWrapper: string | null | undefined;
 /// subprocesses spawned by `station_main` exec into the shipped reader even under `noNode()` test environments.
 export function mbStationBinary(): string | null {
   if (stationWrapper !== undefined) return stationWrapper;
+  const override = process.env.STILLFAIL_MB_STATION_BIN;
+  if (override !== undefined && override !== "" && existsSync(override)) {
+    const reader = mbReaderBinary();
+    if (process.platform === "win32" || reader === null) {
+      stationWrapper = override;
+      return stationWrapper;
+    }
+    const dir = mkdtempSync(join(tmpdir(), "sf-pion-station-"));
+    const path = join(dir, "stillfail-reader");
+    const q = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+    writeFileSync(
+      path,
+      `#!/bin/bash\nif [ "$1" = "--builder" ] && [ "$2" = "mesh" ]; then\n  exec -a "$0" ${q(reader)} "$@"\nfi\nSTILLFAIL_MB_READER=${q(reader)} exec -a "$0" ${q(override)} "$@"\n`,
+      { mode: 0o755 },
+    );
+    process.once("exit", () => {
+      try { rmSync(dir, { recursive: true, force: true }); } catch {}
+    });
+    stationWrapper = path;
+    return stationWrapper;
+  }
   const harness = mbHarnessBinary();
   const reader = mbReaderBinary();
   if (harness === null || reader === null) {
