@@ -759,7 +759,7 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   a.down = true;
   c.down = false;
   c.keeps = "none";
-  const deletes = () => w.r.host.requests.filter((q) => q.method === "DELETE" && /\/v1\/workspaces\/ws\/lock$/.test(q.url)).length;
+  const deletes = () => w.r.host.requests.filter((q) => q.method === "DELETE" && /\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(q.url)).length;
   const before = deletes();
   await w.run(read(w.inner, "ws"));
   await w.r.host.time.pass(1000);
@@ -767,24 +767,45 @@ test("the stations in force reset, those the chain named as it moved gone: the l
   assert.equal(deletes() - before, 1, "the cloud's copy dropped");
 });
 
-// Cloud-first CAS: if Cloud still reports `409 lock_exists` on `lock.open`, fail closed rather than blindly sending
-// `DELETE /lock` (which could clobber another owner's concurrent genesis). Resetting every station in force already
-// drops Cloud's copy during `read` (tested above).
-test("turned on anew where the cloud still reports lock_exists: fails closed without blindly deleting cloud's lock", async () => {
+// 2026-11-17: every station reset and the cloud keeping the stale lock of before (nothing told it), turning safe mode
+// on again verifies that every station named by Cloud's lock keeps none, conditionally deletes ONLY that exact genesis
+// (`DELETE /lock?genesis=...`), and commits the fresh genesis via Cloud CAS.
+test("turned on anew where the cloud keeps the stale lock of before and every station was reset: conditional DELETE clears it and genesis is taken", async () => {
   const o = await setUp({ root: "alice" });
+  const staleChain = [...(o.r.cloud.chains.get("ws") ?? [])];
+  assert.ok(staleChain.length > 0, "stale cloud chain exists before reset");
+  const staleGenesis = entryHash(staleChain[0]!);
   o.st.reset = true;
   o.inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: true }));
   await o.run(read(o.inner, "ws"));
+  await o.r.host.time.pass(100);
   assert.equal(held(o.inner, "ws")?.head ?? null, null);
+  // Simulate Cloud still holding the pre-reset chain (e.g. earlier DELETE was missed).
+  o.r.cloud.chains.set("ws", staleChain);
+  let keeps = true;
   const told: string[] = [];
   stationReplies(o.r.host, (req) => {
-    if (/\/v1\/workspaces\/ws\/lock$/.test(req.url) && (req.method === "POST" || req.method === "DELETE")) {
-      told.push(req.method);
-      if (req.method === "POST") return new Status(409, { error: "lock_exists" });
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && (req.method === "POST" || req.method === "DELETE")) {
+      told.push(`${req.method}${req.method === "POST" && keeps ? " lock_exists" : ""}`);
+      if (req.method === "DELETE") {
+        assert.equal(new URL(req.url).searchParams.get("genesis"), staleGenesis, "conditional DELETE must name exact stale genesis");
+        keeps = false;
+        o.r.cloud.chains.delete("ws");
+        return { ok: true };
+      }
+      if (keeps) {
+        return new Status(409, {
+          error: "lock_exists",
+          head: { seq: staleChain.length - 1, hash: entryHash(staleChain.at(-1)!), genesis: staleGenesis },
+          entries: staleChain,
+        });
+      }
     }
     return o.r.cloud.reply(req);
   });
   const on = await o.run(Effect.tryPromise({ try: () => o.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
-  assert.equal(on.error?.code, "lock_exists", `fails closed on lock_exists: ${on.error?.code} ${on.error?.message}`);
-  assert.deepEqual(told, ["POST"], `never blindly deletes cloud lock: ${told}`);
+  assert.equal(on.error, undefined, on.error?.message);
+  await o.r.host.time.pass(1000);
+  assert.deepEqual(told, ["POST lock_exists", "DELETE", "POST"], `conditional delete of verified reset lock, then taken: ${told}`);
+  assert.equal(o.r.cloud.chains.get("ws")?.[0]?.kind, "genesis");
 });

@@ -237,7 +237,7 @@ test("legacy pre-CAS pending drain: refused by cloud rules -> failed, said so, r
   await s.told();
   await s.r.host.time.pass(500);
   const row = pendingRowOf(s.inner, "ws", pendingHeld(s.inner, "ws")[0]!);
-  assert.deepEqual([row.state, row.why], ["failed", "this device may not take that one out"]);
+  assert.deepEqual([row.state, row.why], ["failed", "lock_refused"]);
   assert.match(row.text, /^移除设备 .+：没有生效。请查看现在的状态，仍然需要的话再操作一次$/);
 });
 

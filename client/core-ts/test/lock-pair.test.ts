@@ -587,7 +587,7 @@ test("a trusted device can show a pairing code when its clock has fractional mil
 });
 
 test("a new device can show the pairing prompt when its clock has fractional milliseconds", async () => {
-  const r = await rig((me) => ({ ws: genesis("ws", me, false) }));
+  const r = await rig(() => ({ ws: genesis("ws", elsewhere(), true, [], grant().keys, "ef".repeat(32)) }));
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   useFractionalAppClock(r.host);
   const [, phone] = await pipe();

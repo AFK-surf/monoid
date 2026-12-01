@@ -273,14 +273,36 @@ export class DirectoryLocks {
     );
   }
 
-  /** The owner lets the kept lock go (its signers lost: each station is reset on its own machine). */
-  clearLock(sub: string, workspace: string): void {
+  /**
+   * The owner lets the kept lock go (its signers lost: each station is reset on its own machine). When `genesis` is
+   * given, deletes only if the current lock's genesis matches (or none exists), returning 409 `{ head, entries }`
+   * otherwise so a concurrent owner's new genesis is never clobbered.
+   */
+  clearLock(
+    sub: string,
+    workspace: string,
+    genesis?: string,
+  ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
     this.#db.role(sub, workspace, ["owner"]);
-    this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
-    this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
+    let mismatch = false;
+    this.#db.ctx.storage.transactionSync(() => {
+      if (typeof genesis === "string" && genesis.length > 0) {
+        const cur = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
+        if (cur !== undefined && cur !== null && cur.hash !== genesis) {
+          mismatch = true;
+          return;
+        }
+      }
+      this.#db.run("DELETE FROM lock_entries WHERE workspace = ?", workspace);
+      this.#db.run("DELETE FROM lock_aside WHERE workspace = ?", workspace);
+    });
+    if (mismatch) {
+      return { refused: "lock_exists", status: 409, head: this.lockHead(workspace), entries: this.lockAfter(workspace, -1) };
+    }
     // Tell lock-only: `appendLockInternal` updates no `told` row, so a full view diff sees `lock: null` against a stale
     // pre-lock `told` view and emits a no-op rev, leaving clients' cached `lock` stale.
     this.#host.changed(workspace, false, [], "lock");
+    return { ok: true };
   }
 
   /** A device asked for a credential: kept for the owner to check when the lock is turned on, written later

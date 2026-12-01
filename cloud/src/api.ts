@@ -563,7 +563,16 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         return said;
       });
     }
-    if (method === "DELETE") return directory(() => dir.clearLock(sub, ws));
+    if (method === "DELETE") {
+      const genesis = url.searchParams.get("genesis") ?? undefined;
+      return directory(async () => {
+        const said = await dir.clearLock(sub, ws, genesis);
+        if ("refused" in said) {
+          return reply({ error: said.refused, head: said.head, entries: said.entries }, said.status);
+        }
+        return said;
+      });
+    }
   }
   if (kind === "lock" && target === "requests") {
     if (!action && method === "GET") return directory(() => dir.lockRequests(sub, ws));

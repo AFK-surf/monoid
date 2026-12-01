@@ -303,6 +303,24 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     assert.equal(forkBody.head.seq, 1);
     assert.equal(forkBody.entries.length, 2);
 
+    // Conditional DELETE /lock?genesis=<wrong> refuses with 409 lock_exists without deleting the live lock.
+    const wrongDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${"00".repeat(32)}`);
+    assert.equal(wrongDelete.status, 409);
+    const wrongDeleteJson = (await wrongDelete.json()) as any;
+    assert.equal(wrongDeleteJson.error, "lock_exists");
+    assert.equal(wrongDeleteJson.entries.length, 2);
+
+    // Conditional DELETE /lock?genesis=<exact> clears the lock cleanly.
+    const gHash = entryHash(g as unknown as Entry);
+    const exactDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}`);
+    assert.equal(exactDelete.status, 200);
+    const afterDelete = (await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any;
+    assert.equal(afterDelete.head, null);
+    assert.deepEqual(afterDelete.entries, []);
+
+    // Re-open with cas: true so moveExport/moveImport test below still verifies strict latch persistence.
+    assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [g, e1], cas: true })).status, 200);
+
     // Idempotent replay and linear extension still succeed.
     assert.equal((await alice("POST", `/v1/workspaces/${ws1}/lock`, { entries: [e1], cas: true })).status, 200);
     const e2 = await owner.entry(ws1, e1, "member", { sub: "dave", email: "dave@example.test", role: "member" });

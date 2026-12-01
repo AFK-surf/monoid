@@ -190,7 +190,7 @@ test("refused by cloud rules (unmoved): fails immediately with lock_refused, zer
   const { ms, answer } = await removePhone(r);
   t.diagnostic(`refused after ${ms} ms`);
   assert.notEqual(ms, null, `no answer in ${LIMIT_MS} ms`);
-  refused("removeDevice, cloud rules refusal", ms, answer, RULES);
+  refused("removeDevice, cloud rules refusal", ms, answer, "lock_refused");
   assert.ok(ms! <= 50, `answered after ${ms} ms`);
   assert.equal(cloud.posted, 1);
   assert.equal(pendingHeld(r.core.inner, "ws").length, 0);

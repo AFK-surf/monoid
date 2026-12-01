@@ -6,7 +6,7 @@
 // The key is sealed so that each use asks the person (`user: true`: biometrics or the screen lock). Web pages have none:
 // their code is the cloud's.
 import { ed25519 } from "@noble/curves/ed25519.js";
-import { Deferred, Effect, Fiber, Schedule, Semaphore } from "effect";
+import { Clock, Deferred, Effect, Fiber, Schedule, Semaphore } from "effect";
 // @ts-ignore: the MoonBit build's JS, untyped
 import * as rules from "../../../rules/js/rules.js";
 import { CoreError, type HostError, asCoreError } from "./error.ts";
@@ -20,7 +20,7 @@ import { fromUtf8, hex, isObject, parseJson, sha256, utf8 } from "./util.ts";
 import { signTofuKeyPop, tofuGenesisBaseBytes, tofuLockCode, tofuLockCodeDigest, verifyTofuGenesisBaseSig } from "./tofu.ts";
 import { ed25519Ok } from "./vault/verified.ts";
 import type { Asked } from "./views/lock.ts";
-import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
+import { type Act, CLOUD_WRITE_MS, PENDING_MOST, cloudSilent, type Pending, type PendingRow, bounded, chunkLockEntries, isUncertainCloudTransport, pastBound, pendingFields, pendingRow, repeats } from "./lock-pending.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -380,7 +380,9 @@ export type PersonalEnv = {
     /// Bring a freshly signed batch chain (`seq=0..N`) to the person's stations, returning the station IDs that
     /// accepted it (for targeting subsequent vault creation) and any 409 conflict refusal.
     bringBatch?: (sub: string, chain: Entry[], within?: Asked) => Effect.Effect<{ took: string[]; asked: number; refused: CoreError | null }, CoreError>;
-    kept?: (ws: string, bodies: readonly unknown[]) => void;
+    kept?: (ws: string, bodies: readonly unknown[]) => Effect.Effect<void> | void;
+    /// Removes uncommitted statement bodies after Cloud definitely rejected the statement (never on uncertain transport errors).
+    unkeep?: (ws: string, hashes: ReadonlySet<string>) => void;
     bodyOf?: (e: Entry) => { ws: string; body: unknown } | null;
     /// The body a statement of this device's that lost its place is signed again with after `after` (the chain pinned
     /// and what is pending after it), and its workspace: the same where its `prev` is still a statement before it there
@@ -2161,7 +2163,17 @@ export class PersonalLock {
           set(null);
           yield* this.#tookLate(sub, e, chain);
           const stated = e.kind === "ws" ? stations?.bodyOf?.(e) : null;
-          yield* this.#fastPathStations(sub, this.#pinned.get(sub) ?? chain, undefined, stated ? { ws: stated.ws, bodies: [stated.body] } : undefined);
+          yield* Effect.ignore(this.#fastPathStations(sub, this.#pinned.get(sub) ?? chain, undefined, stated ? { ws: stated.ws, bodies: [stated.body] } : undefined));
+          continue;
+        }
+        if (committed._tag === "Success" && typeof committed.success === "object" && "replacedRevoke" in committed.success) {
+          const delivered = yield* Effect.result(this.#deliverReplacedRevoke(sub, chain, undefined, committed.success.error));
+          if (delivered._tag === "Success") {
+            set(null);
+            yield* this.#tookLate(sub, e, chain);
+          } else {
+            set({ state: "failed", why: delivered.failure.message });
+          }
           continue;
         }
         if (committed._tag === "Success" && committed.success !== "ok") {
@@ -2178,12 +2190,13 @@ export class PersonalLock {
   }
 
   /// Extracts conflict entries from a 409 `CoreError.data` (1-RTT) or falls back to `GET /v1/me/personal-lock`.
-  #cloudConflictEntries(sub: string, err: CoreError): Effect.Effect<Entry[] | null> {
+  #cloudConflictEntries(sub: string, err: CoreError, timeoutMs = 3_000): Effect.Effect<Entry[] | null> {
     if (isObject(err.data) && Array.isArray(err.data.entries)) {
       return Effect.succeed(err.data.entries as Entry[]);
     }
+    const waitMs = Math.max(1, timeoutMs);
     return Effect.map(
-      Effect.timeoutOption(Effect.orElseSucceed(this.#env.cloud(sub, "GET", PATH, null), () => null), 3_000),
+      Effect.timeoutOption(Effect.orElseSucceed(this.#env.cloud(sub, "GET", PATH, null), () => null), waitMs),
       (o) => {
         if (o._tag !== "Some") return null;
         const got = o.value as { entries?: unknown } | null | undefined;
@@ -2195,70 +2208,111 @@ export class PersonalLock {
   /// Commits `adding` (`seq > 0`, linear tail of verified `chain`) to Cloud CAS FIRST (`cas: true`).
   /// - Zero trust in Cloud: any conflict chain returned by Cloud is cryptographically verified with `checkChain`
   ///   and pinned monotonically without ever rolling back or switching roots.
-  /// - Rolling upgrade support: if Cloud is strictly behind our verified `pinned` on the same root (or empty),
-  ///   catches Cloud up atomically from `cloudEntries.length` through `chain` in one CAS write.
-  /// - Lost-response recovery: on timeout/5xx/network failure, checks `GET /v1/me/personal-lock` once to verify
-  ///   whether Cloud already committed every entry in `adding`.
-  /// - Fail-closed when Cloud is unreachable, returns a foreign root, or returns an invalid/rolled-back chain.
+  /// - Overall deadline: the entire commit (initial POST, 429 retries, chunked rolling-upgrade catch-up, and
+  ///   lost-response GET) is bounded by a single `CLOUD_WRITE_MS` deadline so `#turn(sub)` never stalls past budget.
+  /// - Rolling upgrade & legacy `#pendingTail` support: if Cloud is strictly behind our verified `chain` on the same
+  ///   root (or empty), catches Cloud up in bounded linear CAS chunks (<= 128 entries, <= 192 KiB per POST).
+  /// - Lost-response recovery: on `HostError` (`host`), timeout, network error, or 5xx on either the initial POST or a
+  ///   catch-up chunk, checks `GET /v1/me/personal-lock` once to verify whether Cloud already committed the entries.
+  /// - Emergency revocation resilience: if Cloud explicitly returns a verified foreign root (e.g. stolen login
+  ///   `replace`) while `adding` consists solely of monotonic `device.remove` entries, signals `replacedRevoke` so the
+  ///   caller delivers the signed revocation directly to `oldRoot`-pinning stations; all other mutations fail closed.
   #commitAppendToCloud(
     sub: string,
     chain: Entry[],
     adding: Entry[],
     once: boolean,
-  ): Effect.Effect<"ok" | { conflict: true; error: CoreError }, CoreError> {
-    const postBudget = Math.max(1_000, CLOUD_WRITE_MS - 3_000);
-    const post = (entries: Entry[]) => {
-      const attempt = Effect.flatMap(
-        Effect.timeoutOption(Effect.suspend(() => this.#env.cloud(sub, "POST", PATH, { entries, cas: true })), postBudget), // timer: per-attempt deadline (reserves 3s for lost-response GET within CLOUD_WRITE_MS)
-        (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
-      );
-      return once ? attempt : Effect.retry(attempt, { times: LIMITED_TRIES, schedule: Schedule.spaced(LIMITED_WAIT), while: (e) => e.code === "rate_limited" }); // timer: a retry after a failure (429)
-    };
-    const allPresent = (entries: readonly Entry[]) =>
-      adding.every((a) => entries[a.seq] !== undefined && entryHash(entries[a.seq]!) === entryHash(a));
+  ): Effect.Effect<"ok" | { conflict: true; error: CoreError } | { replacedRevoke: true; error: CoreError }, CoreError> {
+    const allPresent = (entries: readonly Entry[], wanted: readonly Entry[] = adding) =>
+      wanted.every((a) => entries[a.seq] !== undefined && entryHash(entries[a.seq]!) === entryHash(a));
+    const isConflict = (e: CoreError) => e.code === "lock_conflict" || e.code === "lock_exists" || e.code === "lock_refused";
     return Effect.gen({ self: this }, function* () {
-      const first = yield* Effect.result(post(adding));
+      const deadline = (yield* Clock.currentTimeMillis) + CLOUD_WRITE_MS;
+      const remaining = () => Effect.map(Clock.currentTimeMillis, (nowMs) => Math.max(0, deadline - nowMs));
+      const post = (entries: Entry[], reserveGetMs: number): Effect.Effect<unknown, CoreError> =>
+        Effect.gen({ self: this }, function* () {
+          let tries = 0;
+          for (;;) {
+            const rem = yield* remaining();
+            if (rem <= 0) return yield* Effect.fail(cloudSilent());
+            const budget = rem > reserveGetMs + 1_000 ? rem - reserveGetMs : rem;
+            const res = yield* Effect.result(
+              Effect.flatMap(
+                Effect.timeoutOption(this.#env.cloud(sub, "POST", PATH, { entries, cas: true }), budget), // timer: shared deadline reserving room for lost-response GET within CLOUD_WRITE_MS
+                (o) => (o._tag === "Some" ? Effect.succeed(o.value) : Effect.fail(cloudSilent())),
+              ),
+            );
+            if (res._tag === "Success") return res.success;
+            if (once || res.failure.code !== "rate_limited" || tries >= LIMITED_TRIES) {
+              return yield* Effect.fail(res.failure);
+            }
+            const leftAfter = yield* remaining();
+            if (leftAfter <= 1_000) return yield* Effect.fail(res.failure);
+            tries++;
+            yield* Effect.sleep(Math.min(10_000, leftAfter - 500)); // timer: a retry after a failure (429) bounded by shared deadline
+          }
+        });
+      const verifyCommitted = (err: CoreError, wanted: readonly Entry[]): Effect.Effect<boolean, CoreError> =>
+        Effect.gen({ self: this }, function* () {
+          if (!isUncertainCloudTransport(err)) return false;
+          const rem = yield* remaining();
+          if (rem <= 0) return false;
+          const got = yield* this.#cloudConflictEntries(sub, new CoreError("check", ""), Math.min(3_000, rem));
+          if (got === null || got.length === 0 || checkChain(got, sub) === null || !allPresent(got, wanted)) return false;
+          const pinned = this.#pinned.get(sub) ?? [];
+          if (pinned.length > 0 && rootOf(got) !== rootOf(pinned)) return false;
+          if (got.length > chain.length && chain.every((e, i) => entryHash(e) === entryHash(got[i]!))) {
+            yield* this.#pin(sub, got);
+          }
+          return true;
+        });
+
+      const first = yield* Effect.result(post(adding, 3_000));
       if (first._tag === "Success") return "ok" as const;
       let err = first.failure;
-      const isConflict = (e: CoreError) => e.code === "lock_conflict" || e.code === "lock_exists" || e.code === "lock_refused";
       if (!isConflict(err)) {
-        // Lost-response check: if Cloud actually committed `adding` before the HTTP response dropped, verify and proceed.
-        if (err.code === "cloud_silent" || err.code === "network" || err.code === "timeout" || (err.status ?? 0) >= 500) {
-          const got = yield* this.#cloudConflictEntries(sub, new CoreError("check", ""));
-          if (got !== null && got.length > 0 && checkChain(got, sub) !== null && allPresent(got)) {
-            const pinned = this.#pinned.get(sub) ?? [];
-            if (pinned.length === 0 || rootOf(got) === rootOf(pinned)) {
-              if (got.length > chain.length && chain.every((e, i) => entryHash(e) === entryHash(got[i]!))) {
-                yield* this.#pin(sub, got);
-              }
-              return "ok" as const;
-            }
-          }
-        }
+        if (yield* verifyCommitted(err, adding)) return "ok" as const;
         return yield* Effect.fail(err);
       }
-      let cloudEntries = yield* this.#cloudConflictEntries(sub, err);
+      const remConflict = yield* remaining();
+      let cloudEntries = yield* this.#cloudConflictEntries(sub, err, Math.min(3_000, Math.max(1, remConflict)));
       const pinned = this.#pinned.get(sub) ?? [];
-      // Rolling upgrade / stale-Cloud catch-up: Cloud is empty or holds a strict prefix of our verified `pinned`
-      // chain on the same root -> push `chain.slice(cloudEntries.length)` in one atomic linear CAS write.
+      // Rolling upgrade / stale-Cloud / legacy `#pendingTail` catch-up: Cloud is empty or holds a strict prefix of our
+      // verified `chain` -> push `chain.slice(cloudEntries.length)` in bounded linear CAS chunks.
       if (
         cloudEntries !== null
-        && pinned.length > 0
-        && cloudEntries.length < pinned.length
-        && cloudEntries.every((c, i) => entryHash(c) === entryHash(pinned[i]!))
+        && chain.length > 0
+        && cloudEntries.length < chain.length
+        && cloudEntries.every((c, i) => entryHash(c) === entryHash(chain[i]!))
       ) {
-        const catchUp = yield* Effect.result(post(chain.slice(cloudEntries.length)));
-        if (catchUp._tag === "Success") return "ok" as const;
-        err = catchUp.failure;
-        if (!isConflict(err)) return yield* Effect.fail(err);
-        cloudEntries = yield* this.#cloudConflictEntries(sub, err);
+        const chunks = chunkLockEntries(chain.slice(cloudEntries.length));
+        let caughtUp = true;
+        for (const chunk of chunks) {
+          const step = yield* Effect.result(post(chunk, 3_000));
+          if (step._tag === "Success") continue;
+          err = step.failure;
+          if (!isConflict(err)) {
+            if (yield* verifyCommitted(err, chunk)) continue;
+            return yield* Effect.fail(err);
+          }
+          const remStep = yield* remaining();
+          cloudEntries = yield* this.#cloudConflictEntries(sub, err, Math.min(3_000, Math.max(1, remStep)));
+          caughtUp = false;
+          break;
+        }
+        if (caughtUp) return "ok" as const;
       }
       if (cloudEntries === null || cloudEntries.length === 0) return yield* Effect.fail(err);
       if (checkChain(cloudEntries, sub) === null) return yield* Effect.fail(err);
       if (pinned.length > 0 && rootOf(cloudEntries) !== rootOf(pinned)) {
         // Cloud holds a different verified root (e.g. another device ran `restart` or stolen Cloud login called `replace`):
-        // never overwrite `#pinned` and never auto-replace; fail closed so the user can decide explicitly.
-        return yield* Effect.fail(new CoreError("personal_replaced", t("core-misc.personal.replaced"), 409));
+        // never overwrite `#pinned` and never auto-replace. Pure `device.remove` revocations may still be delivered
+        // directly to `oldRoot`-pinning stations so a stolen Cloud login cannot block revoking a compromised device.
+        const replacedErr = new CoreError("personal_replaced", t("core-misc.personal.replaced"), 409);
+        if (adding.length > 0 && adding.every((e) => e.kind === "device.remove")) {
+          return { replacedRevoke: true as const, error: replacedErr };
+        }
+        return yield* Effect.fail(replacedErr);
       }
       if (allPresent(cloudEntries)) {
         if (cloudEntries.length > pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(cloudEntries[i]!))) {
@@ -2289,17 +2343,45 @@ export class PersonalLock {
     });
   }
 
+  /// Emergency direct delivery of pure `device.remove` revocations to `oldRoot`-pinning stations when Cloud was
+  /// replaced with a foreign root: succeeds only when at least one station confirms receipt of the revocation.
+  #deliverReplacedRevoke(sub: string, chain: Entry[], within: Asked | undefined, fallbackErr: CoreError): Effect.Effect<void, CoreError> {
+    const stations = this.#env.stations;
+    if (stations === undefined) return Effect.fail(fallbackErr);
+    return Effect.gen({ self: this }, function* () {
+      const brought = yield* Effect.result(stations.bring(sub, chain, within));
+      if (brought._tag === "Failure") return yield* Effect.fail(brought.failure);
+      const val = brought.success;
+      const took = typeof val === "object" && val !== null ? yield* Effect.orElseSucceed(val.later, () => 0) : val;
+      if (typeof took === "number" && took > 0) return;
+      return yield* Effect.fail(fallbackErr);
+    });
+  }
+
   /// Best-effort fast-path delivery to reachable stations AFTER Cloud linear CAS has committed and pinned `chain`.
-  /// Online stations receive the update immediately (within `bound`); offline/silent stations are forked without
-  /// failing the already-committed write or creating offline pending entries.
-  #fastPathStations(sub: string, chain: Entry[], within?: Asked, stated?: Stated): Effect.Effect<void> {
+  /// Offline/silent stations are forked without failing the committed write or creating offline pending queues.
+  /// If ZERO stations accepted and an online station explicitly refused (`lock_refused`, e.g. mixed-version fork before
+  /// Wave 3 station sync), triggers a background refresh (`carry`) and surfaces the refusal so callers are never falsely
+  /// told an online station already applied the change.
+  #fastPathStations(sub: string, chain: Entry[], within?: Asked, stated?: Stated): Effect.Effect<void, CoreError> {
     const stations = this.#env.stations;
     if (stations === undefined) return Effect.void;
     const bound = within ?? this.#env.asked?.();
     return Effect.gen({ self: this }, function* () {
       const brought = yield* Effect.result(stations.bring(sub, chain, bound, stated));
-      if (brought._tag === "Success" && typeof brought.success === "object" && brought.success !== null) {
-        this.#env.runner.fork(Effect.ignore(brought.success.later));
+      if (brought._tag === "Failure") {
+        if (brought.failure.code === "lock_refused") {
+          this.#env.runner.fork(Effect.ignore(this.refresh(sub), { log: "Unhandled", message: "personal lock refresh after station refusal" }));
+          return yield* Effect.fail(brought.failure);
+        }
+        return;
+      }
+      if (typeof brought.success === "object" && brought.success !== null) {
+        this.#env.runner.fork(
+          Effect.ignore(
+            Effect.catch(brought.success.later, (e) => (e.code === "lock_refused" ? Effect.ignore(this.refresh(sub)) : Effect.void)),
+          ),
+        );
       }
     });
   }
@@ -2312,12 +2394,8 @@ export class PersonalLock {
     if (!this.#loaded.has(sub)) return;
     if (isObject(head) && typeof head.seq === "number" && typeof head.hash === "string" && typeof head.genesis === "string") {
       const pinned = this.#pinned.get(sub) ?? [];
-      if (
-        pinned.length > 0
-        && rootOf(pinned) === head.genesis
-        && pinned.length - 1 >= head.seq
-        && (pinned.length - 1 > head.seq || entryHash(pinned[pinned.length - 1]!) === head.hash)
-      ) {
+      const at = pinned[head.seq];
+      if (pinned.length > 0 && rootOf(pinned) === head.genesis && at !== undefined && entryHash(at) === head.hash) {
         return;
       }
     }
@@ -2358,7 +2436,7 @@ export class PersonalLock {
         // Zero trust in Cloud: never overwrite a pinned root or flip `standing` to `replaced` on Cloud's word alone.
         if (rootOf(entries) !== rootOf(pinned)) return;
         const grows = entries.length > pinned.length && pinned.every((e, i) => entryHash(e) === entryHash(entries[i]!));
-        const behindOrEqual = entries.length <= pinned.length && entries.every((e, i) => entryHash(e) === entryHash(entries[i]!));
+        const behindOrEqual = entries.length <= pinned.length && entries.every((e, i) => entryHash(e) === entryHash(pinned[i]!));
         if (grows) {
           yield* this.#pin(sub, entries);
           this.#cloudSeen.delete(sub);
@@ -2523,8 +2601,26 @@ export class PersonalLock {
       // Fail closed when Cloud is unreachable; on 409 conflict, locally verify Cloud's chain, advance pin monotonically,
       // and re-evaluate / re-sign with the seed in hand (`#lost` with `read = false`).
       if (checkChain(chain, sub) === null) return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
-      const committed = yield* this.#commitAppendToCloud(sub, chain, [e], once);
+      // Persist restated workspace body durably BEFORE posting commitment to Cloud CAS (crash-safe body retention).
+      const statedHash = stated !== null && typeof (body as { h?: unknown })?.h === "string" ? (body as { h: string }).h : null;
+      if (stated !== null) {
+        const keptRes = this.#env.stations?.kept?.(stated.ws, [stated.body]);
+        if (Effect.isEffect(keptRes)) yield* keptRes;
+      }
+      const committedRes = yield* Effect.result(this.#commitAppendToCloud(sub, chain, [e], once));
+      if (committedRes._tag === "Failure") {
+        if (stated !== null && statedHash !== null && !isUncertainCloudTransport(committedRes.failure)) {
+          this.#env.stations?.unkeep?.(stated.ws, new Set([statedHash]));
+        }
+        return yield* Effect.fail(committedRes.failure);
+      }
+      const committed = committedRes.success;
       if (committed !== "ok") {
+        if ("replacedRevoke" in committed) {
+          yield* this.#deliverReplacedRevoke(sub, chain, within, committed.error);
+          return yield* landed;
+        }
+        if (stated !== null && statedHash !== null) this.#env.stations?.unkeep?.(stated.ws, new Set([statedHash]));
         return yield* this.#lost(sub, seed, e, once, within, tries, committed.error, false, of);
       }
       const nextStep = yield* landed;
@@ -3156,6 +3252,11 @@ export class PersonalLock {
       if (checkChain(chain, sub) === null) return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
       const committed = yield* this.#commitAppendToCloud(sub, chain, entries, false);
       if (committed !== "ok") {
+        if ("replacedRevoke" in committed) {
+          yield* this.#deliverReplacedRevoke(sub, chain, within, committed.error);
+          yield* this.#tookAll(sub, chain);
+          return Effect.succeed(null);
+        }
         for (const e of entries) this.#handled.add(hashOf(e));
         const now = this.#pinned.get(sub) ?? [];
         const moved = now.length !== pinned.length || (now.length > 0 && entryHash(now[now.length - 1]!) !== entryHash(pinned[pinned.length - 1]!));
@@ -3284,19 +3385,30 @@ export class PersonalLock {
       }
       if (entries.length === 0 && also.length === 0) return Effect.succeed(null);
       if (checkChain(chain, sub) === null) return yield* Effect.fail(new CoreError("lock_invalid", t("core-misc.lock.chainInvalid")));
+      // Persist-before-publish: durably keep plaintext statement bodies locally BEFORE posting salted `{ t, h }`
+      // commitments to Cloud CAS so a crash after Cloud commits never loses the plaintext bodies permanently.
+      const bodyHashes = new Set(entries.map((e) => (e.body as { h?: unknown })?.h).filter((h): h is string => typeof h === "string"));
+      if (made.bodies.length > 0) {
+        const keptRes = this.#env.stations?.kept?.(ws, made.bodies);
+        if (Effect.isEffect(keptRes)) yield* keptRes;
+      }
       // Commit ONLY the signed entries (`ws { t, h }` commitments + `also`) to Cloud linear CAS first — plaintext
       // statement bodies NEVER leave the device/workspace stations.
-      const committed = yield* this.#commitAppendToCloud(sub, chain, [...also, ...entries], false);
+      const committedRes = yield* Effect.result(this.#commitAppendToCloud(sub, chain, [...also, ...entries], false));
+      if (committedRes._tag === "Failure") {
+        if (!isUncertainCloudTransport(committedRes.failure)) this.#env.stations?.unkeep?.(ws, bodyHashes);
+        return yield* Effect.fail(committedRes.failure);
+      }
+      const committed = committedRes.success;
       if (committed !== "ok") {
+        this.#env.stations?.unkeep?.(ws, bodyHashes);
         for (const e of [...also, ...entries]) this.#handled.add(hashOf(e));
         const now = this.#pinned.get(sub) ?? [];
         const moved = now.length !== pinned.length || (now.length > 0 && entryHash(now[now.length - 1]!) !== entryHash(pinned[pinned.length - 1]!));
         if (moved && tries < AGAIN_MOST) return yield* this.#state(sub, seed, ws, make, within, tries + 1);
         return yield* Effect.fail(committed.error);
       }
-      // Keep plaintext bodies locally immediately upon Cloud commit (for workspace station fast-path & `carryBodies`),
-      // record user-visible descriptions, pin locally, and fast-path forward entries + bodies ONLY to `ws`'s stations.
-      this.#env.stations?.kept?.(ws, made.bodies);
+      // Record user-visible descriptions, pin locally, and fast-path forward entries + bodies ONLY to `ws`'s stations.
       const said: [string, { act: Act | null; name: string; role?: string }][] = [];
       entries.forEach((e, i) => {
         const as = made.shown[i];

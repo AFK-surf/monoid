@@ -81,8 +81,13 @@ export function lockCloud() {
       requests.set(ws, [...(requests.get(ws) ?? []).filter((x) => x.base !== body.base), r]);
       return r;
     }
-    // (the owner lets the lock kept here go: cloud/src/directory.ts `clearLock`)
+    // (the owner lets the lock kept here go: cloud/src/directory.ts `clearLock`, conditional on `?genesis=` when given)
     if (req.method === "DELETE") {
+      const genesis = new URL(req.url).searchParams.get("genesis");
+      const cur = chains.get(ws) ?? [];
+      if (genesis && cur.length > 0 && entryHash(cur[0]!) !== genesis) {
+        return new Status(409, { error: "lock_exists", head: head(ws), entries: cur });
+      }
       chains.delete(ws);
       return { ok: true };
     }

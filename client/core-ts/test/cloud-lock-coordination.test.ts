@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { Effect } from "effect";
 import { CoreError, HostError } from "../src/error.ts";
-import { type Entry, type Head, entryHash, signedBytes } from "../src/lock.ts";
+import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
 import { PersonalLock, checkChain } from "../src/personal-lock.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
@@ -103,8 +103,8 @@ function makeDevice(c: ReturnType<typeof strictPersonalCloud>, st: ReturnType<ty
   host.appKeys = true;
   host.randomBytes = (b: Uint8Array) => void b.fill(seedByte);
   const sealed = new Map<string, Uint8Array>();
-  host.secureSet = (k: string, v: Uint8Array) => Effect.sync(() => void sealed.set(k, v));
-  host.secureGet = (k: string) => Effect.succeed(sealed.get(k) ?? null);
+  host.secureSet = (k: string, v: Uint8Array) => Effect.sync(() => void sealed.set(k, v.slice()));
+  host.secureGet = (k: string) => Effect.succeed(sealed.get(k)?.slice() ?? null);
   host.secureAsk = () => Effect.void;
   const runner = new Runner(host.time.clock);
   const id = seedByte.toString(16).padStart(2, "0").repeat(32);
@@ -160,6 +160,7 @@ test("concurrent personal-lock seq > 0 edits: Cloud linear CAS resolves conflict
   const a = makeDevice(c, st, "Mac A", 0x31);
   const b = makeDevice(c, st, "Phone B", 0x32);
   try {
+    await a.runner.run(a.lock.refresh(SUB));
     await a.runner.run(a.lock.begin(SUB, "init"));
     const bKey = await b.runner.run(b.lock.makeKey());
     const whole = await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "Phone B" }, "pair B"));
@@ -191,6 +192,7 @@ test("Cloud down: personal-lock mutations fail closed with zero pending while of
   const st = makeStation();
   const a = makeDevice(c, st, "Mac A", 0x51);
   try {
+    await a.runner.run(a.lock.refresh(SUB));
     await a.runner.run(a.lock.begin(SUB, "init"));
     c.say.down = true;
     // Offline read & grant work with Cloud down.
@@ -213,8 +215,9 @@ test("malicious Cloud: forgery, rollback, and foreign-root replacement are rejec
   const a = makeDevice(c, st, "Mac A", 0x61);
   const attacker = makeDevice(strictPersonalCloud(), makeStation(), "Evil", 0x69);
   try {
+    const dev62 = otherDev(0x62);
     await a.runner.run(a.lock.begin(SUB, "init"));
-    await a.runner.run(a.lock.addDevice(SUB, otherDev(0x62), "add 62"));
+    await a.runner.run(a.lock.addDevice(SUB, dev62, "add 62"));
     await a.runner.run(a.lock.addDevice(SUB, otherDev(0x63), "add 63"));
     const goodChain = [...a.lock.entries(SUB)];
     const goodRoot = entryHash(goodChain[0]!);
@@ -254,6 +257,14 @@ test("malicious Cloud: forgery, rollback, and foreign-root replacement are rejec
       assert.equal(mut._tag === "Failure" ? mut.failure.code : "", "personal_replaced");
       assert.equal(a.lock.standing(SUB), "member", "failed mutation must not overwrite pin");
       assert.deepEqual(a.lock.entries(SUB).map(entryHash), goodChain.map(entryHash));
+
+      // 4) Emergency revocation resilience (Astra P1 #5): even after a malicious Cloud `replace`, pure monotonic
+      // `device.remove` still delivers directly to `oldRoot`-pinning stations so a stolen Cloud login cannot block
+      // revoking a compromised device!
+      const rem = await a.runner.run(Effect.result(a.lock.removeDevice(SUB, dev62.key, "revoke compromised under replace")));
+      assert.equal(rem._tag, "Success", `revocation must succeed via oldRoot station: ${rem._tag === "Failure" ? rem.failure.message : ""}`);
+      assert.equal(a.lock.chain(SUB)?.devices.has(dev62.key), false, "compromised device revoked locally");
+      assert.equal(st.kept.get(goodRoot)?.length, 4, "oldRoot station received signed device.remove directly");
     } finally {
       evilDev.runner.shutdown();
     }
@@ -269,6 +280,7 @@ test("/v1/events personal_lock push: skips already-pinned head, advances monoton
   const a = makeDevice(c, st, "Mac A", 0x71);
   const b = makeDevice(c, st, "Phone B", 0x72);
   try {
+    await a.runner.run(a.lock.refresh(SUB));
     await a.runner.run(a.lock.begin(SUB, "init"));
     const bKey = await b.runner.run(b.lock.makeKey());
     // Unpinned device B receives personal_lock push -> pulls, verifies locally, surfaces approver A (standing=outside).
@@ -341,13 +353,31 @@ test("workspace lock open() on 409 lock_exists with winning genesis: fails close
   assert.equal(pendingHeld(inner, "ws").length, 0);
 });
 
-test("moved-workspace personal statement commits only {t, h} to Cloud CAS and never leaks plaintext bodies to Cloud", async () => {
+test("moved-workspace personal statement persists bodies BEFORE Cloud POST, retains on uncertain HostError, and cleans up on definite refusal", async () => {
   const c = strictPersonalCloud();
   const st = makeStation();
   const a = makeDevice(c, st, "Mac A", 0x81);
   const postedPayloads: string[] = [];
+  const order: string[] = [];
+  const keptBodies = new Map<string, unknown[]>();
+  const droppedHashes: string[] = [];
+  let failPost: CoreError | null = null;
+  let commitBeforeHostErr = false;
+
   const spyCloud = (sub: string, method: string, path: string, body: unknown) => {
-    if (method === "POST") postedPayloads.push(JSON.stringify(body));
+    if (method === "POST") {
+      order.push("cloud POST");
+      postedPayloads.push(JSON.stringify(body));
+      if (commitBeforeHostErr) {
+        commitBeforeHostErr = false;
+        return Effect.flatMap(c.call(sub, method, path, body), () => Effect.fail(CoreError.host(new HostError("connection reset by peer"))));
+      }
+      if (failPost !== null) {
+        const e = failPost;
+        failPost = null;
+        return Effect.fail(e);
+      }
+    }
     return c.call(sub, method, path, body);
   };
   const lock = new PersonalLock({
@@ -357,10 +387,21 @@ test("moved-workspace personal statement commits only {t, h} to Cloud CAS and ne
     device: () => Effect.succeed(a.id),
     label: () => "Mac A",
     changed: () => {},
-    stations: st.env,
+    stations: {
+      ...st.env,
+      kept: (ws, bodies) =>
+        Effect.sync(() => {
+          order.push("kept");
+          keptBodies.set(ws, [...(keptBodies.get(ws) ?? []), ...bodies]);
+        }),
+      unkeep: (_ws, hashes) => {
+        droppedHashes.push(...hashes);
+      },
+    },
   });
   try {
     await a.runner.run(lock.begin(SUB, "init"));
+    order.length = 0;
     const SECRET_SALT = "deadbeef".repeat(4);
     const SECRET_EMAIL = "secret-member@example.com";
     const res = await a.runner.run(lock.say(SUB, "ws", () => ({
@@ -368,6 +409,7 @@ test("moved-workspace personal statement commits only {t, h} to Cloud CAS and ne
       shown: [{ act: "addMember", name: SECRET_EMAIL }],
     }), "add member"));
     assert.equal(res, null, "committed immediately via Cloud CAS, zero pending");
+    assert.deepEqual(order.slice(0, 2), ["kept", "cloud POST"], "bodies MUST be durably persisted BEFORE Cloud POST");
     assert.equal(c.entries.length, 2);
     assert.equal(c.entries[1]!.kind, "ws");
     assert.deepEqual(Object.keys(c.entries[1]!.body as object).sort(), ["h", "t"]);
@@ -375,12 +417,208 @@ test("moved-workspace personal statement commits only {t, h} to Cloud CAS and ne
     assert.ok(!allCloud.includes(SECRET_SALT), "statement salt must never appear in Cloud requests");
     assert.ok(!allCloud.includes(SECRET_EMAIL), "statement plaintext must never appear in Cloud requests");
     assert.ok(!allCloud.includes("\"bodies\""), "bodies array must never appear in Cloud requests");
+
+    // Production HostError (`code === "host"`) after Cloud commits -> lost-response GET recovers seamlessly & keeps bodies.
+    commitBeforeHostErr = true;
+    const res2 = await a.runner.run(lock.say(SUB, "ws", () => ({
+      bodies: [{ ws: "ws", kind: "member", sub: "s10", email: "member10@example.com", role: "member", prev: null, salt: "cafebabe".repeat(4) }],
+      shown: [{ act: "addMember", name: "member10@example.com" }],
+    }), "add member 10"));
+    assert.equal(res2, null, "HostError after Cloud commit recovered via GET");
+    assert.equal(c.entries.length, 3);
+    assert.equal(droppedHashes.length, 0, "committed bodies never dropped on HostError recovery");
+
+    // HostError when Cloud did NOT commit -> fails closed, preserves bodies on disk (uncertain transport).
+    failPost = CoreError.host(new HostError("ECONNRESET"));
+    const res3 = await a.runner.run(Effect.result(lock.say(SUB, "ws", () => ({
+      bodies: [{ ws: "ws", kind: "member", sub: "s11", email: "member11@example.com", role: "member", prev: null, salt: "12345678".repeat(4) }],
+      shown: [{ act: "addMember", name: "member11@example.com" }],
+    }), "add member 11")));
+    assert.equal(res3._tag, "Failure");
+    assert.equal(res3._tag === "Failure" ? res3.failure.code : "", "host");
+    assert.equal(droppedHashes.length, 0, "uncertain transport failure preserves bodies on disk");
+
+    // Definite 4xx refusal -> uncommitted bodies ARE cleaned up via unkeep.
+    failPost = new CoreError("forbidden", "denied", 403);
+    const res4 = await a.runner.run(Effect.result(lock.say(SUB, "ws", () => ({
+      bodies: [{ ws: "ws", kind: "member", sub: "s12", email: "member12@example.com", role: "member", prev: null, salt: "87654321".repeat(4) }],
+      shown: [{ act: "addMember", name: "member12@example.com" }],
+    }), "add member 12")));
+    assert.equal(res4._tag, "Failure");
+    assert.equal(droppedHashes.length, 1, "definite non-committed rejection drops uncommitted body hash");
   } finally {
     a.runner.shutdown();
   }
 });
 
-// Keep HostError referenced cleanly if needed for future secure-store error assertions.
+test("workspace lock read(): pulls same-root N+1 from Cloud when station lags, and refuses foreign root or wrong-ws/forged Cloud chain", async () => {
+  const g = grant();
+  let wsChain: Entry[] = [];
+  let wsSigner: Signer | null = null;
+  let otherWsChain: Entry[] = [];
+  let foreignRootChain: Entry[] = [];
+  const r = await rig((signer) => {
+    wsSigner = signer;
+    const gen = wsGenesis("ws", signer, true, [], g.keys, ME, [
+      { id: PHONE, sub: "s2", kind: "app", label: "Pixel 8" },
+      { id: "cc".repeat(32), sub: "s2", kind: "app", label: "Stolen Phone" },
+    ]);
+    wsChain = [gen];
+    otherWsChain = [wsGenesis("other-ws", signer, true, [], g.keys, ME, [])];
+    foreignRootChain = [wsGenesis("ws", signer, true, [], g.keys, ME, [{ id: PHONE, sub: "s2", kind: "app", label: "Foreign" }])];
+    return { ws: gen };
+  });
+  const inner = r.core.inner;
+  const runRead = async () => {
+    const p = inner.runner.run(read(inner, "ws"));
+    await r.host.time.pass(1000);
+    await p;
+  };
+  const stHead = () => ({ seq: wsChain.length - 1, hash: entryHash(wsChain.at(-1)!), genesis: entryHash(wsChain[0]!) });
+  // Wire station serving at seq 0 (lagging behind Cloud).
+  let cloudOverride: Entry[] | null = null;
+  stationReplies(r.host, (req) => {
+    if (/\/v1\/workspaces\/ws\/lock/.test(req.url) && req.method === "GET" && cloudOverride !== null) {
+      const es = cloudOverride;
+      return {
+        head: { seq: es.length - 1, hash: entryHash(es.at(-1)!), genesis: entryHash(es[0]!) },
+        entries: es,
+      };
+    }
+    return r.cloud.reply(req);
+  });
+  inner.stations.requests.call = (addr, method, path) => {
+    if (addr.station === "st") {
+      if (method === "GET" && path.startsWith("/lock")) {
+        return Effect.succeed({ head: stHead(), entries: wsChain, serves: ["told", "forks"] });
+      }
+      if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
+      if (method === "POST" && path === "/lock") return Effect.succeed({ head: stHead() });
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  await runRead();
+  const baseHeld = held(inner, "ws")!;
+  assert.ok(baseHeld.head !== null);
+  const pinnedGenesis = baseHeld.head!.genesis;
+  wsChain = [...baseHeld.entries];
+  const baseSeq = baseHeld.head!.seq;
+
+  // 1) Astra P1 #1: Cloud advertises a foreign workspace root -> device stays pinned to original root!
+  cloudOverride = foreignRootChain;
+  inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    lock: { seq: 0, hash: entryHash(foreignRootChain[0]!), genesis: entryHash(foreignRootChain[0]!) },
+  }));
+  await runRead();
+  assert.equal(held(inner, "ws")?.head?.genesis, pinnedGenesis, "foreign workspace root from Cloud MUST NOT overwrite active pin");
+
+  // 2) Astra P1 #1: Cloud serves a chain from another workspace (`other-ws`) -> rejected by verifiedWorkspaceChain!
+  cloudOverride = otherWsChain;
+  inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    lock: { seq: 0, hash: entryHash(otherWsChain[0]!), genesis: entryHash(otherWsChain[0]!) },
+  }));
+  await runRead();
+  assert.equal(held(inner, "ws")?.head?.genesis, pinnedGenesis, "cross-workspace chain MUST be rejected");
+
+  // 3) Astra P1 #2: Device A commits same-root seq N+1 (revocation) to Cloud while station still serves seq N ->
+  // read(inner, "ws") MUST pull seq N+1 from Cloud and advance held chain immediately!
+  const revoke = wsSigner!.sign(next("ws", stHead(), 1005, "device.remove", { id: "cc".repeat(32) }));
+  const chainN1 = [...wsChain, revoke];
+  cloudOverride = chainN1;
+  r.cloud.chains.set("ws", chainN1);
+  inner.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({
+    ...v,
+    lock: { seq: baseSeq + 1, hash: entryHash(revoke), genesis: pinnedGenesis },
+  }));
+  await runRead();
+  assert.equal(held(inner, "ws")?.head?.seq, baseSeq + 1, "same-root N+1 from Cloud MUST be pulled even when station answered at N");
+  assert.equal(held(inner, "ws")?.head?.hash, entryHash(revoke));
+});
+
+test("workspace lock rolling-upgrade catch-up chunks > 256 entries and recovers from HostError lost response", async () => {
+  const g = grant();
+  let bigChain: Entry[] = [];
+  const r = await rig((signer) => {
+    const gen = wsGenesis("ws", signer, true, [], g.keys, ME, [{ id: PHONE, sub: "s2", kind: "app", label: "Pixel 8" }]);
+    const es: Entry[] = [gen];
+    for (let i = 1; i <= 260; i++) {
+      const prevHead = { seq: i - 1, hash: entryHash(es[i - 1]!), genesis: entryHash(es[0]!) };
+      es.push(signer.sign(next("ws", prevHead, 1000 + i, "device", {
+        id: i.toString(16).padStart(64, "0"),
+        sub: "s2",
+        kind: "app",
+        label: `Dev ${i}`,
+      })));
+    }
+    bigChain = es;
+    return { ws: gen }; // Cloud lags by 260 entries!
+  });
+  const inner = r.core.inner;
+  // Seed device with the verified 261-entry chain (seq 0..260), while Cloud only has seq 0.
+  inner.data.put("lock", "ws", {
+    head: { seq: 260, hash: entryHash(bigChain[260]!), genesis: entryHash(bigChain[0]!) },
+    entries: bigChain,
+  });
+  const postBatchSizes: number[] = [];
+  let dropChunkOnce = true;
+  stationReplies(r.host, (req) => {
+    if (/\/v1\/workspaces\/ws\/lock$/.test(req.url) && req.method === "POST") {
+      const body = JSON.parse(new TextDecoder().decode(req.body!));
+      postBatchSizes.push(body.entries.length);
+      const reply = r.cloud.reply(req);
+      // Simulate production HostError disconnect AFTER Cloud committed the first catch-up chunk!
+      if (dropChunkOnce && body.entries.length > 1) {
+        dropChunkOnce = false;
+        throw new HostError("socket hang up");
+      }
+      return reply;
+    }
+    return r.cloud.reply(req);
+  });
+  await r.ask("lock.removeDevice", { workspace: "ws", device: PHONE });
+  assert.equal(r.cloud.chains.get("ws")?.length, 262, "Cloud caught up all 260 lagging entries + new seq 261");
+  assert.ok(postBatchSizes.every((n) => n <= 128), `every POST chunk stayed <= 128 entries: ${postBatchSizes}`);
+  assert.ok(postBatchSizes.filter((n) => n > 1).length >= 3, `261 entries split across >= 3 catch-up chunks: ${postBatchSizes}`);
+});
+
+test("personal lock cloudNotified and #syncFromCloud handle shorter same-root winning revocation fork (Opus P2-1)", async () => {
+  const c = strictPersonalCloud();
+  const st = makeStation();
+  const a = makeDevice(c, st, "Mac A", 0x91);
+  const b = makeDevice(c, st, "Phone B", 0x92);
+  try {
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.begin(SUB, "init"));
+    const bKey = await b.runner.run(b.lock.makeKey());
+    const d1 = otherDev(0x93);
+    await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "Phone B" }, "pair B"));
+    const chainWithD1 = await a.runner.run(a.lock.addDevice(SUB, d1, "add d1"));
+    await b.runner.run(b.lock.joined(SUB, chainWithD1));
+    // Now A adds two devices (seq 3, 4 -> length 5) locally/on a longer branch, while B revokes d1 at seq 3 (length 4, shorter!).
+    const baseEntries = [...c.entries]; // length 3: [gen, B, d1]
+    // Make A advance to length 5 on its own chain without B seeing it:
+    await a.runner.run(a.lock.addDevice(SUB, otherDev(0x94), "add 94"));
+    await a.runner.run(a.lock.addDevice(SUB, otherDev(0x95), "add 95"));
+    assert.equal(a.lock.entries(SUB).length, 5);
+    // Reset Cloud to baseEntries so B commits a shorter (length 4) revocation of d1 at seq 3:
+    c.entries = [...baseEntries];
+    await b.runner.run(b.lock.removeDevice(SUB, d1.key, "revoke d1"));
+    assert.equal(c.entries.length, 4, "Cloud has shorter length-4 revocation branch");
+    const getsBefore = c.say.gets;
+    // Notify A with Cloud's shorter seq 3 head (different hash from A's seq 3) -> MUST NOT skip GET!
+    a.lock.cloudNotified(SUB, c.head());
+    await a.host.time.pass(200);
+    assert.ok(c.say.gets > getsBefore, "cloudNotified must NOT skip shorter same-root fork with different hash");
+    assert.equal(a.lock.chain(SUB)?.devices.has(d1.key), false, "#syncFromCloud must run fork choice (not skip via broken behindOrEqual) so revocation wins");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+  }
+});
+
+// Keep references clean.
 void HostError;
 void ed25519;
 void signedBytes;

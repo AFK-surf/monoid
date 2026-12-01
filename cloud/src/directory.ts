@@ -348,8 +348,12 @@ export class Directory extends DurableObject<Env> {
     this.#locks.personalLockChanged(sub, head, notifyAccount);
   }
 
-  clearLock(sub: string, workspace: string): void {
-    this.#locks.clearLock(sub, workspace);
+  clearLock(
+    sub: string,
+    workspace: string,
+    genesis?: string,
+  ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
+    return this.#locks.clearLock(sub, workspace, genesis);
   }
 
   recordDevice(sub: string, workspace: string, device: string, said: { base?: string; kind?: string; label?: string }): ReturnType<typeof relays> {

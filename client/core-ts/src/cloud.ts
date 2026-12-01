@@ -77,8 +77,7 @@ export class Cloud {
       const data = parsed === undefined ? {} : parsed;
       if (response.status < 200 || response.status >= 300) {
         const code = isObject(data) && typeof data.error === "string" ? data.error : `http_${response.status}`;
-        const detail = isObject(data) && typeof data.message === "string" ? data.message : undefined;
-        const err = cloudError(code, response.status, detail);
+        const err = cloudError(code, response.status);
         if (response.status === 409 && isObject(data) && ("entries" in data || "head" in data)) err.data = data;
         return yield* Effect.fail(err);
       }
@@ -135,9 +134,9 @@ export function channelHeader(host: Host): [string, string] | null {
 }
 
 /// The error for a cloud error code, with its message in the person's language when there is one.
-export function cloudError(code: string, status: number, detail?: string): CoreError {
+export function cloudError(code: string, status: number): CoreError {
   const key = message(code);
-  const text = code === "invalid_email" ? t("core-misc.cloud.invalid_email", { brand: brand.name() }) : key ? t(key) : (detail && detail.length > 0 ? detail : code);
+  const text = code === "invalid_email" ? t("core-misc.cloud.invalid_email", { brand: brand.name() }) : key ? t(key) : code;
   return new CoreError(code, text, status);
 }
 

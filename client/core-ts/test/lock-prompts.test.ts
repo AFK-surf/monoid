@@ -28,7 +28,7 @@ const ST = "5a".repeat(32);
 const OLDER = "9a".repeat(32);
 
 test("a device not in the lock waits and asks nothing by itself", async () => {
-  const r = await rig((_me) => ({ ws: genesis("ws", elsewhere(), false) }), (host) => {
+  const r = await rig((_me) => ({ ws: genesis("ws", elsewhere(), true, [], {}, "ef".repeat(32)) }), (host) => {
     // No key kept yet, and the keychain refusing to keep one (a host whose `secure.*` does not work).
     host.secureSet = () => Effect.fail(new HostError("secure.set is not supported"));
     const get = host.secureGet!;
@@ -147,7 +147,7 @@ test("a change the cloud kept, its answer lost on the way back: done, not said t
 
 test("a web page whose approval ran out waits to be approved again, and a station's refusal says so, not that the station has not heard", async () => {
   // This device a web page of s1's in the lock, its 30 days over (the stations refuse it: "this device's confirmation ran out").
-  const r = await rig(() => ({ ws: genesis("ws", elsewhere(), false, [], {}, ME, [{ id: ME, sub: "s1", kind: "web", label: "Chrome", exp: 2000 }]) }));
+  const r = await rig(() => ({ ws: genesis("ws", elsewhere(), true, [], {}, "ef".repeat(32), [{ id: ME, sub: "s1", kind: "web", label: "Chrome", exp: 2000 }]) }));
   const lock = await r.watch({ topic: "lock", workspace: "ws" });
   const me = (await lock()).me;
   assert.deepEqual([me.confirmed, me.waiting], [false, true], "it waits, as one not in the lock");
@@ -319,7 +319,7 @@ test("a change the cloud answers too many requests for is asked again a while la
 
 test("the lock moved on while the cloud answers too many requests: read again a while later, not left behind until it moves again", async () => {
   const owner = elsewhere();
-  const r = await rig(() => ({ ws: genesis("ws", owner, false, [], {}, ME, [phone]) }));
+  const r = await rig(() => ({ ws: genesis("ws", owner, true, [], {}, "ef".repeat(32), [phone]) }));
   await r.watch({ topic: "lock", workspace: "ws" });
   const g = r.cloud.chains.get("ws")![0]!;
   const sign = (e: ReturnType<typeof next>): Entry => ({ ...e, sig: { key: owner.id, alg: "Ed25519", sig: owner.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(entryHash(e))])) } });
@@ -350,7 +350,7 @@ test("a station that refused this device is tried again as its person's own lock
 
 test("the lock says its devices and people in words, as every page shows them", async () => {
   // This app signs; the other member's older web page is in it too.
-  const older = { id: "ed25519:" + "cd".repeat(32), sub: "s2", kind: "web", label: "", endpoints: ["e1"] };
+  const older = { id: "cd".repeat(32), sub: "s2", kind: "web", label: "", endpoints: [OLDER] };
   const r = await rig((me) => ({ ws: genesis("ws", me, true, [], {}, ME, [older]) }));
   const v = await (await r.watch({ topic: "lock", workspace: "ws" }))();
   const owner = v.members.find((m: { sub: string }) => m.sub === "s1");
@@ -553,7 +553,7 @@ test("safe mode on, not upgraded: a web page whose person has no app is told not
   const page = { id: ME, sub: "s1", kind: "web", label: "Chrome", exp: 4_000_000_000 };
   const theirs = { id: "ee".repeat(32), sub: "s2", kind: "web", label: "Chrome", exp: 4_000_000_000 };
   const lockOf = async (role: string) => {
-    const r = await rig(() => ({ ws: genesis("ws", elsewhere(), false, [], {}, ME, [page, theirs]) }), (host) => void (host.appKeys = false), undefined, [], undefined, [], { role });
+    const r = await rig(() => ({ ws: genesis("ws", elsewhere(), true, [], {}, "ef".repeat(32), [page, theirs]) }), (host) => void (host.appKeys = false), undefined, [], undefined, [], { role });
     const lock = await r.watch({ topic: "lock", workspace: "ws" });
     return await lock();
   };
