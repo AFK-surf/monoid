@@ -1,0 +1,287 @@
+// Off-lane background native CoW extent dedup controller for idle remote mirrors
+// (shared by `rig_daemon` and `whole_daemon`). Runs strictly outside room lanes via
+// `station_sys::dedup_run_async`, cancels immediately on hard low disk / foreground
+// remote task RPCs / shutdown, and caches `supported == false` (APFS / non-reflink FS).
+
+import "base_codec"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+pub let REMOTE_DEDUP_EV_ID : Int64 = 48L << 32
+let DEDUP_SWEEP_INTERVAL_MS : Int64 = 300000L // 5 minutes
+let DEDUP_MAX_ROUNDS_PER_PASS : Int = 8
+
+pub struct RemoteDedupHooks {
+  pub run_async : (Int64, String) -> Bool
+  pub cancel : (String) -> Int
+}
+
+pub fn sys_remote_dedup_hooks() -> RemoteDedupHooks {
+  RemoteDedupHooks::{
+    run_async: fn(ev_id : Int64, req_json : String) -> Bool {
+      station_sys::dedup_run_async(ev_id, req_json)
+    },
+    cancel: fn(session_key : String) -> Int {
+      station_sys::dedup_cancel(session_key)
+    },
+  }
+}
+
+pub struct RemoteDedupController {
+  pub hooks : RemoteDedupHooks
+  pub ev_id : Int64
+  pub mut inflight_ws : Option[String]
+  pub mut inflight_roots : Array[String]
+  pub mut inflight_preempted : Bool
+  pub mut unsupported : Bool
+  pub mut next_allowed_ms : Int64
+  pub mut queue : Array[(String, Array[String])]
+  pub mut round_count : Int
+}
+
+pub fn RemoteDedupController::new(hooks : RemoteDedupHooks, ev_id : Int64 = REMOTE_DEDUP_EV_ID) -> RemoteDedupController {
+  RemoteDedupController::{
+    hooks: hooks,
+    ev_id: ev_id,
+    inflight_ws: None,
+    inflight_roots: [],
+    inflight_preempted: false,
+    unsupported: false,
+    next_allowed_ms: 0L,
+    queue: [],
+    round_count: 0,
+  }
+}
+
+pub fn is_dedup_preempting_method(method : String) -> Bool {
+  method == "task.start" || method == "sync.begin" || method == "file.put" || method == "task.clean"
+}
+
+pub fn is_platform_dedup_unsupported(reason : String) -> Bool {
+  reason == "apfs-inplace-unsupported" || reason == "unsupported-platform"
+}
+
+pub fn RemoteDedupController::cancel_all(self : RemoteDedupController) -> Unit {
+  self.queue = []
+  if self.inflight_ws is Some(_) {
+    self.inflight_preempted = true
+    let _ = (self.hooks.cancel)("")
+  }
+}
+
+pub fn RemoteDedupController::cancel_workspace(self : RemoteDedupController, ws : String) -> Unit {
+  if ws.length() == 0 {
+    return
+  }
+  match self.inflight_ws {
+    Some(cur) => {
+      if cur == ws {
+        self.inflight_preempted = true
+        let _ = (self.hooks.cancel)("ws:" + ws)
+      }
+    }
+    None => ()
+  }
+  let kept : Array[(String, Array[String])] = []
+  for i in 0..<self.queue.length() {
+    if self.queue[i].0 != ws {
+      kept.push(self.queue[i])
+    }
+  }
+  self.queue = kept
+}
+
+pub fn RemoteDedupController::preempt_for_rpc_line(self : RemoteDedupController, line : String) -> Unit {
+  if self.inflight_ws is None && self.queue.length() == 0 {
+    return
+  }
+  match base_codec::json_parse(line) {
+    base_codec::JsonParseResult::Ok(j) => {
+      let ws = station_common::json_str_field(j, "workspace").unwrap_or("")
+      let method = match base_codec::json_get(j, "request") {
+        Some(req) => station_common::json_str_field(req, "method").unwrap_or("")
+        None => ""
+      }
+      if is_dedup_preempting_method(method) {
+        if ws.length() > 0 { self.cancel_workspace(ws) } else { self.cancel_all() }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn RemoteDedupController::launch_round(self : RemoteDedupController, ws : String, roots : Array[String]) -> Bool {
+  let rjs : Array[base_codec::Json] = []
+  for i in 0..<roots.length() {
+    rjs.push(base_codec::json_str(roots[i]))
+  }
+  let req = base_codec::json_obj([
+    ("sessionKey", base_codec::json_str("ws:" + ws)),
+    ("roots", base_codec::json_arr(rjs)),
+  ])
+  if (self.hooks.run_async)(self.ev_id, base_codec::json_stringify(req)) {
+    self.inflight_ws = Some(ws)
+    self.inflight_roots = roots
+    self.inflight_preempted = false
+    true
+  } else {
+    false
+  }
+}
+
+fn RemoteDedupController::pop_next_queued(self : RemoteDedupController) -> Option[(String, Array[String])] {
+  if self.queue.length() == 0 {
+    return None
+  }
+  let head = self.queue[0]
+  let rest : Array[(String, Array[String])] = []
+  for i in 1..<self.queue.length() {
+    rest.push(self.queue[i])
+  }
+  self.queue = rest
+  Some(head)
+}
+
+pub fn RemoteDedupController::on_sweep_or_pressure(
+  self : RemoteDedupController,
+  remote_mgr : station_jobs::RemoteManager,
+  now_ms : Int64,
+  wall_ms : Int64,
+  low_disk : Bool,
+  is_low_now : () -> Bool,
+) -> Unit {
+  if low_disk {
+    self.cancel_all()
+    return
+  }
+  if self.inflight_ws is Some(_) {
+    if is_low_now() {
+      self.cancel_all()
+    }
+    return
+  }
+  if self.unsupported || now_ms < self.next_allowed_ms {
+    return
+  }
+  // Advance throttle deadline BEFORE checking disk or scanning slots so empty/warm ticks are throttled.
+  self.next_allowed_ms = now_ms + DEDUP_SWEEP_INTERVAL_MS
+  if is_low_now() {
+    self.cancel_all()
+    return
+  }
+  let groups = remote_mgr.quiet_dedup_roots_by_workspace(wall_ms)
+  if groups.length() == 0 {
+    return
+  }
+  self.queue = groups
+  self.round_count = 0
+  match self.pop_next_queued() {
+    Some((ws, roots)) => {
+      if !self.launch_round(ws, roots) {
+        self.queue = []
+      }
+    }
+    None => ()
+  }
+}
+
+pub fn RemoteDedupController::handle_sys_event(
+  self : RemoteDedupController,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+  remote_mgr : station_jobs::RemoteManager,
+  is_low_now : () -> Bool,
+  log : (String) -> Unit,
+) -> Bool {
+  if ev_id != self.ev_id {
+    return false
+  }
+  match sev {
+    station_sys::SysEvent::DedupDone(report_json) => {
+      let finished_ws = match self.inflight_ws { Some(w) => w; None => "" }
+      let finished_roots = self.inflight_roots
+      let was_preempted = self.inflight_preempted
+      self.inflight_ws = None
+      self.inflight_roots = []
+      self.inflight_preempted = false
+      match base_codec::json_parse(report_json) {
+        base_codec::JsonParseResult::Ok(rep) => {
+          let supported = match base_codec::json_get(rep, "supported") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => true
+          }
+          if !supported {
+            let reason = station_common::json_str_field(rep, "reason").unwrap_or("unsupported")
+            if is_platform_dedup_unsupported(reason) {
+              self.unsupported = true
+              self.queue = []
+              log("remote mirror dedup unsupported: " + reason)
+              return true
+            }
+            // Per-volume unsupported on Linux (e.g. ws A on ext4/tmpfs): skip only this workspace
+            // and continue draining remaining queued workspaces (e.g. ws B on Btrfs).
+            log("remote mirror dedup volume unsupported ws=" + finished_ws + ": " + reason)
+            if was_preempted || is_low_now() || remote_mgr.jobs.running_counts().remote_tasks > 0 {
+              self.queue = []
+              return true
+            }
+            self.round_count = 0
+            match self.pop_next_queued() {
+              Some((next_ws, next_roots)) => {
+                let _ = self.launch_round(next_ws, next_roots)
+              }
+              None => ()
+            }
+            return true
+          }
+          let phase = station_common::json_str_field(rep, "phase").unwrap_or("")
+          if phase == "error" {
+            let reason = station_common::json_str_field(rep, "reason").unwrap_or("transient error")
+            log("remote mirror dedup transient error ws=" + finished_ws + ": " + reason)
+          }
+          let done = match base_codec::json_get(rep, "done") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => true
+          }
+          let cancelled = match base_codec::json_get(rep, "cancelled") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => false
+          }
+          let df = match base_codec::json_get(rep, "extentsDedupedFiles") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
+          let db = match base_codec::json_get(rep, "extentsDedupedBytes") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
+          let mb = match base_codec::json_get(rep, "matchedBytes") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
+          let sd = match base_codec::json_get(rep, "skippedDiffers") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
+          if df > 0L || mb > 0L || sd > 0L || cancelled || was_preempted {
+            log("remote mirror dedup ws=" + finished_ws + " done=" + done.to_string() + " files=" + df.to_string() + " bytes=" + db.to_string() + " matched=" + mb.to_string() + " differs=" + sd.to_string() + " cancelled=" + (cancelled || was_preempted).to_string())
+          }
+          if cancelled || was_preempted || is_low_now() || remote_mgr.jobs.running_counts().remote_tasks > 0 {
+            self.queue = []
+            return true
+          }
+          if !done && finished_ws.length() > 0 && self.round_count + 1 < DEDUP_MAX_ROUNDS_PER_PASS {
+            self.round_count = self.round_count + 1
+            let _ = self.launch_round(finished_ws, finished_roots)
+          } else {
+            self.round_count = 0
+            match self.pop_next_queued() {
+              Some((next_ws, next_roots)) => {
+                let _ = self.launch_round(next_ws, next_roots)
+              }
+              None => ()
+            }
+          }
+        }
+        _ => {
+          self.queue = []
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+pub fn RemoteDedupController::shutdown(self : RemoteDedupController) -> Unit {
+  self.cancel_all()
+}

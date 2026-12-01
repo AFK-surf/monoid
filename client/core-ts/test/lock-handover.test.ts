@@ -30,6 +30,7 @@ import { handOver, handOverState, held, inForceOf, lockView, pendingHeld, read }
 import { serveTrusted, tryOne } from "../src/views/pair.ts";
 import { pipe } from "./lock-rig.ts";
 import { jsonResponse } from "../src/testing.ts";
+import { signIn } from "./helpers.ts";
 import { MbLockStation } from "./mb-lock-station.ts";
 import { stationLater } from "./station-fixture.ts";
 import { type Opts, T0, admitted, asTheChain, d4Core, d4Station, hello, movedAt, onLog, setUp, silent, takeChain } from "./lock-handover-world.ts";
@@ -70,6 +71,7 @@ test("a member with only a web page and one with no device: in force by the chai
   await asTheChain(w, before, [["r5", { base: w.WEB5 }, "admin"]]);
   assert.deepEqual([...inForceOf(w.inner, "ws").f.members.keys()].sort(), ["r2", "r3", "r5", "r6", "s1"]);
   w.r.host.advance((10 * DAY + 60) * 1000);
+  signIn(w.r.host);
   const page = admitted("r5", { base: w.WEB5 }, "admin");
   assert.equal((await w.stations.A.inLock(page, "admin", page.viewer.device)).ok, false, "out at its exp");
 });
@@ -83,17 +85,16 @@ test("the owner's own web page on the chain: let in after, nothing said on their
   assert.equal(res.ok && res.viewer.role, "owner", "let in by A");
 });
 
-test("no station reachable: the moved pending; a station back and handOver again: moved, nobody asked", async () => {
+test("no station reachable: moved commits via Cloud CAS immediately (no pending), and stations take it once back", async () => {
   const w = await setUp({ early: true });
   w.st.silent = true;
   const out = await w.hand();
   assert.equal(out.error, undefined, out.error?.message);
-  assert.ok((out.ok as { pending?: unknown } | null)?.pending, `pending: ${JSON.stringify(out.ok)}`);
-  assert.deepEqual(await movedAt(w), [null, null], "no moved at a station");
+  assert.equal(out.ok, null, `handed over via Cloud CAS: ${JSON.stringify(out.ok)}`);
+  assert.equal(pendingHeld(w.inner, "ws").length, 0);
+  assert.equal(held(w.inner, "ws")!.entries.at(-1)?.kind, "moved");
   w.st.silent = false;
-  const again = await w.hand();
-  assert.equal(again.error, undefined, again.error?.message);
-  assert.equal(again.ok, null, `handed over: ${JSON.stringify(again.ok)}`);
+  await w.run(read(w.inner, "ws"));
   assert.deepEqual(await movedAt(w), [w.gMe, w.gMe]);
   silent(w);
 });
@@ -396,6 +397,7 @@ test("a member with only a web page: handed over by itself, nobody asked, nothin
   silent(w);
   await asTheChain(w, before, [["r5", { base: w.WEB5 }, "admin"]]);
   w.r.host.advance((10 * DAY + 60) * 1000);
+  signIn(w.r.host);
   for (const [n, c] of Object.entries(w.stations)) {
     const was = await hello(c, "r5", w.WEB5, "admin");
     assert.equal(was.in, false, `out at its exp at ${n}`);
@@ -415,6 +417,7 @@ test("a member with only a web page, moved by itself, the page run out: their fi
   assert.deepEqual(await movedAt(w), [w.gMe, w.gMe], "moved by itself");
   silent(w);
   w.r.host.advance((10 * DAY + 60) * 1000);
+  signIn(w.r.host);
   for (const c of Object.values(w.stations)) assert.equal((await hello(c, "r5", w.WEB5, "admin")).left?.apps, false, "run out, nobody to approve it there");
   const r5 = new Log("r5");
   for (const c of Object.values(w.stations)) await c.bring(r5, false, "ws");
@@ -449,6 +452,7 @@ test("another owner's device: not before 14 days from the genesis, then by itsel
   await w.run(read(w.inner, "ws"));
   assert.deepEqual(await movedAt(w), [null, null], "nothing before 14 days");
   w.r.host.advance((DAY + 60) * 1000);
+  signIn(w.r.host);
   assert.deepEqual(handOverState(w.inner, "ws"), { moving: true });
   await w.run(read(w.inner, "ws"));
   await w.run(read(w.inner, "ws"));
@@ -590,17 +594,17 @@ test("words: a station waited for, by its overview: updatable and newer, an owne
   assert.equal(line()?.canUpdate, undefined, "offline: no press, as its page shows its software only online");
 });
 
-test("words: a handover's moved pending is one row, 完成安全模式的升级", async () => {
+test("words: a handover's moved commits via Cloud CAS with zero pending rows even when stations are silent", async () => {
   const w = await setUp({ early: true });
   w.st.silent = true;
   const out = await w.hand();
-  assert.ok((out.ok as { pending?: unknown } | null)?.pending, JSON.stringify(out.ok));
-  const rows = lockView(w.inner, "ws").pending as { text: string }[];
-  assert.equal(rows.length, 1, JSON.stringify(rows));
-  assert.match(rows[0]!.text, /^完成安全模式的升级：已记下，等 .+ 上线后生效$/);
+  assert.equal(out.error, undefined, out.error?.message);
+  assert.equal(out.ok, null);
+  assert.deepEqual(lockView(w.inner, "ws").pending, []);
+  assert.equal(held(w.inner, "ws")!.entries.at(-1)?.kind, "moved");
 });
 
-test("words: moved and turned off by the root's person: the page offers turning it on again, which asks and is pending in its own words", async () => {
+test("words: moved and turned off by the root's person: the page offers turning it on again, which asks and commits via Cloud CAS", async () => {
   const w = await setUp({ early: true });
   assert.equal((await w.hand()).error, undefined);
   await w.run(read(w.inner, "ws"));
@@ -619,8 +623,8 @@ test("words: moved and turned off by the root's person: the page offers turning 
   const on = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.open", { workspace: "ws" }), catch: (e) => e as CoreError }));
   assert.equal(on.error, undefined, on.error?.message);
   assert.equal(w.r.host.secureAsked.at(-1)?.reason, "重新开启安全模式");
-  const rows = (lockView(w.inner, "ws").pending as { text: string }[]).map((x) => x.text);
-  assert.ok(rows.some((x) => /^重新开启安全模式：已记下，等 .+ 上线后生效$/.test(x)), JSON.stringify(rows));
+  assert.deepEqual(lockView(w.inner, "ws").pending, []);
+  assert.equal(inForceOf(w.inner, "ws").said, "on");
 });
 
 // This device let in by its person's own lock, which does not say the signer it keeps (one from before signers were

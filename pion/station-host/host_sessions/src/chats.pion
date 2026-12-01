@@ -60,6 +60,7 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {
   if caller == Some(key) { return Err(reject("archive another chat, not your own")) }
+  if owner.rooms.held(key) { return Err(reject("workspace maintenance in progress")) }
   let target = base_codec::json_str(key)
   let src = match caller { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
   let row = match db.first("SELECT archived_by FROM sessions s WHERE key=?1 AND (?2 IS NULL OR EXISTS (SELECT 1 FROM sessions c WHERE c.key=?2 AND c.ws IS s.ws))",[target,src])? { Some(r) => r; None => return Err(reject("unknown chat")) }

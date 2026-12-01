@@ -128,8 +128,8 @@ pub struct FootprintAsk {
   pub max_duration_ms : Int
 }
 
-pub struct WorkspaceWatch { data : String }
-pub fn WorkspaceWatch::new(data : String) -> WorkspaceWatch { WorkspaceWatch::{data:data} }
+pub struct WorkspaceWatch { data : String; gate : Mutex[Bool] }
+pub fn WorkspaceWatch::new(data : String) -> WorkspaceWatch { WorkspaceWatch::{data:data,gate:Mutex::new(false)} }
 
 fn read_limits(w : World, file : String) -> Result[Array[(String,base_codec::Json)],String] {
   if !fs_exists(w,file) { return Ok([]) }
@@ -160,6 +160,13 @@ pub fn WorkspaceWatch::consider(self : WorkspaceWatch, w : World, session : Stri
     if limit.over && now - limit.told.unwrap_or(0L) < 3600000L { return Ok(()) }
     notify(session,workspace,size,limit.bytes,complete)?
   }
+  let _ = self.gate.lock()
+  let result = self.record_measurement(w,file,dir,previous,limit,over,now)
+  self.gate.unlock()
+  result
+}
+
+fn WorkspaceWatch::record_measurement(self : WorkspaceWatch,w : World,file : String,dir : String,previous : Option[base_codec::Json],limit : WorkspaceLimit,over : Bool,now : Int64) -> Result[Unit,String] {
   let current = read_limits(w,file)?
   if base_codec::json_stringify(base_codec::json_obj_get(current,"local").unwrap_or(base_codec::json_null())) != base_codec::json_stringify(previous.unwrap_or(base_codec::json_null())) { return Ok(()) }
   base_codec::json_obj_set(current,"local",WorkspaceLimit::{bytes:limit.bytes,over:over,told:if over { Some(now) } else { None }}.to_json_value())

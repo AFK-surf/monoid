@@ -125,6 +125,8 @@ export class AccountDb {
   readonly #bursts: Queue.Queue<void>;
   readonly #writer: Fiber.Fiber<never, never>;
   #waiting: Deferred.Deferred<void>[] = [];
+  /// Callers requiring a durable SQLite commit (fail if COMMIT + precious retry rolled back or `#unwritten` remains).
+  #durableWaiting: Deferred.Deferred<void, SqlError>[] = [];
   readonly #cache = new Cache(4096);
   readonly #lists = new Map<string, Collection>();
   readonly #docs: DocsStore;
@@ -412,6 +414,7 @@ export class AccountDb {
     this.#noTx = false;
     const failed = this.#failed;
     this.#failed = null;
+    let durableErr: SqlError | null = null;
     try {
       if (failed) throw failed;
       // What could not be written before goes first.
@@ -451,26 +454,35 @@ export class AccountDb {
           this.sql.exec("BEGIN IMMEDIATE");
           for (const [sql, params] of again) this.sql.run(sql, params);
           this.sql.exec("COMMIT");
-        } catch {
+        } catch (e2) {
           try {
             this.sql.exec("ROLLBACK");
           } catch {
             // Rolled back already.
           }
           this.#unwritten = again;
+          durableErr = sqlError(e2);
         }
+      } else {
+        durableErr = error;
       }
       this.#said(error);
     }
     this.#logs.invalidateUsed();
     this.onCommit(changes);
-    this.#settled();
+    this.#settled(durableErr);
   }
 
-  #settled(): void {
+  #settled(durableErr: SqlError | null = null): void {
     const waiting = this.#waiting;
     this.#waiting = [];
     for (const d of waiting) Deferred.doneUnsafe(d, Effect.void);
+    const durable = this.#durableWaiting;
+    this.#durableWaiting = [];
+    const failErr = durableErr ?? (this.#unwritten.length > 0 ? new SqlError("database commit failed", "other") : null);
+    for (const d of durable) {
+      Deferred.doneUnsafe(d, failErr === null ? Effect.void : Effect.fail(failErr));
+    }
   }
 
   /// Resolves once what was written so far is committed.
@@ -480,6 +492,21 @@ export class AccountDb {
       this.#hurry();
       return Effect.flatMap(Deferred.make<void>(), (d) => {
         this.#waiting.push(d);
+        return Deferred.await(d);
+      });
+    });
+  }
+
+  /// Resolves ONLY once pending precious writes are durably committed to SQLite; fails with `SqlError` if the commit
+  /// rolled back and could not be persisted (e.g. disk full).
+  get writtenDurable(): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      if (!this.#inTx) {
+        return this.#unwritten.length > 0 ? Effect.fail(new SqlError("database has uncommitted writes", "other")) : Effect.void;
+      }
+      this.#hurry();
+      return Effect.flatMap(Deferred.make<void, SqlError>(), (d) => {
+        this.#durableWaiting.push(d);
         return Deferred.await(d);
       });
     });
