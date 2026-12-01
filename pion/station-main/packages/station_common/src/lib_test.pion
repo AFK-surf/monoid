@@ -117,4 +117,19 @@ test "JSON integers out of Int64's range or not finite are refused, not wrapped"
   check(json_int64_field(odd, "nan") is None && json_int64_field(odd, "inf") is None, "NaN, Infinity")
   check(json_int64_field(odd, "ninf") is None && json_int64_field(odd, "big") is None, "-Infinity, 2^63")
   check(json_int64_field(odd, "made") == Some(42L), "a number built without source text")
+  check(json_strict_int64_field(j, "max") == Some(9223372036854775807L), "strict INT64_MAX")
+  check(json_strict_int64_field(j, "min") == Some(-9223372036854775807L - 1L), "strict INT64_MIN")
+  check(json_strict_int64_field(j, "over") is None && json_strict_int64_field(j, "under") is None, "strict overflow")
+  check(json_strict_int64_field(j, "e3") == Some(1000L), "strict exact double 1e3")
+  check(json_strict_int64_field(j, "neg_frac") is None, "strict rejects fractional float")
+  check(json_strict_int64_field(odd, "nan") is None && json_strict_int64_field(odd, "inf") is None, "strict NaN/Inf")
+  check(json_strict_int64_field(odd, "made") == Some(42L), "strict exact made double")
+}
+
+test "split_by_byte splits ASCII delimiters preserving empty segments" {
+  let parts = split_by_byte("a,b,,c,", 44)
+  check(parts.length() == 5, "length")
+  check(parts[0] == "a" && parts[1] == "b" && parts[2] == "" && parts[3] == "c" && parts[4] == "", "parts")
+  let one = split_by_byte("plain", 44)
+  check(one.length() == 1 && one[0] == "plain", "no delimiter")
 }

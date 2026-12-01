@@ -2,6 +2,7 @@
 // auto-update rules (`station/src/updates/override.ts`), and `SFDELTA1` applier (`shared/delta.ts`).
 
 import "base64"
+import "station_common"
 import "base_codec"
 import "crypto"
 import "flate"
@@ -42,7 +43,7 @@ pub struct SignedRelease {
 }
 
 fn decode_b64_std(s : String) -> Result[Bytes, String] {
-  let trimmed = cli_trim(s)
+  let trimmed = station_common::trim_ascii(s)
   match base64::decode(trimmed) {
     Ok(b) => Ok(b)
     Err(_) => match base64::decode_no_pad(trimmed) {
@@ -85,7 +86,7 @@ pub fn trusted_release_keys(env : Map[String, String]) -> Map[String, String] {
         let at_end = j == extra.length()
         let is_comma = !at_end && (extra.code_unit_at(j) & 0xFF) == 44
         if at_end || is_comma {
-          let part = cli_trim(station_ops::ops_slice_str(extra, start, j))
+          let part = station_common::trim_ascii(station_ops::ops_slice_str(extra, start, j))
           if part != "" {
             match release_key_id(part) {
               Some(id) => out.set(id, part)
@@ -106,13 +107,10 @@ fn is_all_digits(s : String) -> Bool {
   if s.length() == 0 {
     return false
   }
-  let mut i = 0
-  while i < s.length() {
-    let c = s.code_unit_at(i) & 0xFF
-    if c < 48 || c > 57 {
+  for i in 0..<s.length() {
+    if !station_common::is_ascii_digit(s.code_unit_at(i) & 0xFF) {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -507,9 +505,9 @@ pub fn parse_override_json(text : String) -> Option[OverrideMeta] {
   if kind != "bundle" && kind != "overlay" {
     return None
   }
-  let base_version = match cli_json_opt_str(base_codec::json_get(raw, "baseVersion")) {
+  let base_version = match station_common::json_str_field(raw, "baseVersion") {
     Some(s) => {
-      let t = cli_trim(s)
+      let t = station_common::trim_ascii(s)
       if t != "" { Some(t) } else { None }
     }
     None => None
@@ -518,9 +516,9 @@ pub fn parse_override_json(text : String) -> Option[OverrideMeta] {
     Some(b) => Some(b)
     None => version_build(base_version)
   }
-  let base_commit = match cli_json_opt_str(base_codec::json_get(raw, "baseCommit")) {
+  let base_commit = match station_common::json_str_field(raw, "baseCommit") {
     Some(s) => {
-      let t = cli_trim(s)
+      let t = station_common::trim_ascii(s)
       if t != "" { Some(t) } else { None }
     }
     None => None
@@ -529,9 +527,9 @@ pub fn parse_override_json(text : String) -> Option[OverrideMeta] {
     Some(n) => n
     None => 0L
   }
-  let note = match cli_json_opt_str(base_codec::json_get(raw, "note")) {
+  let note = match station_common::json_str_field(raw, "note") {
     Some(s) => {
-      let t = cli_trim(s)
+      let t = station_common::trim_ascii(s)
       if t != "" { Some(t) } else { None }
     }
     None => None
@@ -594,7 +592,7 @@ fn is_hex_commit(s : String) -> Bool {
 }
 
 pub fn parse_wait_spec(spec : String) -> Result[WaitCondition, String] {
-  let s = cli_trim(spec)
+  let s = station_common::trim_ascii(spec)
   let low = cli_ascii_lower(s)
   if low.starts_with("pr:") {
     match parse_nonneg_i64(station_ops::ops_slice_str(s, 3, s.length())) {
@@ -895,7 +893,7 @@ pub fn parse_delta_header(d : Bytes) -> Result[DeltaHeader, String] {
     if p + len > d.length() {
       return Err("the delta's header is cut short")
     }
-    let path = station_ops::ops_bytes_to_str(station_ops::ops_slice_bytes(d, p, len))
+    let path = station_ops::ops_bytes_to_str(station_common::bytes_slice(d, p, p + len))
     match check_delta_path(path) {
       Ok(_) => ()
       Err(e) => return Err(e)
@@ -916,7 +914,7 @@ pub fn parse_delta_header(d : Bytes) -> Result[DeltaHeader, String] {
     Err(e) => return Err(e)
   }
   p = p + 8
-  let old_sha256 = crypto::bytes_to_hex(station_ops::ops_slice_bytes(d, p, 32))
+  let old_sha256 = crypto::bytes_to_hex(station_common::bytes_slice(d, p, p + 32))
   p = p + 32
   let deflate = match read_ranges("deflate") {
     Ok(v) => v
@@ -995,7 +993,7 @@ fn ChunkReader::next_chunk(self : ChunkReader) -> Result[Bool, String] {
   }
   let raw_len = raw_u.to_int()
   let packed_len = packed_u.to_int()
-  let packed = station_ops::ops_slice_bytes(self.d, self.at, packed_len)
+  let packed = station_common::bytes_slice(self.d, self.at, self.at + packed_len)
   let inflated = match flate::deflate_decompress_with_limit(packed, raw_len) {
     Ok(b) => b
     Err(_) => return Err("a chunk does not inflate to its raw_len")

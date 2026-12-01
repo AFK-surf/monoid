@@ -181,9 +181,7 @@ fn is_plain_integer(raw : String) -> Bool {
   true
 }
 
-/// Field `key` of object `obj` when it is a number that fits Int64: exact from its source text when that is a plain
-/// integer (beyond 2^53 too), else its `Double` truncated. Out of range or not finite: `None`.
-pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
+fn json_int64_impl(obj : base_codec::Json, key : String, strict : Bool) -> Option[Int64] {
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Num(d, raw)) =>
     if is_plain_integer(raw) {
@@ -197,12 +195,41 @@ pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
         base_codec::parse_int64_str(raw)
       }
     } else if d.is_finite() && d >= -9223372036854775808.0 && d < 9223372036854775808.0 {
-      Some(d.to_int64())
+      let n = d.to_int64()
+      if !strict || n.to_double() == d { Some(n) } else { None }
     } else {
       None
     }
     _ => None
   }
+}
+
+/// Field `key` of object `obj` when it is a number that fits Int64: exact from its source text when that is a plain
+/// integer (beyond 2^53 too), else its `Double` truncated. Out of range or not finite: `None`.
+pub fn json_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
+  json_int64_impl(obj, key, false)
+}
+
+/// Field `key` of object `obj` when it is an exact integer that fits `Int64`
+/// (rejecting non-integer floats, NaN/Inf, and out-of-range values).
+pub fn json_strict_int64_field(obj : base_codec::Json, key : String) -> Option[Int64] {
+  json_int64_impl(obj, key, true)
+}
+
+/// Split `s` on every occurrence of single-byte delimiter `delim` (ASCII `0..=127`).
+pub fn split_by_byte(s : String, delim : Int) -> Array[String] {
+  let raw = s.to_bytes()
+  let out : Array[String] = []
+  let mut start = 0
+  let n = raw.length()
+  for i in 0..<n {
+    if (raw[i].to_int() & 0xFF) == delim {
+      out.push(slice_bytes_str(raw, start, i))
+      start = i + 1
+    }
+  }
+  out.push(slice_bytes_str(raw, start, n))
+  out
 }
 
 /// Field `key` of object `obj` when it is a number that fits `Int` (32 bits), as `json_int64_field` reads it.
