@@ -4027,3 +4027,63 @@ test("multi-workspace screen isolation: GET /screens, /screens/:id/*, answerScre
     rmSync(handoverDir, { recursive: true, force: true });
   }
 });
+
+test("same physical device switching mesh endpoints (same lockId, new viewer.device) keeps driving on seamless reopen and honors watchOnly hold", async () => {
+  const hub = new ScreenHub();
+  hub.add(new FakeSource());
+  const ask = { maxWidth: 1920, maxHeight: 1080, codecs: ["h264"], control: true };
+  const relayA = { ...member, device: "endpoint-relay-a", lockId: "base-device-1" };
+  const relayB = { ...member, device: "endpoint-relay-b", lockId: "base-device-1" };
+  const otherPhysical = { ...member, device: "endpoint-other-phone", lockId: "base-device-2" };
+
+  // Seamless link replacement: new stream opens on relay B while old stream on relay A is still open, without taken: true.
+  const first = await open(hub, relayA, ask);
+  await settle();
+  assert.deepEqual(hub.people("fake").views.map((v) => [v.device, v.control]), [["base-device-1", true]]);
+
+  const replaced = await open(hub, relayB, ask);
+  await settle();
+  assert.deepEqual(hub.people("fake").views.map((v) => [v.device, v.control]), [
+    ["base-device-1", true],
+    ["base-device-1", true],
+  ]);
+
+  // Closing the old stream leaves the replacement stream driving.
+  await first.stream.finish();
+  await first.served;
+  assert.deepEqual(hub.people("fake").views.map((v) => [v.device, v.control]), [["base-device-1", true]]);
+
+  // Another physical device of the same user (different lockId) still cannot steal control without taken: true.
+  const secondDevice = await open(hub, otherPhysical, ask);
+  await settle();
+  assert.deepEqual(hub.people("fake").views.map((v) => [v.device, v.control]), [
+    ["base-device-1", true],
+    ["base-device-2", false],
+  ]);
+  await secondDevice.stream.finish();
+  await secondDevice.served;
+
+  // Watch-only hold set on relay B still applies if the same physical device reopens on relay A without taken: true.
+  const activeView = hub.people("fake").views[0]!;
+  hub.watchOnly("fake", activeView.id);
+  await settle();
+  assert.equal(hub.people("fake").views[0]!.control, false);
+
+  const reopenHeld = await open(hub, relayA, ask);
+  await settle();
+  assert.equal(hub.people("fake").views.at(-1)!.control, false);
+
+  // Explicitly taking control on relay A clears the hold and drives again.
+  const takenBack = await open(hub, relayA, { ...ask, taken: true });
+  await settle();
+  assert.equal(hub.people("fake").views.at(-1)!.control, true);
+
+  // Another physical device taking control with taken: true demotes the first device.
+  const takeover = await open(hub, otherPhysical, { ...ask, taken: true });
+  await settle();
+  assert.equal(hub.people("fake").views.find((v) => v.device === "base-device-2")!.control, true);
+  assert.ok(hub.people("fake").views.filter((v) => v.device === "base-device-1").every((v) => !v.control));
+
+  for (const v of [replaced, reopenHeld, takenBack, takeover]) await v.stream.finish();
+  for (const v of [replaced, reopenHeld, takenBack, takeover]) await v.served;
+});

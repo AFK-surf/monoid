@@ -100,6 +100,11 @@ export class Browsers {
     return this.#farview?.activeFor(session) ? this.#farview : null;
   }
 
+  /// Whether `session`'s chat uses Farview rather than Chrome.
+  isFarview(session: string): boolean {
+    return this.#fv(session) !== null;
+  }
+
   /// Hears each sign-in taken out of a chat's context, with its cookies as they were.
   onTakenOut(f: TakenOut) {
     this.#takenOut = f;
