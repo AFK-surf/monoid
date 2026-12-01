@@ -2,9 +2,10 @@
 // differ in (how the machine reads: sysctl and vm_stat, or /proc; the keychain and QuickLook) is said here too.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { arch, endianness, release, type as osType, userInfo } from "node:os";
+import { arch, endianness, release, tmpdir, type as osType, userInfo } from "node:os";
 import { basename, delimiter, join } from "node:path";
-import { access, chmod, copyFile, lstat, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { type Socket, createServer } from "node:net";
+import { access, chmod, copyFile, lstat, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
@@ -614,6 +615,52 @@ export const unix: Platform = {
       throw error;
     }
     return path;
+  },
+  async sshAgentEndpoint() {
+    const dir = await mkdtemp(join(tmpdir(), "sf-ssh-"));
+    return { path: join(dir, "agent.sock"), cleanup: () => rm(dir, { recursive: true, force: true }) };
+  },
+  listenSshAgent(path, onMessage) {
+    const sockets = new Set<Socket>();
+    let closed = false;
+    const server = createServer((socket: Socket) => {
+      if (closed) return void socket.destroy();
+      sockets.add(socket);
+      socket.on("close", () => sockets.delete(socket));
+      let held = Buffer.alloc(0);
+      socket.on("data", (chunk: Buffer) => {
+        if (closed) return void socket.destroy();
+        held = Buffer.concat([held, chunk]);
+        while (held.length >= 4) {
+          const n = held.readUInt32BE(0);
+          if (n > 256 * 1024) return void socket.destroy();
+          if (held.length < 4 + n) break;
+          const reply = onMessage(held.subarray(4, 4 + n));
+          held = held.subarray(4 + n);
+          const hdr = Buffer.alloc(4);
+          hdr.writeUInt32BE(reply.length, 0);
+          socket.write(Buffer.concat([hdr, reply]));
+        }
+      });
+      socket.on("error", () => socket.destroy());
+    });
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, () => {
+        server.off("error", reject);
+        resolve({
+          close() {
+            closed = true;
+            server.close();
+            for (const s of sockets) s.destroy();
+            sockets.clear();
+          },
+        });
+      });
+    });
+  },
+  async sshCommandSetup(env, command) {
+    return { env, command };
   },
 
   signalGroup(pgid, signal) {
