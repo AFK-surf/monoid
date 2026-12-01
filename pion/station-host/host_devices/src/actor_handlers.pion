@@ -1,0 +1,614 @@
+import "host_runtime"
+
+fn handle_command(
+  w : World,
+  s : Scope,
+  cfg : DevicesConfig,
+  store : DevicesStore,
+  actor_token : host_runtime::CancelToken,
+  phones : Map[String, ActivePhone],
+  retired_phones : Array[ActivePhone],
+  doors : Map[String, ActiveDoor],
+  sends : Map[String, ActiveSend],
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  seq : Int64,
+  cmd : DeviceCommand,
+) -> Unit {
+  let now_ms = clock_now_ms(w)
+  let now_secs = now_ms / 1000L
+  match cmd {
+    DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, reply) => {
+      let parsed = match read_ndjson_line(w, conn_fd, actor_token, 16384, 5000) {
+        Ok(pair) => pair
+        Err(e) => {
+          tcp_close(w, conn_fd)
+          let _ = reply.send(Err(e))
+          return
+        }
+      }
+      let (head_line, saw_fin) = parsed
+      let ask = match AdbShareAsk::from_json(head_line) {
+        Ok(a) => a
+        Err(e) => {
+          tcp_close(w, conn_fd)
+          let _ = reply.send(Err("invalid adb ask: " + e))
+          return
+        }
+      }
+      let is_share = match ask.op {
+        AdbOp::Share => true
+        _ => false
+      }
+      match phones.get(phone_key) {
+        Some(old) => {
+          host_runtime::cancel(old.token)
+          old.state_wake.stop()
+          retired_phones.push(old)
+        }
+        None => ()
+      }
+      let state_wake : host_runtime::Mailbox[Int] = match host_runtime::Mailbox::new(64) {
+        Ok(b) => b
+        Err(e) => {
+          tcp_close(w, conn_fd)
+          let _ = reply.send(Err(e))
+          return
+        }
+      }
+      let state_queue : Mutex[Array[String]] = Mutex::new([])
+      let share_token = host_runtime::CancelToken::new()
+      let alive = AtomicInt::new(1)
+      let serial = "127.0.0.1:" + (37000 + (seq.to_int() % 1000)).to_string()
+      let initial_state = AdbStateEvent::{ serial: serial, adb: "connected", message: "", screens: None }
+      let initial_json = initial_state.to_json()
+      let entry = ActivePhone::{
+        key: phone_key,
+        owner_email: owner_email,
+        owner_name: owner_name,
+        device_name: ask.device.unwrap_or("android"),
+        android: ask.android.unwrap_or(""),
+        serial: serial,
+        state: initial_state,
+        state_wake: state_wake,
+        state_queue: state_queue,
+        token: share_token,
+        alive: alive,
+      }
+      phones.set(phone_key, entry)
+      let spawn_init_json = own_str(initial_json)
+      let online_ch : Channel[Bool] = Channel::new(1)
+      spawn(s, fn() -> Unit {
+        run_phone_share_connection(
+          w,
+          conn_fd,
+          is_share,
+          saw_fin,
+          spawn_init_json,
+          state_wake,
+          state_queue,
+          share_token,
+          online_ch,
+          alive,
+        )
+      })
+      if online_ch.recv() == Some(true) {
+        let _ = reply.send(Ok(own_str(serial)))
+      } else {
+        retired_phones.push(entry)
+        let _ = phones.remove(phone_key)
+        let _ = reply.send(Err("phone share closed before coming online"))
+      }
+    }
+    DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
+      match phones.get(phone_key) {
+        None => { let _ = reply.send(Err("phone not online: " + phone_key)) }
+        Some(ph) => {
+          if ph.alive.load() == 0 {
+            retired_phones.push(ph)
+            let _ = phones.remove(phone_key)
+            let _ = reply.send(Err("phone not online: " + phone_key))
+            return
+          }
+          let ev = AdbStateEvent::{ serial: ph.serial, adb: adb_state, message: message, screens: None }
+          ph.state = ev
+          let q = ph.state_queue.lock()
+          q.push(own_str(ev.to_json()))
+          ph.state_queue.unlock()
+          if ph.state_wake.send(1) {
+            let _ = reply.send(Ok(()))
+          } else {
+            let _ = reply.send(Err("phone share closed"))
+          }
+        }
+      }
+    }
+    DeviceCommand::UnsharePhone(phone_key, reply) => {
+      match phones.get(phone_key) {
+        None => { let _ = reply.send(Err("phone not found")) }
+        Some(ph) => {
+          ph.alive.store(0)
+          host_runtime::cancel(ph.token)
+          ph.state_wake.stop()
+          retired_phones.push(ph)
+          let _ = phones.remove(phone_key)
+          let _ = reply.send(Ok(()))
+        }
+      }
+    }
+    DeviceCommand::ListPhonesJson(reply) => {
+      let sb = StringBuilder()
+      sb.write_string("[")
+      let mut idx = 0
+      let dead : Array[String] = []
+      for k in phones.keys() {
+        match phones.get(k) {
+          Some(ph) => {
+            if ph.alive.load() == 0 {
+              retired_phones.push(ph)
+              dead.push(k)
+              continue
+            }
+            if idx > 0 { sb.write_string(",") }
+            let item = AdbListedPhone::{
+              serial: ph.serial,
+              device: ph.device_name,
+              android: ph.android,
+              owner: AdbOwnerInfo::{ name: ph.owner_name, email: ph.owner_email },
+              adb: ph.state.adb,
+              message: ph.state.message,
+            }
+            sb.write_string(item.to_json())
+            idx = idx + 1
+          }
+          None => ()
+        }
+      }
+      for k in dead { let _ = phones.remove(k) }
+      sb.write_string("]")
+      let _ = reply.send(sb.to_string())
+    }
+    DeviceCommand::AskPhoneGrant(req, reply) => {
+      match store.create_phone_request(req) {
+        Ok(_) => { let _ = reply.send(Ok(req)) }
+        Err(e) => { let _ = reply.send(Err(e)) }
+      }
+    }
+    DeviceCommand::DecidePhoneGrant(dec, reply) => {
+      handle_decide_phone_grant(store, now_ms, now_secs, dec, reply)
+    }
+    DeviceCommand::RevokePhoneGrant(id, email, workspace, reply) => {
+      handle_revoke_phone_grant(store, doors, now_secs, id, email, workspace, reply)
+    }
+    DeviceCommand::OpenGrantDoor(grant_id, expected_workspace, backend_port, runners_csv, reply) => {
+      match doors.get(grant_id) {
+        Some(existing) => {
+          let _ = reply.send(Ok(existing.port))
+          return
+        }
+        None => ()
+      }
+      let listen_fd = tcp_listen(w, "127.0.0.1", 0)
+      if listen_fd < 0 {
+        let _ = reply.send(Err("cannot bind local grant door"))
+        return
+      }
+      let port = tcp_local_port(w, listen_fd)
+      let door_token = host_runtime::CancelToken::new()
+      doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, token: door_token })
+      let db_path = own_str(cfg.db_path)
+      let home_ws = own_str(cfg.home_workspace)
+      let self_pid = cfg.self_pid
+      let spawn_grant_id = own_str(grant_id)
+      let spawn_ws = own_str(expected_workspace)
+      let spawn_runners = own_str(runners_csv)
+      spawn(s, fn() -> Unit {
+        run_grant_door_loop(w, listen_fd, spawn_grant_id, spawn_ws, backend_port, db_path, home_ws, self_pid, spawn_runners, door_token)
+      })
+      let _ = reply.send(Ok(port))
+    }
+    DeviceCommand::StartPhoneSend(req, peer_fd, timeout_ms, reply) => {
+      let tid = "send_" + seq.to_string()
+      let send_tok = host_runtime::CancelToken::new()
+      let alive = AtomicInt::new(1)
+      let done : Channel[Result[PhoneSendProgress, String]] = Channel::new(1)
+      sends.set(tid, ActiveSend::{ token: send_tok, alive: alive })
+      let spawn_tid = own_str(tid)
+      let local_path = own_str(req.file_path)
+      let local_chunk = req.chunk_size
+      spawn(s, fn() -> Unit {
+        let res = stream_file_to_fd(w, send_tok, spawn_tid, local_path, peer_fd, local_chunk, timeout_ms)
+        alive.store(0)
+        let _ = done.send(res)
+      })
+      let _ = reply.send(Ok((own_str(tid), done)))
+    }
+    DeviceCommand::CancelPhoneSend(tid, reply) => {
+      match sends.get(tid) {
+        Some(st) => {
+          host_runtime::cancel(st.token)
+          let _ = sends.remove(tid)
+          let _ = reply.send(Ok(()))
+        }
+        None => { let _ = reply.send(Ok(())) }
+      }
+    }
+    DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply) => {
+      rigs.set(rig_id, RigState::new(rig_id, workspace, owner, person, mode, held))
+      let _ = reply.send(Ok(()))
+    }
+    DeviceCommand::AttachRigDevice(rig_id, spec, target_port, reply) => {
+      match rigs.get(rig_id) {
+        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
+        Some(rig) => {
+          rig.attach_device(spec, target_port)
+          let _ = reply.send(Ok(()))
+        }
+      }
+    }
+    DeviceCommand::SetRigHeld(rig_id, held, reply) => {
+      match rigs.get(rig_id) {
+        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
+        Some(rig) => {
+          rig.held = held
+          rig.rev = rig.rev + 1L
+          let _ = reply.send(Ok(()))
+        }
+      }
+    }
+    DeviceCommand::ReloadRigGrants(rig_id, reply) => {
+      match rigs.get(rig_id) {
+        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
+        Some(rig) => {
+          match store.load_live_rig_grants(rig.workspace, now_secs) {
+            Err(e) => { let _ = reply.send(Err(e)) }
+            Ok(_) => {
+              rig.held = false
+              rig.rev = rig.rev + 1L
+              let _ = reply.send(Ok(()))
+            }
+          }
+        }
+      }
+    }
+    DeviceCommand::GetRigs(workspace, reply) => {
+      let list : Array[RigSummary] = []
+      for k in rigs.keys() {
+        match rigs.get(k) {
+          Some(rig) => {
+            if rig.workspace == workspace {
+              match build_rig_summary(store, rig, now_secs) {
+                Ok(sum) => list.push(sum)
+                Err(e) => {
+                  let _ = reply.send(Err(e))
+                  return
+                }
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      let resp = RigsListResponse::{ rigs: list }
+      let _ = reply.send(Ok(resp.to_json()))
+    }
+    DeviceCommand::AskStationUse(req, owner, reply) => {
+      let rec = StationUseRecord::{
+        id: "rigreq_" + seq.to_string(),
+        workspace: req.workspace,
+        station: req.station,
+        session: req.session,
+        rig_id: req.rig_id,
+        device_id: req.device_id,
+        reason: req.reason,
+        status: GrantStatus::Pending,
+        at: now_secs,
+        exp: Some(now_secs + req.timeout_secs),
+        why: None,
+      }
+      match store.create_rig_request(rec, owner) {
+        Ok(_) => { let _ = reply.send(Ok(rec)) }
+        Err(e) => { let _ = reply.send(Err(e)) }
+      }
+    }
+    DeviceCommand::DecideStationUse(dec, owner, reply) => {
+      handle_decide_station_use(store, now_ms, now_secs, dec, owner, reply)
+    }
+    DeviceCommand::RevokeStationUse(request_id, workspace, owner, reply) => {
+      handle_revoke_station_use(store, rig_tunnels, request_id, workspace, owner, reply)
+    }
+    DeviceCommand::OpenRigTunnel(workspace, rig_id, station, session, device_id, client_fd, timeout_ms, reply) => {
+      let rig = match rigs.get(rig_id) {
+        Some(r) => r
+        None => {
+          tcp_close(w, client_fd)
+          let _ = reply.send(Err(RigTunnelError::{ status: 404, message: "unknown rig" }))
+          return
+        }
+      }
+      let target_port = match rig_check_device_access(store, rig, workspace, station, session, device_id, now_secs) {
+        Ok(p) => p
+        Err(e) => {
+          tcp_close(w, client_fd)
+          let _ = reply.send(Err(e))
+          return
+        }
+      }
+      let tun_token = host_runtime::CancelToken::new()
+      let alive = AtomicInt::new(1)
+      let tid = seq
+      rig_tunnels.set(tid, ActiveRigTunnel::{
+        tunnel_id: tid,
+        workspace: workspace,
+        rig_id: rig_id,
+        device_id: device_id,
+        station: station,
+        session: session,
+        token: tun_token,
+        alive: alive,
+      })
+      let _ = reply.send(Ok(tid))
+      spawn(s, fn() -> Unit {
+        let _ = run_rig_device_tunnel(w, client_fd, target_port, tun_token, timeout_ms)
+        alive.store(0)
+      })
+    }
+    DeviceCommand::PostMode(req, reply) => {
+      for k in rigs.keys() {
+        match rigs.get(k) {
+          Some(rig) => {
+            if rig.workspace == req.workspace {
+              rig.mode = req.mode
+              rig.rev = rig.rev + 1L
+            }
+          }
+          None => ()
+        }
+      }
+      let cut_ids : Array[Int64] = []
+      let dead_ids : Array[Int64] = []
+      for tid in rig_tunnels.keys() {
+        match rig_tunnels.get(tid) {
+          Some(t) => {
+            if t.alive.load() == 0 {
+              dead_ids.push(tid)
+            } else if t.workspace == req.workspace {
+              host_runtime::cancel(t.token)
+              cut_ids.push(tid)
+            }
+          }
+          None => ()
+        }
+      }
+      for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+      for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+      let resp = ModeSwitchResponse::{
+        workspace: req.workspace,
+        mode: req.mode,
+        tunnels_cut: cut_ids.length(),
+      }
+      let _ = reply.send(Ok(resp.to_json()))
+    }
+  }
+}
+
+fn handle_decide_phone_grant(
+  store : DevicesStore,
+  now_ms : Int64,
+  now_secs : Int64,
+  dec : PhoneDecideRequest,
+  reply : Channel[Result[PhoneRequestRecord, String]],
+) -> Unit {
+  let existing = match store.get_phone_request(dec.request_id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  let ws = match store.session_workspace(existing.session) {
+    Ok(Some(v)) => v
+    Ok(None) => { let _ = reply.send(Err("no such session")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  if ws != dec.workspace {
+    let _ = reply.send(Err("cross-workspace decision denied"))
+    return
+  }
+  if existing.owner != dec.email {
+    let _ = reply.send(Err("only the owner may decide this request"))
+    return
+  }
+  let updated = match dec.grant_scope {
+    None => PhoneRequestRecord::{
+      id: existing.id,
+      session: existing.session,
+      chat: existing.chat,
+      owner: existing.owner,
+      reason: existing.reason,
+      at: existing.at,
+      status: GrantStatus::Denied,
+      grant_scope: None,
+      exp: None,
+      thread: existing.thread,
+      card_ts: existing.card_ts,
+      why: Some("denied"),
+      last_used_at: None,
+      link: existing.link,
+      told_link: existing.told_link,
+    }
+    Some(sc) => PhoneRequestRecord::{
+      id: existing.id,
+      session: existing.session,
+      chat: existing.chat,
+      owner: existing.owner,
+      reason: existing.reason,
+      at: existing.at,
+      status: GrantStatus::Granted,
+      grant_scope: Some(sc),
+      exp: Some(now_secs + grant_scope_max_secs(sc)),
+      thread: existing.thread,
+      card_ts: existing.card_ts,
+      why: None,
+      last_used_at: Some(now_ms),
+      link: existing.link,
+      told_link: existing.told_link,
+    }
+  }
+  let card = match (dec.thread, dec.card_n) {
+    (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.email, at: now_ms })
+    _ => None
+  }
+  match store.decide_phone_request_atomic(updated, card) {
+    Ok(_) => { let _ = reply.send(Ok(updated)) }
+    Err(e) => { let _ = reply.send(Err(e)) }
+  }
+}
+
+fn handle_revoke_phone_grant(
+  store : DevicesStore,
+  doors : Map[String, ActiveDoor],
+  now_secs : Int64,
+  id : String,
+  email : String,
+  workspace : String,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  let existing = match store.get_phone_request(id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  let ws = match store.session_workspace(existing.session) {
+    Ok(Some(v)) => v
+    Ok(None) => { let _ = reply.send(Err("no such session")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  if ws != workspace {
+    let _ = reply.send(Err("cross-workspace revoke denied"))
+    return
+  }
+  if existing.owner != email {
+    let _ = reply.send(Err("only its owner takes a grant back"))
+    return
+  }
+  let ended = PhoneRequestRecord::{
+    id: existing.id,
+    session: existing.session,
+    chat: existing.chat,
+    owner: existing.owner,
+    reason: existing.reason,
+    at: existing.at,
+    status: GrantStatus::Ended,
+    grant_scope: existing.grant_scope,
+    exp: existing.exp,
+    thread: existing.thread,
+    card_ts: existing.card_ts,
+    why: Some("revoked"),
+    last_used_at: None,
+    link: existing.link,
+    told_link: existing.told_link,
+  }
+  match store.revoke_phone_request_atomic(ended, existing.exp.unwrap_or(now_secs), None) {
+    Err(e) => { let _ = reply.send(Err(e)) }
+    Ok(_) => {
+      match doors.get(id) {
+        Some(door) => {
+          host_runtime::cancel(door.token)
+          let _ = doors.remove(id)
+        }
+        None => ()
+      }
+      let _ = reply.send(Ok(()))
+    }
+  }
+}
+
+fn handle_decide_station_use(
+  store : DevicesStore,
+  now_ms : Int64,
+  now_secs : Int64,
+  dec : StationUseDecision,
+  owner : String,
+  reply : Channel[Result[StationUseRecord, String]],
+) -> Unit {
+  let existing = match store.get_rig_request(dec.request_id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  if existing.workspace != dec.workspace {
+    let _ = reply.send(Err("cross-workspace station_use decision denied"))
+    return
+  }
+  let updated = StationUseRecord::{
+    id: existing.id,
+    workspace: existing.workspace,
+    station: existing.station,
+    session: existing.session,
+    rig_id: existing.rig_id,
+    device_id: existing.device_id,
+    reason: existing.reason,
+    status: if dec.approve { GrantStatus::Granted } else { GrantStatus::Denied },
+    at: existing.at,
+    exp: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
+    why: if dec.approve { None } else { Some("denied") },
+  }
+  let card = match (dec.thread, dec.card_n) {
+    (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.viewer, at: now_ms })
+    _ => None
+  }
+  match store.decide_rig_request_atomic(updated, owner, card) {
+    Ok(_) => { let _ = reply.send(Ok(updated)) }
+    Err(e) => { let _ = reply.send(Err(e)) }
+  }
+}
+
+fn handle_revoke_station_use(
+  store : DevicesStore,
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  request_id : String,
+  workspace : String,
+  owner : String,
+  reply : Channel[Result[Int, String]],
+) -> Unit {
+  let existing = match store.get_rig_request(request_id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  if existing.workspace != workspace {
+    let _ = reply.send(Err("cross-workspace revoke denied"))
+    return
+  }
+  let ended = StationUseRecord::{
+    id: existing.id,
+    workspace: existing.workspace,
+    station: existing.station,
+    session: existing.session,
+    rig_id: existing.rig_id,
+    device_id: existing.device_id,
+    reason: existing.reason,
+    status: GrantStatus::Ended,
+    at: existing.at,
+    exp: existing.exp,
+    why: Some("revoked"),
+  }
+  match store.decide_rig_request_atomic(ended, owner, None) {
+    Err(e) => { let _ = reply.send(Err(e)) }
+    Ok(_) => {
+      let cut_ids : Array[Int64] = []
+      for tid in rig_tunnels.keys() {
+        match rig_tunnels.get(tid) {
+          Some(t) => {
+            if t.workspace == workspace && t.station == existing.station && t.session == existing.session {
+              host_runtime::cancel(t.token)
+              cut_ids.push(tid)
+            }
+          }
+          None => ()
+        }
+      }
+      for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+      let _ = reply.send(Ok(cut_ids.length()))
+    }
+  }
+}

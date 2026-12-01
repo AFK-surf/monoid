@@ -1,0 +1,419 @@
+import "host_runtime"
+import "net"
+
+pub struct DevicesConfig {
+  pub db_path : String
+  pub home_workspace : String
+  pub self_pid : Int
+}
+
+struct ActivePhone {
+  key : String
+  owner_email : String
+  owner_name : String
+  device_name : String
+  android : String
+  serial : String
+  mut state : AdbStateEvent
+  state_wake : host_runtime::Mailbox[Int]
+  state_queue : Mutex[Array[String]]
+  token : host_runtime::CancelToken
+  alive : AtomicInt
+}
+
+struct ActiveDoor {
+  grant_id : String
+  port : Int
+  token : host_runtime::CancelToken
+}
+
+struct ActiveSend {
+  token : host_runtime::CancelToken
+  alive : AtomicInt
+}
+
+enum DeviceCommand {
+  // ADB / Phone
+  SharePhone(Int, String, String, String, Channel[Result[String, String]])
+  PushPhoneState(String, String, String, Channel[Result[Unit, String]])
+  UnsharePhone(String, Channel[Result[Unit, String]])
+  ListPhonesJson(Channel[String])
+
+  // Phone grants & doors
+  AskPhoneGrant(PhoneRequestRecord, Channel[Result[PhoneRequestRecord, String]])
+  DecidePhoneGrant(PhoneDecideRequest, Channel[Result[PhoneRequestRecord, String]])
+  RevokePhoneGrant(String, String, String, Channel[Result[Unit, String]])
+  OpenGrantDoor(String, String, Int, String, Channel[Result[Int, String]])
+
+  // Async streaming phone_send (never blocks actor loop)
+  StartPhoneSend(PhoneSendRequest, Int, Int, Channel[Result[(String, Channel[Result[PhoneSendProgress, String]]), String]])
+  CancelPhoneSend(String, Channel[Result[Unit, String]])
+
+  // Rig management, GET /rigs, station_use, POST /mode, tunnels
+  RegisterRig(String, String, String, String, StationMode, Bool, Channel[Result[Unit, String]])
+  AttachRigDevice(String, RigDeviceSpec, Int, Channel[Result[Unit, String]])
+  SetRigHeld(String, Bool, Channel[Result[Unit, String]])
+  ReloadRigGrants(String, Channel[Result[Unit, String]])
+  GetRigs(String, Channel[Result[String, String]])
+  AskStationUse(StationUseRequest, String, Channel[Result[StationUseRecord, String]])
+  DecideStationUse(StationUseDecision, String, Channel[Result[StationUseRecord, String]])
+  RevokeStationUse(String, String, String, Channel[Result[Int, String]])
+  OpenRigTunnel(String, String, String, String, String, Int, Int, Channel[Result[Int64, RigTunnelError]])
+  PostMode(ModeSwitchRequest, Channel[Result[String, String]])
+}
+
+// Clean public handle for `host_main` (5-10 lines to wire) and callers.
+// All state lives inside the single serial `DevicesActor` thread; callers communicate only over the typed Mailbox.
+pub struct DevicesService {
+  mailbox : host_runtime::Mailbox[DeviceCommand]
+  token : host_runtime::CancelToken
+}
+
+fn own_str(s : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string(s)
+  sb.to_string()
+}
+
+pub fn DevicesService::start(
+  w : World,
+  s : Scope,
+  cfg : DevicesConfig,
+  token : host_runtime::CancelToken,
+) -> Result[DevicesService, String] {
+  let mailbox : host_runtime::Mailbox[DeviceCommand] = host_runtime::Mailbox::new(64)?
+  let ready : Channel[Result[Unit, String]] = Channel::new(1)
+  let db_path = own_str(cfg.db_path)
+  let home_ws = own_str(cfg.home_workspace)
+  let self_pid = cfg.self_pid
+  spawn(s, fn() -> Unit {
+    let local_cfg = DevicesConfig::{ db_path: own_str(db_path), home_workspace: own_str(home_ws), self_pid: self_pid }
+    run_devices_actor(w, local_cfg, mailbox, token, ready)
+  })
+  match ready.recv() {
+    Some(Ok(_)) => Ok(DevicesService::{ mailbox: mailbox, token: token })
+    Some(Err(e)) => {
+      mailbox.stop()
+      Err(e)
+    }
+    None => {
+      mailbox.stop()
+      Err("devices actor failed to start")
+    }
+  }
+}
+
+pub fn DevicesService::stop(self : DevicesService) -> Unit {
+  host_runtime::cancel(self.token)
+  self.mailbox.stop()
+}
+
+pub fn DevicesService::release(self : DevicesService, w : World) -> Unit {
+  self.mailbox.release(w)
+}
+
+pub fn DevicesService::share_phone(
+  self : DevicesService,
+  conn_fd : Int,
+  phone_key : String,
+  owner_email : String,
+  owner_name : String,
+) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::SharePhone(conn_fd, phone_key, owner_email, owner_name, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::push_phone_state(
+  self : DevicesService,
+  phone_key : String,
+  adb_state : String,
+  message : String,
+) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::unshare_phone(self : DevicesService, phone_key : String) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::UnsharePhone(phone_key, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::list_phones_json(self : DevicesService) -> String {
+  let reply : Channel[String] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ListPhonesJson(reply)) { return "[]" }
+  reply.recv().unwrap_or("[]")
+}
+
+pub fn DevicesService::ask_phone_grant(self : DevicesService, req : PhoneRequestRecord) -> Result[PhoneRequestRecord, String] {
+  let reply : Channel[Result[PhoneRequestRecord, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::AskPhoneGrant(req, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::decide_phone_grant(self : DevicesService, req : PhoneDecideRequest) -> Result[PhoneRequestRecord, String] {
+  let reply : Channel[Result[PhoneRequestRecord, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::DecidePhoneGrant(req, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::revoke_phone_grant(self : DevicesService, id : String, email : String, workspace : String) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RevokePhoneGrant(id, email, workspace, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::open_grant_door(
+  self : DevicesService,
+  grant_id : String,
+  expected_workspace : String,
+  backend_port : Int,
+  runners : Array[Int],
+) -> Result[Int, String] {
+  let reply : Channel[Result[Int, String]] = Channel::new(1)
+  let csv = format_pid_csv(runners)
+  if !self.mailbox.send(DeviceCommand::OpenGrantDoor(grant_id, expected_workspace, backend_port, csv, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::start_phone_send(
+  self : DevicesService,
+  req : PhoneSendRequest,
+  peer_fd : Int,
+  timeout_ms : Int,
+) -> Result[(String, Channel[Result[PhoneSendProgress, String]]), String] {
+  let reply : Channel[Result[(String, Channel[Result[PhoneSendProgress, String]]), String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::StartPhoneSend(req, peer_fd, timeout_ms, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::cancel_phone_send(self : DevicesService, transfer_id : String) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::CancelPhoneSend(transfer_id, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::register_rig(
+  self : DevicesService,
+  rig_id : String,
+  workspace : String,
+  owner : String,
+  person : String,
+  mode : StationMode,
+  held : Bool,
+) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::attach_rig_device(
+  self : DevicesService,
+  rig_id : String,
+  spec : RigDeviceSpec,
+  target_port : Int,
+) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::AttachRigDevice(rig_id, spec, target_port, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::set_rig_held(self : DevicesService, rig_id : String, held : Bool) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::SetRigHeld(rig_id, held, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::reload_rig_grants(self : DevicesService, rig_id : String) -> Result[Unit, String] {
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ReloadRigGrants(rig_id, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::get_rigs(self : DevicesService, workspace : String) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::GetRigs(workspace, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::ask_station_use(
+  self : DevicesService,
+  req : StationUseRequest,
+  owner : String,
+) -> Result[StationUseRecord, String] {
+  let reply : Channel[Result[StationUseRecord, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::AskStationUse(req, owner, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::decide_station_use(
+  self : DevicesService,
+  req : StationUseDecision,
+  owner : String,
+) -> Result[StationUseRecord, String] {
+  let reply : Channel[Result[StationUseRecord, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::DecideStationUse(req, owner, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::revoke_station_use(
+  self : DevicesService,
+  request_id : String,
+  workspace : String,
+  owner : String,
+) -> Result[Int, String] {
+  let reply : Channel[Result[Int, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RevokeStationUse(request_id, workspace, owner, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::open_rig_tunnel(
+  self : DevicesService,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  device_id : String,
+  client_fd : Int,
+  timeout_ms : Int,
+) -> Result[Int64, RigTunnelError] {
+  let reply : Channel[Result[Int64, RigTunnelError]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::OpenRigTunnel(workspace, rig_id, station, session, device_id, client_fd, timeout_ms, reply)) {
+    return Err(RigTunnelError::{ status: 503, message: "devices actor stopped" })
+  }
+  reply.recv().unwrap_or(Err(RigTunnelError::{ status: 503, message: "devices actor stopped" }))
+}
+
+pub fn DevicesService::post_mode(self : DevicesService, req : ModeSwitchRequest) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::PostMode(req, reply)) { return Err("devices actor stopped") }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+fn run_devices_actor(
+  w : World,
+  cfg : DevicesConfig,
+  mailbox : host_runtime::Mailbox[DeviceCommand],
+  token : host_runtime::CancelToken,
+  ready : Channel[Result[Unit, String]],
+) -> Unit {
+  let store = match DevicesStore::open(cfg.db_path, cfg.home_workspace) {
+    Ok(st) => st
+    Err(e) => {
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(e) => {
+      store.close()
+      let _ = ready.send(Err(e))
+      return
+    }
+  }
+  if !reactor.add(w, mailbox.fd, 1, net::EV_READ) {
+    reactor.close(w)
+    store.close()
+    let _ = ready.send(Err("cannot watch devices mailbox"))
+    return
+  }
+
+  let phones : Map[String, ActivePhone] = Map::new()
+  let retired_phones : Array[ActivePhone] = []
+  let doors : Map[String, ActiveDoor] = Map::new()
+  let sends : Map[String, ActiveSend] = Map::new()
+  let rigs : Map[String, RigState] = Map::new()
+  let rig_tunnels : Map[Int64, ActiveRigTunnel] = Map::new()
+  let mut next_id : Int64 = 1L
+
+  let _ = ready.send(Ok(()))
+
+  scope(w, fn(s : Scope) -> Unit {
+    while !host_runtime::cancelled(token) {
+      let batch = match reactor.wait(w, 1000) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      let mut stop = false
+      for ev in batch {
+        match ev {
+          host_runtime::Ready::Cancelled => stop = true
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(_, _) => {
+            while true {
+              match mailbox.receive() {
+                None => break
+                Some(cmd) => {
+                  next_id = next_id + 1L
+                  handle_command(w, s, cfg, store, token, phones, retired_phones, doors, sends, rigs, rig_tunnels, next_id, cmd)
+                }
+              }
+            }
+          }
+        }
+        if stop { break }
+      }
+      if stop { break }
+    }
+    for k in phones.keys() {
+      match phones.get(k) {
+        Some(ph) => {
+          host_runtime::cancel(ph.token)
+          ph.state_wake.stop()
+        }
+        None => ()
+      }
+    }
+    for k in doors.keys() {
+      match doors.get(k) {
+        Some(d) => host_runtime::cancel(d.token)
+        None => ()
+      }
+    }
+    for k in sends.keys() {
+      match sends.get(k) {
+        Some(st) => host_runtime::cancel(st.token)
+        None => ()
+      }
+    }
+    for k in rig_tunnels.keys() {
+      match rig_tunnels.get(k) {
+        Some(t) => host_runtime::cancel(t.token)
+        None => ()
+      }
+    }
+  })
+
+  for k in phones.keys() {
+    match phones.get(k) {
+      Some(ph) => ph.state_wake.release(w)
+      None => ()
+    }
+  }
+  for ph in retired_phones {
+    ph.state_wake.release(w)
+  }
+  reactor.close(w)
+  store.close()
+}

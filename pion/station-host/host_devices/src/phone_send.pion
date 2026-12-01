@@ -1,0 +1,158 @@
+import "host_runtime"
+import "net"
+import "sqlite_ffi"
+
+extern "C" fn hd_open_ro(path : Ptr) -> Int
+extern "C" fn hd_read_fd(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_close_fd(fd : Int) -> Int
+extern "C" fn hd_file_size(path : Ptr) -> Int64
+extern "C" fn hd_shutdown_wr(fd : Int) -> Int
+
+// Streams a local file to `peer_fd` in bounded chunks through `host_runtime::Stream` + `Reactor` + `CancelToken`.
+// Never loads the entire file into memory and never blocks the DevicesActor main loop.
+pub fn stream_file_to_fd(
+  w : World,
+  token : host_runtime::CancelToken,
+  transfer_id : String,
+  file_path : String,
+  peer_fd : Int,
+  chunk_size_opt : Option[Int],
+  timeout_ms : Int,
+) -> Result[PhoneSendProgress, String] {
+  let total = hd_file_size(file_path.as_cstr())
+  let _ = file_path.length()
+  if total < 0L {
+    return Err("file not found or not a regular file: " + file_path)
+  }
+  let file_fd = hd_open_ro(file_path.as_cstr())
+  let _ = file_path.length()
+  if file_fd < 0 {
+    return Err("cannot open file: " + file_path)
+  }
+  let req_chunk = chunk_size_opt.unwrap_or(16384)
+  let chunk_cap = if req_chunk < 1024 { 1024 } else if req_chunk > 32768 { 32768 } else { req_chunk }
+  let res = pump_file_stream(w, token, transfer_id, file_fd, peer_fd, total, chunk_cap, timeout_ms)
+  let _ = hd_close_fd(file_fd)
+  let _ = hd_shutdown_wr(peer_fd)
+  res
+}
+
+fn pump_file_stream(
+  w : World,
+  token : host_runtime::CancelToken,
+  transfer_id : String,
+  file_fd : Int,
+  peer_fd : Int,
+  total : Int64,
+  chunk_cap : Int,
+  timeout_ms : Int,
+) -> Result[PhoneSendProgress, String] {
+  if !tcp_set_nonblock(w, peer_fd, true) {
+    return Err("cannot set peer socket nonblocking")
+  }
+  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  if !reactor.add(w, peer_fd, 1, net::EV_WRITE) {
+    reactor.close(w)
+    return Err("cannot watch peer socket")
+  }
+  let stream = host_runtime::Stream::new(peer_fd)
+  let read_buf = ptr_alloc(chunk_cap.to_int64())
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut sent_bytes : Int64 = 0L
+  let mut eof = false
+  let mut carry = ""
+  let mut carry_off = 0
+
+  while !eof || carry_off < carry.length() || stream.pending() > 0 {
+    if host_runtime::cancelled(token) {
+      sqlite_ffi::free_ptr(read_buf)
+      reactor.close(w)
+      return Err("phone_send cancelled")
+    }
+    // Refill bounded write queue up to Stream's high-water mark (64 KiB) without reading whole file.
+    while !eof && carry_off == carry.length() && stream.pending() < 32768 {
+      let n = hd_read_fd(file_fd, read_buf, chunk_cap)
+      if n < 0 {
+        sqlite_ffi::free_ptr(read_buf)
+        reactor.close(w)
+        return Err("file read failed")
+      }
+      if n == 0 {
+        eof = true
+        break
+      }
+      carry = bytes_from_ptr(read_buf, n).to_string()
+      carry_off = 0
+      let admitted = stream.enqueue_from(carry, carry_off)
+      carry_off = carry_off + admitted
+      sent_bytes = sent_bytes + admitted.to_int64()
+    }
+    if carry_off < carry.length() {
+      let admitted = stream.enqueue_from(carry, carry_off)
+      carry_off = carry_off + admitted
+      sent_bytes = sent_bytes + admitted.to_int64()
+    }
+    if !stream.drain(w) {
+      sqlite_ffi::free_ptr(read_buf)
+      reactor.close(w)
+      return Err("peer write failed")
+    }
+    if eof && carry_off == carry.length() && stream.pending() == 0 {
+      break
+    }
+    // Only block in reactor when backpressured (kernel write buffer full / pending > 0).
+    if stream.pending() == 0 && (!eof || carry_off < carry.length()) {
+      continue
+    }
+    if !reactor.interest(w, peer_fd, false, true) {
+      sqlite_ffi::free_ptr(read_buf)
+      reactor.close(w)
+      return Err("cannot update peer write interest")
+    }
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      sqlite_ffi::free_ptr(read_buf)
+      reactor.close(w)
+      return Err("phone_send timed out")
+    }
+    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
+      Ok(b) => b
+      Err(e) => {
+        sqlite_ffi::free_ptr(read_buf)
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          sqlite_ffi::free_ptr(read_buf)
+          reactor.close(w)
+          return Err("phone_send cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          sqlite_ffi::free_ptr(read_buf)
+          reactor.close(w)
+          return Err("phone_send timed out")
+        }
+        host_runtime::Ready::Source(_, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            sqlite_ffi::free_ptr(read_buf)
+            reactor.close(w)
+            return Err("peer socket error")
+          }
+        }
+      }
+    }
+  }
+  sqlite_ffi::free_ptr(read_buf)
+  reactor.close(w)
+  let _ = hd_shutdown_wr(peer_fd)
+  Ok(PhoneSendProgress::{
+    transfer_id: transfer_id,
+    bytes_sent: sent_bytes,
+    total_bytes: total,
+    done: true,
+    error: None,
+  })
+}

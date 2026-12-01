@@ -1,0 +1,164 @@
+fn unit_db_path(tag : String) -> String {
+  "/tmp/host_devices_unit_" + os_self_pid().to_string() + "_" + tag + ".db"
+}
+
+test "sqlite grant read error strictly fails closed and never falls back to empty list" {
+  let db = unit_db_path("failclosed")
+  let store = match DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.upsert_session("sess-1", "/tmp", Some("ws-1"), None).is_ok(), "upsert session")
+  debug_assert(
+    store.db.exec("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('g-bad', 'sess-1', 'lin@example.com', 'granted', '{corrupt json')").is_ok(),
+    "insert corrupt row",
+  )
+  debug_assert(store.load_live_phone_grants("lin@example.com", 100L).is_err(), "corrupt row must return Err")
+  let pids : Map[String, Int] = Map::new()
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 12345, 100L).is_err(), "phone_port_owner fails closed")
+  debug_assert(store.db.exec("DROP TABLE adb_requests").is_ok(), "drop table")
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 12345, 100L).is_err(), "missing table fails closed")
+  store.close()
+}
+
+test "jobs(session_key, pgid) gating and cross-workspace isolation" {
+  let db = unit_db_path("pgid")
+  let store = match DevicesStore::open(db, "ws-alpha") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.upsert_session("sess-alpha", "/nonexistent-dir", Some("ws-alpha"), None).is_ok(), "upsert sess")
+  debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(os_self_pgid())).is_ok(), "upsert real pgid")
+  let grant = PhoneRequestRecord::{
+    id: "g-alpha",
+    session: "sess-alpha",
+    chat: "CHAT/1",
+    owner: "lin@example.com",
+    reason: "debug",
+    at: 1000L,
+    status: GrantStatus::Granted,
+    grant_scope: Some(GrantScope::Hour),
+    exp: Some(5000L),
+    thread: Some(1L),
+    card_ts: Some("1.0"),
+    why: None,
+    last_used_at: Some(1000000L),
+    link: None,
+    told_link: None,
+  }
+  debug_assert(store.create_phone_request(grant).is_ok(), "save grant")
+  let ctx = GateContext::new(999999)
+  debug_assert(gate_check(store, ctx, "g-alpha", "ws-alpha", [os_self_pid()], 1500L).is_ok(), "pgid matches session")
+  debug_assert(gate_check(store, ctx, "g-alpha", "ws-beta", [os_self_pid()], 1500L).is_err(), "cross-workspace denied")
+  debug_assert(store.upsert_job("job-1", "sess-other", "running", Some(os_self_pgid())).is_ok(), "reassign job")
+  debug_assert(gate_check(store, ctx, "g-alpha", "ws-alpha", [os_self_pid()], 1500L).is_err(), "other session pgid denied")
+  store.close()
+}
+
+test "atomic approval rolls back adb_requests when closed_cards fails and replays on restart" {
+  let db = unit_db_path("atomic")
+  let store = match DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let pending = PhoneRequestRecord::{
+    id: "g-rb",
+    session: "sess-1",
+    chat: "CHAT/1",
+    owner: "lin@example.com",
+    reason: "atomic test",
+    at: 1000L,
+    status: GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: Some(55L),
+    card_ts: Some("1.0"),
+    why: None,
+    last_used_at: None,
+    link: None,
+    told_link: None,
+  }
+  debug_assert(store.create_phone_request(pending).is_ok(), "create pending")
+  debug_assert(
+    store.db.exec("CREATE TRIGGER IF NOT EXISTS fail_card_55 BEFORE INSERT ON closed_cards WHEN NEW.thread = 55 BEGIN SELECT RAISE(ABORT, 'boom'); END;").is_ok(),
+    "create trigger",
+  )
+  let granted = PhoneRequestRecord::{
+    id: "g-rb",
+    session: "sess-1",
+    chat: "CHAT/1",
+    owner: "lin@example.com",
+    reason: "atomic test",
+    at: 1000L,
+    status: GrantStatus::Granted,
+    grant_scope: Some(GrantScope::Hour),
+    exp: Some(5000L),
+    thread: Some(55L),
+    card_ts: Some("1.0"),
+    why: None,
+    last_used_at: Some(1000000L),
+    link: None,
+    told_link: None,
+  }
+  let res = store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 1L, viewer: "lin@example.com", at: 1000000L }))
+  debug_assert(res.is_err(), "rollback on card failure")
+  let reloaded = match store.get_phone_request("g-rb") {
+    Ok(Some(r)) => r
+    _ => { debug_assert(false, "reload"); return }
+  }
+  match reloaded.status {
+    GrantStatus::Pending => ()
+    _ => debug_assert(false, "must stay Pending after rollback")
+  }
+  debug_assert(store.db.exec("DROP TRIGGER fail_card_55").is_ok(), "drop trigger")
+  debug_assert(
+    store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 1L, viewer: "lin@example.com", at: 1000000L })).is_ok(),
+    "commit succeeds",
+  )
+  store.close()
+
+  let replay = match DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(replay.is_card_closed(55L, 1L) == Ok(true), "closed_card replayed")
+  let live = match replay.load_live_phone_grants("lin@example.com", 1500L) {
+    Ok(gs) => gs
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(live.length() == 1 && live[0].id == "g-rb", "grant replayed")
+  replay.close()
+}
+
+test "rig held 503 guard, device check, and adb failure frame encoding" {
+  let db = unit_db_path("rigunit")
+  let store = match DevicesStore::open(db, "ws-rig") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let rig = RigState::new("rig-1", "ws-rig", "lin@example.com", "lock1", StationMode::Tasks, true)
+  rig.attach_device(RigDeviceSpec::{ id: "d1", name: "Dev1", kind: "adb", target: "127.0.0.1:9999", open: false, settings: 1L }, 9999)
+  match rig_check_device_access(store, rig, "ws-rig", "st-1", "sess-1", "d1", 1000L) {
+    Err(e) => debug_assert(e.status == 503, "held returns 503")
+    Ok(_) => debug_assert(false, "expected 503")
+  }
+  rig.held = false
+  match rig_check_device_access(store, rig, "ws-rig", "st-1", "sess-1", "d1", 1000L) {
+    Err(e) => debug_assert(e.status == 403, "no grant returns 403")
+    Ok(_) => debug_assert(false, "expected 403")
+  }
+  debug_assert(adb_failure_frame("denied") == "FAIL0006denied", "adb FAIL frame format")
+  store.close()
+}
+
+test "codecgen roundtrip and strict rejection of malformed wire payloads" {
+  let ev = AdbStateEvent::{ serial: "127.0.0.1:37100", adb: "connected", message: "ok", screens: Some(["Chat A"]) }
+  let raw = ev.to_json()
+  let parsed = match AdbStateEvent::from_json(raw) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(parsed.serial == ev.serial && parsed.adb == "connected", "roundtrip AdbStateEvent")
+  debug_assert(AdbShareAsk::from_json("{\"op\":\"unknown\"}").is_err(), "reject invalid enum")
+  debug_assert(ModeSwitchResponse::from_json("{\"workspace\":\"w\"}").is_err(), "reject missing fields")
+}

@@ -1,0 +1,488 @@
+import "host_runtime"
+import "net"
+import "sqlite_ffi"
+
+extern "C" fn hd_tcp_write_nosig(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn hd_tcp_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_poll_write_broken(fd : Int) -> Int
+
+pub fn write_all_nosig(
+  w : World,
+  fd : Int,
+  data : String,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  let bytes = data.to_bytes()
+  let total = bytes.length()
+  if total == 0 { return Ok(()) }
+  if !tcp_set_nonblock(w, fd, true) {
+    return Err("cannot set socket nonblocking")
+  }
+  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  if !reactor.add(w, fd, 1, net::EV_WRITE) {
+    reactor.close(w)
+    return Err("cannot watch socket for write")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut offset = 0
+  let base_ptr = bytes_data_ptr(bytes)
+  while offset < total {
+    if host_runtime::cancelled(token) {
+      reactor.close(w)
+      return Err("write cancelled")
+    }
+    let slice_bytes = if offset == 0 { bytes } else { data.slice(offset, total).to_bytes() }
+    let n = hd_tcp_write_nosig(fd, bytes_data_ptr(slice_bytes), slice_bytes.length())
+    let _ = slice_bytes.length()
+    let _ = base_ptr
+    if n > 0 {
+      offset = offset + n
+      continue
+    }
+    if n == -1 {
+      reactor.close(w)
+      return Err("peer closed during write")
+    }
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      reactor.close(w)
+      return Err("write timed out")
+    }
+    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
+      Ok(b) => b
+      Err(e) => {
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          reactor.close(w)
+          return Err("write cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          reactor.close(w)
+          return Err("write timed out")
+        }
+        host_runtime::Ready::Source(_, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            reactor.close(w)
+            return Err("socket error during write")
+          }
+        }
+      }
+    }
+  }
+  reactor.close(w)
+  Ok(())
+}
+
+// Reads one NDJSON line (`\n`-terminated) from `fd`.
+// Returns `(line_without_lf, saw_client_fin)`.
+// Crucially, if the client writes a complete JSON line and immediately calls `shutdown(SHUT_WR)`,
+// this returns `Ok((line, true))` so the share stays ONLINE!
+pub fn read_ndjson_line(
+  w : World,
+  fd : Int,
+  token : host_runtime::CancelToken,
+  max_bytes : Int,
+  timeout_ms : Int,
+) -> Result[(String, Bool), String] {
+  if !tcp_set_nonblock(w, fd, true) {
+    return Err("cannot set socket nonblocking")
+  }
+  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  if !reactor.add(w, fd, 1, net::EV_READ) {
+    reactor.close(w)
+    return Err("cannot watch socket for read")
+  }
+  let buf = ptr_alloc(4096L)
+  let acc = StringBuilder()
+  let mut acc_len = 0
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  let mut saw_fin = false
+
+  while true {
+    let cur = acc.to_string()
+    let mut nl = -1
+    for i in 0..<cur.length() {
+      if cur.code_unit_at(i) == 10 {
+        nl = i
+        break
+      }
+    }
+    if nl >= 0 {
+      sqlite_ffi::free_ptr(buf)
+      reactor.close(w)
+      let line = cur.slice(0, nl).trim()
+      return Ok((line, saw_fin))
+    }
+    let n = hd_tcp_read_nb(fd, buf, 4096)
+    if n > 0 {
+      acc_len = acc_len + n
+      if acc_len > max_bytes {
+        sqlite_ffi::free_ptr(buf)
+        reactor.close(w)
+        return Err("ndjson line exceeds limit")
+      }
+      acc.write_string(bytes_from_ptr(buf, n).to_string())
+      continue
+    }
+    if n == 0 {
+      saw_fin = true
+      let final_str = acc.to_string().trim()
+      sqlite_ffi::free_ptr(buf)
+      reactor.close(w)
+      if final_str.length() > 0 {
+        return Ok((final_str, true))
+      }
+      return Err("empty stream before head line")
+    }
+    if n == -1 {
+      sqlite_ffi::free_ptr(buf)
+      reactor.close(w)
+      return Err("socket read failed")
+    }
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L {
+      sqlite_ffi::free_ptr(buf)
+      reactor.close(w)
+      return Err("read timed out")
+    }
+    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
+      Ok(b) => b
+      Err(e) => {
+        sqlite_ffi::free_ptr(buf)
+        reactor.close(w)
+        return Err(e)
+      }
+    }
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          sqlite_ffi::free_ptr(buf)
+          reactor.close(w)
+          return Err("read cancelled")
+        }
+        host_runtime::Ready::Timeout => {
+          sqlite_ffi::free_ptr(buf)
+          reactor.close(w)
+          return Err("read timed out")
+        }
+        host_runtime::Ready::Source(_, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            sqlite_ffi::free_ptr(buf)
+            reactor.close(w)
+            return Err("socket error")
+          }
+        }
+      }
+    }
+  }
+  sqlite_ffi::free_ptr(buf)
+  reactor.close(w)
+  Err("unreachable")
+}
+
+enum ShareWatch {
+  StateMail
+  PeerConn
+}
+
+// Handles an `op: "share"` NDJSON connection with real TCP FIN half-close semantics:
+// - Reads the `AdbShareAsk` request line. Even if the client immediately calls `shutdown(SHUT_WR)`,
+//   the share stays online, writes HTTP-like 200 NDJSON header + initial `AdbStateEvent`, and keeps
+//   pushing state events from `state_box`.
+// - Only exits and retires the phone when:
+//   (1) `token` is cancelled (explicit unshare, revocation, or shutdown),
+//   (2) peer socket reports `EV_ERR`/`POLLHUP` or write fails (`EPIPE`/`ECONNRESET`), or
+//   (3) peer explicitly sends `{"op":"close"}` / `"close"`.
+pub fn run_phone_share_connection(
+  w : World,
+  conn_fd : Int,
+  is_share_op : Bool,
+  saw_initial_fin : Bool,
+  initial_state_json : String,
+  state_wake : host_runtime::Mailbox[Int],
+  state_queue : Mutex[Array[String]],
+  token : host_runtime::CancelToken,
+  online_ch : Channel[Bool],
+  alive : AtomicInt,
+) -> Unit {
+  if !is_share_op {
+    let _ = write_all_nosig(w, conn_fd, "{\"status\":400,\"message\":\"expected op share\"}\n", token, 2000)
+    tcp_close(w, conn_fd)
+    alive.store(0)
+    let _ = online_ch.send(false)
+    return
+  }
+  let head_reply = "{\"status\":200,\"headers\":{\"content-type\":\"application/x-ndjson\"}}\n"
+  if write_all_nosig(w, conn_fd, head_reply, token, 5000).is_err() {
+    tcp_close(w, conn_fd)
+    alive.store(0)
+    let _ = online_ch.send(false)
+    return
+  }
+  let first_line = initial_state_json + "\n"
+  if write_all_nosig(w, conn_fd, first_line, token, 5000).is_err() {
+    tcp_close(w, conn_fd)
+    alive.store(0)
+    let _ = online_ch.send(false)
+    return
+  }
+  let _ = online_ch.send(true)
+
+  let reactor : host_runtime::Reactor[ShareWatch] = match host_runtime::Reactor::open(w, token) {
+    Ok(r) => r
+    Err(_) => {
+      tcp_close(w, conn_fd)
+      alive.store(0)
+      return
+    }
+  }
+  let _ = reactor.add(w, state_wake.fd, ShareWatch::StateMail, net::EV_READ)
+  // If client already sent FIN (SHUT_WR), watch with interest=0 so epoll still delivers EPOLLERR/EPOLLHUP
+  // without spinning on read-EOF!
+  let mut client_fin = saw_initial_fin
+  let peer_mask = if client_fin { 0 } else { net::EV_READ }
+  let _ = reactor.add(w, conn_fd, ShareWatch::PeerConn, peer_mask)
+  let read_buf = ptr_alloc(1024L)
+  let mut reason = "closed"
+
+  while !host_runtime::cancelled(token) {
+    let batch = match reactor.wait(w, 500) {
+      Ok(b) => b
+      Err(_) => {
+        reason = "poll error"
+        break
+      }
+    }
+    let mut should_exit = false
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          reason = "cancelled"
+          should_exit = true
+        }
+        host_runtime::Ready::Timeout => {
+          if hd_poll_write_broken(conn_fd) != 0 {
+            reason = "peer hangup"
+            should_exit = true
+          }
+        }
+        host_runtime::Ready::Source(ShareWatch::StateMail, _) => {
+          while state_wake.receive() != None {}
+          let pending : Array[String] = []
+          let q = state_queue.lock()
+          for item in q { pending.push(item) }
+          while q.length() > 0 { let _ = q.pop() }
+          state_queue.unlock()
+          for ev_json in pending {
+            let line = ev_json + "\n"
+            if write_all_nosig(w, conn_fd, line, token, 5000).is_err() {
+              reason = "peer write failed"
+              should_exit = true
+              break
+            }
+          }
+        }
+        host_runtime::Ready::Source(ShareWatch::PeerConn, mask) => {
+          if (mask & net::EV_ERR) != 0 {
+            reason = "peer socket error"
+            should_exit = true
+          } else if !client_fin && (mask & net::EV_READ) != 0 {
+            let n = hd_tcp_read_nb(conn_fd, read_buf, 1024)
+            if n == 0 {
+              // Client half-closed its write side (SHUT_WR): KEEP PHONE ONLINE!
+              client_fin = true
+              let _ = reactor.interest(w, conn_fd, false, false)
+            } else if n < 0 && n != -2 {
+              reason = "peer read error"
+              should_exit = true
+            } else if n > 0 {
+              let msg = bytes_from_ptr(read_buf, n).to_string().trim()
+              if msg == "close" || msg.contains("\"close\"") || msg.contains("\"code\":0") {
+                reason = "client requested close"
+                should_exit = true
+              }
+            }
+          }
+        }
+      }
+      if should_exit { break }
+    }
+    if should_exit { break }
+  }
+
+  sqlite_ffi::free_ptr(read_buf)
+  reactor.close(w)
+  let _ = hd_shutdown_wr(conn_fd)
+  tcp_close(w, conn_fd)
+  alive.store(0)
+}
+
+// Serves a grant's local loopback ADB door (`127.0.0.1:<port>`):
+// Every accepted connection is strictly gated (fail-closed SQLite + Linux PID/PGID/cwd check).
+// Refused connections receive an ADB `FAIL<4hex><reason>` frame and close.
+// Admitted connections are duplex-copied via `host_runtime::io_copy_duplex` bound to `grant_token`,
+// so revoking the grant immediately tears down every active tunnel.
+pub fn parse_pid_csv(csv : String) -> Array[Int] {
+  let out : Array[Int] = []
+  if csv.trim() == "" { return out }
+  for part in csv.split(",") {
+    let s = part.trim()
+    if s.length() == 0 { continue }
+    let mut n = 0
+    let mut ok = true
+    for i in 0..<s.length() {
+      let d = s.code_unit_at(i) - 48
+      if d < 0 || d > 9 {
+        ok = false
+        break
+      }
+      n = n * 10 + d
+    }
+    if ok && n > 0 { out.push(n) }
+  }
+  out
+}
+
+pub fn format_pid_csv(pids : Array[Int]) -> String {
+  let sb = StringBuilder()
+  for i in 0..<pids.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(pids[i].to_string())
+  }
+  sb.to_string()
+}
+
+pub fn run_grant_door_loop(
+  w : World,
+  listen_fd : Int,
+  grant_id : String,
+  expected_workspace : String,
+  backend_port : Int,
+  db_path : String,
+  home_workspace : String,
+  self_pid : Int,
+  runners_csv : String,
+  grant_token : host_runtime::CancelToken,
+) -> Unit {
+  let runners = parse_pid_csv(runners_csv)
+  if !tcp_set_nonblock(w, listen_fd, true) {
+    tcp_close(w, listen_fd)
+    return
+  }
+  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, grant_token) {
+    Ok(r) => r
+    Err(_) => {
+      tcp_close(w, listen_fd)
+      return
+    }
+  }
+  let _ = reactor.add(w, listen_fd, 1, net::EV_READ)
+  let child_tokens : Array[host_runtime::CancelToken] = []
+  scope(w, fn(s : Scope) -> Unit {
+    while !host_runtime::cancelled(grant_token) {
+      let batch = match reactor.wait(w, 1000) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      let mut stop = false
+      for ready in batch {
+        match ready {
+          host_runtime::Ready::Cancelled => stop = true
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(_, _) => {
+            while !host_runtime::cancelled(grant_token) {
+              let client_fd = tcp_accept(w, listen_fd)
+              if client_fd < 0 { break }
+              let peer_port = os_peer_port(client_fd)
+              let now_secs = clock_now_ms(w) / 1000L
+              let admit_res = admit_door_connection(
+                db_path,
+                home_workspace,
+                grant_id,
+                expected_workspace,
+                self_pid,
+                runners,
+                peer_port,
+                now_secs,
+              )
+              match admit_res {
+                Err(why) => {
+                  let frame = adb_failure_frame(why)
+                  let _ = write_all_nosig(w, client_fd, frame, grant_token, 2000)
+                  tcp_close(w, client_fd)
+                }
+                Ok(_) => {
+                  let child_tok = host_runtime::CancelToken::new()
+                  child_tokens.push(child_tok)
+                  spawn(s, fn() -> Unit {
+                    let backend_fd = tcp_connect(w, "127.0.0.1", backend_port)
+                    if backend_fd < 0 {
+                      let frame = adb_failure_frame("this chat's adb server is gone: call phone_use again")
+                      let _ = write_all_nosig(w, client_fd, frame, child_tok, 2000)
+                      tcp_close(w, client_fd)
+                      return
+                    }
+                    let _ = host_runtime::io_copy_duplex(
+                      w,
+                      child_tok,
+                      host_runtime::Stream::new(client_fd),
+                      host_runtime::Stream::new(backend_fd),
+                      60000,
+                    )
+                    tcp_close(w, client_fd)
+                    tcp_close(w, backend_fd)
+                  })
+                }
+              }
+            }
+          }
+        }
+        if stop { break }
+      }
+      if stop { break }
+    }
+    for ct in child_tokens {
+      host_runtime::cancel(ct)
+    }
+  })
+  reactor.close(w)
+  tcp_close(w, listen_fd)
+}
+
+fn admit_door_connection(
+  db_path : String,
+  home_workspace : String,
+  grant_id : String,
+  expected_workspace : String,
+  self_pid : Int,
+  runners : Array[Int],
+  peer_port : Int,
+  now_secs : Int64,
+) -> Result[Unit, String] {
+  if peer_port <= 0 {
+    return Err("could not determine peer port")
+  }
+  let holders = os_tcp_port_pids(peer_port)?
+  let store = DevicesStore::open(db_path, home_workspace)?
+  let ctx = GateContext::new(self_pid)
+  let grant_opt = match store.get_phone_request(grant_id) {
+    Ok(v) => v
+    Err(e) => {
+      store.close()
+      return Err(e)
+    }
+  }
+  match grant_opt {
+    Some(g) => ctx.set_runners(g.session, runners)
+    None => ()
+  }
+  let res = gate_check(store, ctx, grant_id, expected_workspace, holders, now_secs)
+  store.close()
+  res
+}

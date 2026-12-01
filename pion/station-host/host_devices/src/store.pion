@@ -1,0 +1,534 @@
+import "sqlite_ffi"
+
+pub struct SessionInfo {
+  pub key : String
+  pub workspace_dir : String
+  pub ws : Option[String]
+  pub archived_at : Option[Int64]
+}
+
+pub struct RunningJob {
+  pub session_key : String
+  pub pgid : Int
+}
+
+pub struct ClosedCard {
+  pub thread : Int64
+  pub n : Int64
+  pub viewer : String
+  pub at : Int64
+}
+
+pub struct DevicesStore {
+  pub db : sqlite_ffi::Db
+  pub home_workspace : String
+}
+
+fn sql_err(e : sqlite_ffi::SqliteError) -> String {
+  "sqlite(" + e.code.to_string() + "): " + e.message
+}
+
+fn scope_max_secs(scope_val : GrantScope) -> Int64 {
+  match scope_val {
+    GrantScope::Hour => 3600L
+    GrantScope::Idle => 30L * 86400L
+    GrantScope::Eight => 8L * 3600L
+    GrantScope::Chat => 30L * 86400L
+  }
+}
+
+pub fn grant_scope_max_secs(scope_val : GrantScope) -> Int64 {
+  scope_max_secs(scope_val)
+}
+
+pub fn status_to_sql(st : GrantStatus) -> String {
+  match st {
+    GrantStatus::Pending => "pending"
+    GrantStatus::Granted => "granted"
+    GrantStatus::Denied => "denied"
+    GrantStatus::Ended => "ended"
+  }
+}
+
+pub fn DevicesStore::open(path : String, home_workspace : String) -> Result[DevicesStore, String] {
+  let db = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(e) => return Err(sql_err(e))
+  }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace }
+  match store.init_schema() {
+    Ok(_) => Ok(store)
+    Err(e) => {
+      let _ = db.close()
+      Err(e)
+    }
+  }
+}
+
+pub fn DevicesStore::close(self : DevicesStore) -> Unit {
+  let _ = self.db.close()
+}
+
+fn DevicesStore::init_schema(self : DevicesStore) -> Result[Unit, String] {
+  let ddl = "CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
+  "CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
+  "CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
+  "CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);" +
+  "CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+  "CREATE INDEX IF NOT EXISTS rig_requests_by_session ON rig_requests (session, status);" +
+  "CREATE INDEX IF NOT EXISTS rig_requests_by_rig ON rig_requests (rig, status);" +
+  "CREATE TABLE IF NOT EXISTS closed_cards (thread INTEGER NOT NULL, n INTEGER NOT NULL, viewer TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (thread, n));" +
+  "CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER);" +
+  "CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, session_key TEXT NOT NULL, state TEXT NOT NULL, pgid INTEGER);"
+  match self.db.exec(ddl) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
+fn DevicesStore::exec_raw(self : DevicesStore, sql : String) -> Result[Unit, String] {
+  match self.db.exec(sql) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
+fn DevicesStore::with_immediate_tx(self : DevicesStore, body : () -> Result[Unit, String]) -> Result[Unit, String] {
+  self.exec_raw("BEGIN IMMEDIATE")?
+  match body() {
+    Ok(_) => {
+      match self.exec_raw("COMMIT") {
+        Ok(_) => Ok(())
+        Err(e) => {
+          let _ = self.db.exec("ROLLBACK")
+          Err(e)
+        }
+      }
+    }
+    Err(e) => {
+      let _ = self.db.exec("ROLLBACK")
+      Err(e)
+    }
+  }
+}
+
+pub fn DevicesStore::upsert_session(
+  self : DevicesStore,
+  key : String,
+  workspace_dir : String,
+  ws : Option[String],
+  archived_at : Option[Int64],
+) -> Result[Unit, String] {
+  let stmt = match self.db.prepare(
+    "INSERT INTO sessions (key, workspace, ws, archived_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET workspace = excluded.workspace, ws = excluded.ws, archived_at = excluded.archived_at",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, key)
+  let _ = stmt.bind_text(2, workspace_dir)
+  match ws {
+    Some(v) => { let _ = stmt.bind_text(3, v) }
+    None => { let _ = stmt.bind_null(3) }
+  }
+  match archived_at {
+    Some(v) => { let _ = stmt.bind_int64(4, v) }
+    None => { let _ = stmt.bind_null(4) }
+  }
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("upsert_session failed: " + self.db.errmsg())
+  }
+  Ok(())
+}
+
+pub fn DevicesStore::upsert_job(
+  self : DevicesStore,
+  id : String,
+  session_key : String,
+  state : String,
+  pgid : Option[Int],
+) -> Result[Unit, String] {
+  let stmt = match self.db.prepare(
+    "INSERT INTO jobs (id, session_key, state, pgid) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(id) DO UPDATE SET session_key = excluded.session_key, state = excluded.state, pgid = excluded.pgid",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, id)
+  let _ = stmt.bind_text(2, session_key)
+  let _ = stmt.bind_text(3, state)
+  match pgid {
+    Some(v) => { let _ = stmt.bind_int64(4, v.to_int64()) }
+    None => { let _ = stmt.bind_null(4) }
+  }
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("upsert_job failed: " + self.db.errmsg())
+  }
+  Ok(())
+}
+
+// Fail-closed: returns Err on any SQLite failure (never silently treats DB errors as missing session).
+pub fn DevicesStore::get_session_info(self : DevicesStore, session_key : String) -> Result[Option[SessionInfo], String] {
+  let stmt = match self.db.prepare("SELECT workspace, ws, archived_at FROM sessions WHERE key = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, session_key)
+  let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_DONE {
+    let _ = stmt.finalize()
+    return Ok(None)
+  }
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let msg = self.db.errmsg()
+    let _ = stmt.finalize()
+    return Err("get_session_info step failed: " + msg)
+  }
+  let workspace_dir = stmt.column_text(0)
+  let ws = if stmt.column_type(1) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_text(1)) }
+  let archived_at = if stmt.column_type(2) == sqlite_ffi::COL_NULL { None } else { Some(stmt.column_int64(2)) }
+  let _ = stmt.finalize()
+  Ok(Some(SessionInfo::{ key: session_key, workspace_dir: workspace_dir, ws: ws, archived_at: archived_at }))
+}
+
+// Uses the real stillfail.db schema columns `jobs(session_key, pgid)`.
+// Strictly fail-closed: returns Err on any SQLite error.
+pub fn DevicesStore::load_running_jobs(self : DevicesStore) -> Result[Array[RunningJob], String] {
+  let stmt = match self.db.prepare("SELECT session_key, pgid FROM jobs WHERE state = 'running' AND pgid IS NOT NULL") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let out : Array[RunningJob] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let msg = self.db.errmsg()
+      let _ = stmt.finalize()
+      return Err("load_running_jobs step failed: " + msg)
+    }
+    let sk = stmt.column_text(0)
+    let pg = stmt.column_int64(1).to_int()
+    out.push(RunningJob::{ session_key: sk, pgid: pg })
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+pub fn DevicesStore::session_workspace(self : DevicesStore, session_key : String) -> Result[Option[String], String] {
+  match self.get_session_info(session_key)? {
+    None => Ok(None)
+    Some(info) => match info.ws {
+      Some(w) => Ok(Some(w))
+      None => Ok(Some(self.home_workspace))
+    }
+  }
+}
+
+fn save_phone_request_in_tx(db : sqlite_ffi::Db, req : PhoneRequestRecord) -> Result[Unit, String] {
+  let body = req.to_json()
+  let stmt = match db.prepare(
+    "INSERT INTO adb_requests (id, session, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET status = excluded.status, body = excluded.body",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, req.id)
+  let _ = stmt.bind_text(2, req.session)
+  let _ = stmt.bind_text(3, req.owner)
+  let _ = stmt.bind_text(4, status_to_sql(req.status))
+  let _ = stmt.bind_text(5, body)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("save_phone_request failed: " + db.errmsg())
+  }
+  Ok(())
+}
+
+fn insert_closed_card_in_tx(db : sqlite_ffi::Db, card : ClosedCard) -> Result[Unit, String] {
+  let stmt = match db.prepare(
+    "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_int64(1, card.thread)
+  let _ = stmt.bind_int64(2, card.n)
+  let _ = stmt.bind_text(3, card.viewer)
+  let _ = stmt.bind_int64(4, card.at)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("insert_closed_card failed: " + db.errmsg())
+  }
+  Ok(())
+}
+
+pub fn DevicesStore::create_phone_request(self : DevicesStore, req : PhoneRequestRecord) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] { save_phone_request_in_tx(self.db, req) })
+}
+
+// Atomically updates adb_requests AND inserts closed_cards in a single SQLite BEGIN IMMEDIATE transaction.
+pub fn DevicesStore::decide_phone_request_atomic(
+  self : DevicesStore,
+  req : PhoneRequestRecord,
+  card : Option[ClosedCard],
+) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    save_phone_request_in_tx(self.db, req)?
+    match card {
+      Some(c) => insert_closed_card_in_tx(self.db, c)?
+      None => ()
+    }
+    Ok(())
+  })
+}
+
+pub fn DevicesStore::revoke_phone_request_atomic(
+  self : DevicesStore,
+  req : PhoneRequestRecord,
+  revoke_exp : Int64,
+  revoke_body : Option[String],
+) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    save_phone_request_in_tx(self.db, req)?
+    match revoke_body {
+      Some(body) => {
+        let stmt = match self.db.prepare(
+          "INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)",
+        ) {
+          Ok(s) => s
+          Err(e) => return Err(sql_err(e))
+        }
+        let _ = stmt.bind_text(1, req.owner + " " + req.id)
+        let _ = stmt.bind_text(2, req.owner)
+        let _ = stmt.bind_int64(3, revoke_exp)
+        let _ = stmt.bind_text(4, body)
+        let rc = stmt.step()
+        let _ = stmt.finalize()
+        if rc != sqlite_ffi::SQLITE_DONE {
+          return Err("insert adb_revokes failed: " + self.db.errmsg())
+        }
+      }
+      None => ()
+    }
+    Ok(())
+  })
+}
+
+// Fail-closed: any SQLite error OR JSON decode error returns Err (never Ok(None)).
+pub fn DevicesStore::get_phone_request(self : DevicesStore, id : String) -> Result[Option[PhoneRequestRecord], String] {
+  let stmt = match self.db.prepare("SELECT body FROM adb_requests WHERE id = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, id)
+  let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_DONE {
+    let _ = stmt.finalize()
+    return Ok(None)
+  }
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let msg = self.db.errmsg()
+    let _ = stmt.finalize()
+    return Err("get_phone_request step failed: " + msg)
+  }
+  let raw = stmt.column_text(0)
+  let _ = stmt.finalize()
+  match PhoneRequestRecord::from_json(raw) {
+    Ok(rec) => Ok(Some(rec))
+    Err(e) => Err("corrupt adb_requests row " + id + ": " + e)
+  }
+}
+
+// Fail-closed: any SQLite error OR corrupt body JSON returns Err (NEVER falls back to empty list).
+pub fn DevicesStore::load_live_phone_grants(
+  self : DevicesStore,
+  owner : String,
+  now_secs : Int64,
+) -> Result[Array[PhoneRequestRecord], String] {
+  let stmt = match self.db.prepare("SELECT id, body FROM adb_requests WHERE owner = ?1 AND status = 'granted'") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, owner)
+  let out : Array[PhoneRequestRecord] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let msg = self.db.errmsg()
+      let _ = stmt.finalize()
+      return Err("load_live_phone_grants step failed: " + msg)
+    }
+    let rid = stmt.column_text(0)
+    let raw = stmt.column_text(1)
+    let rec = match PhoneRequestRecord::from_json(raw) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err("corrupt adb_requests grant " + rid + ": " + e)
+      }
+    }
+    let exp = rec.exp.unwrap_or(0L)
+    if exp > now_secs {
+      out.push(rec)
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+pub fn DevicesStore::load_all_live_phone_grants(self : DevicesStore, now_secs : Int64) -> Result[Array[PhoneRequestRecord], String] {
+  let stmt = match self.db.prepare("SELECT id, body FROM adb_requests WHERE status = 'granted'") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let out : Array[PhoneRequestRecord] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let msg = self.db.errmsg()
+      let _ = stmt.finalize()
+      return Err("load_all_live_phone_grants step failed: " + msg)
+    }
+    let rid = stmt.column_text(0)
+    let raw = stmt.column_text(1)
+    let rec = match PhoneRequestRecord::from_json(raw) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err("corrupt adb_requests grant " + rid + ": " + e)
+      }
+    }
+    if rec.exp.unwrap_or(0L) > now_secs {
+      out.push(rec)
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
+pub fn DevicesStore::is_card_closed(self : DevicesStore, thread : Int64, n : Int64) -> Result[Bool, String] {
+  let stmt = match self.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_int64(1, thread)
+  let _ = stmt.bind_int64(2, n)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc == sqlite_ffi::SQLITE_ROW { return Ok(true) }
+  if rc == sqlite_ffi::SQLITE_DONE { return Ok(false) }
+  Err("is_card_closed failed: " + self.db.errmsg())
+}
+
+fn save_rig_request_in_tx(db : sqlite_ffi::Db, req : StationUseRecord, owner : String) -> Result[Unit, String] {
+  let body = req.to_json()
+  let stmt = match db.prepare(
+    "INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET status = excluded.status, body = excluded.body",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, req.id)
+  let _ = stmt.bind_text(2, req.workspace)
+  let _ = stmt.bind_text(3, req.session)
+  let _ = stmt.bind_text(4, req.rig_id)
+  let _ = stmt.bind_text(5, owner)
+  let _ = stmt.bind_text(6, status_to_sql(req.status))
+  let _ = stmt.bind_text(7, body)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("save_rig_request failed: " + db.errmsg())
+  }
+  Ok(())
+}
+
+pub fn DevicesStore::create_rig_request(self : DevicesStore, req : StationUseRecord, owner : String) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] { save_rig_request_in_tx(self.db, req, owner) })
+}
+
+pub fn DevicesStore::decide_rig_request_atomic(
+  self : DevicesStore,
+  req : StationUseRecord,
+  owner : String,
+  card : Option[ClosedCard],
+) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    save_rig_request_in_tx(self.db, req, owner)?
+    match card {
+      Some(c) => insert_closed_card_in_tx(self.db, c)?
+      None => ()
+    }
+    Ok(())
+  })
+}
+
+pub fn DevicesStore::get_rig_request(self : DevicesStore, id : String) -> Result[Option[StationUseRecord], String] {
+  let stmt = match self.db.prepare("SELECT body FROM rig_requests WHERE id = ?1") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, id)
+  let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_DONE {
+    let _ = stmt.finalize()
+    return Ok(None)
+  }
+  if rc != sqlite_ffi::SQLITE_ROW {
+    let msg = self.db.errmsg()
+    let _ = stmt.finalize()
+    return Err("get_rig_request step failed: " + msg)
+  }
+  let raw = stmt.column_text(0)
+  let _ = stmt.finalize()
+  match StationUseRecord::from_json(raw) {
+    Ok(rec) => Ok(Some(rec))
+    Err(e) => Err("corrupt rig_requests row " + id + ": " + e)
+  }
+}
+
+pub fn DevicesStore::load_live_rig_grants(
+  self : DevicesStore,
+  workspace : String,
+  now_secs : Int64,
+) -> Result[Array[StationUseRecord], String] {
+  let stmt = match self.db.prepare("SELECT id, body FROM rig_requests WHERE ws = ?1 AND status = 'granted'") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, workspace)
+  let out : Array[StationUseRecord] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let msg = self.db.errmsg()
+      let _ = stmt.finalize()
+      return Err("load_live_rig_grants step failed: " + msg)
+    }
+    let rid = stmt.column_text(0)
+    let raw = stmt.column_text(1)
+    let rec = match StationUseRecord::from_json(raw) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err("corrupt rig_requests row " + rid + ": " + e)
+      }
+    }
+    if rec.exp.unwrap_or(0L) > now_secs {
+      out.push(rec)
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}

@@ -1,0 +1,523 @@
+import "host_devices"
+import "host_runtime"
+
+extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
+extern "C" fn hd_shutdown_wr(fd : Int) -> Int
+
+fn temp_db_path(w : World, tag : String) -> String {
+  "/tmp/host_devices_int_" + host_devices::os_self_pid().to_string() + "_" + tag + "_" + clock_now_ms(w).to_string() + ".db"
+}
+
+fn cleanup_db(w : World, path : String) -> Unit {
+  let _ = fs_remove(w, path)
+  let _ = fs_remove(w, path + "-wal")
+  let _ = fs_remove(w, path + "-shm")
+}
+
+fn loopback_pair(w : World) -> (Int, Int) {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "listen loopback")
+  let port = tcp_local_port(w, lfd)
+  let cfd = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(cfd >= 0, "connect loopback")
+  let sfd = tcp_accept(w, lfd)
+  debug_assert(sfd >= 0, "accept loopback")
+  tcp_close(w, lfd)
+  (cfd, sfd)
+}
+
+fn start_echo_server(w : World, s : Scope, stop_token : host_runtime::CancelToken) -> Int {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "echo listen")
+  let port = tcp_local_port(w, lfd)
+  let _ = tcp_set_nonblock(w, lfd, true)
+  spawn(s, fn() -> Unit {
+    let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, stop_token) {
+      Ok(r) => r
+      Err(_) => { tcp_close(w, lfd); return }
+    }
+    let _ = reactor.add(w, lfd, 1, 1)
+    scope(w, fn(inner : Scope) -> Unit {
+      while !host_runtime::cancelled(stop_token) {
+        let batch = match reactor.wait(w, 200) {
+          Ok(b) => b
+          Err(_) => break
+        }
+        let mut quit = false
+        for ev in batch {
+          match ev {
+            host_runtime::Ready::Cancelled => quit = true
+            host_runtime::Ready::Timeout => ()
+            host_runtime::Ready::Source(_, _) => {
+              while true {
+                let cfd = tcp_accept(w, lfd)
+                if cfd < 0 { break }
+                spawn(inner, fn() -> Unit {
+                  while true {
+                    let data = tcp_read(w, cfd, 4096)
+                    if data.length() == 0 { break }
+                    let _ = tcp_write(w, cfd, data)
+                  }
+                  tcp_close(w, cfd)
+                })
+              }
+            }
+          }
+          if quit { break }
+        }
+        if quit { break }
+      }
+    })
+    reactor.close(w)
+    tcp_close(w, lfd)
+  })
+  port
+}
+
+fn read_line_blocking(w : World, fd : Int) -> String {
+  let sb = StringBuilder()
+  while true {
+    let ch = tcp_read(w, fd, 1)
+    if ch.length() == 0 { break }
+    if ch == "\n" { break }
+    sb.write_string(ch)
+  }
+  sb.to_string()
+}
+
+fn test_half_close_share(w : World) -> Unit {
+  let db = temp_db_path(w, "halfclose")
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: host_devices::os_self_pid() },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let (cfd, sfd) = loopback_pair(w)
+    let ask = host_devices::AdbShareAsk::{
+      op: host_devices::AdbOp::Share,
+      phone: Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+      device: Some("Pixel 9"),
+      android: Some("15"),
+      package_name: Some("fail.still.app"),
+      adbd: Some(true),
+      pair: Some(false),
+      connect: Some(37123),
+      code: None,
+    }
+    let req_line = ask.to_json() + "\n"
+    debug_assert(tcp_write(w, cfd, req_line) == req_line.length(), "write share ask")
+    debug_assert(hd_shutdown_wr(cfd) == 0, "client SHUT_WR half-close")
+
+    let serial = match svc.share_phone(sfd, "phone-1", "lin@example.com", "Lin") {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, "share_phone failed: " + e); return }
+    }
+    debug_assert(serial.starts_with("127.0.0.1:"), "assigned serial")
+
+    let head = read_line_blocking(w, cfd)
+    debug_assert(head.contains("\"status\":200"), "200 ndjson head")
+    let first = read_line_blocking(w, cfd)
+    let ev1 = match host_devices::AdbStateEvent::from_json(first) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(ev1.adb == "connected" && ev1.serial == serial, "initial state event")
+    debug_assert(svc.list_phones_json().contains("Pixel 9"), "phone stays online after SHUT_WR")
+
+    debug_assert(svc.push_phone_state("phone-1", "unpaired", "pair needed").is_ok(), "push state")
+    let second = read_line_blocking(w, cfd)
+    let ev2 = match host_devices::AdbStateEvent::from_json(second) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(ev2.adb == "unpaired" && ev2.message == "pair needed", "state pushed on half-closed socket")
+
+    tcp_close(w, cfd)
+    let wait_tok = host_runtime::CancelToken::new()
+    let wait_r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, wait_tok) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let mut retired = false
+    for i in 0..<50 {
+      let _ = svc.push_phone_state("phone-1", "connected", "probe")
+      if svc.list_phones_json() == "[]" {
+        retired = true
+        break
+      }
+      let _ = wait_r.wait(w, 20)
+      let _ = i
+    }
+    wait_r.close(w)
+    debug_assert(retired, "phone retired after remote close")
+
+    let (cfd2, sfd2) = loopback_pair(w)
+    let _ = tcp_write(w, cfd2, req_line)
+    let _ = hd_shutdown_wr(cfd2)
+    debug_assert(svc.share_phone(sfd2, "phone-2", "lin@example.com", "Lin").is_ok(), "share phone-2")
+    let _ = read_line_blocking(w, cfd2)
+    let _ = read_line_blocking(w, cfd2)
+    debug_assert(svc.unshare_phone("phone-2").is_ok(), "unshare phone-2")
+    debug_assert(tcp_read(w, cfd2, 64) == "", "peer sees EOF on explicit unshare")
+    tcp_close(w, cfd2)
+
+    svc.stop()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 1: adb op:share SHUT_WR half-close + remote close retire")
+}
+
+fn test_fail_closed_door(w : World) -> Unit {
+  let db = temp_db_path(w, "failclosed")
+  let store = match host_devices::DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.upsert_session("sess-1", "/tmp", Some("ws-1"), None).is_ok(), "upsert session")
+  debug_assert(
+    store.db.exec("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('g-bad', 'sess-1', 'lin@example.com', 'granted', '{corrupt')").is_ok(),
+    "insert corrupt row",
+  )
+  store.close()
+
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let echo_port = start_echo_server(w, s, token)
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: 999999 },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let door_port = match svc.open_grant_door("g-bad", "ws-1", echo_port, []) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let cfd = tcp_connect(w, "127.0.0.1", door_port)
+    debug_assert(cfd >= 0, "connect door")
+    let resp = tcp_read(w, cfd, 512)
+    debug_assert(resp.starts_with("FAIL") && resp.contains("corrupt"), "door fails closed: " + resp)
+    tcp_close(w, cfd)
+    svc.stop()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 2: sqlite corrupt grant fails closed over real loopback TCP door")
+}
+
+fn test_pgid_gating_and_cross_ws(w : World) -> Unit {
+  let db = temp_db_path(w, "pgid")
+  let store = match host_devices::DevicesStore::open(db, "ws-alpha") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.upsert_session("sess-alpha", "/nonexistent-ws-dir", Some("ws-alpha"), None).is_ok(), "upsert sess")
+  debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(host_devices::os_self_pgid())).is_ok(), "upsert job")
+  let now_secs = clock_now_ms(w) / 1000L
+  let grant = host_devices::PhoneRequestRecord::{
+    id: "g-alpha",
+    session: "sess-alpha",
+    chat: "CHAT/1",
+    owner: "lin@example.com",
+    reason: "debug",
+    at: now_secs,
+    status: host_devices::GrantStatus::Granted,
+    grant_scope: Some(host_devices::GrantScope::Hour),
+    exp: Some(now_secs + 3600L),
+    thread: Some(1L),
+    card_ts: Some("100.1"),
+    why: None,
+    last_used_at: Some(now_secs * 1000L),
+    link: None,
+    told_link: None,
+  }
+  debug_assert(store.create_phone_request(grant).is_ok(), "save grant")
+
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let echo_port = start_echo_server(w, s, token)
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-alpha", self_pid: 999999 },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let door_ok = match svc.open_grant_door("g-alpha", "ws-alpha", echo_port, []) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let c1 = tcp_connect(w, "127.0.0.1", door_ok)
+    debug_assert(c1 >= 0, "connect door_ok")
+    debug_assert(tcp_write(w, c1, "hello-adb") == 9 && tcp_read(w, c1, 64) == "hello-adb", "pgid admitted over loopback")
+    tcp_close(w, c1)
+
+    debug_assert(store.upsert_job("job-1", "sess-other", "running", Some(host_devices::os_self_pgid())).is_ok(), "move job")
+    let c2 = tcp_connect(w, "127.0.0.1", door_ok)
+    let refused = tcp_read(w, c2, 512)
+    debug_assert(refused.starts_with("FAIL"), "wrong session pgid rejected: " + refused)
+    tcp_close(w, c2)
+
+    debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(host_devices::os_self_pgid())).is_ok(), "restore job")
+    let ctx = host_devices::GateContext::new(999999)
+    debug_assert(host_devices::gate_check(store, ctx, "g-alpha", "ws-beta", [host_devices::os_self_pid()], now_secs).is_err(), "cross-ws denied")
+
+    svc.stop()
+  })
+  store.close()
+  cleanup_db(w, db)
+  io_println(w, "PASS 3: jobs(session_key, pgid) loopback gating + cross-workspace rejection")
+}
+
+fn test_atomic_approval_and_revoke_cut(w : World) -> Unit {
+  let db = temp_db_path(w, "revoke")
+  let store = match host_devices::DevicesStore::open(db, "ws-1") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.upsert_session("sess-atomic", "/nonexistent", Some("ws-1"), None).is_ok(), "upsert sess")
+  debug_assert(store.upsert_job("job-a", "sess-atomic", "running", Some(host_devices::os_self_pgid())).is_ok(), "upsert job")
+  store.close()
+
+  let now_secs = clock_now_ms(w) / 1000L
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let echo_port = start_echo_server(w, s, token)
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: 999999 },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let req = host_devices::PhoneRequestRecord::{
+      id: "g-live",
+      session: "sess-atomic",
+      chat: "CHAT/live",
+      owner: "lin@example.com",
+      reason: "ui test",
+      at: now_secs,
+      status: host_devices::GrantStatus::Pending,
+      grant_scope: None,
+      exp: None,
+      thread: Some(42L),
+      card_ts: Some("2.0"),
+      why: None,
+      last_used_at: None,
+      link: None,
+      told_link: None,
+    }
+    debug_assert(svc.ask_phone_grant(req).is_ok(), "ask grant")
+    let dec = host_devices::PhoneDecideRequest::{
+      request_id: "g-live",
+      email: "lin@example.com",
+      workspace: "ws-1",
+      grant_scope: Some(host_devices::GrantScope::Hour),
+      thread: Some(42L),
+      card_n: Some(7L),
+    }
+    debug_assert(svc.decide_phone_grant(dec).is_ok(), "atomic decide")
+
+    let replay1 = match host_devices::DevicesStore::open(db, "ws-1") {
+      Ok(st) => st
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(replay1.is_card_closed(42L, 7L) == Ok(true), "closed_cards persisted")
+    replay1.close()
+
+    let door_port = match svc.open_grant_door("g-live", "ws-1", echo_port, []) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let cfd = tcp_connect(w, "127.0.0.1", door_port)
+    debug_assert(tcp_write(w, cfd, "ping") == 4 && tcp_read(w, cfd, 16) == "ping", "live tunnel works")
+
+    debug_assert(svc.revoke_phone_grant("g-live", "lin@example.com", "ws-1").is_ok(), "revoke grant")
+    debug_assert(tcp_read(w, cfd, 16) == "", "live tunnel cut immediately on revoke")
+    tcp_close(w, cfd)
+
+    svc.stop()
+  })
+
+  let replay2 = match host_devices::DevicesStore::open(db, "ws-1") {
+    Ok(st) => st
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let after = match replay2.load_live_phone_grants("lin@example.com", now_secs) {
+    Ok(gs) => gs
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(after.length() == 0, "revoked grant stays ended across restart")
+  replay2.close()
+  cleanup_db(w, db)
+  io_println(w, "PASS 4: atomic approval + restart replay + revocation cuts live tunnel")
+}
+
+fn test_phone_send_backpressure_and_cancel(w : World) -> Unit {
+  let db = temp_db_path(w, "send")
+  let file_path = "/tmp/host_devices_send_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string() + ".bin"
+  let block = StringBuilder()
+  for i in 0..<1024 { block.write_string("0123456789abcdef") }
+  let chunk16k = block.to_string()
+  // 256 KiB file over 16 KiB socket buffers exercises real kernel EAGAIN backpressure without TCP zero-window stalls.
+  let full = StringBuilder()
+  for i in 0..<16 { full.write_string(chunk16k) }
+  let payload = full.to_string()
+  debug_assert(fs_write(w, file_path, payload).is_ok(), "write 256 KiB file")
+
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: host_devices::os_self_pid() },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let (reader_fd, sender_fd) = loopback_pair(w)
+    let _ = hd_set_sockbuf(reader_fd, 16384)
+    let _ = hd_set_sockbuf(sender_fd, 16384)
+    let req = host_devices::PhoneSendRequest::{ session_key: "sess-1", owner: "lin@example.com", file_path: file_path, chunk_size: Some(16384) }
+    let (_, done1) = match svc.start_phone_send(req, sender_fd, 15000) {
+      Ok(pair) => pair
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(svc.list_phones_json() == "[]", "actor responsive while streaming")
+    let mut total_read = 0
+    while true {
+      let part = tcp_read(w, reader_fd, 4096)
+      if part.length() == 0 { break }
+      total_read = total_read + part.length()
+    }
+    debug_assert(total_read == payload.length(), "all 256 KiB streamed intact")
+    match done1.recv() {
+      Some(Ok(prog)) => debug_assert(prog.done && prog.bytes_sent == payload.length().to_int64(), "progress done")
+      _ => debug_assert(false, "expected Ok progress")
+    }
+    tcp_close(w, reader_fd)
+    tcp_close(w, sender_fd)
+
+    let (stalled_reader, sender_fd2) = loopback_pair(w)
+    let _ = hd_set_sockbuf(stalled_reader, 8192)
+    let _ = hd_set_sockbuf(sender_fd2, 8192)
+    let (tid2, done2) = match svc.start_phone_send(req, sender_fd2, 15000) {
+      Ok(pair) => pair
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(svc.cancel_phone_send(tid2).is_ok(), "cancel phone_send")
+    match done2.recv() {
+      Some(Err(msg)) => debug_assert(msg.contains("cancelled"), "cancelled transfer: " + msg)
+      _ => debug_assert(false, "expected cancelled error")
+    }
+    tcp_close(w, stalled_reader)
+    tcp_close(w, sender_fd2)
+
+    svc.stop()
+  })
+  let _ = fs_remove(w, file_path)
+  cleanup_db(w, db)
+  io_println(w, "PASS 5: phone_send 256 KiB bounded backpressure + CancelToken abort")
+}
+
+fn test_rig_tunnels_and_post_mode(w : World) -> Unit {
+  let db = temp_db_path(w, "rig")
+  let token = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let dev_port = start_echo_server(w, s, token)
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-rig", self_pid: host_devices::os_self_pid() },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(svc.register_rig("rig-1", "ws-rig", "lin@example.com", "lockhash1", host_devices::StationMode::Tasks, true).is_ok(), "register rig")
+    let dev = host_devices::RigDeviceSpec::{ id: "dev-adb", name: "Lab Pixel", kind: "adb", target: "127.0.0.1:" + dev_port.to_string(), open: false, settings: 1L }
+    debug_assert(svc.attach_rig_device("rig-1", dev, dev_port).is_ok(), "attach device")
+
+    let (c_held, s_held) = loopback_pair(w)
+    match svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_held, 5000) {
+      Err(e) => debug_assert(e.status == 503, "held 503 guard")
+      Ok(_) => debug_assert(false, "expected 503")
+    }
+    tcp_close(w, c_held)
+
+    debug_assert(svc.reload_rig_grants("rig-1").is_ok(), "reload grants")
+    let (c_403, s_403) = loopback_pair(w)
+    match svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_403, 5000) {
+      Err(e) => debug_assert(e.status == 403, "ungranted 403")
+      Ok(_) => debug_assert(false, "expected 403")
+    }
+    tcp_close(w, c_403)
+
+    let ask_rec = match svc.ask_station_use(
+      host_devices::StationUseRequest::{ workspace: "ws-rig", station: "st-1", session: "sess-1", rig_id: "rig-1", device_id: Some("dev-adb"), reason: "run tests", timeout_secs: 3600L },
+      "lin@example.com",
+    ) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(
+      svc.decide_station_use(
+        host_devices::StationUseDecision::{ request_id: ask_rec.id, workspace: "ws-rig", approve: true, exp: None, thread: Some(99L), card_n: Some(3L), viewer: "lin@example.com" },
+        "lin@example.com",
+      ).is_ok(),
+      "approve station_use",
+    )
+    let rigs_json = match svc.get_rigs("ws-rig") {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let rigs_resp = match host_devices::RigsListResponse::from_json(rigs_json) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(rigs_resp.rigs.length() == 1 && !rigs_resp.rigs[0].held && rigs_resp.rigs[0].grants.length() == 1 && rigs_resp.rigs[0].devices.length() == 1, "GET /rigs")
+
+    let (c_tun, s_tun) = loopback_pair(w)
+    debug_assert(svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_tun, 15000).is_ok(), "open rig tunnel")
+    debug_assert(tcp_write(w, c_tun, "ping-rig") == 8 && tcp_read(w, c_tun, 32) == "ping-rig", "rig tunnel duplex")
+
+    let mode_json = match svc.post_mode(host_devices::ModeSwitchRequest::{ workspace: "ws-rig", mode: host_devices::StationMode::Full, owner: "lin@example.com", person_lock: None }) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let mode_resp = match host_devices::ModeSwitchResponse::from_json(mode_json) {
+      Ok(r) => r
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(mode_resp.tunnels_cut == 1, "POST /mode cut 1 active tunnel")
+    debug_assert(tcp_read(w, c_tun, 32) == "", "rig tunnel torn down immediately")
+    tcp_close(w, c_tun)
+
+    svc.stop()
+  })
+  cleanup_db(w, db)
+  io_println(w, "PASS 6: rig held 503 guard + GET /rigs + station_use + POST /mode teardown")
+}
+
+pub fn main(w : World) -> Int {
+  test_half_close_share(w)
+  test_fail_closed_door(w)
+  test_pgid_gating_and_cross_ws(w)
+  test_atomic_approval_and_revoke_cut(w)
+  test_phone_send_backpressure_and_cancel(w)
+  test_rig_tunnels_and_post_mode(w)
+  0
+}

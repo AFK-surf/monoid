@@ -1,0 +1,16 @@
+[package]
+name = "host_devices"
+version = "0.1.0"
+
+[dependencies]
+host_runtime = { path = "../host_runtime" }
+sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
+base_codec = { path = "../../base/packages/base_codec" }
+net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
+proc = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/proc" }
+base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.0", subdir = "packages/flate" }
+
+[link.linux]
+c_sources = ["native/devices_os.c", "../../station/packages/sqlite_ffi/native/station_sqlite.c"]
+libs = ["sqlite3", "pthread"]
