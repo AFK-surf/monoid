@@ -1,0 +1,60 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_upkeep"
+
+enum McpWork {
+  Search(host_upkeep::UpkeepHandle,host_upkeep::UpkeepViewer,String)
+  List(host_mesh::PlaneInbox,Option[String],String)
+}
+
+struct McpJob {
+  id : String
+  task : McpWork
+  done : Channel[host_http::Reply]
+}
+
+struct McpPool {
+  work : Channel[McpJob]
+  slots : Channel[Bool]
+}
+
+// The sessions thread drains shell completions for these workers. It must
+// keep draining when every worker and queue slot is busy.
+fn McpPool::start(scope_ : Scope) -> McpPool {
+  let capacity = 16
+  let pool = McpPool::{work:Channel::new(capacity),slots:Channel::new(capacity)}
+  for _ in 0..<capacity { let _ = pool.slots.send(true) }
+  for _ in 0..<4 {
+    spawn(scope_,fn() -> Unit {
+      while true {
+        let job = match pool.work.recv() { Some(j) => j; None => break }
+        let result = match job.task {
+          List(plane,ws,name) => plane.list(ws,name)
+          Search(service,viewer,raw) => match service.request(host_upkeep::UpkeepRequest::Search(viewer,raw)) {
+            Ok(pending) => pending.recv().unwrap_or(Err("upkeep stopped"))
+            Err(e) => Err(e)
+          }
+        }
+        let body = match result { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+        let id = match base_codec::json_parse(job.id) { Ok(v) => v; Err(_) => base_codec::json_null() }
+        let rpc = RpcResult::{jsonrpc:"2.0",id:id,result:body}
+        let _ = job.done.send(reply(200,rpc.to_json()))
+        let _ = pool.slots.send(true)
+      }
+    })
+  }
+  pool
+}
+
+fn McpPool::submit(self : McpPool,id : base_codec::Json,task : McpWork,done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+  match self.slots.try_recv() {
+    Ok(Some(_)) => {
+      let job = McpJob::{id:base_codec::json_stringify(id),task:task,done:done}
+      if self.work.send(move job) { return None }
+      let _ = self.slots.send(true)
+      Some(failure(id,-32000,"station stopping"))
+    }
+    _ => Some(failure(id,-32000,"station busy, try again"))
+  }
+}

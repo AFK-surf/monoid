@@ -1,0 +1,43 @@
+import "host_shim"
+
+// Shell buffers are mutable. Snapshot the raw bytes before crossing threads.
+fn freeze_completion(bytes : Bytes) -> ImmArray[Byte] {
+  let snapshot : Array[Byte] = Array::with_capacity(bytes.length())
+  for i in 0..<bytes.length() { snapshot.push(bytes[i]) }
+  snapshot.to_imm()
+}
+
+fn completion_bytes(snapshot : ImmArray[Byte]) -> Bytes {
+  let bytes = Bytes::new(snapshot.length())
+  for i in 0..<snapshot.length() { bytes[i] = snapshot[i] }
+  bytes
+}
+
+pub fn PlaneInbox::complete(self : PlaneInbox, done : host_shim::ShellDone) -> Unit {
+  let payload = match done.bytes { Some(bytes) => Some(freeze_completion(bytes)); None => None }
+  let _ = self.input.send(Completion(done.id,done.error,done.json,payload))
+}
+
+test "shell completion mailbox preserves all byte values, empty frames and EOF" {
+  let inbox = PlaneInbox::new()
+  let raw = Bytes::new(256)
+  for i in 0..<256 { raw[i] = i as Byte }
+  for body in [Some(raw),Some(Bytes::new(0)),None] {
+    inbox.complete(host_shim::ShellDone::{id:-1L,error:"",json:"{}",bytes:body})
+  }
+  raw[128] = 0 as Byte
+  match inbox.input.recv() {
+    Some(Completion(id,error,json,Some(snapshot))) if id == -1L && error == "" && json == "{}" => {
+      let copy = completion_bytes(snapshot)
+      debug_assert(copy.length() == 256, "payload length")
+      for i in 0..<256 { debug_assert(copy[i].to_int() == i, "payload changed") }
+    }
+    _ => panic("missing binary completion")
+  }
+  match inbox.input.recv() {
+    Some(Completion(_,_,_,Some(snapshot))) => debug_assert(completion_bytes(snapshot).length() == 0, "empty payload")
+    _ => panic("missing empty completion")
+  }
+  match inbox.input.recv() { Some(Completion(_,_,_,None)) => (); _ => panic("missing EOF") }
+  inbox.input.close()
+}

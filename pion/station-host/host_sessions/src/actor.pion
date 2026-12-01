@@ -24,6 +24,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let (count,grace) = warm_policy(w,data)
   let owner = TurnOwner::{inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port}
   scope(w,fn(s : Scope) -> Unit {
+    let pool = McpPool::start(s)
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
       engine.app.host.tick()
       match engine.wait(schedule.delay(jobs,clock_now_ms(w),trim_warm(w,owner))) {
@@ -36,7 +37,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,db,jobs,owner,auth,body,plane,upkeep,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,pool,db,jobs,owner,auth,body,plane,upkeep,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -100,10 +101,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           }
           None => ()
         }
-        Some(ShellDone(d)) if d.id<0L => match plane { Some(p) => { let blob=match d.bytes { Some(b) => Some(b.to_string()); None => None }; let msg=host_mesh::PlaneMessage::Completion(d.id,d.error,d.json,blob); let _=p.input.send(move msg) }; None => () }
+        Some(ShellDone(d)) if d.id < 0L => match plane {
+          Some(p) => p.complete(d)
+          None => ()
+        }
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    pool.work.close()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].stop) }
     jobs.detach_all_for_handover()
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }

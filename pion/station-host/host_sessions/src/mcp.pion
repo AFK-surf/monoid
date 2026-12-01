@@ -18,7 +18,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+fn mcp(w : World, pool : McpPool, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -83,32 +83,14 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               if named!="" && named!=field(cloud,"name") && named!=field(cloud,"station") { return Some(failure(id,-32602,"only local search is available")) }
               if string_items(prop(args,"kinds")).contains("file") { return Some(failure(id,-32602,"file search unavailable")) }
               let viewer=host_upkeep::UpkeepViewer::{workspace:ws,home:home==Some(ws),scopes:["write"],email:"",lang:"",manage:false}
-              let result=service.request(host_upkeep::UpkeepRequest::Search(viewer,base_codec::json_stringify(args)))
-              match result {
-                Err(e) => text_result(e,true)
-                Ok(pending) => {
-                  let rid=base_codec::json_stringify(id)
-                  spawn(workers,fn() -> Unit {
-                    let found=pending.recv().unwrap_or(Err("upkeep stopped"))
-                    let body=match found { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-                    let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-                    let _=done.send(reply(200,rpc.to_json()))
-                  })
-                  return None
-                }
-              }
+              let task = McpWork::Search(service,viewer,base_codec::json_stringify(args))
+              return pool.submit(id,task,done)
             }
             "station_list" => match plane {
               None => text_result("station directory unavailable",true)
               Some(p) => {
                 let name=field(c.arguments.unwrap_or(base_codec::json_null()),"station")
-                let rid=base_codec::json_stringify(id)
-                spawn(workers,fn() -> Unit {
-                  let body=match p.list(workspace,name) { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-                  let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-                  let _=done.send(reply(200,rpc.to_json()))
-                })
-                return None
+                return pool.submit(id,McpWork::List(p,workspace,name),done)
               }
             }
             "chat_configure" => {

@@ -8,7 +8,7 @@ import "mesh_door"
 // request ids here. A fresh id per operation keeps a closed socket's pending
 // read from ever being applied to the next connection.
 pub enum PlaneMessage {
-  Completion(Int64,String,String,Option[String])
+  Completion(Int64,String,String,Option[ImmArray[Byte]])
   List(Option[String],String,Channel[Result[String,String]])
 }
 
@@ -165,7 +165,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
       Ok(None) => break
       Err(_) => ()
       Ok(Some(Completion(id,error,json,blob))) => {
-        let bytes=match blob { Some(text) => Some(text.to_bytes()); None => None }
+        let bytes=match blob { Some(raw) => Some(completion_bytes(raw)); None => None }
         let d=host_shim::ShellDone::{id:id,error:error,json:json,bytes:bytes}
         let at=clock_monotonic_us()/1000L
         let wall=clock_now_ms(w)/1000L
