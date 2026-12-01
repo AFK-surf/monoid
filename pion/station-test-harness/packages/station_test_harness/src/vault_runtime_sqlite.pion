@@ -778,6 +778,21 @@ pub fn run_vault_uses_index_sqlite_selftest() -> Result[Unit, String] {
     Err(e) => { let _ = ws_store.close(); return Err("uses-idx seed tx failed: " + e.message) }
   }
 
+  // Assert P1-1 hard cap: >128 unbackfilled rows must return retryable 503 instead of scanning synchronously,
+  // then `backfill_vault_uses_step` (`on_tick`) finishes bounded background backfill.
+  match ask_uses("v-save-a") {
+    Ok(_) => { let _ = ws_store.close(); return Err("expected 503 vault_index_preparing before on_tick backfill") }
+    Err(msg) => if !msg.contains("preparing") { let _ = ws_store.close(); return Err("expected preparing 503, got: " + msg) }
+  }
+  let mut ticks = 0
+  while !ws_store.backfill_vault_uses_step(now_ms=now_ms + (ticks * 100).to_int64()) {
+    ticks = ticks + 1
+    if ticks > 500 {
+      let _ = ws_store.close()
+      return Err("backfill_vault_uses_step did not converge within 500 ticks")
+    }
+  }
+
   // Assert 1A: 500 saves + 1 earlier use -> 1 use returned
   let sa = match ask_uses("v-save-a") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 1A: " + e) } }
   if sa.length() != 1 || sa[0] != "i-early-use" {
@@ -816,6 +831,292 @@ pub fn run_vault_uses_index_sqlite_selftest() -> Result[Unit, String] {
       _ => { let _ = ws_store.close(); return Err("case 3: expected 4 repaired rows in vault_use_ambiguous_v2") }
     }
     _ => { let _ = ws_store.close(); return Err("case 3: vault_use_ambiguous_v2 query failed") }
+  }
+
+  let _ = ws_store.close()
+  Ok(())
+}
+
+/// Real SQLite upgrade + trigger lifecycle regression test (R1 P1-1, P1-2, P2-1, P2-2, P2-3):
+/// - Pre-upgrade DB without index tables/triggers containing 200 decided uses, 1 legacy cross-use,
+///   1 legacy row with SQL `status='denied'` and missing `body.status`, 1 conflicting row with SQL
+///   `status='denied'` and `body.status='granted'`, and 1 corrupt non-JSON `body` row.
+/// - After upgrade: first `GET /vault/uses` hits the hard sync step cap (503) with `done=0`;
+///   `backfill_vault_uses_step` (`on_tick`) completes both use & cross-use backfills past the corrupt row;
+///   authoritative SQL `status` is preserved; both pre- and post-upgrade cross-uses return in
+///   `(at DESC, id DESC)` order with dual-owner & dual-workspace isolation; and
+///   `INSERT pending -> UPDATE granted -> DELETE` triggers + `plain` owner isolation all work.
+pub fn run_vault_uses_upgrade_and_triggers_sqlite_selftest() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let tmp_dir = nodepath::join(
+    sep,
+    [station_sys::tmpdir(), "stillfail-vault-uses-up-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+  )
+  let _ = station_sys::mkdir_mode(tmp_dir, 448)
+  let db_path = nodepath::join(sep, [tmp_dir, "stillfail.db"])
+  let ws = "ws_up_1"
+  let ws_other = "ws_up_2"
+  let now_ms = 1700003000000L
+  let now_sec = now_ms / 1000L
+
+  // Stage A: Create legacy DB with ONLY `vault_requests` (no use/cross-use index tables or triggers).
+  let raw_st = match station_store::Store::open(db_path, wait_ms=2000, now_ms=now_ms) {
+    Ok(s) => s
+    Err(e) => return Err("upgrade stage A open failed: " + e.message)
+  }
+  match raw_st.db.exec(
+    "CREATE TABLE IF NOT EXISTS vault_requests (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL, thread INTEGER, card_ts TEXT, PRIMARY KEY (ws, id));",
+  ) {
+    Ok(_) => ()
+    Err(e) => { let _ = raw_st.close(); return Err("stage A create vault_requests failed: " + e.message) }
+  }
+  match raw_st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<200 {
+      let id = "r_up_u_" + (1000 + i).to_string()
+      let at_s = (1000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-up-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    // P2-2: Corrupt non-JSON body in the middle of the workspace must not wedge backfill.
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_corrupt', 's1', 'granted', '{not-valid-json')",
+      [base_codec::json_str(ws)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // P2-1A: SQL status='denied', body omits "status" completely.
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_no_st', 's1', 'denied', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_up_no_st\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-legacy-denied\",\"mode\":\"env\",\"at\":6000}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // P2-1B: SQL status='denied', body conflicts with "status":"granted" -> SQL column must win!
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_up_conflict', 's1', 'denied', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_up_conflict\",\"session\":\"s1\",\"vault\":\"v-up\",\"item\":\"i-conflict-denied\",\"mode\":\"env\",\"at\":6001,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // P1-2: Legacy pre-upgrade cross-use row for Alice.
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_a', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_a\",\"session\":\"s1\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-old\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => { let _ = raw_st.close(); return Err("stage A seed tx failed: " + e.message) }
+  }
+  let _ = raw_st.close()
+
+  // Stage B: Upgrade via `WholeStore::open_primary_after_predecessor_gone` (installs index tables & triggers).
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(tmp_dir, sep)
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d) { Ok(()) }, wait_ms=2000, now_ms=now_ms) {
+    Ok(_) => ()
+    Err(e) => return Err("stage B open_primary failed: " + e)
+  }
+  let st = match ws_store.require_open() { Ok(s) => s, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+  let vstore = match ws_store.require_vault_store() { Ok(v) => v, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+
+  let ed_seed = Bytes::new(32)
+  for i in 0..<32 { ed_seed[i] = (110 + i) as Byte }
+  let ed_pub = match crypto::ed25519_public_key(ed_seed) { Ok(p) => p, Err(_) => { let _ = ws_store.close(); return Err("ed25519 pub failed") } }
+  let ed_pub_hex = crypto::bytes_to_hex(ed_pub)
+  let lock_s = vd_e2e_make_lock(ws, "u-alice", "alice@test.io", "dev-1", "ed25519:" + ed_pub_hex)
+  let v_obj = vd_e2e_sign(
+    base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("ws", base_codec::json_str(ws)),
+      ("id", base_codec::json_str("v-up")),
+      ("version", base_codec::json_int(1)),
+      ("name", base_codec::json_str("v-up")),
+      ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+      ("at", base_codec::json_int64(now_sec)),
+    ]),
+    station_vault::TAG_VAULT,
+    ed_seed,
+    ed_pub_hex,
+  )
+  let _ = vstore.put_vault(station_rules_bridge::base_to_form(v_obj))
+
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: tmp_dir,
+    assets_dir: tmp_dir,
+    runner_bin: "",
+    mcp_port: 0,
+    home_ws: ws,
+  })
+  let events = station_api::EventsHub::new("st-up", station_api::EventKeeps::default())
+  let hooks = station_whole::WholeApiRuntimeHooks::new()
+  hooks.read_only_handover_cell[0] = false
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_s) })
+  let auth_policy = station_whole::PeerAuthPolicy::{
+    station_id: "st-up",
+    station_build: "9.9.9",
+    home_workspace: ws,
+    allowed_workspaces: [ws, ws_other],
+    verify_fn: None,
+  }
+  let port = station_whole::WholeApiRuntimePort::production(ws_store, agents, fn() -> String { ws }, station_screens::TransfersManager::new(fn(n : Int) -> Bytes { Bytes::new(n) }))
+  let updates = station_drivers::RuntimeUpdatesManager::new()
+  let alice = station_api::Viewer::{ email: "alice@test.io", sub: "u-alice", name: "Alice", workspace: ws, home: true, role: "owner", device: Some("dev-1"), lock_base: None, lock_proof: None }
+  let bob = station_api::Viewer::{ email: "bob@test.io", sub: "u-bob", name: "Bob", workspace: ws, home: true, role: "member", device: Some("dev-2"), lock_base: None, lock_proof: None }
+
+  let call_op = fn(op : String, target : String, viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(target)
+    let http_req = station_http::HttpRequest::{
+      conn_id: 0, method: "GET", raw_target: target, path: norm_path, query_raw: norm_query_raw, query: norm_query,
+      version: http1::Version::Http11, headers: [], body: Bytes::new(0), peer: "", raw_head: Bytes::new(0),
+    }
+    let api_req = station_api::ApiRequest::from_http(http_req, viewer)
+    match station_whole::dispatch_admin_ops(op, api_req, [], base_codec::json_obj([]), ws_store, agents, auth_policy, events, updates, None, None, hooks, port, now_ms) {
+      Some(r) => r
+      None => Err(station_api::ApiError::new(500, "unhandled op " + op))
+    }
+  }
+
+  // P1-1: Single GET /vault/uses on >128-row legacy DB MUST return 503 and NOT finish backfill in one call.
+  match call_op("vault.uses.get", "/vault/uses?vault=v-up", alice) {
+    Ok(_) => { let _ = ws_store.close(); return Err("P1-1: expected 503 on >128-row legacy DB") }
+    Err(e) => if e.status != 503 { let _ = ws_store.close(); return Err("P1-1: expected 503, got " + e.status.to_string()) }
+  }
+  match st.db.first("SELECT done FROM vault_use_backfill WHERE ws = ?1", [base_codec::json_str(ws)]) {
+    Ok(Some(r)) => match r.get("done") {
+      Some(base_codec::Json::Num(d, _)) if d == 0.0 => ()
+      _ => { let _ = ws_store.close(); return Err("P1-1: vault_use_backfill should still be done=0 after single bounded request") }
+    }
+    _ => { let _ = ws_store.close(); return Err("P1-1: vault_use_backfill row missing") }
+  }
+
+  // P1-2 + P2-3: Insert post-upgrade cross-uses (same `at=5000` for Alice, plus Bob in `ws` and Alice in `ws_other`).
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_b', 's1', 'granted', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_b\",\"session\":\"s1\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-new\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_bob', 's2', 'granted', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_cross_bob\",\"session\":\"s2\",\"vault\":\"v-src\",\"owner\":\"bob@test.io\",\"item\":\"i-cross-bob\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_cross_ws2', 's3', 'granted', ?2)",
+    [base_codec::json_str(ws_other), base_codec::json_str("{\"ws\":\"" + ws_other + "\",\"id\":\"r_cross_ws2\",\"session\":\"s3\",\"vault\":\"v-src\",\"owner\":\"alice@test.io\",\"item\":\"i-cross-ws2\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\",\"cross\":{\"workspace\":\"ws-src\"}}")],
+  )
+
+  // Drive background `backfill_vault_uses_step` (`on_tick`) until both use & cross-use backfills complete.
+  let mut ticks = 0
+  while !ws_store.backfill_vault_uses_step(now_ms=now_ms + (ticks * 100).to_int64()) {
+    ticks = ticks + 1
+    if ticks > 200 {
+      let _ = ws_store.close()
+      return Err("upgrade backfill_vault_uses_step did not converge within 200 ticks")
+    }
+  }
+  if ticks < 2 {
+    let _ = ws_store.close()
+    return Err("expected multi-tick bounded backfill, got ticks=" + ticks.to_string())
+  }
+
+  // Assert P1-1 + P2-1 + P2-2: GET /vault/uses returns all 202 valid rows, top 2 are denied (authoritative SQL status!).
+  match call_op("vault.uses.get", "/vault/uses?vault=v-up", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        if xs.length() != 202 {
+          let _ = ws_store.close()
+          return Err("upgrade uses expected 202 valid rows (skipping corrupt), got " + xs.length().to_string())
+        }
+        let i0 = match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let d0 = match base_codec::json_get(xs[0], "denied") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+        let i1 = match base_codec::json_get(xs[1], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let d1 = match base_codec::json_get(xs[1], "denied") { Some(base_codec::Json::Bool(b)) => b, _ => false }
+        if i0 != "i-conflict-denied" || !d0 || i1 != "i-legacy-denied" || !d1 {
+          let _ = ws_store.close()
+          return Err("P2-1 authoritative SQL status failed: got (" + i0 + ", " + d0.to_string() + "), (" + i1 + ", " + d1.to_string() + ")")
+        }
+      }
+      _ => { let _ = ws_store.close(); return Err("upgrade uses missing uses array") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("upgrade uses failed: " + e.message) }
+  }
+
+  // Assert P1-2 + P2-3: cross-uses returns BOTH pre- and post-upgrade Alice rows in (at DESC, id DESC) order, isolated from Bob and ws_other.
+  match call_op("vault.cross-uses.get", "/vault/cross-uses", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        if xs.length() != 2 {
+          let _ = ws_store.close()
+          return Err("P1-2 cross-uses expected 2 rows for Alice, got " + xs.length().to_string())
+        }
+        let c0 = match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        let c1 = match base_codec::json_get(xs[1], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+        if c0 != "i-cross-new" || c1 != "i-cross-old" {
+          let _ = ws_store.close()
+          return Err("P1-2 cross-uses order mismatch: got [" + c0 + ", " + c1 + "]")
+        }
+      }
+      _ => { let _ = ws_store.close(); return Err("cross-uses missing uses array") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("alice cross-uses failed: " + e.message) }
+  }
+  match call_op("vault.cross-uses.get", "/vault/cross-uses", bob) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let c0 = if xs.length() == 1 { match base_codec::json_get(xs[0], "item") { Some(base_codec::Json::Str(s)) => s, _ => "" } } else { "" }
+        if xs.length() != 1 || c0 != "i-cross-bob" {
+          let _ = ws_store.close()
+          return Err("P2-3 bob cross-uses isolation failed: len=" + xs.length().to_string())
+        }
+      }
+      _ => { let _ = ws_store.close(); return Err("bob cross-uses missing uses") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("bob cross-uses failed: " + e.message) }
+  }
+
+  // Assert P2-3: INSERT pending -> UPDATE granted -> DELETE triggers + plain owner isolation.
+  let _ = st.db.run(
+    "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_trig_plain', 's1', 'pending', ?2)",
+    [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_trig_plain\",\"session\":\"s1\",\"vault\":\"plain\",\"owner\":\"alice@test.io\",\"item\":\"i-trig-plain\",\"mode\":\"env\",\"at\":7000,\"status\":\"pending\"}")],
+  )
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { let _ = ws_store.close(); return Err("P2-3: pending row must not appear in plain uses") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("plain pending check failed: " + e.message) }
+  }
+  let _ = st.db.run(
+    "UPDATE vault_requests SET status = 'granted', body = ?1 WHERE ws = ?2 AND id = 'r_trig_plain'",
+    [base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_trig_plain\",\"session\":\"s1\",\"vault\":\"plain\",\"owner\":\"alice@test.io\",\"item\":\"i-trig-plain\",\"mode\":\"env\",\"at\":7000,\"status\":\"granted\"}"), base_codec::json_str(ws)],
+  )
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 1 => ()
+      _ => { let _ = ws_store.close(); return Err("P2-3: UPDATE pending->granted trigger did not index plain use") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("plain granted check failed: " + e.message) }
+  }
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", bob) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { let _ = ws_store.close(); return Err("P2-3: Bob must not see Alice's plain use") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("bob plain check failed: " + e.message) }
+  }
+  let _ = st.db.run("DELETE FROM vault_requests WHERE ws = ?1 AND id = 'r_trig_plain'", [base_codec::json_str(ws)])
+  match call_op("vault.uses.get", "/vault/uses?vault=plain", alice) {
+    Ok(j) => match base_codec::json_get(j, "uses") {
+      Some(base_codec::Json::Arr(xs)) if xs.length() == 0 => ()
+      _ => { let _ = ws_store.close(); return Err("P2-3: DELETE trigger did not remove plain use from index") }
+    }
+    Err(e) => { let _ = ws_store.close(); return Err("plain delete check failed: " + e.message) }
   }
 
   let _ = ws_store.close()

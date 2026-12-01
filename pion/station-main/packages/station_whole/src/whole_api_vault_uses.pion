@@ -1,6 +1,7 @@
 // Indexed `GET /vault/uses` and `GET /vault/cross-uses` schema, triggers, bounded backfill,
 // and projection, 1:1 aligned with `station/src/vault/use-index.ts` and `station/src/vault/secrets.ts`,
-// reusing `pion/station/packages/builders_vault` (`try_read_uses` + `backfill_use_preparation`).
+// reusing `pion/station/packages/builders_vault` (`backfill_use_preparation`, `backfill_next_workspace`,
+// `well_formed_utf16`, `utf16_blob`).
 
 import "base_codec"
 import "builders_vault"
@@ -9,9 +10,15 @@ import "sql_db"
 import "station_api"
 import "station_common"
 
+/// Hard upper bound on synchronous backfill/repair batches per HTTP request so large legacy DBs
+/// never stall the event loop; remaining batches advance via `WholeCore::on_tick`.
+let VAULT_USE_SYNC_PREP_MAX_STEPS : Int = 4
+
 // JSON paths use the first duplicate key and truncate keys at NUL; JavaScript does neither.
 // A lone UTF-16 surrogate also cannot round-trip through SQLite TEXT. Only these exceptional
 // bodies need JavaScript-semantic indexing in `vault_use_ambiguous_v2`.
+// Keep the `CASE WHEN json_valid(NEW.body) ...` trigger predicate 1:1 in sync with
+// `pion/station/packages/builders_vault/src/steps.pion::ambiguous_use` and `station/src/vault/use-index.ts`.
 // Each `CREATE TRIGGER ... BEGIN ... END;` stays a single self-contained literal for `scripts/check.sh`.
 fn vault_use_index_schema() -> String {
   "CREATE TABLE IF NOT EXISTS vault_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, vault TEXT, owner TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
@@ -24,18 +31,21 @@ fn vault_use_index_schema() -> String {
   "CREATE INDEX IF NOT EXISTS vault_use_ambiguous_vault_v2 ON vault_use_ambiguous_v2 (ws, vault, at DESC, id DESC) WHERE dirty = 0 AND is_use = 1;\n" +
   "CREATE INDEX IF NOT EXISTS vault_use_ambiguous_owner_v2 ON vault_use_ambiguous_v2 (ws, vault, owner, at DESC, id DESC) WHERE dirty = 0 AND is_use = 1;\n" +
   "CREATE TABLE IF NOT EXISTS vault_use_ambiguous_audit_v2 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;\n" +
-  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
-  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_change AFTER UPDATE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_change AFTER UPDATE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_add_v2 AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = NEW.ws AND id = NEW.id; INSERT OR IGNORE INTO vault_use_ambiguous_v2 (ws,id,dirty,is_use) SELECT NEW.ws, NEW.id, 1, 0 WHERE NEW.status IN ('granted','denied') AND (CASE WHEN json_valid(NEW.body) THEN (instr(NEW.body, '\\ud') > 0 OR instr(NEW.body, '\\uD') > 0 OR (instr(NEW.body, '\\u0000') > 0 AND EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE instr(key, char(0)) > 0)) OR EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE key IN ('vault','owner','save','at') GROUP BY key HAVING count(*) > 1)) ELSE 0 END) = 1; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_change_v2 AFTER UPDATE ON vault_requests WHEN OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.body IS NOT NEW.body BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = OLD.ws AND id = OLD.id; DELETE FROM vault_use_ambiguous_v2 WHERE ws = NEW.ws AND id = NEW.id; INSERT OR IGNORE INTO vault_use_ambiguous_v2 (ws,id,dirty,is_use) SELECT NEW.ws, NEW.id, 1, 0 WHERE NEW.status IN ('granted','denied') AND (CASE WHEN json_valid(NEW.body) THEN (instr(NEW.body, '\\ud') > 0 OR instr(NEW.body, '\\uD') > 0 OR (instr(NEW.body, '\\u0000') > 0 AND EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE instr(key, char(0)) > 0)) OR EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE key IN ('vault','owner','save','at') GROUP BY key HAVING count(*) > 1)) ELSE 0 END) = 1; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_drop_v2 AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
   "CREATE TABLE IF NOT EXISTS vault_cross_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS vault_cross_use_owner ON vault_cross_use_lookup (ws, owner, at DESC, id DESC);\n" +
+  "CREATE TABLE IF NOT EXISTS vault_cross_use_backfill (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS vault_cross_use_backfill_all (id INTEGER PRIMARY KEY CHECK (id = 1), after_ws TEXT, done INTEGER NOT NULL);\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_cross_use_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_cross_use_change AFTER UPDATE ON vault_requests WHEN OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.body IS NOT NEW.body BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
   "CREATE TRIGGER IF NOT EXISTS vault_cross_use_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
-  "INSERT OR IGNORE INTO vault_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n"
+  "INSERT OR IGNORE INTO vault_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n" +
+  "INSERT OR IGNORE INTO vault_cross_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n"
 }
 
 pub fn ensure_vault_use_index_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
@@ -52,11 +62,284 @@ fn vault_err_to_api(e : builders_vault::VaultError) -> station_api::ApiError {
   }
 }
 
+fn vault_use_flag(b : Bool) -> base_codec::Json {
+  base_codec::json_num(if b { 1.0 } else { 0.0 })
+}
+
+fn vault_use_is_one(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Num(n, _) => n == 1.0
+    _ => false
+  }
+}
+
+fn vault_use_is_zero(v : base_codec::Json) -> Bool {
+  match v {
+    base_codec::Json::Num(n, _) => n == 0.0
+    _ => false
+  }
+}
+
+fn cross_use_index_complete(db : sql_db::Db, ws : base_codec::Json) -> Result[Bool, station_api::ApiError] {
+  match db.first("SELECT done FROM vault_cross_use_backfill WHERE ws = ?", [ws]) {
+    Ok(Some(r)) => Ok(vault_use_is_one(sql_db::row_val(r, "done")))
+    Ok(None) => Ok(false)
+    Err(e) => Err(api_internal(e.message))
+  }
+}
+
+/// One resumable bounded transaction backfilling `vault_cross_use_lookup` from pre-upgrade
+/// `vault_requests` rows of `ws` (using the `(ws, id)` primary key cursor).
+fn backfill_cross_use_index(
+  db : sql_db::Db,
+  ws : base_codec::Json,
+  limit : Int = 32,
+) -> Result[Bool, station_api::ApiError] {
+  db.tx_err(
+    fn(tx_db : sql_db::Db) -> Result[Bool, station_api::ApiError] {
+      match tx_db.run("INSERT OR IGNORE INTO vault_cross_use_backfill (ws, after_id, done) VALUES (?, NULL, 0)", [ws]) {
+        Ok(_) => ()
+        Err(e) => return Err(api_internal(e.message))
+      }
+      let state = match tx_db.first("SELECT after_id, done FROM vault_cross_use_backfill WHERE ws = ?", [ws]) {
+        Ok(Some(r)) => r
+        Ok(None) => return Err(api_internal("vault_cross_use_backfill row missing"))
+        Err(e) => return Err(api_internal(e.message))
+      }
+      if vault_use_is_one(sql_db::row_val(state, "done")) {
+        return Ok(true)
+      }
+      let after = sql_db::row_val(state, "after_id")
+      let lim = base_codec::json_num(limit.to_double())
+      let rows = match if sql_db::is_json_null(after) {
+        tx_db.all("SELECT id FROM vault_requests WHERE ws = ? ORDER BY id LIMIT ?", [ws, lim])
+      } else {
+        tx_db.all("SELECT id FROM vault_requests WHERE ws = ? AND id > ? ORDER BY id LIMIT ?", [ws, after, lim])
+      } {
+        Ok(r) => r
+        Err(e) => return Err(api_internal(e.message))
+      }
+      for i in 0..<rows.length() {
+        match tx_db.run(
+          "INSERT OR IGNORE INTO vault_cross_use_lookup SELECT ws, id, json_extract(body, '$.owner'), json_extract(body, '$.at') FROM vault_requests WHERE ws = ? AND id = ? AND status IN ('granted', 'denied') AND json_valid(body) AND json_type(body, '$.cross') = 'object' AND json_type(body, '$.owner') = 'text'",
+          [ws, sql_db::row_val(rows[i], "id")],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(api_internal(e.message))
+        }
+      }
+      let done = rows.length() < limit
+      let next_after = if rows.length() > 0 { sql_db::row_val(rows[rows.length() - 1], "id") } else { after }
+      match tx_db.run(
+        "UPDATE vault_cross_use_backfill SET after_id = ?, done = ? WHERE ws = ?",
+        [next_after, vault_use_flag(done), ws],
+      ) {
+        Ok(_) => Ok(done)
+        Err(e) => Err(api_internal(e.message))
+      }
+    },
+    fn(se : sql_db::SqlError) -> station_api::ApiError { api_internal(se.message) },
+  )
+}
+
+/// One bounded background batch advancing `vault_cross_use_lookup` across workspaces.
+fn backfill_cross_use_next_workspace(db : sql_db::Db, limit : Int = 32) -> Result[Bool, station_api::ApiError] {
+  let state = match db.first("SELECT after_ws, done FROM vault_cross_use_backfill_all WHERE id = 1", []) {
+    Ok(Some(r)) => r
+    Ok(None) => return Ok(true)
+    Err(e) => return Err(api_internal(e.message))
+  }
+  if vault_use_is_one(sql_db::row_val(state, "done")) {
+    return Ok(true)
+  }
+  let after = sql_db::row_val(state, "after_ws")
+  let next_res = if sql_db::is_json_null(after) {
+    db.first("SELECT ws FROM vault_requests ORDER BY ws LIMIT 1", [])
+  } else {
+    db.first("SELECT ws FROM vault_requests WHERE ws > ? ORDER BY ws LIMIT 1", [after])
+  }
+  let next_row = match next_res {
+    Ok(Some(n)) => n
+    Ok(None) => {
+      match db.run("UPDATE vault_cross_use_backfill_all SET done = 1 WHERE id = 1 AND after_ws IS ?", [after]) {
+        Ok(_) => match db.first("SELECT done FROM vault_cross_use_backfill_all WHERE id = 1", []) {
+          Ok(Some(r)) => return Ok(vault_use_is_one(sql_db::row_val(r, "done")))
+          Ok(None) => return Ok(true)
+          Err(e) => return Err(api_internal(e.message))
+        }
+        Err(e) => return Err(api_internal(e.message))
+      }
+    }
+    Err(e) => return Err(api_internal(e.message))
+  }
+  let ws = sql_db::row_val(next_row, "ws")
+  let done_ws = match cross_use_index_complete(db, ws) {
+    Ok(true) => true
+    Ok(false) => match backfill_cross_use_index(db, ws, limit=limit) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    Err(e) => return Err(e)
+  }
+  if done_ws {
+    match db.run(
+      "UPDATE vault_cross_use_backfill_all SET after_ws = ? WHERE id = 1 AND after_ws IS ? AND done = 0",
+      [ws, after],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(api_internal(e.message))
+    }
+  }
+  Ok(false)
+}
+
+/// Advance background vault-use and cross-use backfill by at most ONE bounded batch per tick,
+/// with exponential backoff (1s -> 2s -> ... -> 300s) on failure.
+fn WholeStore::backfill_vault_uses_step_db(self : WholeStore, db : sql_db::Db, now_ms : Int64 = 0L) -> Bool {
+  if self.vault_uses_backfill_done {
+    return true
+  }
+  match self.vault_uses_backfill_backoff {
+    Some((next_try_ms, _)) => {
+      if now_ms > 0L && now_ms < next_try_ms {
+        return false
+      }
+    }
+    None => ()
+  }
+  let record_err = fn(msg : String) -> Bool {
+    let prev_delay = match self.vault_uses_backfill_backoff {
+      Some((_, d)) => d
+      None => 0L
+    }
+    let next_delay = if prev_delay <= 0L {
+      1000L
+    } else if prev_delay * 2L > 300000L {
+      300000L
+    } else {
+      prev_delay * 2L
+    }
+    self.vault_uses_backfill_backoff = Some((now_ms + next_delay, next_delay))
+    self.vault_uses_backfill_last_error = Some("vault uses backfill: " + msg)
+    false
+  }
+  match ensure_vault_plain_schema_once(self, db) {
+    Ok(_) => ()
+    Err(e) => return record_err(e.message)
+  }
+  match builders_vault::backfill_next_workspace(db) {
+    Ok(false) => {
+      self.vault_uses_backfill_backoff = None
+      return false
+    }
+    Ok(true) => ()
+    Err(e) => return record_err(vault_err_to_api(e).message)
+  }
+  match backfill_cross_use_next_workspace(db) {
+    Ok(true) => {
+      self.vault_uses_backfill_backoff = None
+      self.vault_uses_backfill_done = true
+      true
+    }
+    Ok(false) => {
+      self.vault_uses_backfill_backoff = None
+      false
+    }
+    Err(e) => record_err(e.message)
+  }
+}
+
+/// Snapshot-consistent indexed read of decided vault uses returning authoritative `(r.status, r.body)`
+/// pairs, 1:1 with `builders_vault::try_read_uses` (`vault_use_lookup` + `vault_use_ambiguous_v2`).
+fn try_read_uses_with_status(
+  db : sql_db::Db,
+  q : builders_vault::UseRead,
+) -> Result[Option[Array[(String, String)]], station_api::ApiError] {
+  db.savepoint_swallow_err(
+    "vault_use_page",
+    fn(sp_db : sql_db::Db) -> Result[Option[Array[(String, String)]], station_api::ApiError] {
+      let state = match sp_db.first(
+        "SELECT b.done, a.done AS audited, EXISTS (SELECT 1 FROM vault_use_ambiguous_v2 WHERE ws = b.ws AND dirty = 1 LIMIT 1) AS dirty, EXISTS (SELECT 1 FROM vault_use_ambiguous_v2 WHERE ws = b.ws LIMIT 1) AS ambiguous FROM vault_use_backfill b LEFT JOIN vault_use_ambiguous_audit_v2 a ON a.ws = b.ws WHERE b.ws = ?",
+        [q.ws],
+      ) {
+        Ok(Some(r)) => r
+        Ok(None) => return Ok(None)
+        Err(e) => return Err(api_internal(e.message))
+      }
+      if !vault_use_is_one(sql_db::row_val(state, "done")) ||
+      !vault_use_is_one(sql_db::row_val(state, "audited")) ||
+      !vault_use_is_zero(sql_db::row_val(state, "dirty")) {
+        return Ok(None)
+      }
+      let ambiguous = !vault_use_is_zero(sql_db::row_val(state, "ambiguous"))
+      let owner_wf = match q.owner {
+        Some(o) => builders_vault::well_formed_utf16(o)
+        None => true
+      }
+      let normal = builders_vault::well_formed_utf16(q.vault) && owner_wf
+      if !ambiguous && !normal {
+        return Ok(Some([]))
+      }
+      let vault = base_codec::json_str(js_json::text(q.vault))
+      let rows_res = if !ambiguous {
+        match q.owner {
+          None =>
+          sp_db.all(
+            "SELECT r.status, r.body FROM vault_use_lookup u INDEXED BY vault_use_lookup_vault JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.vault = ?2 ORDER BY u.at DESC, u.id DESC LIMIT ?3",
+            [q.ws, vault, q.limit],
+          )
+          Some(o) =>
+          sp_db.all(
+            "SELECT r.status, r.body FROM vault_use_lookup u INDEXED BY vault_use_lookup_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.vault = ?2 AND u.owner = ?3 ORDER BY u.at DESC, u.id DESC LIMIT ?4",
+            [q.ws, vault, base_codec::json_str(js_json::text(o)), q.limit],
+          )
+        }
+      } else {
+        match q.owner {
+          None =>
+          sp_db.all(
+            "SELECT r.status AS status, r.body AS body, u.at AS at, u.id AS id FROM vault_use_lookup u INDEXED BY vault_use_lookup_vault JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE ?4 AND u.ws = ?1 AND u.vault = ?2 AND NOT EXISTS (SELECT 1 FROM vault_use_ambiguous_v2 a WHERE a.ws = u.ws AND a.id = u.id) UNION ALL SELECT r.status, r.body, a.at, a.id FROM vault_use_ambiguous_v2 a INDEXED BY vault_use_ambiguous_vault_v2 JOIN vault_requests r ON r.ws = a.ws AND r.id = a.id WHERE a.ws = ?1 AND a.vault = ?3 AND a.dirty = 0 AND a.is_use = 1 ORDER BY at DESC, id DESC LIMIT ?5",
+            [q.ws, vault, builders_vault::utf16_blob(q.vault), vault_use_flag(normal), q.limit],
+          )
+          Some(o) =>
+          sp_db.all(
+            "SELECT r.status AS status, r.body AS body, u.at AS at, u.id AS id FROM vault_use_lookup u INDEXED BY vault_use_lookup_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE ?6 AND u.ws = ?1 AND u.vault = ?2 AND u.owner = ?3 AND NOT EXISTS (SELECT 1 FROM vault_use_ambiguous_v2 a WHERE a.ws = u.ws AND a.id = u.id) UNION ALL SELECT r.status, r.body, a.at, a.id FROM vault_use_ambiguous_v2 a INDEXED BY vault_use_ambiguous_owner_v2 JOIN vault_requests r ON r.ws = a.ws AND r.id = a.id WHERE a.ws = ?1 AND a.vault = ?4 AND a.owner = ?5 AND a.dirty = 0 AND a.is_use = 1 ORDER BY at DESC, id DESC LIMIT ?7",
+            [
+              q.ws,
+              vault,
+              base_codec::json_str(js_json::text(o)),
+              builders_vault::utf16_blob(q.vault),
+              builders_vault::utf16_blob(o),
+              vault_use_flag(normal),
+              q.limit,
+            ],
+          )
+        }
+      }
+      let rows = match rows_res {
+        Ok(r) => r
+        Err(e) => return Err(api_internal(e.message))
+      }
+      let out : Array[(String, String)] = []
+      for i in 0..<rows.length() {
+        let status = sql_row_str(rows[i], "status")
+        match rows[i].get("body") {
+          Some(base_codec::Json::Str(raw)) => out.push((status, raw))
+          _ => ()
+        }
+      }
+      Ok(Some(out))
+    },
+    fn(se : sql_db::SqlError) -> station_api::ApiError { api_internal(se.message) },
+  )
+}
+
 /// Indexed decided-request read matching `station/src/vault/use-index.ts`:
-/// - `cross_only = true`: `vault_cross_use_lookup INDEXED BY vault_cross_use_owner ... LIMIT 50`
-/// - `cross_only = false`: `builders_vault::try_read_uses` (`INDEXED BY vault_use_lookup_vault/_owner`
-///   + `vault_use_ambiguous_v2` for duplicate keys / NUL / lone surrogates) with bounded
-///   `builders_vault::backfill_use_preparation` until ready (`LIMIT 500`, `save` excluded in index).
+/// - `cross_only = true`: bounded backfill + `vault_cross_use_lookup INDEXED BY vault_cross_use_owner ... LIMIT 50`
+/// - `cross_only = false`: bounded `builders_vault::backfill_use_preparation` + `try_read_uses_with_status`
+///   (`INDEXED BY vault_use_lookup_vault/_owner` + `vault_use_ambiguous_v2`, `LIMIT 500`, `save` excluded in index).
+/// Never runs unbounded work on the event loop: if still preparing after `VAULT_USE_SYNC_PREP_MAX_STEPS`
+/// bounded batches, returns retryable `503 vault_index_preparing` while `on_tick` finishes background backfill.
 fn list_decided_requests_indexed(
   db : sql_db::Db,
   ws : String,
@@ -64,14 +347,32 @@ fn list_decided_requests_indexed(
   owner_opt : Option[String],
   cross_only : Bool,
 ) -> Result[Array[base_codec::Json], station_api::ApiError] {
+  let ws_j = base_codec::json_str(ws)
   if cross_only {
     let owner_lc = match owner_opt {
       Some(o) => station_common::ascii_lower(o)
       None => return Ok([])
     }
+    let mut ready = match cross_use_index_complete(db, ws_j) {
+      Ok(b) => b
+      Err(e) => return Err(e)
+    }
+    let mut steps = 0
+    while !ready && steps < VAULT_USE_SYNC_PREP_MAX_STEPS {
+      match backfill_cross_use_index(db, ws_j) {
+        Ok(done) => {
+          ready = done
+          steps = steps + 1
+        }
+        Err(e) => return Err(e)
+      }
+    }
+    if !ready {
+      return Err(vault_err_json(503, "vault_index_preparing", "vault cross-use history index is still preparing; retry shortly"))
+    }
     match db.all(
       "SELECT r.status, r.body FROM vault_cross_use_lookup u INDEXED BY vault_cross_use_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.owner = ?2 ORDER BY u.at DESC, u.id DESC LIMIT 50",
-      [base_codec::json_str(ws), base_codec::json_str(owner_lc)],
+      [ws_j, base_codec::json_str(owner_lc)],
     ) {
       Ok(rows) => {
         let out : Array[base_codec::Json] = []
@@ -98,37 +399,38 @@ fn list_decided_requests_indexed(
     Some(o) => Some(js_json::utf16_units(station_common::ascii_lower(o)))
     None => None
   }
-  let ws_j = base_codec::json_str(ws)
   let q = builders_vault::UseRead::{
     ws: ws_j,
     vault: js_json::utf16_units(vault),
     owner: owner_units,
     limit: base_codec::json_num(500.0),
   }
-  let mut bodies : Array[base_codec::Json] = []
-  let mut ready = false
-  while !ready {
-    match builders_vault::try_read_uses(db, q) {
-      Ok(Some(bs)) => {
-        bodies = bs
-        ready = true
-      }
+  let mut pairs : Option[Array[(String, String)]] = None
+  let mut steps = 0
+  while pairs is None {
+    match try_read_uses_with_status(db, q) {
+      Ok(Some(ps)) => pairs = Some(ps)
       Ok(None) => {
+        if steps >= VAULT_USE_SYNC_PREP_MAX_STEPS {
+          return Err(vault_err_json(503, "vault_index_preparing", "vault use history index is still preparing; retry shortly"))
+        }
         match builders_vault::backfill_use_preparation(db, ws_j) {
-          Ok(_) => ()
+          Ok(_) => steps = steps + 1
           Err(e) => return Err(vault_err_to_api(e))
         }
       }
-      Err(e) => return Err(vault_err_to_api(e))
+      Err(e) => return Err(e)
     }
   }
   let out : Array[base_codec::Json] = []
-  for i in 0..<bodies.length() {
-    match bodies[i] {
-      base_codec::Json::Str(raw) => match base_codec::json_parse(raw) {
-        base_codec::JsonParseResult::Ok(j) => out.push(j)
-        _ => ()
-      }
+  let rows = match pairs {
+    Some(ps) => ps
+    None => []
+  }
+  for i in 0..<rows.length() {
+    let (status, raw) = rows[i]
+    match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
       _ => ()
     }
   }
@@ -174,11 +476,7 @@ fn filter_and_project_uses(
     }
     match plain_owner {
       Some(em) => {
-        let ro = match station_common::json_str_field(r, "owner") {
-          Some(o) => station_common::ascii_lower(o)
-          None => ""
-        }
-        if ro != em {
+        if station_common::json_str_field(r, "owner") != Some(em) {
           continue
         }
       }
@@ -213,11 +511,7 @@ fn filter_and_project_cross_uses(
       Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
       _ => continue
     }
-    let ro = match station_common::json_str_field(r, "owner") {
-      Some(o) => station_common::ascii_lower(o)
-      None => ""
-    }
-    if ro != owner_email {
+    if station_common::json_str_field(r, "owner") != Some(owner_email) {
       continue
     }
     let req_id = station_common::json_str_field(r, "id").unwrap_or(station_common::json_str_field(r, "request").unwrap_or(""))

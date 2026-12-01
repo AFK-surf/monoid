@@ -77,7 +77,7 @@ fn last_id(
   }
 }
 
-// ── Decided uses (`use-index.ts`) ──
+// ── Decided uses (`use-index.ts`; keep `ambiguous_use` in sync with `pion/station-main/packages/station_whole/src/whole_api_vault_uses.pion` triggers) ──
 
 fn ambiguous_use(body : String) -> String {
   "CASE WHEN json_valid(" +
@@ -336,7 +336,7 @@ fn backfill_use_index(db : sql_db::Db, ws : base_codec::Json, limit : Int = 32) 
     }
     for i in 0..<rows.length() {
       match tx_db.run(
-        "INSERT OR IGNORE INTO vault_use_lookup SELECT ws, id, json_extract(body, '$.vault'), json_extract(body, '$.owner'), json_extract(body, '$.at') FROM vault_requests WHERE ws = ? AND id = ? AND status IN ('granted', 'denied') AND json_extract(body, '$.save') IS NULL",
+        "INSERT OR IGNORE INTO vault_use_lookup SELECT ws, id, json_extract(body, '$.vault'), json_extract(body, '$.owner'), json_extract(body, '$.at') FROM vault_requests WHERE ws = ? AND id = ? AND status IN ('granted', 'denied') AND json_valid(body) AND json_extract(body, '$.save') IS NULL",
         [ws, sql_db::row_val(rows[i], "id")],
       ) {
         Ok(_) => ()

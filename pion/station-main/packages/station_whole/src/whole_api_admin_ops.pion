@@ -2780,6 +2780,20 @@ fn dispatch_vault_requests_and_plain_op(
       Ok(xs) => xs
       Err(e) => return Some(Err(e))
     }
+    // Re-verify lock and vault membership after index preparation/read (`secrets.ts:1150`).
+    if vid != "plain" {
+      let still_locked = match hooks.lock_of {
+        Some(f) => f(ws).is_some()
+        None => false
+      }
+      let still_member = match whole_store.vault_store {
+        Some(vs) => vs.in_vault(ws, req.viewer.sub, vid)
+        None => false
+      }
+      if !still_locked || !still_member {
+        return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr([]))])))
+      }
+    }
     let uses = filter_and_project_uses(rows, vid, plain_owner_opt)
     return Some(Ok(base_codec::json_obj([("uses", base_codec::json_arr(uses))])))
   }
