@@ -3907,5 +3907,5 @@ let zh : Map[String, String] = {
   "web-pages.stations.unprotected.securityAction": "安全设置",
   "core-views.present.profile.disabledHere": "此 workspace 已停用",
   "web-pages.profiles.workspaces.allTitle": "Workspace",
-  "web-pages.profiles.workspaces.allLead": "这台 station 加入了多个 workspace。关闭后，对应 workspace 不会使用此账号，其他 workspace 不受影响。",
+  "web-pages.profiles.workspaces.allLead": "关闭后，对应 workspace 不会使用此账号，其他 workspace 不受影响。",
 }

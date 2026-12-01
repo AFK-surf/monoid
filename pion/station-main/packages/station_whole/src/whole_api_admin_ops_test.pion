@@ -869,10 +869,10 @@ test "accounts.profiles.priorities batch updates owned profile priorities and re
 }
 
 test "accounts.profiles.put updates withheld on owned and borrowed profiles" {
-  let (_, mem_fs, api, _, _, _, _) = make_mem_whole_api_fixture_full()
+  let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
   let owner = make_test_viewer("owner@example.com", "u-owner", "ws-home", true, "owner")
   let seed = "{\"profiles\":[{\"id\":\"p-own\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"}},{\"id\":\"p-bor\",\"runtime\":\"claude\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"id\":\"sh-1\",\"borrowed\":true,\"host\":\"aaaa\",\"workspaces\":[\"ws-home\",\"ws-joined\"]}}]}"
-  let _ = (mem_fs.ops().write_bytes)("/tmp/w17c2-api-test/config.json", Bytes::from_string(seed))
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
   let req = make_test_api_req_as("PUT", "/profiles/p-own", owner)
   // Owned profile: withhold home workspace
   match (api.admin.host.call)("accounts.profiles.put", req, ["p-own"], base_codec::json_obj([("withheld", base_codec::json_arr([base_codec::json_str("ws-home"), base_codec::json_str("ws-home")]))])) {

@@ -103,7 +103,7 @@ test("the accounts list keeps a locally withheld borrowed copy with its profile 
       ...profile, id: "withheld-copy", serves: false, withheld: ["ws"],
       share: { ...shared, role: "user", reachable: true, workspaces: ["ws"] },
     };
-    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy] });
+    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy], profileWithheld: undefined });
     const u = ui();
     t.subscribe(2, LIST);
     await t.read(u, 2);

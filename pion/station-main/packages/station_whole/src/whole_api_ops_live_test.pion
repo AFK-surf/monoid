@@ -217,7 +217,7 @@ test "wave17d2 r3: accounts.profiles (real overview with new profile, ignore nam
 test "profile quota remains available when a workspace withholds a shared copy" {
   let (_, _, api, _, mem_fs, _) = make_mem_whole_api_fixture()
   let seed = "{\"profiles\":[{\"id\":\"borrowed\",\"access\":{\"kind\":\"env\"},\"share\":{\"borrowed\":true,\"workspaces\":[\"ws-home\"]},\"withheld\":[\"ws-home\"]}]}"
-  let _ = (mem_fs.ops().write_bytes)("/tmp/w17c2-api-test/config.json", Bytes::from_string(seed))
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
   let path = "/profiles/borrowed/quota"
   let owner = make_test_api_req_as("POST", path, w17d2_owner("ws-home"))
   match (api.admin.host.call)("accounts.profiles.quota", owner, ["borrowed"], base_codec::json_obj([])) {

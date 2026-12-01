@@ -3939,5 +3939,5 @@ let en : Map[String, String] = {
   "web-pages.stations.unprotected.securityAction": "Security",
   "core-views.present.profile.disabledHere": "Disabled in this workspace",
   "web-pages.profiles.workspaces.allTitle": "Workspaces",
-  "web-pages.profiles.workspaces.allLead": "This station belongs to multiple workspaces. Turning one off disables this account in that workspace without affecting others.",
+  "web-pages.profiles.workspaces.allLead": "Turning one off disables this account in that workspace without affecting others.",
 }

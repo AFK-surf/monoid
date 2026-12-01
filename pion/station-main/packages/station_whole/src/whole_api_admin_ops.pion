@@ -517,21 +517,11 @@ fn dispatch_accounts_op(
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
       }
-      match base_codec::json_get(body, "withheld") {
-        None => ()
-        Some(base_codec::Json::Null) => entry = json_obj_set(entry, "withheld", None)
-        Some(base_codec::Json::Arr(ws)) => {
-          let cleaned : Array[base_codec::Json] = []
-          let seen : Map[String, Bool] = Map::new()
-          for wi in 0..<ws.length() {
-            match ws[wi] {
-              base_codec::Json::Str(w) if is_valid_workspace_id(w) => if !seen.contains(w) { seen.set(w, true); cleaned.push(base_codec::json_str(w)) }
-              _ => return Err(api_bad("withheld must be workspace ids"))
-            }
-          }
-          entry = json_obj_set(entry, "withheld", if cleaned.length() > 0 { Some(base_codec::json_arr(cleaned)) } else { None })
+      if base_codec::json_get(body, "withheld") is Some(value) {
+        match normalized_profile_withheld(value) {
+          Ok(withheld) => entry = json_obj_set(entry, "withheld", withheld)
+          Err(err) => return Err(err)
         }
-        Some(_) => return Err(api_bad("withheld must be workspace ids"))
       }
       let mfields = ["models", "disabledModels"]
       for mfi in 0..<mfields.length() {
