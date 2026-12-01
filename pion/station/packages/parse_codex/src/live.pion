@@ -89,7 +89,7 @@ pub fn Live::state(self : Live) -> js_json::JValue {
 
 fn Live::close(self : Live, id : Array[Int]) -> Bool {
   for i in 0..<self.open.length() {
-    if live_wire::u16_eq(self.open[i], id) {
+    if js_json::units_eq(self.open[i], id) {
       let mut j = i
       while j + 1 < self.open.length() {
         self.open[j] = self.open[j + 1]

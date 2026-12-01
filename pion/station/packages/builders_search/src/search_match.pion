@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "sql_db"
@@ -55,7 +56,7 @@ pub fn terms(query : String) -> Array[String] {
   let parts = jscase::split_by(jscase::trim(query), jscase::is_space)
   for i in 0..<parts.length() {
     let w = jscase::lower(parts[i])
-    if w != "" && !js_json::str_arr_contains(out, w) {
+    if w != "" && !host_shim::str_arr_contains(out, w) {
       out.push(w)
       if out.length() >= 8 {
         break
@@ -165,7 +166,7 @@ pub fn sees(ws : Option[String], doc_scope : Option[String], asker : Asker) -> B
   }
   match doc_scope {
     None => true
-    Some(s) => js_json::str_arr_contains(asker.scopes, s)
+    Some(s) => host_shim::str_arr_contains(asker.scopes, s)
   }
 }
 
@@ -221,7 +222,7 @@ fn utf8_next_cp(b : Bytes, i : Int) -> (Int, Int) {
 }
 
 fn push_sub_token(out : Array[String], tok : String) -> Unit {
-  if tok != "" && out.length() < SKILL_MAX_SUBTOKENS && !js_json::str_arr_contains(out, tok) {
+  if tok != "" && out.length() < SKILL_MAX_SUBTOKENS && !host_shim::str_arr_contains(out, tok) {
     out.push(tok)
   }
 }
@@ -242,14 +243,14 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
       let (cp, step) = utf8_next_cp(wb, i)
       if is_cjk(cp) {
         if word_len >= 2 || (word_len == 1 && keep_single) {
-          push_sub_token(out, js_json::str_slice_bytes(w, word_start, i))
+          push_sub_token(out, host_shim::str_slice_bytes(w, word_start, i))
         }
         word_start = -1
         word_len = 0
-        cjk_run.push(js_json::str_slice_bytes(w, i, i + step))
+        cjk_run.push(host_shim::str_slice_bytes(w, i, i + step))
       } else if is_skill_sep(cp) {
         if word_len >= 2 || (word_len == 1 && keep_single) {
-          push_sub_token(out, js_json::str_slice_bytes(w, word_start, i))
+          push_sub_token(out, host_shim::str_slice_bytes(w, word_start, i))
         }
         word_start = -1
         word_len = 0
@@ -282,7 +283,7 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
       i = i + step
     }
     if word_len >= 2 || (word_len == 1 && keep_single) {
-      push_sub_token(out, js_json::str_slice_bytes(w, word_start, wn))
+      push_sub_token(out, host_shim::str_slice_bytes(w, word_start, wn))
     }
     if cjk_run.length() == 1 {
       if keep_single {
@@ -508,7 +509,7 @@ pub fn Pages::new(words : Array[String], asker : Asker, limit : Int, offset : In
     skill_excerpt_words.push(words[i])
   }
   for i in 0..<sub_tokens.length() {
-    if !js_json::str_arr_contains(skill_excerpt_words, sub_tokens[i]) {
+    if !host_shim::str_arr_contains(skill_excerpt_words, sub_tokens[i]) {
       skill_excerpt_words.push(sub_tokens[i])
     }
   }

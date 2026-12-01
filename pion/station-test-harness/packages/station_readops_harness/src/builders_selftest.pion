@@ -321,9 +321,21 @@ fn run_builders_recent_selftest() -> Result[Unit, String] {
       return Err("recent selftest setup failed: " + e.message)
     }
   }
-  // 1a. Component table present without recent_chat_versions -> incompatible/missing version error.
+  // 1a. Missing recent_chat_versions + missing component -> Ok(false).
+  match builders_recent::installed(db, "scope") {
+    Ok(false) => ()
+    Ok(true) => {
+      db.close()
+      return Err("expected installed(scope) == false on empty db")
+    }
+    Err(_) => {
+      db.close()
+      return Err("expected installed(scope) to return Ok(false) when versions table missing")
+    }
+  }
+  // 1b. Component table present without recent_chat_versions -> incompatible/missing version error.
   let _ = db.exec("CREATE TABLE recent_chat_meta (id INTEGER PRIMARY KEY);")
-  match builders_recent::install_global(db) {
+  match builders_recent::installed(db, "global") {
     Err(builders_core::StepError::App(msg)) => {
       if msg != "recent chat global index has an incompatible or missing version" {
         db.close()
@@ -336,49 +348,29 @@ fn run_builders_recent_selftest() -> Result[Unit, String] {
     }
   }
   let _ = db.exec("DROP TABLE recent_chat_meta;")
-
-  // 1b. Missing recent_chat_versions + missing component -> Preparation::step installs scope cleanly.
-  let prep = match builders_recent::Preparation::new(db, limit=64) {
-    Ok(p) => p
+  // 2. Install scope, track W1 & W2, and install a trigger that aborts W2's total update AFTER
+  //    builders_recent::put_source(W2, ...) has inserted into recent_scope_sources and recent_scope_rows.
+  match builders_recent::install_scope(db) {
+    Ok(_) => ()
     Err(_) => {
       db.close()
-      return Err("Preparation::new failed")
+      return Err("install_scope failed")
     }
   }
-  let _ = db.exec(
-    "INSERT INTO threads(id, surface, channel, thread_ts, home, created_at) VALUES (1, 'web', 'c', 't1', NULL, 100), (2, 'web', 'c', 't2', NULL, 200);" +
-    "INSERT INTO sessions(key, ws, token, connect) VALUES ('s1', 'W1', NULL, 'c1'), ('s2', 'W2', NULL, 'c1');" +
-    "INSERT INTO thread_sessions(thread, session) VALUES (1, 's1'), (2, 's2');",
-  )
-  // Prepare W1 to completion through public Preparation::step.
-  let mut w1_ready = false
-  for _ in 0..<10 {
-    match prep.step(Some("W1"), None) {
-      Ok(true) => {
-        w1_ready = true
-        break
-      }
-      Ok(false) => ()
-      Err(builders_core::StepError::App(msg)) => {
-        db.close()
-        return Err("W1 step app error: " + msg)
-      }
-      Err(builders_core::StepError::Sql(e)) => {
-        db.close()
-        return Err("W1 step sql error: " + e.message)
-      }
-      Err(builders_core::StepError::Fallback) => {
-        db.close()
-        return Err("W1 step unexpected fallback")
-      }
+  match builders_recent::track(db, 1, "W1") {
+    Ok(_) => ()
+    Err(_) => {
+      db.close()
+      return Err("track(W1) failed")
     }
   }
-  if !w1_ready {
-    db.close()
-    return Err("W1 preparation did not reach ready")
+  match builders_recent::track(db, 1, "W2") {
+    Ok(_) => ()
+    Err(_) => {
+      db.close()
+      return Err("track(W2) failed")
+    }
   }
-  // 2. Track W2 via a failing trigger on UPDATE OF total on recent_scope_tracked AFTER
-  //    put_source(W2, ...) has already inserted into recent_scope_sources and recent_scope_rows.
   match db.exec(
     "CREATE TRIGGER test_fail_w2 BEFORE UPDATE OF total ON recent_scope_tracked WHEN NEW.ws = 'W2' BEGIN SELECT RAISE(ABORT, 'boom'); END;",
   ) {
@@ -388,72 +380,26 @@ fn run_builders_recent_selftest() -> Result[Unit, String] {
       return Err("create test_fail_w2 trigger failed: " + e.message)
     }
   }
-  match prep.step(Some("W2"), None) {
-    Err(builders_core::StepError::Sql(e)) => {
-      if !e.message.contains("boom") {
-        db.close()
-        return Err("unexpected W2 sql error: " + e.message)
-      }
-    }
-    _ => {
-      db.close()
-      return Err("expected Sql(boom) from W2 contribution")
-    }
-  }
-  if !db.autocommit() {
-    db.close()
-    return Err("W2 failing contribution left tx open")
-  }
-  let w2_src = match recent_exists(db, "SELECT 1 FROM recent_scope_sources WHERE ws = 'W2'") {
-    Ok(b) => b
-    Err(e) => { db.close(); return Err(e) }
-  }
-  let w2_row = match recent_exists(db, "SELECT 1 FROM recent_scope_rows WHERE ws = 'W2'") {
-    Ok(b) => b
-    Err(e) => { db.close(); return Err(e) }
-  }
-  let w2_tot = match recent_one_int(db, "SELECT total FROM recent_scope_tracked WHERE kind = 1 AND ws = 'W2'", "total") {
-    Ok(n) => n
-    Err(e) => { db.close(); return Err(e) }
-  }
-  if w2_src || w2_row || w2_tot != 0 {
-    db.close()
-    return Err("W2 partial writes leaked past savepoint rollback")
-  }
-  // 3. Verify nested savepoint_err partial rollback inside an outer tx_err preserves earlier W1 writes
-  //    and lets subsequent W1 writes in the same outer tx commit cleanly.
   let _ = db.exec(
-    "INSERT INTO threads(id, surface, channel, thread_ts, home, created_at) VALUES (3, 'web', 'c', 't3', NULL, 300);" +
-    "INSERT INTO sessions(key, ws, token, connect) VALUES ('s3', 'W1', NULL, 'c1');" +
-    "INSERT INTO thread_sessions(thread, session) VALUES (3, 's3');",
+    "INSERT INTO threads(id, surface, channel, thread_ts, home, created_at) VALUES (1, 'web', 'c', 't1', NULL, 100), (2, 'web', 'c', 't2', NULL, 200), (3, 'web', 'c', 't3', NULL, 300);",
   )
   let outer_res : Result[Unit, String] = db.tx_err(
     fn(tx_db : sql_db::Db) -> Result[Unit, String] {
-      let inner : Result[Unit, String] = tx_db.savepoint_err(
-        "recent_w2_contrib",
-        fn(sp_db : sql_db::Db) -> Result[Unit, String] {
-          match sp_db.run("INSERT INTO recent_scope_sources(ws, thread, session) VALUES ('W2', 2, 's2')", []) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-          match sp_db.run("INSERT INTO recent_scope_rows(ws, thread, at, said_at, created_at) VALUES ('W2', 2, 200, 0, 200)", []) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-          match sp_db.run("UPDATE recent_scope_tracked SET total = total + 1 WHERE kind = 1 AND ws = 'W2'", []) {
-            Ok(_) => Ok(())
-            Err(e) => Err(e.message)
-          }
-        },
-        fn(e : sql_db::SqlError) -> String { e.message },
-      )
-      match inner {
-        Err(m) => {
-          if !m.contains("boom") {
-            return Err("unexpected inner savepoint error: " + m)
+      match builders_recent::put_source(tx_db, base_codec::json_str("W1"), base_codec::json_str("1"), base_codec::json_str("s1")) {
+        Ok(_) => ()
+        Err(builders_core::StepError::App(m)) => return Err("W1 put_source app error: " + m)
+        Err(builders_core::StepError::Sql(e)) => return Err("W1 put_source sql error: " + e.message)
+        Err(builders_core::StepError::Fallback) => return Err("W1 put_source unexpected fallback")
+      }
+      // Production put_source(W2, 2, s2) runs inside contribution() -> savepoint_err("recent_scope_contribution"),
+      // inserts into recent_scope_sources and recent_scope_rows, then aborts on UPDATE recent_scope_tracked.
+      match builders_recent::put_source(tx_db, base_codec::json_str("W2"), base_codec::json_str("2"), base_codec::json_str("s2")) {
+        Err(builders_core::StepError::Sql(e)) => {
+          if !e.message.contains("boom") {
+            return Err("unexpected inner sql error: " + e.message)
           }
         }
-        Ok(_) => return Err("expected boom error from nested savepoint")
+        _ => return Err("expected Sql(boom) from W2 contribution")
       }
       let w2_src_in = match recent_exists(tx_db, "SELECT 1 FROM recent_scope_sources WHERE ws = 'W2'") {
         Ok(b) => b
@@ -485,17 +431,12 @@ fn run_builders_recent_selftest() -> Result[Unit, String] {
       if !w1_src_in || !w1_row_in || w1_tot_in != 1 {
         return Err("W1 writes were not preserved inside outer tx")
       }
-      match tx_db.run("INSERT INTO recent_scope_sources(ws, thread, session) VALUES ('W1', 3, 's3')", []) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
-      match tx_db.run("INSERT INTO recent_scope_rows(ws, thread, at, said_at, created_at) VALUES ('W1', 3, 300, 0, 300)", []) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
-      match tx_db.run("UPDATE recent_scope_tracked SET total = total + 1 WHERE kind = 1 AND ws = 'W1'", []) {
+      // Outer tx remains usable: write a second W1 contribution through production put_source and commit cleanly.
+      match builders_recent::put_source(tx_db, base_codec::json_str("W1"), base_codec::json_str("3"), base_codec::json_str("s3")) {
         Ok(_) => Ok(())
-        Err(e) => Err(e.message)
+        Err(builders_core::StepError::App(m)) => Err("W1 second put_source app error: " + m)
+        Err(builders_core::StepError::Sql(e)) => Err("W1 second put_source sql error: " + e.message)
+        Err(builders_core::StepError::Fallback) => Err("W1 second put_source unexpected fallback")
       }
     },
     fn(e : sql_db::SqlError) -> String { "outer tx sql error: " + e.message },

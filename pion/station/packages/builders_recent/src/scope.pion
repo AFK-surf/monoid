@@ -224,7 +224,7 @@ fn tracked(db : sql_db::Db, ws : base_codec::Json) -> Result[Bool, builders_core
 }
 
 /// One session's contribution added or refreshed (`putRecentScopeSource`); a chat counts once in a workspace.
-fn put_source(
+pub fn put_source(
   db : sql_db::Db,
   ws : base_codec::Json,
   thread : base_codec::Json,

@@ -655,7 +655,7 @@ pub fn ShellClient::next_line(self : ShellClient) -> Option[String] {
 
 /// Write a single JSON line to stdout with U+2028/U+2029 escaped.
 pub fn ShellClient::say_line(self : ShellClient, line : String) -> Bool {
-  host_shim::write_stdout_line(escape_line_separators(line))
+  host_shim::write_stdout_line(host_shim::escape_line_separators(line))
 }
 
 /// Sibling path in the same directory as `path`, 1:1 aligned with `main.mbt:544-553` `beside`.
@@ -698,7 +698,7 @@ pub fn ShellClient::unique_tmp(self : ShellClient, path : String) -> String {
 fn bytes_answered(path : String, said : base_codec::Json) -> Result[Option[Bytes], ShellError] {
   match said {
     base_codec::Json::Str(hex) => {
-      match host_shim::decode_hex_bytes(hex) {
+      match base_codec::hex_decode(hex) {
         Some(b) => Ok(Some(b))
         None => Err(shell_error("the shell's bytes of " + path + " are not hex"))
       }

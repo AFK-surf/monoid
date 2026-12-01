@@ -26,21 +26,13 @@ pub fn is_integer_json(v : base_codec::Json) -> Bool {
 
 // ── where a chat's latest message stands ──
 
-/// `legacy-said-build.ts` `legacySaidReadHead`: `(known, head_row)`.
-pub fn legacy_said_head(
-  db : sql_db::Db,
-  thread : base_codec::Json,
-) -> Result[(Bool, Option[Map[String, base_codec::Json]]), readops_core::ReadError] {
-  readops_core::legacy_said_head(db, thread)
-}
-
 fn said_of_body(
   db : sql_db::Db,
   legacy : Bool,
   thread : base_codec::Json,
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   let (known, head) = if legacy {
-    match legacy_said_head(db, thread) {
+    match readops_core::legacy_said_head(db, thread) {
       Ok(v) => v
       Err(e) => return Err(e)
     }

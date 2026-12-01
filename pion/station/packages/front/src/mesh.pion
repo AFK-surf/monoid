@@ -67,13 +67,8 @@ fn mesh_is_null(v : base_codec::Json) -> Bool {
   }
 }
 
-/// Normalize numeric representations via `builders_core::normalize_json`.
-pub fn normalize_json(j : base_codec::Json) -> base_codec::Json {
-  builders_core::normalize_json(j)
-}
-
 pub fn mesh_stringify(j : base_codec::Json) -> String {
-  base_codec::json_stringify(normalize_json(j))
+  base_codec::json_stringify(builders_core::normalize_json(j))
 }
 
 pub fn listener_gone_msg(msg : String) -> Bool {

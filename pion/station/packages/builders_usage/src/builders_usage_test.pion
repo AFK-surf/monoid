@@ -189,7 +189,7 @@ test "calls_of handles Pi answers (port of pi_wbtest.mbt) and huge Codex total" 
   expect_u(pi_calls.length() == 1, "pi len")
   expect_u(pi_calls[0].id == "pi:a2", "pi id")
   expect_u(pi_calls[0].at == 1794823001907.0, "pi at")
-  expect_u(js_json::opt_str_eq(pi_calls[0].model, Some("m1")), "pi model")
+  expect_u(host_shim::opt_str_eq(pi_calls[0].model, Some("m1")), "pi model")
   expect_u(pi_calls[0].input == 100.0, "pi input")
   expect_u(pi_calls[0].cache_read == 20.0, "pi cache_read")
   expect_u(pi_calls[0].cache_write == 5.0, "pi cache_write")

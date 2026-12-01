@@ -3,6 +3,7 @@
 // Shared by `builders_legacy` (`conversation-backfill`) and `builders_replica` (`replica-restore`).
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "sql_db"
 
@@ -178,7 +179,7 @@ pub fn split_session_thread(key : String) -> Option[(String, String)] {
   if prev < 0 || prev + 1 >= last {
     return None
   }
-  Some((js_json::slice_bytes_str(b, prev + 1, last), js_json::slice_bytes_str(b, last + 1, n)))
+  Some((host_shim::slice_bytes_str(b, prev + 1, last), host_shim::slice_bytes_str(b, last + 1, n)))
 }
 
 /// Birth thread id(s) of a `scope = 'thread'` session.
@@ -191,7 +192,7 @@ pub fn birth_threads_of(
     Ok(None) => return Ok([])
     Err(e) => return Err(e)
   }
-  if !js_json::opt_str_eq(conv_str(sql_db::row_val(ses, "scope")), Some("thread")) || !is_owned_ws(sql_db::row_val(ses, "ws")) {
+  if !host_shim::opt_str_eq(conv_str(sql_db::row_val(ses, "scope")), Some("thread")) || !is_owned_ws(sql_db::row_val(ses, "ws")) {
     return Ok([])
   }
   let (ch, ts) = match split_session_thread(key) {
@@ -249,7 +250,7 @@ pub fn settle_conversation_in_tx(
   let mut sole_conv_null = false
   for i in 0..<raw.length() {
     let r = raw[i]
-    if !js_json::opt_str_eq(conv_str(sql_db::row_val(r, "scope")), Some("thread")) {
+    if !host_shim::opt_str_eq(conv_str(sql_db::row_val(r, "scope")), Some("thread")) {
       continue
     }
     if !is_owned_ws(sql_db::row_val(r, "ws")) {
@@ -307,7 +308,7 @@ pub fn settle_conversation_in_tx(
           Err(e) => return Err(e)
         }
       }
-      if is_some_double(m.archived_at) && js_json::opt_str_eq(m.archived_by, Some("manual")) {
+      if is_some_double(m.archived_at) && host_shim::opt_str_eq(m.archived_by, Some("manual")) {
         is_manual = true
       }
     }
@@ -426,7 +427,7 @@ pub fn settle_conversation_in_tx(
       let anchor = target.anchor
       for i in 0..<merged.length() {
         let m = merged[i]
-        if !js_json::opt_str_eq(m.conv, Some(anchor)) {
+        if !host_shim::opt_str_eq(m.conv, Some(anchor)) {
           match db.run("UPDATE sessions SET conv = ? WHERE key = ?", [base_codec::json_str(anchor), base_codec::json_str(m.key)]) {
             Ok(_) => ()
             Err(e) => return Err(e)
@@ -445,7 +446,7 @@ pub fn settle_conversation_in_tx(
         }
         for i in 0..<merged.length() {
           let m = merged[i]
-          if !opt_double_eq(m.archived_at, Some(max_at)) || !js_json::opt_str_eq(m.archived_by, Some("manual")) {
+          if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("manual")) {
             match db.run(
               "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
               [base_codec::json_num(max_at), base_codec::json_str("manual"), base_codec::json_str(m.key)],
@@ -460,7 +461,7 @@ pub fn settle_conversation_in_tx(
         }
         match target.home {
           Some(h) => {
-            if !opt_double_eq(h.hidden_at, Some(max_at)) || !js_json::opt_str_eq(h.hidden_by, Some("manual")) {
+            if !opt_double_eq(h.hidden_at, Some(max_at)) || !host_shim::opt_str_eq(h.hidden_by, Some("manual")) {
               match db.run(
                 "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("manual"), h.id],
@@ -520,7 +521,7 @@ pub fn settle_conversation_in_tx(
           }
           for i in 0..<merged.length() {
             let m = merged[i]
-            if !opt_double_eq(m.archived_at, Some(max_at)) || !js_json::opt_str_eq(m.archived_by, Some("auto")) {
+            if !opt_double_eq(m.archived_at, Some(max_at)) || !host_shim::opt_str_eq(m.archived_by, Some("auto")) {
               match db.run(
                 "UPDATE sessions SET archived_at = ?, archived_by = ? WHERE key = ?",
                 [base_codec::json_num(max_at), base_codec::json_str("auto"), base_codec::json_str(m.key)],
@@ -535,7 +536,7 @@ pub fn settle_conversation_in_tx(
           }
           match target.home {
             Some(h) => {
-              if !opt_double_eq(h.hidden_at, Some(max_at)) || !js_json::opt_str_eq(h.hidden_by, Some("auto")) {
+              if !opt_double_eq(h.hidden_at, Some(max_at)) || !host_shim::opt_str_eq(h.hidden_by, Some("auto")) {
                 match db.run(
                   "UPDATE threads SET hidden_at = ?, hidden_by = ? WHERE id = ?",
                   [base_codec::json_num(max_at), base_codec::json_str("auto"), h.id],

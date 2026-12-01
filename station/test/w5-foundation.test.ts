@@ -913,11 +913,25 @@ test("recursive zero-exception static SQLite transaction guard across ALL SQLite
   }
 
   const loopSrc = readFileSync(join(pkgsDir, "builders_core/src/builder_loop.pion"), "utf8");
-  const loopAnchor = "let res = step(db, ask)\n";
-  assert.ok(loopSrc.includes(loopAnchor), "expected step(db, ask) inside builder_loop.pion");
-  for (const stmt of ['let _ = db.exec("BEGIN IMMEDIATE")', 'let _ = db.exec("COMMIT")', 'let _ = db.exec("ROLL" + "BACK")', 'let _ = db.exec("SAVEPOINT sp")', 'let _ = db.exec("RELEASE sp")']) {
-    const mutated = loopSrc.replace(loopAnchor, `${loopAnchor}          ${stmt}\n`);
-    const hits = findRawTxControlViolations("builder_loop.pion", mutated);
-    assert.equal(hits.length, 1, `in-body mutation ${stmt} in builder_loop.pion must be detected`);
+  const loopAnchor = "let out_opt = on_line(db, line)\n";
+  assert.ok(loopSrc.includes(loopAnchor), "expected on_line(db, line) inside builder_loop.pion");
+  const permitAnchor = "let out_opt = on_line(db, permit, line)\n";
+  assert.ok(loopSrc.includes(permitAnchor), "expected on_line(db, permit, line) inside builder_loop.pion");
+  for (const [label, anchor] of [
+    ["run_line_loop", loopAnchor],
+    ["run_permit_loop", permitAnchor],
+  ] as const) {
+    for (const stmt of [
+      'let _ = db.exec("BEGIN IMMEDIATE")',
+      'let _ = db.exec("COMMIT")',
+      'let _ = db.exec("ROLL" + "BACK")',
+      'let _ = db.exec("SAVEPOINT sp")',
+      'let _ = db.exec("RELEASE sp")',
+    ]) {
+      const mutated = loopSrc.replace(anchor, `${anchor}          ${stmt}\n`);
+      assert.notEqual(mutated, loopSrc);
+      const hits = findRawTxControlViolations("builder_loop.pion", mutated);
+      assert.equal(hits.length, 1, `in-body mutation ${stmt} in ${label} (builder_loop.pion) must be detected`);
+    }
   }
 });

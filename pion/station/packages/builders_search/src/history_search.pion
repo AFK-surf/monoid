@@ -38,7 +38,7 @@ fn is_all_ascii_str(s : String) -> Bool {
 
 fn make_word_matcher(word : String) -> WordMatcher {
   let escaped = js_json::stringify_with_num(jv_str(word), fn(d : Double) -> String { d.to_string() })
-  let json_form = js_json::str_slice_bytes(escaped, 1, escaped.to_bytes().length() - 1)
+  let json_form = host_shim::str_slice_bytes(escaped, 1, escaped.to_bytes().length() - 1)
   let forms = if json_form == word { [word] } else { [word, json_form] }
   if is_all_ascii_str(word) {
     let lowered : Array[String] = []
@@ -147,9 +147,9 @@ fn history_text(e : Entry) -> Option[String] {
       None => ""
     }
     let tool = if raw_tool.starts_with("mcp__stillfail__") {
-      js_json::str_slice_bytes(raw_tool, 16, raw_tool.to_bytes().length())
+      host_shim::str_slice_bytes(raw_tool, 16, raw_tool.to_bytes().length())
     } else if raw_tool.starts_with("mcp__ember__") {
-      js_json::str_slice_bytes(raw_tool, 12, raw_tool.to_bytes().length())
+      host_shim::str_slice_bytes(raw_tool, 12, raw_tool.to_bytes().length())
     } else {
       raw_tool
     }
@@ -1059,7 +1059,7 @@ pub fn ActiveQuery::new(
     _ => None
   }
   let wants_history = match kinds {
-    Some(ks) => js_json::str_arr_contains(ks, "history")
+    Some(ks) => host_shim::str_arr_contains(ks, "history")
     None => false
   }
   let asker = Asker::from_json(match builders_core::json_get_last(told, "asker") {

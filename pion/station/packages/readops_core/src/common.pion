@@ -134,7 +134,7 @@ pub fn js_text(v : base_codec::Json) -> String {
     base_codec::Json::Str(s) => s
     base_codec::Json::Null => ""
     base_codec::Json::Num(n, _) => {
-      if js_json::is_integer(n) && js_json::abs_double(n) < 1.0e21 {
+      if js_json::is_integer(n) && host_shim::abs_double(n) < 1.0e21 {
         builders_core::double_to_i64_saturating(n).to_string()
       } else {
         sql_db::stringify_json(v)
@@ -183,23 +183,11 @@ pub fn nan() -> Double {
   0.0 / 0.0
 }
 
-pub fn parsed_number(s : String) -> base_codec::Json {
-  builders_usage::parsed_number(s)
-}
-
-pub fn arg_number(v : Option[base_codec::Json]) -> base_codec::Json {
-  builders_usage::arg_number(v)
-}
-
 pub fn or_else(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   match a {
     base_codec::Json::Null => b
     _ => a
   }
-}
-
-pub fn parse_iso(at : String) -> Option[Double] {
-  builders_usage::parse_iso(at)
 }
 
 /// `chatmarks.mbt:85-101` (`views.ts` `isMine`): whether person `p` is the viewer.
@@ -226,7 +214,7 @@ pub fn is_mine(viewer_email : String, slack : Array[String], p : base_codec::Jso
   match builders_core::json_get_last(p, "via") {
     Some(base_codec::Json::Str("slack")) => {
       let tail = match str_rev_find_byte(pid, 58) {
-        Some(idx) => js_json::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
+        Some(idx) => host_shim::str_slice_bytes(pid, idx + 1, pid.to_bytes().length())
         None => pid
       }
       for i in 0..<slack.length() {
@@ -562,11 +550,11 @@ pub fn str_split_byte(s : String, sep : Int) -> Array[String] {
   let mut start = 0
   for i in 0..<b.length() {
     if (b[i].to_int() & 0xFF) == sep {
-      out.push(js_json::str_slice_bytes(s, start, i))
+      out.push(host_shim::str_slice_bytes(s, start, i))
       start = i + 1
     }
   }
-  out.push(js_json::str_slice_bytes(s, start, b.length()))
+  out.push(host_shim::str_slice_bytes(s, start, b.length()))
   out
 }
 

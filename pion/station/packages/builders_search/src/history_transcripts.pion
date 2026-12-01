@@ -930,7 +930,7 @@ fn Tail::read(self : Tail, client : builders_core::ShellClient) -> Result[Unit, 
     None => return Ok(())
   }
   let stamp = disk_size.to_string() + ":" + js_json::stringify(js_json::JValue::Num(mtime))
-  if compressed && js_json::opt_str_eq(self.packed_stamp, Some(stamp)) {
+  if compressed && host_shim::opt_str_eq(self.packed_stamp, Some(stamp)) {
     return Ok(())
   }
   let mut whole : Option[Bytes] = None
@@ -1251,7 +1251,7 @@ fn marked_of(
     Some(h) => {
       tail.anew ||
       now.marks.length() != h.marks.length() ||
-      !js_json::opt_str_eq(now.state.packed_stamp, h.state.packed_stamp) ||
+      !host_shim::opt_str_eq(now.state.packed_stamp, h.state.packed_stamp) ||
       behind
     }
   }
@@ -1426,7 +1426,7 @@ fn read_between(
         let stamp = m.state.packed_stamp
         let bytes = match cache.unpacked {
           Some((p, s, b)) => {
-            if p == path && js_json::opt_str_eq(s, stamp) {
+            if p == path && host_shim::opt_str_eq(s, stamp) {
               b
             } else {
               let fresh = match tr_bytes_of(client, disk, zstd=true) {

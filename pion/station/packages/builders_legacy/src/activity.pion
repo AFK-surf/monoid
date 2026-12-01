@@ -407,7 +407,7 @@ let SANDBOX_VERSION : Int = 1
 fn hash10(s : String) -> String {
   let clean_utf8 = js_json::utf8_bytes(js_json::sanitize_str(js_json::utf16_units(s)))
   let hex = crypto::sha256_hex(clean_utf8)
-  js_json::slice_bytes_str(hex.to_bytes(), 0, 10)
+  host_shim::slice_bytes_str(hex.to_bytes(), 0, 10)
 }
 
 /// Key part for runner id: first at most 24 UTF-16 code units, replacing any unit
@@ -701,24 +701,16 @@ pub fn sandbox_step(db : sql_db::Db, limit : Int = 64) -> Result[Bool, builders_
             visited = visited + 1
           }
         } else if phase == 1 {
-          let rows = if sql_db::is_json_null(end_prune) {
-            []
-          } else if sql_db::is_json_null(cursor) {
-            match tx_db.all(
-              "SELECT session FROM sandbox_name_rows WHERE session <= ? ORDER BY session LIMIT ?",
-              [end_prune, lim],
-            ) {
-              Ok(r) => r
-              Err(e) => return Err(builders_core::StepError::Sql(e))
-            }
-          } else {
-            match tx_db.all(
-              "SELECT session FROM sandbox_name_rows WHERE session > ? AND session <= ? ORDER BY session LIMIT ?",
-              [cursor, end_prune, lim],
-            ) {
-              Ok(r) => r
-              Err(e) => return Err(builders_core::StepError::Sql(e))
-            }
+          let rows = match scan_key_page(
+            tx_db,
+            "SELECT session FROM sandbox_name_rows WHERE session <= ? ORDER BY session LIMIT ?",
+            "SELECT session FROM sandbox_name_rows WHERE session > ? AND session <= ? ORDER BY session LIMIT ?",
+            end_prune,
+            cursor,
+            lim,
+          ) {
+            Ok(r) => r
+            Err(e) => return Err(e)
           }
           if rows.length() == 0 {
             phase = 2

@@ -171,7 +171,7 @@ pub fn format_vault_response_with(
     }
     Err(VaultError::App(msg)) => base_codec::json_obj([("error", base_codec::json_str(msg))])
   }
-  builders_core::escape_line_separators(stringify_fn(answer))
+  host_shim::escape_line_separators(stringify_fn(answer))
 }
 
 /// Format a `vault-uses` operation result as a JSON line:
@@ -182,7 +182,7 @@ pub fn format_vault_response(res : Result[base_codec::Json, VaultError]) -> Stri
 }
 
 /// Run `--builder vault-uses --db <db_path>`.
-/// Matches `station/mb/src/reader/main.mbt:632-644`: `wait=100`, `PRAGMA synchronous = NORMAL`,
+/// Matches `station/mb/src/reader/main.mbt:632-644`: `wait=100` (default synchronous mode),
 /// empty lines skipped, request lines decoded via WHATWG lossy UTF-8 (`LineQueue`) and parsed
 /// directly with `js_json::parse` (preserving lone surrogates and UTF-16 error offsets).
 pub fn run_vault_uses(db_path : String) -> Int {

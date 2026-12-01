@@ -5,6 +5,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_search"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "nodepath"
@@ -55,11 +56,6 @@ struct FileCandidate {
 struct PathStamp {
   path : String
   at : Double
-}
-
-/// Re-export `parse_iso` (delegating to `readops_core::parse_iso`).
-pub fn parse_iso(at : String) -> Option[Double] {
-  readops_core::parse_iso(at)
 }
 
 fn is_text(v : Option[js_json::JValue], text : String) -> Bool {
@@ -232,7 +228,7 @@ fn codex_said(r : js_json::JValue) -> Array[(Bool, String)] {
       None => ()
     }
   }
-  let joined = white_trim(js_json::join_strings(kept, "\n"))
+  let joined = white_trim(host_shim::join_strings(kept, "\n"))
   if joined == "" {
     []
   } else {
@@ -270,7 +266,7 @@ fn codex_event_said(r : js_json::JValue) -> Array[(Bool, String)] {
           None => ()
         }
       }
-      (is_person, Some(js_json::join_strings(kept, "\n")))
+      (is_person, Some(host_shim::join_strings(kept, "\n")))
     }
     _ => return []
   }
@@ -309,9 +305,9 @@ fn agy_said(r : js_json::JValue) -> Array[(Bool, String)] {
   if person {
     match readops_core::str_find_sub(body, "<USER_REQUEST>") {
       Some(i) => {
-        let tail = js_json::str_slice_bytes(body, i + 14, body.to_bytes().length())
+        let tail = host_shim::str_slice_bytes(body, i + 14, body.to_bytes().length())
         match readops_core::str_find_sub(tail, "</USER_REQUEST>") {
-          Some(end) => body = js_json::str_slice_bytes(tail, 0, end)
+          Some(end) => body = host_shim::str_slice_bytes(tail, 0, end)
           None => ()
         }
       }
@@ -325,7 +321,7 @@ fn agy_said(r : js_json::JValue) -> Array[(Bool, String)] {
 fn agy_log(sep : String, db : String) -> String {
   let root = nodepath::dirname(sep, nodepath::dirname(sep, db))
   let name = nodepath::basename(sep, db)
-  let id = js_json::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+  let id = host_shim::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
   nodepath::join(sep, [root, "brain", id, ".system_generated", "logs", "transcript.jsonl"])
 }
 
@@ -433,7 +429,7 @@ fn conversation(
   for i in 0..<records.length() {
     let r = records[i]
     let at = match readops_core::str_of(readops_core::jget(Some(r), if runtime == "agy" { "created_at" } else { "timestamp" })) {
-      Some(ts) => readops_core::parse_iso(ts)
+      Some(ts) => builders_usage::parse_iso(ts)
       None => None
     }
     let said = said_in(runtime, events, r)
@@ -474,7 +470,7 @@ fn extension(name : String) -> Option[String] {
   match readops_core::str_rev_find_byte(name, 46) {
     Some(dot) => {
       if dot > 0 {
-        Some(js_json::str_slice_bytes(name, dot + 1, name.to_bytes().length()))
+        Some(host_shim::str_slice_bytes(name, dot + 1, name.to_bytes().length()))
       } else {
         None
       }
@@ -547,7 +543,7 @@ fn tail_records(
   }
   let whole = if from > 0.0 {
     match readops_core::str_find_byte(text, 10) {
-      Some(nl) => js_json::str_slice_bytes(text, nl + 1, text.to_bytes().length())
+      Some(nl) => host_shim::str_slice_bytes(text, nl + 1, text.to_bytes().length())
       None => ""
     }
   } else {
@@ -558,7 +554,7 @@ fn tail_records(
   for i in 0..<raw_lines.length() {
     let l = raw_lines[i]
     if l.ends_with("\r") {
-      lines.push(js_json::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
+      lines.push(host_shim::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
     } else {
       lines.push(l)
     }
@@ -618,7 +614,7 @@ pub fn clip_to(text : String, max : Int) -> String {
       words.push(parts[i])
     }
   }
-  let line = js_json::join_strings(words, " ")
+  let line = host_shim::join_strings(words, " ")
   let cps = js_json::points(line)
   if cps.length() <= max {
     return line
@@ -673,13 +669,13 @@ fn read_session(
   let first = clip_to(said_text, FIRST)
   if runtime == "agy" {
     let name = nodepath::basename(sep, path)
-    let id = js_json::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
+    let id = host_shim::str_slice_bytes(name, 0, name.to_bytes().length() - 3)
     return Ok(Some(MachineSession::{runtime: runtime, id: id, raw_id: utf16_key(js_json::utf16_units(id)), cwd: "", title: None, first: first, model: None, updated_at: updated_at, size: size, session: None, path: path}))
   }
   let (id_opt, raw_id_opt, cwd_opt) = if runtime == "claude" {
     let name = nodepath::basename(sep, path)
     let id = match readops_core::str_rev_find_byte(name, 46) {
-      Some(dot) => if dot > 0 { js_json::str_slice_bytes(name, 0, dot) } else { name }
+      Some(dot) => if dot > 0 { host_shim::str_slice_bytes(name, 0, dot) } else { name }
       None => name
     }
     let mut cwd_found : Option[String] = None
@@ -1131,7 +1127,7 @@ pub fn said_limit(v : Option[base_codec::Json]) -> Int {
     _ => return 200
   }
   let digits = if text.starts_with("+") {
-    js_json::str_slice_bytes(text, 1, text.to_bytes().length())
+    host_shim::str_slice_bytes(text, 1, text.to_bytes().length())
   } else {
     text
   }
@@ -1149,7 +1145,7 @@ pub fn said_limit(v : Option[base_codec::Json]) -> Int {
   while i < db.length() - 1 && (db[i].to_int() & 0xFF) == 48 {
     i = i + 1
   }
-  let bare = js_json::str_slice_bytes(digits, i, db.length())
+  let bare = host_shim::str_slice_bytes(digits, i, db.length())
   let bb = bare.to_bytes()
   if bb.length() > 20 {
     return 200

@@ -28,11 +28,11 @@ pub fn stat(client : builders_core::ShellClient, path : String) -> Option[String
 }
 
 pub fn is_file(client : builders_core::ShellClient, path : String) -> Bool {
-  js_json::opt_str_eq(stat(client, path), Some("file"))
+  host_shim::opt_str_eq(stat(client, path), Some("file"))
 }
 
 pub fn is_dir(client : builders_core::ShellClient, path : String) -> Bool {
-  js_json::opt_str_eq(stat(client, path), Some("dir"))
+  host_shim::opt_str_eq(stat(client, path), Some("dir"))
 }
 
 pub fn exists(client : builders_core::ShellClient, path : String) -> Bool {
@@ -82,7 +82,7 @@ pub fn bytes_of(
   }
   match client.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
     Ok(base_codec::Json::Str(hex)) => {
-      match host_shim::decode_hex_bytes(hex) {
+      match base_codec::hex_decode(hex) {
         Some(b) => Ok(b)
         None => Err("invalid hex")
       }
@@ -522,7 +522,7 @@ pub fn extension(sep : String, path : String) -> Option[String] {
   while i >= 0 {
     if (raw[i].to_int() & 0xFF) == 46 {
       if i > 0 {
-        return Some(js_json::str_slice_bytes(name, i + 1, raw.length()))
+        return Some(host_shim::str_slice_bytes(name, i + 1, raw.length()))
       }
       return None
     }
@@ -621,12 +621,12 @@ pub fn jsonl_in(client : builders_core::ShellClient, sep : String, dir : String)
     if !is_file(client, p) {
       continue
     }
-    let q = if js_json::opt_str_eq(extension(sep, p), Some("zst")) {
-      js_json::str_slice_bytes(p, 0, p.to_bytes().length() - 4)
+    let q = if host_shim::opt_str_eq(extension(sep, p), Some("zst")) {
+      host_shim::str_slice_bytes(p, 0, p.to_bytes().length() - 4)
     } else {
       p
     }
-    if js_json::opt_str_eq(extension(sep, q), Some("jsonl")) {
+    if host_shim::opt_str_eq(extension(sep, q), Some("jsonl")) {
       match seen.get(q) {
         Some(_) => ()
         None => {
@@ -663,7 +663,7 @@ pub fn claude_files(
   }
   for i in 0..<own.length() {
     let name = nodepath::basename(sep, own[i])
-    let id = js_json::str_slice_bytes(name, 0, name.to_bytes().length() - 6)
+    let id = host_shim::str_slice_bytes(name, 0, name.to_bytes().length() - 6)
     let subs = jsonl_in(client, sep, nodepath::join(sep, [dir, id, "subagents"]))
     for j in 0..<subs.length() {
       out.push((subs[j], true))

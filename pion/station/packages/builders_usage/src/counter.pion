@@ -237,7 +237,7 @@ fn Counter::read_before(
   if matched_idx < 0 {
     return Ok(None)
   }
-  let rest = js_json::str_slice_bytes(path, roots[matched_idx].to_bytes().length(), path.to_bytes().length())
+  let rest = host_shim::str_slice_bytes(path, roots[matched_idx].to_bytes().length(), path.to_bytes().length())
   for i in 0..<roots.length() {
     match self.position(known, roots[i] + rest) {
       Ok(Some(was)) => return Ok(Some(was))
@@ -276,7 +276,7 @@ fn Counter::flush(self : Counter) -> Result[Int, String] {
       None => ()
     }
     if w.changed.value != pos_inf() {
-      if !js_json::str_arr_contains(self.counted, skey) {
+      if !host_shim::str_arr_contains(self.counted, skey) {
         self.counted.push(skey)
       }
       if w.changed.value < self.from {
@@ -516,7 +516,7 @@ fn Counter::timed_again(
     i = i + WRITE_BATCH
   }
   if earliest != pos_inf() {
-    if !js_json::str_arr_contains(self.counted, session) {
+    if !host_shim::str_arr_contains(self.counted, session) {
       self.counted.push(session)
     }
     if earliest < self.from {
@@ -1161,7 +1161,7 @@ fn Counter::read_codex_sessions(
       let path = match had {
         Some(h) => Some(h)
         None => {
-          let anywhere = !(s.running && js_json::opt_str_eq(s.runtime_session_id, Some(id)))
+          let anywhere = !(s.running && host_shim::opt_str_eq(s.runtime_session_id, Some(id)))
           self.finder.transcript_path("codex", data, homes, id, [], anywhere)
         }
       }

@@ -2,6 +2,7 @@
 // Codex code-mode `tools.<name>({...})` literal call extraction & `strip_wrapping`.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "jscase"
 
@@ -154,7 +155,7 @@ fn strip_wrapping(rest : String) -> String {
 }
 
 fn hex_value(h : String) -> Option[Int] {
-  let body = if h.starts_with("+") { js_json::str_slice_bytes(h, 1, h.to_bytes().length()) } else { h }
+  let body = if h.starts_with("+") { host_shim::str_slice_bytes(h, 1, h.to_bytes().length()) } else { h }
   let raw = body.to_bytes()
   if raw.length() == 0 {
     return None
@@ -416,7 +417,7 @@ fn LitCursor::read_value(self : LitCursor) -> Option[js_json::JValue] {
       None => return None
     }
     self.pos = self.pos + len
-    match js_json::parse(js_json::str_slice_bytes(rest, 0, len)) {
+    match js_json::parse(host_shim::str_slice_bytes(rest, 0, len)) {
       Ok(parsed) => Some(parsed)
       Err(_) => None
     }
@@ -481,7 +482,7 @@ pub fn script_calls(script : String) -> (Array[(String, js_json::JValue)], Bool)
       Some(p) => {
         let rb = rest.to_bytes()
         let wb = whole.to_bytes()
-        rest = js_json::str_slice_bytes(rest, 0, p) + js_json::str_slice_bytes(rest, p + wb.length(), rb.length())
+        rest = host_shim::str_slice_bytes(rest, 0, p) + host_shim::str_slice_bytes(rest, p + wb.length(), rb.length())
       }
       None => ()
     }

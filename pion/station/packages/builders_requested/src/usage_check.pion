@@ -152,7 +152,7 @@ pub fn format_usage_response(
       ("error", base_codec::json_str(e.message)),
     ])
   }
-  builders_core::escape_line_separators(sql_db::stringify_json(answer))
+  host_shim::escape_line_separators(sql_db::stringify_json(answer))
 }
 
 pub fn run_usage_check(db_path : String) -> Int {

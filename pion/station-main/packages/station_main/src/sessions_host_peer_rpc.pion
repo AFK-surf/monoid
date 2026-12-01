@@ -37,10 +37,7 @@ pub fn WholeSessionsHostBridge::notify_session_message(
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key, runtime)) {
     (Some(b), Some(actor)) => {
-      let prev = match self.kicked_counts.get(session_key) {
-        Some(n) => n
-        None => 0
-      }
+      let prev = self.kicked_counts.get(session_key).unwrap_or(0)
       self.kicked_counts.set(session_key, prev + 1)
       let _ = b.actors.actor_kick(actor, fn(res : Result[base_codec::Json, String]) -> Unit {
         match res {
@@ -106,8 +103,8 @@ pub fn WholeSessionsHostBridge::on_admin_http_success(
   if path == "/sessions" {
     match base_codec::json_parse(resp_body.to_string()) {
       base_codec::JsonParseResult::Ok(j) => {
-        let skey = (match station_common::json_str_field(j, "key") { Some(v) => v, None => "" })
-        let rt = (match station_common::json_str_field(j, "runtime") { Some(v) => v, None => "claude" })
+        let skey = station_common::json_str_field(j, "key").unwrap_or("")
+        let rt = station_common::json_str_field(j, "runtime").unwrap_or("claude")
         if skey.length() > 0 {
           self.notify_session_message(ctx, st, skey, rt)
         }
@@ -188,9 +185,9 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
       return Err("peer not admitted for workspace")
     }
     if c_method == "task.prepare" {
-      let sb_top = (match station_common::json_str_field(c_req, "sandbox") { Some(v) => v, None => "" })
+      let sb_top = station_common::json_str_field(c_req, "sandbox").unwrap_or("")
       let sb_spec = match base_codec::json_get(c_req, "spec") {
-        Some(sp) => (match station_common::json_str_field(sp, "sandbox") { Some(v) => v, None => "" })
+        Some(sp) => station_common::json_str_field(sp, "sandbox").unwrap_or("")
         None => ""
       }
       if sb_top.length() > 0 || sb_spec.length() > 0 {
@@ -207,8 +204,8 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
     }
     Ok(_) => ()
   }
-  let sess_k = (match station_common::json_str_field(req, "session") { Some(v) => v, None => "" })
-  let task_k = (match station_common::json_str_field(req, "key") { Some(v) => v, None => "" })
+  let sess_k = station_common::json_str_field(req, "session").unwrap_or("")
+  let task_k = station_common::json_str_field(req, "key").unwrap_or("")
   let lane_opt = if sess_k.length() > 0 && task_k.length() > 0 {
     Some(ws + "\u{0}" + peer + "\u{0}" + sess_k + "\u{0}" + task_k)
   } else {
@@ -264,8 +261,8 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
       }
     }
     if method == "task.clean" {
-      let clean_sess = (match station_common::json_str_field(req, "session") { Some(v) => v, None => "" })
-      let clean_mirror = (match station_common::json_str_field(req, "mirror") { Some(v) => v, None => "" })
+      let clean_sess = station_common::json_str_field(req, "session").unwrap_or("")
+      let clean_mirror = station_common::json_str_field(req, "mirror").unwrap_or("")
       if clean_sess.length() > 0 && clean_mirror.length() > 0 {
         let prefix = ws + "\u{0}" + peer + "\u{0}" + clean_sess + "\u{0}"
         let ukeys = self.remote_uncollected_mirrors.keys()
@@ -297,11 +294,8 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
         match res {
           Ok(hr) => {
             if method == "task.prepare" {
-              let spec_j = match base_codec::json_get(req, "spec") {
-                Some(s) => s
-                None => req
-              }
-              let dir_name = (match station_common::json_str_field(spec_j, "dir") { Some(v) => v, None => "" })
+              let spec_j = (base_codec::json_get(req, "spec")).unwrap_or(req)
+              let dir_name = station_common::json_str_field(spec_j, "dir").unwrap_or("")
               let has_back = match base_codec::json_get(spec_j, "back") {
                 Some(base_codec::Json::Arr(a)) => a.length() > 0
                 _ => false
@@ -325,7 +319,7 @@ pub fn WholeSessionsHostBridge::handle_authorized_peer_remote_rpc(
               }
             }
             let mut resp_json = hr.response
-            if method == "sync.commit" && (match station_common::json_bool_field(req, "final") { Some(v) => v, None => false }) {
+            if method == "sync.commit" && station_common::json_bool_field(req, "final").unwrap_or(false) {
               match resp_json {
                 base_codec::Json::Obj(entries) => {
                   if base_codec::json_get(resp_json, "synced") is None {
@@ -585,142 +579,12 @@ fn WholeSessionsHostBridge::has_live_attached_runner(
   }
 }
 
-/// Look up the owning `CodexSharedHost` and `CodexThreadEntry` for `actor_key`.
-pub fn WholeSessionsHostBridge::lookup_codex_host_and_thread(
-  self : WholeSessionsHostBridge,
-  actor_key : String,
-) -> Option[(CodexSharedHost, CodexThreadEntry)] {
-  match self.codex_actor_host.get(actor_key) {
-    Some((host_key, is_draining, runner_id)) => {
-      let host_opt = if is_draining {
-        self.codex_draining_hosts.get(runner_id)
-      } else {
-        self.codex_hosts.get(host_key)
-      }
-      match host_opt {
-        Some(host) => match host.threads_by_actor.get(actor_key) {
-          Some(tid) => match host.threads.get(tid) {
-            Some(entry) => Some((host, entry))
-            None => None
-          }
-          None => None
-        }
-        None => None
-      }
-    }
-    None => None
-  }
-}
-
 /// Parse a JSON-RPC `id` field as a string key (handles both integer and string JSON-RPC IDs).
 fn codex_rpc_id_key(j : base_codec::Json) -> Option[String] {
   match base_codec::json_get(j, "id") {
     Some(base_codec::Json::Num(n, _)) => Some(n.to_int().to_string())
     Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
     _ => None
-  }
-}
-
-/// A shared Codex host kept in memory still serves: its runner is the very process adopted (exact OS birth time) and
-/// its socket is still there.
-pub fn codex_host_alive_os(self_pid : Int, h : CodexSharedHost) -> Bool {
-  pid_matches_exact_os_start(
-    h.runner_pid,
-    h.runner_os_start_ms,
-    self_pid,
-    station_sys::getpgrp(),
-    fn(p : Int) -> Int { station_sys::proc_kill(p, 0, false) },
-    station_sys::proc_start_time_ms,
-  ) &&
-  station_sys::lstat_raw(h.socket) is Some(_)
-}
-
-/// THE one way cold recovery, hot takeover and a normal `node.open` get a profile's existing shared Codex host
-/// (`profile_id` from the DB launch policy only, never a snapshot's `host.key`):
-/// 1. the host already registered in memory for the profile (`codex_hosts`, or `codex_draining_hosts` by runner when
-///    `draining`) when `alive_fn` says it still serves (and it is `wanted_runner_id`'s, when one is wanted) — so the
-///    second session of a profile always reuses the host the first one just claimed instead of finding its runner
-///    excluded by `claimed_runner_ids`; a dead one is unregistered;
-/// 2. only then a live unclaimed runner on disk (`select_fn`), adopted and registered once.
-/// `Ok(None)`: no host to reuse (a normal open spawns one; recovery degrades the session).
-pub fn WholeSessionsHostBridge::acquire_existing_codex_host_with(
-  self : WholeSessionsHostBridge,
-  profile_id : String,
-  wanted_runner_id : String,
-  disk_runners_fn : () -> Array[station_drivers::RunnerInfo],
-  alive_fn : (CodexSharedHost) -> Bool,
-  select_fn : (Array[station_drivers::RunnerInfo], String, String, Map[String, Bool]) -> Option[station_drivers::RunnerInfo],
-  birth_fn : (Int) -> Option[Int64],
-  wall_fn : () -> Int64,
-  draining : Bool = false,
-  signature : String = "",
-  next_id : Int = 1,
-  ready : Bool = true,
-  keep : Int64 = 0L,
-  self_pgid : Int = 0,
-  now_fn : Option[() -> Int64] = None,
-) -> Result[Option[CodexSharedHost], station_sessions_host::RpcError] {
-  if profile_id.length() == 0 {
-    return Err(station_sessions_host::RpcError::simple("codex host needs a launch policy profile"))
-  }
-  let mem = if draining {
-    self.codex_draining_hosts.get(wanted_runner_id)
-  } else {
-    self.codex_hosts.get(profile_id)
-  }
-  match mem {
-    Some(h) => {
-      if h.profile_id != profile_id {
-        return Err(station_sessions_host::RpcError::simple("shared codex host " + h.runner_id + " serves another profile"))
-      }
-      if alive_fn(h) {
-        if wanted_runner_id.length() > 0 && h.runner_id != wanted_runner_id {
-          return Err(
-            station_sessions_host::RpcError::simple(
-              "profile " + profile_id + "'s live codex host runs " + h.runner_id + ", not " + wanted_runner_id,
-            ),
-          )
-        }
-        return Ok(Some(h))
-      }
-      let _ = self.pending_dispose_timers.remove(h.proc_n)
-      let _ = self.active_disposes.remove(h.proc_n)
-      if !self.runner_id_still_owned_by_other(h.runner_id, h.proc_n) {
-        let _ = self.claimed_runner_ids.remove(h.runner_id)
-      }
-      if draining {
-        let _ = self.codex_draining_hosts.remove(h.runner_id)
-      } else {
-        let _ = self.codex_hosts.remove(profile_id)
-      }
-    }
-    None => ()
-  }
-  match select_fn(disk_runners_fn(), profile_id, wanted_runner_id, self.claimed_runner_ids) {
-    Some(dr) => match self.adopt_or_create_codex_shared_host_with(
-      birth_fn,
-      wall_fn,
-      profile_id,
-      profile_id,
-      dr.id,
-      dr.socket,
-      dr.pid,
-      dr.runner_pid,
-      dr.pgid,
-      dr.started_at,
-      signature=signature,
-      next_id=next_id,
-      ready=ready,
-      keep=keep,
-      draining=draining,
-      fresh_init=false,
-      self_pgid=self_pgid,
-      now_fn=now_fn,
-    ) {
-      Ok(h) => Ok(Some(h))
-      Err(e) => Err(e)
-    }
-    None => Ok(None)
   }
 }
 

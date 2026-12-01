@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "readops_core"
@@ -44,24 +45,24 @@ pub fn front(text : String, key : String) -> Option[String] {
   if !text.starts_with("---\n") {
     return None
   }
-  let body = js_json::str_slice_bytes(text, 4, text.to_bytes().length())
+  let body = host_shim::str_slice_bytes(text, 4, text.to_bytes().length())
   let end = match readops_core::str_find_sub(body, "\n---") {
     Some(i) => i
     None => return None
   }
-  let header = js_json::str_slice_bytes(body, 0, end)
+  let header = host_shim::str_slice_bytes(body, 0, end)
   let lines = readops_core::str_split_byte(header, 10)
   let head = key + ":"
   let head_len = head.to_bytes().length()
   for i in 0..<lines.length() {
     let raw = lines[i]
     let line = if raw.ends_with("\r") {
-      js_json::str_slice_bytes(raw, 0, raw.to_bytes().length() - 1)
+      host_shim::str_slice_bytes(raw, 0, raw.to_bytes().length() - 1)
     } else {
       raw
     }
     if line.starts_with(head) {
-      let value = jscase::trim(js_json::str_slice_bytes(line, head_len, line.to_bytes().length()))
+      let value = jscase::trim(host_shim::str_slice_bytes(line, head_len, line.to_bytes().length()))
       let vb = value.to_bytes()
       let mut a = 0
       while a < vb.length() && (vb[a].to_int() & 0xFF) == 34 {
@@ -71,7 +72,7 @@ pub fn front(text : String, key : String) -> Option[String] {
       while b > a && (vb[b - 1].to_int() & 0xFF) == 34 {
         b = b - 1
       }
-      return Some(js_json::str_slice_bytes(value, a, b))
+      return Some(host_shim::str_slice_bytes(value, a, b))
     }
   }
   None
@@ -100,12 +101,12 @@ pub fn share_of_link(target : String) -> Option[String] {
   if !target.ends_with("/skill") {
     return None
   }
-  let dir = js_json::str_slice_bytes(target, 0, target.to_bytes().length() - 6)
+  let dir = host_shim::str_slice_bytes(target, 0, target.to_bytes().length() - 6)
   let cut = match readops_core::str_rev_find_byte(dir, 47) {
     Some(i) => i
     None => return None
   }
-  let id = js_json::str_slice_bytes(dir, cut + 1, dir.to_bytes().length())
+  let id = host_shim::str_slice_bytes(dir, cut + 1, dir.to_bytes().length())
   let idb = id.to_bytes()
   if !id.starts_with("sh-") || idb.length() <= 3 {
     return None
@@ -116,7 +117,7 @@ pub fn share_of_link(target : String) -> Option[String] {
       return None
     }
   }
-  let before = js_json::str_slice_bytes(dir, 0, cut)
+  let before = host_shim::str_slice_bytes(dir, 0, cut)
   if !before.ends_with("/share") {
     return None
   }

@@ -1,6 +1,7 @@
 // 1:1 port of `station/mb/src/history/timeline.mbt` and `station/mb/src/history/dates.mbt`:
 // TimelineEntry, ReadState, ISO date parsing/formatting, and per-runtime transcript helpers.
 
+import "host_shim"
 import "js_json"
 import "jscase"
 
@@ -396,7 +397,7 @@ fn to_text(v : js_json::JValue) -> String {
           }
         }
       }
-      js_json::join_strings(parts, "\n")
+      host_shim::join_strings(parts, "\n")
     }
     other => js_json::stringify_pretty(other)
   }
@@ -458,7 +459,7 @@ fn dsh_text(content : Option[js_json::JValue]) -> String {
           out.push(t)
         }
       }
-      js_json::join_strings(out, "\n")
+      host_shim::join_strings(out, "\n")
     }
     _ => ""
   }
@@ -482,13 +483,13 @@ fn grok_query(text : String) -> String {
   if !inner.starts_with(open) || !inner.ends_with(close) || ib.length() < ob.length() + cb.length() {
     return text
   }
-  let mut body = js_json::str_slice_bytes(inner, ob.length(), ib.length() - cb.length())
+  let mut body = host_shim::str_slice_bytes(inner, ob.length(), ib.length() - cb.length())
   if body.starts_with("\n") {
-    body = js_json::str_slice_bytes(body, 1, body.to_bytes().length())
+    body = host_shim::str_slice_bytes(body, 1, body.to_bytes().length())
   }
   if body.ends_with("\n") {
     let bb = body.to_bytes()
-    body = js_json::str_slice_bytes(body, 0, bb.length() - 1)
+    body = host_shim::str_slice_bytes(body, 0, bb.length() - 1)
   }
   body
 }
@@ -520,7 +521,7 @@ fn cursor_result(result : Option[js_json::JValue]) -> String {
       Some(s) => if s != "" { parts.push(s) }
       None => ()
     }
-    return js_json::join_strings(parts, "\n")
+    return host_shim::join_strings(parts, "\n")
   }
   match jv_get(v, "content") {
     Some(js_json::JValue::Arr(content)) => {
@@ -540,7 +541,7 @@ fn cursor_result(result : Option[js_json::JValue]) -> String {
           parts.push(t)
         }
       }
-      return js_json::join_strings(parts, "\n")
+      return host_shim::join_strings(parts, "\n")
     }
     _ => ()
   }
@@ -580,7 +581,7 @@ pub fn injected(text : String) -> Bool {
     let cp = if b0 < 0x80 {
       b0
     } else {
-      let rest_head = js_json::str_slice_bytes(t, plen, if plen + 4 < t.length() { plen + 4 } else { t.length() })
+      let rest_head = host_shim::str_slice_bytes(t, plen, if plen + 4 < t.length() { plen + 4 } else { t.length() })
       let pts = js_json::points(rest_head)
       if pts.length() == 0 {
         return true
@@ -608,7 +609,7 @@ pub fn typed(text : String) -> Option[String] {
     match str_rev_find_bytes(t, mark) {
       Some(at) => {
         let start = at + mark.to_bytes().length()
-        return Some(hist_trim(js_json::str_slice_bytes(t, start, t.to_bytes().length())))
+        return Some(hist_trim(host_shim::str_slice_bytes(t, start, t.to_bytes().length())))
       }
       None => ()
     }
@@ -626,7 +627,7 @@ pub fn wrapped(text : String) -> Bool {
     Some(c) => c
     None => return false
   }
-  let name = js_json::str_slice_bytes(t, 1, close)
+  let name = host_shim::str_slice_bytes(t, 1, close)
   let nb = name.to_bytes()
   if nb.length() == 0 {
     return false
@@ -661,7 +662,7 @@ fn typed_parts(content : Option[js_json::JValue]) -> String {
           None => ()
         }
       }
-      js_json::join_strings(out, "\n")
+      host_shim::join_strings(out, "\n")
     }
     _ => ""
   }

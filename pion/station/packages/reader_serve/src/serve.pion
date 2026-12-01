@@ -1634,7 +1634,7 @@ fn ServeRunner::went(
   let keys : Array[base_codec::Json] = if parts[3] == "sessions" {
     [base_codec::json_str(id)]
   } else if parts[3] == "threads" {
-    if signed_digits(id) && js_json::abs_double(signed_number(id)) <= SAFE_INT_MAX {
+    if signed_digits(id) && host_shim::abs_double(signed_number(id)) <= SAFE_INT_MAX {
       let rows = match db.all(
         "SELECT session FROM thread_sessions WHERE thread = ? ORDER BY joined_at, rowid",
         [sql_db::double_to_json(signed_number(id))],
@@ -1720,7 +1720,7 @@ fn ServeRunner::elsewhere(
       return Ok(None)
     }
     let n = signed_number(id)
-    if js_json::abs_double(n) > SAFE_INT_MAX {
+    if host_shim::abs_double(n) > SAFE_INT_MAX {
       return Ok(None)
     }
     let n_j = sql_db::double_to_json(n)
@@ -2093,7 +2093,7 @@ fn ServeRunner::mark(
     )
   }
   // 3. Thread marks
-  if !signed_digits(id) || js_json::abs_double(signed_number(id)) > SAFE_INT_MAX {
+  if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
     return Ok(Done::Text(404, error_json("unknown thread " + id)))
   }
   let thread = sql_db::double_to_json(signed_number(id))
@@ -2434,7 +2434,7 @@ fn ServeRunner::prepare_say(
     Err(e) => return Err(readops_core::read_error_message(e))
   }
   let id = segment(raw)
-  if !signed_digits(id) || js_json::abs_double(signed_number(id)) > SAFE_INT_MAX {
+  if !signed_digits(id) || host_shim::abs_double(signed_number(id)) > SAFE_INT_MAX {
     return Ok(SayPrep::Immediate(404, error_json("unknown thread " + id)))
   }
   let thread = sql_db::double_to_json(signed_number(id))

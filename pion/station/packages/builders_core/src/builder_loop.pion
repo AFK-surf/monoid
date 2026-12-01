@@ -105,10 +105,6 @@ pub fn json_get_last(j : base_codec::Json, key : String) -> Option[base_codec::J
   }
 }
 
-pub fn escape_line_separators(s : String) -> String {
-  host_shim::escape_line_separators(s)
-}
-
 /// Parse one stdin line as JSON (with MoonBit `@json.parse`-aligned numeric `repr` semantics);
 /// invalid JSON (or lone surrogate) becomes `Json::Null`.
 pub fn parse_ask_line(line : String) -> base_codec::Json {
@@ -174,7 +170,7 @@ pub fn format_step_response(
       ("error", base_codec::json_str(msg)),
     ])
   }
-  escape_line_separators(base_codec::json_stringify(answer))
+  host_shim::escape_line_separators(base_codec::json_stringify(answer))
 }
 
 // ── Shared Permit state machine with deferred FIFO queue (matches MB `Permit`) ──

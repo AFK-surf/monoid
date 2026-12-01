@@ -116,10 +116,7 @@ fn handle_actor_node_open(
         )
         let matches_id = meta.profile_id == policy.profile.id && meta.runtime == row.runtime && meta.cwd == policy.cwd
         if alive && matches_id && station_sys::lstat_raw(meta.socket) is Some(_) {
-          let rsid_reuse = match rt_sid_opt {
-            Some(s) => s
-            None => ""
-          }
+          let rsid_reuse = rt_sid_opt.unwrap_or("")
           match bridge.attach_hosted_runner_socket(
             st,
             actor_key,
@@ -160,10 +157,7 @@ fn handle_actor_node_open(
           expected_profile_home=expected_prof_home,
         ) {
           Some(dr) => {
-            let rsid_reuse = match rt_sid_opt {
-              Some(s) => s
-              None => ""
-            }
+            let rsid_reuse = rt_sid_opt.unwrap_or("")
             match bridge.attach_hosted_runner_socket(
               st,
               actor_key,
@@ -357,10 +351,7 @@ fn handle_actor_node_open(
     ) {
       Ok(_) => ()
       Err(e) => {
-        let resume_str = match resume_arg {
-          Some(r) => r
-          None => ""
-        }
+        let resume_str = resume_arg.unwrap_or("")
         if should_fallback_resume_to_fresh(
           resume_str,
           e,
@@ -386,10 +377,7 @@ fn handle_actor_node_open(
     // the profile's host is being created by another open, this one waits for that single spawn.
     if is_codex_rt {
       let host_key = policy.profile.id
-      let rsid_reuse = match resume_arg {
-        Some(s) => s
-        None => ""
-      }
+      let rsid_reuse = resume_arg.unwrap_or("")
       let mcp_cfg = spec.mcp_config_json
       let mount_on = fn(host : CodexSharedHost) -> Unit {
         match bridge.mount_codex_thread_on_host(
@@ -495,10 +483,7 @@ fn handle_actor_node_open(
           bridge.begin_codex_spawn(policy.profile.id, actor_key, open_call_id, reply)
         }
         let spawned_os_start_ms = if child.pid > 1 { station_sys::proc_start_time_ms(child.pid) } else { None }
-        let mut rsid = match resume_arg {
-          Some(s) => s
-          None => ""
-        }
+        let mut rsid = resume_arg.unwrap_or("")
         if rsid.length() == 0 {
           for ai in 0..<spec.args.length() {
             if (spec.args[ai] == "--session-id" || spec.args[ai] == "--resume") && ai + 1 < spec.args.length() {
@@ -511,7 +496,7 @@ fn handle_actor_node_open(
           match spec.opening_meta_json {
             Some(raw_meta) if raw_meta.length() > 0 => match base_codec::json_parse(raw_meta) {
               base_codec::JsonParseResult::Ok(mj) => {
-                let meta_sid = (match station_common::json_str_field(mj, "sessionId") { Some(v) => v, None => "" })
+                let meta_sid = station_common::json_str_field(mj, "sessionId").unwrap_or("")
                 if meta_sid.length() > 0 {
                   rsid = meta_sid
                 }

@@ -199,7 +199,7 @@ pub fn remote_ws(key : String) -> Option[String] {
   if from_byte >= total_bytes {
     return None
   }
-  let rem = js_json::str_slice_bytes(key, from_byte, total_bytes)
+  let rem = host_shim::str_slice_bytes(key, from_byte, total_bytes)
   let units = js_json::utf16_units(rem)
   for i in 0..<units.length() {
     let c = units[i]
@@ -831,7 +831,7 @@ fn job_name_items(
     for _ in 0..<job_scope.threads.length() {
       marks.push("?")
     }
-    let t_rows = match db.all("SELECT * FROM threads WHERE id IN (" + js_json::join_strings(marks, ", ") + ")", job_scope.threads) {
+    let t_rows = match db.all("SELECT * FROM threads WHERE id IN (" + host_shim::join_strings(marks, ", ") + ")", job_scope.threads) {
       Ok(rs) => rs
       Err(e) => return Err(readops_core::ReadError::Sql(e))
     }

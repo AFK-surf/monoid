@@ -3,6 +3,7 @@
 // and shared Int64/Viewer/Group helpers consumed by L2 `readops_usage`.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "builders_core"
 import "readops_core"
@@ -72,13 +73,6 @@ pub fn viewer_of(v : Option[base_codec::Json]) -> Option[Viewer] {
       }
       Some(Viewer::{ workspace: ws, home: home })
     }
-  }
-}
-
-fn row_num(r : Map[String, base_codec::Json], k : String) -> Double {
-  match readops_core::field(r, k) {
-    base_codec::Json::Num(n, _) => n
-    _ => 0.0
   }
 }
 
@@ -278,7 +272,7 @@ pub fn usage_15m_query(
     return None
   }
   let sql = "WITH parts AS (" +
-  js_json::join_strings(parts, "\n  UNION ALL\n  ") +
+  host_shim::join_strings(parts, "\n  UNION ALL\n  ") +
   ")\n" +
   "  SELECT day, session, NULLIF(thread, 0) AS thread, NULLIF(person, '') AS person, NULLIF(profile, '') AS profile, runtime,\n" +
   "    NULLIF(model, '') AS model, fast, SUM(calls) AS calls, SUM(input) AS input, SUM(cache_read) AS cache_read,\n" +

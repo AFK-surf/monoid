@@ -48,11 +48,6 @@ fn json_num_or_zero(j : base_codec::Json) -> Double {
   }
 }
 
-/// 1:1 with `station/mb/src/readops/pages.mbt:25` (`has_legacy_said`).
-pub fn has_legacy_said(db : sql_db::Db) -> Result[Bool, builders_core::StepError] {
-  builders_core::has_legacy_said(db)
-}
-
 /// 1:1 with `station/mb/src/readops/chatparts.mbt:43` (`legacy_said_head`).
 pub fn legacy_said_head(
   db : sql_db::Db,
@@ -248,7 +243,7 @@ pub fn said_step(
     return Err(builders_core::StepError::App("said scan batch must be between 1 and 64"))
   }
   let t = base_codec::json_num(thread.to_double())
-  let legacy = match has_legacy_said(db) {
+  let legacy = match builders_core::has_legacy_said(db) {
     Ok(v) => v
     Err(e) => return Err(e)
   }

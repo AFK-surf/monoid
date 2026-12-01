@@ -136,7 +136,7 @@ fn bytes_of(
   }
   match client.shell_sync_json("fs.bytes", base_codec::json_obj(fields)) {
     Ok(base_codec::Json::Str(hex)) => {
-      match host_shim::decode_hex_bytes(hex) {
+      match base_codec::hex_decode(hex) {
         Some(b) => Ok(Some(b))
         None => Err("invalid hex in fs.bytes response")
       }

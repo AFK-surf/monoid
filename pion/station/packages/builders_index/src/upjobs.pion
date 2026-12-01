@@ -318,10 +318,6 @@ let BATCH_BEST : String = "(SELECT rowid FROM thread_sessions WHERE rowid IN (SE
 
 /// Saturating Double -> Int64 conversion matching MoonBit `Double::to_int64()`:
 /// NaN -> 0, >= 2^63 -> INT64_MAX, <= -2^63 -> INT64_MIN.
-pub fn double_to_i64_sat(d : Double) -> Int64 {
-  builders_core::double_to_i64_saturating(d)
-}
-
 /// One batch of `thread`'s members for `owner`'s job's name (`jobNameFirstStep`); whether it is prepared then.
 pub fn job_name_first_step(
   db : sql_db::Db,
@@ -442,7 +438,7 @@ pub fn session_up_jobs_dispatch(
     Some(base_codec::Json::Str(session)) => {
       match builders_core::json_get_last(ask, "first") {
         Some(base_codec::Json::Num(thread, _)) => {
-          match job_name_first_step(db, session, double_to_i64_sat(thread), limit=64) {
+          match job_name_first_step(db, session, builders_core::double_to_i64_saturating(thread), limit=64) {
             Ok(done) => Ok(Some(done))
             Err(e) => Err(e)
           }

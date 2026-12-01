@@ -3,6 +3,7 @@
 // for `GET /usage/workload` (`usageWorkload`). Every SQLite query is index-bounded.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "readops_core"
 import "sql_db"
@@ -103,7 +104,7 @@ pub fn wl_remote_ws(session_key : String) -> Option[String] {
   if c1 <= 7 {
     return None
   }
-  let ws = js_json::str_slice_bytes(session_key, 7, c1)
+  let ws = host_shim::str_slice_bytes(session_key, 7, c1)
   if wl_contains_slash(ws) {
     return None
   }
@@ -111,7 +112,7 @@ pub fn wl_remote_ws(session_key : String) -> Option[String] {
   if c2 <= c1 + 1 || c2 + 1 >= total_len {
     return None
   }
-  let st = js_json::str_slice_bytes(session_key, c1 + 1, c2)
+  let st = host_shim::str_slice_bytes(session_key, c1 + 1, c2)
   if wl_contains_slash(st) {
     return None
   }

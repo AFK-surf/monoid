@@ -3,6 +3,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "readops_chats"
@@ -86,7 +87,7 @@ fn outflow_participants(
     if participant_email_like(email) &&
     js_json::utf16_len(email) <= MAX_PARTICIPANT_TEXT &&
     out.length() < MAX_PARTICIPANTS &&
-    !js_json::str_arr_contains(out, email) {
+    !host_shim::str_arr_contains(out, email) {
       out.push(email)
     }
   }
@@ -144,11 +145,11 @@ pub fn legacy_router_connect(author : String) -> Option[String] {
   if !author.starts_with("slack:") {
     return None
   }
-  let rest = js_json::str_slice_bytes(author, 6, author.to_bytes().length())
+  let rest = host_shim::str_slice_bytes(author, 6, author.to_bytes().length())
   match readops_core::str_find_byte(rest, 58) {
     Some(colon) => {
       if colon > 0 {
-        Some(js_json::str_slice_bytes(rest, 0, colon))
+        Some(host_shim::str_slice_bytes(rest, 0, colon))
       } else {
         None
       }
@@ -175,7 +176,7 @@ fn outflow_router_connects(
           let trimmed = jscase::trim(c)
           if trimmed != "" &&
           js_json::utf16_len(trimmed) <= MAX_PARTICIPANT_TEXT &&
-          !js_json::str_arr_contains(recorded, trimmed) {
+          !host_shim::str_arr_contains(recorded, trimmed) {
             recorded.push(trimmed)
           }
         }
@@ -209,7 +210,7 @@ fn outflow_router_connects(
         break
       }
     }
-    if !covered && js_json::utf16_len(cid) <= MAX_PARTICIPANT_TEXT && !js_json::str_arr_contains(combined, cid) {
+    if !covered && js_json::utf16_len(cid) <= MAX_PARTICIPANT_TEXT && !host_shim::str_arr_contains(combined, cid) {
       combined.push(cid)
     }
   }
@@ -272,7 +273,7 @@ fn outflow_connect_participants(
         xs
       }
     }
-    if list.length() < MAX_PARTICIPANTS && !js_json::str_arr_contains(list, email) {
+    if list.length() < MAX_PARTICIPANTS && !host_shim::str_arr_contains(list, email) {
       list.push(email)
     }
   }

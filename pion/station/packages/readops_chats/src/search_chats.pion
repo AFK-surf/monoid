@@ -2,6 +2,7 @@
 // Uses `builders_legacy::EditKey` and `sql_db::Db::savepoint_swallow_err` (zero raw tx SQL).
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "builders_legacy"
 import "jscase"
@@ -260,11 +261,11 @@ pub fn search_chat_list(
             sess_parts.push(readops_core::js_text(member(members[j], "session")))
           }
           let haystack = jscase::lower(
-            js_json::join_strings(title_parts, " ") +
+            host_shim::join_strings(title_parts, " ") +
             " " +
             readops_core::js_text(said) +
             " " +
-            js_json::join_strings(sess_parts, " "),
+            host_shim::join_strings(sess_parts, " "),
           )
           if !haystack.contains(query) {
             continue

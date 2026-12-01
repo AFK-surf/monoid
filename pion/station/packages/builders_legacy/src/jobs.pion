@@ -7,6 +7,7 @@
 // - All `CREATE TRIGGER ... BEGIN ... END;` literals are self-contained.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "builders_core"
 import "sql_db"
@@ -64,7 +65,7 @@ fn active_see_joined(watches : Bool, others : Bool, rowid : String) -> String {
   for i in 0..<stmts.length() {
     with_semi.push(stmts[i] + ";")
   }
-  js_json::join_strings(with_semi, " ")
+  host_shim::join_strings(with_semi, " ")
 }
 
 fn active_reconcile(watches : Bool, others : Bool) -> String {

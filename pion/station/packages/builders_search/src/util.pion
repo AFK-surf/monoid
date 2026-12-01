@@ -1,6 +1,7 @@
 // Shared string, UTF-16, sorting, and lossless JSON serialization helpers for `builders_search`.
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "sql_db"
 
@@ -71,11 +72,11 @@ fn str_split_lf(s : String) -> Array[String] {
   let mut start = 0
   for i in 0..<n {
     if (b[i].to_int() & 0xFF) == 10 {
-      out.push(js_json::str_slice_bytes(s, start, i))
+      out.push(host_shim::str_slice_bytes(s, start, i))
       start = i + 1
     }
   }
-  out.push(js_json::str_slice_bytes(s, start, n))
+  out.push(host_shim::str_slice_bytes(s, start, n))
   out
 }
 
@@ -83,7 +84,7 @@ fn str_strip_cr(s : String) -> String {
   let b = s.to_bytes()
   let n = b.length()
   if n > 0 && (b[n - 1].to_int() & 0xFF) == 13 {
-    js_json::str_slice_bytes(s, 0, n - 1)
+    host_shim::str_slice_bytes(s, 0, n - 1)
   } else {
     s
   }

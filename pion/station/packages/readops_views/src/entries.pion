@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "builders_core"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "readops_chats"
@@ -33,7 +34,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
       i = i + 1
     }
   }
-  let body = js_json::str_slice_bytes(text, i, n)
+  let body = host_shim::str_slice_bytes(text, i, n)
   let lower = jscase::lower(body)
   if lower == "inf" || lower == "infinity" {
     return Some(sign * (1.0 / 0.0))
@@ -49,7 +50,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
   while j < bn && is_ascii_digit(bb[j].to_int() & 0xFF) {
     j = j + 1
   }
-  let int_part = js_json::str_slice_bytes(body, int_start, j)
+  let int_part = host_shim::str_slice_bytes(body, int_start, j)
   let mut frac = ""
   if j < bn && (bb[j].to_int() & 0xFF) == 46 {
     j = j + 1
@@ -57,7 +58,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
     while j < bn && is_ascii_digit(bb[j].to_int() & 0xFF) {
       j = j + 1
     }
-    frac = js_json::str_slice_bytes(body, f, j)
+    frac = host_shim::str_slice_bytes(body, f, j)
   }
   if int_part == "" && frac == "" {
     return None
@@ -81,7 +82,7 @@ pub fn parse_f64(text : String) -> Option[Double] {
       if j == d {
         return None
       }
-      exp = "e" + js_json::str_slice_bytes(body, e, j)
+      exp = "e" + host_shim::str_slice_bytes(body, e, j)
     }
   }
   if j != bn {
@@ -247,16 +248,6 @@ fn letter_of(v : base_codec::Json) -> Option[base_codec::Json] {
   readops_chats::obj_get(out, "letter")
 }
 
-/// rows.ts `parseThreadTags`: forwarded from `readops_core::parsed_thread_tags`.
-pub fn parsed_thread_tags(v : base_codec::Json) -> Option[base_codec::Json] {
-  readops_core::parsed_thread_tags(v)
-}
-
-/// rows.ts `proposalOf`: forwarded from `readops_core::parsed_proposal`.
-pub fn parsed_proposal(v : base_codec::Json) -> Option[base_codec::Json] {
-  readops_core::parsed_proposal(v)
-}
-
 /// rows.ts `mergeProposalOutcome`: overlays a `proposal_outcomes` row onto an entry's immutable proposal.
 pub fn merge_proposal_outcome(p : base_codec::Json, outcome : Map[String, base_codec::Json]) -> base_codec::Json {
   match p {
@@ -361,7 +352,7 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
       Some(c) => v.push(("change", c))
       None => ()
     }
-    match parsed_proposal(readops_core::field(r, "proposal")) {
+    match readops_core::parsed_proposal(readops_core::field(r, "proposal")) {
       Some(p) => v.push(("proposal", p))
       None => ()
     }
@@ -516,7 +507,7 @@ fn entry_views(
         }
         for i in 0..<ep_rows.length() {
           let ep = ep_rows[i]
-          match parsed_proposal(readops_core::field(ep, "proposal")) {
+          match readops_core::parsed_proposal(readops_core::field(ep, "proposal")) {
             Some(p) => {
               let ns = readops_core::js_text(readops_core::field(ep, "n"))
               sidecar_proposals.set(ns, p)

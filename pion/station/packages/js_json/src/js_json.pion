@@ -3,6 +3,8 @@
 // Strings and object keys are represented as `Array[Int]` of UTF-16 code units so lone surrogates
 // (`0xD800..0xDFFF`) and embedded NUL (`0x0000`) are preserved losslessly.
 
+import "host_shim"
+import "sql_db"
 import "sqlite_ffi"
 
 pub let MAX_PARSE_DEPTH : Int = 1024
@@ -20,17 +22,9 @@ pub enum JValue {
 
 // ── Numeric helpers ──
 
-fn is_nan_or_inf(n : Double) -> Bool {
-  if n != n {
-    return true
-  }
-  let diff = n - n
-  diff != 0.0
-}
-
 /// JavaScript `Number.isSafeInteger(d)`: finite, exact integer, and `|d| <= 2^53 - 1`.
 pub fn is_safe_integer(d : Double) -> Bool {
-  if is_nan_or_inf(d) {
+  if sql_db::is_nan_or_inf(d) {
     return false
   }
   if d < -9007199254740991.0 || d > 9007199254740991.0 {
@@ -1440,7 +1434,7 @@ fn write_value(
   match v {
     JValue::Null => sb.write_string("null")
     JValue::Bool(b) => sb.write_string(if b { "true" } else { "false" })
-    JValue::Num(d) => sb.write_string(if is_nan_or_inf(d) { "null" } else { fmt_num(d) })
+    JValue::Num(d) => sb.write_string(if sql_db::is_nan_or_inf(d) { "null" } else { fmt_num(d) })
     JValue::Str(u) => quote_units(sb, u, escape_ls)
     JValue::Arr(items) => {
       sb.write_byte(0x5B as Byte)
