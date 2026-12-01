@@ -2722,6 +2722,77 @@ test("lost POST response readback (verifyCommitted) arriving after local pin adv
   }
 });
 
+test("concurrent push advancing personal-lock pin while POST is in flight still resolves 409 lock_conflict idempotently (locks-moved race)", async () => {
+  const c = strictPersonalCloud();
+  const st = makeStation();
+  const a = makeDevice(c, st, "Mac A", 0xd1);
+  const holdPost = Deferred.makeUnsafe<void>();
+  const startedPost = Deferred.makeUnsafe<void>();
+  const baseHost = new FakeHost();
+  baseHost.appKeys = true;
+  baseHost.randomBytes = (b: Uint8Array) => void b.fill(0xd2);
+  const sealed = new Map<string, Uint8Array>();
+  baseHost.secureSet = (k: string, v: Uint8Array) => Effect.sync(() => void sealed.set(k, v.slice()));
+  baseHost.secureGet = (k: string) => Effect.succeed(sealed.get(k)?.slice() ?? null);
+  baseHost.secureAsk = () => Effect.void;
+  const bRunner = new Runner(baseHost.time.clock);
+  const bId = "d2".repeat(32);
+  let holdNextPost = false;
+  const bCloud = (sub: string, method: string, path: string, body: unknown): Effect.Effect<unknown, CoreError> => {
+    if (method === "POST" && holdNextPost) {
+      holdNextPost = false;
+      return Effect.gen(function* () {
+        yield* Deferred.succeed(startedPost, undefined);
+        yield* Deferred.await(holdPost);
+        return yield* c.call(sub, method, path, body);
+      });
+    }
+    return c.call(sub, method, path, body);
+  };
+  const bLock = new PersonalLock({
+    host: baseHost,
+    runner: bRunner,
+    cloud: bCloud,
+    device: () => Effect.succeed(bId),
+    label: () => "Phone B",
+    changed: () => {},
+    stations: st.env,
+  });
+  try {
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.begin(SUB, "init"));
+    const bKey = await bRunner.run(bLock.makeKey());
+    const xDev = otherDev(0xd3);
+    await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: bId, label: "Phone B" }, "pair B"));
+    const chain2 = await a.runner.run(a.lock.addDevice(SUB, xDev, "add X"));
+    await bRunner.run(bLock.joined(SUB, chain2));
+    assert.equal(bLock.entries(SUB).length, 3);
+
+    // Phone B starts removeDevice(X) at seq=3, pausing right before POST hits Cloud.
+    holdNextPost = true;
+    const removePromise = bRunner.run(bLock.removeDevice(SUB, xDev.key, "remove X"));
+    await bRunner.run(Deferred.await(startedPost));
+
+    // Meanwhile, Mac A (or a thawed earlier POST) commits removeDevice(X) at seq=3 on Cloud,
+    // AND `/v1/events` `personal_lock` push advances Phone B's local pin to seq=3 BEFORE Phone B's POST returns 409!
+    await a.runner.run(a.lock.removeDevice(SUB, xDev.key, "remove X first"));
+    const headAfter = { seq: c.entries.length - 1, hash: entryHash(c.entries.at(-1)!), genesis: entryHash(c.entries[0]!) };
+    bLock.cloudNotified(SUB, headAfter);
+    await baseHost.time.pass(200);
+    assert.equal(bLock.entries(SUB).length, 4, "push already advanced B's local pin past prefixLen before 409 returns");
+
+    // Now release Phone B's in-flight POST -> Cloud returns 409 lock_conflict -> B MUST NOT throw lock_conflict,
+    // recognizing pinnedAfter.length > prefixLen and resolving idempotently via `#lost` (`how === "done"`)!
+    await bRunner.run(Deferred.succeed(holdPost, undefined));
+    const res = await removePromise;
+    assert.equal(res, null, "removeDevice resolves cleanly instead of throwing 409 lock_conflict");
+    assert.equal(bLock.chain(SUB)?.devices.has(xDev.key), false);
+  } finally {
+    a.runner.shutdown();
+    bRunner.shutdown();
+  }
+});
+
 void HostError;
 void ed25519;
 void signedBytes;

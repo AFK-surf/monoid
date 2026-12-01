@@ -2354,7 +2354,9 @@ export class PersonalLock {
             yield* this.#advanceSameRoot(sub, cloudEntries);
             return "ok" as const;
           }
-          if ((yield* this.#advanceSameRoot(sub, cloudEntries)) === "advanced") {
+          const adv = yield* this.#advanceSameRoot(sub, cloudEntries);
+          const pinnedAfter = this.#pinned.get(sub) ?? [];
+          if (adv === "advanced" || (pinnedAfter.length > prefixLen && rootOf(pinnedAfter) === rootOf(cloudEntries))) {
             return { conflict: true as const, error: err };
           }
           return yield* Effect.fail(err);

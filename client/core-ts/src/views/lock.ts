@@ -5391,8 +5391,12 @@ export class Lock {
       }
       const beforeHash = was?.head?.hash ?? null;
       yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null, [], false, false, true);
-      const afterHash = held(inner, self.ws)?.head?.hash ?? null;
-      if (afterHash !== beforeHash) {
+      const afterHeld = held(inner, self.ws);
+      const afterHash = afterHeld?.head?.hash ?? null;
+      if (
+        afterHash !== beforeHash
+        || (afterHeld?.head != null && afterHeld.head.genesis === cloudHead.genesis && afterHeld.entries.length > prefixLen)
+      ) {
         return { conflict: true as const, error: err };
       }
       return yield* Effect.fail(err);
