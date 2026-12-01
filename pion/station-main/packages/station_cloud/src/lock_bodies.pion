@@ -62,10 +62,6 @@ pub fn LockBodies::get(self : LockBodies, h : String) -> Option[form::Json] {
   self.bodies.get(h)
 }
 
-pub fn LockBodies::len(self : LockBodies) -> Int {
-  self.bodies.length()
-}
-
 pub fn LockBodies::values(self : LockBodies) -> Array[form::Json] {
   let out : Array[form::Json] = []
   let keys = self.bodies.keys()

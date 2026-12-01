@@ -369,9 +369,9 @@ pub fn group_sign_event(
 
 /// Verifies an `im/2` event's Ed25519 signature strictly per RFC 8032.
 pub fn group_verify_event_ed25519(ev : base_codec::Json) -> Bool {
-  let device_hex = json_str_field(ev, "device")
-  let sig_hex = json_str_field(ev, "sig")
-  if !is_all_lower_hex(device_hex, 64) || !is_all_lower_hex(sig_hex, 128) {
+  let device_hex = json_str_or(ev, "device")
+  let sig_hex = json_str_or(ev, "sig")
+  if !station_common::is_lower_hex_len(device_hex, 64) || !station_common::is_lower_hex_len(sig_hex, 128) {
     return false
   }
   let unsigned = match group_unsigned_of(ev) {
@@ -408,7 +408,7 @@ pub fn group_stamped_of(j : base_codec::Json) -> Option[VerifiedStamped] {
     None => return None
   }
   let computed_id = group_event_id(unsigned)
-  let wire_id = json_str_field(j, "id")
+  let wire_id = json_str_or(j, "id")
   if wire_id != computed_id {
     return None
   }
@@ -708,11 +708,6 @@ pub fn GroupConnector::cursor(self : GroupConnector, space : String) -> Int64 {
   }
 }
 
-pub fn GroupConnector::leave_thread(self : GroupConnector, thread : ThreadRef) -> Unit {
-  let (space, topic) = group_stream_of(thread)
-  self.left_streams.set(group_stream_key(space, topic), true)
-}
-
 pub enum GroupStep {
   NoOp
   NeedSync(String, Int64)
@@ -739,15 +734,15 @@ pub fn GroupConnector::take_sse(
     base_codec::JsonParseResult::Err(_) => return GroupStep::NoOp
   }
   if sse_ev.event == "space" {
-    let sid = json_str_field(told, "id")
+    let sid = json_str_or(told, "id")
     if sid != "" {
-      let direct = json_str_field(told, "kind") == "direct"
-      self.register_space(sid, direct, json_str_field(told, "name"))
+      let direct = json_str_or(told, "kind") == "direct"
+      self.register_space(sid, direct, json_str_or(told, "name"))
     }
     return GroupStep::NoOp
   }
   if sse_ev.event == "left" {
-    let sid = json_str_field(told, "space")
+    let sid = json_str_or(told, "space")
     if sid != "" {
       self.spaces.remove(sid)
       self.cursors.remove(sid)
@@ -756,15 +751,15 @@ pub fn GroupConnector::take_sse(
     return GroupStep::NoOp
   }
   if sse_ev.event == "stop" {
-    let space = json_str_field(told, "space")
-    let target = json_str_field(told, "target")
+    let space = json_str_or(told, "space")
+    let target = json_str_or(told, "target")
     if space == "" || (target != "" && target != self.bot_user_id) {
       return GroupStep::NoOp
     }
-    let topic_raw = json_str_field(told, "topic")
+    let topic_raw = json_str_or(told, "topic")
     let topic = if topic_raw != "" { topic_raw } else { GROUP_LOBBY }
     let thread = group_thread_of(space, topic)
-    let ts_raw = json_str_field(told, "message_ts")
+    let ts_raw = json_str_or(told, "message_ts")
     let ts = if ts_raw != "" { ts_raw } else { now_ms.to_string() }
     return GroupStep::Event(ChatEvent::Stop(thread.channel, thread.thread_ts, ts, None))
   }
@@ -784,7 +779,7 @@ pub fn GroupConnector::take_sse(
     Some(e) => e
     None => return GroupStep::NoOp
   }
-  let space = json_str_field(raw_ev, "space")
+  let space = json_str_or(raw_ev, "space")
   if raw_aseq < 1.to_int64() || space == "" {
     return GroupStep::NoOp
   }
@@ -823,7 +818,7 @@ pub fn GroupConnector::take_sse(
   }
 
   // Compute own device sequence update (committed only when cursor commits).
-  let own_ds_opt : Option[SpaceDeviceState] = if json_str_field(ev, "device") == self.device_id {
+  let own_ds_opt : Option[SpaceDeviceState] = if json_str_or(ev, "device") == self.device_id {
     match json_safe_count_field(ev, "dseq") {
       Some(d) => Some(SpaceDeviceState::{ dseq: d, prev: verified.id })
       None => None
@@ -832,10 +827,10 @@ pub fn GroupConnector::take_sse(
     None
   }
 
-  let author = json_str_field(ev, "author")
-  let topic_raw = json_str_field(ev, "topic")
+  let author = json_str_or(ev, "author")
+  let topic_raw = json_str_or(ev, "topic")
   let topic = if topic_raw != "" { topic_raw } else { GROUP_LOBBY }
-  let kind = json_str_field(ev, "kind")
+  let kind = json_str_or(ev, "kind")
   let body = match base_codec::json_get(ev, "body") {
     Some(b) => b
     None => base_codec::json_obj([])
@@ -849,7 +844,7 @@ pub fn GroupConnector::take_sse(
         topic: topic,
         aseq: verified.aseq,
         author: author,
-        text: json_str_field(body, "text"),
+        text: json_str_or(body, "text"),
         deleted: false,
       },
     )
@@ -872,7 +867,7 @@ pub fn GroupConnector::take_sse(
   }
 
   if kind == "msg.unsend" {
-    let target = json_str_field(body, "target")
+    let target = json_str_or(body, "target")
     match self.by_id.get(target) {
       Some(m) => {
         if m.author == author {
@@ -895,7 +890,7 @@ pub fn GroupConnector::take_sse(
   let stream = group_stream_key(space, topic)
 
   if kind == "msg.post" || kind == "decision.ask" {
-    let words = json_str_field(body, "text")
+    let words = json_str_or(body, "text")
     let is_direct = match self.spaces.get(space) {
       Some(sp) => sp.direct
       None => station_common::str_has_prefix(space, "d_")
@@ -917,9 +912,9 @@ pub fn GroupConnector::take_sse(
       Some(base_codec::Json::Arr(farr)) => {
         for i in 0..<farr.length() {
           let f = farr[i]
-          let sha = json_str_field(f, "sha256")
-          if is_all_lower_hex(sha, 64) {
-            let fname = json_str_field(f, "name")
+          let sha = json_str_or(f, "sha256")
+          if station_common::is_lower_hex_len(sha, 64) {
+            let fname = json_str_or(f, "name")
             let fsize = match station_common::json_int64_field(f, "size") {
               Some(v) => v
               None => 0.to_int64()
@@ -977,14 +972,14 @@ pub fn GroupConnector::take_sse(
   }
 
   if kind == "msg.edit" {
-    let target = json_str_field(body, "target")
+    let target = json_str_or(body, "target")
     match self.by_id.get(target) {
       Some(m) => {
         if m.author != author || m.deleted {
           commit_noop()
           return GroupStep::NoOp
         }
-        let new_text = json_str_field(body, "text")
+        let new_text = json_str_or(body, "text")
         self.pending_commit = Some(GroupPendingCommit::{
           space: space,
           aseq: verified.aseq,
@@ -1007,7 +1002,7 @@ pub fn GroupConnector::take_sse(
   }
 
   if kind == "decision.resolve" {
-    let target = json_str_field(body, "target")
+    let target = json_str_or(body, "target")
     match self.closed_asks.get(target) {
       Some(true) => {
         commit_noop()
@@ -1037,7 +1032,7 @@ pub fn GroupConnector::take_sse(
       None => station_common::str_has_prefix(space, "d_")
     }
     let addressed = is_own_ask || known_bot_ask || is_direct
-    let choice = json_str_field(body, "choice")
+    let choice = json_str_or(body, "choice")
     self.pending_commit = Some(GroupPendingCommit::{
       space: space,
       aseq: verified.aseq,
@@ -1095,7 +1090,7 @@ fn group_upload_file(
     if resp.status != 200 && resp.status != 201 {
       return Err("group file upload: HTTP " + resp.status.to_string())
     }
-    match base_codec::json_parse(bytes_to_string(resp.body)) {
+    match base_codec::json_parse((resp.body).to_string()) {
       base_codec::JsonParseResult::Ok(j) => {
         match base_codec::json_get(j, "file") {
           Some(fobj) => Ok(fobj)
@@ -1123,7 +1118,7 @@ fn group_upload_file(
     ),
   )
   let mut have = if probe.status == 200 {
-    match base_codec::json_parse(bytes_to_string(probe.body)) {
+    match base_codec::json_parse((probe.body).to_string()) {
       base_codec::JsonParseResult::Ok(j) => {
         match json_safe_count_field(j, "have") {
           Some(v) => v.to_int()
@@ -1157,7 +1152,7 @@ fn group_upload_file(
     if resp.status != 202 && resp.status != 409 {
       return parse_file_ref(resp)
     }
-    let next_have = match base_codec::json_parse(bytes_to_string(resp.body)) {
+    let next_have = match base_codec::json_parse((resp.body).to_string()) {
       base_codec::JsonParseResult::Ok(j) => {
         match json_safe_count_field(j, "have") {
           Some(v) => v.to_int()
@@ -1205,7 +1200,7 @@ fn group_sync_dseq(
   if resp.status != 200 {
     return Err("group sync failed: HTTP " + resp.status.to_string())
   }
-  match base_codec::json_parse(bytes_to_string(resp.body)) {
+  match base_codec::json_parse((resp.body).to_string()) {
     base_codec::JsonParseResult::Ok(j) => {
       match base_codec::json_get(j, "dseq") {
         Some(dseq_obj) => {
@@ -1301,7 +1296,7 @@ pub fn GroupConnector::post_message(
     if resp.status != 200 {
       return Err("group post: HTTP " + resp.status.to_string())
     }
-    let parsed = match base_codec::json_parse(bytes_to_string(resp.body)) {
+    let parsed = match base_codec::json_parse((resp.body).to_string()) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Err("group post: invalid json (" + e + ")")
     }
@@ -1315,7 +1310,7 @@ pub fn GroupConnector::post_message(
       Some(aseq) => return Ok(aseq.to_string())
       None => {}
     }
-    let why = json_str_field(first_res, "why")
+    let why = json_str_or(first_res, "why")
     if why == "dseq" && again == 0 {
       match group_sync_dseq(self, transport, space) {
         Ok(_) => continue

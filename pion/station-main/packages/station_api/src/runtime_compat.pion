@@ -40,17 +40,6 @@ fn is_valid_runtime_token(s : String) -> Bool {
   true
 }
 
-pub fn contains_str(arr : Array[String], target : String) -> Bool {
-  let mut i = 0
-  while i < arr.length() {
-    if arr[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
-
 /// Extract supported runtime vocabulary from `stillfail-runtimes` (defaults to legacy set).
 pub fn client_runtimes(req : ApiRequest) -> Array[String] {
   match req.header(RUNTIMES_HEADER) {
@@ -61,7 +50,7 @@ pub fn client_runtimes(req : ApiRequest) -> Array[String] {
       let mut i = 0
       while i < parts.length() {
         let tok = parts[i].trim()
-        if is_valid_runtime_token(tok) && !contains_str(out, tok) {
+        if is_valid_runtime_token(tok) && !station_common::str_array_contains(out, tok) {
           out.push(tok)
         }
         i = i + 1
@@ -86,7 +75,7 @@ pub fn supports_all_runtimes(supported : Array[String], supports_services : Bool
   let all = all_runtime_kinds()
   let mut i = 0
   while i < all.length() {
-    if !contains_str(supported, all[i]) {
+    if !station_common::str_array_contains(supported, all[i]) {
       return false
     }
     i = i + 1
@@ -136,7 +125,7 @@ fn strip_entry_author_runtime(entry : base_codec::Json, supported : Array[String
         if k == "authorRuntime" {
           match v {
             base_codec::Json::Str(rt) => {
-              if !contains_str(supported, rt) {
+              if !station_common::str_array_contains(supported, rt) {
                 drop_rt = true
               }
             }
@@ -184,7 +173,7 @@ pub fn identities_view(value : base_codec::Json, supported : Array[String]) -> b
         if k == "agentIdentity" {
           match station_common::json_str_field(v, "runtime") {
             Some(rt) => {
-              if !contains_str(supported, rt) {
+              if !station_common::str_array_contains(supported, rt) {
                 skip = true
               }
             }
@@ -278,7 +267,7 @@ fn filter_profiles_or_logins(
       while i < items.length() {
         let item = items[i]
         let rt_ok = match station_common::json_str_field(item, "runtime") {
-          Some(rt) => contains_str(supported, rt)
+          Some(rt) => station_common::str_array_contains(supported, rt)
           None => true
         }
         if !rt_ok {
@@ -427,7 +416,7 @@ fn filter_by_runtime_field(
       while i < items.length() {
         match station_common::json_str_field(items[i], field_name) {
           Some(rt) => {
-            if contains_str(supported, rt) {
+            if station_common::str_array_contains(supported, rt) {
               out.push(items[i])
             }
           }
@@ -453,7 +442,7 @@ fn filter_connects_by_runtime(
         let keep = match base_codec::json_get(items[i], "bind") {
           Some(bind_obj) => {
             match station_common::json_str_field(bind_obj, "runtime") {
-              Some(rt) => contains_str(supported, rt)
+              Some(rt) => station_common::str_array_contains(supported, rt)
               None => true
             }
           }
@@ -481,7 +470,7 @@ fn filter_string_array_in(
       while i < items.length() {
         match items[i] {
           base_codec::Json::Str(s) => {
-            if contains_str(supported, s) {
+            if station_common::str_array_contains(supported, s) {
               out.push(items[i])
             }
           }
@@ -498,17 +487,9 @@ fn filter_string_array_in(
 /// Check whether a single session object uses an unsupported runtime.
 pub fn session_runtime_supported(jval : base_codec::Json, supported : Array[String]) -> Bool {
   match station_common::json_str_field(jval, "runtime") {
-    Some(rt) => contains_str(supported, rt)
+    Some(rt) => station_common::str_array_contains(supported, rt)
     None => true
   }
-}
-
-fn trim_trailing_slashes(path : String) -> String {
-  let mut end = path.length()
-  while end > 1 && path.slice(end - 1, end) == "/" {
-    end = end - 1
-  }
-  path.slice(0, end)
 }
 
 fn is_single_session_path(path : String) -> Bool {
@@ -605,7 +586,7 @@ pub fn runtime_compatible(
   if !response_is_json(resp) {
     return resp
   }
-  let path = trim_trailing_slashes(req.path)
+  let path = station_common::trim_trailing_slashes(req.path)
   let text = resp.body.to_string()
   let has_identity = text.index_of("\"agentIdentity\"") >= 0
   let is_overview = path == "/overview"

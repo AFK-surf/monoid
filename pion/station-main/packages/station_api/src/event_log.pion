@@ -2,6 +2,7 @@
 // (`station/src/api/event-log.ts`).
 
 import "base_codec"
+import "station_common"
 
 pub let KEPT_MS : Int64 = 3600000L
 pub let KEPT_MOST : Int = 20000
@@ -53,103 +54,12 @@ pub fn EventTarget::everyone() -> EventTarget {
   }
 }
 
-pub fn EventTarget::to_json(self : EventTarget) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  match self.lang {
-    Some(l) => fields.push(("lang", base_codec::json_str(l)))
-    None => ()
-  }
-  match self.viewer {
-    Some(v) => fields.push(("viewer", base_codec::json_str(v)))
-    None => ()
-  }
-  match self.device {
-    Some(d) => fields.push(("device", base_codec::json_str(d)))
-    None => ()
-  }
-  match self.email {
-    Some(e) => fields.push(("email", base_codec::json_str(e)))
-    None => ()
-  }
-  match self.workspace {
-    Some(w) => fields.push(("workspace", base_codec::json_str(w)))
-    None => ()
-  }
-  match self.subs {
-    Some(arr) => {
-      let out : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < arr.length() {
-        out.push(base_codec::json_str(arr[i]))
-        i = i + 1
-      }
-      fields.push(("subs", base_codec::json_arr(out)))
-    }
-    None => ()
-  }
-  match self.read_only {
-    Some(ro) => fields.push(("readOnly", base_codec::json_bool(ro)))
-    None => ()
-  }
-  match self.managers {
-    Some(m) => fields.push(("managers", base_codec::json_bool(m)))
-    None => ()
-  }
-  match self.vault {
-    Some(v) => fields.push(("vault", base_codec::json_str(v)))
-    None => ()
-  }
-  match self.sees_ws {
-    Some(ws) => {
-      let ws_val = match ws {
-        Some(w) => base_codec::json_str(w)
-        None => base_codec::json_null()
-      }
-      fields.push(("sees", base_codec::json_obj([("ws", ws_val)])))
-    }
-    None => {
-      match self.sees_session {
-        Some(s) => fields.push(("sees", base_codec::json_obj([("session", base_codec::json_str(s))])))
-        None => {
-          match self.sees_thread {
-            Some(tid) => fields.push(("sees", base_codec::json_obj([("thread", base_codec::json_int(tid))])))
-            None => {
-              match self.sees_job {
-                Some(jid) => fields.push(("sees", base_codec::json_obj([("job", base_codec::json_str(jid))])))
-                None => ()
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  base_codec::json_obj(fields)
-}
-
 pub struct LoggedEvent {
   pub n : Int64
   pub to : EventTarget
   pub mut text : String
   pub at : Int64
   pub of_key : Option[String]
-}
-
-fn is_lower_hex(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() == 0 {
-    return false
-  }
-  let mut i = 0
-  while i < b.length() {
-    let c = b[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-    i = i + 1
-  }
-  true
 }
 
 /// Resumable event log preserving ordered SSE frames by `<run>.<n>` id.
@@ -316,7 +226,7 @@ fn EventLog::parse_since(self : EventLog, since : String) -> Option[Int64] {
   }
   let run_part = since.slice(0, dot)
   let seq_part = since.slice(dot + 1, since.length())
-  if run_part != self.run || !is_lower_hex(run_part) {
+  if run_part != self.run || !station_common::is_lower_hex_len(run_part, -1) {
     return None
   }
   match parse_digits_i64(seq_part) {
@@ -358,14 +268,4 @@ pub fn EventLog::after(self : EventLog, since : String) -> Array[LoggedEvent] {
 
 pub fn EventLog::at(self : EventLog) -> String {
   self.run + "." + self.seq.to_string()
-}
-
-pub fn EventLog::clear(self : EventLog) -> Unit {
-  self.kept = []
-  self.head = 0
-  self.bytes = 0
-  self.latest_keys.clear()
-  self.latest_indices.clear()
-  self.seq = self.seq + 1L
-  self.forgotten = self.seq
 }

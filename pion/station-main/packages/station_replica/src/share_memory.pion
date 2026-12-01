@@ -107,27 +107,6 @@ pub fn is_private_mode(mode : Int) -> Bool {
   (mode & 0x3F) == 0 // 0o077 == 63 == 0x3F
 }
 
-/// Non-recursive directory watch set for agent memory/skills (`memoryFollowed` invariant:
-/// NEVER uses recursive watch over agent-writable trees).
-pub struct ShallowWatchSet {
-  dirs : Map[String, Bool]
-  pub mut dirty : Bool
-}
-
-pub fn ShallowWatchSet::new() -> ShallowWatchSet {
-  ShallowWatchSet::{ dirs: Map::new(), dirty: false }
-}
-
-pub fn ShallowWatchSet::on_event(self : ShallowWatchSet, dir : String, _filename : String) -> Bool {
-  match self.dirs.get(dir) {
-    Some(true) => {
-      self.dirty = true
-      true
-    }
-    _ => false
-  }
-}
-
 fn is_windows_reserved_prefix(s : String) -> Bool {
   let low = station_common::ascii_lower(s)
   let mut dot = low.length()
@@ -170,4 +149,13 @@ pub fn portable_name(name : String) -> Bool {
     }
   }
   !is_windows_reserved_prefix(name)
+}
+
+pub struct ShallowWatchSet {
+  dirs : Map[String, Bool]
+  pub mut dirty : Bool
+}
+
+pub fn ShallowWatchSet::new() -> ShallowWatchSet {
+  ShallowWatchSet::{ dirs: Map::new(), dirty: false }
 }

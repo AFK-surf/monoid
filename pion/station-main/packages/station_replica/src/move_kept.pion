@@ -57,17 +57,6 @@ pub fn KeptLog::set(self : KeptLog, key : String, value_json : String) -> String
   "{\"k\":" + base_codec::json_stringify(base_codec::json_str(key)) + ",\"v\":" + value_json + "}\n"
 }
 
-pub fn KeptLog::delete(self : KeptLog, key : String) -> Option[String] {
-  match self.entries.get(key) {
-    None => None
-    Some(_) => {
-      self.entries.remove(key)
-      self.lines_read = self.lines_read + 1
-      Some("{\"k\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}\n")
-    }
-  }
-}
-
 pub fn KeptLog::get(self : KeptLog, key : String) -> Option[String] {
   self.entries.get(key)
 }
@@ -77,14 +66,6 @@ pub fn KeptLog::has(self : KeptLog, key : String) -> Bool {
     Some(_) => true
     None => false
   }
-}
-
-pub fn KeptLog::keys(self : KeptLog) -> Array[String] {
-  self.entries.keys()
-}
-
-pub fn KeptLog::size(self : KeptLog) -> Int {
-  self.entries.keys().length()
 }
 
 pub fn KeptLog::compact_jsonl(self : KeptLog) -> String {

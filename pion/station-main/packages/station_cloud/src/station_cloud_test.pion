@@ -17,6 +17,26 @@ import "host_shim"
 import "lock"
 import "station_rules_bridge"
 
+struct MemCloudFs {
+  files : Map[String, String]
+}
+fn MemCloudFs::new() -> MemCloudFs { MemCloudFs::{ files: Map::new() } }
+fn MemCloudFs::as_fs(self : MemCloudFs) -> CloudFs {
+  CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] { self.files.set(p, text); Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { self.files.remove(p); Ok(()) },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match self.files.get(from) {
+        Some(v) => { self.files.remove(from); self.files.set(to, v); Ok(()) }
+        None => Err("ENOENT: " + from)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { self.files.contains(p) },
+  }
+}
+
 fn assert_true(cond : Bool) -> Unit {
   if !cond {
     panic("assertion failed")
@@ -830,6 +850,73 @@ test "R2 #2: moved workspace effective state (waiting / on / off), roster_of, an
   }
 }
 
+test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let st = sample_cloud_state("ws_home")
+  let _ = write_state("/d", st, fs)
+  let store = CloudStore::open("/d", fs)
+
+  // Plane lists joined workspace `ws_rig_x` as rig-mode BEFORE local RigSelf is written -> must be skipped!
+  let frame_str = "{\"type\":\"state\",\"workspace\":\"ws_home\",\"peers\":[],\"workspaces\":[{\"workspace\":\"ws_rig_x\",\"workspace_name\":\"RigX\",\"name\":\"r1\",\"peers\":[],\"revocations\":[],\"rig\":{\"owner\":\"u2\"}}]}"
+  let _ = apply_text_frame(store, frame_str, 1700000010.to_int64())
+  assert_true(store.skipped_rig_ws.length() == 1)
+  assert_true(store.skipped_rig_ws[0] == "ws_rig_x")
+  match store.state {
+    Some(s) => assert_true(s.joined.length() == 0)
+    None => assert_true(false)
+  }
+
+  // Once local RigSelf is recorded in cloud.json, replay_skipped_rig_frame admits it as a rig
+  match store.state {
+    Some(s) => {
+      s.joined.push(Joined::{
+        workspace: "ws_rig_x",
+        workspace_name: "RigX",
+        workspace_emoji: None,
+        workspace_icon: None,
+        name: "r1",
+        peers: [],
+        revocations: [],
+        locked: false,
+        rigs: None,
+        ways: None,
+        rig: Some(RigSelf::{ owner: "u2", owner_email: "b@e", owner_name: "B", person: test_owner_pub }),
+      })
+    }
+    None => assert_true(false)
+  }
+
+  // Tool gate: Stillfail provider refuses tool frames with `unavailable`
+  let tool_frame = "{\"type\":\"tool\",\"id\":\"t1\",\"request\":{\"op\":\"ping\"}}"
+  let r_sf = apply_text_frame(store, tool_frame, 1700000015.to_int64())
+  match r_sf.tool_call {
+    None => ()
+    Some(_) => assert_true(false)
+  }
+  assert_true(r_sf.outbound.length() == 1)
+  assert_true(base_codec::json_stringify(r_sf.outbound[0]).contains("\"unavailable\""))
+
+  // Comma provider allows tool frames while unlocked, then refuses once home lock is pinned
+  match store.state {
+    Some(s) => s.provider = Some(Provider::Comma)
+    None => assert_true(false)
+  }
+  let r_cm_open = apply_text_frame(store, tool_frame, 1700000016.to_int64())
+  match r_cm_open.tool_call {
+    Some((tid, _)) => assert_true(tid == "t1")
+    None => assert_true(false)
+  }
+  let _ = store.take_lock([make_genesis_entry("ws_home")], Some(1700000017.0))
+  let r_cm_locked = apply_text_frame(store, tool_frame, 1700000018.to_int64())
+  match r_cm_locked.tool_call {
+    None => ()
+    Some(_) => assert_true(false)
+  }
+  assert_true(r_cm_locked.outbound.length() == 1)
+  assert_true(base_codec::json_stringify(r_cm_locked.outbound[0]).contains("\"unavailable\""))
+}
+
 test "R2 #4 & #7: fork now_fn rejects invalid fork entry, and on_again re-enables disabled lock" {
   let mem = MemCloudFs::new()
   let fs = mem.as_fs()
@@ -1017,6 +1104,96 @@ test "R2 #6: presence lock frame preserves lone surrogate (\\ud800) losslessly" 
     }
     None => assert_true(false)
   }
+}
+
+test "R2 #9, #10, #11: lock_bodies UTF-16 & persistence, notify session_ws, CLOSE_REMOVED & transport cancel" {
+  // #9: CJK string with 6000 UTF-16 units (18000 UTF-8 bytes > 16384, but UTF-16 len <= 16384) is accepted & persisted
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let sb = StringBuilder::new()
+  let mut ci = 0
+  while ci < 6000 {
+    sb.write_string("中")
+    ci = ci + 1
+  }
+  let big_cjk = sb.to_string()
+  let owner_id = "ed25519:" + test_owner_pub
+  let pgen_b = make_signed_entry(test_owner_seed, test_owner_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("u1")),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str(owner_id)),
+        ("id", form::Json::Str(test_owner_pub)),
+        ("label", form::Json::Str("Mac")),
+        ("sign_key", form::Json::Str(owner_id)),
+      ])),
+    ])),
+  ])
+  let pgen_b_h = hash_of_entry(pgen_b)
+  let body = form::Json::Obj([
+    ("ws", form::Json::Str("ws_b")),
+    ("prev", form::Json::Null),
+    ("kind", form::Json::Str("member")),
+    ("sub", form::Json::Str("u2")),
+    ("email", form::Json::Str(big_cjk)),
+    ("lock", form::Json::Str(pgen_b_h)),
+    ("role", form::Json::Str("member")),
+    ("salt", form::Json::Str("0123456789abcdef0123456789abcdef")),
+  ])
+  let bh = match station_rules_bridge::body_hash(body) {
+    Some(h) => h
+    None => ""
+  }
+  let tag = station_rules_bridge::ws_tag("ws_b", pgen_b_h)
+  let p_ws_b = make_signed_entry(test_owner_seed, test_owner_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:u1")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(pgen_b_h)),
+    ("at", form::Json::Num(1700000005.0)),
+    ("kind", form::Json::Str("ws")),
+    ("body", form::Json::Obj([
+      ("t", form::Json::Str(tag)),
+      ("h", form::Json::Str(bh)),
+    ])),
+  ])
+  let lb = LockBodies::new(Some("/d/mesh/locks/ws_b.bodies.json"))
+  let res = lb.take(
+    "ws_b",
+    [body],
+    fn(h : String) -> Array[lock::Commit] {
+      if h == bh { [lock::Commit::{ genesis: pgen_b_h, chain: [pgen_b, p_ws_b] }] } else { [] }
+    },
+    fs=Some(fs),
+  )
+  match res {
+    Ok(r) => assert_true(r.taken == 1)
+    Err(_) => assert_true(false)
+  }
+  assert_true((fs.exists)("/d/mesh/locks/ws_b.bodies.json"))
+
+  // #11: CLOSE_REMOVED / 404 clears reached & peers_current
+  let _ = write_state("/d", sample_cloud_state("ws_rm"), fs)
+  let store = CloudStore::open("/d", fs)
+  let key = match StationKey::from_seed(must_hex(test_station_seed)) {
+    Ok(k) => k
+    Err(_) => StationKey::{ seed: Bytes::new(0), id: "" }
+  }
+  let pc = PresenceClient::new(store, key)
+  store.reached = true
+  store.peers_current = true
+  match pc.on_http_error(404, 1700000099.to_int64(), 99000.to_int64()) {
+    PresencePhase::Removed => ()
+    _ => assert_true(false)
+  }
+  assert_true(!store.reached)
+  assert_true(!store.peers_current)
 }
 
 // ── R3 Regression Tests (6 P1 items) ──
@@ -1289,7 +1466,7 @@ test "R3 #6: LockBodies::take / take_bodies writes disk before mutating memory (
     Err(msg) => assert_true(msg.contains("ENOSPC"))
   }
   assert_true(!store.bodies(ws=None).has(bh))
-  assert_true(store.bodies(ws=None).len() == 0)
+  assert_true(store.bodies(ws=None).values().length() == 0)
   assert_true(!(base_fs.exists)(bodies_path("/d", "ws_bod")))
 
   // 2. Disk recovers -> retry succeeds with taken == 1 and persists to disk
@@ -1450,6 +1627,45 @@ test "R4 #2: verify_fn threaded through join_workspace/name_joined_lock and pers
   let vchains = personal_vault_chains("ws_home", sources, verify_fn=Some(vault_vf))
   assert_true(vchains.contains("u1"))
   assert_true(vault_vf_calls > before_chains)
+}
+
+test "R4 #3: fs.bytes null + fs.lstat non-null fails closed on read_lock and load_key" {
+
+  // Simulated shell fs where fs.bytes returns null on EACCES but fs.lstat returns non-null
+  let eacces_cloud_fs = CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      Err("cannot read existing file: " + p)
+    },
+    write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { true },
+  }
+  match read_lock("/d", eacces_cloud_fs) {
+    Some(kl) => match kl.state {
+      None => ()
+      Some(_) => assert_true(false)
+    }
+    None => assert_true(false)
+  }
+
+  let mut overwrote_key = false
+  let eacces_key_fs = KeyFs::{
+    read_bytes: fn(p : String) -> Result[Option[Bytes], String] {
+      Err("cannot read existing file: " + p)
+    },
+    write_private: fn(_p : String, _b : Bytes) -> Result[Unit, String] {
+      overwrote_key = true
+      Ok(())
+    },
+    random_bytes: fn(_n : Int) -> Result[Bytes, String] { Ok(must_hex(test_station_seed)) },
+  }
+  match load_key("/d", eacces_key_fs) {
+    Ok(_) => assert_true(false)
+    Err(msg) => assert_true(msg.contains("cannot read existing file"))
+  }
+  assert_true(!overwrote_key)
 }
 
 // ── R5 Final 2-Item Regression Tests ──

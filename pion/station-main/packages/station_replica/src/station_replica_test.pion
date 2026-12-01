@@ -1,6 +1,11 @@
 // Comprehensive unit & contract tests for `station_replica` (replica + move + share).
 
 import "base_codec"
+
+fn LineAccumulator::pending_bytes(self : LineAccumulator) -> Int {
+  self.pending_len
+}
+import "station_common"
 import "crypto"
 
 fn assert(cond : Bool) -> Unit {
@@ -52,7 +57,6 @@ test "format validators and head roundtrip" {
   assert(!is_gen("BAD-deadbeef"))
   assert(is_batch("0000000001-0000000010-abcdef01.ndjson.zst"))
   assert(!is_batch("1-10-abcdef01.ndjson.zst"))
-  assert(gen_made("10-deadbeef") == 36.to_int64())
 
   let files : Map[String, Int64] = Map::new()
   files.set(test_hash_1, 128.to_int64())
@@ -72,6 +76,205 @@ test "format validators and head roundtrip" {
   match as_head(future) {
     None => assert(true)
     Some(_) => assert(false)
+  }
+}
+
+test "backup_config validation and strict secret hiding" {
+  assert(mask_value("") == "")
+  assert(mask_value("short") == "••••")
+  assert(mask_value("AKIAIOSFODNN7EXAMPLE") == "AKIAI…MPLE")
+  assert(key_fingerprint(test_key_hex).length() == 8)
+  match validate_endpoint("https://s3.example.com/") {
+    Ok(u) => assert(u == "https://s3.example.com")
+    Err(_) => assert(false)
+  }
+  match validate_endpoint("http://127.0.0.1:9000/") {
+    Ok(u) => assert(u == "http://127.0.0.1:9000")
+    Err(_) => assert(false)
+  }
+  match validate_endpoint("http://s3.example.com") {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  match validate_bucket("my-backup.bucket-1") {
+    Ok(b) => assert(b == "my-backup.bucket-1")
+    Err(_) => assert(false)
+  }
+  match validate_bucket("bad..bucket") {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+
+  let secret_val = "SUPER_SECRET_ACCESS_KEY_999"
+  let raw_cfg = base_codec::json_obj([
+    (
+      "backup",
+      base_codec::json_obj([
+        ("stations", base_codec::json_str("auto")),
+        ("acceptOthers", base_codec::json_bool(true)),
+        ("uploadMbps", base_codec::json_num(12.0)),
+        (
+          "s3",
+          base_codec::json_arr([
+            base_codec::json_obj([
+              ("id", base_codec::json_str("r2-main")),
+              ("name", base_codec::json_str("Cloudflare R2")),
+              ("endpoint", base_codec::json_str("https://r2.example.com")),
+              ("bucket", base_codec::json_str("stillfail-prod")),
+              ("accessKeyId", base_codec::json_str("AKIAIOSFODNN7EXAMPLE")),
+              ("secretAccessKey", base_codec::json_str(secret_val)),
+              ("encryptionKey", base_codec::json_str(test_key_hex)),
+            ]),
+          ]),
+        ),
+      ]),
+    ),
+  ])
+  let norm = read_backup_config(raw_cfg)
+  assert(norm.mode == "auto")
+  assert(norm.upload_mbps == 12.0)
+  assert(norm.s3.length() == 1)
+  let view = build_backup_view(
+    norm,
+    [],
+    fn(_id) { S3TargetStatus::{ to: 5.to_int64(), at: Some(100.to_int64()), error: None, reason: None } },
+  )
+  let json_str = base_codec::json_stringify(backup_view_to_json(view))
+  // Secrets must NEVER appear in GET /copies/settings or overview!
+  let mut found_secret = false
+  if json_str.length() >= secret_val.length() {
+    for i in 0..<(json_str.length() - secret_val.length() + 1) {
+      if json_str.slice(i, i + secret_val.length()) == secret_val {
+        found_secret = true
+      }
+    }
+  }
+  assert(!found_secret)
+  let mut found_enc = false
+  if json_str.length() >= test_key_hex.length() {
+    for i in 0..<(json_str.length() - test_key_hex.length() + 1) {
+      if json_str.slice(i, i + test_key_hex.length()) == test_key_hex {
+        found_enc = true
+      }
+    }
+  }
+  assert(!found_enc)
+}
+
+test "sfb1 seal open streaming and tamper detection" {
+  let key = match parse_encryption_key(test_key_hex) {
+    Ok(k) => k
+    Err(_) => {
+      assert(false)
+      Bytes::new(32)
+    }
+  }
+  let salt = match crypto::hex_to_bytes(test_salt_hex) {
+    Some(s) => s
+    None => Bytes::new(16)
+  }
+  let ctx = Sfb1Context::{ ws: "ws_main", origin: test_station_a, logical_path: "files/abc" }
+
+  // Empty plaintext -> 1 final frame.
+  let sealed_empty = match sfb1_seal(key, ctx, Bytes::new(0), salt) {
+    Ok(b) => b
+    Err(_) => {
+      assert(false)
+      Bytes::new(0)
+    }
+  }
+  assert(sealed_empty.length() == 20 + 5 + 16)
+  match sfb1_open(key, ctx, sealed_empty) {
+    Ok(p) => assert(p.length() == 0)
+    Err(_) => assert(false)
+  }
+
+  // Multi-frame seal + open + streaming parity.
+  let msg = "Hello SFB1 streaming ChaCha20-Poly1305 world! 0123456789".to_bytes()
+  let sealed = match sfb1_seal(key, ctx, msg, salt, frame_max=16) {
+    Ok(b) => b
+    Err(_) => {
+      assert(false)
+      Bytes::new(0)
+    }
+  }
+  match sfb1_open(key, ctx, sealed) {
+    Ok(p) => assert((p).to_string() == (msg).to_string())
+    Err(_) => assert(false)
+  }
+
+  // Streaming sealer produces byte-identical output to one-shot sfb1_seal!
+  let sealer = match Sfb1StreamSealer::new(key, ctx, salt, frame_max=16) {
+    Ok(s) => s
+    Err(_) => {
+      assert(false)
+      return
+    }
+  }
+  let stream_parts : Array[Bytes] = []
+  let mut off = 0
+  while off < msg.length() {
+    let end = if off + 7 < msg.length() { off + 7 } else { msg.length() }
+    match sealer.push(station_common::bytes_slice(msg, off, end)) {
+      Ok(ps) => {
+        for i in 0..<ps.length() {
+          stream_parts.push(ps[i])
+        }
+      }
+      Err(_) => assert(false)
+    }
+    off = end
+  }
+  match sealer.finish() {
+    Ok(ps) => {
+      for i in 0..<ps.length() {
+        stream_parts.push(ps[i])
+      }
+    }
+    Err(_) => assert(false)
+  }
+  let stream_sealed = concat_bytes(stream_parts)
+  assert(crypto::bytes_to_hex(stream_sealed) == crypto::bytes_to_hex(sealed))
+
+  // Streaming opener decodes arbitrary 5-byte chunks.
+  let opener = match Sfb1StreamOpener::new(key, ctx) {
+    Ok(o) => o
+    Err(_) => {
+      assert(false)
+      return
+    }
+  }
+  let opened_parts : Array[Bytes] = []
+  let mut o_off = 0
+  while o_off < stream_sealed.length() {
+    let end = if o_off + 5 < stream_sealed.length() { o_off + 5 } else { stream_sealed.length() }
+    match opener.push(station_common::bytes_slice(stream_sealed, o_off, end)) {
+      Ok(ps) => {
+        for i in 0..<ps.length() {
+          opened_parts.push(ps[i])
+        }
+      }
+      Err(_) => assert(false)
+    }
+    o_off = end
+  }
+  match opener.finish() {
+    Ok(()) => assert(true)
+    Err(_) => assert(false)
+  }
+  assert((concat_bytes(opened_parts).to_string()) == (msg).to_string())
+
+  // Wrong AAD fails authentication.
+  let bad_ctx = Sfb1Context::{ ws: "ws_other", origin: test_station_a, logical_path: "files/abc" }
+  match sfb1_open(key, bad_ctx, sealed) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+  // Trailing bytes rejected.
+  let with_trailing = concat_bytes([sealed, "x".to_bytes()])
+  match sfb1_open(key, ctx, with_trailing) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
   }
 }
 
@@ -103,7 +306,6 @@ test "manifest encode parse strict validation and anti-bomb" {
     }
   }
   assert(resolved.total_entries == 3)
-  assert(manifest_all_refs(resolved).keys().length() == 1 + 2 + 3)
 
   // Duplicate JSON key must be rejected!
   let dup_json = ("{\"v\":1,\"buckets\":{\"00\":\"" + test_hash_1 + "\",\"00\":\"" + test_hash_2 + "\"}}").to_bytes()
@@ -155,7 +357,7 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
         Some(m) => assert(m == md5_base64(body))
         None => assert(false)
       }
-      let keys_in = extract_all_xml_tags(bytes_to_str(body), "Key")
+      let keys_in = extract_all_xml_tags((body).to_string(), "Key")
       let sb = StringBuilder::new()
       sb.write_string("<DeleteResult>")
       for i in 0..<keys_in.length() {
@@ -181,126 +383,55 @@ test "s3 sigv4 signing and delete_objects 1000-key pagination" {
   }
 }
 
+test "replica_coord tr_del throttling write gate handoff and restore" {
+
+  let gate = WriteGate::new()
+  let _ = gate.begin_write("ws_main", test_station_a, 1000.to_int64())
+  assert(!gate.can_handover("ws_main", test_station_a, 1000.to_int64(), true))
+  gate.end_write("ws_main", test_station_a, 1000.to_int64())
+  assert(!gate.can_handover("ws_main", test_station_a, 10000.to_int64(), true))
+  // Skips quiet window when accept_others == false.
+  assert(gate.can_handover("ws_main", test_station_a, 10000.to_int64(), false))
+  assert(gate.can_handover("ws_main", test_station_a, 16000.to_int64(), true))
+
+  match check_retire_allowed() {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+}
+
+test "share_records presets goneKept stars drafts and progress" {
+
+  // Stars eviction drops unstarrings before stars.
+  let s_kept : Map[String, StarRecord] = Map::new()
+  s_kept.set("m_live", StarRecord::{ on: true, rev: 1, at: 10.to_int64() })
+  s_kept.set("m_off", StarRecord::{ on: false, rev: 2, at: 50.to_int64() })
+  let s_given : Map[String, StarRecord] = Map::new()
+  s_given.set("m_new", StarRecord::{ on: true, rev: 1, at: 20.to_int64() })
+  let s_merged = merge_stars(s_kept, s_given, limit=2)
+  match s_merged.get("m_off") {
+    None => assert(true)
+    Some(_) => assert(false)
+  }
+  match s_merged.get("m_live") {
+    Some(_) => assert(true)
+    None => assert(false)
+  }
+  match s_merged.get("m_new") {
+    Some(_) => assert(true)
+    None => assert(false)
+  }
+
+  // Progress validation.
+  match validate_progress(ProgressPrefs::{ minutes: 3, strength: "require", rev: 1, at: 100.to_int64() }) {
+    Ok(_) => assert(false)
+    Err(_) => assert(true)
+  }
+}
+
 // =========================================================================
 // Opus Review Regression Tests (P1 #1..#9, P2 #10..#15, Nit #16)
 // =========================================================================
-
-test "P1-2 behind origin filter newer gen and old dropped run" {
-  let own = Head::{
-    v: 1,
-    origin: test_station_a,
-    workspace: "ws_main",
-    gen: "10-aaaaaaaa",
-    name: "a",
-    data_dir: "/d",
-    made: 100L,
-    to: 50L,
-    batches: [],
-    files: Map::new(),
-    transcript_files: None,
-    transcript_manifest: None,
-    partial: false,
-    chats: 1,
-    messages: 1,
-    bytes: 0L,
-    runs: [RunEntry::{ run: "r2", from: 20L }],
-  }
-  // q1: different origin is ignored.
-  let other_origin = Head::{
-    v: 1,
-    origin: test_station_b,
-    workspace: "ws_main",
-    gen: "20-bbbbbbbb",
-    name: "b",
-    data_dir: "/d",
-    made: 200L,
-    to: 999L,
-    batches: [],
-    files: Map::new(),
-    transcript_files: None,
-    transcript_manifest: None,
-    partial: false,
-    chats: 1,
-    messages: 1,
-    bytes: 0L,
-    runs: [RunEntry::{ run: "r9", from: 1L }],
-  }
-  let mk_held = fn(h : Head) -> Held {
-    Held::{
-      gens: [Holding::{ gen: h.gen, batches: h.batches, head: Some(h) }],
-      files: [],
-      has_unverified_head: false,
-      unverified_gens: [],
-    }
-  }
-  assert(!behind(own, mk_held(other_origin)))
-
-  // q3: newer generation (gen_made("20-...") > gen_made("10-...")) means behind = true!
-  let newer_gen = Head::{
-    v: 1,
-    origin: test_station_a,
-    workspace: "ws_main",
-    gen: "20-bbbbbbbb",
-    name: "a",
-    data_dir: "/d",
-    made: 200L,
-    to: 10L,
-    batches: [],
-    files: Map::new(),
-    transcript_files: None,
-    transcript_manifest: None,
-    partial: false,
-    chats: 1,
-    messages: 1,
-    bytes: 0L,
-    runs: [RunEntry::{ run: "r1", from: 1L }],
-  }
-  assert(behind(own, mk_held(newer_gen)))
-
-  // q4: same gen, different run id, but h.to < own.runs[0].from (old dropped run) -> behind = false!
-  let old_dropped_run = Head::{
-    v: 1,
-    origin: test_station_a,
-    workspace: "ws_main",
-    gen: "10-aaaaaaaa",
-    name: "a",
-    data_dir: "/d",
-    made: 90L,
-    to: 15L,
-    batches: [],
-    files: Map::new(),
-    transcript_files: None,
-    transcript_manifest: None,
-    partial: false,
-    chats: 1,
-    messages: 1,
-    bytes: 0L,
-    runs: [RunEntry::{ run: "r1", from: 1L }],
-  }
-  assert(!behind(own, mk_held(old_dropped_run)))
-
-  // Overlapping divergent run (h.to >= own.runs[0].from) -> behind = true.
-  let overlapping_run = Head::{
-    v: 1,
-    origin: test_station_a,
-    workspace: "ws_main",
-    gen: "10-aaaaaaaa",
-    name: "a",
-    data_dir: "/d",
-    made: 95L,
-    to: 25L,
-    batches: [],
-    files: Map::new(),
-    transcript_files: None,
-    transcript_manifest: None,
-    partial: false,
-    chats: 1,
-    messages: 1,
-    bytes: 0L,
-    runs: [RunEntry::{ run: "r1", from: 1L }],
-  }
-  assert(behind(own, mk_held(overlapping_run)))
-}
 
 test "P1-3 and P1-4 tarjan SCC cycles and mutual cycle no stack overflow" {
   // P1 #4: A->B,D; B->C; C->A; D->C -> all of A,B,C,D are in the same SCC!
@@ -602,6 +733,44 @@ test "P1-6 backup_config userinfo bypass and endpoint normalization" {
   }
 }
 
+test "P1-7 carry_presets_for_asker ownership live_most and empty owner guard" {
+  let kept : Map[String, PresetRecord] = Map::new()
+  kept.set("p1", PresetRecord::{ id: "p1", owner: "u1", created_by: "u1", rev: 1, gone: false, updated_at: 100L, name: "P1", home: "h1", canonical_text: "" })
+  kept.set("p_ownerless", PresetRecord::{ id: "p_ownerless", owner: "", created_by: "u1", rev: 1, gone: false, updated_at: 100L, name: "L1", home: "h1", canonical_text: "" })
+  // Empty owner MUST NOT receive ownerless deletions.
+  let kept_with_del : Map[String, PresetRecord] = Map::new()
+  kept_with_del.set("d1", PresetRecord::{ id: "d1", owner: "", created_by: "", rev: 1, gone: true, updated_at: 50L, name: "", home: "h1", canonical_text: "" })
+
+  // Asker u2 trying to overwrite u1's preset -> rejected with "someone else's".
+  let res_other = carry_presets_for_asker(
+    kept,
+    PresetAsker::{ sub: "u2", email: "u2@example.com" },
+    [PresetRecord::{ id: "p1", owner: "u2", created_by: "u2", rev: 2, gone: false, updated_at: 200L, name: "Hijack", home: "h2", canonical_text: "" }],
+  )
+  assert(res_other.refused.length() == 1 && res_other.refused[0].error == "preset p1 is someone else's")
+  assert(!res_other.changed)
+
+  // Asker u2 trying to claim u1's ownerless live preset -> rejected.
+  let res_claim = carry_presets_for_asker(
+    kept,
+    PresetAsker::{ sub: "u2", email: "u2@example.com" },
+    [PresetRecord::{ id: "p_ownerless", owner: "u2", created_by: "u2", rev: 2, gone: false, updated_at: 200L, name: "Steal", home: "h2", canonical_text: "" }],
+  )
+  assert(res_claim.refused.length() == 1 && res_claim.refused[0].error == "preset p_ownerless was made by someone else")
+
+  // Incoming deletion immediately evicted by gone_kept -> changed == false!
+  let k2 : Map[String, PresetRecord] = Map::new()
+  k2.set("g1", PresetRecord::{ id: "g1", owner: "u1", created_by: "u1", rev: 1, gone: true, updated_at: 200L, name: "", home: "h1", canonical_text: "" })
+  k2.set("g2", PresetRecord::{ id: "g2", owner: "u1", created_by: "u1", rev: 1, gone: true, updated_at: 300L, name: "", home: "h1", canonical_text: "" })
+  let res_evict = carry_presets_for_asker(
+    k2,
+    PresetAsker::{ sub: "u1", email: "u1@example.com" },
+    [PresetRecord::{ id: "g0", owner: "u1", created_by: "u1", rev: 1, gone: true, updated_at: 100L, name: "", home: "h1", canonical_text: "" }],
+    limit=2,
+  )
+  assert(!res_evict.changed)
+}
+
 test "P2-10 select_keeper_targets manual roster and auto offline retention" {
   let roster = [test_station_a, test_station_b, test_station_c]
   let accept : Map[String, Bool] = Map::new()
@@ -715,6 +884,26 @@ test "P2-12 backup update xml parser and s3 content-length cap" {
 // =========================================================================
 // Opus R2 Review Regression Tests (P1 #1, P2 #2..#6)
 // =========================================================================
+
+test "R2-P2-2 and R2-P2-3 presets empty email refusal and ownerless live preset get" {
+  let kept : Map[String, PresetRecord] = Map::new()
+  kept.set(
+    "p_empty_creator",
+    PresetRecord::{ id: "p_empty_creator", owner: "", created_by: "", rev: 1, gone: false, updated_at: 100L, name: "Anon", home: "h1", canonical_text: "" },
+  )
+  kept.set(
+    "p_alice",
+    PresetRecord::{ id: "p_alice", owner: "", created_by: "Alice@Example.com", rev: 1, gone: false, updated_at: 100L, name: "Alice", home: "h1", canonical_text: "" },
+  )
+  // Empty email MUST NOT claim an ownerless live preset with empty created_by!
+  let res = carry_presets_for_asker(
+    kept,
+    PresetAsker::{ sub: "u1", email: "" },
+    [PresetRecord::{ id: "p_empty_creator", owner: "u1", created_by: "", rev: 2, gone: false, updated_at: 200L, name: "Claim", home: "h1", canonical_text: "" }],
+  )
+  assert(res.refused.length() == 1 && res.refused[0].error == "preset p_empty_creator was made by someone else")
+
+}
 
 fn w2c_hex64_from_seed(idx : Int) -> String {
   let digits = "0123456789abcdef"
@@ -896,5 +1085,28 @@ test "MoveScheduler::plan prunes dangling needs omitted by owning module and sto
   match sched.stopped_by {
     Some(by) => assert(by == "owner@example.com")
     None => assert(false)
+  }
+}
+
+test "P1-1 as_head rejects non-integer floats and out-of-safe-range numbers for to and runs.from" {
+  let valid_json = "{\"v\":1,\"origin\":\"" + test_station_a + "\",\"workspace\":\"w1\",\"gen\":\"lz0abc12-deadbeef\",\"to\":10,\"batches\":[],\"files\":{},\"runs\":[{\"run\":\"r1\",\"from\":5}]}"
+  match base_codec::json_parse(valid_json) {
+    base_codec::JsonParseResult::Ok(j) => assert(as_head(j).is_some())
+    _ => assert(false)
+  }
+  let bad_to = "{\"v\":1,\"origin\":\"" + test_station_a + "\",\"workspace\":\"w1\",\"gen\":\"lz0abc12-deadbeef\",\"to\":1.5,\"batches\":[],\"files\":{},\"runs\":[{\"run\":\"r1\",\"from\":5}]}"
+  match base_codec::json_parse(bad_to) {
+    base_codec::JsonParseResult::Ok(j) => assert(as_head(j).is_none())
+    _ => assert(false)
+  }
+  let bad_from = "{\"v\":1,\"origin\":\"" + test_station_a + "\",\"workspace\":\"w1\",\"gen\":\"lz0abc12-deadbeef\",\"to\":10,\"batches\":[],\"files\":{},\"runs\":[{\"run\":\"r1\",\"from\":2.5}]}"
+  match base_codec::json_parse(bad_from) {
+    base_codec::JsonParseResult::Ok(j) => assert(as_head(j).is_none())
+    _ => assert(false)
+  }
+  let huge_to = "{\"v\":1,\"origin\":\"" + test_station_a + "\",\"workspace\":\"w1\",\"gen\":\"lz0abc12-deadbeef\",\"to\":9007199254740993,\"batches\":[],\"files\":{},\"runs\":[{\"run\":\"r1\",\"from\":5}]}"
+  match base_codec::json_parse(huge_to) {
+    base_codec::JsonParseResult::Ok(j) => assert(as_head(j).is_none())
+    _ => assert(false)
   }
 }

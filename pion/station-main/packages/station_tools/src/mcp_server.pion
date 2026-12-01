@@ -463,20 +463,6 @@ pub fn McpServer::handle_or_defer(
   McpResolveResult::Immediate(rpc_error_reply(200, req_id, -32601, "method not found: " + rpc_method))
 }
 
-/// Handle one HTTP request to `/mcp` using the injected `ToolsHost`.
-pub fn McpServer::handle(
-  self : McpServer,
-  http_method : String,
-  authorization : Option[String],
-  body : String,
-  host : ToolsHost,
-) -> HttpReply {
-  match self.handle_or_defer(http_method, authorization, body, host, []) {
-    McpResolveResult::Immediate(r) => r
-    McpResolveResult::DeferredCall(_, _, _, req_id, _) => rpc_error_reply(200, req_id, -32603, "unexpected deferred call")
-  }
-}
-
 // ── Local agents' door HTTP helpers (`station/src/tools/http.ts`) ──
 
 /// Refuse non-loopback `Host` headers or any `Origin` header (`station/src/tools/http.ts` `notFromHere`).

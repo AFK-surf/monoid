@@ -5,6 +5,7 @@
 // `compact_projects_jsonl` (`decide.pion:281`) line-for-line for byte-for-byte convergence.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "memory"
 
@@ -22,15 +23,6 @@ pub enum MemDecideOutcome {
   Keep
   Take
   Merge(MemDecideRec, Option[(String, MemDecideRec)])
-}
-
-fn md_str_contains(arr : Array[String], s : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == s {
-      return true
-    }
-  }
-  false
 }
 
 pub fn mem_rec_newer(a : MemDecideRec, b : MemDecideRec) -> Bool {
@@ -70,13 +62,13 @@ fn md_make_merged_rec(
   let lh = mem_rec_history(l)
   for i in 0..<wh.length() {
     let h = wh[i]
-    if !md_str_contains(prev, h) && prev.length() < limit {
+    if !station_common::str_array_contains(prev, h) && prev.length() < limit {
       prev.push(h)
     }
   }
   for i in 0..<lh.length() {
     let h = lh[i]
-    if !md_str_contains(prev, h) && prev.length() < limit {
+    if !station_common::str_array_contains(prev, h) && prev.length() < limit {
       prev.push(h)
     }
   }
@@ -523,13 +515,13 @@ fn md_dedup_refs(a : Array[String], b : Array[String]) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<a.length() {
     let r = a[i]
-    if r != "" && !md_str_contains(out, r) {
+    if r != "" && !station_common::str_array_contains(out, r) {
       out.push(r)
     }
   }
   for i in 0..<b.length() {
     let r = b[i]
-    if r != "" && !md_str_contains(out, r) {
+    if r != "" && !station_common::str_array_contains(out, r) {
       out.push(r)
     }
   }
@@ -992,10 +984,10 @@ pub fn decide_records_pure(
   if mine.hash == theirs.hash {
     return Ok(if mem_rec_newer(theirs, mine) { MemDecideOutcome::Take } else { MemDecideOutcome::Keep })
   }
-  if mine.hash != "" && md_str_contains(theirs.prev, mine.hash) {
+  if mine.hash != "" && station_common::str_array_contains(theirs.prev, mine.hash) {
     return Ok(MemDecideOutcome::Take)
   }
-  if theirs.hash != "" && md_str_contains(mine.prev, theirs.hash) {
+  if theirs.hash != "" && station_common::str_array_contains(mine.prev, theirs.hash) {
     return Ok(MemDecideOutcome::Keep)
   }
   if theirs.hash == "" && mine.hash == "" {
@@ -1031,7 +1023,7 @@ pub fn decide_records_pure(
   let lh = mem_rec_history(l)
   let mut common : Option[String] = None
   for i in 0..<lh.length() {
-    if md_str_contains(wh, lh[i]) {
+    if station_common::str_array_contains(wh, lh[i]) {
       common = Some(lh[i])
       break
     }

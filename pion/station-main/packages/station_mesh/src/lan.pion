@@ -87,8 +87,8 @@ fn parse_v4_socket(sock : String) -> Option[(String, String)] {
   if colon <= 0 || colon + 1 >= sock.length() {
     return None
   }
-  let host = str_slice_bytes(sock, 0, colon)
-  let port_str = str_slice_bytes(sock, colon + 1, sock.length())
+  let host = station_common::slice_bytes_str((sock).to_bytes(), 0, colon)
+  let port_str = station_common::slice_bytes_str((sock).to_bytes(), colon + 1, sock.length())
   if parse_ipv4_octets(host) is None {
     return None
   }

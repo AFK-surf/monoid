@@ -234,7 +234,3 @@ pub fn str_index_of_byte(s : String, target : Int) -> Int {
   }
   -1
 }
-
-pub fn str_slice_bytes(s : String, start : Int, end : Int) -> String {
-  station_common::slice_bytes_str(s.to_bytes(), start, end)
-}

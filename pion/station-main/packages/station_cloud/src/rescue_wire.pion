@@ -48,20 +48,6 @@ pub fn rescue_platform_key(os : String, arch : String) -> Option[String] {
   None
 }
 
-fn rw_is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = s.code_unit_at(i) & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
 /// Parses a `rescue.json` envelope and extracts `(version, file, size, sha256)` for `platform`.
 /// Full Ed25519 signature + SHA-256 + `--self-check` verification is enforced on the target
 /// `stillfail-rescue` daemon before touching `bin/current`.
@@ -113,7 +99,7 @@ pub fn extract_rescue_upgrade_build(
     return Err("rescue release " + version + " has invalid file path for " + platform)
   }
   let sha = rw_str_trim(b, "sha256")
-  if !rw_is_hex64(sha) {
+  if !station_common::is_lower_hex_len(sha, 64) {
     return Err("rescue release " + version + " has invalid sha256 for " + platform)
   }
   let size = match rw_opt_i64(b, "size") {
@@ -335,18 +321,6 @@ fn rw_opt_i64(args : base_codec::Json, key : String) -> Option[Int64] {
   }
 }
 
-fn rw_truncate_utf8(s : String, max_bytes : Int) -> String {
-  if s.length() <= max_bytes {
-    return s
-  }
-  let b = s.to_bytes()
-  let mut end = max_bytes
-  while end > 0 && (b[end].to_int() & 0xC0) == 0x80 {
-    end = end - 1
-  }
-  s.slice(0, end)
-}
-
 fn rw_with_reason(fields : Array[(String, base_codec::Json)], reason : String) -> base_codec::Json {
   if reason.length() > 0 {
     fields.push(("reason", base_codec::json_str(reason)))
@@ -372,7 +346,7 @@ pub fn parse_rescue_tool_args(args : base_codec::Json) -> Result[ParsedRescueToo
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let reason = rw_truncate_utf8(rw_str_trim(args, "reason"), 512)
+  let reason = station_common::truncate_utf8(rw_str_trim(args, "reason"), 512)
   if force && reason.length() == 0 {
     return Err("reason is required when force is true on station_rescue (recorded in rescue audit log)")
   }

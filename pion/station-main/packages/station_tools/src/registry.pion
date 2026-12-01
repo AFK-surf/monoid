@@ -3,6 +3,7 @@
 // 1:1 aligned with `station/src/tools/mcp.ts` and `station/test/tools-weight.test.ts`.
 
 import "base_codec"
+import "station_common"
 
 /// Declaration of a station tool (metadata + JSON Schema + outward flag).
 pub struct ToolDecl {
@@ -81,7 +82,7 @@ pub fn first_sentence(text : String) -> String {
       sb.write_byte(c as Byte)
     }
   }
-  slice_utf16_safe(sb.to_string(), 160)
+  station_common::truncate_utf16(sb.to_string(), 160)
 }
 
 /// Construct the `station_tool` meta-tool declaration for undeclared tools (`mcp.ts:145-162`).

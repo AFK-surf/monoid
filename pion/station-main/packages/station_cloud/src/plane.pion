@@ -1,9 +1,6 @@
-// Control plane facade: provider resolution, signed notify/telemetry request builders,
-// release base URL, accepted member credentials, and `CloudSaid` frame parsing.
-// 1:1 with `station/src/cloud/plane.ts`.
+// Control plane `CloudSaid` frame parsing (`station/src/cloud/plane.ts`).
 
 import "base_codec"
-import "builders_core"
 
 pub enum CloudSaid {
   Release

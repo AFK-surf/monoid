@@ -228,7 +228,7 @@ pub fn handle_events_route(
         let mut i = 0
         while i < opens.length() && filtered.length() < 16 {
           let k = opens[i]
-          if !contains_str(filtered, k) && (host.session_exists)(k) && session_seen(seen_store, r.viewer, k) {
+          if !station_common::str_array_contains(filtered, k) && (host.session_exists)(k) && session_seen(seen_store, r.viewer, k) {
             filtered.push(k)
           }
           i = i + 1
@@ -333,7 +333,7 @@ pub fn dispatch_core_route(
           let parts = ks.split(",")
           let mut i = 0
           while i < parts.length() {
-            if contains_str(people, parts[i]) && !contains_str(out, parts[i]) {
+            if station_common::str_array_contains(people, parts[i]) && !station_common::str_array_contains(out, parts[i]) {
               out.push(parts[i])
             }
             i = i + 1

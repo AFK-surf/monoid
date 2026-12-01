@@ -99,7 +99,7 @@ pub fn is_event_for(
   }
   match to.subs {
     Some(subs) => {
-      if !contains_str(subs, viewer.sub) {
+      if !station_common::str_array_contains(subs, viewer.sub) {
         return false
       }
     }
@@ -520,7 +520,7 @@ pub fn overview_changed_keys(previous : String, next : String) -> Array[String] 
       while i < af.length() {
         let (k, v) = af[i]
         amap.set(k, base_codec::json_stringify(v))
-        if !contains_str(all_keys, k) {
+        if !station_common::str_array_contains(all_keys, k) {
           all_keys.push(k)
         }
         i = i + 1
@@ -529,7 +529,7 @@ pub fn overview_changed_keys(previous : String, next : String) -> Array[String] 
       while j < bf.length() {
         let (k, v) = bf[j]
         bmap.set(k, base_codec::json_stringify(v))
-        if !contains_str(all_keys, k) {
+        if !station_common::str_array_contains(all_keys, k) {
           all_keys.push(k)
         }
         j = j + 1
@@ -779,7 +779,7 @@ pub fn serialize_overview_patch(
   let mut ci = 0
   while ci < changed_keys.length() {
     let k = changed_keys[ci]
-    if nkv.contains(k) && !contains_str(set_keys, k) {
+    if nkv.contains(k) && !station_common::str_array_contains(set_keys, k) {
       set_keys.push(k)
     }
     ci = ci + 1
@@ -788,7 +788,7 @@ pub fn serialize_overview_patch(
   let mut ri = 0
   while ri < refresh_keys.length() {
     let rk = refresh_keys[ri]
-    if src_map.contains(rk) && !contains_str(set_keys, rk) {
+    if src_map.contains(rk) && !station_common::str_array_contains(set_keys, rk) {
       set_keys.push(rk)
     }
     ri = ri + 1
@@ -1451,7 +1451,7 @@ pub fn EventsHub::flush_overviews(
     let c = self.clients[ci]
     if !c.closed {
       let ok = overview_key(c.viewer, c.lang)
-      if (overview || contains_str(dirty_of, ok)) && !contains_str(seen_ok, ok) {
+      if (overview || station_common::str_array_contains(dirty_of, ok)) && !station_common::str_array_contains(seen_ok, ok) {
         seen_ok.push(ok)
         targets.push((c.viewer, c.lang, ok))
       }
@@ -1726,7 +1726,7 @@ pub fn EventsHub::open_stream(
       let k = opts.held_keys[hi]
       let allowed_by_spare = match opts.spare {
         None => true
-        Some(sp) => contains_str(sp, k)
+        Some(sp) => station_common::str_array_contains(sp, k)
       }
       let visible = match self.seen_store {
         Some(st) => session_seen(st, viewer, k)

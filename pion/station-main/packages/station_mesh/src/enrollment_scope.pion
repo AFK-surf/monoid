@@ -3,6 +3,7 @@
 // and front/direct link client (`front.ts` / `links`).
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "js_json"
 import "mesh_wire"
@@ -16,7 +17,7 @@ pub fn workspace_scope(origin : String, workspace : String) -> String {
   while end > 0 && (b[end - 1].to_int() & 0xFF) == 47 {
     end = end - 1
   }
-  let trimmed = str_slice_bytes(origin, 0, end)
+  let trimmed = station_common::slice_bytes_str((origin).to_bytes(), 0, end)
   let cloud = if trimmed == "https://app.monoid.build" {
     "https://app.still.fail"
   } else {
@@ -111,20 +112,6 @@ pub fn sign_relay_record_ed25519(
   }
 }
 
-fn is_lower_hex_len(s : String, expected_len : Int) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != expected_len {
-    return false
-  }
-  for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
-}
-
 fn is_hex_len_ci(s : String, expected_len : Int) -> Bool {
   let b = s.to_bytes()
   if b.length() != expected_len {
@@ -167,21 +154,21 @@ pub fn verify_relay_record(
     Some(base_codec::Json::Str(s)) => s
     _ => return Err("invalid relay scope")
   }
-  if !is_lower_hex_len(sc, 64) || sc != expected_scope {
+  if !station_common::is_lower_hex_len(sc, 64) || sc != expected_scope {
     return Err("invalid relay scope")
   }
   let node = match base_codec::json_get(parsed, "node") {
     Some(base_codec::Json::Str(s)) => s
     _ => return Err("invalid relay node")
   }
-  if !is_lower_hex_len(node, 64) {
+  if !station_common::is_lower_hex_len(node, 64) {
     return Err("invalid relay node")
   }
   let issuer = match base_codec::json_get(parsed, "issuer") {
     Some(base_codec::Json::Str(s)) => s
     _ => return Err("invalid relay issuer")
   }
-  if !is_lower_hex_len(issuer, 64) {
+  if !station_common::is_lower_hex_len(issuer, 64) {
     return Err("invalid relay issuer")
   }
   let mut issuer_trusted = false
@@ -366,7 +353,7 @@ pub fn verify_mesh_announcement(
     Some(base_codec::Json::Str(s)) => s
     _ => return Err("mesh announcement is outside the admitted directory")
   }
-  if sc != expected_scope || !is_lower_hex_len(sc, 64) || !is_lower_hex_len(node, 64) {
+  if sc != expected_scope || !station_common::is_lower_hex_len(sc, 64) || !station_common::is_lower_hex_len(node, 64) {
     return Err("mesh announcement is outside the admitted directory")
   }
   let mut node_allowed = false

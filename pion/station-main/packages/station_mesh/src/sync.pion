@@ -638,25 +638,21 @@ pub fn mark_emoji(raw : String) -> Option[String] {
   } else {
     return None
   }
-  let cluster = str_slice_bytes(trimmed, 0, end_pos)
+  let cluster = station_common::slice_bytes_str((trimmed).to_bytes(), 0, end_pos)
   if js_json::utf16_len(cluster) > 32 {
     return None
   }
   Some(cluster)
 }
 
-fn is_lower_hex(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-}
-
 fn is_valid_glyph_icon(raw : String) -> Bool {
   if !station_common::str_has_prefix(raw, "glyph:") {
     return false
   }
-  let rest = str_slice_bytes(raw, 6, raw.length())
+  let rest = station_common::slice_bytes_str((raw).to_bytes(), 6, raw.length())
   let colon = str_index_of_byte(rest, 58)
   let (name, color_opt) = if colon >= 0 {
-    (str_slice_bytes(rest, 0, colon), Some(str_slice_bytes(rest, colon + 1, rest.length())))
+    (station_common::slice_bytes_str((rest).to_bytes(), 0, colon), Some(station_common::slice_bytes_str((rest).to_bytes(), colon + 1, rest.length())))
   } else {
     (rest, None)
   }
@@ -723,12 +719,12 @@ pub fn mark_icon(raw : String) -> Option[String] {
   if slash <= 8 {
     return None
   }
-  let path = str_slice_bytes(raw, slash, raw.length())
+  let path = station_common::slice_bytes_str((raw).to_bytes(), slash, raw.length())
   // Exact prefix `/v1/icons/` (10 bytes) + 32 hex + `.` + ext
   if !station_common::str_has_prefix(path, "/v1/icons/") {
     return None
   }
-  let file_part = str_slice_bytes(path, 10, path.length())
+  let file_part = station_common::slice_bytes_str((path).to_bytes(), 10, path.length())
   if station_common::str_contains(file_part, "/") {
     return None
   }
@@ -738,11 +734,11 @@ pub fn mark_icon(raw : String) -> Option[String] {
   }
   let fb = file_part.to_bytes()
   for i in 0..<32 {
-    if !is_lower_hex(fb[i].to_int() & 0xFF) {
+    if !station_common::is_lower_hex_byte(fb[i].to_int() & 0xFF) {
       return None
     }
   }
-  let ext = str_slice_bytes(file_part, 33, file_part.length())
+  let ext = station_common::slice_bytes_str((file_part).to_bytes(), 33, file_part.length())
   if ext == "png" || ext == "webp" || ext == "jpeg" || ext == "gif" {
     Some(raw)
   } else {
@@ -757,20 +753,6 @@ pub fn mark_record_to_json(r : MarkRecord) -> base_codec::Json {
     ("icon", base_codec::json_str(r.icon)),
     ("at", base_codec::json_int64(r.at)),
   ])
-}
-
-fn is_lower_hex64_str(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = b[i].to_int() & 0xFF
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
 }
 
 pub fn mark_record_from_json(raw : base_codec::Json) -> Option[MarkRecord] {
@@ -852,19 +834,6 @@ pub fn StationMarksStore::all_records(self : StationMarksStore) -> Array[(String
   out
 }
 
-pub fn StationMarksStore::to_json(self : StationMarksStore) -> base_codec::Json {
-  let fields : Array[(String, base_codec::Json)] = []
-  let keys = self.kept.keys()
-  for i in 0..<keys.length() {
-    let k = keys[i]
-    match self.kept.get(k) {
-      Some(r) => fields.push((k, mark_record_to_json(r)))
-      None => ()
-    }
-  }
-  base_codec::json_obj(fields)
-}
-
 pub fn load_station_marks_from_json(
   station_id : String,
   raw_json : Option[String],
@@ -876,7 +845,7 @@ pub fn load_station_marks_from_json(
         base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
           for i in 0..<entries.length() {
             let (id, v) = entries[i]
-            if !is_lower_hex64_str(id) {
+            if !station_common::is_lower_hex_len(id, 64) {
               continue
             }
             match mark_record_from_json(v) {
@@ -1005,4 +974,17 @@ pub fn answer_marks(
     return Ok(base_codec::json_obj([("taken", base_codec::json_arr(taken))]))
   }
   Err("unknown stationMarks method")
+}
+
+pub fn StationMarksStore::to_json(self : StationMarksStore) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  let keys = self.kept.keys()
+  for i in 0..<keys.length() {
+    let k = keys[i]
+    match self.kept.get(k) {
+      Some(r) => fields.push((k, mark_record_to_json(r)))
+      None => ()
+    }
+  }
+  base_codec::json_obj(fields)
 }

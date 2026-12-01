@@ -217,3 +217,62 @@ pub fn json_int_field(obj : base_codec::Json, key : String) -> Option[Int] {
     None => None
   }
 }
+
+/// Whether `b` is a lowercase ASCII hex digit (`0`..`9` or `a`..`f`).
+pub fn is_lower_hex_byte(b : Int) -> Bool {
+  is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)
+}
+
+/// Whether `s` consists only of lowercase ASCII hex digits (and has `expected_len` bytes when `expected_len >= 0`).
+pub fn is_lower_hex_len(s : String, expected_len : Int) -> Bool {
+  let raw = s.to_bytes()
+  if expected_len >= 0 && raw.length() != expected_len { return false }
+  for i in 0..<raw.length() {
+    if !is_lower_hex_byte(raw[i].to_int() & 0xFF) { return false }
+  }
+  true
+}
+
+/// Whether `xs` contains an element equal to `target`.
+pub fn str_array_contains(xs : Array[String], target : String) -> Bool {
+  for i in 0..<xs.length() {
+    if xs[i] == target { return true }
+  }
+  false
+}
+
+/// `s` truncated to at most `max_bytes` UTF-8 bytes without splitting a multi-byte sequence.
+pub fn truncate_utf8(s : String, max_bytes : Int) -> String {
+  if max_bytes <= 0 { return "" }
+  let raw = s.to_bytes()
+  if raw.length() <= max_bytes { return s }
+  let mut end = max_bytes
+  while end > 0 && ((raw[end].to_int() & 0xC0) == 0x80) { end = end - 1 }
+  slice_bytes_str(raw, 0, end)
+}
+
+/// `s` truncated to at most `max_units` UTF-16 code units without splitting a code point or surrogate pair.
+pub fn truncate_utf16(s : String, max_units : Int) -> String {
+  if max_units <= 0 { return "" }
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  let mut u16 = 0
+  while i < n {
+    let b = raw[i].to_int() & 0xFF
+    let (step, units) = if b < 0x80 { (1, 1) } else if (b & 0xE0) == 0xC0 { (2, 1) } else if (b & 0xF0) == 0xE0 { (3, 1) } else if (b & 0xF8) == 0xF0 { (4, 2) } else { (1, 1) }
+    let next_i = if i + step <= n { i + step } else { n }
+    if u16 + units > max_units { break }
+    u16 = u16 + units
+    i = next_i
+  }
+  if i == n { s } else { slice_bytes_str(raw, 0, i) }
+}
+
+/// `s` with any trailing `/` bytes removed.
+pub fn trim_trailing_slashes(s : String) -> String {
+  let raw = s.to_bytes()
+  let mut end = raw.length()
+  while end > 0 && (raw[end - 1].to_int() & 0xFF) == 0x2F { end = end - 1 }
+  if end == raw.length() { s } else { slice_bytes_str(raw, 0, end) }
+}

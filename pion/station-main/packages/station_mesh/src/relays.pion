@@ -174,13 +174,6 @@ pub fn RelayRanker::new() -> RelayRanker {
   }
 }
 
-pub fn RelayRanker::preferred_relay(self : RelayRanker) -> Option[String] {
-  match self.preferred {
-    Some((r, _)) => Some(r)
-    None => None
-  }
-}
-
 pub fn RelayRanker::need_rank(
   self : RelayRanker,
   now_ms : Int64,

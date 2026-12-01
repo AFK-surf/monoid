@@ -666,7 +666,7 @@ pub fn S3Client::get_object(self : S3Client, key : String, max_bytes : Option[In
     Err(e) => return Err(e)
   }
   if res.status < 200 || res.status >= 300 {
-    return Err(classify_s3_status(res.status, bytes_to_str(res.body)))
+    return Err(classify_s3_status(res.status, (res.body).to_string()))
   }
   match max_bytes {
     Some(lim) => {
@@ -714,7 +714,7 @@ pub fn S3Client::put_object(self : S3Client, key : String, data : Bytes) -> Resu
   if res.status >= 200 && res.status < 300 {
     Ok(())
   } else {
-    Err(classify_s3_status(res.status, bytes_to_str(res.body)))
+    Err(classify_s3_status(res.status, (res.body).to_string()))
   }
 }
 
@@ -747,7 +747,7 @@ pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result
       Ok(r) => r
       Err(e) => return Err(e)
     }
-    let text = bytes_to_str(res.body)
+    let text = (res.body).to_string()
     if res.status < 200 || res.status >= 300 {
       return Err(classify_s3_status(res.status, text))
     }

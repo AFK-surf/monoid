@@ -1,3 +1,14 @@
+import "crypto"
+
+fn parse_encryption_key(hex : String) -> Result[Bytes, String] {
+  if !is_hex64(hex) {
+    return Err("encryptionKey must be a 64-character lowercase hex string")
+  }
+  match crypto::hex_to_bytes(hex) {
+    Some(b) => if b.length() == 32 { Ok(b) } else { Err("SFB1 key must be 32 bytes") }
+    None => Err("encryptionKey must be a 64-character lowercase hex string")
+  }
+}
 // Tests for `s3_known.pion` (S3 `Known`: `ListObjectsV2` pages into what a target holds) and the XML entity
 // decoding it relies on (`s3.ts` `unescapeXml`).
 
@@ -11,6 +22,13 @@ let sk_key_hex : String = "0123456789abcdef0123456789abcdef0123456789abcdef01234
 let sk_origin : String = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 let sk_gen : String = "1700000000000-01234567"
 let sk_batch : String = "0000000001-0000000002-0123abcd.ndjson.zst"
+
+fn sk_key() -> Bytes {
+  match parse_encryption_key(sk_key_hex) {
+    Ok(k) => k
+    Err(e) => panic("key: " + e)
+  }
+}
 
 fn sk_target(bucket : String, prefix : String) -> NormalizedS3Target {
   NormalizedS3Target::{
@@ -88,6 +106,59 @@ test "s3_known: ListObjectsV2 pages, continuation tokens and refused bodies" {
   sk_assert(parse_s3_list_page(cut.slice(0, cut.length() - 5)) is Err(_), "cut-off body refused")
   sk_assert(parse_s3_list_page("") is Err(_), "empty body refused")
   sk_assert(parse_s3_list_page("<html>502 Bad Gateway</html>") is Err(_), "non-XML refused")
+}
+
+test "s3_known: listing sorts files and batches under its own base only" {
+  let key = sk_key()
+  let base = s3_known_base("pfx", key, "ws_known", sk_origin)
+  sk_assert(base == "pfx/" + s3_ws_tag(key, "ws_known") + "/" + s3_origin_tag(key, sk_origin) + "/", "base layout")
+  sk_assert(s3_known_base("", key, "ws_known", sk_origin) == s3_ws_tag(key, "ws_known") + "/" + s3_origin_tag(key, sk_origin) + "/", "no prefix")
+  let other_origin = s3_known_base("pfx", key, "ws_known", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+  let other_prefix = s3_known_base("pfx2", key, "ws_known", sk_origin)
+  let tag1 = s3_file_tag(key, "1111111111111111111111111111111111111111111111111111111111111111")
+  let tag2 = s3_file_tag(key, "2222222222222222222222222222222222222222222222222222222222222222")
+  let l = S3KnownListing::new(base)
+  let r1 = l.take_page(sk_page([
+    base + "files/" + tag1 + ".enc",
+    base + "files/NOTAHASH.enc",
+    base + "files/" + tag2,
+    base + "head/" + sk_gen + ".enc",
+  ], true, "next-1"))
+  sk_assert(r1 == Ok(Some("next-1")), "first page asks the next")
+  let r2 = l.take_page(sk_page([
+    base + "log/" + sk_gen + "/" + sk_batch + ".enc",
+    base + "log/BadGen/" + sk_batch + ".enc",
+    base + "log/" + sk_gen + "/notabatch.enc",
+    other_origin + "files/" + tag2 + ".enc",
+    other_prefix + "files/" + tag2 + ".enc",
+    base,
+  ], false, ""))
+  sk_assert(r2 == Ok(None), "last page ends")
+  sk_assert(l.file_tags == [tag1], "only well-formed file tags of this base")
+  sk_assert(l.batches == [sk_gen + "/" + sk_batch], "only well-formed batches of this base")
+  sk_assert(l.pages == 2 && !l.capped, "two pages, not capped")
+}
+
+test "s3_known: listing stops at its page and key caps keeping what it found" {
+  let key = sk_key()
+  let base = s3_known_base("", key, "ws_cap", sk_origin)
+  let tag = s3_file_tag(key, "3333333333333333333333333333333333333333333333333333333333333333")
+  let l = S3KnownListing::new(base)
+  let mut last : Result[Option[String], String] = Ok(None)
+  for i in 0..<S3_KNOWN_MAX_PAGES {
+    last = l.take_page(sk_page(if i == 0 { [base + "files/" + tag + ".enc"] } else { [] }, true, "t" + i.to_string()))
+    if i < S3_KNOWN_MAX_PAGES - 1 {
+      sk_assert(last == Ok(Some("t" + i.to_string())), "pages below the cap go on")
+    }
+  }
+  sk_assert(last == Ok(None) && l.capped && l.pages == S3_KNOWN_MAX_PAGES, "page cap stops the listing")
+  sk_assert(l.file_tags == [tag], "a capped listing keeps what it found")
+
+  let k = S3KnownListing::new(base)
+  k.keys = S3_KNOWN_MAX_KEYS - 1
+  let r = k.take_page(sk_page([base + "files/" + tag + ".enc", base + "files/" + tag + ".enc"], true, "more"))
+  sk_assert(r == Ok(None) && k.capped && k.keys == S3_KNOWN_MAX_KEYS, "key cap stops the listing")
+  sk_assert(k.file_tags.length() == 1, "keys past the cap are not taken")
 }
 
 test "s3_known: fingerprint changes with the place and key, not the name" {

@@ -1083,24 +1083,6 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
 }
 
 /// Truncate UTF-8 string to at most `max_bytes` without splitting a multi-byte character.
-pub fn truncate_utf8(s : String, max_bytes : Int) -> String {
-  if max_bytes <= 0 {
-    return ""
-  }
-  let buf = s.to_bytes()
-  if buf.length() <= max_bytes {
-    return s
-  }
-  let mut end = max_bytes
-  while end > 0 && (buf[end].to_int() & 0xC0) == 0x80 {
-    end -= 1
-  }
-  let sb = StringBuilder::new()
-  for i in 0..<end {
-    sb.write_byte(buf[i])
-  }
-  sb.to_string()
-}
 
 /// Bound serialized MCP tool reply content to `max_bytes` (`managed-mcp-config.ts:354-407`).
 pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[ContentItem] {
@@ -1126,7 +1108,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
     match item {
       ContentItem::Text(text) => {
         if remaining > 0 {
-          out.push(ContentItem::Text(truncate_utf8(text, remaining) + notice))
+          out.push(ContentItem::Text(station_common::truncate_utf8(text, remaining) + notice))
         } else {
           out.push(ContentItem::Text(notice_trimmed))
         }
@@ -1146,7 +1128,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                   base_codec::json_obj_set(
                     next_fields,
                     "text",
-                    base_codec::json_str(truncate_utf8(rtext, text_budget) + notice),
+                    base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
                   )
                   out.push(ContentItem::Resource(base_codec::json_obj(next_fields)))
                 }
@@ -1177,7 +1159,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                     base_codec::json_obj_set(
                       next_fields,
                       "text",
-                      base_codec::json_str(truncate_utf8(text, remaining) + notice),
+                      base_codec::json_str(station_common::truncate_utf8(text, remaining) + notice),
                     )
                     out.push(ContentItem::Raw(base_codec::json_obj(next_fields)))
                   } else {
@@ -1201,7 +1183,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                         base_codec::json_obj_set(
                           next_rfields,
                           "text",
-                          base_codec::json_str(truncate_utf8(rtext, text_budget) + notice),
+                          base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
                         )
                         let next_fields : Array[(String, base_codec::Json)] = []
                         for j in 0..<fields.length() {
@@ -1277,19 +1259,6 @@ pub struct ManagedMcpAsks {
 /// tests may inject a deterministic generator).
 pub fn ManagedMcpAsks::new_with_rng(random_hex : (Int) -> String) -> ManagedMcpAsks {
   ManagedMcpAsks::{ asks: [], seq: 0, random_hex: random_hex }
-}
-
-/// Default `ManagedMcpAsks` with SHA-256-mixed 6-byte hex IDs when no external CSPRNG is provided.
-pub fn ManagedMcpAsks::new() -> ManagedMcpAsks {
-  let state : Array[Int] = [1]
-  ManagedMcpAsks::new_with_rng(
-    fn(n_bytes : Int) -> String {
-      state[0] = state[0] + 1
-      let digest = crypto::sha256_hex(("station_tools:mcp_ask:" + state[0].to_string()).to_bytes())
-      let want = if n_bytes * 2 < digest.length() { n_bytes * 2 } else { digest.length() }
-      digest.slice(0, want)
-    },
-  )
 }
 
 fn format_server_summary(
@@ -1506,7 +1475,7 @@ pub fn ManagedMcpAsks::tool(
     None => return Err("this chat is of no workspace here")
   }
   let reason = match base_codec::json_get(args, "reason") {
-    Some(base_codec::Json::Str(r)) => slice_utf16_safe(r.trim(), 400)
+    Some(base_codec::Json::Str(r)) => station_common::truncate_utf16(r.trim(), 400)
     _ => ""
   }
 

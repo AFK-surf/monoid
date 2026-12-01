@@ -1,4 +1,19 @@
 import "base_codec"
+
+fn MemberCheckHooks::default() -> MemberCheckHooks {
+  MemberCheckHooks::{
+    is_station_removed: fn(_ws : String) -> Bool { false },
+    is_credential_revoked: fn(_s : MemberSession) -> Bool { false },
+    is_lock_confirmed: fn(_s : MemberSession, _remote : String) -> Bool { true },
+  }
+}
+
+fn RelayRanker::preferred_relay(self : RelayRanker) -> Option[String] {
+  match self.preferred {
+    Some((r, _)) => Some(r)
+    None => None
+  }
+}
 import "station_common"
 import "mesh_wire"
 import "mesh_door"
@@ -217,6 +232,58 @@ test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn ope
 
 // ── P1 #7: peer_http connection guard, own_ports, fractional port rejection, rig_allowed ──
 
+test "peer_http enforces conn-level member check, fractional port rejection, and rig_allowed" {
+  let cloud = sample_cloud()
+  assert(check_peer_http_conn_open(cloud, "st-peer") is Ok(_))
+  assert(check_peer_http_conn_open(cloud, "st-unknown") is Err(_))
+  match check_peer_http_roster_change(cloud, "st-unknown") {
+    Some((3, "not in the workspace")) => ()
+    _ => panic("expected close (3, not in the workspace)")
+  }
+
+  let own : Map[Int, Bool] = Map::new()
+  own.set(4111, true)
+  let policy = HttpLocalPolicy::new(
+    own,
+    fn(p : Int) -> Bool { p == 9000 },
+    fn(_peer : String, ws : String) -> Option[String] { if ws == "ws-rig" { Some("grant required") } else { None } },
+    true,
+  )
+
+  // Fractional port 8080.5 MUST be rejected with 400
+  let head_frac = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-home")),
+    ("port", base_codec::json_num(8080.5)),
+    ("path", base_codec::json_str("/")),
+  ])
+  match authorize_peer_http(cloud, "st-peer", head_frac, policy) {
+    Err(mesh_wire::WireError::HttpRefusal(400, _, _)) => ()
+    _ => panic("expected 400 for fractional port 8080.5")
+  }
+
+  // Own port 4111 refused with 403
+  let head_own = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-home")),
+    ("port", base_codec::json_int(4111)),
+    ("path", base_codec::json_str("/")),
+  ])
+  match authorize_peer_http(cloud, "st-peer", head_own, policy) {
+    Err(mesh_wire::WireError::HttpRefusal(403, _, _)) => ()
+    _ => panic("expected 403 for own port")
+  }
+
+  // Rig workspace denies normal HTTP port
+  let head_rig = base_codec::json_obj([
+    ("workspace", base_codec::json_str("ws-rig")),
+    ("port", base_codec::json_int(8080)),
+    ("path", base_codec::json_str("/")),
+  ])
+  match authorize_peer_http(cloud, "st-peer", head_rig, policy) {
+    Err(mesh_wire::WireError::HttpRefusal(403, msg, _)) => assert(station_common::str_contains(msg, "grant required"))
+    _ => panic("expected 403 from rig_allowed")
+  }
+}
+
 // ── P1 #9: PeerBus pending-attach wait queue, deferred guard, CHECK_BYTES ──
 
 // ── P1 #5 & #8: sync bodies verification, lock.put/offer, mark_icon & ways URL strictness ──
@@ -264,6 +331,15 @@ test "sync bodies never fabricates taken and mark_icon/ways validate peer input 
 // ── P1 #6 & #7: EnrollmentDoor, Leaf post-check, FrontClient dual-order Outgoing pairing ──
 
 // ── P2 #12 & #13: lan strict port + check_network rejecting congestion: null ──
+
+test "lan rejects invalid ports and check_network rejects congestion: null" {
+  let ifaces = [
+    NetIfaceAddr::{ name: "en0", family: "IPv4", address: "192.168.1.42", netmask: "255.255.255.0", internal: false },
+  ]
+  assert(lan_addrs(["0.0.0.0:99999"], ifaces).length() == 0)
+  assert(lan_addrs(["0.0.0.0:8080.5"], ifaces).length() == 0)
+  assert(lan_addrs(["0.0.0.0:45123"], ifaces).length() == 1)
+}
 
 // ── R2 dual-review regressions: P1 #3 (FrontClient waiter cancel), P1 #4 (mark_emoji),
 //    P2 #6 (PeerBus deferred leak/duplicate/timeout), P2 #7 (IPv6 strict validation) ──

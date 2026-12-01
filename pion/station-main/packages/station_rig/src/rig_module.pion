@@ -147,24 +147,6 @@ pub fn Rig::wired_count(self : Rig) -> Int {
   self.wired.length()
 }
 
-pub fn Rig::freeze_peer(self : Rig, ws : String, peer : String) -> Unit {
-  self.freeze.peers.set(peer_key(ws, peer), true)
-  let running = (self.deps.running)()
-  let mut i = 0
-  while i < running.length() {
-    let r = running[i]
-    if r.workspace == ws && r.station == peer {
-      (self.deps.stop_session)(ws, r.station, r.session)
-    }
-    i = i + 1
-  }
-  self.cut_matching(ws, None, Some(peer), None, true)
-}
-
-pub fn Rig::unfreeze_peer(self : Rig, ws : String, peer : String) -> Unit {
-  self.freeze.peers.remove(peer_key(ws, peer))
-}
-
 pub fn Rig::is_frozen(
   self : Rig,
   ws : String,
@@ -200,67 +182,6 @@ pub fn Rig::is_frozen(
     None => ()
   }
   false
-}
-
-fn Rig::cut_matching(
-  self : Rig,
-  workspace : String,
-  device : Option[String],
-  station : Option[String],
-  session : Option[String],
-  force : Bool,
-) -> Unit {
-  let kept : Array[WiredConnection] = []
-  let to_close : Array[() -> Unit] = []
-  let mut i = 0
-  while i < self.wired.length() {
-    let w = self.wired[i]
-    let ws_match = w.workspace == workspace
-    let dev_match = match device {
-      Some(d) => w.device == d
-      None => true
-    }
-    let st_match = match station {
-      Some(s) => w.station == s
-      None => true
-    }
-    let sess_match = match session {
-      Some(s) => w.session == s
-      None => true
-    }
-    if ws_match && dev_match && st_match && sess_match {
-      let still_allowed = if force {
-        false
-      } else {
-        !self.is_frozen(workspace, Some(w.station), Some(w.session), Some(w.device))
-        && match self.grants.device_refusal_detail(workspace, w.station, w.session, w.device, false) {
-          None => true
-          Some(_) => false
-        }
-      }
-      if still_allowed {
-        kept.push(w)
-      } else {
-        to_close.push(w.close)
-      }
-    } else {
-      kept.push(w)
-    }
-    i = i + 1
-  }
-  while self.wired.length() > 0 {
-    let _ = self.wired.pop()
-  }
-  let mut j = 0
-  while j < kept.length() {
-    self.wired.push(kept[j])
-    j = j + 1
-  }
-  let mut k = 0
-  while k < to_close.length() {
-    (to_close[k])()
-    k = k + 1
-  }
 }
 
 ///| Why a station in `workspace` may not reach this rig's services now, or `None`.

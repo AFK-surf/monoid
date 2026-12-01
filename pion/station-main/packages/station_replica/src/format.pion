@@ -2,6 +2,7 @@
 // 1:1 aligned with `station/src/replica/format.ts`.
 
 import "base_codec"
+import "js_json"
 import "station_common"
 
 pub let replica_version : Int = 1
@@ -31,31 +32,12 @@ pub struct Head {
   pub runs : Array[RunEntry]
 }
 
-fn is_lower_hex(c : Int) -> Bool {
-  (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-}
-
 fn is_lower_alnum(c : Int) -> Bool {
   (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
 }
 
-pub fn is_hex2(s : String) -> Bool {
-  if s.length() != 2 {
-    return false
-  }
-  is_lower_hex(s.code_unit_at(0)) && is_lower_hex(s.code_unit_at(1))
-}
-
 pub fn is_hex64(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    if !is_lower_hex(s.code_unit_at(i)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 /// Matches `/^[0-9A-Za-z_-]{1,64}$/`.
@@ -102,7 +84,7 @@ pub fn is_gen(s : String) -> Bool {
     }
   }
   for i in (dash + 1)..<n {
-    if !is_lower_hex(s.code_unit_at(i)) {
+    if !station_common::is_lower_hex_byte(s.code_unit_at(i)) {
       return false
     }
   }
@@ -131,33 +113,11 @@ pub fn is_batch(s : String) -> Bool {
     return false
   }
   for i in 22..<30 {
-    if !is_lower_hex(s.code_unit_at(i)) {
+    if !station_common::is_lower_hex_byte(s.code_unit_at(i)) {
       return false
     }
   }
   s.slice(30, 41) == ".ndjson.zst"
-}
-
-/// Parses the base-36 timestamp prefix of a generation name.
-pub fn gen_made(gen : String) -> Int64 {
-  let mut acc : Int64 = 0.to_int64()
-  for i in 0..<gen.length() {
-    let c = gen.code_unit_at(i)
-    if c == 45 {
-      break
-    }
-    let d = if c >= 48 && c <= 57 {
-      c - 48
-    } else if c >= 97 && c <= 122 {
-      c - 97 + 10
-    } else if c >= 65 && c <= 90 {
-      c - 65 + 10
-    } else {
-      return 0.to_int64()
-    }
-    acc = acc * 36.to_int64() + d.to_int64()
-  }
-  acc
 }
 
 pub fn str_cmp(a : String, b : String) -> Int {
@@ -291,6 +251,13 @@ fn parse_file_map(v : base_codec::Json) -> Option[Map[String, Int64]] {
 }
 
 /// Validates and decodes a `Head` from JSON; returns `None` if malformed or newer than `replica_version`.
+fn json_safe_int_field(j : base_codec::Json, key : String) -> Option[Int64] {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => if js_json::is_safe_integer(n) { Some(n.to_int64()) } else { None }
+    _ => None
+  }
+}
+
 pub fn as_head(v : base_codec::Json) -> Option[Head] {
   let ver64 = match station_common::json_int64_field(v, "v") {
     Some(n) => n
@@ -312,7 +279,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     Some(s) => if is_gen(s) { s } else { return None }
     None => return None
   }
-  let to = match station_common::json_int64_field(v, "to") {
+  let to = match json_safe_int_field(v, "to") {
     Some(n) => n
     None => return None
   }
@@ -362,7 +329,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
           Some(s) => s
           None => return None
         }
-        let f = match station_common::json_int64_field(xs[i], "from") {
+        let f = match json_safe_int_field(xs[i], "from") {
           Some(n) => n
           None => return None
         }

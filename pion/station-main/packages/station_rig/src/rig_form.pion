@@ -2,6 +2,7 @@
 ///| Rig signed statement shapes, canonical signing bytes, validation, and default crypto adapter.
 
 import "base64"
+import "station_common"
 import "crypto"
 import "form"
 import "jscase"
@@ -71,14 +72,6 @@ pub fn parse_timeout(v : form::Json) -> Result[Timeout, String] {
   match timeout_val_refusal(t) {
     Some(why) => Err(why)
     None => Ok(t)
-  }
-}
-
-///| Until when a grant signed at `at` holds at the latest: a fixed one its length, an idle one 30 days.
-pub fn latest(at : Int64, timeout : Timeout) -> Int64 {
-  match timeout.kind {
-    TimeoutKind::Fixed => at + timeout.seconds
-    TimeoutKind::Idle => at + timeout_max
   }
 }
 
@@ -263,27 +256,12 @@ pub fn kind_tag(kind : Kind) -> String {
   }
 }
 
-pub fn is_hex_lower_len(s : String, expected : Int) -> Bool {
-  if s.length() != expected {
-    return false
-  }
-  let mut i = 0
-  while i < expected {
-    let c = s.code_unit_at(i)
-    if !((c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66)) {
-      return false
-    }
-    i = i + 1
-  }
-  true
-}
-
 pub fn is_hex32(s : String) -> Bool {
-  is_hex_lower_len(s, 64)
+  station_common::is_lower_hex_len(s, 64)
 }
 
 pub fn is_device_id(s : String) -> Bool {
-  is_hex_lower_len(s, 16)
+  station_common::is_lower_hex_len(s, 16)
 }
 
 pub fn is_even_hex_lower(s : String) -> Bool {
@@ -686,13 +664,6 @@ pub fn parse_device(v : form::Json) -> Result[Device, String] {
     protocols: protocols,
     paired: paired,
   })
-}
-
-pub fn device_refusal(v : form::Json) -> Option[String] {
-  match parse_device(v) {
-    Ok(_) => None
-    Err(why) => Some(why)
-  }
 }
 
 ///| What is signed for a statement of `kind`: its tag, a NUL byte, then the SHA-256 of its body's canonical JSON.

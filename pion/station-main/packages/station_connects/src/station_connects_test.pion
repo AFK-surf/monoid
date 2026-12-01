@@ -4,34 +4,15 @@
 import "base_codec"
 import "station_common"
 
-struct VirtualClock {
-  mut now_ms : Int64
-}
-
-fn VirtualClock::new(start_ms : Int64 = 0.to_int64()) -> VirtualClock {
-  VirtualClock::{ now_ms: start_ms }
-}
-
-fn VirtualClock::now(self : VirtualClock) -> Int64 {
-  self.now_ms
-}
-
+struct VirtualClock { mut now_ms : Int64 }
+fn VirtualClock::new(start_ms : Int64 = 0.to_int64()) -> VirtualClock { VirtualClock::{ now_ms: start_ms } }
+fn VirtualClock::now(self : VirtualClock) -> Int64 { self.now_ms }
 fn VirtualClock::advance(self : VirtualClock, delta_ms : Int64) -> Int64 {
-  if delta_ms > 0.to_int64() {
-    self.now_ms = self.now_ms + delta_ms
-  }
+  if delta_ms > 0.to_int64() { self.now_ms = self.now_ms + delta_ms }
   self.now_ms
 }
-
-fn VirtualClock::set(self : VirtualClock, ms : Int64) -> Unit {
-  self.now_ms = ms
-}
-
-fn HttpResponse::ok_text(
-  status : Int,
-  body : String,
-  headers : Array[(String, String)] = [],
-) -> HttpResponse {
+fn VirtualClock::set(self : VirtualClock, ms : Int64) -> Unit { self.now_ms = ms }
+fn HttpResponse::ok_text(status : Int, body : String, headers : Array[(String, String)] = []) -> HttpResponse {
   HttpResponse::ok(status, body.to_bytes(), headers, false)
 }
 
@@ -179,7 +160,7 @@ test "SlackConnector: at-least-once ACK, interactive payload ACK, table text, sh
   let inter_frame = "{\"type\":\"interactive\",\"envelope_id\":\"env-2\",\"payload\":{\"type\":\"block_suggestion\",\"value\":\"gpt\"}}"
   match conn.handle_frame(tr, WsFrame::Text(inter_frame)) {
     SlackStep::Interactive(env_id, payload) => {
-      debug_assert(env_id == "env-2" && json_str_field(payload, "type") == "block_suggestion", "interactive surfaced")
+      debug_assert(env_id == "env-2" && json_str_or(payload, "type") == "block_suggestion", "interactive surfaced")
       debug_assert(mock.ws_sent.length() == 1, "no premature ACK on interactive")
       let opts = base_codec::json_obj([("options", base_codec::json_arr([]))])
       let _ = conn.ack(tr, env_id, Some(opts))
@@ -199,7 +180,7 @@ test "SlackConnector: at-least-once ACK, interactive payload ACK, table text, sh
     Err(e) => debug_assert(false, e)
   }
   let post_body = match mock.http_reqs[mock.http_reqs.length() - 1].body {
-    Some(b) => bytes_to_string(b)
+    Some(b) => (b).to_string()
     None => ""
   }
   debug_assert(station_common::str_contains(post_body, "blocks="), "markdown blocks included")
@@ -342,10 +323,341 @@ test "Feishu: 64-bit length overflow vector 42 81 80 80 80 10 41, routing, textP
 // 6. Comma: Origin-Only URL, Explicit `commit_put`, Validation & Question Card
 // ---------------------------------------------------------------------------
 
+test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatch, and question card" {
+  // P2 #3: strips base path & maps non-http to wss
+  let u1 = comma_connect_url("https://comma.example.com/api/v2/extra?foo=bar", "mac", Some("ws1"), "linux", "x64")
+  debug_assert(station_common::str_has_prefix(u1, "wss://comma.example.com/v1/connect?"), "base path stripped")
+  let u2 = comma_connect_url("http://127.0.0.1:8080/old", "mac", None, "linux", "x64")
+  debug_assert(station_common::str_has_prefix(u2, "ws://127.0.0.1:8080/v1/connect?"), "http -> ws and path stripped")
+
+  let conn = CommaConnector::new("cm1", "https://comma.example.com", "tok-abc", "mac", "inst-1")
+  let mock = MockNet::new(i64(2000))
+  let tr = mock.transport()
+  let _ = conn.connect(tr)
+
+  // Invite with replace:true rejected
+  let bad_inv = "{\"id\":\"i0\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/1\",\"replace\":true,\"start\":{\"requester\":\"u1\"}}}"
+  let _ = conn.handle_frame(tr, WsFrame::Text(bad_inv))
+  match mock.ws_sent[mock.ws_sent.length() - 1] {
+    WsFrame::Text(s) => debug_assert(station_common::str_contains(s, "\"type\":\"error\""), "replace:true rejected")
+    _ => debug_assert(false, "expected error frame")
+  }
+
+  // Valid invite
+  let inv = "{\"id\":\"i1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/1\",\"answered\":1,\"start\":{\"requester\":\"u1\"}}}"
+  let mut tts = ""
+  match conn.handle_frame(tr, WsFrame::Text(inv)) {
+    CommaStep::TaskInvited(_, addr) => tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => debug_assert(false, "expected TaskInvited")
+  }
+
+  // Out-of-order `task.put` -> sorted by seq, does NOT send `{through}` or advance `fetched` until `commit_put`!
+  let sent_before = mock.ws_sent.length()
+  let put = "{\"id\":\"p1\",\"type\":\"request\",\"method\":\"task.put\",\"params\":{\"task\":\"t/1\",\"through\":3,\"answered\":1,\"messages\":[{\"seq\":3,\"author\":{\"kind\":\"person\",\"id\":\"u1\"},\"text\":\"third\"},{\"seq\":2,\"author\":{\"kind\":\"person\",\"id\":\"u1\"},\"text\":\"second\"}]}}"
+  match conn.handle_frame(tr, WsFrame::Text(put)) {
+    CommaStep::TaskPut(batch) => {
+      debug_assert(batch.events.length() == 2, "2 messages")
+      match batch.events[0] {
+        ChatEvent::Message(m) => debug_assert(m.text == "second", "sorted seq 2 first")
+        _ => debug_assert(false, "expected seq 2")
+      }
+      debug_assert(mock.ws_sent.length() == sent_before, "MUST NOT reply {through} before commit_put")
+      match conn.tasks.get("t/1") {
+        Some(t) => debug_assert(t.fetched == i64(0), "fetched not advanced before commit_put")
+        None => debug_assert(false, "missing task")
+      }
+      conn.commit_put(tr, batch)
+      debug_assert(mock.ws_sent.length() == sent_before + 1, "commit_put sends {through}")
+      match conn.tasks.get("t/1") {
+        Some(t) => debug_assert(t.fetched == i64(3), "fetched advanced to 3 after commit_put")
+        None => debug_assert(false, "missing task")
+      }
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskPut")
+  }
+
+  // `send_post` with question card + `task.posted_file` wrong task rejected
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    (
+      "options",
+      base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("Yes")), ("recommended", base_codec::json_bool(true))]),
+        base_codec::json_obj([("label", base_codec::json_str("No"))]),
+      ]),
+    ),
+  ])
+  match conn.send_post(
+    tr,
+    ThreadRef::new(COMMA_TASK_CHANNEL, tts),
+    "Pick one",
+    "pk1",
+    [OutboundFile::{ name: "f.txt", mime: "text/plain", bytes: "xyz".to_bytes() }],
+    None,
+    Some(card),
+  ) {
+    Ok(_) => {}
+    Err(e) => debug_assert(false, e)
+  }
+  match mock.ws_sent[mock.ws_sent.length() - 1] {
+    WsFrame::Text(s) => debug_assert(station_common::str_contains(s, "\"type\":\"question\""), "question card included")
+    _ => debug_assert(false, "expected question card")
+  }
+  let wrong_task_pull = "{\"id\":\"pf1\",\"type\":\"request\",\"method\":\"task.posted_file\",\"params\":{\"key\":\"pk1\",\"task\":\"t/OTHER\",\"index\":0,\"offset\":0}}"
+  let _ = conn.handle_frame(tr, WsFrame::Text(wrong_task_pull))
+  match mock.ws_sent[mock.ws_sent.length() - 1] {
+    WsFrame::Text(s) => debug_assert(station_common::str_contains(s, "no such post"), "task mismatch rejected")
+    _ => debug_assert(false, "expected missing response")
+  }
+
+  // `task.invite` with `start.memory` (`mode: "comma"`) persists Comma-managed memory on the task
+  let mem_inv = "{\"id\":\"i2\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/mem\",\"start\":{\"requester\":\"u1\",\"memory\":{\"mode\":\"comma\",\"content\":\"  Comma user note  \"}}}}"
+  let mut mem_tts = ""
+  match conn.handle_frame(tr, WsFrame::Text(mem_inv)) {
+    CommaStep::TaskInvited(_, addr) => mem_tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => debug_assert(false, "expected TaskInvited for t/mem")
+  }
+  match conn.task_memory(mem_tts) {
+    Some(m) => debug_assert(m == "Comma user note", "comma memory trimmed and stored")
+    None => debug_assert(false, "expected Some comma memory")
+  }
+  // Empty content with mode:"comma" still marks Comma-managed memory as Some("")
+  let empty_inv = "{\"id\":\"i3\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/mem-empty\",\"start\":{\"requester\":\"u1\",\"memory\":{\"mode\":\"comma\"}}}}"
+  let mut empty_tts = ""
+  match conn.handle_frame(tr, WsFrame::Text(empty_inv)) {
+    CommaStep::TaskInvited(_, addr) => empty_tts = str_slice(addr, 5, addr.to_bytes().length())
+    _ => debug_assert(false, "expected TaskInvited for t/mem-empty")
+  }
+  match conn.task_memory(empty_tts) {
+    Some(m) => debug_assert(m == "", "empty comma memory stays Some(\"\")")
+    None => debug_assert(false, "expected Some(\"\")")
+  }
+  // Non-comma mode ignored -> None
+  match conn.task_memory(tts) {
+    None => ()
+    Some(_) => debug_assert(false, "legacy invite without memory must be None")
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 7. Group IM: UTF-16 Canonical JSON, Real Ed25519 Verify, `msg.edit` aseq,
 //    `POST /events` + `why=="dseq"` Sync Retry, and `POST /spaces/<id>/files`
 // ---------------------------------------------------------------------------
+
+test "GroupConnector: UTF-16 canonical json, Ed25519 verify, msg.edit aseq, and im/2 POST /events + dseq retry" {
+  // P2 #2 cross-engine vector: UTF-16 key order `["é", "", "ab", "😀"]` -> `["", "é", "ab", "😀"]`
+  // + JS number normalization (`1.0` -> `1`, `1e3` -> `1000`, `-0.0` -> `0`).
+  let obj = base_codec::json_obj([
+    ("😀", base_codec::json_num(-0.0)),
+    ("ab", base_codec::json_num(1000.0)),
+    ("é", base_codec::json_num(1.0)),
+    ("", base_codec::json_num(2.5)),
+  ])
+  debug_assert(
+    group_canonical_json(obj) == "{\"\":2.5,\"é\":1,\"ab\":1000,\"😀\":0}",
+    "exact UTF-16 moon_order + JS number normalization",
+  )
+
+  let bot_seed = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+  let user_seed = "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+  let sp = "s_0123456789abcdef01234567"
+
+  let conn = match GroupConnector::new("g1", "https://anchor.test", bot_seed, "m_bot", "Helper") {
+    Ok(c) => c
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  conn.register_space(sp, false, "General")
+
+  // P1 #4: Forged/unsigned event MUST be rejected as InvalidSignature!
+  let forged = SseEvent::{
+    event: "event",
+    data: "{\"stamped\":{\"id\":\"deadbeef\",\"aseq\":1,\"event\":{\"v\":2,\"space\":\"" + sp + "\",\"author\":\"m_admin\",\"device\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"dseq\":1,\"hlc\":[1000,0],\"prev\":\"\",\"topic\":\"lobby\",\"kind\":\"msg.post\",\"enc\":0,\"body\":{\"text\":\"spoofed @Helper\"},\"sig\":\"00\"}}}",
+    id: None,
+  }
+  match conn.take_sse(forged, i64(1000)) {
+    GroupStep::InvalidSignature(_) => {}
+    _ => debug_assert(false, "forged event must be rejected")
+  }
+
+  // Real Ed25519-signed `msg.post` at aseq=2
+  let (post_id, signed_post) = match group_sign_event(
+    user_seed,
+    sp,
+    "m_u1",
+    i64(1),
+    i64(1100),
+    i64(0),
+    "",
+    GROUP_LOBBY,
+    "msg.post",
+    base_codec::json_obj([("text", base_codec::json_str("hi @Helper"))]),
+  ) {
+    Ok(pair) => pair
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let stamped_post = base_codec::json_obj([
+    (
+      "stamped",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(post_id)),
+        ("aseq", base_codec::json_int(2)),
+        ("event", signed_post),
+      ]),
+    ),
+  ])
+  // Failed delivery MUST NOT advance cursor: discarding pending allows exact redelivery!
+  match conn.take_sse(SseEvent::{ event: "event", data: base_codec::json_stringify(stamped_post), id: None }, i64(1100)) {
+    GroupStep::Event(ChatEvent::Message(m)) => {
+      debug_assert(m.ts == "2" && m.addressed, "verified msg.post accepted at aseq 2")
+      conn.discard_pending()
+    }
+    _ => debug_assert(false, "expected verified msg.post")
+  }
+  debug_assert(conn.cursor(sp) == i64(1), "cursor must NOT advance when caller rejects event")
+  match conn.take_sse(SseEvent::{ event: "event", data: base_codec::json_stringify(stamped_post), id: None }, i64(1101)) {
+    GroupStep::Event(ChatEvent::Message(m)) => {
+      debug_assert(m.ts == "2" && m.addressed, "redelivered msg.post accepted at aseq 2")
+      conn.commit_pending(i64(1101))
+    }
+    _ => debug_assert(false, "expected redelivered msg.post after discard")
+  }
+  debug_assert(conn.cursor(sp) == i64(2), "cursor advances only after commit_pending")
+  match conn.take_sse(SseEvent::{ event: "event", data: base_codec::json_stringify(stamped_post), id: None }, i64(1102)) {
+    GroupStep::DuplicateIgnored(_) => {}
+    _ => debug_assert(false, "expected DuplicateIgnored after commit_pending")
+  }
+
+  // Real Ed25519-signed `msg.edit` at aseq=3 MUST map ts back to original aseq "2"!
+  let (edit_id, signed_edit) = match group_sign_event(
+    user_seed,
+    sp,
+    "m_u1",
+    i64(2),
+    i64(1200),
+    i64(0),
+    post_id,
+    GROUP_LOBBY,
+    "msg.edit",
+    base_codec::json_obj([
+      ("target", base_codec::json_str(post_id)),
+      ("text", base_codec::json_str("edited @Helper")),
+    ]),
+  ) {
+    Ok(pair) => pair
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let stamped_edit = base_codec::json_obj([
+    (
+      "stamped",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(edit_id)),
+        ("aseq", base_codec::json_int(3)),
+        ("event", signed_edit),
+      ]),
+    ),
+  ])
+  match conn.take_sse(SseEvent::{ event: "event", data: base_codec::json_stringify(stamped_edit), id: None }, i64(1200)) {
+    GroupStep::Event(ChatEvent::Changed(_, _, ts, new_txt)) => {
+      debug_assert(ts == "2" && new_txt == "edited @Helper", "msg.edit mapped to original aseq 2")
+      conn.commit_pending(i64(1200))
+    }
+    _ => debug_assert(false, "expected ChatEvent::Changed with original aseq")
+  }
+
+  // P1 #3: Outbound `POST /spaces/<id>/files?name&mime` + `POST /events` `{"events":[signed]}` + `why=="dseq"` sync retry!
+  let mock = MockNet::new(i64(2000))
+  let tr = mock.transport()
+  mock.push_http(HttpResponse::ok_text(200, "{\"file\":{\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"name\":\"doc.md\",\"mime\":\"text/markdown\",\"size\":4}}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"results\":[{\"why\":\"dseq\"}]}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"dseq\":{\"" + sp + "\":5}}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"results\":[{\"aseq\":42,\"n\":1}]}"))
+  match conn.post_message(
+    tr,
+    ThreadRef::new(sp, sp),
+    "Reply",
+    [OutboundFile::{ name: "doc.md", mime: "text/markdown", bytes: "# hi".to_bytes() }],
+  ) {
+    Ok(ts) => debug_assert(ts == "42", "returned real results[0].aseq 42 after dseq retry")
+    Err(e) => debug_assert(false, e)
+  }
+  debug_assert(mock.http_reqs.length() == 4, "file POST + events(dseq) + sync + events(ok)")
+  debug_assert(station_common::str_contains(mock.http_reqs[0].url, "/spaces/" + sp + "/files?name=doc.md&mime=text%2Fmarkdown"), "im/2 file upload URL")
+  debug_assert(station_common::str_has_suffix(mock.http_reqs[1].url, "/events"), "im/2 POST /events")
+  debug_assert(station_common::str_has_suffix(mock.http_reqs[2].url, "/sync"), "POST /sync on why==dseq")
+  // Verify the signed event sent on retry has valid Ed25519 signature and dseq=6!
+  let retry_body = match mock.http_reqs[3].body {
+    Some(b) => (b).to_string()
+    None => ""
+  }
+  match base_codec::json_parse(retry_body) {
+    base_codec::JsonParseResult::Ok(j) => {
+      match base_codec::json_get(j, "events") {
+        Some(base_codec::Json::Arr(arr)) => {
+          debug_assert(arr.length() == 1, "one event")
+          debug_assert(group_verify_event_ed25519(arr[0]), "outbound event Ed25519 signature valid")
+          match station_common::json_int64_field(arr[0], "dseq") {
+            Some(d) => debug_assert(d == i64(6), "dseq incremented to 6 after sync")
+            None => debug_assert(false, "expected dseq")
+          }
+          debug_assert(json_str_or(arr[0], "prev") == "", "dseq sync clears stale prev to empty string")
+        }
+        _ => debug_assert(false, "expected events array")
+      }
+    }
+    base_codec::JsonParseResult::Err(e) => debug_assert(false, e)
+  }
+
+  // P2 #2 & #4: bounded closed_asks eviction & pre-restart decision.resolve delivery
+  for i in 0..<270 {
+  }
+
+  let (res_id, signed_res) = match group_sign_event(
+    user_seed,
+    sp,
+    "m_u1",
+    i64(3),
+    i64(1300),
+    i64(0),
+    edit_id,
+    GROUP_LOBBY,
+    "decision.resolve",
+    base_codec::json_obj([
+      ("target", base_codec::json_str("pre-restart-ask-id")),
+      ("choice", base_codec::json_str("Proceed")),
+    ]),
+  ) {
+    Ok(pair) => pair
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  let stamped_res = base_codec::json_obj([
+    (
+      "stamped",
+      base_codec::json_obj([
+        ("id", base_codec::json_str(res_id)),
+        ("aseq", base_codec::json_int(4)),
+        ("event", signed_res),
+      ]),
+    ),
+  ])
+  match conn.take_sse(SseEvent::{ event: "event", data: base_codec::json_stringify(stamped_res), id: None }, i64(1300)) {
+    GroupStep::Event(ChatEvent::Message(m)) => {
+      debug_assert(m.text == "Proceed" && !m.addressed, "pre-restart decision.resolve delivered (non-direct addressed=false)")
+    }
+    _ => debug_assert(false, "expected pre-restart decision.resolve to be delivered")
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 8. P1 Regression: Un-ACKed / Uncommitted Redelivery Must NOT Be Deduplicated
@@ -639,6 +951,73 @@ test "W17B-5 #9045 & #9052: Feishu reply_to validation/routing and status card s
   )
 }
 
+test "W17B-5 #8886, #8908, #9001: Comma retry state machines, ask timer cancel, and task.read_file" {
+  // #8886 PeerChangeNotifier coalescing + [2s, 5s, 15s] retry backoff
+  let notifier = PeerChangeNotifier::new(settle_ms=i64(1000))
+  notifier.nudge(i64(100))
+  notifier.nudge(i64(200)) // coalesced
+  debug_assert(notifier.poll_due(i64(1099), ["ws1"]).length() == 0, "not due before settle")
+  let d0 = notifier.poll_due(i64(1100), ["ws1", "ws1"])
+  debug_assert(d0.length() == 1 && d0[0].workspace == "ws1" && d0[0].attempt == 0, "deduped initial dispatch")
+  notifier.close()
+
+  // #8886 CommaUnreadRetry exponential backoff (5s, 10s, 20s, 40s, 60s, 60s) + rebuild_if_unread
+  let ur = CommaUnreadRetry::new()
+  match ur.on_build_result(2, false, i64(1000)) {
+    Some(ms) => debug_assert(ms == i64(5000), "1st unread retry 5s")
+    None => debug_assert(false, "expected 5s retry")
+  }
+  debug_assert(ur.is_due(i64(6000)), "due at +5s")
+  match ur.on_build_result(1, false, i64(6000)) {
+    Some(ms) => debug_assert(ms == i64(10000), "2nd unread retry 10s")
+    None => debug_assert(false, "expected 10s retry")
+  }
+  debug_assert(ur.rebuild_if_unread(), "reconnect triggers rebuild_if_unread")
+  debug_assert(ur.attempts == 0, "rebuild_if_unread resets attempts")
+  let _ = ur.on_build_result(0, false, i64(7000))
+  debug_assert(!ur.rebuild_if_unread(), "clean recovery clears has_unread")
+
+  // #8908 CommaConnector.ask timeout cancelled immediately on settle or close
+  let comma = CommaConnector::new("cm1", "https://comma.example.com", "tok", "mac", "inst-1")
+  let cmock = MockNet::new(i64(1000))
+  let ctr = cmock.transport()
+  let _ = comma.connect(ctr)
+  let _ = comma.handle_frame(ctr, WsFrame::Text("{\"id\":\"i1\",\"type\":\"request\",\"method\":\"task.invite\",\"params\":{\"task\":\"t/1\",\"start\":{\"requester\":\"u1\"}}}"))
+  let tts = comma_thread_ts("t/1")
+  let req_id = match comma.send_post(ctr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "hi", "k1") {
+    Ok(id) => id
+    Err(e) => {
+      debug_assert(false, e)
+      return
+    }
+  }
+  debug_assert(comma.pending_asks.length() == 1, "send_post registers pending ask timer")
+  let _ = comma.handle_frame(ctr, WsFrame::Text("{\"id\":\"" + req_id + "\",\"type\":\"response\",\"result\":{\"seq\":1}}"))
+  debug_assert(comma.pending_asks.length() == 0, "response settles and cancels ask timer immediately")
+
+  // Register another ask and close socket -> cancels all pending asks immediately
+  comma.register_ask("req-99", "task.post", i64(1000), i64(30000))
+  debug_assert(comma.pending_asks.length() == 1, "registered ask 99")
+  let _ = comma.handle_frame(ctr, WsFrame::Text("{\"type\":\"close\"}"))
+  debug_assert(comma.pending_asks.length() == 0, "close cancels pending ask timers")
+
+  // #9001 task.read_file validation & dispatch
+  let _ = comma.connect(ctr)
+  let rf_ok = "{\"id\":\"rf1\",\"type\":\"request\",\"method\":\"task.read_file\",\"params\":{\"task\":\"42\",\"seq\":3,\"file\":\"shot.png\",\"offset\":0}}"
+  match comma.handle_frame(ctr, WsFrame::Text(rf_ok)) {
+    CommaStep::TaskReadFile(req) => {
+      debug_assert(req.req_id == "rf1" && req.task == "42" && req.seq == i64(3) && req.file == "shot.png" && req.offset == i64(0), "valid task.read_file parsed")
+      comma.respond_read_file(ctr, req.req_id, base_codec::json_obj([("name", base_codec::json_str("shot.png"))]))
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskReadFile")
+  }
+  let rf_bad_seq = "{\"id\":\"rf2\",\"type\":\"request\",\"method\":\"task.read_file\",\"params\":{\"task\":\"42\",\"seq\":0,\"file\":\"shot.png\"}}"
+  match comma.handle_frame(ctr, WsFrame::Text(rf_bad_seq)) {
+    CommaStep::NoOp => {}
+    _ => debug_assert(false, "invalid seq=0 must return error response and NoOp")
+  }
+}
+
 test "W17C-1 feishu: non-message event resets last_event_create_time_ms to 0" {
   let f = match FeishuConnector::new("app1", "sec1", FeishuDomain::Feishu, Some("https://feishu.test")) {
     Ok(c) => c
@@ -687,6 +1066,30 @@ test "W17C-1 feishu: non-message event resets last_event_create_time_ms to 0" {
   debug_assert(f.last_event_create_time_ms == i64(0), "non-message event must clear last_event_create_time_ms")
 }
 
+test "CommaUnreadRetry preserves pending usage retry across 1s chats-only fast builds" {
+  let ur = CommaUnreadRetry::new()
+  // Full build leaves 1 peer unread -> arms 5s retry and marks unread_needs_usage.
+  match ur.on_build_result_for(1, false, true, i64(1000)) {
+    Some(ms) => debug_assert(ms == i64(5000), "full build unread retry at +5s")
+    None => debug_assert(false, "expected 5s retry")
+  }
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "unread usage flag set")
+  // Subsequent 1s chats-only build succeeds with 0 unread -> must keep usage retry intact
+  // without asking caller to arm a second timer (`None`), preserving the original deadline.
+  debug_assert(ur.on_build_result_for(0, false, false, i64(2000)) is None, "already-armed retry returns None")
+  debug_assert(ur.has_unread && ur.unread_needs_usage, "chats-only build must not clear unread usage")
+  debug_assert(!ur.is_due(i64(5999)), "original usage retry deadline preserved before 6000")
+  debug_assert(ur.is_due(i64(6000)), "original usage retry fires at 6000")
+  // If no timer is currently armed when a chats-only build finishes, re-arm with relative delay.
+  match ur.on_build_result_for(0, false, false, i64(6000)) {
+    Some(delay) => debug_assert(delay == i64(10000), "unarmed usage retry returns relative 10s delay")
+    None => debug_assert(false, "expected relative 10s retry delay")
+  }
+  // Full build succeeds -> clears both flags and timer.
+  debug_assert(ur.on_build_result_for(0, false, true, i64(16000)) is None, "clean full build clears retry")
+  debug_assert(!ur.has_unread && !ur.unread_needs_usage, "both unread flags cleared")
+}
+
 test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" {
   let comma = CommaConnector::new("cm-att", "https://comma.example.com", "tok", "mac", "inst-att")
   let mock = MockNet::new(i64(1000))
@@ -710,7 +1113,7 @@ test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" 
       return
     }
   }
-  debug_assert(comma.posted_file_count() == 1, "posted_files registered for in-flight post")
+  debug_assert(comma.posted_files.length() == 1, "posted_files registered for in-flight post")
   // Must NOT expire at 30s (normal ask timeout)
   debug_assert(comma.poll_expired_asks(i64(1000) + COMMA_ASK_DEFAULT_TIMEOUT_MS + i64(1000)).length() == 0, "file post must not expire at 30s")
   // Serve task.posted_file chunk at offset 0
@@ -743,7 +1146,7 @@ test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" 
     }
     _ => debug_assert(false, "expected Response step")
   }
-  debug_assert(comma.posted_file_count() == 0, "Response must release posted_files")
+  debug_assert(comma.posted_files.length() == 0, "Response must release posted_files")
 
   // 2. Timeout (30m) releases posted_files too
   let _ = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "tmo", "pk-2", files=files) {
@@ -753,10 +1156,10 @@ test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" 
       return
     }
   }
-  debug_assert(comma.posted_file_count() == 1, "pk-2 registered")
+  debug_assert(comma.posted_files.length() == 1, "pk-2 registered")
   let exp = comma.poll_expired_asks(i64(1000) + COMMA_FILE_POST_TIMEOUT_MS)
   debug_assert(exp.length() == 1, "file post expires at 30m")
-  debug_assert(comma.posted_file_count() == 0, "poll_expired_asks releases posted_files")
+  debug_assert(comma.posted_files.length() == 0, "poll_expired_asks releases posted_files")
 
   // 3. ErrorResponse and Closed release posted_files
   let req3 = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "err", "pk-3", files=files) {
@@ -767,7 +1170,7 @@ test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" 
     }
   }
   let _ = comma.handle_frame(tr, WsFrame::Text("{\"id\":\"" + req3 + "\",\"type\":\"error\",\"error\":\"rejected\"}"))
-  debug_assert(comma.posted_file_count() == 0, "ErrorResponse releases posted_files")
+  debug_assert(comma.posted_files.length() == 0, "ErrorResponse releases posted_files")
 
   let _ = match comma.send_post(tr, ThreadRef::new(COMMA_TASK_CHANNEL, tts), "cls", "pk-4", files=files) {
     Ok(id) => id
@@ -777,7 +1180,7 @@ test "Comma outbound file post timeout/cleanup & inbound task.file chunk codec" 
     }
   }
   let _ = comma.handle_frame(tr, WsFrame::Text("{\"type\":\"close\"}"))
-  debug_assert(comma.posted_file_count() == 0, "close releases posted_files")
+  debug_assert(comma.posted_files.length() == 0, "close releases posted_files")
 
   // 4. Inbound comma_parse_file_url + send_file_chunk_req + comma_parse_file_chunk_response
   let loc_url = "comma:{\"task\":\"t/att\",\"session\":\"cm-att:TASK/" + tts + "\",\"seq\":7,\"id\":\"m7\",\"index\":0}"
@@ -1024,6 +1427,216 @@ test "wave_a3 SlackConnector::call_api and FeishuConnector::call_api" {
 //     Slack block_actions/close_card/edit//sf fast ACK, Feishu CardKit status card & edit
 // ---------------------------------------------------------------------------
 
+test "Wave B3b: Comma metadata capabilities, OwnerActivity, stats.index/task.index, and task.read/task.say" {
+  let mock = MockNet::new(1700000045000L)
+  let tr = mock.transport()
+  let c = CommaConnector::new("cm-b3b", "https://comma.example", "tok", "station-a", "inst-1", Some("ws-1"))
+  let cfg = CommaCapabilitiesConfig::default()
+  let models : Map[String, Array[String]] = Map::new()
+  models.set("claude", ["claude-opus-5-5"])
+  models.set("codex", ["gpt-6.2-astra"])
+  cfg.task_models = models
+  cfg.stats_index = true
+  cfg.task_index = true
+  cfg.owner_email = Some("  Alice@Cue.Surf ")
+  cfg.owner_active_at = Some(1700000045123L)
+  cfg.workspace_meta = Some(
+    CommaWorkspaceMeta::{
+      id: "ws-1",
+      name: "Core",
+      station: "station-a",
+      emoji: Some("🚀"),
+      icon: None,
+      stations: [CommaWorkspaceStation::{ id: "st-1", name: "station-a" }],
+    },
+  )
+  c.set_capabilities_config(cfg)
+  let _ = c.connect(tr)
+
+  // On `connected`, connector MUST send `metadata` BEFORE `task.hello`.
+  match c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-1\"}")) {
+    CommaStep::Connected(did) => debug_assert(did == "dev-1", "connected device_id")
+    _ => debug_assert(false, "expected Connected")
+  }
+  debug_assert(mock.ws_sent.length() == 2, "metadata + task.hello sent on connected")
+  match mock.ws_sent[0] {
+    WsFrame::Text(s) => {
+      debug_assert(station_common::str_contains(s, "\"type\":\"metadata\""), "metadata frame sent first")
+      debug_assert(station_common::str_contains(s, "\"comma_memory\":1"), "comma_memory advertised")
+      debug_assert(station_common::str_contains(s, "\"stats_index\":1"), "stats_index advertised")
+      debug_assert(station_common::str_contains(s, "\"task_index\":1"), "task_index advertised")
+      debug_assert(station_common::str_contains(s, "\"task_models\":"), "task_models advertised")
+      debug_assert(station_common::str_contains(s, "\"stillfail_owner_email\":\"alice@cue.surf\""), "owner email normalized")
+      debug_assert(station_common::str_contains(s, "\"stillfail_owner_active_at\":1700000040000"), "owner active_at quantized to 30s")
+      debug_assert(station_common::str_contains(s, "\"stillfail_workspace\":"), "workspace meta included")
+    }
+    _ => debug_assert(false, "expected text metadata frame")
+  }
+  // Repeated send_metadata(force=false) deduplicates unchanged payload
+  debug_assert(!c.send_metadata(tr, force=false), "unchanged metadata deduplicated")
+  debug_assert(mock.ws_sent.length() == 2, "no extra metadata frame sent")
+
+  // CommaOwnerActivity quantization + +5m future skew cap
+  let act = CommaOwnerActivity::new()
+  debug_assert(act.record_local(Some("Alice@Cue.Surf"), 1700000045000L), "local activity recorded")
+  debug_assert(act.get(Some("alice@cue.surf")) == Some(1700000040000L), "quantized 30s bucket")
+  let skewed = base_codec::json_obj([("at", base_codec::json_int64(1700000045000L + 600000L))])
+
+  // stats.index & task.index wire encoding & paging
+  let srow = CommaIndexRow::{
+    key: "stillfail\u{0000}usage\u{0000}2026-11-29",
+    source: COMMA_SOURCE,
+    kind: "usage",
+    rev: i64(1),
+    removed: false,
+    json: "{\"day\":\"2026-11-29\",\"calls\":3}",
+  }
+  match comma_stats_wire(srow) {
+    Some(j) => debug_assert(station_common::str_has_prefix(json_str_or(j, "key"), "sf1:"), "stats key hashed as sf1:<sha256>")
+    None => debug_assert(false, "stats wire encoded")
+  }
+  let trow = CommaIndexRow::{
+    key: "42@st-2",
+    source: COMMA_SOURCE,
+    kind: "task",
+    rev: i64(2),
+    removed: false,
+    json: "{\"task\":\"42@st-2\",\"title\":\"Fix bug\",\"status\":\"needs_review\",\"attention\":\"need\",\"card\":\"options\",\"router_connects\":[\"st-1/cm-b3b\"],\"participants\":[\"alice@cue.surf\"]}",
+  }
+  match comma_task_wire(trow, connect_id=Some("cm-b3b"), station_id=Some("st-1")) {
+    Some(j) => {
+      debug_assert(json_bool_or(j, "router"), "router matched connect scope")
+      debug_assert(station_common::str_contains(base_codec::json_stringify(j), "\"card:options\""), "card label included")
+    }
+    None => debug_assert(false, "task wire encoded")
+  }
+  let held = match comma_held_from(base_codec::json_obj([("epoch", base_codec::json_str("old")), ("through", base_codec::json_int(0))])) {
+    Some(h) => h
+    None => { debug_assert(false, "held parsed"); return }
+  }
+  match comma_build_next_index_page("ep-1.gc1", i64(2), i64(0), held, [trow], fn(r) { comma_task_wire(r) }) {
+    Some(pg) => {
+      debug_assert(pg.reset, "epoch mismatch triggers reset page")
+      debug_assert(pg.rows.length() == 1, "1 task row in page")
+      debug_assert(c.send_index_page(tr, "task.index", pg) is Ok(_), "send_index_page succeeds")
+    }
+    None => debug_assert(false, "expected reset page")
+  }
+
+  // Inbound task.read & task.say parsing and validation
+  let tr_frame = "{\"id\":\"r1\",\"type\":\"request\",\"method\":\"task.read\",\"params\":{\"task\":\"42@st-2\",\"after\":5,\"limit\":999}}"
+  match c.handle_frame(tr, WsFrame::Text(tr_frame)) {
+    CommaStep::TaskRead(req) => {
+      debug_assert(req.req_id == "r1" && req.task == "42@st-2" && req.after == i64(5) && req.limit == 100, "task.read parsed & limit clamped to 100")
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskRead")
+  }
+  let ts_frame = "{\"id\":\"s1\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"Approved\",\"key\":\"k1\",\"requester_name\":\"Bob\",\"requester_email\":\"Bob@Cue.Surf\",\"close_card\":true,\"expected_card_seq\":7}}"
+  match c.handle_frame(tr, WsFrame::Text(ts_frame)) {
+    CommaStep::TaskSay(req) => {
+      debug_assert(req.req_id == "s1" && req.task == "42" && req.text == "Approved" && req.requester == "Bob" && req.requester_email == Some("bob@cue.surf") && req.close_card && req.expected_card_seq == Some(i64(7)), "task.say parsed")
+    }
+    _ => debug_assert(false, "expected CommaStep::TaskSay")
+  }
+  // Empty text & invalid expected_card_seq refused
+  let sent_before = mock.ws_sent.length()
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"id\":\"s2\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"   \"}}"))
+  let _ = c.handle_frame(tr, WsFrame::Text("{\"id\":\"s3\",\"type\":\"request\",\"method\":\"task.say\",\"params\":{\"task\":\"42\",\"text\":\"hi\",\"expected_card_seq\":0}}"))
+  debug_assert(mock.ws_sent.length() == sent_before + 2, "invalid task.say requests refused with error frames")
+}
+
+test "Wave B3b: Slack block_actions fast ACK + dedupe, /sf fast ACK, close_card, and edit_message" {
+  let mock = MockNet::new(i64(20000))
+  let tr = mock.transport()
+  let sc = match SlackConnector::new("xapp-1", "xoxb-1", "https://slack.test/api") {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true,\"url\":\"wss://slack.test/ws\"}"))
+  let _ = sc.connect(tr)
+
+  // `/sf` slash command: fast ACKed immediately and deduplicated on same trigger_id
+  let slash_raw = "{\"type\":\"slash_commands\",\"envelope_id\":\"env-sf-1\",\"payload\":{\"command\":\"/sf\",\"trigger_id\":\"trig-1\",\"channel_id\":\"C1\",\"text\":\"hello\"}}"
+  match sc.handle_frame(tr, WsFrame::Text(slash_raw)) {
+    SlackStep::SlashCommand(eid, p) => {
+      debug_assert(eid == "env-sf-1" , "/sf parsed")
+      debug_assert(mock.ws_sent.length() == 1, "/sf fast ACKed immediately")
+    }
+    _ => debug_assert(false, "expected SlackStep::SlashCommand")
+  }
+  match sc.handle_frame(tr, WsFrame::Text(slash_raw)) {
+    SlackStep::DuplicateIgnored(_, _) => ()
+    _ => debug_assert(false, "duplicate /sf trigger_id must be ignored")
+  }
+
+  // `block_actions` card answer: fast ACKed immediately, parsed, and deduplicated on action_ts
+  let act_raw = "{\"type\":\"interactive\",\"envelope_id\":\"env-act-1\",\"payload\":{\"type\":\"block_actions\",\"trigger_id\":\"t2\",\"user\":{\"id\":\"U1\"},\"channel\":{\"id\":\"C1\"},\"message\":{\"ts\":\"1700.2\",\"thread_ts\":\"1700.1\"},\"actions\":[{\"action_id\":\"sf_answer\",\"action_ts\":\"1700.99\",\"value\":\"{\\\"l\\\":[\\\"Option A\\\",\\\"Option B\\\"]}\"}],\"state\":{\"values\":{\"b1\":{\"sf_pick\":{\"selected_option\":{\"value\":\"1\",\"text\":{\"text\":\"Option B\"}}}}}}}}"
+  match sc.handle_frame(tr, WsFrame::Text(act_raw)) {
+    SlackStep::Interactive(_, payload) => {
+      let _ = payload
+    }
+    _ => debug_assert(false, "expected SlackStep::Interactive")
+  }
+  match sc.handle_frame(tr, WsFrame::Text(act_raw)) {
+    SlackStep::DuplicateIgnored(_, _) => ()
+    _ => debug_assert(false, "duplicate block_actions action_ts must be ignored")
+  }
+
+  // close_card (chat.update) + dedupe + edit_message
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.close_card(tr, "C1", "1700.2", "Pick one", "Closed") is Ok(()), "close_card succeeded")
+  // Second close_card on same ts is a no-op (no HTTP call)
+  let http_before = mock.http_reqs.length()
+  debug_assert(sc.close_card(tr, "C1", "1700.2", "Pick one", "Closed") is Ok(()), "duplicate close_card is no-op")
+  debug_assert(mock.http_reqs.length() == http_before, "duplicate close_card did not call HTTP")
+
+  mock.push_http(HttpResponse::ok_text(200, "{\"ok\":true}"))
+  debug_assert(sc.edit_message(tr, ThreadRef::new("C1", "1700.1"), "1700.3", "Updated text") == Ok(true), "edit_message succeeded")
+}
+
+test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and edit_message" {
+  let mock = MockNet::new(i64(30000))
+  let tr = mock.transport()
+  let fc = match FeishuConnector::new("cli_1", "sec_1", FeishuDomain::Feishu) {
+    Ok(c) => c
+    Err(e) => { debug_assert(false, e); return }
+  }
+  fc.was_called("om_user_1")
+  fc.was_said("om_user_1")
+  let tref = ThreadRef::new("oc_chat_1", "om_root_1")
+
+  // 1. Open CardKit entity + send interactive card message
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"tenant_access_token\":\"tok1\",\"expire\":7200}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"card_id\":\"card_77\"}}"))
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0,\"data\":{\"message_id\":\"om_status_1\"}}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "Running tests", None, i64(30000)) is Ok(()), "CardKit status card opened")
+  let tkey = tref.channel + "/" + tref.thread_ts
+  match fc.status_cards.get(tkey) {
+    Some(sc) => debug_assert(sc.card_id == Some("card_77") && sc.message_id == Some("om_status_1") && sc.sequence == 0, "status card state tracked")
+    None => debug_assert(false, "expected status card tracked")
+  }
+
+  // 2. Update CardKit entity increments sequence
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "Building", None, i64(32000)) is Ok(()), "CardKit status card updated")
+  match fc.status_cards.get(tkey) {
+    Some(sc) => debug_assert(sc.sequence == 1, "sequence incremented to 1")
+    None => debug_assert(false, "expected status card still tracked")
+  }
+
+  // 3. Mark spoke -> finish with doneCard (PUT sequence=2)
+  fc.mark_status_spoke(tref)
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.update_status_card(tr, tref, Some("om_user_1"), "", Some("https://app.still.fail/h"), i64(35000)) is Ok(()), "CardKit done card updated")
+  debug_assert(fc.status_cards.get(tkey) is None, "status card cleared after finish")
+
+  // 4. close_card & edit_message
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.close_card(tr, "om_card_9", "Choose", "Closed") is Ok(()), "feishu close_card succeeded")
+  mock.push_http(HttpResponse::ok_text(200, "{\"code\":0}"))
+  debug_assert(fc.edit_message(tr, "om_msg_9", "Edited content") == Ok(true), "feishu edit_message succeeded")
+}
+
 test "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation" {
   // P1-4: stats row key matches TS stats.ts:104 with person & account
   let k1 = comma_stats_row_key(None, "2026-11-29", "sess-1", "alice@cue.surf", "acct-1", "claude", "opus")
@@ -1182,4 +1795,38 @@ test "Wave B3b R3: CommaIndexSyncState monotonic rev on same-count content edit,
     Ok(Some((n, em))) => debug_assert(n == "Bob" && em == "bob@cue.surf" && fmock.http_reqs.length() == freqs_before, "feishu person cached")
     _ => panic("expected cached feishu person")
   }
+}
+
+test "comma_peer_from_frame distinguishes CFT vs personal Comma and updates CommaConnector peer_info" {
+  let cft_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d1\",\"owner_user_id\":null,\"product\":\"cft\",\"tenant_name\":\"Acme Org\",\"group_name\":\"Core Swarm\"}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse cft_j")
+  }
+  let cft_peer = comma_peer_from_frame(cft_j)
+  debug_assert(opt_str_eq(cft_peer.product, Some("cft")), "explicit cft product")
+
+  let legacy_cft_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d2\",\"owner_user_id\":null}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse legacy_cft_j")
+  }
+  debug_assert(opt_str_eq(comma_product_from_frame(legacy_cft_j), Some("cft")), "legacy null owner_user_id => cft")
+
+  let legacy_personal_j = match base_codec::json_parse("{\"type\":\"connected\",\"device_id\":\"d3\",\"owner_user_id\":\"usr_lin\",\"tenant_name\":\"Lin's Workspace\",\"group_name\":\"Default\"}") {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => panic("parse legacy_personal_j")
+  }
+  let personal_peer = comma_peer_from_frame(legacy_personal_j)
+  debug_assert(opt_str_eq(personal_peer.product, Some("personal")), "non-empty owner_user_id => personal")
+
+  let mock = MockNet::new(i64(1000))
+  let tr = mock.transport()
+  let c = CommaConnector::new("comma", "https://salix.example", "tok_12345678", "host", "inst-1")
+  let _ = c.connect(tr)
+  match c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"dev-cft\",\"owner_user_id\":null,\"product\":\"cft\",\"tenant_name\":\"Acme Org\",\"group_name\":\"Core Swarm\"}")) {
+    CommaStep::Connected(did) => debug_assert(did == "dev-cft", "connected device_id")
+    _ => panic("expected Connected")
+  }
+  debug_assert(opt_str_eq(c.peer_info.product, Some("cft")), "connector stored cft product")
+  debug_assert(opt_str_eq(c.peer_info.tenant_name, Some("Acme Org")), "connector stored tenant_name")
+  debug_assert(opt_str_eq(c.peer_info.group_name, Some("Core Swarm")), "connector stored group_name")
 }

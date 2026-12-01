@@ -65,9 +65,9 @@ Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/
 - `packages/station_ops`: `config.json` reload and `handoff-error`; files, paths and places; held lock; build-time generated `i18n` catalog (`scripts/gen-i18n.mjs`); version, log and log-export scrubbing; launcher control channel state machine; health/forewarn/pressure/awake/own/previous/restart; platform helpers; loopback `/healthz` + `/admin` redirect; native `shell-path` / `places`.
 - `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed`, native SQLite `selftest`.
 - `packages/station_rules_bridge`: native `libcrux` adapters for `lock::Crypto` and `vault::Crypto` (Ed25519, WebAuthn DER P-256, `rig-form`), and a lossless WTF-8↔UTF-16 `form::Json`↔`js_json::JValue` bridge over `pion/rules/packages/*`.
-- `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, `transport` (uses `race: true`), bounded `presence` WS, `log_keep`, `lock_bodies`, `notify`, `signed`, `vault_lock`, `joinWorkspace`.
+- `packages/station_cloud`: cloud control-plane client: `key`, `state`, `provider`, bounded `presence` WS, `log_keep`, `lock_bodies`, `signed`, `vault_lock`, `joinWorkspace`.
 - `packages/mesh_wire`, `packages/mesh_door`, `packages/mesh_accept`: isolated mesh base (no station-domain imports, enforced by `scripts/mesh-base.ts`): length-framed stream wire codecs, Unix `front.sock` / direct iroh door protocol, stream acceptance.
-- `packages/station_mesh`: station mesh runtime: `alpns`, `bus`, `enrollment_scope`, `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
+- `packages/station_mesh`: station mesh runtime: `alpns`, `enrollment_scope`, `lan` UDP discovery, `peer`, `peer_http`, `relays` (Ed25519 interop), `serve`, `sync`, `ways`.
 - `packages/station_jobs`: background `jobs`; remote station tasks, mirrors and file chunks (`remote`); directory walk and mirror sync (`walk`); machine load and pressure (`load`); memory/disk upkeep (`memory`, `upkeep`); portable `station_sys` process-group stop/cont, `readlink`/`realpath`, CSPRNG.
 
 ### Station domains
@@ -88,7 +88,7 @@ Cross-platform C11 system primitives plus a Pion wrapper (`packages/station_sys/
 - `packages/station_replica`: chat replica backup/restore (`SFB1` binary framing, rendezvous placement, lazy transcript streaming), station-to-station `move` handover, workspace `share` (memory/skills/presets 3-way merge via `pion/station/packages/memory`).
 - `packages/station_devices`: interactive CLI `logins` VT100 flow, member `terminals` (`native/runner --pty` adoption, exclusive driver), `adb` device door/tunneling, AirPlay / Android TV `devices` pairing and control.
 - `packages/station_sessions`: session hub, turn actor state machine (`all_done`/`need_human`/`waiting`, FIFO steer queue), answer cards, archival/cold storage, local/peer attachments, workspace orchestration.
-- `packages/station_api`: station HTTP/SSE API routes: `admin`, `events`, `overview`, `routes`, `search`, `usage`, `resources`, `projects` (CRDT merge), `runtime_compat` (core floor, runtime filtering).
+- `packages/station_api`: station HTTP/SSE API routes: `admin`, `events`, `overview`, `routes`, `search`, `projects` (CRDT merge), `runtime_compat` (core floor, runtime filtering).
 - `packages/station_browser`: per-chat Chrome/Farview launcher, CDP client, WebSocket proxy, full `tldts@7.5.4` PSL and `url_policy`, origin-locked vault sign-in autofill, WebAuthn gate isolation.
 - `packages/station_drivers`: the 11 coding-agent runtime drivers, `instructions`, `migrations`, `providers`, `accounts` with workspace profile isolation, `runner` adoption. Production wiring must inject an OS CSPRNG `next_uuid` through `OpenOptions::new`.
 - `packages/station_screens`: remote screen streaming/control (`screens`: helper/simulator/tab/display frames and input) and streaming station `drive` (range reads, chunked uploads, ZIP/ZIP64 export, conflict-safe placement). Production wiring must supply a real `pread`/`pwrite`/`fsync` `DriveFs` adapter that passes the byte-count probes: `read <= len`, `.part` reads = 0, sync before rename.
@@ -161,7 +161,7 @@ Production OS adapter layer and transport-independent full-station business core
   - `DomainHandlers.remote`: `station_list`, `station_task`, `station_file`, `station_use`, `peer_forward`, `workspace_limit`.
   - `DomainHandlers.system`: `station_version`, `login`, `relays`, `archive_policy`, `station_move`, `station_retire`, `feedback_send`, `feedback_reply`.
   - `DomainHandlers.vault`: the 8 `secret_*` tools.
-  - Domain handlers route through `McpServer::handle` with non-blocking `DeferredMcpCapture`/`McpPendingTable` + `HandlerAction::Defer`. Sub-actions not yet ported return an error, never a fake success.
+  - Domain handlers route through `McpServer::handle_or_defer` with non-blocking `DeferredMcpCapture`/`McpPendingTable` + `HandlerAction::Defer`. Sub-actions not yet ported return an error, never a fake success.
 - `packages/station_whole/src/whole_api.pion`: peer-authenticated `AdminApi` gateway.
   - Rejects `Unknown` and unauthorized peers; computes `viewer.home` on the server; applies the `OLDEST_CORE` floor on every route.
   - Workspace-scoped SQLite `status`/`chats`/`projects`/SQL-bounded `search`/`jobs`/`overview` (workspace-scoped Drive roots); `"thread"` SSE events on `POST /threads/:id/messages`.

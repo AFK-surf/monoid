@@ -1,6 +1,4 @@
-// Workspace connects registry: secret fingerprinting, bot identities,
-// cross-station thread routing, `chat_leave` semantics, `shared/station-busy.ts`
-// aligned allowlist load balancing, and deterministic virtual-clock name cache.
+// Workspace connects helpers: secret fingerprinting, bot identities, and `chat_leave` state.
 
 import "crypto"
 
@@ -53,17 +51,6 @@ pub fn ConnectWorkspace::new(here_station : String) -> ConnectWorkspace {
 
 fn route_key(connect_id : String, channel : String, thread_ts : String) -> String {
   connect_id + "\n" + channel + "\n" + thread_ts
-}
-
-/// Marks a thread as left (`chat_leave`): non-addressed messages will not wake
-/// the session until a future message explicitly addresses/mentions the bot.
-pub fn ConnectWorkspace::leave_thread(
-  self : ConnectWorkspace,
-  connect_id : String,
-  channel : String,
-  thread_ts : String,
-) -> Unit {
-  self.left_threads.set(route_key(connect_id, channel, thread_ts), true)
 }
 
 /// Evaluates whether an inbound message should be delivered to a thread that

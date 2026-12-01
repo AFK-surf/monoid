@@ -21,24 +21,8 @@ pub let MAX_BACKOFF_MS : Int64 = 60000.to_int64()
 // String / byte utilities (pure Pion, zero external regex dependency)
 // ---------------------------------------------------------------------------
 
-pub fn bytes_to_string(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
-
 pub fn str_slice(s : String, start : Int, end : Int) -> String {
-  let raw = s.to_bytes()
-  let n = raw.length()
-  let a = if start < 0 { 0 } else if start > n { n } else { start }
-  let b = if end < a { a } else if end > n { n } else { end }
-  let sb = StringBuilder::new()
-  for i in a..<b {
-    sb.write_byte(raw[i])
-  }
-  sb.to_string()
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
 }
 
 pub fn str_index_of(s : String, needle : String, from : Int = 0) -> Int {
@@ -89,7 +73,7 @@ pub fn str_replace_all(s : String, needle : String, replacement : String) -> Str
 }
 
 pub fn is_ascii_ws(b : Int) -> Bool {
-  b == 32 || b == 9 || b == 10 || b == 13
+  b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
 }
 
 pub fn str_trim_end(s : String) -> String {
@@ -171,11 +155,8 @@ pub fn header_get(headers : Array[(String, String)], name : String) -> Option[St
   None
 }
 
-pub fn json_str_field(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+pub fn json_str_or(j : base_codec::Json, key : String) -> String {
+  station_common::json_str_field(j, key).unwrap_or("")
 }
 
 /// Strictly parses a non-negative JS safe integer (`0 <= n <= 2^53 - 1`),
@@ -218,28 +199,8 @@ pub fn json_safe_count_field(j : base_codec::Json, key : String) -> Option[Int64
   }
 }
 
-pub fn json_bool_field(j : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-}
-
-fn is_lower_hex(b : Int) -> Bool {
-  (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-}
-
-pub fn is_all_lower_hex(s : String, exact_len : Int) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() != exact_len {
-    return false
-  }
-  for i in 0..<raw.length() {
-    if !is_lower_hex(raw[i].to_int() & 0xFF) {
-      return false
-    }
-  }
-  true
+pub fn json_bool_or(j : base_codec::Json, key : String) -> Bool {
+  station_common::json_bool_field(j, key).unwrap_or(false)
 }
 
 // ---------------------------------------------------------------------------
@@ -488,16 +449,6 @@ pub fn InboundDedupe::remember(self : InboundDedupe, key : String, now_ms : Int6
       }
     }
   }
-}
-
-/// Returns `true` if `key` was NOT seen within `ttl_ms` (and records it under a
-/// fresh generation); returns `false` if it is a duplicate.
-pub fn InboundDedupe::accept(self : InboundDedupe, key : String, now_ms : Int64) -> Bool {
-  if self.is_duplicate(key, now_ms) {
-    return false
-  }
-  self.remember(key, now_ms)
-  true
 }
 
 // ---------------------------------------------------------------------------

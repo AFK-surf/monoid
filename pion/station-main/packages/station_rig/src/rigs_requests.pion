@@ -19,15 +19,6 @@ pub enum RequestStatus {
   Ended
 }
 
-pub fn request_status_str(s : RequestStatus) -> String {
-  match s {
-    RequestStatus::Pending => "pending"
-    RequestStatus::Granted => "granted"
-    RequestStatus::Denied => "denied"
-    RequestStatus::Ended => "ended"
-  }
-}
-
 pub struct RigTarget {
   pub id : String
   pub name : String
@@ -256,77 +247,6 @@ pub fn RigRequests::ask(
   Ok(r)
 }
 
-///| Owner decides a pending request: `Some(signed)` grants and delivers; `None` denies.
-///| Returns `None` on success or `Some(refusal_reason)`.
-pub fn RigRequests::decide(
-  self : RigRequests,
-  sub : String,
-  id : String,
-  workspace : String,
-  signed : Option[form::Json],
-  chain : Option[Array[form::Json]],
-) -> Option[String] {
-  let r = match self.get(id) {
-    Some(req) => if req.ws == workspace { req } else { return Some("no such request") }
-    None => return Some("no such request")
-  }
-  if r.owner != sub {
-    return Some("only the rig's owner decides who uses it")
-  }
-  match r.status {
-    RequestStatus::Pending => ()
-    _ => return Some("the request is " + request_status_str(r.status) + " already")
-  }
-  let signed_val = match signed {
-    None | Some(form::Json::Null) => {
-      self.settle(r, RequestStatus::Denied, true)
-      return None
-    }
-    Some(sv) => sv
-  }
-  if (self.deps.session_archived)(r.session) {
-    return Some("the chat is archived")
-  }
-  let chain_json = match chain {
-    Some(xs) => form::Json::Arr(xs)
-    None => form::Json::Null
-  }
-  let env_len = form::json_stringify(form::Json::Arr([signed_val, chain_json])).length()
-  if env_len > rig_request_signed_max {
-    return Some("not a rig's grant")
-  }
-  let s = match parse_signed_grant(signed_val) {
-    Some(parsed) => parsed
-    None => return Some("not a rig's grant")
-  }
-  let b = s.body
-  if b.sub != sub
-  || b.ws != r.ws
-  || b.rig != r.rig
-  || b.station != (self.deps.self_station)()
-  || b.session != r.session
-  || b.chat != r.chat
-  || b.request != r.id
-  || b.title != r.title
-  || b.by != r.by
-  || !station_common::opt_str_eq(b.device, r.device) {
-    return Some("signed for something else than this request")
-  }
-  if b.exp > latest(b.at, b.timeout) {
-    return Some("signed for longer than its timeout")
-  }
-  if b.exp <= self.secs() {
-    return Some("the grant has expired")
-  }
-  r.signed = Some(s)
-  r.signed_json = Some(signed_val)
-  r.chain = chain
-  r.delivered = false
-  r.status = RequestStatus::Granted
-  self.deliver(r.id)
-  None
-}
-
 ///| Deliver a granted request to its rig.
 pub fn RigRequests::deliver(self : RigRequests, id : String) -> Unit {
   let r = match self.get(id) {
@@ -389,47 +309,6 @@ pub fn RigRequests::deliver(self : RigRequests, id : String) -> Unit {
       }
     }
   }
-}
-
-///| Owner revokes a granted request (signed) or denies a pending one (no signature needed).
-pub fn RigRequests::revoke(
-  self : RigRequests,
-  sub : String,
-  id : String,
-  workspace : String,
-  signed : Option[form::Json],
-  chain : Option[Array[form::Json]],
-) -> Option[String] {
-  let r = match self.get(id) {
-    Some(req) => if req.ws == workspace { req } else { return Some("no such request") }
-    None => return Some("no such request")
-  }
-  if r.owner != sub {
-    return Some("only the rig's owner takes a grant of it back")
-  }
-  match r.status {
-    RequestStatus::Pending => {
-      r.why = Some("所有者已拒绝")
-      self.settle(r, RequestStatus::Denied, true)
-      return None
-    }
-    RequestStatus::Granted => ()
-    _ => return Some("the request is " + request_status_str(r.status) + " already")
-  }
-  let signed_val = match signed {
-    Some(sv) => sv
-    None => return Some("not a rig's revoke")
-  }
-  let s = match parse_signed_revoke(signed_val) {
-    Some(parsed) => parsed
-    None => return Some("not a rig's revoke")
-  }
-  let b = s.body
-  if b.sub != sub || b.ws != r.ws || b.rig != r.rig || b.request != r.id {
-    return Some("signed for something else than this grant")
-  }
-  self.end_req(r, "所有者已收回", false, true, Some((s, signed_val, chain)))
-  None
 }
 
 ///| Chat hands back its grant(s) or pending request(s).

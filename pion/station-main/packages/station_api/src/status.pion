@@ -4,6 +4,7 @@
 //   GET /healthz            -> 200 "ok\n"
 
 import "base_codec"
+import "station_common"
 import "http1"
 import "station_http"
 
@@ -71,7 +72,7 @@ pub struct LocalStatus {
 }
 
 fn push_unique_str(arr : Array[String], jval : String) -> Unit {
-  if !contains_str(arr, jval) {
+  if !station_common::str_array_contains(arr, jval) {
     arr.push(jval)
   }
 }
@@ -112,7 +113,7 @@ pub fn status_of(input : StatusInput) -> LocalStatus {
   let mut wi = 0
   while wi < input.processes.length() {
     let (k, st) = input.processes[wi]
-    if st == "warm" && !contains_str(busy_keys, k) {
+    if st == "warm" && !station_common::str_array_contains(busy_keys, k) {
       push_unique_str(warm_keys, k)
     }
     wi = wi + 1
@@ -121,7 +122,7 @@ pub fn status_of(input : StatusInput) -> LocalStatus {
   let filtered_waiting : Array[WaitingSessionInfo] = []
   let mut wj = 0
   while wj < input.waiting.length() {
-    if !contains_str(busy_keys, input.waiting[wj].key) {
+    if !station_common::str_array_contains(busy_keys, input.waiting[wj].key) {
       filtered_waiting.push(input.waiting[wj])
     }
     wj = wj + 1
