@@ -1752,6 +1752,41 @@ test "Wave 4 R2 P0-1: Cursor, Devin, Kiro prespawn use plan_*_rules_folder (writ
   }
   let kplan = station_drivers::plan_kiro_steering_folder("/homes/p1", "chat:c-kiro", "SYS_INSTR", Some("/ws/skills"), "/")
   r8_assert(written.get(kplan.rule_file_path) is Some(_), "kiro writes steering/stillfail.md")
+  match run_pre(station_drivers::RuntimeKind::Claude, "chat:c-cl") {
+    Ok(_) => ()
+    Err(e) => panic("claude prespawn failed: " + e)
+  }
+  let cl_inst = station_drivers::claude_instructions_file_path("/homes/p1", "chat:c-cl", "/")
+  match written.get(cl_inst) {
+    Some(txt) => r8_assert(txt == "SYS_INSTR", "claude writes per-session instructions file")
+    None => panic("missing claude instructions file")
+  }
+  let empty_written : Map[String, String] = Map::new()
+  match prepare_runtime_prespawn_files_with(
+    station_drivers::RuntimeKind::Claude,
+    prof,
+    "chat:c-cl-empty",
+    None,
+    "",
+    None,
+    dummy_spec(station_drivers::RuntimeKind::Claude),
+    "/",
+    fn(_p : String) -> Bool { true },
+    fn(_p : String) -> Bool { true },
+    fn(_h : String, _r : String) -> Bool { true },
+    fn(_p : String) -> Bool { false },
+    fn(p : String, b : Bytes) -> Bool {
+      empty_written.set(p, b.to_string())
+      true
+    },
+    fn(_p : String) -> Bool { true },
+    fn(_s : String, _d : String) -> Bool { true },
+    fn(_w : String) -> Unit { () },
+  ) {
+    Ok(_) => ()
+    Err(e) => panic("claude empty instructions prespawn failed: " + e)
+  }
+  r8_assert(empty_written.length() == 0, "claude empty instructions writes no file")
   r8_assert(stat_raw_has_type(Some("file|42|1000"), "file"), "stat_raw_has_type accepts pipe file format")
   r8_assert(stat_raw_has_type(Some("dir|0|1000"), "dir"), "stat_raw_has_type accepts pipe dir format")
   r8_assert(stat_raw_has_type(Some("{\"type\":\"file\"}"), "file"), "stat_raw_has_type accepts json format")

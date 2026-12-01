@@ -281,12 +281,7 @@ fn handle_device_tunnel(
 }
 
 fn str_in_arr(arr : Array[String], target : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == target {
-      return true
-    }
-  }
-  false
+  station_common::str_array_contains(arr, target)
 }
 
 fn req_header_ci(headers : Array[http1::Header], name : String) -> Option[String] {

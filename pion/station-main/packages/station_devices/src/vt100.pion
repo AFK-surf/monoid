@@ -68,13 +68,7 @@ fn byte_to_str(b : Int) -> String {
 }
 
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < b.length() {
-    sb.write_byte(b[i])
-    i = i + 1
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn append_codepoint(buf : StringBuilder, cp_in : Int) -> Unit {

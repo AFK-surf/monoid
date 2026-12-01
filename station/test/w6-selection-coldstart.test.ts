@@ -555,6 +555,7 @@ test("dual-station MB vs Pion DI through real Retire (default & fallback preview
       ) =>
         new Retire({
           data,
+          store: { activeLocalSessions: () => [] },
           here: () => hereId,
           home: () => wsId,
           roster: () => [{ id: peerId, name: "peer" }],

@@ -36,7 +36,8 @@ import { collectWorktreeRegistrations, jsonlFilesSoon, packed, removeWorktreeReg
 import { agentHomes } from "./agent-home.ts";
 import { safeUrl } from "./clones.ts";
 import { roomOfSoon } from "./footprint.ts";
-import { noProfileHere, type Profile, type Runtime, runs, runtimeNamed, runtimeTitle } from "./config.ts";
+import { noProfileHere, type Profile, type Runtime, runtimeNamed, runtimeTitle } from "./config.ts";
+import { serves } from "./pool.ts";
 import { billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 import { migratePresetProjectsByRenames, parsePresetProjectsMeta } from "../api/routes/preset-projects.ts";
 import { ensureProjectRegistered } from "../projects/info.ts";
@@ -321,7 +322,9 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
         const there = all.find((p) => p.id === id);
         throw new Error(there ? tr(lang, "station.profile.notHere", { profile: there.name }) : `no ${runtime} profile ${id}`);
       }
-      if (model !== null && !runs(found, model)) throw new Error(tr(lang, "station.profile.modelOff", { profile: found.name, model }));
+      if (!serves(found, model)) {
+        throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: found.name, model }) : `profile "${found.name}" has all models disabled`);
+      }
       subset.push(found);
     }
     candidatePool = subset;
@@ -406,7 +409,7 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   const supportsUltrafast = wantsUltrafast && runtime === "codex" && (fixed
     ? account !== null && hub.accounts.supportsUltrafast(account, model)
     : hub.profilesIn(row.ws ?? null).some((p) => p.runtimes.includes("codex") && (!kept?.length || kept.includes(p.id))
-      && (model === null || runs(p, model)) && hub.accounts.supportsUltrafast(p, model)));
+      && serves(p, model) && hub.accounts.supportsUltrafast(p, model)));
   const speed = change.speed !== undefined ? change.speed : change.fast !== undefined || runtime !== row.runtime || (row.speed === "ultrafast" && !supportsUltrafast) ? null : row.speed ?? null;
   checkSpeed(runtime, speed, supportsUltrafast, lang);
   const movedRuntime = runtime !== row.runtime && typeof profile === "string";

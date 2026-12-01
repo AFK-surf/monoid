@@ -3,6 +3,7 @@
 // exiting, background_tools, what it is started with, and a session taken up by a next driver (with a snapshot, and
 // after a crash) with its turn's end told once and no live event twice.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -219,12 +220,14 @@ describe("the Claude Code driver", { concurrency: true }, () => {
 
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     const mcp = JSON.stringify({ mcpServers: { stillfail: { type: "http", url: o.mcpUrl, headers: { Authorization: "Bearer ${STILLFAIL_MCP_TOKEN}" } } } });
+    const expectedInstructionsFile = join(o.profile.home, "stillfail", `${createHash("sha256").update(o.key).digest("hex").slice(0, 16)}.md`);
     assert.deepEqual(started.argv, [
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       "--dangerously-skip-permissions", "--session-id", session.id(), "--model", "m1", "--effort", "high",
-      "--append-system-prompt", "be brief", "--mcp-config", mcp,
+      "--append-system-prompt-file", expectedInstructionsFile, "--mcp-config", mcp,
       "--disallowedTools", "ScheduleWakeup,CronCreate,CronDelete,CronList,RemoteTrigger", "--settings", started.argv.at(-1),
     ]);
+    assert.equal(readFileSync(expectedInstructionsFile, "utf8"), "be brief");
     // Claude Code's own that a chat agent here cannot use stays out of its context.
     const settings = JSON.parse(started.argv.at(-1));
     assert.equal(settings.disableClaudeAiConnectors, true);
@@ -285,11 +288,32 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     await session.prompt("say:hi");
     await until(ended(1));
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
-    assert.ok(!started.argv.includes("--append-system-prompt") && !started.argv.includes("--disallowedTools"));
+    assert.ok(!started.argv.includes("--append-system-prompt-file") && !started.argv.includes("--append-system-prompt") && !started.argv.includes("--disallowedTools"));
     const settings = JSON.parse(started.argv[started.argv.indexOf("--settings") + 1]);
     assert.deepEqual(Object.keys(settings), ["disableAllHooks", "hooks"]);
     assert.equal(settings.disableAllHooks, false);
     assert.deepEqual(settings.hooks, SILENT_SUBAGENTS);
+    await session.dispose();
+  });
+
+  test("multiline instructions go in a per-session file so argv never contains CR or LF", async () => {
+    const d = driver();
+    const instructions = 'line one\nline two\r\nline three\n"quoted" %PATH%';
+    const o = options({ instructions });
+    const { push, until } = listen();
+    const session = await d.open(o, push);
+    await session.prompt("say:ok");
+    await until(ended(1));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    const args = started.argv as string[];
+    const idx = args.indexOf("--append-system-prompt-file");
+    assert.ok(idx >= 0, "passes --append-system-prompt-file");
+    assert.ok(!args.includes("--append-system-prompt"), "does not pass inline --append-system-prompt");
+    const file = args[idx + 1]!;
+    const expected = join(o.profile.home, "stillfail", `${createHash("sha256").update(o.key).digest("hex").slice(0, 16)}.md`);
+    assert.equal(file, expected);
+    assert.equal(readFileSync(file, "utf8"), instructions);
+    for (const a of args) assert.ok(!/[\r\n]/.test(a), `argv must not contain CR/LF: ${JSON.stringify(a)}`);
     await session.dispose();
   });
 

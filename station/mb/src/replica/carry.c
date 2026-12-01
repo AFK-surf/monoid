@@ -3,6 +3,11 @@
 // times set as Node's utimesSync sets them, how many names a file has (lstat's nlink), a hard link that says why it
 // could not be made, and whether what did not open was refused (EACCES, EPERM) rather than gone. Each path is UTF-8,
 // ended by a NUL.
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +44,12 @@ static HANDLE opened(const char *path, DWORD access) {
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1U << 0)
+#endif
+#endif
 #endif
 
 /// `path` opened for writing (made where it is not): appended to with `append`, else emptied first. Its descriptor, or
@@ -47,15 +58,75 @@ int sfc_open(moonbit_bytes_t path, int append) {
 #ifdef _WIN32
   wchar_t *w = wide((const char *)path);
   if (w == NULL) return -1;
-  int fd = _wopen(w, _O_WRONLY | _O_CREAT | _O_BINARY | (append ? _O_APPEND : _O_TRUNC), _S_IREAD | _S_IWRITE);
+  DWORD access = (append == 1) ? FILE_APPEND_DATA : GENERIC_WRITE;
+  DWORD disp = (append == 2) ? CREATE_NEW : OPEN_ALWAYS;
+  HANDLE h = CreateFileW(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
+                         FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   free(w);
+  if (h == INVALID_HANDLE_VALUE) return -1;
+  BY_HANDLE_FILE_INFORMATION info;
+  if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+      (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+    CloseHandle(h);
+    return -1;
+  }
+  if (append == 0) {
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+      CloseHandle(h);
+      return -1;
+    }
+  }
+  int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY | (append == 1 ? _O_APPEND : 0));
+  if (fd < 0) {
+    CloseHandle(h);
+    return -1;
+  }
   return fd;
 #else
-  return open((const char *)path, O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), 0666);
+  int flags = O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+  if (append == 2) flags |= O_EXCL;
+  else if (append) flags |= O_APPEND;
+  int fd = open((const char *)path, flags, 0666);
+  if (fd < 0) return -1;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return -1;
+  }
+  if (append == 0 && ftruncate(fd, 0) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
 #endif
 }
 
 /// All of `data` written to `fd`: 0, or -1 where it could not be.
+/// Exclusively create a private 0700 directory. Returns 0 on success, -1 if it already exists or fails.
+int sfc_mkdir_excl(moonbit_bytes_t path) {
+#ifdef _WIN32
+  wchar_t *w = wide((const char *)path);
+  if (w == NULL) return -1;
+  BOOL ok = CreateDirectoryW(w, NULL);
+  free(w);
+  return ok ? 0 : -1;
+#else
+  return mkdir((const char *)path, 0700) == 0 ? 0 : -1;
+#endif
+}
+
+/// Create a brand-new regular file exclusively (O_CREAT | O_EXCL | O_NOFOLLOW) with `mode`.
+int sfc_open_excl(moonbit_bytes_t path, int mode) {
+#ifdef _WIN32
+  (void)mode;
+  return sfc_open(path, 2);
+#else
+  return open((const char *)path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+#endif
+}
+
 int sfc_write(int fd, moonbit_bytes_t data) {
   size_t len = Moonbit_array_length(data);
   size_t done = 0;
@@ -70,6 +141,14 @@ int sfc_write(int fd, moonbit_bytes_t data) {
     done += (size_t)n;
   }
   return 0;
+}
+
+int sfc_fsync(int fd) {
+#ifdef _WIN32
+  return _commit(fd);
+#else
+  return fsync(fd);
+#endif
 }
 
 int sfc_close(int fd) {
@@ -118,7 +197,7 @@ int sfc_nlink(moonbit_bytes_t path) {
   return ok ? (int)info.nNumberOfLinks : -1;
 #else
   struct stat st;
-  if (lstat((const char *)path, &st) != 0) return -1;
+  if (lstat((const char *)path, &st) != 0 || !S_ISREG(st.st_mode)) return -1;
   return (int)st.st_nlink;
 #endif
 }
@@ -150,6 +229,46 @@ int sfc_link(moonbit_bytes_t from, moonbit_bytes_t to) {
 #endif
 }
 
+/// Atomically publish `from` to `to` without overwriting an existing destination:
+/// 0 = published, 1 = destination already exists (conflict, untouched), -1 = error.
+int sfc_publish_excl(moonbit_bytes_t from, moonbit_bytes_t to) {
+#ifdef _WIN32
+  wchar_t *f = wide((const char *)from);
+  wchar_t *t = wide((const char *)to);
+  BOOL ok = f != NULL && t != NULL && MoveFileExW(f, t, 0);
+  DWORD e = ok ? 0 : GetLastError();
+  free(f);
+  free(t);
+  if (ok) return 0;
+  return (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? 1 : -1;
+#else
+  const char *f = (const char *)from;
+  const char *t = (const char *)to;
+#if defined(__linux__) && defined(SYS_renameat2)
+  if (syscall(SYS_renameat2, AT_FDCWD, f, AT_FDCWD, t, RENAME_NOREPLACE) == 0) return 0;
+  if (errno == EEXIST) return 1;
+  if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+      && errno != EOPNOTSUPP
+#endif
+  ) return -1;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+  if (renamex_np(f, t, RENAME_EXCL) == 0) return 0;
+  if (errno == EEXIST) return 1;
+  if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+      && errno != EOPNOTSUPP
+#endif
+  ) return -1;
+#endif
+  if (link(f, t) == 0) {
+    unlink(f);
+    return 0;
+  }
+  return errno == EEXIST ? 1 : -1;
+#endif
+}
+
 /// Whether `path` (a directory with `dir`) is refused to this process as it is opened to be read (EACCES, EPERM), not
 /// gone or read: what carry-reference.ts's gathering counted as unreadable.
 int sfc_denied(moonbit_bytes_t path, int dir) {
@@ -169,7 +288,7 @@ int sfc_denied(moonbit_bytes_t path, int dir) {
       return 0;
     }
   } else {
-    int fd = open((const char *)path, O_RDONLY | O_CLOEXEC);
+    int fd = open((const char *)path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (fd >= 0) {
       close(fd);
       return 0;
@@ -404,9 +523,15 @@ moonbit_bytes_t sfc_file_fnv64(moonbit_bytes_t path) {
   wchar_t *w = wide((const char *)path);
   if (w == NULL) return moonbit_make_bytes(0, 0);
   HANDLE fh = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                          FILE_ATTRIBUTE_NORMAL, NULL);
+                          FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
   free(w);
   if (fh == INVALID_HANDLE_VALUE) return moonbit_make_bytes(0, 0);
+  BY_HANDLE_FILE_INFORMATION finfo;
+  if (GetFileType(fh) != FILE_TYPE_DISK || !GetFileInformationByHandle(fh, &finfo) ||
+      (finfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+    CloseHandle(fh);
+    return moonbit_make_bytes(0, 0);
+  }
   for (;;) {
     DWORD got = 0;
     if (!ReadFile(fh, buf, (DWORD)sizeof(buf), &got, NULL)) {
@@ -421,8 +546,13 @@ moonbit_bytes_t sfc_file_fnv64(moonbit_bytes_t path) {
   }
   CloseHandle(fh);
 #else
-  int fd = open((const char *)path, O_RDONLY | O_CLOEXEC);
+  int fd = open((const char *)path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
   if (fd < 0) return moonbit_make_bytes(0, 0);
+  struct stat st;
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return moonbit_make_bytes(0, 0);
+  }
   for (;;) {
     ssize_t n = read(fd, buf, sizeof(buf));
     if (n < 0) {

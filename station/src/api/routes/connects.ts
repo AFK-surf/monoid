@@ -10,7 +10,8 @@ import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
 import { type Lang, tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
-import { hubConfig, runs, runtimeTitle } from "../../sessions/config.ts";
+import { hubConfig, runtimeTitle } from "../../sessions/config.ts";
+import { serves } from "../../sessions/pool.ts";
 import type { Hub } from "../../sessions/hub.ts";
 import type { SessionChange } from "../../sessions/accounts.ts";
 import { bindSingle, configure } from "../../sessions/lifecycle.ts";
@@ -160,7 +161,9 @@ export function connectEdits(deps: ConnectEditDeps) {
       if (moved) {
         const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
         if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
-        if (model !== null && !available.some((p) => runs(p, model))) throw new Error(tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }));
+        if (!available.some((p) => serves(p, model))) {
+          throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
+        }
       }
       // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model.
       if (profiles !== null) {
@@ -170,7 +173,9 @@ export function connectEdits(deps: ConnectEditDeps) {
           const p = allProfiles.find((x) => x.id === id);
           if (!p || !p.runtimes.includes(runtime)) throw new Error(tr(lang, "station.profile.cannotRun", { profile: id, runtime }));
           if (p.enabled === false && explicit) throw new Error(tr(lang, "station.profile.disabled", { profile: p.name }));
-          if (model !== null && !runs(p, model)) throw new Error(tr(lang, "station.profile.modelOff", { profile: p.name, model }));
+          if (!serves(p, model)) {
+            throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: p.name, model }) : `profile "${p.name}" has all models disabled`);
+          }
         }
       }
       if (effort !== null && (moved || ["model", "effort", "profile", "profiles"].some((f) => get(bind, f) !== undefined))) {

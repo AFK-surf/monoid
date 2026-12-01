@@ -6,6 +6,7 @@ import { wall } from "../ops/fibers.ts";
 import type { AgentSession, RuntimeEvent } from "../agents/runtime.ts";
 import type { SessionRow } from "../store/rows.ts";
 import type { RunOn } from "./accounts.ts";
+import { allModelsDisabled, modelDisabled, refusesModel } from "./config.ts";
 import type { Hub } from "./hub.ts";
 import { usable } from "./pool.ts";
 import { completeTitle, titleCompletion, type TitleCompletion } from "./title-completion.ts";
@@ -57,14 +58,20 @@ function chars(text: string, max: number): string {
 }
 
 function modelPool(profile: RunOn, checkedModels?: string[] | null): string[] {
-  return [...(checkedModels ?? []), ...profile.models, ...(profile.model ? [profile.model] : [])];
+  const all = [...(checkedModels ?? []), ...profile.models, ...(profile.model ? [profile.model] : [])];
+  return all.filter((m) => !modelDisabled(profile, m));
 }
 
-/// Picks a haiku-tier model on a Claude-capable profile when one is known, else Claude's built-in `haiku` alias.
-export function pickHaikuModel(profile: RunOn, checkedModels?: string[] | null): string {
+/// Picks a haiku-tier model on a Claude-capable profile when one is known, else Claude's built-in `haiku` alias
+/// (never when every model or any haiku model is disabled on the profile).
+export function pickHaikuModel(profile: RunOn, checkedModels?: string[] | null): string | undefined {
+  if (allModelsDisabled(profile)) return undefined;
   const pool = modelPool(profile, checkedModels);
   const explicit = pool.find((m) => m.toLowerCase().includes("haiku"));
   if (explicit) return profile.spelling(explicit) ?? explicit;
+  if (modelDisabled(profile, "haiku") || (profile.disabledModels ?? []).some((d) => d.toLowerCase().includes("haiku"))) {
+    return undefined;
+  }
   return profile.spelling("haiku") ?? "haiku";
 }
 
@@ -90,12 +97,26 @@ export function pickAgySmallModel(profile: RunOn, checkedModels?: string[] | nul
 
 /// Picks the smallest fast model on a keyed completion profile when its model list names one.
 function pickSmallCompletionModel(profile: RunOn, fallback: string | null, checkedModels?: string[] | null): string | null {
+  if (allModelsDisabled(profile)) return null;
   const pool = modelPool(profile, checkedModels);
   for (const hint of SMALL_MODEL_HINTS) {
     const match = pool.find((m) => m.toLowerCase().includes(hint));
     if (match) return match;
   }
-  return fallback;
+  if (fallback !== null && !refusesModel(profile, fallback)) return fallback;
+  return pool[0] ?? null;
+}
+
+/// Fallback model for a text-only runtime session when no small-tier model was picked.
+/// Returns `null` when the profile cannot run any model (e.g. `rowModel` is disabled and no enabled model remains).
+function allowedFallbackModel(profile: RunOn, rowModel: string | null, checkedModels?: string[] | null): string | undefined | null {
+  if (allModelsDisabled(profile)) return null;
+  if (rowModel) {
+    if (!refusesModel(profile, rowModel)) return profile.spelling(rowModel) ?? rowModel;
+    const pool = modelPool(profile, checkedModels);
+    return pool[0] ?? null;
+  }
+  return (profile.disabledModels?.length ?? 0) > 0 ? (profile.model ?? profile.models[0]) : undefined;
 }
 
 type PreferTier = "claude-haiku" | "codex-luna" | "agy-hydrogen" | "api-small" | "fallback";
@@ -107,9 +128,12 @@ function candidateFor(
   checkedModels: string[] | null | undefined,
   prefer: PreferTier,
 ): Candidate | null {
+  if (allModelsDisabled(profile)) return null;
   if (prefer === "claude-haiku") {
     if (!profile.runtimes.includes("claude") || !hub.drivers.has("claude")) return null;
-    return { row, profile, runtime: "claude", model: pickHaikuModel(profile, checkedModels), completion: null };
+    const haiku = pickHaikuModel(profile, checkedModels);
+    if (!haiku) return null;
+    return { row, profile, runtime: "claude", model: haiku, completion: null };
   }
   if (prefer === "codex-luna") {
     if (!profile.runtimes.includes("codex") || !hub.drivers.has("codex")) return null;
@@ -132,28 +156,28 @@ function candidateFor(
   const completion = titleCompletion(profile, pickSmallCompletionModel(profile, row.model, checkedModels), row.key);
   if (completion) return { row, profile, runtime: "api", model: completion.model, completion };
   if (row.runtime === "claude" && profile.runtimes.includes("claude") && hub.drivers.has("claude")) {
-    return { row, profile, runtime: "claude", model: pickHaikuModel(profile, checkedModels), completion: null };
+    const model = pickHaikuModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "claude", model, completion: null };
   }
   if (row.runtime === "codex" && profile.runtimes.includes("codex") && hub.drivers.has("codex")) {
-    const small = pickCodexSmallModel(profile, checkedModels);
-    const model = small ?? (row.model ? (profile.spelling(row.model) ?? row.model) : undefined);
-    return { row, profile, runtime: "codex", model, completion: null };
+    const model = pickCodexSmallModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "codex", model, completion: null };
   }
   if (row.runtime === "agy" && profile.runtimes.includes("agy") && hub.drivers.has("agy")) {
-    const small = pickAgySmallModel(profile, checkedModels);
-    const model = small ?? (row.model ? (profile.spelling(row.model) ?? row.model) : undefined);
-    return { row, profile, runtime: "agy", model, completion: null };
+    const model = pickAgySmallModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "agy", model, completion: null };
   }
   if (profile.runtimes.includes("claude") && hub.drivers.has("claude")) {
-    return { row, profile, runtime: "claude", model: pickHaikuModel(profile, checkedModels), completion: null };
+    const model = pickHaikuModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "claude", model, completion: null };
   }
   if (profile.runtimes.includes("codex") && hub.drivers.has("codex")) {
-    const model = pickCodexSmallModel(profile, checkedModels) ?? (row.model ? (profile.spelling(row.model) ?? row.model) : undefined);
-    return { row, profile, runtime: "codex", model, completion: null };
+    const model = pickCodexSmallModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "codex", model, completion: null };
   }
   if (profile.runtimes.includes("agy") && hub.drivers.has("agy")) {
-    const model = pickAgySmallModel(profile, checkedModels) ?? (row.model ? (profile.spelling(row.model) ?? row.model) : undefined);
-    return { row, profile, runtime: "agy", model, completion: null };
+    const model = pickAgySmallModel(profile, checkedModels) ?? allowedFallbackModel(profile, row.model, checkedModels);
+    if (model !== null) return { row, profile, runtime: "agy", model, completion: null };
   }
   return null;
 }

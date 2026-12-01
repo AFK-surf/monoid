@@ -368,6 +368,119 @@ pub fn tier_named_models(
   TierNamed::{ named: kept, model: own }
 }
 
+/// What a profile runs after subscription-tier and `disabledModels` filtering (`sessions/config.ts` `hubConfig` 1:1).
+pub struct ResolvedProfileModels {
+  pub named : Array[String]
+  pub models : Array[String]
+  pub disabled_models : Array[String]
+  pub model : Option[String]
+}
+
+/// Validates and deduplicates a `models` / `disabledModels` JSON array (None if any element is not a string).
+pub fn clean_model_json_list(xs : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+  let out : Array[base_codec::Json] = []
+  let seen : Map[String, Bool] = Map::new()
+  for i in 0..<xs.length() {
+    match xs[i] {
+      base_codec::Json::Str(s) => {
+        let t = js_json::trim_js(s)
+        if t.length() > 0 && !seen.contains(t) && out.length() < 200 {
+          seen.set(t, true)
+          out.push(base_codec::json_str(t))
+        }
+      }
+      _ => return None
+    }
+  }
+  Some(out)
+}
+
+/// Splits an Antigravity inline effort suffix (`-none/-minimal/-low/-medium/-high/-xhigh/-max`), 1:1 with `agyBaseModel`.
+pub fn agy_base_model(id : String) -> (String, Option[String]) {
+  let trimmed = js_json::trim_js(id)
+  let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+  for i in 0..<levels.length() {
+    let suf = "-" + levels[i]
+    if trimmed.ends_with(suf) && trimmed.length() > suf.length() { return (trimmed.slice(0, trimmed.length() - suf.length()), Some(levels[i])) }
+  }
+  (trimmed, None)
+}
+
+fn profile_has_runtime_cfg(p : base_codec::Json, rt : String) -> Bool {
+  match station_common::json_str_field(p, "runtime") { Some(s) if js_json::trim_js(s) == rt => return true, _ => () }
+  let rts = station_common::json_str_list(p, "runtimes")
+  for i in 0..<rts.length() { if rts[i] == rt { return true } }
+  match base_codec::json_get(p, "access") {
+    Some(acc) => match station_common::json_str_field(acc, "provider") { Some(s) => (rt == "agy" && s == "google") || (rt == "devin" && s == "devin"), None => false }
+    None => false
+  }
+}
+
+/// Resolves a profile's `named`, enabled `models`, active `disabled_models`, and default `model` (`hubConfig` 1:1).
+pub fn resolve_profile_models(subscription : Bool, profile_json : base_codec::Json, default_model : Option[String], listed : Array[String], allowed : Array[String]) -> ResolvedProfileModels {
+  let tier = tier_named_models(subscription, station_common::json_str_list(profile_json, "models"), default_model, listed, allowed)
+  let offered : Map[String, String] = Map::new()
+  let order : Array[String] = []
+  let disableable : Map[String, String] = Map::new()
+  let disableable_bases : Map[String, Bool] = Map::new()
+  let disableable_agy : Map[String, Bool] = Map::new()
+  let is_agy = profile_has_runtime_cfg(profile_json, "agy")
+  let is_devin = profile_has_runtime_cfg(profile_json, "devin")
+  let srcs = [(tier.named, true), (listed, true), (allowed, false)]
+  for si in 0..<srcs.length() {
+    let (src, in_offered) = srcs[si]
+    for i in 0..<src.length() {
+      let t = js_json::trim_js(src[i])
+      if t.length() == 0 { continue }
+      let k = model_key(t)
+      if in_offered && !offered.contains(k) { offered.set(k, t); order.push(k) }
+      if !disableable.contains(k) { disableable.set(k, t) }
+      disableable_bases.set(base_model_key(t), true)
+      if is_agy { let (ab, _) = agy_base_model(t); disableable_agy.set(base_model_key(ab), true) }
+    }
+  }
+  let raw_dis = station_common::json_str_list(profile_json, "disabledModels")
+  let dis_keys : Map[String, Bool] = Map::new()
+  let active_disabled : Array[String] = []
+  for i in 0..<raw_dis.length() {
+    let m = raw_dis[i]
+    let resolved : Option[String] = if disableable.length() == 0 { Some(m) } else {
+      let k = model_key(m)
+      match disableable.get(k) {
+        Some(hit) => Some(hit)
+        None => if k.contains("[") && disableable_bases.contains(base_model_key(m)) { Some(m) } else if is_devin {
+          match split_devin_fusion(m) {
+            Some((lead, side)) => {
+              let base = "fusion-" + lead + "-sidekick-" + side
+              match disableable.get(model_key(base)) {
+                Some(bh) => Some(if devin_fusion_base(m) != m { m } else { bh })
+                None => if disableable.contains(model_key(lead)) { Some(m) } else { None }
+              }
+            }
+            None => None
+          }
+        } else if is_agy { let (ab, _) = agy_base_model(m); if disableable_agy.contains(base_model_key(ab)) { Some(m) } else { None } } else { None }
+      }
+    }
+    match resolved { Some(rm) => { let rk = model_key(rm); if !dis_keys.contains(rk) { dis_keys.set(rk, true); active_disabled.push(rm) } }, None => () }
+  }
+  let is_dis = fn(m : String) -> Bool {
+    let k = model_key(m)
+    if dis_keys.contains(k) || (k.contains("[") && dis_keys.contains(base_model_key(m))) { return true }
+    if is_agy { let (ab, ae) = agy_base_model(m); if ae is Some(_) && dis_keys.contains(model_key(ab)) { return true } }
+    false
+  }
+  let own = match tier.model { Some(m) if !is_dis(m) => Some(m), _ => None }
+  let runs : Array[String] = []
+  for i in 0..<order.length() {
+    match offered.get(order[i]) {
+      Some(m) => if !is_dis(m) { runs.push(m) }
+      None => ()
+    }
+  }
+  ResolvedProfileModels::{ named: tier.named, models: runs, disabled_models: active_disabled, model: own }
+}
+
 /// Single source of truth for git config `(key, value)` pairs kept in every shared clone (`#8900`, `#8901`).
 pub fn shared_repo_config_pairs() -> Array[(String, String)] {
   [

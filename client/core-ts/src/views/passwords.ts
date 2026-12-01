@@ -22,7 +22,7 @@ import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
 import { t } from "../i18n.ts";
 import { Signer } from "../lock.ts";
-import { askPerson } from "./lock.ts";
+import { askPerson, safeMode } from "./lock.ts";
 import type { Topic } from "../protocol.ts";
 import { Marks } from "../reactive.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -1171,13 +1171,10 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           secret = got.secret;
         }
 
+        // Read before the person is asked: a device off their lock cannot sign the grant, whatever the source.
+        const signer = yield* signerOrOutside(inner, ws);
         // Every approval asks for user presence once (whatever the source, typed included).
         yield* askPerson(inner, t("core-views.passwords.approveReason", { name: matchedName }), "password_refused");
-
-        const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
-        if (!signer) {
-          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
-        }
 
         const eph = new Uint8Array(32);
         inner.host.randomBytes(eph);
@@ -1217,10 +1214,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           return yield* fail("password_not_found", t("core-views.passwords.requestNotFound"));
         }
         const { request: r, station } = entry;
-        const signer = yield* Effect.mapError(Signer.load(inner.host), asCoreError);
-        if (!signer) {
-          return yield* fail("password_no_signer", t("core-views.passwords.noSigner"));
-        }
+        const signer = yield* signerOrOutside(inner, ws);
         const deny: PasswordDeny = signPasswordObject(
           {
             v: 1 as const,
@@ -1242,6 +1236,17 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         return yield* fail("password_invalid", t("core-views.passwords.unknownCall", { name: String(call.name) }));
     }
   });
+}
+
+/// This device's lock signer, which every grant and denial is signed with (the station takes them only from a device
+/// on the person's lock in force: their own, or the workspace's in safe mode). None: this device was never approved
+/// onto it (a new install, or the other channel's app, which keeps its own keys), and the error says how to be.
+function signerOrOutside(inner: Inner, ws: string): Effect.Effect<Signer, CoreError> {
+  return Effect.flatMap(Effect.mapError(Signer.load(inner.host), asCoreError), (signer) =>
+    signer
+      ? Effect.succeed(signer)
+      : Effect.fail(new CoreError("password_no_signer", t(safeMode(inner, ws) ? "core-misc.personal.outsideSafe" : "core-misc.personal.outside"))),
+  );
 }
 
 function owner(inner: Inner): Owner {
