@@ -1,0 +1,371 @@
+// Workspace lock follower with exponential-backoff retry loop (`station/src/mesh/lock-sync.ts` `followLock`):
+// brings each peer and rig in every locked workspace level via `lock.kept` -> `lock.offer` + `lock.get`
+// (falling back to `lock.head` -> `lock.put`/`lock.get` on older peers), retries failed peers with
+// doubling backoff (5s -> 10m), and caps concurrent rig fanout at `RIG_SYNC_CONCURRENCY = 8`.
+
+import "base_codec"
+import "form"
+import "station_cloud"
+import "station_common"
+import "station_rules_bridge"
+
+pub let LOCK_FOLLOW_RETRY_MS : Int64 = 5000L
+pub let LOCK_FOLLOW_RETRY_MOST_MS : Int64 = 600000L
+pub let LOCK_FOLLOW_RIG_CONCURRENCY : Int = 8
+
+pub struct LockFollowRetry {
+  pub wait_ms : Int64
+  pub due_at_ms : Int64
+}
+
+pub struct LockFollowTarget {
+  pub peer : String
+  pub ws : String
+  pub ws_opt : Option[String]
+  pub kept_word : String
+  pub is_rig : Bool
+}
+
+pub struct LockFollower {
+  level : Map[String, String]
+  going : Map[String, Bool]
+  going_rigs : Map[String, Bool]
+  retries : Map[String, LockFollowRetry]
+  mut stopped : Bool
+}
+
+pub fn LockFollower::new() -> LockFollower {
+  LockFollower::{
+    level: Map::new(),
+    going: Map::new(),
+    going_rigs: Map::new(),
+    retries: Map::new(),
+    stopped: false,
+  }
+}
+
+pub fn LockFollower::stop(self : LockFollower) -> Unit {
+  self.stopped = true
+  self.going.clear()
+  self.going_rigs.clear()
+  self.retries.clear()
+}
+
+pub fn LockFollower::level_of(self : LockFollower, ws : String, peer : String) -> Option[String] {
+  self.level.get(ws + "|" + peer)
+}
+
+pub fn LockFollower::retry_of(self : LockFollower, ws : String, peer : String) -> Option[LockFollowRetry] {
+  self.retries.get(ws + "|" + peer)
+}
+
+pub fn LockFollower::going_count(self : LockFollower) -> Int {
+  self.going.length()
+}
+
+pub fn LockFollower::going_rigs_count(self : LockFollower) -> Int {
+  self.going_rigs.length()
+}
+
+/// Computes the convergence fingerprint for a workspace lock (`lock-sync.ts:273` `keptWord`).
+pub fn lock_follow_kept_word(
+  cloud : station_cloud::CloudStore,
+  ws_opt : Option[String],
+  now_d : Double,
+) -> String {
+  match cloud.locked(now_d, ws=ws_opt) {
+    Some(eff) => match eff.state {
+      Some(ls) if !ls.disabled => {
+        let kept = cloud.lock_kept(ws=ws_opt)
+        let aside_len = if kept.length() > (ls.seq.to_int() + 1) {
+          kept.length() - (ls.seq.to_int() + 1)
+        } else {
+          0
+        }
+        let last_aside = if aside_len > 0 {
+          station_cloud::hash_of_entry(kept[kept.length() - 1])
+        } else {
+          ""
+        }
+        ls.seq.to_string() + ":" + ls.head + ":" + aside_len.to_string() + ":" + last_aside
+      }
+      _ => ""
+    }
+    None => ""
+  }
+}
+
+/// Collects all lock-sync targets (peers and rigs) across locked workspaces naming `self_id`.
+pub fn lock_follow_collect_targets(
+  cloud : station_cloud::CloudStore,
+  self_id : String,
+  now_d : Double,
+) -> Array[LockFollowTarget] {
+  let out : Array[LockFollowTarget] = []
+  if !cloud.peers_current || self_id.length() == 0 {
+    return out
+  }
+  let ms = cloud.memberships(now_d)
+  for mi in 0..<ms.length() {
+    let m = ms[mi]
+    let ws = m.workspace
+    if ws.length() == 0 {
+      continue
+    }
+    let ws_opt = if m.home { None } else { Some(ws) }
+    let in_lock = match cloud.locked(now_d, ws=ws_opt) {
+      Some(eff) => match eff.state {
+        Some(ls) if !ls.disabled => ls.stations.contains(self_id)
+        _ => false
+      }
+      None => false
+    }
+    if !in_lock {
+      continue
+    }
+    let kw = lock_follow_kept_word(cloud, ws_opt, now_d)
+    if kw.length() == 0 {
+      continue
+    }
+    for pi in 0..<m.peers.length() {
+      let pid = station_common::json_str_field(m.peers[pi], "id").unwrap_or("")
+      if pid.length() > 0 && pid != self_id {
+        out.push(LockFollowTarget::{ peer: pid, ws: ws, ws_opt: ws_opt, kept_word: kw, is_rig: false })
+      }
+    }
+    match m.rigs {
+      Some(rigs) => {
+        for ri in 0..<rigs.length() {
+          let rid = rigs[ri].id
+          if rid.length() > 0 && rid != self_id {
+            out.push(LockFollowTarget::{ peer: rid, ws: ws, ws_opt: ws_opt, kept_word: kw, is_rig: true })
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn LockFollower::lock_follow_finish(
+  self : LockFollower,
+  key : String,
+  kept_word : String,
+  ok : Bool,
+  now_ms : Int64,
+  log : (String) -> Unit,
+  err_msg : String,
+) -> Unit {
+  let _ = self.going.remove(key)
+  let _ = self.going_rigs.remove(key)
+  if ok {
+    self.level.set(key, kept_word)
+    let _ = self.retries.remove(key)
+  } else if !self.stopped {
+    let next_wait = match self.retries.get(key) {
+      None => LOCK_FOLLOW_RETRY_MS
+      Some(prev) => {
+        let doubled = prev.wait_ms * 2L
+        if doubled > LOCK_FOLLOW_RETRY_MOST_MS { LOCK_FOLLOW_RETRY_MOST_MS } else { doubled }
+      }
+    }
+    // timer: failure retry with exponential backoff (5s doubling up to 10m)
+    self.retries.set(key, LockFollowRetry::{ wait_ms: next_wait, due_at_ms: now_ms + next_wait })
+    log("[lock-follow] sync failed key=" + key + " retry_ms=" + next_wait.to_string() + " err=" + err_msg)
+  }
+}
+
+/// Runs one convergence sweep over `targets`, dispatching `lock.kept` -> `lock.offer`/`lock.get`
+/// (with `lock.head` -> `lock.put` legacy fallback) and scheduling exponential backoff on error.
+pub fn LockFollower::look_with(
+  self : LockFollower,
+  cloud : station_cloud::CloudStore,
+  targets : Array[LockFollowTarget],
+  now_ms : Int64,
+  now_d : Double,
+  ask_rpc : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  log : (String) -> Unit,
+) -> Int {
+  if self.stopped {
+    return 0
+  }
+  let mut started = 0
+  for i in 0..<targets.length() {
+    let t = targets[i]
+    let key = t.ws + "|" + t.peer
+    match self.level.get(key) {
+      Some(lv) if lv == t.kept_word => continue
+      _ => ()
+    }
+    if self.going.contains(key) {
+      continue
+    }
+    match self.retries.get(key) {
+      Some(r) if now_ms < r.due_at_ms => continue
+      _ => ()
+    }
+    if t.is_rig && self.going_rigs.length() >= LOCK_FOLLOW_RIG_CONCURRENCY {
+      continue
+    }
+    self.going.set(key, true)
+    if t.is_rig {
+      self.going_rigs.set(key, true)
+    }
+    started = started + 1
+    let kept_req = base_codec::json_obj([("method", base_codec::json_str("lock.kept"))])
+    ask_rpc(t.peer, t.ws, kept_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+      match res {
+        Err(e) => {
+          if e.contains("unknown lock method") {
+            // Legacy peer fallback: `lock.put` all entries after -1.
+            let entries = cloud.lock_after(-1L, ws=t.ws_opt)
+            let j_entries : Array[base_codec::Json] = []
+            for ei in 0..<entries.length() {
+              j_entries.push(station_rules_bridge::form_to_base(entries[ei]))
+            }
+            let put_req = base_codec::json_obj([
+              ("method", base_codec::json_str("lock.put")),
+              ("entries", base_codec::json_arr(j_entries)),
+            ])
+            ask_rpc(t.peer, t.ws, put_req, fn(put_res : Result[base_codec::Json, String]) -> Unit {
+              match put_res {
+                Ok(_) => self.lock_follow_finish(key, t.kept_word, true, now_ms, log, "")
+                Err(pe) => self.lock_follow_finish(key, t.kept_word, false, now_ms, log, pe)
+              }
+            })
+            return ()
+          }
+          self.lock_follow_finish(key, t.kept_word, false, now_ms, log, e)
+        }
+        Ok(kept_j) => {
+          let peer_seq = station_common::json_int64_field(kept_j, "seq").unwrap_or(-1L)
+          if peer_seq < 0L {
+            self.lock_follow_finish(key, t.kept_word, true, now_ms, log, "")
+            return ()
+          }
+          let theirs : Map[String, Bool] = Map::new()
+          let theirs_list : Array[String] = []
+          match base_codec::json_get(kept_j, "hashes") {
+            Some(base_codec::Json::Arr(hs)) => {
+              for hi in 0..<hs.length() {
+                match hs[hi] {
+                  base_codec::Json::Str(h) if h.length() > 0 && !theirs.contains(h) => {
+                    theirs.set(h, true)
+                    theirs_list.push(h)
+                  }
+                  _ => ()
+                }
+              }
+            }
+            _ => ()
+          }
+          let mine = cloud.lock_kept(ws=t.ws_opt)
+          let have : Map[String, Bool] = Map::new()
+          let lacks : Array[base_codec::Json] = []
+          for mi in 0..<mine.length() {
+            let h = station_cloud::hash_of_entry(mine[mi])
+            have.set(h, true)
+            if !theirs.contains(h) {
+              lacks.push(station_rules_bridge::form_to_base(mine[mi]))
+            }
+          }
+          let want : Array[base_codec::Json] = []
+          for ti in 0..<theirs_list.length() {
+            let h = theirs_list[ti]
+            if !have.contains(h) {
+              want.push(base_codec::json_str(h))
+            }
+          }
+          let fetch_missing = fn() -> Unit {
+            if want.length() == 0 {
+              self.lock_follow_finish(key, t.kept_word, true, now_ms, log, "")
+              return ()
+            }
+            let get_req = base_codec::json_obj([
+              ("method", base_codec::json_str("lock.get")),
+              ("hashes", base_codec::json_arr(want)),
+            ])
+            ask_rpc(t.peer, t.ws, get_req, fn(get_res : Result[base_codec::Json, String]) -> Unit {
+              match get_res {
+                Err(ge) => self.lock_follow_finish(key, t.kept_word, false, now_ms, log, ge)
+                Ok(got_j) => {
+                  match base_codec::json_get(got_j, "entries") {
+                    Some(base_codec::Json::Arr(es)) if es.length() > 0 => {
+                      let form_es : Array[form::Json] = []
+                      for ei in 0..<es.length() {
+                        form_es.push(station_rules_bridge::base_to_form(es[ei]))
+                      }
+                      let _ = cloud.keep_lock(form_es, Some(now_d), ws=t.ws_opt, fork=true)
+                    }
+                    _ => ()
+                  }
+                  self.lock_follow_finish(key, t.kept_word, true, now_ms, log, "")
+                }
+              }
+            })
+          }
+          if lacks.length() > 0 {
+            let offer_req = base_codec::json_obj([
+              ("method", base_codec::json_str("lock.offer")),
+              ("entries", base_codec::json_arr(lacks)),
+            ])
+            ask_rpc(t.peer, t.ws, offer_req, fn(off_res : Result[base_codec::Json, String]) -> Unit {
+              match off_res {
+                Err(oe) => self.lock_follow_finish(key, t.kept_word, false, now_ms, log, oe)
+                Ok(_) => fetch_missing()
+              }
+            })
+          } else {
+            fetch_missing()
+          }
+        }
+      }
+    })
+  }
+  started
+}
+
+/// Checks whether any pending retry backoff has expired at `now_ms`.
+pub fn LockFollower::has_due_retry(self : LockFollower, now_ms : Int64) -> Bool {
+  if self.stopped {
+    return false
+  }
+  let ks = self.retries.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    if self.going.contains(k) {
+      continue
+    }
+    match self.retries.get(k) {
+      Some(r) if now_ms >= r.due_at_ms => return true
+      _ => ()
+    }
+  }
+  false
+}
+
+/// Production daemon look entry point (called on cloud change and lock mutation).
+pub fn lock_follower_look(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, now_d : Double) -> Unit {
+  let targets = lock_follow_collect_targets(ctx.cloud, ctx.station_key.id, now_d)
+  if targets.length() == 0 {
+    return ()
+  }
+  let _ = st.lock_follower.look_with(
+    ctx.cloud,
+    targets,
+    now_ms,
+    now_d,
+    fn(peer : String, ws : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      let _ = ctx.ask_peer_rpc(peer, ws, req, cb)
+    },
+    fn(msg : String) -> Unit { ctx.log(msg) },
+  )
+}
+
+/// Production daemon tick hook: retries any peer whose backoff timer expired.
+pub fn lock_follower_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, now_d : Double) -> Unit {
+  if st.lock_follower.has_due_retry(now_ms) {
+    lock_follower_look(ctx, st, now_ms, now_d)
+  }
+}

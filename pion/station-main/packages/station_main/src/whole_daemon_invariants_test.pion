@@ -1,0 +1,204 @@
+// Regression tests for ColabLeasePool/plan_reap_colab, BorrowedProfileReaper, and LockFollower.
+
+import "base_codec"
+import "station_cloud"
+import "station_drivers"
+import "station_sys"
+
+fn wdi_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_invariants_test failed: " + msg)
+  }
+}
+
+test "colab: ColabLeasePool 3-VM limit, all_colab_accounts_from_profiles, and plan_reap_colab_cmd" {
+  let profiles = [
+    ColabProfileEntry::{ id: "colab-b", runtime: "service:colab", home: "/data/homes/colab-b", enabled: false },
+    ColabProfileEntry::{ id: "colab-a", runtime: "service:colab", home: "/data/homes/colab-a", enabled: true },
+    ColabProfileEntry::{ id: "claude-1", runtime: "claude", home: "/data/homes/claude-1", enabled: true },
+  ]
+  let accs = all_colab_accounts_from_profiles(
+    profiles,
+    fn(p : String) -> Bool { p.ends_with("colab-auth.json") },
+    "/",
+  )
+  wdi_assert(accs.length() == 2 && accs[0].id == "colab-a" && accs[1].id == "colab-b", "includes disabled colab profiles sorted by id")
+
+  let pool = station_drivers::ColabLeasePool::new()
+  wdi_assert(pool.acquire(accs, "l1") == Some("colab-a"), "l1 -> colab-a")
+  wdi_assert(pool.acquire(accs, "l2") == Some("colab-a"), "l2 -> colab-a")
+  wdi_assert(pool.acquire(accs, "l3") == Some("colab-a"), "l3 -> colab-a")
+  wdi_assert(pool.active_for_account("colab-a") == 3, "colab-a at 3-VM cap")
+  wdi_assert(pool.acquire(accs, "l4") == Some("colab-b"), "l4 spills to colab-b")
+  wdi_assert(pool.acquire(accs, "l5") == Some("colab-b"), "l5 -> colab-b")
+  wdi_assert(pool.acquire(accs, "l6") == Some("colab-b"), "l6 -> colab-b")
+  wdi_assert(pool.acquire(accs, "l7") is None, "pool exhausted returns None")
+  wdi_assert(pool.release("l2"), "release l2 succeeds")
+  wdi_assert(pool.acquire(accs, "l7") == Some("colab-a"), "l7 reuses freed colab-a slot")
+
+  wdi_assert(plan_reap_colab_cmd("/data", [], false, "node", "/data/colab-sandbox.mjs", "/") is None, "no accounts and no vms dir -> None")
+  match plan_reap_colab_cmd("/data", accs, false, "node", "/data/colab-sandbox.mjs", "/") {
+    Some(cmd) => {
+      wdi_assert(cmd.program == "node" && cmd.args.length() == 3 && cmd.args[1] == "reap", "reap cmd shape")
+      wdi_assert(cmd.args[2].contains("colab-a") && cmd.args[2].contains("colab-b"), "reap payload carries all accounts")
+    }
+    None => panic("expected reap command when accounts exist")
+  }
+  match plan_reap_colab_cmd("/data", [], true, "node", "/data/colab-sandbox.mjs", "/") {
+    Some(cmd) => wdi_assert(cmd.args[1] == "reap", "reap runs when vms dir exists even with 0 accounts")
+    None => panic("expected reap command when vms dir exists")
+  }
+
+  let sched = ColabReapScheduler::new(initial_now_ms=1000L)
+  wdi_assert(!sched.is_inflight(), "scheduler starts idle")
+  wdi_assert(sched.pool.active_for_account("colab-a") == 0, "scheduler starts with empty ColabLeasePool")
+}
+
+test "borrowed_profile_reaper: O(1) witness tracking and move.unused lifecycle" {
+  let reaper = BorrowedProfileReaper::new(initial_now_ms=0L)
+  let borrowed = [
+    BorrowedProfileInfo::{ profile_id: "p-bor-1", share_id: "sh-abc1234567", host: "host-1" },
+  ]
+  let live_map : Map[String, String] = Map::new()
+  live_map.set("s1", "p-bor-1")
+
+  let sent : Array[(String, String)] = []
+  let fail_rpc : Array[Bool] = [false]
+
+  let live_of = fn(skey : String) -> Option[String] { live_map.get(skey) }
+  let witnesses_of = fn(pids : Array[String]) -> Map[String, String] {
+    let out : Map[String, String] = Map::new()
+    let ks = live_map.keys()
+    for i in 0..<pids.length() {
+      let pid = pids[i]
+      for j in 0..<ks.length() {
+        match live_map.get(ks[j]) {
+          Some(p) if p == pid => {
+            out.set(pid, ks[j])
+            break
+          }
+          _ => ()
+        }
+      }
+    }
+    out
+  }
+  let send_unused = fn(host : String, share : String, cb : (Bool) -> Unit) -> Unit {
+    sent.push((host, share))
+    cb(!fail_rpc[0])
+  }
+
+  // While s1 uses p-bor-1, no move.unused is sent.
+  let d1 = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(d1 == 0 && sent.length() == 0, "active witness suppresses move.unused")
+
+  // Pending-only change is ignored by tracker.
+  reaper.note_session_change("session", "s1", true)
+  wdi_assert(!reaper.tracker.has_dirty(), "pending-only change ignored")
+
+  // s1 archives; transient RPC failure does NOT mark unused_told so next reconcile retries.
+  let _ = live_map.remove("s1")
+  reaper.note_session_change("session", "s1", false)
+  fail_rpc[0] = true
+  let d2 = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(d2 == 1 && sent.length() == 1 && !reaper.is_unused_told("sh-abc1234567", "host-1"), "failed move.unused remains retriable")
+
+  // Retry succeeds -> unused_told set; subsequent reconcile deduplicates.
+  fail_rpc[0] = false
+  let d3 = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(d3 == 1 && sent.length() == 2 && reaper.is_unused_told("sh-abc1234567", "host-1"), "retry succeeds and marks told")
+  let d4 = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(d4 == 0 && sent.length() == 2, "deduplicated once told")
+
+  // New session s2 uses p-bor-1 -> clears unused_told; when s2 leaves, move.unused fires again.
+  live_map.set("s2", "p-bor-1")
+  reaper.note_session_change("session", "s2", false)
+  let _ = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(!reaper.is_unused_told("sh-abc1234567", "host-1"), "re-used profile clears unused_told")
+  let _ = live_map.remove("s2")
+  reaper.note_session_change("sessionRemoved", "s2", false)
+  let d5 = reaper.reconcile_with(borrowed, live_of, witnesses_of, send_unused)
+  wdi_assert(d5 == 1 && sent.length() == 3, "move.unused sent again after s2 leaves")
+}
+
+test "lock_follower: backoff retry loop, convergence, rig concurrency cap, and legacy fallback" {
+  let mem = MemCloudFs::new()
+  let cloud = station_cloud::CloudStore::open("/tmp/wdi-lock-test", mem.as_fs())
+  let follower = LockFollower::new()
+  let target = LockFollowTarget::{
+    peer: "peer-1",
+    ws: "ws-1",
+    ws_opt: None,
+    kept_word: "1:abc:0:",
+    is_rig: false,
+  }
+  let calls : Array[String] = []
+  let fail_mode : Array[String] = ["network"]
+
+  let ask = fn(peer : String, _ws : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+    let m = station_common::json_str_field(req, "method").unwrap_or("")
+    calls.push(peer + ":" + m)
+    if fail_mode[0] == "network" {
+      cb(Err("connection reset"))
+    } else if fail_mode[0] == "legacy" && m == "lock.kept" {
+      cb(Err("unknown lock method"))
+    } else if m == "lock.kept" {
+      cb(Ok(base_codec::json_obj([("seq", base_codec::json_int(0)), ("hashes", base_codec::json_arr([]))])))
+    } else {
+      cb(Ok(base_codec::json_obj([("taken", base_codec::json_int(0))])))
+    }
+  }
+
+  // First failure schedules 5s backoff.
+  let s1 = follower.look_with(cloud, [target], 1000L, 1.0, ask, fn(_m : String) -> Unit { () })
+  wdi_assert(s1 == 1, "first attempt started")
+  match follower.retry_of("ws-1", "peer-1") {
+    Some(r) => wdi_assert(r.wait_ms == LOCK_FOLLOW_RETRY_MS && r.due_at_ms == 6000L, "initial 5s backoff")
+    None => panic("expected retry scheduled after failure")
+  }
+  wdi_assert(!follower.has_due_retry(5999L), "not due before 6000ms")
+  wdi_assert(follower.has_due_retry(6000L), "due at 6000ms")
+
+  // Second failure doubles backoff to 10s.
+  let s2 = follower.look_with(cloud, [target], 6000L, 6.0, ask, fn(_m : String) -> Unit { () })
+  wdi_assert(s2 == 1, "retry started at 6000ms")
+  match follower.retry_of("ws-1", "peer-1") {
+    Some(r) => wdi_assert(r.wait_ms == 10000L && r.due_at_ms == 16000L, "doubled to 10s backoff")
+    None => panic("expected doubled retry")
+  }
+
+  // Network recovers at 16000ms -> converges and clears retry.
+  fail_mode[0] = "ok"
+  let s3 = follower.look_with(cloud, [target], 16000L, 16.0, ask, fn(_m : String) -> Unit { () })
+  wdi_assert(s3 == 1, "recovery attempt started")
+  wdi_assert(follower.retry_of("ws-1", "peer-1") is None, "retry cleared on success")
+  wdi_assert(follower.level_of("ws-1", "peer-1") == Some("1:abc:0:"), "level recorded")
+
+  // Same kept_word does not re-sync; new kept_word re-syncs.
+  let s4 = follower.look_with(cloud, [target], 20000L, 20.0, ask, fn(_m : String) -> Unit { () })
+  wdi_assert(s4 == 0, "already level -> skipped")
+  let target2 = LockFollowTarget::{ peer: "peer-1", ws: "ws-1", ws_opt: None, kept_word: "2:def:0:", is_rig: false }
+  fail_mode[0] = "legacy"
+  let s5 = follower.look_with(cloud, [target2], 21000L, 21.0, ask, fn(_m : String) -> Unit { () })
+  wdi_assert(s5 == 1 && calls[calls.length() - 1] == "peer-1:lock.put", "legacy peer falls back to lock.put")
+
+  // Rig concurrency cap (`LOCK_FOLLOW_RIG_CONCURRENCY = 8`).
+  let f2 = LockFollower::new()
+  let rigs : Array[LockFollowTarget] = []
+  for i in 0..<10 {
+    rigs.push(LockFollowTarget::{ peer: "rig-" + i.to_string(), ws: "ws-1", ws_opt: None, kept_word: "1:abc:0:", is_rig: true })
+  }
+  let pending_cbs : Array[(Result[base_codec::Json, String]) -> Unit] = []
+  let s_rig = f2.look_with(
+    cloud,
+    rigs,
+    1000L,
+    1.0,
+    fn(_p : String, _w : String, _r : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      pending_cbs.push(cb)
+    },
+    fn(_m : String) -> Unit { () },
+  )
+  wdi_assert(s_rig == LOCK_FOLLOW_RIG_CONCURRENCY && f2.going_rigs_count() == 8, "rig fanout capped at 8")
+  f2.stop()
+}

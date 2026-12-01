@@ -1,0 +1,202 @@
+// Regression tests for `MemoryWatch` and `WorkspaceWatch` (`station_jobs`).
+
+import "station_sys"
+
+fn inv_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("station_jobs invariants_test failed: " + msg)
+  }
+}
+
+test "memory_watch: classify_memory_pressure and memory_limit_of" {
+  let gib = 1073741824L
+  inv_assert(memory_limit_of(8L * gib) == 2L * gib, "8 GiB machine floors limit at 2 GiB")
+  inv_assert(memory_limit_of(64L * gib) == 8L * gib, "64 GiB machine limit is 8 GiB")
+
+  inv_assert(
+    pressure_to_str(classify_memory_pressure(16L * gib, 8L * gib, None, None)) == "normal",
+    "50% free is normal",
+  )
+  inv_assert(
+    pressure_to_str(classify_memory_pressure(16L * gib, 2L * gib, None, None)) == "high",
+    "12.5% free is high",
+  )
+  inv_assert(
+    pressure_to_str(classify_memory_pressure(16L * gib, 500L * 1024L * 1024L, None, None)) == "critical",
+    "<5% free is critical",
+  )
+  let psi0 = PsiPressure::{ cpu_some: 0L, memory_some: 1000L, memory_full: 1000L, compact_stalls: 0L, alloc_stalls: 0L }
+  let psi_high = PsiPressure::{ cpu_some: 0L, memory_some: 600000L, memory_full: 1000L, compact_stalls: 0L, alloc_stalls: 0L }
+  let psi_crit = PsiPressure::{ cpu_some: 0L, memory_some: 600000L, memory_full: 250000L, compact_stalls: 0L, alloc_stalls: 0L }
+  inv_assert(
+    pressure_to_str(classify_memory_pressure(16L * gib, 8L * gib, Some(psi_high), Some(psi0))) == "high",
+    "PSI memory_some spike is high",
+  )
+  inv_assert(
+    pressure_to_str(classify_memory_pressure(16L * gib, 8L * gib, Some(psi_crit), Some(psi0))) == "critical",
+    "PSI memory_full spike is critical",
+  )
+}
+
+test "memory_watch: backpressure SIGSTOP queue, SIGCONT recovery, critical stop, and paused-commands.json" {
+  let gib = 1073741824L
+  let fs = MemFs::new().to_port()
+  let tmp = "/mem-watch-test"
+  let _ = (fs.mkdir_p)(tmp + "/run")
+
+  let cur_pressure : Array[Pressure] = [Pressure::Normal]
+  let cur_units : Array[MemoryUnit] = []
+  let signals : Array[(Int, Int)] = []
+  let notices : Array[(String, String)] = []
+  let stopped_jobs : Array[String] = []
+
+  let ops = MemoryWatchOps::{
+    pressure: fn() -> Pressure { cur_pressure[0] },
+    total_bytes: fn() -> Int64 { 16L * gib },
+    units: fn(_exact : Bool) -> Array[MemoryUnit] { cur_units },
+    tell: fn(u : MemoryUnit, text : String) -> Unit { notices.push((u.key, text)) },
+    stop_job: fn(jid : String) -> Unit { stopped_jobs.push(jid) },
+    signal: fn(pid : Int, sig : Int) -> Unit { signals.push((pid, sig)) },
+    save_paused: fn(pids : Array[Int]) -> Unit { save_paused_pids_file(fs, tmp, pids) },
+    load_paused: fn() -> Array[Int] { load_paused_pids_file(fs, tmp) },
+    log: fn(_m : String) -> Unit { () },
+  }
+
+  let w = MemoryWatch::new(initial_now_ms=0L)
+
+  // First look under Normal registers u1 as earliest (`since = 1`).
+  cur_units.push(MemoryUnit::{
+    key: "cmd:101",
+    session: Some("s1"),
+    job: None,
+    label: "cargo build",
+    pids: [101],
+    bytes: 3L * gib,
+    orphan: false,
+  })
+  let _ = w.look(1000L, ops)
+  inv_assert(w.paused_count() == 0, "no pause under normal pressure")
+
+  // Second unit arrives, pressure escalates to High -> u2 paused with SIG_STOP and saved on disk.
+  cur_units.push(MemoryUnit::{
+    key: "cmd:202",
+    session: Some("s2"),
+    job: None,
+    label: "lake build",
+    pids: [202],
+    bytes: 3L * gib,
+    orphan: false,
+  })
+  cur_pressure[0] = Pressure::High
+  let _ = w.look(11000L, ops)
+  inv_assert(w.is_paused("cmd:202") && !w.is_paused("cmd:101"), "newer big command paused, earliest keeps running")
+  inv_assert(signals.length() == 1 && signals[0].0 == 202 && signals[0].1 == station_sys::SIG_STOP, "SIG_STOP sent to pid 202")
+  let saved = load_paused_pids_file(fs, tmp)
+  inv_assert(saved.length() == 1 && saved[0] == 202, "paused-commands.json persisted pid 202")
+
+  // Pressure eases to Normal -> u2 resumed with SIG_CONT and paused-commands.json cleared.
+  cur_pressure[0] = Pressure::Normal
+  let _ = w.look(16000L, ops)
+  inv_assert(w.paused_count() == 0, "paused unit resumed when pressure eased")
+  inv_assert(signals.length() == 2 && signals[1].0 == 202 && signals[1].1 == station_sys::SIG_CONT, "SIG_CONT sent on recovery")
+  inv_assert(load_paused_pids_file(fs, tmp).length() == 0, "paused-commands.json removed after resume")
+
+  // Critical pressure stops orphan first (SIGTERM, then SIGKILL after STOP_GRACE_MS).
+  cur_units.push(MemoryUnit::{
+    key: "orphan:303",
+    session: Some("s3"),
+    job: None,
+    label: "leaked worker",
+    pids: [303],
+    bytes: 1L * gib,
+    orphan: true,
+  })
+  cur_pressure[0] = Pressure::Critical
+  let _ = w.look(26000L, ops)
+  let mut saw_term = false
+  for i in 0..<signals.length() {
+    if signals[i].0 == 303 && signals[i].1 == station_sys::SIG_TERM {
+      saw_term = true
+    }
+  }
+  inv_assert(saw_term, "orphan stopped first under critical")
+  let _ = w.tick(31000L, ops)
+  let mut saw_kill = false
+  for i in 0..<signals.length() {
+    if signals[i].0 == 303 && signals[i].1 == station_sys::SIG_KILL {
+      saw_kill = true
+    }
+  }
+  inv_assert(saw_kill, "SIGKILL sent after STOP_GRACE_MS")
+
+  // Predecessor crash resume_saved sends SIG_CONT to persisted PIDs and clears file.
+  save_paused_pids_file(fs, tmp, [404, 505])
+  let w2 = MemoryWatch::new(initial_now_ms=0L)
+  let sig_before = signals.length()
+  let resumed = w2.resume_saved(ops)
+  inv_assert(resumed == 2, "resume_saved resumed 2 pids")
+  inv_assert(signals.length() == sig_before + 2 && signals[sig_before].1 == station_sys::SIG_CONT, "SIG_CONT sent to saved pids")
+  inv_assert(load_paused_pids_file(fs, tmp).length() == 0, "paused-commands.json cleared by resume_saved")
+
+  // Clean up temp dir.
+  let _ = remove_tree_bounded(fs, tmp)
+}
+
+test "workspace_watch: persisted limits, hourly throttle, clear on shrink, and forget" {
+  let fs = MemFs::new().to_port()
+  let tmp = "/ws-watch-test"
+  let _ = (fs.mkdir_p)(tmp)
+  let watch = WorkspaceWatch::new(tmp, fs, initial_now_ms=0L)
+
+  inv_assert(watch.limit("sess-a", "") == WORKSPACE_DEFAULT_LIMIT, "default limit is 10 GiB")
+  match watch.set_limit("sess-a", "", 0) {
+    Err(_) => ()
+    Ok(_) => panic("limit_gib=0 must fail")
+  }
+  match watch.set_limit("sess-a", "", 2) {
+    Ok(b) => inv_assert(b == 2L * WORKSPACE_GIB, "set_limit 2 GiB")
+    Err(e) => panic("set_limit failed: " + e)
+  }
+
+  let notices : Array[(String, String)] = []
+  let r_over = WorkspaceReading::{
+    session: "sess-a",
+    station: "",
+    name: "",
+    path: "/tmp/ws-a",
+    bytes: 3L * WORKSPACE_GIB,
+    complete: true,
+  }
+  let n1 = watch.look(100000L, [r_over], fn(_s : String) -> Bool { true }, fn(s : String, t : String) -> Unit { notices.push((s, t)) })
+  inv_assert(n1 == 1 && notices.length() == 1, "first over-limit reading notifies")
+
+  // Within 1 hour: throttled.
+  let n2 = watch.look(100000L + 600000L, [r_over], fn(_s : String) -> Bool { true }, fn(s : String, t : String) -> Unit { notices.push((s, t)) })
+  inv_assert(n2 == 0 && notices.length() == 1, "throttled within REMIND_MS")
+
+  // After 1 hour: reminded.
+  let n3 = watch.look(100000L + WORKSPACE_REMIND_MS, [r_over], fn(_s : String) -> Bool { true }, fn(s : String, t : String) -> Unit { notices.push((s, t)) })
+  inv_assert(n3 == 1 && notices.length() == 2, "reminded after REMIND_MS")
+
+  // Reload from disk verifies persistence.
+  let watch2 = WorkspaceWatch::new(tmp, fs, initial_now_ms=0L)
+  inv_assert(watch2.limit("sess-a", "") == 2L * WORKSPACE_GIB, "limit persisted across restart")
+
+  // Complete reading under limit clears `over`, so a subsequent spike notifies immediately.
+  let r_ok = WorkspaceReading::{
+    session: "sess-a",
+    station: "",
+    name: "",
+    path: "/tmp/ws-a",
+    bytes: 1L * WORKSPACE_GIB,
+    complete: true,
+  }
+  let _ = watch2.look(100000L + WORKSPACE_REMIND_MS + 1000L, [r_ok], fn(_s : String) -> Bool { true }, fn(s : String, t : String) -> Unit { notices.push((s, t)) })
+  let n4 = watch2.look(100000L + WORKSPACE_REMIND_MS + 2000L, [r_over], fn(_s : String) -> Bool { true }, fn(s : String, t : String) -> Unit { notices.push((s, t)) })
+  inv_assert(n4 == 1, "cleared over state notifies immediately on next spike")
+
+  // `forget` deletes the persisted limit file.
+  watch2.forget("sess-a")
+  inv_assert((fs.stat)(workspace_limit_file(fs, tmp, "sess-a")) is None, "forget removed limit file")
+  let _ = remove_tree_bounded(fs, tmp)
+}

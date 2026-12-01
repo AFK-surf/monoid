@@ -131,7 +131,17 @@ pub fn WholeSessionsHostBridge::stop_session(
   }
   match (self.bundle, self.actors_by_key.get(session_key)) {
     (Some(b), Some(actor)) => {
-      let _ = b.actors.actor_stop(actor, [], fn(_res : Result[base_codec::Json, String]) -> Unit { () })
+      let handed = match st.core.store.require_open() {
+        Ok(sdb) => match sdb.has_pending(session_key) {
+          Ok(true) => match sdb.pending_handed(session_key, limit=1000) {
+            Ok(toks) => station_store::handed_tokens_to_json(toks)
+            Err(_) => []
+          }
+          _ => []
+        }
+        Err(_) => []
+      }
+      let _ = b.actors.actor_stop(actor, handed, fn(_res : Result[base_codec::Json, String]) -> Unit { () })
       true
     }
     _ => {

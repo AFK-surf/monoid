@@ -471,6 +471,9 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       if st.upkeep.handle_sys_event(ev_id, sev) {
         return
       }
+      if st.colab_reap.handle_sys_event(ev_id, sev) {
+        return
+      }
       if st.claude_probes.handle_sys_event(ev_id, sev) {
         live_claude_probes_ended(ctx, st, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })
         return
@@ -507,93 +510,6 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       // Whole mode runs all jobs exclusively through `station_sessions_host` (`#jobs`, `EventDomain::SessionsJobs`).
     }
     None => ()
-  }
-}
-
-/// Merge in-memory login history (newest first) with any pre-existing `<data>/logins/history.json`
-/// entries by `id`, capped at `max_items`, so engine cutover never overwrites prior Node history.
-pub fn merge_login_history_json(
-  existing_raw : String,
-  current : Array[base_codec::Json],
-  max_items : Int = 50,
-) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
-  let seen : Map[String, Bool] = Map::new()
-  for i in 0..<current.length() {
-    if out.length() >= max_items {
-      break
-    }
-    let id = station_common::json_str_field(current[i], "id").unwrap_or("")
-    if id.length() > 0 && !seen.contains(id) {
-      seen.set(id, true)
-      out.push(current[i])
-    }
-  }
-  if existing_raw.trim().length() > 0 && out.length() < max_items {
-    match base_codec::json_parse(existing_raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(kept)) => {
-        for i in 0..<kept.length() {
-          if out.length() >= max_items {
-            break
-          }
-          let id = station_common::json_str_field(kept[i], "id").unwrap_or("")
-          if id.length() > 0 && !seen.contains(id) {
-            seen.set(id, true)
-            out.push(kept[i])
-          }
-        }
-      }
-      _ => ()
-    }
-  }
-  base_codec::json_arr(out)
-}
-
-fn flush_ended_logins(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
-  let ended_ids = st.logins.take_ended()
-  if ended_ids.length() == 0 {
-    return
-  }
-  let hist_views = st.logins.manager.history_views()
-  let cur_arr : Array[base_codec::Json] = []
-  for hi in 0..<hist_views.length() {
-    cur_arr.push(login_view_to_json(hist_views[hi], false))
-  }
-  let hist_dir = nodepath::join(ctx.sep, [ctx.data, "logins"])
-  let hist_path = nodepath::join(ctx.sep, [hist_dir, "history.json"])
-  let existing_raw = match station_sys::read_file_strict(hist_path) {
-    Ok(b) => b.to_string()
-    Err(_) => ""
-  }
-  let merged = merge_login_history_json(existing_raw, cur_arr)
-  let _ = station_sys::mkdir_mode(hist_dir, mode=448)
-  let _ = station_sys::write_file_atomic(hist_path, base_codec::json_stringify(merged).to_bytes(), mode=384)
-  let st_name = match ctx.cloud.state {
-    Some(cs) if cs.name.length() > 0 => cs.name
-    _ => ctx.station_key.id
-  }
-  for ei in 0..<ended_ids.length() {
-    let lid = ended_ids[ei]
-    match (st.peer_inbound.login_starters.get(lid), st.logins.manager.get(lid)) {
-      (Some(ps), Some(view)) => {
-        st.peer_inbound.login_starters.remove(lid)
-        let link = match ctx.cloud.state {
-          Some(cs) if cs.origin.length() > 0 => Some(cs.origin + "/w/" + ps.ws + "/s/" + ctx.station_key.id + "/login/" + lid)
-          _ => None
-        }
-        let notice = station_devices::login_ended_notice(view, link, where_station=Some((ctx.station_key.id, st_name)))
-        let req_j = base_codec::json_obj([
-          ("method", base_codec::json_str("login.told")),
-          ("workspace", base_codec::json_str(ps.ws)),
-          ("session", base_codec::json_str(ps.session)),
-          ("login", base_codec::json_str(lid)),
-          ("ended", base_codec::json_bool(true)),
-          ("text", base_codec::json_str(notice)),
-        ])
-        let _ = ctx.ask_peer_rpc(ps.peer, ps.ws, req_j, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
-      }
-      _ => ()
-    }
   }
 }
 
@@ -684,6 +600,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         false
       }
       st.upkeep.tick(now, clones_active)
+      tick_whole_invariants(ctx, st, now, wall)
       st.storage_upkeep.tick(
         now,
         wall,
@@ -996,6 +913,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
       profile_share_reconcile_on_cloud_changed(ctx, st)
+      on_cloud_changed_whole_invariants(ctx, st, host_shim::now_ms(), w_s)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
       let now_s = w_s.to_double()
@@ -1168,6 +1086,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       )
       st.connects.stop()
       st.upkeep.shutdown()
+      shutdown_whole_invariants(ctx, st)
       st.dsb.shutdown()
       st.browser.stop_all()
       let _ = st.browser.drain_kills_with_hub(max_ms=500L)

@@ -1,0 +1,270 @@
+// Soft per-session workspace disk quota watcher (`station/src/jobs/workspace-size.ts`):
+// measures working sessions' workspaces on a 5-minute cadence, persists per-session limits in
+// `<data>/workspace-limits/<sha256(session)>.json`, notifies over-limit sessions with 1-hour
+// reminder throttling, clears over-limit state once a complete measurement drops below limit,
+// and cleans up limit files on `forget(session)`.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "station_common"
+
+pub let WORKSPACE_GIB : Int64 = 1073741824L
+pub let WORKSPACE_DEFAULT_LIMIT : Int64 = 10737418240L // 10 GiB
+pub let WORKSPACE_FIRST_CHECK_MS : Int64 = 60000L
+pub let WORKSPACE_CHECK_MS : Int64 = 300000L // 5 min
+pub let WORKSPACE_REMIND_MS : Int64 = 3600000L // 60 min
+
+pub struct WorkspaceReading {
+  pub session : String
+  pub station : String
+  pub name : String
+  pub path : String
+  pub bytes : Int64
+  pub complete : Bool
+}
+
+pub struct WorkspaceLimitEntry {
+  pub bytes : Int64
+  pub over : Bool
+  pub told : Option[Int64]
+}
+
+pub struct WorkspaceWatch {
+  pub data_dir : String
+  pub fs : FsPort
+  limits : Map[String, Map[String, WorkspaceLimitEntry]]
+  mut next_check_ms : Int64
+  mut closed : Bool
+}
+
+pub fn WorkspaceWatch::new(
+  data_dir : String,
+  fs : FsPort,
+  initial_now_ms : Int64 = 0L,
+) -> WorkspaceWatch {
+  WorkspaceWatch::{
+    data_dir: data_dir,
+    fs: fs,
+    limits: Map::new(),
+    // timer: periodic local workspace size quota patrol (first check 60s, then 5m)
+    next_check_ms: initial_now_ms + WORKSPACE_FIRST_CHECK_MS,
+    closed: false,
+  }
+}
+
+pub fn workspace_limit_file(fs : FsPort, data_dir : String, session : String) -> String {
+  let hash = crypto::sha256_hex(session.to_bytes())
+  nodepath::join(fs.sep, [data_dir, "workspace-limits", hash + ".json"])
+}
+
+fn WorkspaceWatch::load_from_disk(self : WorkspaceWatch, session : String) -> Map[String, WorkspaceLimitEntry] {
+  let all : Map[String, WorkspaceLimitEntry] = Map::new()
+  let path = workspace_limit_file(self.fs, self.data_dir, session)
+  match (self.fs.read_file)(path) {
+    Some(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(kvs)) => {
+        for i in 0..<kvs.length() {
+          let (k, v) = kvs[i]
+          match station_common::json_int64_field(v, "bytes") {
+            Some(b) if b >= WORKSPACE_GIB => {
+              let over = station_common::json_bool_field(v, "over").unwrap_or(false)
+              let told = station_common::json_int64_field(v, "told")
+              all.set(k, WorkspaceLimitEntry::{ bytes: b, over: over, told: told })
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  all
+}
+
+fn WorkspaceWatch::entries_of(self : WorkspaceWatch, session : String) -> Map[String, WorkspaceLimitEntry] {
+  match self.limits.get(session) {
+    Some(m) => m
+    None => {
+      let loaded = self.load_from_disk(session)
+      self.limits.set(session, loaded)
+      loaded
+    }
+  }
+}
+
+fn WorkspaceWatch::save(self : WorkspaceWatch, session : String) -> Bool {
+  let all = self.entries_of(session)
+  let path = workspace_limit_file(self.fs, self.data_dir, session)
+  let dir = nodepath::dirname(self.fs.sep, path)
+  let _ = (self.fs.mkdir_p)(dir)
+  let kvs : Array[(String, base_codec::Json)] = []
+  let ks = all.keys()
+  for i in 0..<ks.length() {
+    let k = ks[i]
+    match all.get(k) {
+      Some(e) => {
+        let told_j = match e.told {
+          Some(t) => base_codec::json_int64(t)
+          None => base_codec::json_null()
+        }
+        kvs.push((
+          k,
+          base_codec::json_obj([
+            ("bytes", base_codec::json_int64(e.bytes)),
+            ("over", base_codec::json_bool(e.over)),
+            ("told", told_j),
+          ]),
+        ))
+      }
+      None => ()
+    }
+  }
+  let payload = base_codec::json_stringify(base_codec::json_obj(kvs)).to_bytes()
+  let tmp = path + ".tmp"
+  if !(self.fs.write_file_mode)(tmp, payload, 384, false) {
+    return false
+  }
+  if !(self.fs.rename)(tmp, path) {
+    let _ = (self.fs.remove_file)(tmp)
+    return false
+  }
+  true
+}
+
+pub fn WorkspaceWatch::limit(self : WorkspaceWatch, session : String, station : String) -> Int64 {
+  let key = if station.length() == 0 { "local" } else { station }
+  let all = self.entries_of(session)
+  match all.get(key) {
+    Some(e) => e.bytes
+    None => WORKSPACE_DEFAULT_LIMIT
+  }
+}
+
+pub fn WorkspaceWatch::set_limit(
+  self : WorkspaceWatch,
+  session : String,
+  station : String,
+  gib : Int,
+) -> Result[Int64, String] {
+  if gib < 1 || gib > 8388607 {
+    return Err("limit_gib must be a positive whole number of GiB")
+  }
+  let key = if station.length() == 0 { "local" } else { station }
+  let bytes = gib.to_int64() * WORKSPACE_GIB
+  let all = self.entries_of(session)
+  all.set(key, WorkspaceLimitEntry::{ bytes: bytes, over: false, told: None })
+  if !self.save(session) {
+    return Err("failed to save workspace limit")
+  }
+  Ok(bytes)
+}
+
+/// Deletes limit state when a session is deleted (`workspace-size.ts:199` `forget`).
+pub fn WorkspaceWatch::forget(self : WorkspaceWatch, session : String) -> Unit {
+  let _ = self.limits.remove(session)
+  let path = workspace_limit_file(self.fs, self.data_dir, session)
+  let _ = (self.fs.remove_file)(path)
+}
+
+pub fn WorkspaceWatch::close(self : WorkspaceWatch) -> Unit {
+  self.closed = true
+}
+
+fn format_workspace_gib(bytes : Int64, complete : Bool) -> String {
+  let tenths = if complete {
+    (bytes * 10L + WORKSPACE_GIB / 2L) / WORKSPACE_GIB
+  } else {
+    (bytes * 10L) / WORKSPACE_GIB
+  }
+  let whole = tenths / 10L
+  let frac = tenths % 10L
+  whole.to_string() + "." + frac.to_string()
+}
+
+/// Considers one workspace reading (`workspace-size.ts:282` `#consider`). Returns `true` if a notice was sent.
+pub fn WorkspaceWatch::consider(
+  self : WorkspaceWatch,
+  reading : WorkspaceReading,
+  now_ms : Int64,
+  working : (String) -> Bool,
+  notify : (String, String) -> Unit,
+) -> Bool {
+  if !working(reading.session) {
+    return false
+  }
+  let key = if reading.station.length() == 0 { "local" } else { reading.station }
+  let all = self.entries_of(reading.session)
+  let previous = match all.get(key) {
+    Some(e) => e
+    None => WorkspaceLimitEntry::{ bytes: WORKSPACE_DEFAULT_LIMIT, over: false, told: None }
+  }
+  if reading.bytes <= previous.bytes {
+    if previous.over && reading.complete {
+      all.set(key, WorkspaceLimitEntry::{ bytes: previous.bytes, over: false, told: None })
+      let _ = self.save(reading.session)
+    }
+    return false
+  }
+  match previous.told {
+    Some(t) if previous.over && now_ms - t < WORKSPACE_REMIND_MS => return false
+    _ => ()
+  }
+  let station_arg = if reading.station.length() > 0 {
+    ", station: " + base_codec::json_stringify(base_codec::json_str(reading.station))
+  } else {
+    ""
+  }
+  let place = if reading.station.length() > 0 { "on " + reading.name } else { "on this station" }
+  let current = format_workspace_gib(reading.bytes, reading.complete)
+  let limit_str = (previous.bytes / WORKSPACE_GIB).to_string()
+  let at_least = if reading.complete { "" } else { "at least " }
+  let text = "Your workspace " + place + " (" + reading.path + ") uses " + at_least + current + " GiB, above its " + limit_str + " GiB limit. Inspect it and clean what you are authorized to remove, or raise this workspace's limit with workspace_limit {limit_gib: <new whole GiB>" + station_arg + "}. The station will remind you hourly while it remains over the limit; it does not delete files or stop work for this."
+  notify(reading.session, text)
+  // Preserve any newer limit set concurrently while delivering the notice.
+  let latest_bytes = match all.get(key) {
+    Some(cur) => cur.bytes
+    None => previous.bytes
+  }
+  if latest_bytes != previous.bytes {
+    return true
+  }
+  all.set(key, WorkspaceLimitEntry::{ bytes: previous.bytes, over: true, told: Some(now_ms) })
+  let _ = self.save(reading.session)
+  true
+}
+
+/// Runs one inspection round over `readings`. Returns count of notifications sent.
+pub fn WorkspaceWatch::look(
+  self : WorkspaceWatch,
+  now_ms : Int64,
+  readings : Array[WorkspaceReading],
+  working : (String) -> Bool,
+  notify : (String, String) -> Unit,
+) -> Int {
+  let mut sent = 0
+  for i in 0..<readings.length() {
+    if self.consider(readings[i], now_ms, working, notify) {
+      sent = sent + 1
+    }
+  }
+  sent
+}
+
+/// Periodic tick hook for the daemon main loop (`CHECK_MS = 5m`).
+pub fn WorkspaceWatch::tick(
+  self : WorkspaceWatch,
+  now_ms : Int64,
+  readings_fn : () -> Array[WorkspaceReading],
+  working : (String) -> Bool,
+  notify : (String, String) -> Unit,
+) -> Int {
+  if self.closed || now_ms < self.next_check_ms {
+    return 0
+  }
+  // timer: periodic workspace disk quota inspection (5m)
+  self.next_check_ms = now_ms + WORKSPACE_CHECK_MS
+  let readings = readings_fn()
+  self.look(now_ms, readings, working, notify)
+}

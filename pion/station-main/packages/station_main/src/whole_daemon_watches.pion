@@ -1,0 +1,588 @@
+// Production wiring for pre-canary station invariants in `whole_daemon`:
+// 1. `MemoryWatch` (periodic pressure sampling, SIGSTOP/SIGCONT backpressure, crash resume, clean shutdown)
+// 2. `WorkspaceWatch` (working-session disk quota patrol + hourly advisory notice)
+// 3. `ColabReapScheduler` (`ColabLeasePool` 3-VM limit + `plan_reap_colab` 60s idle VM reaper)
+// 4. `BorrowedProfileReaper` (`BorrowedProfileTracker` + `move.unused` peer RPC lifecycle)
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_common"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+pub let COLAB_REAP_EVERY_MS : Int64 = 60000L
+pub let COLAB_REAP_TIMEOUT_MS : Int64 = 600000L
+let COLAB_REAP_EV_OFFSET : Int64 = 1073741824L // 1 << 30 inside EventDomain::Upkeep
+
+pub struct ColabProfileEntry {
+  pub id : String
+  pub runtime : String
+  pub home : String
+  pub enabled : Bool
+}
+
+/// Scans all Colab profiles on disk (ignoring `enabled` and `withheld`) for `reapColab`
+/// (`station/src/agents/sandbox.ts:131` `allColabAccounts`).
+pub fn all_colab_accounts_from_profiles(
+  profiles : Array[ColabProfileEntry],
+  has_file : (String) -> Bool,
+  sep : String,
+) -> Array[station_drivers::ColabAccount] {
+  let out : Array[station_drivers::ColabAccount] = []
+  for i in 0..<profiles.length() {
+    let p = profiles[i]
+    if p.runtime != "service:colab" && p.runtime != "colab" {
+      continue
+    }
+    let auth_file = nodepath::join(sep, [p.home, station_drivers::COLAB_AUTH_FILE])
+    if has_file(auth_file) {
+      out.push(station_drivers::ColabAccount::{ id: p.id, auth_file: auth_file })
+    }
+  }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i - 1
+    while j >= 0 && out[j].id > cur.id {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = cur
+  }
+  out
+}
+
+/// Plans `reapColab` invocation whenever any Colab account exists (even disabled) or `<data>/colab/vms` exists.
+pub fn plan_reap_colab_cmd(
+  data_dir : String,
+  all_accounts : Array[station_drivers::ColabAccount],
+  has_vms_dir : Bool,
+  node_exec : String,
+  colab_script : String,
+  sep : String,
+) -> Option[station_drivers::ReapColabCommand] {
+  if all_accounts.length() == 0 && !has_vms_dir {
+    return None
+  }
+  let pool = nodepath::join(sep, [data_dir, "colab"])
+  let acc_json : Array[base_codec::Json] = []
+  for i in 0..<all_accounts.length() {
+    acc_json.push(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(all_accounts[i].id)),
+        ("authFile", base_codec::json_str(all_accounts[i].auth_file)),
+      ]),
+    )
+  }
+  let payload = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("pool", base_codec::json_str(pool)),
+      ("accounts", base_codec::json_arr(acc_json)),
+    ]),
+  )
+  Some(station_drivers::ReapColabCommand::{ program: node_exec, args: [colab_script, "reap", payload] })
+}
+
+pub struct ColabReapScheduler {
+  pub pool : station_drivers::ColabLeasePool
+  mut next_reap_ms : Int64
+  mut inflight_ev_id : Option[Int64]
+  mut inflight_proc : Option[station_sys::ChildProcess]
+  mut inflight_started_ms : Int64
+  mut seq : Int64
+  mut closed : Bool
+}
+
+pub fn ColabReapScheduler::new(initial_now_ms : Int64 = 0L) -> ColabReapScheduler {
+  ColabReapScheduler::{
+    pool: station_drivers::ColabLeasePool::new(),
+    // timer: periodic idle Google Colab VM reaper (60s; Colab bills hourly)
+    next_reap_ms: initial_now_ms + COLAB_REAP_EVERY_MS,
+    inflight_ev_id: None,
+    inflight_proc: None,
+    inflight_started_ms: 0L,
+    seq: 0L,
+    closed: false,
+  }
+}
+
+pub fn ColabReapScheduler::is_inflight(self : ColabReapScheduler) -> Bool {
+  self.inflight_ev_id is Some(_)
+}
+
+pub fn ColabReapScheduler::handle_sys_event(
+  self : ColabReapScheduler,
+  ev_id : Int64,
+  sev : station_sys::SysEvent,
+) -> Bool {
+  match self.inflight_ev_id {
+    Some(cur_id) if cur_id == ev_id => {
+      match sev {
+        station_sys::SysEvent::ProcExit(_) => {
+          match self.inflight_proc {
+            Some(proc) => { let _ = proc.close() }
+            None => ()
+          }
+          self.inflight_proc = None
+          self.inflight_ev_id = None
+          self.inflight_started_ms = 0L
+        }
+        _ => ()
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+pub fn ColabReapScheduler::shutdown(self : ColabReapScheduler) -> Unit {
+  self.closed = true
+  match self.inflight_proc {
+    Some(proc) => {
+      let _ = proc.kill(station_sys::SIG_KILL, true)
+      let _ = proc.close()
+    }
+    None => ()
+  }
+  self.inflight_proc = None
+  self.inflight_ev_id = None
+}
+
+fn colab_reap_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let sched = st.colab_reap
+  if sched.closed {
+    return ()
+  }
+  match sched.inflight_proc {
+    Some(proc) => {
+      if now_ms - sched.inflight_started_ms >= COLAB_REAP_TIMEOUT_MS {
+        let _ = proc.kill(station_sys::SIG_KILL, true)
+        let _ = proc.close()
+        sched.inflight_proc = None
+        sched.inflight_ev_id = None
+        sched.inflight_started_ms = 0L
+        ctx.log("[colab] reap timed out after 10m; killed child")
+      }
+      return ()
+    }
+    None => ()
+  }
+  if now_ms < sched.next_reap_ms {
+    return ()
+  }
+  // timer: periodic idle Colab VM reaper (60s)
+  sched.next_reap_ms = now_ms + COLAB_REAP_EVERY_MS
+  let fs = st.core.agents.jobs.fs
+  let profiles = load_profiles_info_from_disk(fs, ctx.data)
+  let accounts = all_colab_accounts_from_profiles(profiles, fn(p : String) -> Bool { (fs.stat)(p) is Some(_) }, ctx.sep)
+  let vms_dir = nodepath::join(ctx.sep, [ctx.data, "colab", "vms"])
+  let has_vms = (fs.stat)(vms_dir) is Some(_)
+  let node_exec = station_sys::env_get("STILLFAIL_NODE").unwrap_or("node")
+  let colab_script = nodepath::join(ctx.sep, [ctx.data, "colab-sandbox.mjs"])
+  let cmd = match plan_reap_colab_cmd(ctx.data, accounts, has_vms, node_exec, colab_script, ctx.sep) {
+    Some(c) => c
+    None => return ()
+  }
+  if (fs.stat)(colab_script) is None {
+    return ()
+  }
+  sched.seq = sched.seq + 1L
+  let ev_id = must_encode_event_id(EventDomain::Upkeep, COLAB_REAP_EV_OFFSET + sched.seq)
+  let opts = station_sys::SpawnOptions::{
+    program: cmd.program,
+    args: cmd.args,
+    env: None,
+    cwd: ctx.data,
+    new_pgid: true,
+    strip_malloc_space_efficient: false,
+    pipe_stdin: false,
+    pipe_stdout: false,
+    pipe_stderr: false,
+  }
+  match station_sys::proc_spawn(ev_id, opts) {
+    Ok(proc) => {
+      sched.inflight_ev_id = Some(ev_id)
+      sched.inflight_proc = Some(proc)
+      sched.inflight_started_ms = now_ms
+    }
+    Err(e) => ctx.log("[colab] reap spawn failed: " + e)
+  }
+}
+
+// ── BorrowedProfileReaper (`station/src/move/station.ts` `#usesMayEnd`) ──
+
+pub struct BorrowedProfileInfo {
+  pub profile_id : String
+  pub share_id : String
+  pub host : String
+}
+
+pub struct BorrowedProfileReaper {
+  pub tracker : station_store::BorrowedProfileTracker
+  unused_told : Map[String, Bool]
+  unused_inflight : Map[String, Bool]
+  mut next_self_heal_ms : Int64
+}
+
+pub let BORROWED_SELF_HEAL_MS : Int64 = 30000L
+
+pub fn BorrowedProfileReaper::new(initial_now_ms : Int64 = 0L) -> BorrowedProfileReaper {
+  BorrowedProfileReaper::{
+    tracker: station_store::BorrowedProfileTracker::new(),
+    unused_told: Map::new(),
+    unused_inflight: Map::new(),
+    // timer: periodic self-heal check for borrowed profile witnesses (30s)
+    next_self_heal_ms: initial_now_ms + BORROWED_SELF_HEAL_MS,
+  }
+}
+
+pub fn BorrowedProfileReaper::note_session_change(
+  self : BorrowedProfileReaper,
+  change_type : String,
+  session_key : String,
+  is_pending_only : Bool,
+) -> Unit {
+  self.tracker.note_change(change_type, session_key, is_pending_only)
+}
+
+pub fn BorrowedProfileReaper::is_unused_told(self : BorrowedProfileReaper, share_id : String, host : String) -> Bool {
+  self.unused_told.contains(share_id + "\n" + host)
+}
+
+/// Reconciles borrowed profiles against the store and notifies lending hosts via `move.unused`
+/// when a borrowed profile's last live session ends. Returns number of `move.unused` RPCs sent.
+pub fn BorrowedProfileReaper::reconcile_with(
+  self : BorrowedProfileReaper,
+  borrowed : Array[BorrowedProfileInfo],
+  live_profile_of : (String) -> Option[String],
+  live_witnesses_on_profiles : (Array[String]) -> Map[String, String],
+  send_unused : (String, String, (Bool) -> Unit) -> Unit,
+) -> Int {
+  let pids : Array[String] = []
+  let by_pid : Map[String, BorrowedProfileInfo] = Map::new()
+  for i in 0..<borrowed.length() {
+    pids.push(borrowed[i].profile_id)
+    by_pid.set(borrowed[i].profile_id, borrowed[i])
+  }
+  let unused_pids = self.tracker.reconcile(pids, live_profile_of, live_witnesses_on_profiles)
+  let unused_set : Map[String, Bool] = Map::new()
+  for i in 0..<unused_pids.length() {
+    unused_set.set(unused_pids[i], true)
+  }
+  let mut dispatched = 0
+  for i in 0..<borrowed.length() {
+    let info = borrowed[i]
+    let k = info.share_id + "\n" + info.host
+    if !unused_set.contains(info.profile_id) {
+      let _ = self.unused_told.remove(k)
+      continue
+    }
+    if self.unused_told.contains(k) || self.unused_inflight.contains(k) {
+      continue
+    }
+    self.unused_inflight.set(k, true)
+    dispatched = dispatched + 1
+    send_unused(info.host, info.share_id, fn(ok : Bool) -> Unit {
+      let _ = self.unused_inflight.remove(k)
+      if ok {
+        self.unused_told.set(k, true)
+      }
+    })
+  }
+  dispatched
+}
+
+fn load_profiles_info_from_disk(fs : station_jobs::FsPort, data_dir : String) -> Array[ColabProfileEntry] {
+  let out : Array[ColabProfileEntry] = []
+  let path = nodepath::join(fs.sep, [data_dir, "accounts", "profiles.json"])
+  let txt = match (fs.read_file)(path) {
+    Some(s) => s
+    None => return out
+  }
+  let root = match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return out
+  }
+  let arr = match base_codec::json_get(root, "profiles") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => match root {
+      base_codec::Json::Arr(a) => a
+      _ => return out
+    }
+  }
+  for i in 0..<arr.length() {
+    let p = arr[i]
+    let id = station_common::json_str_field(p, "id").unwrap_or("")
+    let runtime = station_common::json_str_field(p, "runtime").unwrap_or(
+      station_common::json_str_field(p, "service").unwrap_or(""),
+    )
+    let home = station_common::json_str_field(p, "home").unwrap_or(nodepath::join(fs.sep, [data_dir, "homes", id]))
+    let enabled = station_common::json_bool_field(p, "enabled").unwrap_or(true)
+    if id.length() > 0 {
+      out.push(ColabProfileEntry::{
+        id: id,
+        runtime: runtime,
+        home: home,
+        enabled: enabled,
+      })
+    }
+  }
+  out
+}
+
+fn load_borrowed_profiles_from_disk(fs : station_jobs::FsPort, data_dir : String) -> Array[BorrowedProfileInfo] {
+  let out : Array[BorrowedProfileInfo] = []
+  let path = nodepath::join(fs.sep, [data_dir, "accounts", "profiles.json"])
+  let txt = match (fs.read_file)(path) {
+    Some(s) => s
+    None => return out
+  }
+  let root = match base_codec::json_parse(txt) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return out
+  }
+  let arr = match base_codec::json_get(root, "profiles") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => match root {
+      base_codec::Json::Arr(a) => a
+      _ => return out
+    }
+  }
+  for i in 0..<arr.length() {
+    let p = arr[i]
+    let pid = station_common::json_str_field(p, "id").unwrap_or("")
+    match base_codec::json_get(p, "share") {
+      Some(s) => {
+        if station_common::json_bool_field(s, "borrowed").unwrap_or(false) {
+          let sid = station_common::json_str_field(s, "id").unwrap_or("")
+          let host = station_common::json_str_field(s, "host").unwrap_or("")
+          if pid.length() > 0 && sid.length() > 0 && host.length() > 0 {
+            out.push(BorrowedProfileInfo::{ profile_id: pid, share_id: sid, host: host })
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn borrowed_reaper_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let reaper = st.borrowed_reaper
+  if !reaper.tracker.has_dirty() && now_ms < reaper.next_self_heal_ms {
+    return ()
+  }
+  // timer: periodic self-heal check for borrowed profile witnesses (30s)
+  reaper.next_self_heal_ms = now_ms + BORROWED_SELF_HEAL_MS
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return ()
+  }
+  let borrowed = load_borrowed_profiles_from_disk(st.core.agents.jobs.fs, ctx.data)
+  if borrowed.length() == 0 {
+    reaper.tracker.clear()
+    return ()
+  }
+  let ws = match ctx.cloud.home() {
+    Some(h) if h.length() > 0 => h
+    _ => "local"
+  }
+  let _ = reaper.reconcile_with(
+    borrowed,
+    fn(skey : String) -> Option[String] {
+      match sdb.live_profile_of(skey) {
+        Ok(p) => p
+        Err(_) => None
+      }
+    },
+    fn(pids : Array[String]) -> Map[String, String] {
+      match sdb.live_witnesses_on_profiles(pids) {
+        Ok(m) => m
+        Err(_) => Map::new()
+      }
+    },
+    fn(host : String, share_id : String, on_done : (Bool) -> Unit) -> Unit {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.unused")),
+        ("share", base_codec::json_str(share_id)),
+      ])
+      let _ = ctx.ask_peer_rpc(host, ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+        on_done(res is Ok(_))
+      })
+    },
+  )
+}
+
+// ── Live MemoryWatch + WorkspaceWatch daemon glue ──
+
+fn build_live_memory_watch_ops(ctx : DaemonCtx, st : WholeRuntimeState) -> station_jobs::MemoryWatchOps {
+  let fs = st.core.agents.jobs.fs
+  let data_dir = ctx.data
+  let prev_psi : Array[Option[station_jobs::PsiPressure]] = [None]
+  station_jobs::MemoryWatchOps::{
+    pressure: fn() -> station_jobs::Pressure {
+      let stats = station_jobs::parse_machine_stats(station_sys::machine_stats_json())
+      let total = stats.total_mem.unwrap_or(0L)
+      let free = stats.free_mem.unwrap_or(total)
+      let cur_psi = match station_sys::psi_pressure_json() {
+        Some(raw) => station_jobs::parse_psi_pressure(raw)
+        None => None
+      }
+      let p = station_jobs::classify_memory_pressure(total, free, cur_psi, prev_psi[0])
+      prev_psi[0] = cur_psi
+      p
+    },
+    total_bytes: fn() -> Int64 {
+      let stats = station_jobs::parse_machine_stats(station_sys::machine_stats_json())
+      stats.total_mem.unwrap_or(0L)
+    },
+    units: fn(_exact : Bool) -> Array[station_jobs::MemoryUnit] {
+      let out : Array[station_jobs::MemoryUnit] = []
+      match st.core.store.require_open() {
+        Ok(sdb) => {
+          match station_store::list_running_jobs(sdb.db) {
+            Ok(jobs) => {
+              let pids : Array[Int] = []
+              for i in 0..<jobs.length() {
+                match jobs[i].pgid {
+                  Some(pg) if pg > 0L => pids.push(pg.to_int())
+                  _ => ()
+                }
+              }
+              if pids.length() > 0 {
+                let usage_j = match base_codec::json_parse(station_sys::process_usage_json(pids)) {
+                  base_codec::JsonParseResult::Ok(j) => j
+                  _ => base_codec::json_obj([])
+                }
+                for i in 0..<jobs.length() {
+                  let j = jobs[i]
+                  match j.pgid {
+                    Some(pg) if pg > 0L => {
+                      let pg_i = pg.to_int()
+                      let bytes = match base_codec::json_get(usage_j, pg_i.to_string()) {
+                        Some(u) => station_common::json_int64_field(u, "rss").unwrap_or(0L)
+                        None => 0L
+                      }
+                      let jlabel = if j.name.length() > 0 { "job " + j.name } else { "job " + j.id }
+                      out.push(station_jobs::MemoryUnit::{
+                        key: "job:" + j.id,
+                        session: Some(j.session_key),
+                        job: Some(j.id),
+                        label: jlabel,
+                        pids: [pg_i],
+                        bytes: bytes,
+                        orphan: false,
+                      })
+                    }
+                    _ => ()
+                  }
+                }
+              }
+            }
+            Err(_) => ()
+          }
+        }
+        Err(_) => ()
+      }
+      out
+    },
+    tell: fn(u : station_jobs::MemoryUnit, text : String) -> Unit {
+      match u.session {
+        Some(skey) if skey.length() > 0 => ctx.log("[memory] notice session=" + skey + ": " + text)
+        _ => ctx.log("[memory] notice unit=" + u.key + ": " + text)
+      }
+    },
+    stop_job: fn(jid : String) -> Unit {
+      let _ = st.core.agents.jobs.stop(jid, host_shim::wall_ms())
+    },
+    signal: fn(pid : Int, sig : Int) -> Unit {
+      if pid > 0 {
+        let _ = station_sys::proc_kill(pid, sig, false)
+      }
+    },
+    save_paused: fn(pids : Array[Int]) -> Unit {
+      station_jobs::save_paused_pids_file(fs, data_dir, pids)
+    },
+    load_paused: fn() -> Array[Int] {
+      station_jobs::load_paused_pids_file(fs, data_dir)
+    },
+    log: fn(msg : String) -> Unit { ctx.log(msg) },
+  }
+}
+
+fn workspace_watch_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> Unit {
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return ()
+  }
+  let fs = st.core.agents.jobs.fs
+  let _ = st.workspace_watch.tick(
+    now_ms,
+    fn() -> Array[station_jobs::WorkspaceReading] {
+      let out : Array[station_jobs::WorkspaceReading] = []
+      match sdb.workspace_sessions_to_measure([]) {
+        Ok(targets) => {
+          for i in 0..<targets.length() {
+            let t = targets[i]
+            let sz = station_jobs::tree_bytes(fs, t.workspace)
+            out.push(station_jobs::WorkspaceReading::{
+              session: t.key,
+              station: "",
+              name: "",
+              path: t.workspace,
+              bytes: sz.bytes,
+              complete: !sz.partial,
+            })
+          }
+        }
+        Err(_) => ()
+      }
+      out
+    },
+    fn(skey : String) -> Bool {
+      match sdb.workspace_working(skey, false) {
+        Ok(w) => w
+        Err(_) => false
+      }
+    },
+    fn(skey : String, text : String) -> Unit {
+      ctx.log("[workspace-size] notice session=" + skey + ": " + text)
+    },
+  )
+}
+
+/// Resumes any PIDs left SIGSTOP'd by a predecessor station on takeover (`on_predecessor_gone`).
+pub fn on_predecessor_gone_whole_invariants(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let ops = build_live_memory_watch_ops(ctx, st)
+  let resumed = st.memory_watch.resume_saved(ops)
+  if resumed > 0 {
+    ctx.log("[memory] resumed " + resumed.to_string() + " paused PID(s) from predecessor station")
+  }
+}
+
+/// Single main-loop tick hook for all W3-A production invariants.
+pub fn tick_whole_invariants(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, wall_ms : Int64) -> Unit {
+  let mem_ops = build_live_memory_watch_ops(ctx, st)
+  let _ = st.memory_watch.tick(now_ms, mem_ops)
+  workspace_watch_tick(ctx, st, now_ms)
+  colab_reap_tick(ctx, st, now_ms)
+  borrowed_reaper_tick(ctx, st, now_ms)
+  lock_follower_tick(ctx, st, now_ms, (wall_ms / 1000L).to_double())
+}
+
+/// Cloud-change hook for lock follower and borrowed profile reaper.
+pub fn on_cloud_changed_whole_invariants(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, w_s : Int64) -> Unit {
+  lock_follower_look(ctx, st, now_ms, w_s.to_double())
+  borrowed_reaper_tick(ctx, st, now_ms)
+}
+
+/// Clean shutdown hook: SIGCONT all paused commands, stop Colab reap child, stop lock follower.
+pub fn shutdown_whole_invariants(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let mem_ops = build_live_memory_watch_ops(ctx, st)
+  st.memory_watch.close(mem_ops)
+  st.workspace_watch.close()
+  st.colab_reap.shutdown()
+  st.lock_follower.stop()
+}

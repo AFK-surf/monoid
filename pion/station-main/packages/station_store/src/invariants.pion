@@ -1,0 +1,376 @@
+// Store queries and state machines for production invariants:
+// - Borrowed-profile live witness reconciliation (`station/src/move/station.ts` `#usesMayEnd`)
+// - Pending `HandedToken` lookup and delivery marking (`station/src/store/store.ts:4411`)
+// - Working-session workspace measurement selection (`station/src/jobs/workspace-size.ts`)
+
+import "base_codec"
+import "sql_db"
+
+/// O(1) PK seek returning the profile of an unarchived, non-handed-over session (`store.ts` `liveProfileOf`).
+pub fn Store::live_profile_of(self : Store, session_key : String) -> Result[Option[String], sql_db::SqlError] {
+  match self.db.first(LIVE_PROFILE_OF_SESSION_SQL, [base_codec::json_str(session_key)]) {
+    Ok(Some(row)) => Ok(row_str_opt(row, "profile"))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
+/// Batched covering-index seek returning one live witness session key per profile (`store.ts` `liveWitnessesOnProfiles`).
+pub fn Store::live_witnesses_on_profiles(
+  self : Store,
+  pids : Array[String],
+) -> Result[Map[String, String], sql_db::SqlError] {
+  let out : Map[String, String] = Map::new()
+  if pids.length() == 0 {
+    return Ok(out)
+  }
+  let j_pids : Array[base_codec::Json] = []
+  for i in 0..<pids.length() {
+    j_pids.push(base_codec::json_str(pids[i]))
+  }
+  let arg = base_codec::json_stringify(base_codec::json_arr(j_pids))
+  match self.db.all(LIVE_WITNESSES_ON_PROFILES_SQL, [base_codec::json_str(arg)]) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        let pid = row_str(rows[i], "profile", "")
+        match row_str_opt(rows[i], "key") {
+          Some(k) if pid.length() > 0 && k.length() > 0 => out.set(pid, k)
+          _ => ()
+        }
+      }
+      Ok(out)
+    }
+    Err(e) => Err(e)
+  }
+}
+
+pub fn BorrowedProfileTracker::has_dirty(self : BorrowedProfileTracker) -> Bool {
+  self.dirty_keys.length() > 0
+}
+
+pub fn BorrowedProfileTracker::clear(self : BorrowedProfileTracker) -> Unit {
+  self.witness.clear()
+  self.witness_pids.clear()
+  self.dirty_keys.clear()
+}
+
+/// Reconciles tracked witnesses for `borrowed_pids` using O(1) `live_profile_of` seeks plus a single
+/// batched `live_witnesses_on_profiles` re-query for any profile whose witness left or is unseeded.
+/// Returns the subset of `borrowed_pids` that currently have no live session witness (`unused`).
+pub fn BorrowedProfileTracker::reconcile(
+  self : BorrowedProfileTracker,
+  borrowed_pids : Array[String],
+  live_profile_of : (String) -> Option[String],
+  live_witnesses_on_profiles : (Array[String]) -> Map[String, String],
+) -> Array[String] {
+  if borrowed_pids.length() == 0 {
+    self.clear()
+    return []
+  }
+  let borrowed_set : Map[String, Bool] = Map::new()
+  for i in 0..<borrowed_pids.length() {
+    borrowed_set.set(borrowed_pids[i], true)
+  }
+  // Drop tracked entries for profiles no longer borrowed.
+  let kept_pids : Array[String] = []
+  for i in 0..<self.witness_pids.length() {
+    let pid = self.witness_pids[i]
+    if borrowed_set.contains(pid) {
+      kept_pids.push(pid)
+    } else {
+      let _ = self.witness.remove(pid)
+    }
+  }
+  self.witness_pids.clear()
+  for i in 0..<kept_pids.length() {
+    self.witness_pids.push(kept_pids[i])
+  }
+
+  let recheck : Map[String, Bool] = Map::new()
+  let checked : Map[String, Bool] = Map::new()
+  for i in 0..<borrowed_pids.length() {
+    let pid = borrowed_pids[i]
+    if !self.witness.contains(pid) {
+      recheck.set(pid, true)
+    }
+  }
+
+  let dirty : Array[String] = []
+  for i in 0..<self.dirty_keys.length() {
+    dirty.push(self.dirty_keys[i])
+  }
+  self.dirty_keys.clear()
+
+  for i in 0..<dirty.length() {
+    let k = dirty[i]
+    checked.set(k, true)
+    let now_pid = live_profile_of(k)
+    match now_pid {
+      Some(pid) if borrowed_set.contains(pid) => {
+        if !self.witness.contains(pid) {
+          self.witness_pids.push(pid)
+        }
+        self.witness.set(pid, Some(k))
+        let _ = recheck.remove(pid)
+      }
+      _ => ()
+    }
+    for j in 0..<self.witness_pids.length() {
+      let pid = self.witness_pids[j]
+      match self.witness.get(pid) {
+        Some(Some(w)) if w == k => {
+          let still_same = match now_pid {
+            Some(np) => np == pid
+            None => false
+          }
+          if !still_same {
+            recheck.set(pid, true)
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+
+  // Self-heal: verify each tracked witness via O(1) PK seek so a session archived/moved/deleted
+  // outside the event path still releases its borrowed login.
+  for i in 0..<self.witness_pids.length() {
+    let pid = self.witness_pids[i]
+    if recheck.contains(pid) {
+      continue
+    }
+    match self.witness.get(pid) {
+      Some(Some(w)) if !checked.contains(w) => {
+        let still_same = match live_profile_of(w) {
+          Some(np) => np == pid
+          None => false
+        }
+        if !still_same {
+          recheck.set(pid, true)
+        }
+      }
+      _ => ()
+    }
+  }
+
+  let to_query : Array[String] = []
+  for i in 0..<borrowed_pids.length() {
+    let pid = borrowed_pids[i]
+    if recheck.contains(pid) {
+      to_query.push(pid)
+    }
+  }
+  if to_query.length() > 0 {
+    let found = live_witnesses_on_profiles(to_query)
+    for i in 0..<to_query.length() {
+      let pid = to_query[i]
+      if !self.witness.contains(pid) {
+        self.witness_pids.push(pid)
+      }
+      self.witness.set(pid, found.get(pid))
+    }
+  }
+
+  let unused : Array[String] = []
+  for i in 0..<borrowed_pids.length() {
+    let pid = borrowed_pids[i]
+    match self.witness.get(pid) {
+      Some(Some(_)) => ()
+      _ => unused.push(pid)
+    }
+  }
+  unused
+}
+
+/// Returns pending message and letter delivery tokens merge-sorted by timestamp, bounded to `limit`
+/// (`station/src/store/store.ts:4411` `pendingHanded`).
+pub fn Store::pending_handed(
+  self : Store,
+  session : String,
+  limit : Int = 1000,
+) -> Result[Array[HandedToken], sql_db::SqlError] {
+  if limit <= 0 {
+    return Ok([])
+  }
+  let lim_j = sql_db::int64_to_json(limit.to_int64())
+  let said_rows = match self.db.all(PENDING_HANDED_MESSAGES_SQL, [base_codec::json_str(session), lim_j]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let letter_rows = match self.db.all(PENDING_HANDED_LETTERS_SQL, [base_codec::json_str(session), lim_j]) {
+    Ok(rs) => rs
+    Err(e) => return Err(e)
+  }
+  let out : Array[HandedToken] = []
+  let mut i = 0
+  let mut j = 0
+  while out.length() < limit && (i < said_rows.length() || j < letter_rows.length()) {
+    let take_said = if j >= letter_rows.length() {
+      true
+    } else if i >= said_rows.length() {
+      false
+    } else {
+      row_i64(said_rows[i], "at", 0L) <= row_i64(letter_rows[j], "at", 0L)
+    }
+    if take_said {
+      let r = said_rows[i]
+      i = i + 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread", 0L), n: row_i64(r, "n", 0L), apart: false })
+    } else {
+      let r = letter_rows[j]
+      j = j + 1
+      out.push(HandedToken::{ thread: row_i64(r, "thread", 0L), n: row_i64(r, "n", 0L), apart: true })
+    }
+  }
+  Ok(out)
+}
+
+/// Encodes `HandedToken` list into wire JSON expected by `ActorsHost::actor_stop` (`mb-actor.ts:766`).
+pub fn handed_tokens_to_json(tokens : Array[HandedToken]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<tokens.length() {
+    let t = tokens[i]
+    out.push(
+      base_codec::json_obj([
+        ("thread", sql_db::int64_to_json(t.thread)),
+        ("n", sql_db::int64_to_json(t.n)),
+        ("apart", base_codec::json_bool(t.apart)),
+      ]),
+    )
+  }
+  out
+}
+
+/// Marks a batch of `HandedToken` deliveries (messages and letters) delivered in one transaction
+/// (`station/src/store/store.ts:4439` `markDelivered`).
+pub fn Store::mark_handed_delivered(
+  self : Store,
+  session_key : String,
+  tokens : Array[HandedToken],
+  at_ms : Int64,
+) -> Result[Int, sql_db::SqlError] {
+  if tokens.length() == 0 {
+    return Ok(0)
+  }
+  with_write_tx(self.db, "st_mark_handed_delivered", fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut marked = 0
+    for i in 0..<tokens.length() {
+      let tok = tokens[i]
+      let sql = if tok.apart {
+        "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      } else {
+        "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      }
+      match t.run(sql, [
+        sql_db::int64_to_json(at_ms),
+        sql_db::int64_to_json(tok.thread),
+        sql_db::int64_to_json(tok.n),
+        base_codec::json_str(session_key),
+      ]) {
+        Ok(c) => marked = marked + c
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(marked)
+  })
+}
+
+// ── WorkspaceWatch session selection (`station/src/jobs/workspace-size.ts`) ──
+
+pub let WORKSPACE_MEASURED_MOST : Int = 1000
+
+pub let SESSIONS_AT_WORK_SQL : String =
+"SELECT s.key, s.workspace FROM (SELECT rowid AS rid, key, workspace, running, last_active_at " +
+"FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC, rowid DESC LIMIT ?2) s " +
+"WHERE s.running = 1 OR s.key IN (SELECT value FROM json_each(?1)) " +
+"OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key) " +
+"OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key) " +
+"OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting' " +
+"ORDER BY s.last_active_at DESC, s.rid DESC"
+
+pub let SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL : String =
+"SELECT s.key, s.workspace FROM (SELECT rowid AS rid, key, workspace, running, last_active_at " +
+"FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC, rowid DESC LIMIT ?2) s " +
+"WHERE s.running = 1 OR s.key IN (SELECT value FROM json_each(?1)) " +
+"OR EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running') " +
+"OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting' " +
+"ORDER BY s.last_active_at DESC, s.rid DESC"
+
+pub struct WorkspaceSessionTarget {
+  pub key : String
+  pub workspace : String
+}
+
+/// Returns active sessions whose workspaces should be measured this round (`workspace-size.ts:45`).
+pub fn Store::workspace_sessions_to_measure(
+  self : Store,
+  running_processes : Array[String],
+  most : Int = WORKSPACE_MEASURED_MOST,
+) -> Result[Array[WorkspaceSessionTarget], sql_db::SqlError] {
+  let j_procs : Array[base_codec::Json] = []
+  for i in 0..<running_processes.length() {
+    j_procs.push(base_codec::json_str(running_processes[i]))
+  }
+  let args = [base_codec::json_stringify(base_codec::json_arr(j_procs)) |> base_codec::json_str, sql_db::int64_to_json(most.to_int64())]
+  let rows = match self.db.all(SESSIONS_AT_WORK_SQL, args) {
+    Ok(rs) => rs
+    Err(e) => {
+      if e.message.contains("no such table: active_watch_jobs") || e.message.contains("no such table: active_other_jobs") {
+        match self.db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, args) {
+          Ok(rs2) => rs2
+          Err(e2) => return Err(e2)
+        }
+      } else {
+        return Err(e)
+      }
+    }
+  }
+  let out : Array[WorkspaceSessionTarget] = []
+  for i in 0..<rows.length() {
+    let k = row_str(rows[i], "key", "")
+    let ws = row_str(rows[i], "workspace", "")
+    if k.length() > 0 && ws.length() > 0 {
+      out.push(WorkspaceSessionTarget::{ key: k, workspace: ws })
+    }
+  }
+  Ok(out)
+}
+
+/// Rechecks whether a session is still working when a workspace reading returns (`workspace-size.ts:20`).
+pub fn Store::workspace_working(
+  self : Store,
+  session_key : String,
+  process_running : Bool,
+) -> Result[Bool, sql_db::SqlError] {
+  match self.db.first(
+    "SELECT archived_at, running FROM sessions WHERE key = ?1 LIMIT 1",
+    [base_codec::json_str(session_key)],
+  ) {
+    Ok(None) => Ok(false)
+    Ok(Some(row)) => {
+      if row_i64_opt(row, "archived_at") is Some(_) {
+        return Ok(false)
+      }
+      if row_i64(row, "running", 0L) != 0L || process_running {
+        return Ok(true)
+      }
+      match self.db.first(
+        "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' LIMIT 1",
+        [base_codec::json_str(session_key)],
+      ) {
+        Ok(Some(_)) => return Ok(true)
+        Ok(None) => ()
+        Err(e) => return Err(e)
+      }
+      match self.db.first(
+        "SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+        [base_codec::json_str(session_key)],
+      ) {
+        Ok(Some(tr)) => Ok(row_str(tr, "declared", "") == "waiting")
+        Ok(None) => Ok(false)
+        Err(e) => Err(e)
+      }
+    }
+    Err(e) => Err(e)
+  }
+}

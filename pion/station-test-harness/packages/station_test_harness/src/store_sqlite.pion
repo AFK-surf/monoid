@@ -1784,6 +1784,160 @@ fn test_ensure_conversation_chat_sqlite(db_path : String) -> Result[Unit, String
   Ok(())
 }
 
+fn test_prod_invariants_sqlite(db_path : String, temp_dir : String) -> Result[Unit, String] {
+  let s = match station_store::Store::open(db_path, now_ms=1000L) {
+    Ok(st) => st
+    Err(e) => return Err("open failed: " + e.message)
+  }
+  let ws_dir = temp_dir + "/ws-inv-1"
+  let fs = station_jobs::sys_fs()
+  let _ = (fs.mkdir_p)(ws_dir)
+  let _ = (fs.write_file_mode)(ws_dir + "/big.bin", "0123456789abcdef".to_bytes(), 384, false)
+
+  // 1. BorrowedProfileTracker + live_profile_of + live_witnesses_on_profiles on real SQLite
+  let _ = s.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, running, created_at, last_active_at, ws, told_notes) VALUES ('s-bor-1', 'chat', 'all', 'B1', 'lin@example.com', 'claude', 'prof-bor', '" + ws_dir + "', 'tok-b1', 1, 1000, 2000, 'ws-1', 0)",
+    [],
+  )
+  let _ = s.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, running, created_at, last_active_at, ws, told_notes) VALUES ('s-bor-2', 'chat', 'all', 'B2', 'lin@example.com', 'claude', 'prof-bor', '" + ws_dir + "', 'tok-b2', 0, 1000, 1500, 'ws-1', 0)",
+    [],
+  )
+  match s.live_profile_of("s-bor-1") {
+    Ok(Some(p)) if p == "prof-bor" => ()
+    _ => { s.close(); return Err("live_profile_of failed for s-bor-1") }
+  }
+  let tracker = station_store::BorrowedProfileTracker::new()
+  let live_of = fn(k : String) -> Option[String] {
+    match s.live_profile_of(k) { Ok(v) => v, Err(_) => None }
+  }
+  let witnesses_of = fn(pids : Array[String]) -> Map[String, String] {
+    match s.live_witnesses_on_profiles(pids) { Ok(m) => m, Err(_) => Map::new() }
+  }
+  let u0 = tracker.reconcile(["prof-bor", "prof-empty"], live_of, witnesses_of)
+  if u0.length() != 1 || u0[0] != "prof-empty" {
+    s.close()
+    return Err("expected only prof-empty unused initially")
+  }
+  // Archive s-bor-1 and hand over s-bor-2 -> prof-bor has no live witness left!
+  match s.db.run("UPDATE sessions SET archived_at = 3000 WHERE key = 's-bor-1'", []) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("archive s-bor-1 failed: " + e.message) }
+  }
+  match s.db.run("INSERT INTO handed_over (session, station, at) VALUES ('s-bor-2', 'st-2', 3000)", []) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert handed_over failed: " + e.message) }
+  }
+  let u1 = tracker.reconcile(["prof-bor"], live_of, witnesses_of)
+  if u1.length() != 1 || u1[0] != "prof-bor" {
+    s.close()
+    return Err("expected prof-bor unused after archive + handover self-heal")
+  }
+
+  // 2. HandedToken + pending_handed + mark_handed_delivered on real SQLite (messages + letters interleaved)
+  let _ = s.db.run(
+    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES (101, 'chat', 'CHAT', '101', 'T101', 'lin@example.com', 1000, 's-bor-1')",
+    [],
+  )
+  let _ = s.db.run(
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (101, 's-bor-1', 'chat', 1000)",
+    [],
+  )
+  match s.db.run(
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (101, 1, 'message', 'person', 'lin@example.com', 'm1', 100)",
+    [],
+  ) { Ok(_) => (), Err(e) => { s.close(); return Err("insert entry 1 failed: " + e.message) } }
+  match s.db.run(
+    "INSERT INTO entries (thread, n, kind, author_kind, author, text, at) VALUES (101, 2, 'message', 'person', 'lin@example.com', 'm2', 300)",
+    [],
+  ) { Ok(_) => (), Err(e) => { s.close(); return Err("insert entry 2 failed: " + e.message) } }
+  match s.db.run(
+    "INSERT INTO letters (thread, n, ts, author_kind, author, text, at, letter) VALUES (101, 1, '200.0', 'agent', 'other', 'l1', 200, '{\"from\":\"other\"}')",
+    [],
+  ) { Ok(_) => (), Err(e) => { s.close(); return Err("insert letter 1 failed: " + e.message) } }
+  let _ = s.db.run("INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (101, 1, 's-bor-1', NULL)", [])
+  let _ = s.db.run("INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (101, 2, 's-bor-1', NULL)", [])
+  let _ = s.db.run("INSERT INTO letter_deliveries (thread, n, session, delivered_at) VALUES (101, 1, 's-bor-1', NULL)", [])
+
+  match s.has_pending("s-bor-1") {
+    Ok(true) => ()
+    _ => { s.close(); return Err("has_pending must be true") }
+  }
+  let toks = match s.pending_handed("s-bor-1", limit=10) {
+    Ok(ts) => ts
+    Err(e) => { s.close(); return Err("pending_handed failed: " + e.message) }
+  }
+  if toks.length() != 3 || toks[0].apart || toks[0].n != 1L || !toks[1].apart || toks[1].n != 1L || toks[2].apart || toks[2].n != 2L {
+    s.close()
+    return Err("pending_handed merge sort by timestamp mismatch")
+  }
+  let jtoks = station_store::handed_tokens_to_json(toks)
+  if jtoks.length() != 3 {
+    s.close()
+    return Err("handed_tokens_to_json count mismatch")
+  }
+  match s.mark_handed_delivered("s-bor-1", toks, 5000L) {
+    Ok(3) => ()
+    Ok(n) => { s.close(); return Err("mark_handed_delivered expected 3, got " + n.to_string()) }
+    Err(e) => { s.close(); return Err("mark_handed_delivered failed: " + e.message) }
+  }
+  match s.has_pending("s-bor-1") {
+    Ok(false) => ()
+    _ => { s.close(); return Err("has_pending must be false after mark_handed_delivered") }
+  }
+
+  // 3. WorkspaceWatch + workspace_sessions_to_measure + workspace_working on real SQLite
+  let _ = s.db.run("UPDATE sessions SET archived_at = NULL, running = 1 WHERE key = 's-bor-1'", [])
+  let targets = match s.workspace_sessions_to_measure([]) {
+    Ok(ts) => ts
+    Err(e) => { s.close(); return Err("workspace_sessions_to_measure failed: " + e.message) }
+  }
+  if targets.length() != 1 || targets[0].key != "s-bor-1" {
+    s.close()
+    return Err("workspace_sessions_to_measure expected only running s-bor-1")
+  }
+  match s.workspace_working("s-bor-1", false) {
+    Ok(true) => ()
+    _ => { s.close(); return Err("workspace_working expected true for running session") }
+  }
+  match s.workspace_working("s-bor-2", false) {
+    Ok(false) => ()
+    _ => { s.close(); return Err("workspace_working expected false for idle session") }
+  }
+  // Real-filesystem WorkspaceWatch + tree_bytes + MemoryWatch paused-commands.json roundtrip
+  let wwatch = station_jobs::WorkspaceWatch::new(temp_dir, fs, initial_now_ms=0L)
+  match wwatch.set_limit("s-bor-1", "", 1) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("WorkspaceWatch.set_limit failed: " + e) }
+  }
+  let sz = station_jobs::tree_bytes(fs, ws_dir)
+  if sz.bytes < 16L || sz.partial {
+    s.close()
+    return Err("tree_bytes on real workspace dir failed")
+  }
+  let ws_notices : Array[String] = []
+  let sent_ws = wwatch.look(
+    100000L,
+    [station_jobs::WorkspaceReading::{ session: "s-bor-1", station: "", name: "", path: ws_dir, bytes: 2L * station_jobs::WORKSPACE_GIB, complete: true }],
+    fn(k : String) -> Bool { match s.workspace_working(k, false) { Ok(v) => v, Err(_) => false } },
+    fn(_k : String, text : String) -> Unit { ws_notices.push(text) },
+  )
+  if sent_ws != 1 || ws_notices.length() != 1 {
+    s.close()
+    return Err("WorkspaceWatch real SQLite working + notice failed")
+  }
+  wwatch.forget("s-bor-1")
+  station_jobs::save_paused_pids_file(fs, temp_dir, [12345])
+  let loaded_pids = station_jobs::load_paused_pids_file(fs, temp_dir)
+  if loaded_pids.length() != 1 || loaded_pids[0] != 12345 {
+    s.close()
+    return Err("real-FS paused-commands.json roundtrip failed")
+  }
+  station_jobs::save_paused_pids_file(fs, temp_dir, [])
+  s.close()
+  Ok(())
+}
+
 /// Entrypoint for live native SQLite verification against a temporary directory.
 pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_cold_start_and_idempotent_reopen(temp_dir + "/cold.db") { Ok(_) => (), Err(e) => return Err("cold_start: " + e) }
@@ -1800,5 +1954,6 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
   match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
   match test_ensure_conversation_chat_sqlite(temp_dir + "/ensure_chat.db") { Ok(_) => (), Err(e) => return Err("ensure_conversation_chat: " + e) }
+  match test_prod_invariants_sqlite(temp_dir + "/prod_invariants.db", temp_dir) { Ok(_) => (), Err(e) => return Err("prod_invariants_sqlite: " + e) }
   Ok(())
 }

@@ -1,0 +1,589 @@
+// Station agent-process memory watch (`station/src/jobs/memory.ts`):
+// periodic pressure sampling, SIGSTOP backpressure queuing of large runtime commands,
+// one-per-look SIGCONT recovery when pressure eases, critical largest-unit termination,
+// and `<data>/run/paused-commands.json` crash/handover recovery.
+
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_sys"
+
+pub let MEMORY_WATCH_MS : Int64 = 10000L
+pub let MEMORY_PRESSED_MS : Int64 = 5000L
+pub let MEMORY_SETTLE_MS : Int64 = 15000L
+pub let MEMORY_STOP_GRACE_MS : Int64 = 5000L
+pub let MEMORY_TOLD_MIN : Int64 = 536870912L // 512 MiB
+pub let MEMORY_TOLD_PRESSED : Int = 3
+pub let MEMORY_PAUSED_MIN : Int64 = 2147483648L // 2 GiB
+
+/// A unit's agent is told when it exceeds an eighth of machine memory, at least 2 GiB (`memory.ts:67`).
+pub fn memory_limit_of(total_bytes : Int64) -> Int64 {
+  let eighth = total_bytes / 8L
+  if eighth > MEMORY_PAUSED_MIN { eighth } else { MEMORY_PAUSED_MIN }
+}
+
+/// Classifies machine memory pressure from total/free bytes and optional Linux PSI counters.
+pub fn classify_memory_pressure(
+  total_bytes : Int64,
+  free_bytes : Int64,
+  psi : Option[PsiPressure],
+  prev_psi : Option[PsiPressure],
+) -> Pressure {
+  let mut full_delta : Int64 = 0L
+  let mut some_delta : Int64 = 0L
+  match (psi, prev_psi) {
+    (Some(cur), Some(prev)) => {
+      if cur.memory_full > prev.memory_full {
+        full_delta = cur.memory_full - prev.memory_full
+      }
+      if cur.memory_some > prev.memory_some {
+        some_delta = cur.memory_some - prev.memory_some
+      }
+    }
+    _ => ()
+  }
+  if (total_bytes > 0L && free_bytes >= 0L && free_bytes * 20L < total_bytes) || full_delta >= 200000L {
+    Pressure::Critical
+  } else if (total_bytes > 0L && free_bytes >= 0L && free_bytes * 100L < total_bytes * 15L) || some_delta >= 500000L {
+    Pressure::High
+  } else {
+    Pressure::Normal
+  }
+}
+
+pub struct MemoryUnit {
+  pub key : String
+  pub session : Option[String]
+  pub job : Option[String]
+  pub label : String
+  pub pids : Array[Int]
+  pub bytes : Int64
+  pub orphan : Bool
+}
+
+pub struct MemoryPausedRecord {
+  pub pids : Array[Int]
+  pub label : String
+  pub session : Option[String]
+  pub bytes : Int64
+}
+
+pub struct MemoryPendingKill {
+  pub key : String
+  pub pids : Array[Int]
+  pub kill_at_ms : Int64
+}
+
+/// Injectable platform and notification callbacks for `MemoryWatch` (OS-backed in production,
+/// deterministic in tests).
+pub struct MemoryWatchOps {
+  pub pressure : () -> Pressure
+  pub total_bytes : () -> Int64
+  pub units : (Bool) -> Array[MemoryUnit]
+  pub tell : (MemoryUnit, String) -> Unit
+  pub stop_job : (String) -> Unit
+  pub signal : (Int, Int) -> Unit
+  pub save_paused : (Array[Int]) -> Unit
+  pub load_paused : () -> Array[Int]
+  pub log : (String) -> Unit
+}
+
+pub struct MemoryWatch {
+  told : Map[String, Int64]
+  told_pressed : Map[String, Bool]
+  since : Map[String, Int]
+  paused : Map[String, MemoryPausedRecord]
+  stopping : Map[String, Bool]
+  pending_kills : Array[MemoryPendingKill]
+  mut pressed_level : Option[Pressure]
+  mut last_pressure : Pressure
+  mut last_stop_ms : Option[Int64]
+  mut looks : Int
+  mut next_look_ms : Int64
+  mut closed : Bool
+}
+
+pub fn MemoryWatch::new(initial_now_ms : Int64 = 0L) -> MemoryWatch {
+  MemoryWatch::{
+    told: Map::new(),
+    told_pressed: Map::new(),
+    since: Map::new(),
+    paused: Map::new(),
+    stopping: Map::new(),
+    pending_kills: [],
+    pressed_level: None,
+    last_pressure: Pressure::Normal,
+    last_stop_ms: None,
+    looks: 0,
+    // timer: local machine memory pressure watch (WATCH_MS=10s, PRESSED_MS=5s under pressure)
+    next_look_ms: initial_now_ms + MEMORY_WATCH_MS,
+    closed: false,
+  }
+}
+
+pub fn MemoryWatch::current_pressure(self : MemoryWatch) -> Pressure {
+  self.last_pressure
+}
+
+pub fn MemoryWatch::paused_count(self : MemoryWatch) -> Int {
+  self.paused.length()
+}
+
+pub fn MemoryWatch::is_paused(self : MemoryWatch, unit_key : String) -> Bool {
+  self.paused.contains(unit_key)
+}
+
+pub fn MemoryWatch::paused_pids(self : MemoryWatch) -> Array[Int] {
+  let out : Array[Int] = []
+  let ks = self.paused.keys()
+  for i in 0..<ks.length() {
+    match self.paused.get(ks[i]) {
+      Some(rec) => {
+        for j in 0..<rec.pids.length() {
+          out.push(rec.pids[j])
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn format_gib(bytes : Int64) -> String {
+  let tenths = (bytes * 10L) / 1073741824L
+  let whole = tenths / 10L
+  let frac = tenths % 10L
+  let frac_abs = if frac < 0L { -frac } else { frac }
+  whole.to_string() + "." + frac_abs.to_string() + " GiB"
+}
+
+fn is_pressed(p : Pressure) -> Bool {
+  match p {
+    Pressure::High | Pressure::Critical => true
+    Pressure::Normal => false
+  }
+}
+
+fn is_critical(p : Pressure) -> Bool {
+  match p {
+    Pressure::Critical => true
+    _ => false
+  }
+}
+
+fn sort_units_desc(units : Array[MemoryUnit]) -> Array[MemoryUnit] {
+  let out : Array[MemoryUnit] = []
+  for i in 0..<units.length() {
+    out.push(units[i])
+  }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let mut j = i - 1
+    while j >= 0 && out[j].bytes < cur.bytes {
+      out[j + 1] = out[j]
+      j = j - 1
+    }
+    out[j + 1] = cur
+  }
+  out
+}
+
+fn first_pid_of(u : MemoryUnit) -> Int {
+  if u.pids.length() > 0 { u.pids[0] } else { 0 }
+}
+
+fn sort_units_by_since(units : Array[MemoryUnit], since : Map[String, Int]) -> Array[MemoryUnit] {
+  let out : Array[MemoryUnit] = []
+  for i in 0..<units.length() {
+    out.push(units[i])
+  }
+  for i in 1..<out.length() {
+    let cur = out[i]
+    let cur_s = since.get(cur.key).unwrap_or(0)
+    let cur_p = first_pid_of(cur)
+    let mut j = i - 1
+    while j >= 0 {
+      let js = since.get(out[j].key).unwrap_or(0)
+      let jp = first_pid_of(out[j])
+      if js > cur_s || (js == cur_s && jp > cur_p) {
+        out[j + 1] = out[j]
+        j = j - 1
+      } else {
+        break
+      }
+    }
+    out[j + 1] = cur
+  }
+  out
+}
+
+/// Resumes PIDs paused by a predecessor station (`memory.ts:438` `resumeSaved`).
+pub fn MemoryWatch::resume_saved(self : MemoryWatch, ops : MemoryWatchOps) -> Int {
+  let _ = self
+  let pids = (ops.load_paused)()
+  for i in 0..<pids.length() {
+    if pids[i] > 0 {
+      (ops.signal)(pids[i], station_sys::SIG_CONT)
+    }
+  }
+  if pids.length() > 0 {
+    (ops.save_paused)([])
+  }
+  pids.length()
+}
+
+/// Resumes all paused commands on station shutdown so nothing is left stopped (`memory.ts:443`).
+pub fn MemoryWatch::close(self : MemoryWatch, ops : MemoryWatchOps) -> Unit {
+  self.closed = true
+  let pids = self.paused_pids()
+  for i in 0..<pids.length() {
+    (ops.signal)(pids[i], station_sys::SIG_CONT)
+  }
+  if self.paused.length() > 0 {
+    self.paused.clear()
+    (ops.save_paused)([])
+  }
+  self.pending_kills.clear()
+  self.stopping.clear()
+}
+
+/// Flushes due post-SIGTERM SIGKILL escalations and runs a look when `now_ms >= next_look_ms`.
+pub fn MemoryWatch::tick(self : MemoryWatch, now_ms : Int64, ops : MemoryWatchOps) -> Bool {
+  if self.closed {
+    return false
+  }
+  self.flush_pending_kills(now_ms, ops)
+  if now_ms < self.next_look_ms {
+    return false
+  }
+  let p = self.look(now_ms, ops)
+  let step = if is_pressed(p) { MEMORY_PRESSED_MS } else { MEMORY_WATCH_MS }
+  // timer: periodic local memory pressure sampling (10s normal, 5s under pressure)
+  self.next_look_ms = now_ms + step
+  true
+}
+
+fn MemoryWatch::flush_pending_kills(self : MemoryWatch, now_ms : Int64, ops : MemoryWatchOps) -> Unit {
+  if self.pending_kills.length() == 0 {
+    return ()
+  }
+  let kept : Array[MemoryPendingKill] = []
+  for i in 0..<self.pending_kills.length() {
+    let pk = self.pending_kills[i]
+    if now_ms >= pk.kill_at_ms {
+      for j in 0..<pk.pids.length() {
+        (ops.signal)(pk.pids[j], station_sys::SIG_KILL)
+      }
+      let _ = self.stopping.remove(pk.key)
+    } else {
+      kept.push(pk)
+    }
+  }
+  self.pending_kills.clear()
+  for i in 0..<kept.length() {
+    self.pending_kills.push(kept[i])
+  }
+}
+
+fn MemoryWatch::resume_unit(self : MemoryWatch, u : MemoryUnit, ops : MemoryWatchOps) -> Unit {
+  let rec = match self.paused.get(u.key) {
+    Some(r) => r
+    None => return ()
+  }
+  let _ = self.paused.remove(u.key)
+  let sent : Map[Int, Bool] = Map::new()
+  for i in 0..<rec.pids.length() {
+    let pid = rec.pids[i]
+    if !sent.contains(pid) {
+      sent.set(pid, true)
+      (ops.signal)(pid, station_sys::SIG_CONT)
+    }
+  }
+  for i in 0..<u.pids.length() {
+    let pid = u.pids[i]
+    if !sent.contains(pid) {
+      sent.set(pid, true)
+      (ops.signal)(pid, station_sys::SIG_CONT)
+    }
+  }
+  (ops.log)("[memory] resumed paused command unit=" + u.key + " label=" + u.label)
+  (ops.tell)(u, "Your " + u.label + ", paused while this station's memory was under pressure, goes on now (SIGCONT).")
+  (ops.save_paused)(self.paused_pids())
+}
+
+fn MemoryWatch::stop_unit(
+  self : MemoryWatch,
+  u : MemoryUnit,
+  now_ms : Int64,
+  ops : MemoryWatchOps,
+  custom_msg : Option[String] = None,
+) -> Unit {
+  (ops.log)("[memory] stopping unit=" + u.key + " label=" + u.label + " bytes=" + u.bytes.to_string())
+  self.stopping.set(u.key, true)
+  let msg = match custom_msg {
+    Some(m) => m
+    None => "This station was about to run out of memory, so it stopped your " + u.label + " (" + format_gib(u.bytes) + ", the largest of what the agents run here) to keep the machine up."
+  }
+  (ops.tell)(u, msg)
+  match u.job {
+    Some(jid) => {
+      (ops.stop_job)(jid)
+      let _ = self.stopping.remove(u.key)
+      return ()
+    }
+    None => ()
+  }
+  for i in 0..<u.pids.length() {
+    (ops.signal)(u.pids[i], station_sys::SIG_TERM)
+  }
+  if self.paused.contains(u.key) {
+    let _ = self.paused.remove(u.key)
+    for i in 0..<u.pids.length() {
+      (ops.signal)(u.pids[i], station_sys::SIG_CONT)
+    }
+    (ops.save_paused)(self.paused_pids())
+  }
+  self.pending_kills.push(MemoryPendingKill::{
+    key: u.key,
+    pids: u.pids,
+    kill_at_ms: now_ms + MEMORY_STOP_GRACE_MS,
+  })
+}
+
+/// Runs one memory watch inspection pass (`station/src/jobs/memory.ts:454` `look`).
+pub fn MemoryWatch::look(self : MemoryWatch, now_ms : Int64, ops : MemoryWatchOps) -> Pressure {
+  self.flush_pending_kills(now_ms, ops)
+  let pressure = (ops.pressure)()
+  self.last_pressure = pressure
+  let pressed = is_pressed(pressure)
+  let raw_units = (ops.units)(pressed)
+  let units = sort_units_desc(raw_units)
+  let present : Map[String, Bool] = Map::new()
+  for i in 0..<units.length() {
+    present.set(units[i].key, true)
+  }
+
+  let told_ks = self.told.keys()
+  for i in 0..<told_ks.length() {
+    if !present.contains(told_ks[i]) {
+      let _ = self.told.remove(told_ks[i])
+    }
+  }
+  self.looks = self.looks + 1
+  let since_ks = self.since.keys()
+  for i in 0..<since_ks.length() {
+    if !present.contains(since_ks[i]) {
+      let _ = self.since.remove(since_ks[i])
+    }
+  }
+  for i in 0..<units.length() {
+    if !self.since.contains(units[i].key) {
+      self.since.set(units[i].key, self.looks)
+    }
+  }
+  let mut paused_gone = false
+  let paused_ks = self.paused.keys()
+  for i in 0..<paused_ks.length() {
+    if !present.contains(paused_ks[i]) {
+      let _ = self.paused.remove(paused_ks[i])
+      paused_gone = true
+    }
+  }
+  if paused_gone {
+    (ops.save_paused)(self.paused_pids())
+  }
+
+  let total = (ops.total_bytes)()
+  let limit = memory_limit_of(total)
+  for i in 0..<units.length() {
+    let u = units[i]
+    let over = match self.told.get(u.key) {
+      None => u.bytes > limit
+      Some(last) => u.bytes > limit && u.bytes >= last * 2L
+    }
+    if over {
+      self.told.set(u.key, u.bytes)
+      (ops.tell)(u, "Your " + u.label + " on this station uses " + format_gib(u.bytes) + " of memory, more than an eighth of the machine's " + format_gib(total) + ". The station does not stop it for that: only when the machine is about to run out of memory is the largest of what the agents run here stopped.")
+    }
+  }
+
+  if !pressed {
+    self.pressed_level = None
+    self.told_pressed.clear()
+    if self.paused.length() > 0 {
+      let paused_present : Array[MemoryUnit] = []
+      for i in 0..<units.length() {
+        if self.paused.contains(units[i].key) {
+          paused_present.push(units[i])
+        }
+      }
+      let ordered = sort_units_by_since(paused_present, self.since)
+      if ordered.length() > 0 {
+        self.resume_unit(ordered[0], ops)
+      }
+    }
+    return pressure
+  }
+
+  let escalated = match self.pressed_level {
+    None => true
+    Some(prev) => is_critical(pressure) && !is_critical(prev)
+  }
+  if escalated {
+    (ops.log)("[memory] memory under pressure level=" + pressure_to_str(pressure))
+  }
+  self.pressed_level = Some(pressure)
+
+  let top_n = if units.length() < MEMORY_TOLD_PRESSED { units.length() } else { MEMORY_TOLD_PRESSED }
+  for i in 0..<top_n {
+    let u = units[i]
+    if u.bytes >= MEMORY_TOLD_MIN && !self.told_pressed.contains(u.key) && !self.stopping.contains(u.key) {
+      self.told_pressed.set(u.key, true)
+      (ops.tell)(u, "This station's memory is under pressure, and your " + u.label + " uses " + format_gib(u.bytes) + ", among the most of what the agents run here. New station tasks wait until it eases; if the machine is about to run out of memory, the largest is stopped.")
+    }
+  }
+
+  // Queue big runtime commands under pressure: earliest runs, others pause via SIGSTOP.
+  let big_raw : Array[MemoryUnit] = []
+  for i in 0..<units.length() {
+    let u = units[i]
+    if u.job is None && !u.orphan && u.bytes >= MEMORY_PAUSED_MIN && !self.stopping.contains(u.key) {
+      big_raw.push(u)
+    }
+  }
+  let big = sort_units_by_since(big_raw, self.since)
+  if big.length() > 0 {
+    let first = big[0]
+    let mut all_rest_paused = true
+    for i in 1..<big.length() {
+      if !self.paused.contains(big[i].key) {
+        all_rest_paused = false
+        break
+      }
+    }
+    if self.paused.contains(first.key) && all_rest_paused {
+      self.resume_unit(first, ops)
+    }
+    let mut paused_any = false
+    for i in 1..<big.length() {
+      let u = big[i]
+      if !self.paused.contains(u.key) {
+        for j in 0..<u.pids.length() {
+          (ops.signal)(u.pids[j], station_sys::SIG_STOP)
+        }
+        self.paused.set(u.key, MemoryPausedRecord::{
+          pids: u.pids,
+          label: u.label,
+          session: u.session,
+          bytes: u.bytes,
+        })
+        paused_any = true
+        (ops.log)("[memory] paused under pressure unit=" + u.key + " label=" + u.label + " bytes=" + u.bytes.to_string())
+        (ops.tell)(u, "This station's memory is under pressure, so your " + u.label + " (" + format_gib(u.bytes) + ") is paused (SIGSTOP) while an earlier command of the agents here runs. It goes on by itself once the memory eases.")
+      }
+    }
+    if paused_any {
+      (ops.save_paused)(self.paused_pids())
+    }
+  }
+
+  // Under high pressure, stop the largest orphaned command >= TOLD_MIN.
+  if !is_critical(pressure) {
+    for i in 0..<units.length() {
+      let u = units[i]
+      if u.orphan && u.bytes >= MEMORY_TOLD_MIN && !self.stopping.contains(u.key) {
+        self.stop_unit(
+          u,
+          now_ms,
+          ops,
+          custom_msg=Some("This station's memory is under pressure, so it stopped your " + u.label + " (" + format_gib(u.bytes) + "): it was left running after the shell that started it ended, and nothing waits on it."),
+        )
+        break
+      }
+    }
+  }
+
+  // Under critical pressure, stop one largest unit (orphan first) per SETTLE_MS.
+  let can_stop = match self.last_stop_ms {
+    None => true
+    Some(last) => now_ms - last >= MEMORY_SETTLE_MS
+  }
+  if is_critical(pressure) && can_stop {
+    let mut best : Option[MemoryUnit] = None
+    for i in 0..<units.length() {
+      let u = units[i]
+      if u.bytes < MEMORY_TOLD_MIN || self.stopping.contains(u.key) {
+        continue
+      }
+      match best {
+        None => best = Some(u)
+        Some(b) => {
+          let better = (u.orphan && !b.orphan) || (u.orphan == b.orphan && u.bytes > b.bytes)
+          if better {
+            best = Some(u)
+          }
+        }
+      }
+    }
+    match best {
+      Some(victim) => {
+        self.last_stop_ms = Some(now_ms)
+        self.stop_unit(victim, now_ms, ops)
+      }
+      None => ()
+    }
+  }
+
+  pressure
+}
+
+/// Atomic persistence helper for `<data>/run/paused-commands.json`.
+pub fn paused_commands_path(data_dir : String, sep : String = "/") -> String {
+  nodepath::join(sep, [data_dir, "run", "paused-commands.json"])
+}
+
+pub fn save_paused_pids_file(fs : FsPort, data_dir : String, pids : Array[Int]) -> Unit {
+  let path = paused_commands_path(data_dir, sep=fs.sep)
+  if pids.length() == 0 {
+    let _ = (fs.remove_file)(path)
+    return ()
+  }
+  let dir = nodepath::dirname(fs.sep, path)
+  let _ = (fs.mkdir_p)(dir)
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<pids.length() {
+    arr.push(base_codec::json_int(pids[i]))
+  }
+  let tmp = path + ".tmp"
+  let payload = base_codec::json_stringify(base_codec::json_arr(arr)).to_bytes()
+  if (fs.write_file_mode)(tmp, payload, 384, false) {
+    if !(fs.rename)(tmp, path) {
+      let _ = (fs.remove_file)(tmp)
+    }
+  }
+}
+
+pub fn load_paused_pids_file(fs : FsPort, data_dir : String) -> Array[Int] {
+  let path = paused_commands_path(data_dir, sep=fs.sep)
+  let out : Array[Int] = []
+  match (fs.read_file)(path) {
+    Some(txt) => match base_codec::json_parse(txt) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
+        for i in 0..<items.length() {
+          match items[i] {
+            base_codec::Json::Num(n, _) => {
+              let pid = n.to_int()
+              if pid > 0 {
+                out.push(pid)
+              }
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  out
+}
