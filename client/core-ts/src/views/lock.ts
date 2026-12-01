@@ -1578,9 +1578,8 @@ function heardOut(inner: Inner, ws: string, raw: unknown): void {
 
 /// Whom to ask, as a station's refusal says this device is left out of moved workspace `ws` (its `left`, the base ids
 /// of the app devices that may let it in, LEFT_MOST at most of a station): kept for this run by station, a refusal
-/// without it letting go of that station's. Only a hint: an app dials them as before a move (views/pair.ts
-/// `waitingIn`), each checking everything itself, so a station that names others lets nobody in; a web page never does,
-/// having no key to keep the workspace's credential back till the code (`needsAppIn`).
+/// without it letting go of that station's. Only a hint: the device dials them as before a move (views/pair.ts
+/// `waitingIn`), each checking everything itself, so a station that names others lets nobody in.
 function heardLeft(inner: Inner, ws: string, station: string, raw: unknown): void {
   const p = part(inner, ws);
   const ids = isObject(raw) ? arr(raw.approvers).filter((x): x is string => typeof x === "string" && /^[0-9a-f]{64}$/.test(x)).slice(0, LEFT_MOST) : null;
@@ -1637,22 +1636,13 @@ export function leftAppsIn(inner: Inner, ws: string): boolean {
 /// was in: a page the chain carried until its `exp` (a member with only a web page, whose workspace moved with nothing
 /// held for them, 2026-11-15) holds the state it was given then, which names it no more (`live`), and a stale `left`
 /// of a page in again says nothing. A station from before says nothing: as before, able to ask.
-/// Nor does a web page dial the devices a refusal names (`left`, the stations' word alone): it has no key to keep its
-/// credential back till the code is proved, so it asks only the apps of its person's that the chain it holds names; none
-/// such, it says to approve it from their app as here (views/pair.ts `waitingIn`).
 export function needsAppIn(inner: Inner, ws: string): boolean {
   if (inner.host.appKeys === true || leftIn(inner, ws) === null) return false;
   const force = inForceOf(inner, ws);
   const base = part(inner, ws).base ?? bases.get(inner) ?? null;
   if (force.said !== "waiting" && force.said !== "off" && base !== null && live(force.f.devices.get(base), now(inner)) !== undefined) return false;
   const said = [...part(inner, ws).leftApps.values()];
-  if (said.length > 0 && !said.includes(true)) return true;
-  const sub = inner.workspaces.owner(ws);
-  const h = held(inner, ws);
-  if (sub === null || h?.head == null) return true;
-  const known = force.said === "on" ? force.f : fold(h.entries);
-  return ![...known.devices.values()].some((d) => d.sub === sub && d.kind === "app" && typeof d.sign_key === "string" && d.id !== base)
-    && boundDevices(inner, sub, known).filter((id) => id !== base).length === 0;
+  return said.length > 0 && !said.includes(true);
 }
 
 /// Who took this device's person out of moved workspace `ws`, and when (unix seconds), by what is kept here: of the
@@ -2466,19 +2456,6 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
 /// face to face), and what a read of them all hears of each that refuses it (`personalStations`), its own word, never
 /// another station's.
 const refusedChains = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
-
-/// The app devices of `sub`'s own log that the workspace's state or chain held here (`known`, checked by its
-/// signatures) binds them by (its `persons`), as this device heard that log (its person's lock, `heardOf`, or a
-/// station's refusal, `heardRefused`) and it holds by its signatures: bound and checked, never the stations' word alone.
-/// Whom a web page asks besides the devices the chain names itself (views/pair.ts `waitingIn`, `needsAppIn`): an app
-/// put on their log after the move is named nowhere else.
-export function boundDevices(inner: Inner, sub: string, known: Folded): string[] {
-  const root = known.persons.get(sub);
-  if (root === undefined || root === "") return [];
-  const told = [...(refusedChains.get(inner)?.get(sub)?.values() ?? [])].flat();
-  const chain = [inner.adb.personal().heardOf?.(sub, root) ?? null, ...told].find((c) => c !== null && c.length > 0 && entryHash(c[0]!) === root && checkChain(c, sub) !== null) ?? null;
-  return chain === null ? [] : [...checkChain(chain, sub)!.devices.values()].map((d) => d.id);
-}
 /// `station`: the one that refused: what it told is its word (`personalStations` `words`), numbered as it lands (a
 /// station refuses a device as its link opens, so what it tells is its word as of then, not as of a request's start).
 function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {

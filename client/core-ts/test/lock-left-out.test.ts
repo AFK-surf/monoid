@@ -476,17 +476,19 @@ test("a web page whose person's app the list names: no such words, able to ask (
   assert.deepEqual([v.me.waiting, v.me.needsAppText ?? null], [true, null]);
 });
 
-// What a station from before leaves it to (no `apps`): the devices its refusal names are the stations' word alone, which
-// a web page never dials (it has no key to keep the workspace's credential back till the code, views/lock.ts
-// `needsAppIn`); the chain it holds naming no app of its person's, it says to approve it from their app, as one the
-// stations said has none does, and asks nobody.
-test("a web page of someone with no app, told by a station from before (no `apps`): the refusal's devices not dialled; told to approve it from their app, nobody dialled", async () => {
+// What a station from before leaves it to, as every station did until `apps` (the page with no words, able to ask): the
+// owners' and admins' apps it dials answer a web page not their person's `not_here`, showing nothing (views/pair.ts
+// `movedPlace`, `serveTrusted`), so the page lists them as where a code would show and none ever does.
+test("a web page of someone with no app, told by a station from before (no `apps`): as before, able to ask; the owners' apps it dials show it no code, and its try lists them showing none", async () => {
   const w = await setUp({ web: true, older: true });
   const v = await w.page();
-  assert.deepEqual([v.me.waiting, v.me.needsAppText ?? null], [false, NEEDS_APP]);
+  assert.deepEqual([v.me.waiting, v.me.needsAppText ?? null], [true, null], "able to ask, as before");
   const asked = await w.ask("lock.pair", { workspace: "ws" });
-  assert.equal(asked.error?.code, "lock_needs_app");
-  assert.deepEqual(w.dialled, [], "nobody dialled");
+  assert.equal(asked.error, undefined, asked.error?.message);
+  await w.r.host.time.pass(120_000);
+  const after = await w.page();
+  assert.deepEqual(new Set(w.dialled), new Set([w.alice.app.base.hex, w.bob.app.base.hex]), "the owners' and admins' apps dialled");
+  assert.deepEqual([after.me.confirmed, after.me.pair?.state, (after.me.pair?.approvers as J[]).map((a) => a.showing)], [false, "none", [false, false]]);
 });
 
 // A member the chain names with an app of theirs (X) and binds to no log, no log of theirs anywhere: their new app asks

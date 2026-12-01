@@ -17,7 +17,7 @@ import { key, signed } from "../../../station/test/lock-world-sim.ts";
 import { CoreError } from "../src/error.ts";
 import { type Entry, type Head, type Signer, WEB_DEVICE_SECS, entryHash, next, shortCode } from "../src/lock.ts";
 import { bodyHash, inForce, wsTag } from "../src/lock-moved.ts";
-import { added, enrolled, held, inForceOf, lockView, offOwnLock, needsAppIn, outOf, pairs, read, roster } from "../src/views/lock.ts";
+import { added, enrolled, held, inForceOf, lockView, offOwnLock, outOf, pairs, read, roster } from "../src/views/lock.ts";
 import * as format from "../src/format.ts";
 import { hooks } from "../src/core/execute.ts";
 import { t } from "../src/i18n.ts";
@@ -741,10 +741,11 @@ test("the new device asking into its person's log where several geneses are kept
   assert.equal(row.approversUnverifiedText, t("core-misc.personal.elsewhereUnverified"));
 });
 
-// A web page where the chain moved dials only the devices the workspace's chain held here names (views/pair.ts
-// `waitingIn`), the workspace's credential in its hello: never its person's own lock as heard, the stations' word alone
-// whether they keep one genesis of it or several, as it has no key to ask them with the confirmation alone.
-test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential, one genesis or several", async () => {
+// A web page where the chain moved dials its own person's devices too, those of their own lock as it heard it
+// (views/pair.ts `waitingIn`), the workspace's credential in its hello: never where those are several geneses'
+// devices with none pinned, the stations' word alone (`approversUnverified`), as it has no key to ask them with the
+// confirmation alone.
+test("a web page where the chain moved: its person's devices named by the stations alone are not dialled with the workspace's credential", async () => {
   const w = await setUp({ root: "alice", mine: "none", own: "on" });
   (w.inner.host as { appKeys?: boolean }).appKeys = false;
   const personal = w.inner.adb.personal() as unknown as { approvers: (sub: string) => { id: string; key: string; label: string }[]; approversUnverified: (sub: string) => boolean };
@@ -753,45 +754,8 @@ test("a web page where the chain moved: its person's devices named by the statio
   for (const unverified of [false, true]) {
     personal.approversUnverified = () => unverified;
     const ids = waitingIn(w.inner, ME).approvers.get("ws") ?? [];
-    assert.equal(ids.includes(told), false, `${unverified ? "several geneses" : "one genesis"}: ${ids.join(", ")}`);
+    assert.equal(ids.includes(told), !unverified, `${unverified ? "unverified" : "verified"}: ${ids.join(", ")}`);
   }
-});
-
-// A member's web page where the chain moved, her app put on her own log (the one the workspace binds her by) and named
-// in no chain held here (the locks' side run, locks-moved: gina's web page, her app R): it dials that app, its log the
-// one the workspace's state binds her by and holding by its signatures (views/lock.ts `boundDevices`), never a log of
-// hers the state does not bind.
-test("a member's web page where the chain moved: it dials her app on the log the workspace binds her by, never one on another log of hers", async () => {
-  const w = await setUp({ root: "alice", mine: "member", own: "none" });
-  (w.inner.host as { appKeys?: boolean }).appKeys = false;
-  await w.run(read(w.inner, "ws"));
-  // (her own log, as her stations keep it: heard, never pinned by a web page)
-  w.st.own = w.me.chain as unknown as Entry[];
-  await w.run(w.inner.adb.personal().refresh("s1"));
-  assert.equal(inForceOf(w.inner, "ws").f.persons.get("s1"), stationHash(w.me.chain[0]!), "the state binds s1 by her log");
-  const ids = waitingIn(w.inner, WEB).approvers.get("ws") ?? [];
-  assert.ok(ids.includes(ME), `her app on the log bound: ${ids.join(", ")}`);
-  assert.equal(needsAppIn(w.inner, "ws"), false, "not told to install an app");
-  // (a log of hers the state does not bind: none of its devices dialled)
-  w.st.own = w.elsewhere.chain as unknown as Entry[];
-  await w.run(w.inner.adb.personal().refresh("s1"));
-  const other = waitingIn(w.inner, WEB).approvers.get("ws") ?? [];
-  assert.ok(!other.includes(key(6112).hex), `none of another log's: ${other.join(", ")}`);
-});
-
-// A web page left out where the chain moved, a station's refusal naming whom to ask (`left`): never dialled from the web,
-// which has no key to keep the workspace's credential back till the code; it asks only its person's apps the chain it
-// holds names, and none such, its page says to approve it from their app (views/lock.ts `needsAppIn`) and asks nobody.
-test("a web page left out where the chain moved: the devices the stations' refusal names are not dialled; nobody of theirs on the chain held, approve it from their app", async () => {
-  const w = await asking("on");
-  (w.inner.host as { appKeys?: boolean }).appKeys = false;
-  const waiting = waitingIn(w.inner, ME);
-  assert.ok(!(waiting.approvers.get("ws") ?? []).includes(w.ALICE_APP), "the refusal's list not dialled");
-  assert.deepEqual(waiting.needsApp, ["ws"], "nobody of theirs on the chain held: approve it from their app");
-  const { error } = await w.pair();
-  assert.equal(error?.code, "lock_needs_app");
-  assert.deepEqual(w.dialled, [], "nobody dialled");
-  assert.equal(lockView(w.inner, "ws").me.needsAppText, t("core-misc.lock.needsApp"));
 });
 
 test("the new device already on its person's log: no log begun, nobody asked, its hello carries that log", async () => {
