@@ -265,6 +265,7 @@ pub struct ProfileOverviewInput {
   pub api_key : Option[String]
   pub refresh_token : Option[String]
   pub quota : Option[base_codec::Json]
+  pub check : Option[base_codec::Json]
   pub login : Option[base_codec::Json]
   pub runtimes : Array[String]
   pub access_kind : String
@@ -390,6 +391,10 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
     match p.quota {
       Some(q) => fields.push(("quota", q))
       None => fields.push(("quota", base_codec::json_null()))
+    }
+    match p.check {
+      Some(c) => fields.push(("check", c))
+      None => fields.push(("check", base_codec::json_null()))
     }
     match p.login {
       Some(l) => fields.push(("login", redact_login_job_json(l, manages, lang=lang)))

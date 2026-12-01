@@ -420,6 +420,7 @@ pub fn build_overview_with_counts(
   lang : station_api::Lang,
   mcp_servers_in : Array[station_api::McpServerOverviewInput] = [],
   profile_quotas : Map[String, base_codec::Json] = Map::new(),
+  profile_checks : Map[String, base_codec::Json] = Map::new(),
   profile_checked_models : Map[String, Array[String]] = Map::new(),
   profile_allowed_models : Map[String, Array[String]] = Map::new(),
   profile_login_of : Option[(String, Bool) -> Option[base_codec::Json]] = None,
@@ -455,41 +456,20 @@ pub fn build_overview_with_counts(
       _ => pid
     }
     let acc_obj = base_codec::json_get(pe, "access")
-    let acc_kind = match acc_obj {
-      Some(acc) => match station_common::json_str_field(acc, "kind") {
-        Some(k) if k.length() > 0 => k
-        _ => "subscription"
-      }
-      None => "subscription"
+    let acc_str = fn(k : String) -> Option[String] {
+      match acc_obj { Some(acc) => station_common::json_str_field(acc, k), None => None }
     }
-    let api_key_opt : Option[String] = match acc_obj {
-      Some(acc) => match station_common::json_str_field(acc, "key") {
-        Some(k) if k.length() > 0 => Some(k)
-        _ => None
-      }
-      None => None
-    }
-    let acc_prov = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "provider")
-      None => None
-    }
-    let acc_ep = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "endpoint")
-      None => None
-    }
-    let acc_proto = match acc_obj {
-      Some(acc) => station_common::json_str_field(acc, "protocol")
-      None => None
-    }
+    let acc_kind = match acc_str("kind") { Some(k) if k.length() > 0 => k, _ => "subscription" }
+    let api_key_opt = match acc_str("key") { Some(k) if k.length() > 0 => Some(k), _ => None }
+    let acc_prov = acc_str("provider")
+    let acc_ep = acc_str("endpoint")
+    let acc_proto = acc_str("protocol")
     let acc_login = match acc_obj {
       Some(acc) => (acc_kind == "opencode-go" || (acc_kind == "api-provider" && acc_prov == Some("kimi-code"))) && station_common::json_bool_field(acc, "login") == Some(true)
       None => false
     }
     let pmodel = station_common::json_str_field(pe, "model")
-    let phome = match station_common::json_str_field(pe, "home") {
-      Some(h) if h.length() > 0 => h
-      _ => "homes/" + pid
-    }
+    let phome = match station_common::json_str_field(pe, "home") { Some(h) if h.length() > 0 => h, _ => "homes/" + pid }
     let penabled = station_common::json_bool_field(pe, "enabled") != Some(false)
     let pmachine = station_common::json_bool_field(pe, "machine") == Some(true)
     // Reuse `station_drivers::profile_runtimes` + filter by `disabled_runtimes` (Node `sessions/config.ts:135-136`).
@@ -497,109 +477,72 @@ pub fn build_overview_with_counts(
     match base_codec::json_get(pe, "runtimes") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s)
-            _ => ()
-          }
+          match xs[xi] { base_codec::Json::Str(s) if s.length() > 0 => all_runtimes.push(s), _ => () }
         }
       }
       _ => ()
     }
     if all_runtimes.length() == 0 {
-      let drv_profile = station_drivers::Profile::{
+      let drv_rts = station_drivers::profile_runtimes(station_drivers::Profile::{
         ..station_drivers::Profile::default(pid, station_drivers::runtime_kind_from_str(prt), phome),
         access_kind: station_drivers::access_kind_from_str(acc_kind),
-        access_provider: acc_prov,
-        access_endpoint: acc_ep,
-        access_protocol: acc_proto,
-        access_login: acc_login,
-      }
-      let drv_rts = station_drivers::profile_runtimes(drv_profile)
-      for ri in 0..<drv_rts.length() {
-        all_runtimes.push(station_drivers::runtime_kind_to_str(drv_rts[ri]))
-      }
+        access_provider: acc_prov, access_endpoint: acc_ep, access_protocol: acc_proto, access_login: acc_login,
+      })
+      for ri in 0..<drv_rts.length() { all_runtimes.push(station_drivers::runtime_kind_to_str(drv_rts[ri])) }
     }
     let pruntimes : Array[String] = []
     for ri in 0..<all_runtimes.length() {
       let r = all_runtimes[ri]
       let mut is_disabled = false
       for di in 0..<disabled_runtimes.length() {
-        if disabled_runtimes[di] == r {
-          is_disabled = true
-          break
-        }
+        if disabled_runtimes[di] == r { is_disabled = true; break }
       }
-      if !is_disabled {
-        pruntimes.push(r)
-      }
+      if !is_disabled { pruntimes.push(r) }
     }
     // 1:1 with Node `sessions/config.ts:126-147` & `accounts/index.ts:2309`:
     // union explicit `config.json` `models[]` with any probed/checked `models[]` stored in cache/quota (empty `[]` when unset; NEVER fabricate!).
     let pmodels : Array[String] = []
     let seen_models : Map[String, Bool] = Map::new()
+    let push_model = fn(s : String) -> Unit {
+      let trimmed = s.trim()
+      let mk = station_sessions::model_key(trimmed)
+      if trimmed.length() > 0 && !seen_models.contains(mk) {
+        seen_models.set(mk, true)
+        pmodels.push(trimmed)
+      }
+    }
     let cfg_models : Array[String] = []
     match base_codec::json_get(pe, "models") {
       Some(base_codec::Json::Arr(xs)) => {
         for xi in 0..<xs.length() {
-          match xs[xi] {
-            base_codec::Json::Str(s) => cfg_models.push(s)
-            _ => ()
-          }
+          match xs[xi] { base_codec::Json::Str(s) => cfg_models.push(s), _ => () }
         }
       }
       _ => ()
     }
     // A subscription runs only what its tier's check lists of the models it names; each model once in any spelling
     // (`hubConfig` 1:1).
+    let checked_ms = profile_checked_models.get(pid).unwrap_or([])
     let tier = station_sessions::tier_named_models(
-      acc_kind == "subscription",
-      cfg_models,
-      pmodel,
-      match profile_checked_models.get(pid) { Some(xs) => xs, None => [] },
-      match profile_allowed_models.get(pid) { Some(xs) => xs, None => [] },
+      acc_kind == "subscription", cfg_models, pmodel, checked_ms,
+      profile_allowed_models.get(pid).unwrap_or([]),
     )
     let pmodel = tier.model
-    for xi in 0..<tier.named.length() {
-      let trimmed = tier.named[xi].trim()
-      if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-        seen_models.set(station_sessions::model_key(trimmed), true)
-        pmodels.push(trimmed)
-      }
-    }
-    match profile_checked_models.get(pid) {
-      Some(xs) => {
-        for xi in 0..<xs.length() {
-          let trimmed = xs[xi].trim()
-          if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-            seen_models.set(station_sessions::model_key(trimmed), true)
-            pmodels.push(trimmed)
-          }
-        }
-      }
-      None => ()
-    }
+    for xi in 0..<tier.named.length() { push_model(tier.named[xi]) }
+    for xi in 0..<checked_ms.length() { push_model(checked_ms[xi]) }
     // An allowance's models of before say nothing of a tier its check listed (`hubConfig` runs named and found alone).
-    let tier_listed = acc_kind == "subscription" &&
-    (match profile_checked_models.get(pid) { Some(xs) => xs.length() > 0, None => false })
-    match (if tier_listed { None } else { profile_quotas.get(pid) }) {
-      Some(qj) => match base_codec::json_get(qj, "models") {
-        Some(base_codec::Json::Arr(xs)) => {
-          for xi in 0..<xs.length() {
-            match xs[xi] {
-              base_codec::Json::Str(s) => {
-                let trimmed = s.trim()
-                if trimmed.length() > 0 && !seen_models.contains(station_sessions::model_key(trimmed)) {
-                  seen_models.set(station_sessions::model_key(trimmed), true)
-                  pmodels.push(trimmed)
-                }
-              }
-              _ => ()
+    if !(acc_kind == "subscription" && checked_ms.length() > 0) {
+      match profile_quotas.get(pid) {
+        Some(qj) => match base_codec::json_get(qj, "models") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for xi in 0..<xs.length() {
+              match xs[xi] { base_codec::Json::Str(s) => push_model(s), _ => () }
             }
           }
+          _ => ()
         }
-        _ => ()
+        None => ()
       }
-      None => ()
     }
     let login_opt : Option[base_codec::Json] = match profile_login_of {
       Some(f) => f(pid, manages)
@@ -619,6 +562,7 @@ pub fn build_overview_with_counts(
       api_key: api_key_opt,
       refresh_token: None,
       quota: profile_quotas.get(pid),
+      check: profile_checks.get(pid),
       login: login_opt,
       runtimes: pruntimes,
       access_kind: acc_kind,
@@ -725,6 +669,7 @@ fn build_whole_overview(
     None => []
   }
   let profile_quotas = load_all_profile_quotas_sql(whole_store)
+  let profile_checks = load_all_profile_checks_sql(whole_store)
   let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
   let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
   let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
@@ -749,6 +694,7 @@ fn build_whole_overview(
     lang,
     mcp_servers_in=mcp_servers_in,
     profile_quotas=profile_quotas,
+    profile_checks=profile_checks,
     profile_checked_models=profile_checked_models,
     profile_allowed_models=profile_allowed_models,
     profile_login_of=hooks.profile_login_of,

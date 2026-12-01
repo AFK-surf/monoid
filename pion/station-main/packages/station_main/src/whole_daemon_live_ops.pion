@@ -60,6 +60,8 @@ pub enum AsyncAdminOpKind {
   /// `(profile_id, runtime, base_url, token, idem_key, reset_kind, step, carried, req_seq, cred_path_opt, refresh_token_opt, retried_refresh, resume_step)`
   /// step 0: Claude GET usage -> claim; step 1: Claude GET profile -> org; step 2: POST reset; step 3: GET usage refresh; step 99: OAuth refresh -> resume_step
   ProfileResetQuota(String, String, String, String, String, Option[String], Int, Option[String], Int64, Option[String], Option[String], Bool, Int)
+  /// `POST /profiles/:id/check`: non-blocking profile check & optional OAuth refresh / 2-step opencode-go.
+  ProfileCheck(ProfileCheckOp)
   /// `POST /profiles/claude-token`: `(token)` checked with Anthropic's `/v1/models`, then a new profile is made.
   ClaudeTokenNew(String)
   /// `POST /profiles/:id/login-token`: `(profile_id, token)` checked, then the profile's login is replaced.
@@ -164,18 +166,10 @@ fn live_concat_chunks(chunks : Array[Bytes], _total : Int) -> Bytes {
   station_common::bytes_concat_all(chunks)
 }
 
-fn live_build_stream_open_args(
-  method_name : String,
-  url : String,
-  headers : Array[(String, String)],
-  timeout_ms : Int64,
-) -> String {
+fn live_build_stream_open_args(method_name : String, url : String, headers : Array[(String, String)], timeout_ms : Int64) -> String {
   let hdr_arr : Array[base_codec::Json] = []
   for i in 0..<headers.length() {
-    hdr_arr.push(base_codec::json_arr([
-      base_codec::json_str(headers[i].0),
-      base_codec::json_str(headers[i].1),
-    ]))
+    hdr_arr.push(base_codec::json_arr([base_codec::json_str(headers[i].0), base_codec::json_str(headers[i].1)]))
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("method", base_codec::json_str(method_name)),
@@ -205,25 +199,15 @@ pub fn live_release_feed_url_for(
     Some(u) if u.trim().length() > 0 => Some(u.trim())
     _ => match cloud_state {
       Some(cs) if cs.origin.trim().length() > 0 => {
-        let mut origin = cs.origin.trim()
-        while origin.length() > 0 && origin.ends_with("/") {
-          origin = origin.slice(0, origin.length() - 1)
-        }
-        let prov = match cs.provider { Some(p) => p, None => station_cloud::Provider::Stillfail }
-        let spec = station_cloud::spec_of(prov)
+        let origin = station_cli::cli_strip_trailing_slashes(cs.origin.trim())
+        let spec = station_cloud::spec_of(cs.provider.unwrap_or(station_cloud::Provider::Stillfail))
         Some(station_cloud::release_base_for(spec, origin))
       }
       _ => None
     }
   }
   match base_opt {
-    Some(base) => {
-      let mut clean = base
-      while clean.length() > 0 && clean.ends_with("/") {
-        clean = clean.slice(0, clean.length() - 1)
-      }
-      Some(station_cli::feed_url(ch, clean))
-    }
+    Some(base) => Some(station_cli::feed_url(ch, station_cli::cli_strip_trailing_slashes(base)))
     None => None
   }
 }
@@ -1032,6 +1016,7 @@ fn live_finish_claude_refresh_lock(
   cred_path_opt : Option[String],
   sid : Int64,
   outcome_opt : Option[Result[String, String]],
+  reauth : Bool = false,
 ) -> Unit {
   let p = match cred_path_opt {
     Some(path) if path.length() > 0 => path
@@ -1093,33 +1078,31 @@ fn live_finish_claude_refresh_lock(
                 )
               }
             }
+            AsyncAdminOpKind::ProfileCheck(pc) => {
+              continue_async_http_step(
+                ctx, wstate,
+                AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..pc, step: 0, retried_refresh: true }),
+                "GET", base + "/v1/models?limit=100", live_claude_token_check_headers(new_tok, ver), None,
+              )
+            }
             _ => ()
           }
-          Some(Err(detail)) => {
+          Some(Err(_)) | None => {
+            let (check_state, err_msg) = profile_check_refresh_error(outcome_opt, reauth)
             astream.mode = AdminStreamMode::Done
-            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, detail))
-            if wsid < 0L {
-              st.admin_streams.remove(wsid)
-            } else {
-              let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
-              ctx.write_peer_http_chunk(wsid, head_b)
-              if resp.body.length() > 0 {
-                ctx.write_peer_http_chunk(wsid, resp.body)
-              }
-              ctx.finish_peer_http(wsid)
+            let base_resp = match wstate.op {
+              AsyncAdminOpKind::ProfileCheck(pc) => live_save_check_and_answer(
+                st, pc.id, station_whole::make_profile_check_json(check_state, err_msg, None, host_shim::wall_ms()), host_shim::wall_ms(),
+              )
+              _ => station_api::json_error(502, err_msg)
             }
-          }
-          None => {
-            astream.mode = AdminStreamMode::Done
-            let resp = finish_idem_claim(st, wstate, station_api::json_error(502, "OAuth refresh cancelled"))
+            let resp = finish_idem_claim(st, wstate, base_resp)
             if wsid < 0L {
               st.admin_streams.remove(wsid)
             } else {
               let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
               ctx.write_peer_http_chunk(wsid, head_b)
-              if resp.body.length() > 0 {
-                ctx.write_peer_http_chunk(wsid, resp.body)
-              }
+              if resp.body.length() > 0 { ctx.write_peer_http_chunk(wsid, resp.body) }
               ctx.finish_peer_http(wsid)
             }
           }
@@ -1350,7 +1333,7 @@ pub fn parse_async_accounts_profile_route(norm_path : String) -> Option[(String,
   if id.length() == 0 {
     return None
   }
-  if sub == "quota" || sub == "reset-quota" || sub == "login-token" {
+  if sub == "check" || sub == "quota" || sub == "reset-quota" || sub == "login-token" {
     return Some((id, sub))
   }
   None
@@ -1578,42 +1561,7 @@ fn live_unwait_claude_probe(st : WholeRuntimeState, pid : String, sid : Int64) -
   }
 }
 
-/// Start the non-blocking token check of `POST /profiles/claude-token` (`give_to == None`) or
-/// `POST /profiles/:id/login-token` (`Some(entry)`): everything that needs no network is refused first.
-fn live_start_claude_token_check(
-  ctx : DaemonCtx,
-  st : WholeRuntimeState,
-  sid : Int64,
-  conn_id : Int64,
-  method_name : String,
-  norm_path : String,
-  body : base_codec::Json,
-  give_to : Option[(String, Option[base_codec::Json])],
-  viewer : station_api::Viewer,
-  lang : station_api::Lang,
-  idem_claim : Option[(String, String)],
-) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
-  let ops_lang = station_whole::api_lang_to_ops(lang)
-  let (checked, op_of) = match give_to {
-    None => (station_whole::claude_token_precheck_new(viewer, body, ops_lang), None)
-    Some((id, entry)) => (station_whole::claude_token_precheck_give(viewer, entry, id, body, ops_lang), Some(id))
-  }
-  let token = match checked {
-    Ok(t) => t
-    Err(e) => return Err(station_api::json_error(e.status, e.message))
-  }
-  let op = match op_of {
-    Some(id) => AsyncAdminOpKind::ClaudeTokenGive(id, token)
-    None => AsyncAdminOpKind::ClaudeTokenNew(token)
-  }
-  let ver = live_claude_version(ctx, st)
-  Ok(start_async_http_stream(
-    ctx, sid, conn_id, method_name, norm_path, op, viewer, lang,
-    "GET", live_anthropic_base() + "/v1/models?limit=100", live_claude_token_check_headers(token, ver), None,
-    65536, 15000L, idem_claim,
-    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
-  ))
-}
+// (`live_start_claude_token_check` & `live_handle_profile_check` live in `whole_daemon_profile_check.pion`.)
 
 fn live_valid_reset_kind(s : String) -> Bool {
   if s.length() == 0 || s.length() > 20 {
@@ -1685,6 +1633,10 @@ pub fn try_intercept_async_accounts_op(
   let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
   let now_w = host_shim::wall_ms()
   let cur_gen = match st.quota_generations.get(id) { Some(g) => g, None => 0L }
+
+  if sub == "check" {
+    return Some(live_handle_profile_check(ctx, st, sid, conn_id, method_name, norm_path, id, entry, acc_kind, acc_key, acc_prov, rt, viewer, lang, idem_claim))
+  }
 
   if sub == "login-token" {
     let body_j = match base_codec::json_parse(body_bytes.to_string().trim()) {
@@ -1965,6 +1917,9 @@ pub fn cancel_async_admin_op(ctx : DaemonCtx, st : WholeRuntimeState, state : As
     }
     AsyncAdminOpKind::ProfileResetQuota(_, _, _, _, _, _, 99, _, _, cred_path_opt, _, _, _) => {
       live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, None)
+    }
+    AsyncAdminOpKind::ProfileCheck(pc) if pc.step == 99 => {
+      live_finish_claude_refresh_lock(ctx, st, pc.cred_path_opt, state.sid, None)
     }
     _ => ()
   }
@@ -2884,6 +2839,13 @@ fn complete_async_admin_op(
       }
     }
 
+    AsyncAdminOpKind::ProfileCheck(pc) => {
+      match live_complete_profile_check(ctx, st, state, pc, fetch_res, ops_lang) {
+        Some(r) => r
+        None => return None
+      }
+    }
+
     AsyncAdminOpKind::ClaudeTokenNew(token) => {
       live_complete_claude_token_new(ctx, st, state, token, fetch_res, ops_lang)
     }
@@ -2982,7 +2944,7 @@ fn complete_async_admin_op(
               }
               if status == 400 || status == 401 {
                 let detail = station_ops::tr(ops_lang, "station.quota.signInExpired")
-                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)))
+                live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(Err(detail)), reauth=true)
                 if is_bg_flight {
                   return Some(station_api::json_ok(base_codec::json_null()))
                 }
@@ -3361,7 +3323,8 @@ fn complete_async_admin_op(
             None => Err(station_ops::tr(ops_lang, "station.quota.signInExpired"))
           }
         }
-        live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(next_tok_res))
+        let is_reauth = match fetch_res { Ok((s, _)) => s == 400 || s == 401, _ => false }
+        live_finish_claude_refresh_lock(ctx, st, cred_path_opt, state.sid, Some(next_tok_res), reauth=is_reauth)
         match next_tok_res {
           Err(msg) => station_api::json_error(502, msg)
           Ok(new_tok) => {
