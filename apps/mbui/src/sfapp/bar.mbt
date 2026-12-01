@@ -140,6 +140,14 @@ pub fn bar_centres(w : Double, k : Double, n : Int) -> Array[Double] {
 }
 
 ///|
+/// The middle of slot `i` of bar_centres' (one past them the last's, one before them the first's): what a slot's
+/// binding reads is read once more, as the bar it stood in is laid out again, before the slot goes with it (the More
+/// slot's `-1` as a workspace with no menu came into view: a crash, 0.1.0 (135) on iOS).
+fn bar_centre(w : Double, k : Double, n : Int, i : Int) -> Double {
+  bar_centres(w, k, n)[if i < 0 { 0 } else if i > 3 { 3 } else { i }]
+}
+
+///|
 fn nearest(cs : Array[Double], n : Int, x : Double) -> Int {
   let mut best = 0
   for j in 0..<imin(n, cs.length()) {
@@ -1355,7 +1363,7 @@ fn BarModel::zoom_at(self : BarModel, l : BarLaid, i : Int, t : Double) -> Doubl
   }
   let a = bar_ball_at(t)
   let (cx, _, sw, _) = bar_ball_frame(a, l)
-  lens_glyph_zoom(bar_centres(l.w, a.k, l.items.length())[i] - cx, sw, lift)
+  lens_glyph_zoom(bar_centre(l.w, a.k, l.items.length(), i) - cx, sw, lift)
 }
 
 ///|
@@ -1363,7 +1371,7 @@ fn BarModel::zoom_at(self : BarModel, l : BarLaid, i : Int, t : Double) -> Doubl
 fn bar_rest_selection(l : BarLaid, slot : Int, k : Double) -> Anchored {
   let n = l.items.length()
   let a : BallAt = {
-    cx: bar_centres(l.w, k, n)[if slot < 0 { 0 } else { slot }],
+    cx: bar_centre(l.w, k, n, slot),
     sx: 1.0,
     sy: 1.0,
     alpha: 1.0,
