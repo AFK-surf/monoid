@@ -13,7 +13,7 @@ import { Effect } from "effect";
 import { Data, HEARD_FLUSH_MS, TRANSCRIPT_FLUSH_MS, dbName, type RowChange } from "../src/data.ts";
 import { CHUNK, importFormer } from "../src/db/import.ts";
 import { placesFor, sameTurns } from "../src/db/account.ts";
-import { VERSION, giveBackRoomStep } from "../src/db/schema.ts";
+import { VERSION, ensureOverviewParts, giveBackRoomStep } from "../src/db/schema.ts";
 import { type Sql, type SqlRow, type SqlValue, SqlError } from "../src/host.ts";
 import { NodeSql } from "../src/hosts/node-sql.ts";
 import type { Topic } from "../src/protocol.ts";
@@ -1766,6 +1766,33 @@ test("a station's whitelist turned on, or its shares able to follow it, alone re
     data.set({ topic: "overview", station: "w/a" }, { ...base, autoChats: { enabled: true, canEdit: true }, shareAllowAuto: true });
     await run(data.written);
     assert.equal((data.overviewProfiled("w/a") as J)?.shareAllowAuto, true, "a share able to follow it reaches the part");
+    // (only `profileWithheld` changed)
+    data.set({ topic: "overview", station: "w/a" }, { ...base, autoChats: { enabled: true, canEdit: true }, shareAllowAuto: true, profileWithheld: true });
+    await run(data.written);
+    assert.equal((data.overviewProfiled("w/a") as J)?.profileWithheld, true, "profileWithheld reaches the profiled part");
+  } finally { runner.shutdown(); }
+});
+
+test("ensureOverviewParts recomputes stale station_part_profiles rows when overviewProfiledOf adds profileWithheld", async () => {
+  const { data, open, db, runner } = fresh();
+  await open();
+  try {
+    data.set({ topic: "overview", station: "w/a" }, {
+      profiles: [{ id: "p1", name: "Claude", withheld: ["w"] }],
+      sharing: true,
+      profileWithheld: true,
+    });
+    await run(data.written);
+    // Simulate an older DB whose trigger & cached station_part_profiles.profiled predated profileWithheld.
+    db().inner.exec("DROP TRIGGER station_part_put");
+    db().inner.exec("CREATE TRIGGER station_part_put AFTER INSERT ON station WHEN new.kind = 'overview' BEGIN SELECT 1; END");
+    db().inner.exec("UPDATE station_part_profiles SET profiled = '{\"profiles\":[{\"id\":\"p1\"}],\"sharing\":true}' WHERE address = 'w/a'");
+    const stale = JSON.parse(String(db().all("SELECT profiled FROM station_part_profiles WHERE address = 'w/a'")[0]![0]));
+    assert.equal(stale.profileWithheld, undefined, "stale row lacks profileWithheld before reopen");
+
+    ensureOverviewParts(db());
+    const refreshed = JSON.parse(String(db().all("SELECT profiled FROM station_part_profiles WHERE address = 'w/a'")[0]![0]));
+    assert.equal(refreshed.profileWithheld, true, "ensureOverviewParts recomputes station_part_profiles.profiled with profileWithheld");
   } finally { runner.shutdown(); }
 });
 

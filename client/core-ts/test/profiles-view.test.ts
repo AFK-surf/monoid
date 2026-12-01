@@ -503,6 +503,27 @@ test("a profile withheld from this workspace (home or borrowed copy on profileWi
   assert.deepEqual(summary.profileStates["sh-1"], { text: "此 workspace 已停用", tone: "neutral" });
 });
 
+test("a locally withheld borrowed copy is still omitted from places when the host does not serve this workspace", () => {
+  const share = { id: "sh-1", host: A, allow: [B] };
+  const hostBase = station(A, "Host", true, [
+    profile("cc", { email: "b@x.test", runtime: "codex", serves: false, withheld: ["ws"], share: { ...share, role: "host" } }),
+  ]);
+  const hostStation = { ...hostBase, overview: { ...hostBase.overview!, profileWithheld: true } };
+  const borrowerBase = station(B, "Borrower", true, [
+    profile("sh-1", {
+      email: "b@x.test",
+      runtime: "codex",
+      serves: false,
+      withheld: ["ws"],
+      share: { ...share, role: "user", reachable: true, workspaces: ["ws", "ws2"] },
+    }),
+  ]);
+  const borrowerStation = { ...borrowerBase, overview: { ...borrowerBase.overview!, profileWithheld: true } };
+  const view = workspaceProfiles([hostStation, borrowerStation]);
+  assert.equal(view.items.length, 1);
+  assert.deepEqual(view.items[0].places, [], "host not serving ws blocks stale locally withheld borrowed copy");
+});
+
 test("a station with two profiles signed in to the same account: its rows named by their profiles too", () => {
   const view = workspaceProfiles([
     station(A, "default", true, [profile("工作", { email: "z@x.test", runtime: "codex" }), profile("备用", { email: "z@x.test", runtime: "codex" })]),

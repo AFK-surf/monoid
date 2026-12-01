@@ -160,7 +160,8 @@ export function workspaceProfiles(stations: J[]): J {
       if (!servesHere[i] && !locallyWithheld) continue;
       const share = profile.share;
       const authoritative = m.role === "user" ? shares.get(String(share.id)) : undefined;
-      if (m.role === "user" && ((authoritative && !authoritative.serves && !locallyWithheld) || !allowed(authoritative?.share ?? share, m.stationId))) continue;
+      const hostBlocks = authoritative !== undefined && !authoritative.serves && (authoritative.share.role === "host" || !locallyWithheld);
+      if (m.role === "user" && (hostBlocks || !allowed(authoritative?.share ?? share, m.stationId))) continue;
       const trouble = troubled(i) || m.checkTone === "red" || m.checkTone === "amber";
       const rank = locallyWithheld ? -1 : m.usable ? (trouble ? 2 : 3) : (m.online ? 1 : 0);
       const before = byStation.get(m.stationId);
@@ -172,7 +173,8 @@ export function workspaceProfiles(stations: J[]): J {
       const sourceName = m.role === "user" ? name(String(profile.share.host)) : "";
       return {
         station: m.station, stationId: m.stationId, stationName: m.stationName, profileId: m.profileId,
-        online: m.online, usable: m.usable, sourceName, state: stateOf(servesHere[i]!, sourceName, profile, null, servesHere[i]).state,
+        online: m.online, usable: m.usable, sourceName,
+        state: stateOf(servesHere[i]! && profile.enabled !== false, sourceName, profile, null, servesHere[i]).state,
       };
     });
     // Permission can arrive before a station's profile does (or while the station is away). Keep that place, but do
