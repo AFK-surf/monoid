@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 | [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 3.03 | 4.15 | 17.66 | 40.12 | 62.76 | 35.24 | 71.99 | 121.54 | 138.93 |
 | [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [aa3bc81e4](https://github.com/AFK-surf/monoid/commit/aa3bc81e4b4ba65f2af3fff93dcbbf3650630373) refactor(pion): trim dead code in station_sessions | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
-| [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f6bd11c4a](https://github.com/AFK-surf/monoid/commit/f6bd11c4af2522479701c607707686b43f07da04) fix(station): isolate places line, coalesce sessio | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
 | [e5f5b36ed](https://github.com/AFK-surf/monoid/commit/e5f5b36ed392a314a05d0ec3e9400d2b78363a39) fix(client): tell a refused key request apart from | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.85 |
 | [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1d3a974df](https://github.com/AFK-surf/monoid/commit/1d3a974dfe1bcc2438003ad4018c4a9cd3f413ba) perf(ui): optimize view_paint stack closing, ride/ | 0.61 | 0.8 | 3.1 | 4.13 | 7.68 | 2.28 | 6.44 | 59.07 |
 | [16ce9e435](https://github.com/AFK-surf/monoid/commit/16ce9e4353600f1c31f3c03c92d72c60f4c51a6a) refactor(station-pion): prune dead code and adopt  | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.89 |
 | [aa3bc81e4](https://github.com/AFK-surf/monoid/commit/aa3bc81e4b4ba65f2af3fff93dcbbf3650630373) refactor(pion): trim dead code in station_sessions | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.02 |
-| [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
