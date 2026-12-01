@@ -248,7 +248,7 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
   }
   let payload = sb.to_string()
   let dial_ch : Channel[host_mesh::DialRequest] = Channel::new(8)
-  let dialer = host_mesh::PeerDialer::new(dial_ch)
+  let dialer = host_mesh::PeerDialer::new(dial_ch, 8)
   let fwd_port_ch : Channel[Int] = Channel::new(1)
   let remote_ok : Channel[Bool] = Channel::new(1)
 
@@ -256,6 +256,7 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
     spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg_init, init_mesh, r_init) })
     spawn(s, fn() -> Unit { let _ = host_mesh::run_mesh_actor(w, cfg_recv, recv_mesh, r_recv) })
     debug_assert(r_init.recv() == Some(true) && r_recv.recv() == Some(true), "actors ready")
+    let st_rig_caller = hex64("2")
     debug_assert(
       init_mesh.join_workspace(
         host_mesh::WorkspaceRoster::{ workspace: "ws-main", is_home: true, peers: [host_mesh::PeerInfo::{ id: st_recv, name: "RigRecv", is_rig: true }] },
@@ -265,11 +266,23 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
     )
     debug_assert(
       recv_mesh.join_workspace(
-        host_mesh::WorkspaceRoster::{ workspace: "ws-main", is_home: true, peers: [host_mesh::PeerInfo::{ id: st_init, name: "NormalCaller", is_rig: false }] },
+        host_mesh::WorkspaceRoster::{
+          workspace: "ws-main",
+          is_home: true,
+          peers: [
+            host_mesh::PeerInfo::{ id: st_init, name: "NormalCaller", is_rig: false },
+            host_mesh::PeerInfo::{ id: st_rig_caller, name: "RigCaller", is_rig: true },
+          ],
+        },
         [],
       ).is_ok(),
       "recv join",
     )
+    // Caller-is-rig -> normal receiver MUST be refused 403!
+    match host_mesh::admit_inbound_peer_port(recv_mesh, st_rig_caller, "ws-main", decoy_port, [9000], [9001], false, None) {
+      Err((code, msg)) => debug_assert(code == 403 && msg.contains("rig caller"), "rig caller refused 403")
+      Ok(_) => debug_assert(false, "rig caller must be refused")
+    }
 
     spawn(s, fn() -> Unit {
       let r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, decoy_tok) { Ok(x) => x; Err(_) => return }
@@ -300,7 +313,7 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
     // Receiver-backed PeerDialer: enforces real `admit_inbound_peer_port` where receiver is a rig!
     spawn(s, fn() -> Unit {
       while true {
-        match dial_ch.recv() {
+        match dialer.recv_request() {
           None => break
           Some(req) => {
             if remote_online.load() == 0 {
@@ -389,7 +402,7 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
   }
   let big_body = body_sb.to_string()
   let dial_ch : Channel[host_mesh::DialRequest] = Channel::new(8)
-  let dialer = host_mesh::PeerDialer::new(dial_ch)
+  let dialer = host_mesh::PeerDialer::new(dial_ch, 8)
   let remote_ok : Channel[Bool] = Channel::new(1)
 
   scope(w, fn(s : Scope) -> Unit {
@@ -404,7 +417,7 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
     )
     spawn(s, fn() -> Unit {
       while true {
-        match dial_ch.recv() {
+        match dialer.recv_request() {
           None => break
           Some(req) => {
             let fd = tcp_connect(w, "127.0.0.1", remote_port)
@@ -449,15 +462,19 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
 
     // 2) Hung PeerDialer: receives DialRequest and never replies -> CancelToken exits immediately!
     let hung_ch : Channel[host_mesh::DialRequest] = Channel::new(4)
-    let hung_dialer = host_mesh::PeerDialer::new(hung_ch)
+    let hung_dialer = host_mesh::PeerDialer::new(hung_ch, 4)
     let hung_port_ch : Channel[Int] = Channel::new(1)
     let dial_seen : Channel[Bool] = Channel::new(1)
     spawn(s, fn() -> Unit {
       let _ = host_mesh::serve_peer_proxy(w, mesh, hung_dialer, hang_tok, Some("ws-main"), 15000, 15000, hung_port_ch)
     })
     spawn(s, fn() -> Unit {
-      match hung_ch.recv() {
-        Some(_) => { let _ = dial_seen.send(true) }
+      match hung_dialer.recv_request() {
+        Some(req) => {
+          let _ = dial_seen.send(true)
+          // Respond AFTER cancel to exercise single-ownership close under concurrent cancel+respond.
+          req.respond(w, Err((502, "late reply")))
+        }
         None => ()
       }
     })
@@ -469,6 +486,33 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
     let _ = tcp_read(w, c_hung, 32)
     tcp_close(w, c_hung)
     hung_dialer.close()
+
+    // 3) Bounded queue backpressure (max_queue=1): full queue immediately returns 503 without blocking!
+    let full_ch : Channel[host_mesh::DialRequest] = Channel::new(1)
+    let full_dialer = host_mesh::PeerDialer::new(full_ch, 1)
+    let q_tok1 = host_runtime::CancelToken::new()
+    let q_tok2 = host_runtime::CancelToken::new()
+    let q_done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = full_dialer.dial_cancellable(w, q_tok1, "ws-main", hex64("1"), 8080, 5000)
+      let _ = q_done.send(true)
+    })
+    while full_dialer.in_flight_count() < 1 {}
+    let got_503 = match full_dialer.dial_cancellable(w, q_tok2, "ws-main", hex64("1"), 8080, 200) {
+      Err((code, _)) => code == 503
+      Ok(fd) => {
+        tcp_close(w, fd)
+        false
+      }
+    }
+    debug_assert(got_503, "full dialer queue returns 503 immediately")
+    host_runtime::cancel(q_tok1)
+    match full_dialer.recv_request() {
+      Some(req) => req.respond(w, Err((502, "abandoned")))
+      None => ()
+    }
+    debug_assert(q_done.recv() == Some(true), "cancelled dial exited cleanly")
+    full_dialer.close()
 
     host_runtime::cancel(proxy_tok)
     dialer.close()

@@ -12,44 +12,87 @@ let MAX_PEER_HEAD_BYTES : Int = 262144
 pub let DEFAULT_HEAD_TIMEOUT_MS : Int = 15000
 pub let DEFAULT_DIAL_TIMEOUT_MS : Int = 20000
 
-// Send-safe, cancellable CSP transport dialer for reaching an authenticated remote
-// peer station's target port. Initiators NEVER dial local 127.0.0.1:<target_port>
-// directly; every connection goes through a PeerDialer bound to the mesh transport.
+// Send-safe, bounded, cancellable CSP transport dialer for reaching an authenticated
+// remote peer station's target port. Initiators NEVER dial local 127.0.0.1:<target_port>.
+// Single-mutex slot `[abandoned, responded, reply_fd]` guarantees:
+// - `mesh_wake_signal(reply_fd)` only runs while `reply_fd` is open under the lock;
+// - `reply_fd` and any dialed fd are closed exactly once by the last side to finish.
 pub struct DialRequest {
   pub workspace : String
   pub peer_id : String
   pub target_port : Int
-  pub reply : Channel[Result[Int, (Int, String)]]
-  pub reply_fd : Int
-  pub abandoned : AtomicInt
+  reply : Channel[Result[Int, (Int, String)]]
+  slot : Mutex[Array[Int]]
 }
 
-// Respond to a DialRequest and wake the waiting caller's reactor. If the caller
-// already cancelled/timed out, any opened fd is closed cleanly without leaking.
+// Respond to a DialRequest under the shared slot lock. If the caller already cancelled
+// or timed out, closes any newly opened fd and closes `reply_fd` as the sole last owner.
 pub fn DialRequest::respond(self : DialRequest, w : World, res : Result[Int, (Int, String)]) -> Unit {
-  if self.abandoned.load() != 0 {
+  let s = self.slot.lock()
+  s[1] = 1
+  if s[0] != 0 {
     match res {
       Ok(fd) => if fd >= 0 { tcp_close(w, fd) }
       Err(_) => ()
     }
+    if s[2] >= 0 {
+      tcp_close(w, s[2])
+      s[2] = -1
+    }
+    self.slot.unlock()
     return
   }
   let _ = self.reply.send(res)
-  if self.reply_fd >= 0 {
-    mesh_wake_signal(self.reply_fd)
+  if s[2] >= 0 {
+    mesh_wake_signal(s[2])
   }
+  self.slot.unlock()
 }
 
 pub struct PeerDialer {
   req_ch : Channel[DialRequest]
+  in_flight : AtomicInt
+  max_queue : Int
 }
 
-pub fn PeerDialer::new(req_ch : Channel[DialRequest]) -> PeerDialer {
-  PeerDialer::{ req_ch: req_ch }
+pub fn PeerDialer::new(req_ch : Channel[DialRequest], max_queue : Int) -> PeerDialer {
+  let cap = if max_queue < 1 { 1 } else { max_queue }
+  PeerDialer::{ req_ch: req_ch, in_flight: AtomicInt::new(0), max_queue: cap }
 }
 
-// Dial a remote peer port with CancelToken + timeout control (never blocks indefinitely
-// when the dialer hangs or the caller cancels).
+// Dequeue the next pending DialRequest on the dialer actor side, releasing one queue slot.
+pub fn PeerDialer::recv_request(self : PeerDialer) -> Option[DialRequest] {
+  match self.req_ch.recv() {
+    Some(req) => {
+      let _ = self.in_flight.fetch_add(-1)
+      Some(req)
+    }
+    None => None
+  }
+}
+
+fn abandon_dial_slot(
+  w : World,
+  slot : Mutex[Array[Int]],
+  reply : Channel[Result[Int, (Int, String)]],
+) -> Unit {
+  let s = slot.lock()
+  s[0] = 1
+  if s[1] != 0 {
+    match reply.recv() {
+      Some(Ok(fd)) => if fd >= 0 { tcp_close(w, fd) }
+      _ => ()
+    }
+    if s[2] >= 0 {
+      tcp_close(w, s[2])
+      s[2] = -1
+    }
+  }
+  slot.unlock()
+}
+
+// Dial a remote peer port with bounded non-blocking enqueue backpressure, CancelToken,
+// and timeout control. Never blocks when the dialer queue is full or the caller cancels.
 pub fn PeerDialer::dial_cancellable(
   self : PeerDialer,
   w : World,
@@ -62,34 +105,42 @@ pub fn PeerDialer::dial_cancellable(
   if host_runtime::cancelled(token) {
     return Err((499, "dial cancelled"))
   }
+  let prev = self.in_flight.fetch_add(1)
+  if prev >= self.max_queue {
+    let _ = self.in_flight.fetch_add(-1)
+    return Err((503, "peer dialer queue overloaded"))
+  }
   let reply_fd = mesh_wake_new()
   if reply_fd < 0 {
+    let _ = self.in_flight.fetch_add(-1)
     return Err((500, "cannot open dial wake fd"))
   }
   let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, token) {
     Ok(r) => r
     Err(e) => {
+      let _ = self.in_flight.fetch_add(-1)
       tcp_close(w, reply_fd)
       return Err((500, e))
     }
   }
   if !reactor.add(w, reply_fd, 1, net::EV_READ) {
     reactor.close(w)
+    let _ = self.in_flight.fetch_add(-1)
     tcp_close(w, reply_fd)
     return Err((500, "cannot watch dial reply"))
   }
   let reply : Channel[Result[Int, (Int, String)]] = Channel::new(1)
-  let abandoned = AtomicInt::new(0)
+  let slot = Mutex::new([0, 0, reply_fd])
   let req = DialRequest::{
     workspace: workspace,
     peer_id: peer_id,
     target_port: target_port,
     reply: reply,
-    reply_fd: reply_fd,
-    abandoned: abandoned,
+    slot: slot,
   }
   if !self.req_ch.send(req) {
     reactor.close(w)
+    let _ = self.in_flight.fetch_add(-1)
     tcp_close(w, reply_fd)
     return Err((502, "peer dialer transport closed"))
   }
@@ -97,50 +148,55 @@ pub fn PeerDialer::dial_cancellable(
   while true {
     let remaining = deadline - clock_monotonic_us()
     if remaining <= 0L {
-      abandoned.store(1)
       reactor.close(w)
-      tcp_close(w, reply_fd)
+      abandon_dial_slot(w, slot, reply)
       return Err((504, "peer dial timed out"))
     }
     let wait_ms = ((remaining + 999L) / 1000L).to_int()
     let batch = match reactor.wait(w, wait_ms) {
       Ok(b) => b
       Err(e) => {
-        abandoned.store(1)
         reactor.close(w)
-        tcp_close(w, reply_fd)
+        abandon_dial_slot(w, slot, reply)
         return Err((500, e))
       }
     }
     for ev in batch {
       match ev {
         host_runtime::Ready::Cancelled => {
-          abandoned.store(1)
           reactor.close(w)
-          tcp_close(w, reply_fd)
+          abandon_dial_slot(w, slot, reply)
           return Err((499, "dial cancelled"))
         }
         host_runtime::Ready::Timeout => {
-          abandoned.store(1)
           reactor.close(w)
-          tcp_close(w, reply_fd)
+          abandon_dial_slot(w, slot, reply)
           return Err((504, "peer dial timed out"))
         }
         host_runtime::Ready::Source(_, _) => {
           reactor.close(w)
-          tcp_close(w, reply_fd)
-          return match reply.recv() {
-            Some(res) => res
+          let res = match reply.recv() {
+            Some(v) => v
             None => Err((502, "peer dialer closed before reply"))
           }
+          let s = slot.lock()
+          if s[2] >= 0 {
+            tcp_close(w, s[2])
+            s[2] = -1
+          }
+          slot.unlock()
+          return res
         }
       }
     }
   }
-  abandoned.store(1)
   reactor.close(w)
-  tcp_close(w, reply_fd)
+  abandon_dial_slot(w, slot, reply)
   Err((504, "peer dial timed out"))
+}
+
+pub fn PeerDialer::in_flight_count(self : PeerDialer) -> Int {
+  self.in_flight.load()
 }
 
 pub fn PeerDialer::close(self : PeerDialer) -> Unit {
@@ -237,9 +293,10 @@ pub fn local_authority_allowed(req : http1::Request, listen_port : Int) -> Bool 
   }
 }
 
-// Receiver-side admission gate matching station/src/mesh/peer-http.ts:429,454,537-543:
+// Receiver-side admission gate matching station/src/mesh/peer-http.ts:429,454,512,537-543:
 // - Verifies caller_peer_id is authorized in workspace (including pending-pin, moved-lock,
 //   and pinned-lock station checks).
+// - Refuses tasks-only/rig callers (403) before any local service access.
 // - When THIS receiving station is a rig (`receiver_is_rig == true`), enforces the rig's
 //   grant decision (`rig_grant_refusal`: None allows, Some(why) refuses 403).
 // - Validates port bounds and refuses station's own ports or peer_forward ports.
@@ -253,7 +310,10 @@ pub fn admit_inbound_peer_port(
   receiver_is_rig : Bool,
   rig_grant_refusal : Option[String],
 ) -> Result[Unit, (Int, String)] {
-  let _ = mesh.authorize_peer(caller_peer_id, workspace)?
+  let caller = mesh.authorize_peer(caller_peer_id, workspace)?
+  if caller.is_rig {
+    return Err((403, "tasks-only rig caller is not permitted to reach peer services"))
+  }
   if receiver_is_rig {
     match rig_grant_refusal {
       Some(why) => return Err((403, "that machine refused: " + why))
