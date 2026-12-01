@@ -194,56 +194,56 @@ pub fn RemoteCtx::relieve_with_k(self : RemoteCtx, now : Double, recent_ms : Dou
     relieve_bind_k(l1, k, fn(is_low) {
       if !is_low { k(effect::Exit::Succeeded(())); return }
       let run_evict = fn() -> Unit {
-      let sessions = self.rjoin([self.state.root, "sessions"])
-      self.readdir_names_k(sessions, fn(rex) {
-        relieve_bind_k(rex, k, fn(snames) {
-          let candidates : Array[(String, String, String, String, Double)] = []
-          for_each_k(snames, fn(_i, name, nk) {
-            self.read_json_k(self.rjoin([sessions, name, "session.json"]), fn(jex) {
-              match jex {
-                effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
-                effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
-                effect::Exit::Succeeded(meta) => {
-                  let (workspace, peer, session) = (sessions_core::text_of(meta, "workspace"), sessions_core::text_of(meta, "station"), sessions_core::text_of(meta, "session"))
-                  self.in_lane_k(self.room(workspace, peer, session), fn(lk) {
-                    self.mirrors_of_k(workspace, peer, session, now, fn(mex) {
-                      relieve_bind_k(mex, lk, fn(ms) {
-                        for j in 0..<ms.length() { if !ms[j].busy && now - ms[j].used >= recent_ms { candidates.push((workspace, peer, session, ms[j].name, ms[j].used)) } }
-                        lk(effect::Exit::Succeeded(()))
+        let sessions = self.rjoin([self.state.root, "sessions"])
+        self.readdir_names_k(sessions, fn(rex) {
+          relieve_bind_k(rex, k, fn(snames) {
+            let candidates : Array[(String, String, String, String, Double)] = []
+            for_each_k(snames, fn(_i, name, nk) {
+              self.read_json_k(self.rjoin([sessions, name, "session.json"]), fn(jex) {
+                match jex {
+                  effect::Exit::Interrupted => nk(effect::Exit::Interrupted)
+                  effect::Exit::Failed(_) => nk(effect::Exit::Succeeded(()))
+                  effect::Exit::Succeeded(meta) => {
+                    let (workspace, peer, session) = (sessions_core::text_of(meta, "workspace"), sessions_core::text_of(meta, "station"), sessions_core::text_of(meta, "session"))
+                    self.in_lane_k(self.room(workspace, peer, session), fn(lk) {
+                      self.mirrors_of_k(workspace, peer, session, now, fn(mex) {
+                        relieve_bind_k(mex, lk, fn(ms) {
+                          for j in 0..<ms.length() { if !ms[j].busy && now - ms[j].used >= recent_ms { candidates.push((workspace, peer, session, ms[j].name, ms[j].used)) } }
+                          lk(effect::Exit::Succeeded(()))
+                        })
                       })
-                    })
-                  }, nk)
+                    }, nk)
+                  }
                 }
-              }
-            })
-          }, fn(fex) {
-            relieve_bind_k(fex, k, fn(_) {
-              for i in 1..<candidates.length() {
-                let cur = candidates[i]
-                let (_, _, _, _, cur_u) = cur
-                let mut j = i - 1
-                while j >= 0 && cur_u < candidates[j].4 { candidates[j + 1] = candidates[j]; j = j - 1 }
-                candidates[j + 1] = cur
-              }
-              let mut stopped = false
-              for_each_k(candidates, fn(_i, c, ck) {
-                if stopped { ck(effect::Exit::Succeeded(())); return }
-                self.relieve_low_k(fn(lx) {
-                  relieve_bind_k(lx, ck, fn(still_low) {
-                    if !still_low { stopped = true; ck(effect::Exit::Succeeded(())); return }
-                    self.relieve_drop_mirror_k(c, now, recent_ms, ck)
+              })
+            }, fn(fex) {
+              relieve_bind_k(fex, k, fn(_) {
+                for i in 1..<candidates.length() {
+                  let cur = candidates[i]
+                  let (_, _, _, _, cur_u) = cur
+                  let mut j = i - 1
+                  while j >= 0 && cur_u < candidates[j].4 { candidates[j + 1] = candidates[j]; j = j - 1 }
+                  candidates[j + 1] = cur
+                }
+                let mut stopped = false
+                for_each_k(candidates, fn(_i, c, ck) {
+                  if stopped { ck(effect::Exit::Succeeded(())); return }
+                  self.relieve_low_k(fn(lx) {
+                    relieve_bind_k(lx, ck, fn(still_low) {
+                      if !still_low { stopped = true; ck(effect::Exit::Succeeded(())); return }
+                      self.relieve_drop_mirror_k(c, now, recent_ms, ck)
+                    })
                   })
-                })
-              }, fn(mex2) {
-                relieve_bind_k(mex2, k, fn(_) {
-                  if !evict_rooms || self.state.over > 0.0 || self.state.stopped { k(effect::Exit::Succeeded(())); return }
-                  self.relieve_rooms_k(now, recent_ms, k)
+                }, fn(mex2) {
+                  relieve_bind_k(mex2, k, fn(_) {
+                    if !evict_rooms || self.state.over > 0.0 || self.state.stopped { k(effect::Exit::Succeeded(())); return }
+                    self.relieve_rooms_k(now, recent_ms, k)
+                  })
                 })
               })
             })
           })
         })
-      })
       }
       self.state.dedup_preempted = true
       self.state.dedup_preempt_gen = self.state.dedup_preempt_gen + 1

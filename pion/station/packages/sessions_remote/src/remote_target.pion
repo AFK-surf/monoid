@@ -2741,29 +2741,29 @@ pub fn RemoteCtx::sweep_k(self : RemoteCtx, now : Double, k : (effect::Exit[Unit
                                           bind_k(dex, mk, fn(_) { mk(effect::Exit::Succeeded(())) })
                                         })
                                       } else { remaining.push(m); mk(effect::Exit::Succeeded(())) }
-                                      }, fn(fex) {
-                                        bind_k(fex, lk, fn(_) {
-                                          self.sweep_pool_idle_cap_k(workspace, peer, session, remaining, now, fn(pex) {
-                                            bind_k(pex, lk, fn(_) {
-                                              if workspace == "" || self.state.dedup_unsupported { lk(effect::Exit::Succeeded(())); return }
-                                              let room_dir = self.room(workspace, peer, session)
-                                              for_each_k(remaining, fn(_ri, rm, rmk) {
-                                                if rm.busy || now - rm.used < DEDUP_QUIET_MS { rmk(effect::Exit::Succeeded(())); return }
-                                                self.there_k(self.rjoin([room_dir, "mirrors", rm.name + ".json"]), fn(tex) {
-                                                  bind_k(tex, rmk, fn(ok) {
-                                                    if ok {
-                                                      let arr = match dedup_by_ws.get(workspace) { Some(a) => a; None => [] }
-                                                      arr.push(self.rjoin([room_dir, "work", rm.name]))
-                                                      dedup_by_ws.set(workspace, arr)
-                                                    }
-                                                    rmk(effect::Exit::Succeeded(()))
-                                                  })
+                                    }, fn(fex) {
+                                      bind_k(fex, lk, fn(_) {
+                                        self.sweep_pool_idle_cap_k(workspace, peer, session, remaining, now, fn(pex) {
+                                          bind_k(pex, lk, fn(_) {
+                                            if workspace == "" || self.state.dedup_unsupported { lk(effect::Exit::Succeeded(())); return }
+                                            let room_dir = self.room(workspace, peer, session)
+                                            for_each_k(remaining, fn(_ri, rm, rmk) {
+                                              if rm.busy || now - rm.used < DEDUP_QUIET_MS { rmk(effect::Exit::Succeeded(())); return }
+                                              self.there_k(self.rjoin([room_dir, "mirrors", rm.name + ".json"]), fn(tex) {
+                                                bind_k(tex, rmk, fn(ok) {
+                                                  if ok {
+                                                    let arr = match dedup_by_ws.get(workspace) { Some(a) => a; None => [] }
+                                                    arr.push(self.rjoin([room_dir, "work", rm.name]))
+                                                    dedup_by_ws.set(workspace, arr)
+                                                  }
+                                                  rmk(effect::Exit::Succeeded(()))
                                                 })
-                                              }, lk)
-                                            })
+                                              })
+                                            }, lk)
                                           })
                                         })
                                       })
+                                    })
                                   })
                                 })
                               }
