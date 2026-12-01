@@ -612,35 +612,6 @@ pub fn percent_decode(s : String, plus_as_space : Bool) -> String {
   bytes_to_str(res)
 }
 
-pub fn parse_query_params(qs : String) -> Array[(String, String)] {
-  let out : Array[(String, String)] = []
-  let raw = qs.to_bytes()
-  let len = raw.length()
-  let mut start = 0
-  while start < len {
-    let mut end = start
-    while end < len && (raw[end].to_int() & 0xFF) != 0x26 {
-      end = end + 1
-    }
-    if end > start {
-      let mut eq = start
-      while eq < end && (raw[eq].to_int() & 0xFF) != 0x3D {
-        eq = eq + 1
-      }
-      if eq < end {
-        let k = percent_decode(station_common::slice_bytes_str(raw, start, eq), true)
-        let v = percent_decode(station_common::slice_bytes_str(raw, eq + 1, end), true)
-        out.push((k, v))
-      } else {
-        let k = percent_decode(station_common::slice_bytes_str(raw, start, end), true)
-        out.push((k, ""))
-      }
-    }
-    start = end + 1
-  }
-  out
-}
-
 pub fn query_get(params : Array[(String, String)], key : String) -> Option[String] {
   let mut i = 0
   while i < params.length() {

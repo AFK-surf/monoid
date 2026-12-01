@@ -86,64 +86,6 @@ pub fn runner_id(kind : RuntimeKind, key : String) -> String {
   runtime_kind_to_str(kind) + "-" + key_part(key)
 }
 
-/// Safe sandbox name (`s-<clean>-<hash10>`, <= 31 chars, lowercase alnum + `-`).
-pub fn sandbox_name(key : String) -> String {
-  let lower = ascii_lower(key)
-  let raw = lower.to_bytes()
-  let sb = StringBuilder::new()
-  let mut in_dash = false
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    let ok = (b >= 97 && b <= 122) || (b >= 48 && b <= 57)
-    if ok {
-      sb.write_byte(raw[i])
-      in_dash = false
-    } else if !in_dash {
-      sb.write_byte(45 as Byte)
-      in_dash = true
-    }
-  }
-  let mut clean = trim_dashes_local(sb.to_string())
-  if clean.to_bytes().length() > 16 {
-    clean = trim_dashes_local(str_slice_bytes(clean, 0, 16))
-  }
-  let h = str_slice_bytes(crypto::sha256_hex(key.to_bytes()), 0, 10)
-  if clean == "" {
-    "s-" + h
-  } else {
-    "s-" + clean + "-" + h
-  }
-}
-
-fn trim_dashes_local(s : String) -> String {
-  let raw = s.to_bytes()
-  let mut a = 0
-  while a < raw.length() && (raw[a].to_int() & 0xFF) == 45 {
-    a = a + 1
-  }
-  let mut b = raw.length()
-  while b > a && (raw[b - 1].to_int() & 0xFF) == 45 {
-    b = b - 1
-  }
-  str_slice_bytes(s, a, b)
-}
-
-pub fn describe_exit(code : Option[Int], signal : Option[String]) -> String {
-  match code {
-    Some(c) => c.to_string()
-    None => match signal {
-      Some(s) => {
-        if arr_contains_str(["TERM", "KILL", "INT", "HUP"], s) {
-          "SIG" + s
-        } else {
-          "signal " + s
-        }
-      }
-      None => "unknown"
-    }
-  }
-}
-
 /// Check whether a runner is still alive and matches its original start time (1:1 with Node:
 /// 60s slack, `None => true` when the OS does not expose start time for adoption/sweep).
 pub fn is_runner_live(info : RunnerInfo, pid_alive : Bool, os_start_time_ms : Option[Int64]) -> Bool {
@@ -198,10 +140,6 @@ pub fn encode_runner_write(text : String) -> String {
   json_stringify(json_obj([("op", json_str("write")), ("data", json_str(b64))])) + "\n"
 }
 
-pub fn encode_runner_close_stdin() -> String {
-  "{\"op\":\"close_stdin\"}\n"
-}
-
 pub fn encode_runner_signal(signal : String, group : Bool) -> String {
   json_stringify(
     json_obj([
@@ -214,10 +152,6 @@ pub fn encode_runner_signal(signal : String, group : Bool) -> String {
 
 pub fn encode_runner_done() -> String {
   "{\"op\":\"done\"}\n"
-}
-
-pub fn encode_runner_leave() -> String {
-  "{\"op\":\"leave\"}\n"
 }
 
 pub fn decode_runner_frame(line : String) -> Option[RunnerFrame] {
@@ -448,10 +382,6 @@ pub fn end_runner_with(
 
 pub let NO_KEYCHAIN_STUB : String = "#!/bin/sh\n# still.fail: profile logins are kept in files, not the keychain; the rest goes to the real security.\ncase \"$*\" in *\"Claude Code\"*) exit 44 ;; esac\nif [ \"$1\" = \"-i\" ]; then\n  input=$(cat)\n  case \"$input\" in *\"Claude Code\"*) exit 44 ;; esac\n  printf '%s\\n' \"$input\" | /usr/bin/security \"$@\"\n  exit $?\nfi\nexec /usr/bin/security \"$@\"\n"
 
-pub fn keychain_item(home : String) -> String {
-  "Claude Code-credentials-" + str_slice_bytes(crypto::sha256_hex(home.to_bytes()), 0, 8)
-}
-
 pub fn apply_file_credentials(env : Array[(String, String)], has_keychain : Bool, stub_dir : String) -> Array[(String, String)] {
   if !has_keychain {
     return env
@@ -470,35 +400,6 @@ pub struct MachineToken {
   pub expires_at : Int64
   pub subscription_type : Option[String]
   pub rate_limit_tier : Option[String]
-}
-
-pub fn parse_claude_credentials(text : String) -> Option[MachineToken] {
-  let v = match base_codec::json_parse(text) {
-    base_codec::JsonParseResult::Ok(parsed) => parsed
-    base_codec::JsonParseResult::Err(_) => return None
-  }
-  let oauth = match json_get_field(v, "claudeAiOauth") {
-    Some(o) => o
-    None => return None
-  }
-  let token = match json_get_str(oauth, "accessToken") {
-    Some(t) => if t != "" { t } else { return None }
-    None => return None
-  }
-  let expires_at = match json_get_num(oauth, "expiresAt") {
-    Some(n) => n.to_int64()
-    None => 0L
-  }
-  Some(MachineToken::{
-    token: token,
-    expires_at: expires_at,
-    subscription_type: json_get_str(oauth, "subscriptionType"),
-    rate_limit_tier: json_get_str(oauth, "rateLimitTier"),
-  })
-}
-
-pub fn is_claude_token_usable(tok : MachineToken, now_ms : Int64) -> Bool {
-  tok.expires_at == 0L || tok.expires_at - now_ms > CLAUDE_TOKEN_MARGIN_MS
 }
 
 // ---------------------------------------------------------------------------
@@ -540,23 +441,6 @@ pub fn default_colab_sandboxes() -> Array[Sandbox] {
     Sandbox::{ name: "colab-l4", kind: SandboxKind::Colab("L4") },
     Sandbox::{ name: "colab-t4", kind: SandboxKind::Colab("T4") },
   ]
-}
-
-pub fn parse_remote_sandbox(station : String) -> Option[(String, String)] {
-  if !str_starts_with(station, SANDBOX_PREFIX) {
-    return None
-  }
-  let rest = str_slice_bytes(station, SANDBOX_PREFIX.to_bytes().length(), station.to_bytes().length())
-  let colon = str_index_of(rest, ":", 0)
-  if colon <= 0 || colon == rest.to_bytes().length() - 1 {
-    return None
-  }
-  let host_id = str_slice_bytes(rest, 0, colon)
-  let name = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
-  if str_contains(name, ":") || name == "" {
-    return None
-  }
-  Some((host_id, name))
 }
 
 /// Auto-expose `colab-g4`, `colab-l4`, `colab-t4` when `colab_account_count > 0`

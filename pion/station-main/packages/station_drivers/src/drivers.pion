@@ -638,16 +638,6 @@ pub fn agy_stillfail_hooks_json(
   ])
 }
 
-/// Build the `{ "stillfail": ... }` hooks object written to `<gemini-dir>/config/hooks.json`.
-pub fn agy_hooks_json(
-  node : String,
-  repo_hook_file : String,
-  stop_hook_file : String,
-  os_name : String,
-) -> base_codec::Json {
-  json_obj([("stillfail", agy_stillfail_hooks_json(node, repo_hook_file, stop_hook_file, os_name))])
-}
-
 /// Merge `stillfail` hooks into an existing `<gemini-dir>/config/hooks.json` while preserving
 /// all other top-level keys (`station/src/agents/agy.ts:528-545`).
 pub fn merge_agy_hooks_json(
@@ -740,19 +730,6 @@ pub fn agy_variant(model : String, effort : Option[String], available : Array[St
     return Some(base + "-high")
   }
   Some(variants[0])
-}
-
-pub fn agy_with_omitted_skills(instructions : String, left : Int) -> String {
-  if left <= 0 || instructions == "" {
-    return instructions
-  }
-  let noun = if left == 1 { "workspace skill was" } else { "workspace skills were" }
-  instructions +
-  "\n\nNote: " +
-  left.to_string() +
-  " additional " +
-  noun +
-  " omitted from .agent/skills to stay within Antigravity CLI's declaration budget. Use search with kinds=[\"skill\"] to find relevant skills and skill_read to read them in full."
 }
 
 pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {

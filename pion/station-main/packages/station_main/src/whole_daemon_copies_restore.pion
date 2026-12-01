@@ -19,12 +19,49 @@ fn upd_restore_s3_item_stream_spec(
 ) -> Option[(String, String, Option[String])] {
   match item {
     RestoreFetchItem::Batch(b) =>
-    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), None))
+    Some(("log/" + gen + "/" + b, nodepath::join(sep, [stage_dir, gen, "log", b]), station_replica::batch_sha256_prefix(b)))
     RestoreFetchItem::ChatFile(h) =>
     Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     RestoreFetchItem::TranscriptFile(h) =>
-    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), None))
+    Some(("files/" + h, nodepath::join(sep, [stage_dir, "files", h]), Some(h)))
     _ => None
+  }
+}
+
+/// Verify the streaming SHA-256 digest of a restored item before publishing `.part` to final path.
+/// Returns `Ok(true)` to commit, `Ok(false)` to unlink `.part` and skip (single chat/transcript file mismatch,
+/// 1:1 with Node `copies.ts` `isSkippableRestoreFile`), or `Err(msg)` to unlink `.part` and fail restore (batch mismatch).
+pub fn upd_restore_verify_stream_item(item : RestoreFetchItem, hasher : Option[crypto::Sha256]) -> Result[Bool, String] {
+  match (item, hasher) {
+    (RestoreFetchItem::Batch(b), Some(h)) => {
+      match station_replica::verify_restored_batch_prefix(b, h.finalize_hex()) {
+        Ok(_) => Ok(true)
+        Err(e) => Err(e)
+      }
+    }
+    (RestoreFetchItem::Batch(b), None) => Err("missing sha256 hasher for restored batch " + b)
+    (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
+      match station_replica::verify_restored_file_hash(expected_h, h.finalize_hex()) {
+        Ok(_) => Ok(true)
+        Err(e) => {
+          let _ = host_shim::write_stderr_line("[replica] skipping mismatched restored chat file: " + e)
+          Ok(false)
+        }
+      }
+    }
+    (RestoreFetchItem::TranscriptFile(expected_h), Some(h)) => {
+      match station_replica::verify_restored_file_hash(expected_h, h.finalize_hex()) {
+        Ok(_) => Ok(true)
+        Err(e) => {
+          let _ = host_shim::write_stderr_line("[replica] skipping mismatched restored transcript file: " + e)
+          Ok(false)
+        }
+      }
+    }
+    (RestoreFetchItem::ChatFile(h), None) | (RestoreFetchItem::TranscriptFile(h), None) => {
+      Err("missing sha256 hasher for restored file " + h)
+    }
+    _ => Ok(true)
   }
 }
 
@@ -106,7 +143,7 @@ fn upd_restore_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job
             upd_restore_clear_restore_item_cursors(job)
             job.current_item = None
             match it {
-              RestoreFetchItem::TranscriptFile(_) => {
+              RestoreFetchItem::TranscriptFile(_) | RestoreFetchItem::ChatFile(_) => {
                 upd_restore_bump_restore_done(st, job)
                 items_done = items_done + 1
                 continue
@@ -147,15 +184,21 @@ fn upd_restore_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job
               }
             }
             if job.kept_offset >= total_sz || chunk.length() == 0 {
-              match (it, job.kept_hasher) {
-                (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
-                  if h.finalize_hex() != expected_h {
-                    let _ = station_sys::unlink(part_p)
-                    fail_copies_restore_job(ctx, st, "kept restore sha256 mismatch for " + expected_h, "error")
-                    return
-                  }
+              match upd_restore_verify_stream_item(it, job.kept_hasher) {
+                Err(e) => {
+                  let _ = station_sys::unlink(part_p)
+                  fail_copies_restore_job(ctx, st, e, "error")
+                  return
                 }
-                _ => ()
+                Ok(false) => {
+                  let _ = station_sys::unlink(part_p)
+                  upd_restore_clear_restore_item_cursors(job)
+                  job.current_item = None
+                  upd_restore_bump_restore_done(st, job)
+                  items_done = items_done + 1
+                  continue
+                }
+                Ok(true) => ()
               }
               match station_sys::sync_file(part_p) {
                 Err(_) => {
@@ -631,7 +674,11 @@ fn copies_restore_handle_role_done(
                   None => { fail_copies_restore_job(ctx, st, "missing s3 final path", "error"); return true }
                 }
                 match opener.finish() {
-                  Err(e) => { fail_copies_restore_job(ctx, st, "sfb1 auth tag failed: " + e, "error"); return true }
+                  Err(e) => {
+                    let _ = station_sys::unlink(part_p)
+                    fail_copies_restore_job(ctx, st, "sfb1 auth tag failed: " + e, "error")
+                    return true
+                  }
                   Ok(_) => ()
                 }
                 if job.s3_write_offset == 0L {
@@ -640,14 +687,21 @@ fn copies_restore_handle_role_done(
                     Ok(_) => ()
                   }
                 }
-                match (it, job.s3_hasher) {
-                  (RestoreFetchItem::ChatFile(expected_h), Some(h)) => {
-                    if h.finalize_hex() != expected_h {
-                      fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + expected_h, "error")
-                      return true
-                    }
+                match upd_restore_verify_stream_item(it, job.s3_hasher) {
+                  Err(e) => {
+                    let _ = station_sys::unlink(part_p)
+                    fail_copies_restore_job(ctx, st, e, "error")
+                    return true
                   }
-                  _ => ()
+                  Ok(false) => {
+                    let _ = station_sys::unlink(part_p)
+                    upd_restore_clear_restore_item_cursors(job)
+                    job.current_item = None
+                    upd_restore_bump_restore_done(st, job)
+                    upd_restore_pump_restore_job(ctx, st, job)
+                    return true
+                  }
+                  Ok(true) => ()
                 }
                 match station_sys::sync_file(part_p) {
                   Err(_) => { fail_copies_restore_job(ctx, st, "s3 restore fsync failed", "error"); return true }

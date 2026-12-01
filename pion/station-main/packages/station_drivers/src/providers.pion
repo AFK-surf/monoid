@@ -119,19 +119,6 @@ pub fn find_source(id : String) -> Option[Source] {
   None
 }
 
-pub fn group_of_provider(id : String) -> String {
-  if arr_contains_str(["openrouter", "vercel-ai-gateway", "opencode", "opencode-go", "command-code", "open-design", "cloudflare-ai-gateway"], id) {
-    return "gateways"
-  }
-  if arr_contains_str(["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "cloudflare-workers-ai"], id) {
-    return "hosted"
-  }
-  if id == "ollama" || id == "custom" {
-    return "local"
-  }
-  "labs"
-}
-
 pub fn clean_endpoint(text : String) -> Option[String] {
   let mut trimmed = str_trim(text)
   while str_ends_with(trimmed, "/") {
@@ -326,13 +313,6 @@ pub fn takes_fast(p : Profile) -> Bool {
       access_kind_eq(p.access_kind, AccessKind::Subscription) ||
       (access_kind_eq(p.access_kind, AccessKind::ApiProvider) && opt_str_eq(p.access_provider, Some("openrouter")))
     }
-    _ => false
-  }
-}
-
-pub fn fast_needs_credits(p : Profile) -> Bool {
-  match p.runtime {
-    Some(RuntimeKind::Claude) => access_kind_eq(p.access_kind, AccessKind::Subscription)
     _ => false
   }
 }

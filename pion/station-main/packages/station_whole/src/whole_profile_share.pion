@@ -1,0 +1,190 @@
+// Profile sharing (`POST /profiles/:id/share` -> `accounts.profiles.share`) and portable profile projection.
+// 1:1 aligned with `station/src/api/routes/accounts.ts` and `station/src/share/index.ts`.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_ops"
+
+pub fn is_keyed_access_kind(kind : String) -> Bool {
+  kind == "anthropic-api" || kind == "openai-api" || kind == "api-provider" || kind == "vertex" || kind == "bedrock" || kind == "api-key"
+}
+
+fn is_machine_proxy_env(k : String) -> Bool {
+  let lo = station_common::ascii_lower(k)
+  lo == "http_proxy" || lo == "https_proxy" || lo == "no_proxy" || lo == "all_proxy"
+}
+
+fn is_copilot_scrubbed_env(k : String) -> Bool {
+  let lo = station_common::ascii_lower(k)
+  lo == "github_token" || lo == "gh_token" || lo == "copilot_github_token" || lo == "openai_api_key" || lo == "anthropic_api_key"
+}
+
+/// Portable projection of a profile sent to borrowing peers (`station/src/share/index.ts` `portable`).
+/// Strips `access.key` for non-keyed access kinds, machine proxy env vars, and Copilot tokens.
+pub fn portable_profile_json(p : base_codec::Json, moving~ : Bool = false) -> base_codec::Json {
+  let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
+  let allow_keys = [
+    "name", "runtime", "access", "env", "model", "models", "backgroundOnMessage",
+    "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority",
+  ]
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<allow_keys.length() {
+    let k = allow_keys[i]
+    match base_codec::json_get(p, k) {
+      None => ()
+      Some(v) => {
+        if k == "access" {
+          let acc_kind = station_common::json_str_field(v, "kind").unwrap_or("")
+          if !is_keyed_access_kind(acc_kind) {
+            out.push((k, json_obj_set(v, "key", None)))
+          } else {
+            out.push((k, v))
+          }
+        } else if k == "env" {
+          match v {
+            base_codec::Json::Obj(efs) => {
+              let clean : Array[(String, base_codec::Json)] = []
+              for j in 0..<efs.length() {
+                let (ek, ev) = efs[j]
+                if is_machine_proxy_env(ek) { continue }
+                if !moving && rt == "copilot" && is_copilot_scrubbed_env(ek) { continue }
+                clean.push((ek, ev))
+              }
+              out.push((k, base_codec::json_obj(clean)))
+            }
+            _ => ()
+          }
+        } else {
+          out.push((k, v))
+        }
+      }
+    }
+  }
+  base_codec::json_obj(out)
+}
+
+/// Why profile `p` cannot be shared with other stations (`station/src/share/index.ts` `shareRefusal`).
+pub fn profile_share_refusal(p : base_codec::Json) -> Option[String] {
+  if is_borrowed_profile(p) {
+    return Some("this profile is another station's")
+  }
+  let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
+  match base_codec::json_get(p, "access") {
+    Some(acc) => {
+      let kind = station_common::json_str_field(acc, "kind").unwrap_or("")
+      if kind == "service" {
+        return Some("this service profile cannot be shared with other stations yet")
+      }
+      if kind == "subscription" {
+        if rt == "grok" { return Some("a SuperGrok subscription cannot be shared with other stations yet") }
+        if rt == "cursor" { return Some("a Cursor account cannot be shared with other stations yet") }
+        if rt == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
+        if rt == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
+      }
+      if station_common::json_str_field(acc, "provider").unwrap_or("") == "kimi-code"
+      && station_common::json_bool_field(acc, "login").unwrap_or(false) {
+        return Some("a Kimi Code sign-in cannot be shared with other stations yet")
+      }
+    }
+    None => ()
+  }
+  None
+}
+
+/// Handles `POST /profiles/:id/share` (`accounts.profiles.share`).
+pub fn handle_accounts_profiles_share(
+  req : station_api::ApiRequest,
+  profile_id : String,
+  body : base_codec::Json,
+  port : WholeApiRuntimePort,
+  cfg_opt : Option[station_ops::ConfigFile],
+  cfg_open_err : Option[station_ops::ConfigError],
+  hooks : WholeApiRuntimeHooks,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let ops_lang = api_lang_to_ops(req.lang)
+  if !req.viewer.manages_station() {
+    return Err(api_forbid(station_ops::tr(ops_lang, "station.share.managersOnly")))
+  }
+  let on = station_common::json_bool_field(body, "on").unwrap_or(true)
+  let auto = on && station_common::json_bool_field(body, "allowAuto").unwrap_or(false)
+  let allow_list = if auto {
+    None
+  } else {
+    match parse_station_allow_list(base_codec::json_get(body, "allow")) {
+      Ok(a) => a
+      Err(msg) => return Err(api_bad(msg))
+    }
+  }
+  let mut changed_share_id = ""
+  match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    let cur = jarr_field(raw, "profiles")
+    let idx = find_profile_index(cur, profile_id)
+    if idx < 0 {
+      return Err(station_api::ApiError::new(409, "unknown profile " + profile_id))
+    }
+    let entry = cur[idx]
+    if is_borrowed_profile(entry) {
+      return Err(station_api::ApiError::new(409, "this profile is another station's"))
+    }
+    if on {
+      match profile_share_refusal(entry) {
+        Some(msg) => return Err(station_api::ApiError::new(409, msg))
+        None => ()
+      }
+    }
+    let had_id = match base_codec::json_get(entry, "share") {
+      Some(sh) => station_common::json_str_field(sh, "id").unwrap_or("")
+      None => ""
+    }
+    let updated = if !on {
+      changed_share_id = had_id
+      json_obj_set(entry, "share", None)
+    } else {
+      let sid = if had_id.length() > 0 {
+        had_id
+      } else {
+        match (port.random_hex_checked)(10) {
+          Ok(h) => "sh-" + h
+          Err(e) => return Err(api_internal("CSPRNG failure: " + e))
+        }
+      }
+      changed_share_id = sid
+      let allow_j = match allow_list {
+        None => base_codec::json_null()
+        Some(ids) => jstr_arr(ids)
+      }
+      let sh_fields : Array[(String, base_codec::Json)] = [
+        ("id", base_codec::json_str(sid)),
+        ("allow", allow_j),
+      ]
+      if auto {
+        sh_fields.push(("allowAuto", base_codec::json_bool(true)))
+      }
+      json_obj_set(entry, "share", Some(base_codec::json_obj(sh_fields)))
+    }
+    let next : Array[base_codec::Json] = []
+    for i in 0..<cur.length() {
+      next.push(if i == idx { updated } else { cur[i] })
+    }
+    Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
+  }) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  hooks_notify_overview(hooks, "profiles")
+  match hooks.on_profile_live_op {
+    Some(f) => {
+      let sync_body = base_codec::json_obj([
+        ("shareId", base_codec::json_str(changed_share_id)),
+        ("on", base_codec::json_bool(on)),
+      ])
+      let _ = f("accounts.profiles.share.sync", [profile_id], sync_body, req.viewer, req.lang)
+    }
+    None => ()
+  }
+  match hooks.overview_for {
+    Some(ov) => ov(req.viewer, req.lang)
+    None => Ok(jok_json())
+  }
+}

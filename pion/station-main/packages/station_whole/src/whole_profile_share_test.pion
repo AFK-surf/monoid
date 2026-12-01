@@ -1,0 +1,122 @@
+// Unit tests for `accounts.profiles.share` (`POST /profiles/:id/share`) and `portable_profile_json`.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_ops"
+
+test "F8: accounts.profiles.share manager guard, refusal rules, sh- id lifecycle, and zero key leak" {
+  let tmp = "/tmp/sf-f8-pshare-" + station_sys::random_hex(6).unwrap_or("000001")
+  let _ = station_sys::mkdir_p(tmp)
+  let cfg_path = tmp + "/config.json"
+  let initial = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("team-key")),
+        ("name", base_codec::json_str("Team key")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([
+          ("kind", base_codec::json_str("anthropic-api")),
+          ("key", base_codec::json_str("sk-team-secret-0123")),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-bor")),
+        ("runtime", base_codec::json_str("claude")),
+        ("share", base_codec::json_obj([
+          ("id", base_codec::json_str("sh-0123456789abcdef0123")),
+          ("borrowed", base_codec::json_bool(true)),
+          ("host", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-grok")),
+        ("runtime", base_codec::json_str("grok")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = station_sys::write_file_atomic(cfg_path, base_codec::json_stringify(initial).to_bytes(), 384)
+  let cfg = match station_ops::ConfigFile::open(station_ops::os_fs(), cfg_path) {
+    Ok(c) => c
+    Err(_) => panic("open config failed")
+  }
+  let owner = station_api::Viewer::{
+    email: "owner@example.com",
+    role: "owner",
+    workspace: "ws1",
+    home: true,
+    device: "dev-1",
+    name: "Owner",
+  }
+  let member = station_api::Viewer::{ ..owner, role: "member" }
+  let hooks = WholeApiRuntimeHooks::new()
+  let mut sync_calls = 0
+  hooks.on_profile_live_op = Some(fn(op : String, _ps : Array[String], _b : base_codec::Json, _v : station_api::Viewer, _l : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    if op == "accounts.profiles.share.sync" { sync_calls = sync_calls + 1 }
+    Ok(jok_json())
+  })
+  let port = WholeApiRuntimePort::in_memory()
+
+  // 1. Non-manager refused 403
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", member), "team-key", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 403 { panic("expected 403 for member, got " + e.status.to_string()) }
+    Ok(_) => panic("member must be refused")
+  }
+
+  // 2. Borrowed profile & Grok subscription refused 409
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/p-bor/share", owner), "p-bor", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 409 { panic("expected 409 for borrowed") }
+    Ok(_) => panic("borrowed profile must be refused")
+  }
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/p-grok/share", owner), "p-grok", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 409 { panic("expected 409 for grok sub") }
+    Ok(_) => panic("grok sub must be refused")
+  }
+
+  // 3. Share ON creates sh-<20hex> id, fires sync hook, never leaks key
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Ok(resp) => {
+      let s = base_codec::json_stringify(resp)
+      if s.contains("sk-team-secret-0123") { panic("secret key leaked in share response") }
+    }
+    Err(e) => panic("share ON failed: " + e.message)
+  }
+  if sync_calls != 1 { panic("expected 1 sync call") }
+  let ps1 = jarr_field(cfg.raw(), "profiles")
+  let sid1 = match base_codec::json_get(ps1[0], "share") {
+    Some(sh) => station_common::json_str_field(sh, "id").unwrap_or("")
+    None => panic("missing share object after share ON")
+  }
+  if !sid1.starts_with("sh-") || sid1.length() != 23 { panic("bad share id: " + sid1) }
+
+  // 4. Share OFF removes share, keeps host key intact
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", base_codec::json_obj([("on", base_codec::json_bool(false))]), port, Some(cfg), None, hooks) {
+    Ok(_) => ()
+    Err(e) => panic("share OFF failed: " + e.message)
+  }
+  let ps2 = jarr_field(cfg.raw(), "profiles")
+  if base_codec::json_get(ps2[0], "share").is_some() { panic("share must be removed on OFF") }
+  let host_key = match base_codec::json_get(ps2[0], "access") {
+    Some(a) => station_common::json_str_field(a, "key").unwrap_or("")
+    None => ""
+  }
+  if host_key != "sk-team-secret-0123" { panic("host key must stay intact") }
+
+  // 5. portable_profile_json strips non-keyed access.key, proxy env, and copilot tokens
+  let copilot_p = base_codec::json_obj([
+    ("id", base_codec::json_str("cp1")),
+    ("runtime", base_codec::json_str("copilot")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str("gho_secret"))])),
+    ("env", base_codec::json_obj([
+      ("HTTP_PROXY", base_codec::json_str("http://127.0.0.1:8080")),
+      ("GITHUB_TOKEN", base_codec::json_str("ghp_secret")),
+      ("SAFE_VAR", base_codec::json_str("ok")),
+    ])),
+  ])
+  let port_str = base_codec::json_stringify(portable_profile_json(copilot_p))
+  if port_str.contains("gho_secret") || port_str.contains("ghp_secret") || port_str.contains("HTTP_PROXY") {
+    panic("portable_profile_json leaked secret/proxy: " + port_str)
+  }
+  if !port_str.contains("SAFE_VAR") { panic("portable_profile_json dropped safe env var") }
+}

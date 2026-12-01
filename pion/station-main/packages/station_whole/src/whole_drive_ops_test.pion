@@ -1,0 +1,75 @@
+// Unit tests for `drive.view`, `drive.grant.post`, `drive.list.get`, `drive.stat.get`, `drive.rename.post`, `drive.remove.post`.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_screens"
+
+test "F8: drive.view and drive.grant.post enforce read-only bounds and sign HMAC grants" {
+  let tmp = "/tmp/sf-f8-drive-" + station_sys::random_hex(6).unwrap_or("000002")
+  let root = tmp + "/root"
+  let _ = station_sys::mkdir_p(root)
+  let _ = station_sys::write_file_atomic(root + "/hello.txt", "world".to_bytes(), 420)
+  let ws_drive = station_screens::Drive::new(os_drive_fs(), [root], [], false, tmp, station_screens::TrashKind::None)
+  let hooks = WholeApiRuntimeHooks::new()
+  hooks.drive_for_ws = Some(fn(_ws : String) -> station_screens::Drive { ws_drive })
+  let agents = WholeAgents::new(WholeAgentsConfig::default_for(tmp))
+  let ro = ReadOpsPort::in_memory()
+  let owner = station_api::Viewer::{
+    email: "owner@example.com",
+    role: "owner",
+    workspace: "ws1",
+    home: true,
+    device: "dev-1",
+    name: "Owner",
+  }
+  let ro_viewer = station_api::Viewer::{ ..owner, role: "read_only" }
+
+  // 1. drive.view for owner vs read-only
+  match dispatch_drive_op("drive.view", make_test_api_req_as("GET", "/drive", owner), base_codec::json_obj([]), agents, ro, hooks, 1000L) {
+    Some(Ok(v)) => {
+      if !station_common::json_bool_field(v, "anywhere").unwrap_or(false) { panic("owner must have anywhere=true") }
+      if !station_common::json_bool_field(v, "write").unwrap_or(false) { panic("owner must have write=true") }
+      if !station_common::json_bool_field(v, "watch").unwrap_or(false) { panic("watch must be true") }
+      if !station_common::json_bool_field(v, "transfers").unwrap_or(false) { panic("transfers must be true") }
+    }
+    _ => panic("drive.view failed for owner")
+  }
+  match dispatch_drive_op("drive.view", make_test_api_req_as("GET", "/drive", ro_viewer), base_codec::json_obj([]), agents, ro, hooks, 1000L) {
+    Some(Ok(v)) => {
+      if station_common::json_bool_field(v, "write").unwrap_or(true) { panic("read_only must have write=false") }
+      if base_codec::json_get(v, "anywhere").is_some() { panic("read_only must not have anywhere") }
+    }
+    _ => panic("drive.view failed for read_only")
+  }
+
+  // 2. drive.grant.post signs valid grant, refuses read-only move=true, refuses bad names
+  let grant_body = base_codec::json_obj([
+    ("root", base_codec::json_str(root)),
+    ("path", base_codec::json_str("")),
+    ("names", base_codec::json_arr([base_codec::json_str("hello.txt")])),
+    ("move", base_codec::json_bool(false)),
+  ])
+  match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", owner), grant_body, agents, ro, hooks, 5000L) {
+    Some(Ok(v)) => {
+      let g = station_common::json_str_field(v, "grant").unwrap_or("")
+      if !g.contains(".") || g.length() < 20 { panic("invalid signed grant: " + g) }
+      match base_codec::json_get(v, "expires") {
+        Some(base_codec::Json::Num(n, _)) => if n.to_int64() != 5000L + DRIVE_GRANT_MS { panic("wrong grant expires") }
+        _ => panic("missing grant expires")
+      }
+    }
+    Some(Err(e)) => panic("drive.grant.post failed: " + e.message)
+    None => panic("drive.grant.post not matched")
+  }
+  let move_body = json_obj_set(grant_body, "move", Some(base_codec::json_bool(true)))
+  match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", ro_viewer), move_body, agents, ro, hooks, 5000L) {
+    Some(Err(e)) => if e.status != 403 { panic("read_only move grant must be 403, got " + e.status.to_string()) }
+    _ => panic("read_only move grant must fail 403")
+  }
+  let bad_names = json_obj_set(grant_body, "names", Some(base_codec::json_arr([base_codec::json_str("../escape")])))
+  match dispatch_drive_op("drive.grant.post", make_test_api_req_as("POST", "/drive/grant", owner), bad_names, agents, ro, hooks, 5000L) {
+    Some(Err(e)) => if e.status != 400 { panic("traversal name must be 400, got " + e.status.to_string()) }
+    _ => panic("traversal name must fail 400")
+  }
+}

@@ -661,12 +661,6 @@ pub fn ChildProcess::write_stdin(self : ChildProcess, data : Bytes) -> Bool {
   ok != 0
 }
 
-/// Read-only snapshot of bytes currently buffered in the native C stdin queue for this child.
-/// Returns `-1` if the handle is invalid, closed, unpiped, or its stdin writer aborted.
-pub fn ChildProcess::stdin_queued_bytes(self : ChildProcess) -> Int64 {
-  sts_proc_stdin_queued(self.handle)
-}
-
 pub fn ChildProcess::close_stdin(self : ChildProcess) -> Bool {
   sts_proc_close_stdin(self.handle) != 0
 }
@@ -717,12 +711,6 @@ pub fn proc_cmdline(pid : Int) -> Option[String] {
   let n = ptr_read_i64(out_len, 0.to_int64())
   sts_free(out_len)
   take_owned_string(p, n)
-}
-
-/// Kernel-level verification that `child_pid` is currently a direct child of `expected_ppid`
-/// AND is the process group leader of `expected_pgid` (`child_pid == expected_pgid`).
-pub fn is_child_pgroup_leader(child_pid : Int, expected_ppid : Int, expected_pgid : Int) -> Bool {
-  sts_is_child_pgroup_leader(child_pid, expected_ppid, expected_pgid) != 0
 }
 
 pub fn boot_id() -> Option[String] {
@@ -1443,12 +1431,6 @@ pub fn file_rw_close(handle : Int64) -> Bool {
   sts_file_rw_close(handle) != 0
 }
 
-/// Async `fsync`+close on writable handle; emits `SysEvent::FsyncDone(rc)` on `event_id`.
-pub fn file_fsync_close_async(event_id : Int64, handle : Int64) -> Bool {
-  sts_fs_register_sys_hooks(sts_sys_fs_hooks())
-  sts_file_fsync_close_async(event_id, handle) != 0
-}
-
 /// Async `fsync`+identity-verified atomic no-replace publish (`part_rel` -> `dst_rel` under `root`).
 pub fn file_fsync_publish_noreplace_async(
   event_id : Int64,
@@ -1474,48 +1456,6 @@ pub fn file_fsync_publish_noreplace_async(
 /// Cancel an in-flight `file_fsync_publish_noreplace_async` task before it publishes.
 pub fn fsync_cancel(event_id : Int64) -> Bool {
   sts_fsync_cancel(event_id) != 0
-}
-
-/// Returns `true` if an async fsync/publish worker slot for `event_id` is still active.
-pub fn fsync_slot_active(event_id : Int64) -> Bool {
-  sts_fsync_slot_active(event_id) != 0
-}
-
-/// Exclusively create a regular file under `root` (`-7` EEXIST, `-5` symlink/escape).
-pub fn create_excl_under_nofollow(root : String, rel : String, mode : Int = 384) -> Result[Unit, Int] {
-  let rc = sts_create_excl_under_nofollow(root.as_cstr(), rel.as_cstr(), mode)
-  let _ = root.length()
-  let _ = rel.length()
-  if rc != 0 {
-    return Err(rc)
-  }
-  Ok(())
-}
-
-/// Positioned write (+ optional `fsync`) to an existing regular file under `root` via dirfd-anchored
-/// `openat(O_WRONLY|O_NOFOLLOW)` (never creates or truncates).
-pub fn write_at_under_nofollow(
-  root : String,
-  rel : String,
-  offset : Int64,
-  data : Bytes,
-  sync : Bool = false,
-) -> Result[Unit, Int] {
-  let rc = sts_write_at_under_nofollow(
-    root.as_cstr(),
-    rel.as_cstr(),
-    bytes_data_ptr(data),
-    data.length().to_int64(),
-    offset,
-    if sync { 1 } else { 0 },
-  )
-  let _ = root.length()
-  let _ = rel.length()
-  let _ = data.length()
-  if rc != 0 {
-    return Err(rc)
-  }
-  Ok(())
 }
 
 /// Dirfd-anchored positioned write + optional create + gap check (`at_least`) + optional `ftruncate`
@@ -1750,15 +1690,6 @@ pub fn random_hex(num_bytes : Int) -> Result[String, String] {
 // 6. Unix peer identity & 7. Process resource usage
 // ---------------------------------------------------------------------------
 
-pub fn peer_process_json(fd : Int) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_peer_process(fd, out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
-}
-
 pub fn process_usage_json(pids : Array[Int]) -> String {
   let packed = pack_i32_le_array(pids)
   let out_len = ptr_alloc(8.to_int64())
@@ -1868,51 +1799,8 @@ pub struct UdpSocket {
   pub port : Int
 }
 
-pub fn udp_bind(
-  event_id : Int64,
-  addr : String = "127.0.0.1",
-  port : Int = 0,
-) -> Option[UdpSocket] {
-  let out_port = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_port, 0.to_int64(), 0.to_int64())
-  let h = sts_udp_bind(event_id, addr.as_cstr(), port, out_port)
-  let _ = addr.length()
-  let bound_port = ptr_read_i64(out_port, 0.to_int64()).to_int()
-  sts_free(out_port)
-  if h > 0.to_int64() {
-    Some(UdpSocket::{ handle: h, port: bound_port })
-  } else {
-    None
-  }
-}
-
-pub fn UdpSocket::send_to(self : UdpSocket, addr : String, port : Int, data : Bytes) -> Int {
-  let rc = sts_udp_send_to(
-    self.handle,
-    addr.as_cstr(),
-    port,
-    bytes_data_ptr(data),
-    data.length().to_int64(),
-  )
-  let _ = addr.length()
-  let _ = data.length()
-  rc
-}
-
 pub fn UdpSocket::close(self : UdpSocket) -> Bool {
   sts_udp_close(self.handle) != 0
-}
-
-pub fn udp_send_once(addr : String, port : Int, data : Bytes) -> Int {
-  let rc = sts_udp_send_once(
-    addr.as_cstr(),
-    port,
-    bytes_data_ptr(data),
-    data.length().to_int64(),
-  )
-  let _ = addr.length()
-  let _ = data.length()
-  rc
 }
 
 pub fn active_workers() -> Int {
@@ -2014,12 +1902,6 @@ pub fn env_set(name : String, value : String) -> Bool {
   let ok = sts_env_set(name.as_cstr(), value.as_cstr())
   let _ = name.length()
   let _ = value.length()
-  ok != 0
-}
-
-pub fn env_unset(name : String) -> Bool {
-  let ok = sts_env_unset(name.as_cstr())
-  let _ = name.length()
   ok != 0
 }
 
@@ -2159,23 +2041,6 @@ pub fn utimes_dir_children_now(dir_path : String) -> Bool {
 pub fn cleanup_stale_tar_extracts_dir(tmp_dir : String, now_ms : Int64, min_age_ms : Int64) -> Int {
   let rc = sts_cleanup_stale_tar_extracts_dir(tmp_dir.as_cstr(), now_ms, min_age_ms)
   let _ = tmp_dir.length()
-  rc
-}
-
-/// Replace the current process in-place:
-/// - Unix: `execv(program, argv)` preserving PID, PGID, signal mask, and inherited launcher FDs (3/4/5).
-/// - Windows: `CreateProcessW` with `bInheritHandles=TRUE` inside a `KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK`
-///   Job Object, waiting for exit and returning the child's exit code.
-/// Returns 127 on failure.
-pub fn exec_replace(program : String, argv : Array[String]) -> Int {
-  let raw = encode_nul_list(argv)
-  let rc = sts_exec_replace(
-    program.as_cstr(),
-    bytes_data_ptr(raw),
-    raw.length().to_int64(),
-  )
-  let _ = program.length()
-  let _ = raw.length()
   rc
 }
 

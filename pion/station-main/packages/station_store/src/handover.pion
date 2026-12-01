@@ -9,33 +9,6 @@ import "sql_db"
 
 pub let HANDOVER_PAGE : Int = 500
 
-pub fn chat_tables() -> Array[String] {
-  [
-    "threads",
-    "sessions",
-    "thread_sessions",
-    "entries",
-    "letters",
-    "turns",
-    "runtime_sessions",
-    "closed_cards",
-    "entry_proposals",
-    "proposal_outcomes",
-    "deferred_files",
-    "reads",
-    "hidden_chats",
-    "muted_chats",
-    "kept_chats",
-    "dismissed",
-    "pins",
-    "opened_chats",
-    "deliveries",
-    "usage",
-    "usage_files",
-    "session_usage",
-  ]
-}
-
 pub fn usage_columns() -> Array[String] {
   [
     "id",
@@ -232,46 +205,6 @@ pub fn load_handover_in(db : sql_db::Db, id : String) -> Result[Option[String], 
     Ok(Some(r)) => Ok(row_str_opt(r, "ctx"))
     Ok(None) => Ok(None)
     Err(e) => Err(e)
-  }
-}
-
-/// Threads participated in by `keys`, after `after_thread`, ascending, capped at `limit`.
-pub fn chat_threads(
-  db : sql_db::Db,
-  keys : Array[String],
-  after_thread : Int64,
-  limit : Int = HANDOVER_PAGE,
-) -> Result[Array[Int64], sql_db::SqlError] {
-  let out : Array[Int64] = []
-  for i in 0..<keys.length() {
-    let rows = match db.all(
-      "SELECT thread FROM thread_sessions WHERE session = ?1 AND thread > ?2 ORDER BY thread LIMIT ?3",
-      [base_codec::json_str(keys[i]), sql_db::int64_to_json(after_thread), base_codec::json_int(limit)],
-    ) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
-    for j in 0..<rows.length() {
-      push_unique_i64(out, row_i64(rows[j], "thread", 0.to_int64()))
-    }
-  }
-  for i in 1..<out.length() {
-    let cur = out[i]
-    let mut j = i - 1
-    while j >= 0 && out[j] > cur {
-      out[j + 1] = out[j]
-      j = j - 1
-    }
-    out[j + 1] = cur
-  }
-  if out.length() > limit {
-    let trimmed : Array[Int64] = []
-    for i in 0..<limit {
-      trimmed.push(out[i])
-    }
-    Ok(trimmed)
-  } else {
-    Ok(out)
   }
 }
 

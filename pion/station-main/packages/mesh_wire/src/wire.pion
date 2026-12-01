@@ -42,17 +42,6 @@ pub fn wire_error_message(err : WireError) -> String {
   }
 }
 
-pub fn wire_error_status(err : WireError) -> Int {
-  match err {
-    WireError::HttpRefusal(code, _, _) => code
-    WireError::DeviceRefused(code, _) => code
-    WireError::HeadTooLarge(_) => 431
-    WireError::BodyTooLarge(_) => 413
-    WireError::Refused(_) => 403
-    _ => 502
-  }
-}
-
 pub fn ascii_lower(s : String) -> String {
   let raw = s.to_bytes()
   let sb = StringBuilder::new()
@@ -366,12 +355,6 @@ pub fn encode_answer_head(
   encode_line(head)
 }
 
-/// Encode a whole `Answer` (head line + raw body bytes).
-pub fn encode_answer(ans : Answer) -> Bytes {
-  let head = encode_answer_head(ans.status, ans.headers, Some(ans.body.length()))
-  bytes_concat(head, ans.body)
-}
-
 /// Incremental JSON-line + binary-rest stream reader backed by an amortized O(1)-append `ChunkQueue`.
 /// Mirrors `station/src/mesh/wire.ts` `Reader` semantics without quadratic re-copying.
 pub struct LineStreamReader {
@@ -520,22 +503,6 @@ pub fn encode_pipe_frame(frame : PipeFrame) -> Bytes {
   }
 }
 
-pub fn encode_pipe_data_chunks(data : Bytes, max_frame : Int = FRAME_MAX) -> Array[Bytes] {
-  let limit = if max_frame > 0 { max_frame } else { FRAME_MAX }
-  let out : Array[Bytes] = []
-  if data.length() == 0 {
-    return out
-  }
-  let mut off = 0
-  while off < data.length() {
-    let rem = data.length() - off
-    let take = if rem > limit { limit } else { rem }
-    out.push(encode_pipe_frame(PipeFrame::Data(bytes_slice(data, off, take))))
-    off = off + take
-  }
-  out
-}
-
 /// Incremental decoder for 4-byte length-prefixed pipe frames (`Data`, `End`, `Failed`).
 /// Enters an irreversible terminal state upon `End`, `Failed`, `cancel()`, `finish_eof()`,
 /// or framing error so subsequent calls never deliver trailing `Data` frames.
@@ -562,10 +529,6 @@ pub fn PipeFrameDecoder::feed(self : PipeFrameDecoder, chunk : Bytes) -> Unit {
   if !self.closed && chunk.length() > 0 {
     self.q.push(chunk)
   }
-}
-
-pub fn PipeFrameDecoder::buffered_len(self : PipeFrameDecoder) -> Int {
-  self.q.total_len
 }
 
 /// Cancel the decoder permanently, discarding any buffered bytes.

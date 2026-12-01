@@ -248,10 +248,6 @@ pub fn HttpServer::is_listen_pending(self : HttpServer) -> Bool {
   self.listen_pending
 }
 
-pub fn HttpServer::is_closing(self : HttpServer) -> Bool {
-  self.closing
-}
-
 pub fn HttpServer::port(self : HttpServer) -> Int {
   self.listen_port
 }
@@ -571,17 +567,6 @@ pub fn HttpServer::sweep_idle(
     wi = wi + 1
   }
   expired_http.length() + expired_ws.length()
-}
-
-fn has_header_named(headers : Array[http1::Header], name : String) -> Bool {
-  let mut i = 0
-  while i < headers.length() {
-    if ascii_eq_ci(headers[i].name, name) {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 fn is_nonneg_decimal_ascii(s : String) -> Bool {
@@ -1574,34 +1559,6 @@ pub fn HttpServer::ws_send_binary(self : HttpServer, conn_id : Int, data : Bytes
       true
     }
     _ => false
-  }
-}
-
-/// Send a WebSocket ping frame (payload <= 125 bytes) on an upgraded connection.
-pub fn HttpServer::ws_send_ping(
-  self : HttpServer,
-  conn_id : Int,
-  payload : Bytes,
-) -> Result[Bool, String] {
-  let frame = match encode_ws_ping(payload) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
-  let conn = match self.conns.get(conn_id) {
-    Some(c) => c
-    None => return Ok(false)
-  }
-  match conn.mode {
-    ConnMode::WebSocket(_) => {
-      if !self.enqueue_write(conn, frame) {
-        conn.mode = ConnMode::Closing
-        conn.close_after_flush = true
-        self.enqueue_pending_close(conn_id)
-        return Ok(false)
-      }
-      Ok(true)
-    }
-    _ => Ok(false)
   }
 }
 

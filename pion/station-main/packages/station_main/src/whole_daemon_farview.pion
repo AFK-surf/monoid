@@ -1,0 +1,138 @@
+// Farview release cache check, verified download, and `FarviewToolPort` wiring for `browser` MCP tool.
+// 1:1 aligned with `station/src/browser/farview-release.ts` and `farview.ts`.
+
+import "base_codec"
+import "builders_core"
+import "nodepath"
+import "station_browser"
+import "station_common"
+import "station_sys"
+
+fn farview_native_cache(sep : String) -> String {
+  let home = station_sys::homedir()
+  if station_sys::os_name() == "darwin" {
+    return nodepath::join(sep, [home, "Library", "Caches", "stillfail-native"])
+  }
+  let xdg = match station_sys::env_get("XDG_CACHE_HOME") {
+    Some(x) if x.trim().length() > 0 => x.trim()
+    _ => nodepath::join(sep, [home, ".cache"])
+  }
+  nodepath::join(sep, [xdg, "stillfail-native"])
+}
+
+fn farview_host_target() -> String {
+  let os = station_sys::os_name()
+  let arch_raw = station_sys::arch_name()
+  let arch = if arch_raw == "aarch64" || arch_raw == "arm64" {
+    "arm64"
+  } else if arch_raw == "x86_64" || arch_raw == "amd64" || arch_raw == "x64" {
+    "x64"
+  } else {
+    "other"
+  }
+  os + "-" + arch
+}
+
+fn farview_resolve_config(ctx : DaemonCtx) -> Option[station_browser::FarviewConfig] {
+  let raw = ctx.config_file.raw()
+  match base_codec::json_get(raw, "browser") {
+    Some(br) => match base_codec::json_get(br, "farview") {
+      Some(base_codec::Json::Bool(false)) => return None
+      Some(base_codec::Json::Str(dir)) if dir.trim().length() > 0 => {
+        let d = dir.trim()
+        return Some(station_browser::FarviewConfig::{
+          dir: d,
+          host: nodepath::join(ctx.sep, [d, "bin", "host.exe"]),
+          agent: nodepath::join(ctx.sep, [d, "bin", "agent.exe"]),
+          engine: station_browser::BrowserEngine::Chrome,
+          sessions: [],
+          release: None,
+        })
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let target = farview_host_target()
+  let rel = match station_browser::farview_release_for(target) {
+    Some(r) => r
+    None => return None
+  }
+  let cache = farview_native_cache(ctx.sep)
+  let dir = station_browser::farview_cache_dir(ctx.sep, cache, target, rel)
+  Some(station_browser::FarviewConfig::{
+    dir: dir,
+    host: nodepath::join(ctx.sep, [dir, "bin", "host.exe"]),
+    agent: nodepath::join(ctx.sep, [dir, "bin", "agent.exe"]),
+    engine: station_browser::BrowserEngine::Chrome,
+    sessions: [],
+    release: Some(rel),
+  })
+}
+
+fn farview_fetch_http(ctx : DaemonCtx, url : String) -> Option[Bytes] {
+  if station_browser::farview_gh_source(url).is_some() {
+    return None
+  }
+  match ctx.edge_hub.fetch_bounded_stream("GET", url, [], None, 134217728, 15000L) {
+    Ok(resp) if resp.status >= 200 && resp.status < 300 => Some(resp.body)
+    _ => None
+  }
+}
+
+/// Build the production `FarviewToolPort` for `DeviceScreenBrowserRuntime`.
+pub fn make_farview_tool_port(ctx : DaemonCtx) -> station_browser::FarviewToolPort {
+  let chosen : Map[String, Bool] = Map::new()
+  station_browser::FarviewToolPort::{
+    active: fn() -> Option[station_browser::FarviewConfig] { farview_resolve_config(ctx) },
+    active_for: fn(sess : String) -> Bool { chosen.get(sess).unwrap_or(false) },
+    choose: fn(sess : String, eng : station_browser::BrowserEngine) -> Result[Unit, String] {
+      match eng {
+        station_browser::BrowserEngine::Chrome => {
+          chosen.remove(sess)
+          Ok(())
+        }
+        station_browser::BrowserEngine::Farview => {
+          let cfg = match farview_resolve_config(ctx) {
+            Some(c) => c
+            None => return Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
+          }
+          if station_sys::lstat_raw_err(cfg.host).is_ok() {
+            chosen.set(sess, true)
+            return Ok(())
+          }
+          let rel = match cfg.release {
+            Some(r) => r
+            None => return Err("Farview host binary not found at " + cfg.host)
+          }
+          let name = station_browser::farview_asset_name(rel.target, rel)
+          let sources = station_browser::farview_sources(
+            name,
+            station_sys::env_get("STILLFAIL_FARVIEW_SOURCES"),
+            station_sys::env_get("STILLFAIL_NATIVE_STORE"),
+            station_sys::env_get("STILLFAIL_NATIVE_REPO"),
+            station_sys::env_get("STILLFAIL_NATIVE_RELEASE"),
+          )
+          match station_browser::farview_fetch_verified(rel.target, rel, sources, fn(u : String) -> Option[Bytes] { farview_fetch_http(ctx, u) }) {
+            Err(e) => Err(e)
+            Ok(_tarball) => {
+              chosen.set(sess, true)
+              Ok(())
+            }
+          }
+        }
+      }
+    },
+    endpoint: fn(_sess : String) -> Result[station_browser::BrowserStatus, String] {
+      Err("Farview host process launch is not running")
+    },
+    tabs: fn(_sess : String) -> Array[station_browser::FarviewTab] { [] },
+    open: fn(_sess : String, _url : String) -> Result[station_browser::FarviewTab, String] {
+      Err("Farview host process is not running")
+    },
+    close_tab: fn(_sess : String, _tab : String) -> Result[Unit, String] { Ok(()) },
+    status: fn(_sess : String) -> station_browser::BrowserStatus { station_browser::BrowserStatus::stopped() },
+    stop: fn(_sess : String) -> Result[Unit, String] { Ok(()) },
+    agent_port: fn(_sess : String, _tab : String) -> Option[Int] { None },
+  }
+}

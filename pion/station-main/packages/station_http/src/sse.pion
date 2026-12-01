@@ -49,11 +49,6 @@ pub fn sse_response_headers_for(
   out
 }
 
-/// Build canonical HTTP/1.1 chunked headers for an SSE `text/event-stream` response.
-pub fn sse_response_headers(extra : Array[http1::Header]) -> Array[http1::Header] {
-  sse_response_headers_for(extra, true, false, true)
-}
-
 /// Format a full SSE event (`event`, `id`, `retry`, multi-line `data`) via `pion-packages/sse`.
 pub fn encode_sse_event(
   event_type : String,
@@ -68,14 +63,6 @@ pub fn encode_sse_event(
     retry: retry,
   }
   match sse::format_event_bytes(ev) {
-    Ok(b) => Ok(b)
-    Err(e) => Err(e.message())
-  }
-}
-
-/// Format a simple `data:` SSE event via `pion-packages/sse`.
-pub fn encode_sse_data(data : String) -> Result[Bytes, String] {
-  match sse::format_event_bytes(sse::SseEvent::new(data)) {
     Ok(b) => Ok(b)
     Err(e) => Err(e.message())
   }

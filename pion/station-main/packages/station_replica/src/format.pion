@@ -120,6 +120,40 @@ pub fn is_batch(s : String) -> Bool {
   s.slice(30, 41) == ".ndjson.zst"
 }
 
+/// Extracts the 8-hex-char SHA-256 prefix from a valid batch filename (`0000000000-0000000001-<8hex>.ndjson.zst`).
+pub fn batch_sha256_prefix(s : String) -> Option[String] {
+  if !is_batch(s) {
+    return None
+  }
+  Some(s.slice(22, 30))
+}
+
+/// Verifies a restored batch's computed SHA-256 hex digest against its filename's 8-hex prefix
+/// (1:1 with Node `station/src/replica/copies.ts` `save`).
+pub fn verify_restored_batch_prefix(name : String, actual_sha256_hex : String) -> Result[Unit, String] {
+  let prefix = match batch_sha256_prefix(name) {
+    Some(p) => p
+    None => return Err("unsafe restored batch name: " + name)
+  }
+  if !is_hash(actual_sha256_hex) || !actual_sha256_hex.starts_with(prefix) {
+    let got = if actual_sha256_hex.length() >= 8 { actual_sha256_hex.slice(0, 8) } else { actual_sha256_hex }
+    return Err("restored batch sha256 prefix mismatch for " + name + ": got " + got)
+  }
+  Ok(())
+}
+
+/// Verifies a restored chat attachment or transcript chunk's full SHA-256 hex digest
+/// (1:1 with Node `station/src/replica/copies.ts` `save`).
+pub fn verify_restored_file_hash(expected : String, actual_sha256_hex : String) -> Result[Unit, String] {
+  if !is_hash(expected) {
+    return Err("unsafe restored file hash: " + expected)
+  }
+  if actual_sha256_hex != expected {
+    return Err("restored file sha256 mismatch for " + expected + ": got " + actual_sha256_hex)
+  }
+  Ok(())
+}
+
 pub fn str_cmp(a : String, b : String) -> Int {
   let na = a.length()
   let nb = b.length()

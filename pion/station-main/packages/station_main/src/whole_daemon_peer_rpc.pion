@@ -157,10 +157,12 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method == "share.changed" {
-        // The share protocol retains responsibility for accepting moves and updating profiles.
-        // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
-        st.copilot.forget(auth.remote_id, changed_id)
+        profile_share_handle_changed(ctx, st, auth, req, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.version" || method == "share.get" {
+        profile_share_handle_host_rpc(ctx, st, auth, method, req, sid, v2_bytes, is_front)
+        return
       }
       if method == "share.autoChats" || method == "share.copilotInvalidate" {
         if method == "share.autoChats" {
