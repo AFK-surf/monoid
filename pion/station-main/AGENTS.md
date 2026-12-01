@@ -211,7 +211,7 @@ Its helpers are split by concern into `packages/station_main/src/daemon_core_mux
 `packages/station_main/src/whole_daemon.pion` holds the constants and `run_whole_daemon`, which builds `WholeDaemonRuntime` and hands its methods to `run_daemon` as `DaemonRoleHooks`. `WholeDaemonRuntime` methods are split by concern:
 
 - `packages/station_main/src/whole_daemon_runtime.pion`: the state, threads, system events, ticks, cloud changes, handover and shutdown;
-- `packages/station_main/src/whole_daemon_init.pion`: `on_init` and `on_predecessor_gone`;
+- `packages/station_main/src/whole_daemon_init.pion`: pre-handover `on_init` wiring; post-predecessor takeover `on_predecessor_gone` lives in `packages/station_main/src/whole_daemon_startup.pion`;
 - `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
 - `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
 - `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;

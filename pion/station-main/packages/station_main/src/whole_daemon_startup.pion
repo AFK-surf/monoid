@@ -1,8 +1,10 @@
-// Startup and configuration helpers for `run_whole_daemon` (`whole_daemon.pion`): engine and restore
-// checks, config file routing, `WholeRuntimeState`, `WholeCoreConfig`, read-thread sizing and the
-// macOS `no-keychain` stub.
+// Startup, configuration, and post-predecessor takeover (`on_predecessor_gone`) helpers for
+// `run_whole_daemon` (`whole_daemon.pion`): engine/restore checks, config routing,
+// `WholeRuntimeState`, `WholeCoreConfig`, read-thread sizing, and the macOS `no-keychain` stub.
 
 import "base_codec"
+import "station_common"
+import "host_shim"
 import "nodepath"
 import "station_connects"
 import "station_drivers"
@@ -444,4 +446,353 @@ pub fn validate_cloud_entry_config(
     _ => return Err(err_msg)
   }
   Ok(Some((origin, host, port)))
+}
+
+fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Bool {
+  let read_opened = self.read_opened
+  match self.state_opt {
+    Some(st) => {
+      // If the predecessor reported handover snapshot failure via launcher `carried`,
+      // abort takeover immediately so `Slot::Current` emits `{"failed": ...}` and the
+      // launcher writes `handoff-failed` (never falsely claiming `has taken over`!).
+      match st.carried_handover_failed {
+        Some(err_msg) => {
+          let msg = "handover snapshot failed on predecessor: " + err_msg
+          ctx.log(msg)
+          ctx.fail_and_stop(msg)
+          return false
+        }
+        None => ()
+      }
+      let ho_path = nodepath::join(ctx.sep, [ctx.run_dir, WHOLE_HANDOVER_FILE])
+      let mut snap_opt : Option[station_whole::WholeHandoverSnapshot] = None
+      // Parse legacy `whole-handover.json` if present (OFF->ON upgrade) so `WholeCore`
+      // restores `keptSends` + `activeJobIds`; `sessions_host` unlinks it after migration.
+      match ctx.ops_fs.read_text(ho_path) {
+        Ok(raw) => {
+          match station_whole::WholeHandoverSnapshot::from_json(raw) {
+            Ok(s) => {
+              snap_opt = Some(s)
+            }
+            Err(e) => {
+              // Snapshot exists on disk but is corrupt/unparseable: KEEP the file AND fail takeover!
+              let msg = "handover snapshot parse failed (preserving " + ho_path + "): " + e
+              ctx.log(msg)
+              ctx.fail_and_stop(msg)
+              return false
+            }
+          }
+        }
+        Err(station_ops::FsErr::NotFound) => ()
+        Err(fe) => {
+          // Snapshot exists on disk but could not be read: KEEP the file AND fail takeover!
+          let msg = "handover snapshot read failed (preserving " + ho_path + "): " + station_ops::fs_err_msg(fe)
+          ctx.log(msg)
+          ctx.fail_and_stop(msg)
+          return false
+        }
+      }
+      // PR #9161 P2: Clean stale `<data>/tmp/tar-extract-*.bin` ONLY AFTER predecessor is gone
+      // via dirfd-relative `O_DIRECTORY|O_NOFOLLOW` + `unlinkat` (zero parent-symlink escape).
+      let _ = station_sys::cleanup_stale_tar_extracts_dir(
+        nodepath::join(ctx.sep, [ctx.data, "tmp"]),
+        host_shim::wall_ms(),
+        0L,
+      )
+      let live_runners = discover_live_runners(ctx.ops_fs, ctx.data, ctx.sep)
+      let w_now = host_shim::wall_ms()
+      let home_ws = st.core.config.home_workspace
+      let before_store_fn = fn(dir : String) -> Result[Unit, String] {
+        let ready_path = nodepath::join(ctx.sep, [dir, "restore", "ready.json"])
+        if station_sys::lstat_raw(ready_path) is Some(_) {
+          let self_argv = host_shim::args()
+          let argv0 = if self_argv.length() > 0 { self_argv[0] } else { "" }
+          let self_exe = match resolve_self_executable_with(
+            argv0,
+            match station_sys::getcwd() { Some(c) => c; None => "" },
+            station_sys::env_get("PATH"),
+            ctx.sep,
+            station_sys::os_name(),
+            station_sys::realpath,
+            station_sys::is_executable,
+          ) {
+            Some(p) => p
+            None => argv0
+          }
+          if self_exe.length() == 0 {
+            let _ = host_shim::write_stderr_line("[whole] replica restore skipped: cannot determine self executable")
+          } else {
+            let db_path = nodepath::join(ctx.sep, [dir, "stillfail.db"])
+            // Disjoint high event_id (6 << 32) for one-shot `--internal-replica-restore` helper.
+            let restore_ev_id : Int64 = 25769803776L
+            let spawn_opts = station_sys::SpawnOptions::{
+              program: self_exe,
+              args: [
+                "--internal-replica-restore",
+                "--db",
+                db_path,
+                "--data",
+                dir,
+                "--now",
+                w_now.to_string(),
+                "--sep",
+                ctx.sep,
+              ],
+              env: None,
+              cwd: dir,
+              new_pgid: false,
+              strip_malloc_space_efficient: false,
+              pipe_stdin: false,
+              pipe_stdout: false,
+              pipe_stderr: true,
+            }
+            match station_sys::proc_spawn(restore_ev_id, spawn_opts) {
+              Err(se) => {
+                // 1:1 with Node `station/src/main.ts:240`: log spawn failure and fail-open into startup.
+                let _ = host_shim::write_stderr_line("[whole] failed to spawn --internal-replica-restore: " + se + "; continuing startup")
+              }
+              Ok(child) => {
+                let mut exit_code : Option[Int] = None
+                let err_sb = StringBuilder::new()
+                let mut err_bytes = 0
+                let err_cap = 16384
+                let prev_router = ctx.edge_hub.get_sys_router()
+                ctx.edge_hub.set_sys_router(fn(eid : Int64, payload : Bytes) -> Bool {
+                  if eid != restore_ev_id {
+                    return false
+                  }
+                  match station_sys::decode_sys_event(payload) {
+                    Some(station_sys::SysEvent::ProcStderr(b)) => {
+                      if err_bytes < err_cap {
+                        let s = b.to_string()
+                        let rem = err_cap - err_bytes
+                        if s.to_bytes().length() <= rem {
+                          err_sb.write_string(s)
+                          err_bytes = err_bytes + s.to_bytes().length()
+                        } else {
+                          err_sb.write_string(station_common::slice_bytes_str(s.to_bytes(), 0, rem))
+                          err_bytes = err_cap
+                        }
+                      }
+                    }
+                    Some(station_sys::SysEvent::ProcExit(es)) => exit_code = Some(es.code)
+                    _ => ()
+                  }
+                  true
+                })
+                // timer: bounded replica restore helper deadline (120s)
+                let restore_start_ms = host_shim::now_ms()
+                let deadline = restore_start_ms + 120000L
+                // timer: periodic launcher taking renewal during restore (25s < 90s take_by)
+                let mut next_taking_ms = restore_start_ms + 25000L
+                while exit_code is None && host_shim::now_ms() < deadline {
+                  let _ = ctx.edge_hub.pump_one(50L)
+                  let now_r = host_shim::now_ms()
+                  if now_r >= next_taking_ms {
+                    ctx.emit_taking()
+                    // timer: periodic launcher taking renewal during restore (25s)
+                    next_taking_ms = now_r + 25000L
+                  }
+                }
+                ctx.emit_taking()
+                ctx.edge_hub.restore_sys_router(prev_router)
+                match exit_code {
+                  Some(0) => {
+                    let _ = child.close()
+                  }
+                  Some(rc) => {
+                    let _ = child.close()
+                    let detail = err_sb.to_string().trim()
+                    // 1:1 with Node `station/src/main.ts:238-240`: log restore error and fail-open into
+                    // normal startup so a corrupt/failed restore never bricks the station in a boot loop.
+                    let _ = host_shim::write_stderr_line(
+                      "[whole] replica restore helper exited " + rc.to_string()
+                      + (if detail.length() > 0 { ": " + detail } else { "" }),
+                    )
+                  }
+                  None => {
+                    let _ = child.kill(station_sys::SIG_KILL, false)
+                    let _ = child.close()
+                    let _ = host_shim::write_stderr_line("[whole] replica restore helper timed out after 120s; continuing startup")
+                  }
+                }
+              }
+            }
+          }
+        }
+        match st.replica.before_store(home_ws, ctx.station_key.id, "station_store", "primary", w_now) {
+          Ok(_) => {
+            st.replica_before_store_ok = true
+            Ok(())
+          }
+          Err(e) => Err(e)
+        }
+      }
+      match st.core.open_after_predecessor_gone(
+        true,
+        before_store_fn,
+        handover=snap_opt,
+        runners=live_runners,
+        wait_ms=5000,
+        now_ms=w_now,
+        adopt_jobs=false,
+      ) {
+        Ok(_) => {
+          let _ = read_opened.fetch_add(1)
+          let flush_errs = attach_rig_adds_sqlite_persistence(ctx.rig_adds, st.core)
+          for fi in 0..<flush_errs.length() {
+            ctx.log("[rigs] " + flush_errs[fi])
+          }
+          on_rig_store_ready(st, ctx)
+          // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
+          st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
+          match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
+            Ok(_) => ()
+            Err(e) => {
+              ctx.log("[sessions-host] startup failed: " + e)
+              ctx.fail_and_stop(e)
+              return false
+            }
+          }
+          ctx.sync_rescue_trust_now()
+          let _ = sync_rig_workspace_memberships(ctx.cloud, st.core.rig, st.prev_rig_owners, (host_shim::wall_ms() / 1000L).to_double())
+          st.replica.after_store(home_ws, ctx.station_key.id, host_shim::wall_ms())
+          recover_pending_workspace_join(ctx, st)
+          run_pending_project_rename_continuations(ctx, st)
+          upd_restore_on_predecessor_gone(ctx, st)
+          // Reconcile persisted `used/*.json` (closing: true or archived in SQLite) AFTER `WholeStore` opens primary DB.
+          st.remote_outbox.load_pending_closes(
+            host_shim::now_ms(),
+            now_wall_ms=host_shim::wall_ms(),
+            is_session_archived=Some(fn(sk : String) -> Bool {
+              match st.core.store.require_open() {
+                Ok(sdb) => match sdb.get_session(sk) {
+                  Ok(Some(r)) => r.archived_at is Some(_)
+                  _ => false
+                }
+                Err(_) => false
+              }
+            }),
+          )
+          // Load persisted cross-station `remote-connects.json` and start all enabled local external
+          // connects (Slack / Feishu / Comma / Group) directly onto `WholeCore` `Hub`!
+          load_remote_connects_file(
+            ctx.ops_fs,
+            st.remote_connects_path,
+            st.remote_connects,
+            st.connect_meta,
+            home_ws,
+          )
+          match ctx.ops_fs.read_text(st.device_keys_path) {
+            Ok(raw) => {
+              st.device_keys.load_json_text(raw)
+              let _ = reconcile_device_keys_with_person_chains(
+                ctx.cloud,
+                st.device_keys,
+                ctx.ops_fs,
+                st.device_keys_path,
+                ctx.self_pid,
+                ctx.sep,
+              )
+            }
+            Err(_) => ()
+          }
+          load_connects_from_config(ctx.cfg_raw, st.connects, st.connect_meta, home_ws)
+          st.managed_mcp.start(live_config_raw(st.core, ctx.cfg_raw), host_shim::now_ms())
+          let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
+          // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
+          let bs_ok = st.replica_before_store_ok
+          st.core.api.edge_status_fn = Some(fn() -> base_codec::Json {
+            base_codec::json_obj([
+              (
+                "replica",
+                base_codec::json_obj([
+                  ("ready", base_codec::json_bool(true)),
+                  ("beforeStoreCalled", base_codec::json_bool(bs_ok)),
+                  ("inFlightMoves", base_codec::json_int(st.replica.in_flight_moves.length())),
+                ]),
+              ),
+              (
+                "devices",
+                base_codec::json_obj([
+                  ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
+                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
+                  ("terminals", base_codec::json_int(0)),
+                  ("logins", base_codec::json_int(st.logins.live_count())),
+                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),
+                ]),
+              ),
+              (
+                "browser",
+                base_codec::json_obj([
+                  ("running", base_codec::json_int(st.browser.running_count())),
+                  ("pendingKills", base_codec::json_int(st.browser.pending_kill_count())),
+                ]),
+              ),
+              (
+                "connects",
+                base_codec::json_obj([
+                  ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
+                  ("total", base_codec::json_int(st.connects.connector_count())),
+                  ("running", base_codec::json_int(st.connects.running_count())),
+                  ("remote", base_codec::json_int(st.remote_connects.length())),
+                  ("stopped", base_codec::json_bool(st.connects.is_stopped())),
+                ]),
+              ),
+              ("sessionsHost", st.sessions_host.status_json()),
+              (
+                "mux",
+                base_codec::json_obj([
+                  ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
+                  ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
+                  ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
+                  ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
+                ]),
+              ),
+            ])
+          })
+          let adopt_wall_ms = host_shim::wall_ms()
+          let adopt_now_ms = host_shim::now_ms()
+          events_handover_take_up(ctx, st.core)
+          if station_sys::os_name() != "windows" && !st.status_srv.is_listening() && !st.status_srv.is_listen_pending() {
+            let _ = (ctx.ops_fs.mkdir_p)(ctx.run_dir)
+            st.status_srv.listen_unix_mode(status_sock_path(ctx), 384)
+          }
+          ctx.emit_taking()
+          let _ = st.core.release_job_notices()
+          st.memory_sync.start(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), adopt_now_ms, adopt_wall_ms)
+          // R14 Invariant 2: Do NOT single-scan prune `draining_stopping_ids` at startup;
+          // `LiveRunnerManager::tick()` safely sweeps dead exact `instance_id`s via OS liveness
+          // checks and expires `Spawning` `"rid:<id>@<before_ms>"` markers after 30s while
+          // catching late-ready runners during that window.
+          // Start `mcp_srv` now; `on_loop_step` populates `mcp_port`/`notify_url`, calls
+          // `ctx.mark_role_ready()` (flushing queued handover RPCs and `stillfail/http/1`
+          // streams only once `mcp_srv.port() > 0`), and announces `control.serving("mcp", port)`.
+          if !st.mcp_started {
+            st.mcp_started = true
+            let mut mcp_fd_used = false
+            match ctx.args.launcher.fds {
+              Some(fds) => {
+                if fds.mcp >= 0 {
+                  st.mcp_srv.listen_fd(fds.mcp)
+                  mcp_fd_used = true
+                }
+              }
+              None => ()
+            }
+            if !mcp_fd_used {
+              st.mcp_srv.listen_loopback(0)
+            }
+          }
+          true
+        }
+        Err(e) => {
+          let msg = "whole_daemon failed to open primary store after predecessor exit: " + e
+          ctx.fail_and_stop(msg)
+          false
+        }
+      }
+    }
+    None => false
+  }
 }
