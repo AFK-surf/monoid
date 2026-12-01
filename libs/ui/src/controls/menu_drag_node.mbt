@@ -1,0 +1,67 @@
+///|
+priv struct MenuDrag {
+  mut tracking : Bool
+  mut layer : @view.View?
+  mut cancel : () -> Unit
+  over : @signals.Signal[@view.NodeId?]
+}
+
+///|
+let menu_drag_lent : @view.Lent[MenuDrag] = @view.Lent::new()
+
+///|
+/// Install on a button that opens a menu. Each menu takes input only from its opener.
+pub fn menu_drag_button(
+  button : @view.View,
+  can? : () -> Bool = fn() { true },
+  side? : @ui.Side = Bottom,
+) -> @view.View {
+  guard @ui.platform() == 1 else { return button }
+  let drag : MenuDrag = { tracking: false, layer: None, cancel: fn() {  }, over: @signals.signal(None) }
+  button.lends(menu_drag_lent, drag)
+  .claims(fn(dx, dy) {
+    let toward = if side == Top { -dy } else { dy }
+    menu_pull_down(dx, toward) && can()
+  })
+  .on_drag(fn(d) {
+    match d.kind {
+      Down => {
+        drag.tracking = true
+        button.press() |> ignore
+      }
+      Moved => drag.over.set(drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
+      Up | Off => {
+        let target = if d.kind == Up { drag.item_at(d.wx, d.wy) } else { None }
+        let cancel = drag.cancel
+        drag.tracking = false
+        drag.layer = None
+        drag.cancel = fn() {  }
+        drag.over.set(None)
+        match target {
+          Some(v) => v.press() |> ignore
+          None => cancel()
+        }
+      }
+    }
+  })
+}
+
+///|
+fn MenuDrag::item_at(self : MenuDrag, x : Double, y : Double) -> @view.View? {
+  guard self.layer is Some(layer) && !layer.leaving() &&
+    layer.finger_target_id(x, y) is Some(id) && layer.tree.holds(layer.id(), id) &&
+    layer.tree.said_of(id) is Some(s) else { return None }
+  match s.role {
+    MenuItem | MenuItemCheckbox | MenuItemRadio => layer.tree.view_of(id)
+    _ => None
+  }
+}
+
+///|
+/// Match the presenter's short-list and placement rules before claiming a scrolling finger.
+pub fn menu_drag_pick_fits(button : @view.View, count : Int, search? : Bool = true) -> Bool {
+  guard count > 0 && (!search || count < pick_search_from) else { return false }
+  layout(button.window_w()) != Small ||
+    (count <= small_popover_menu_most &&
+      anchor_center_y(Node(button)) is Some(y) && y < button.window_h() * small_upper_share)
+}

@@ -373,6 +373,12 @@ fn menu_node_by(
       }
       // (what opened it, where it is drawn: what its panel goes beside)
       let at = anchor(layer)
+      let drag = at.lent(menu_drag_lent).filter(fn(d) { d.tracking })
+      if drag is Some(d) {
+        layer.continue_drag_from(at)
+        d.layer = Some(layer)
+        d.cancel = cancel
+      }
       // (a column before every item's words where one has an icon or is one of a choice: the web's dropdown)
       let iconed = fn() {
         let items = cur_items()
@@ -707,6 +713,7 @@ fn menu_node_by(
                                 reach,
                                 fn() { go(i) },
                                 row_extra,
+                                drag?,
                                 check_end~,
                                 clip_label=max_w > 0.0,
                               )
@@ -1260,6 +1267,7 @@ fn menu_row_node(
   reach : Double,
   go : () -> Unit,
   extra : MenuExtra,
+  drag? : MenuDrag,
   check_end? : Bool = false,
   clip_label? : Bool = false,
   loc~ : SourceLoc,
@@ -1279,7 +1287,7 @@ fn menu_row_node(
     .radius(Is(small_panel_inner(r_menu)))
     // det-ok(raw-hover-ground): roving menu active bar moves at once across items without trailing fade
     .ground(By(fn() {
-      if r.focused() && (r.focus_shown() || r.pointed()) {
+      if (drag is Some(d) && d.over.get() == Some(r.id())) || (r.focused() && (r.focus_shown() || r.pointed())) {
         if library_theme().dark {
           @ui.tree_theme().color(A(Fg, O5))
         } else {

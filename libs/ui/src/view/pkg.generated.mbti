@@ -1841,6 +1841,8 @@ pub fn View::concentric_radius(Self, () -> Double, extra_inset? : () -> Double, 
 pub fn View::container_corner(Self) -> ContainerCorner?
 #callsite(autofill(loc))
 pub fn View::content_lens(Self, Live[@paint.ContentLens], loc~ : SourceLoc) -> Self
+pub fn View::continue_drag_from(Self, Self) -> Unit
+
 pub fn View::corner_inset(Self, () -> Double) -> Self
 pub fn View::corner_scope(Self, () -> Double, inset? : () -> Double) -> Self
 #callsite(autofill(loc))
