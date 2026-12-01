@@ -1,4 +1,5 @@
 // Request context, viewer/role/workspace auth, percent-decoding, query parsing,
+// bounded JSON body parsing, and HTTP response helpers for `station_api`.
 
 import "base_codec"
 import "http1"
@@ -122,11 +123,13 @@ pub fn Viewer::is_manager(self : Viewer) -> Bool {
 }
 
 /// Whether the viewer manages this station (owner/admin of any workspace it belongs to,
+/// matching `station/src/mesh/credential.ts` `managesStation`).
 pub fn Viewer::manages_station(self : Viewer) -> Bool {
   self.is_manager()
 }
 
 /// Whether `viewer` sees a resource scoped to workspace `ws` (`None` = home workspace).
+/// Note: `Some("")` compares `"" == viewer.workspace` and is NOT treated as home.
 pub fn sees_workspace(viewer : Viewer, ws : Option[String]) -> Bool {
   match ws {
     None => viewer.home
@@ -431,6 +434,10 @@ pub fn ApiRequest::params_all(self : ApiRequest, name : String) -> Array[String]
 }
 
 /// Parse request body as a JSON object (`station/src/api/request.ts` `input`):
+/// - `> 1_000_000` bytes -> 413 `"request too large"`
+/// - empty body -> `{}`
+/// - invalid JSON -> 400 `"invalid JSON"`
+/// - non-object JSON -> `{}`
 pub fn parse_json_object(body : Bytes) -> Result[base_codec::Json, ApiError] {
   if body.length() > MAX_JSON_BODY_BYTES {
     return Err(ApiError::new(413, "request too large"))

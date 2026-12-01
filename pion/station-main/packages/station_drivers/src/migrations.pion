@@ -1,4 +1,5 @@
 // Numbered migration notes delivered once to older sessions when agent
+// instructions or tool rules change — 1:1 aligned with `station/src/agents/migrations.ts`.
 
 /// The last note that replaces every one before it.
 pub let REWRITTEN : Int = 121
@@ -105,6 +106,7 @@ fn note_visible(n : Int, projects_on : Bool) -> Bool {
 }
 
 /// Next `told_notes` value after delivering all currently visible notes to a session at `told`.
+/// Low 20 bits hold the highest note number reached; upper bits record gated features skipped.
 pub fn next_told(told : Int, projects_on : Bool) -> Int {
   let prev_mark = told & WATERMARK_MASK
   let mut withheld = told & (0 - 1 - WATERMARK_MASK)
@@ -155,4 +157,21 @@ pub fn untold_entries(told : Int, projects_on : Bool) -> Array[(Int, String)] {
 
 pub fn has_untold(told : Int, projects_on : Bool) -> Bool {
   untold_entries(told, projects_on).length() > 0
+}
+
+pub fn untold_notes(told : Int, full_path : String, projects_on : Bool) -> String {
+  let entries = untold_entries(told, projects_on)
+  if entries.length() == 0 {
+    return ""
+  }
+  let lines : Array[String] = []
+  for i in 0..<entries.length() {
+    let (_, note) = entries[i]
+    lines.push("- " + note)
+  }
+  "[still.fail changed how you work since this session began]\n" +
+  join_strings(lines, "\n") +
+  "\nToday's whole instructions, tool parameters included, are in " +
+  full_path +
+  ": read them when you need the details (your tool list may not show the new parameters; pass them anyway)."
 }

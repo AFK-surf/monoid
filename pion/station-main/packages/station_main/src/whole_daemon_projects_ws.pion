@@ -134,6 +134,7 @@ fn pw_emit_preset_projects_sse(st : WholeRuntimeState, ws : String, sub : String
 }
 
 /// Build the 1:1 `GET /workspaces` / `POST /workspaces/join` workspace list view
+/// matching `station/src/api/routes/workspaces.ts:14-21`.
 pub fn workspaces_view_json(
   ctx : DaemonCtx,
   viewer : station_api::Viewer,
@@ -242,6 +243,7 @@ fn persist_pending_join_journal(
 }
 
 /// Fail-closed check for an unfinished redeemed (or corrupt/unreadable/legacy-format) join journal.
+/// Only returns `false` when the journal does not exist OR explicitly parses as `phase == "intent"`.
 pub fn has_pending_redeemed_join_journal_with_fs(path : String, fs : station_cloud::CloudFs) -> Bool {
   let raw = match (fs.read_text)(path) {
     Ok(None) => return false
@@ -273,6 +275,7 @@ fn clear_pending_join_journal(ctx : DaemonCtx) -> Unit {
 }
 
 /// Deterministic check: returns true ONLY when a 2xx join response payload is invalid/unusable
+/// (NOT on local filesystem/I/O errors, which MUST preserve `join-pending.json` for restart recovery).
 pub fn is_deterministic_invalid_join_payload_err(msg : String) -> Bool {
   msg.contains("invalid join response JSON")
   || msg.contains("did not say which workspace")
@@ -281,6 +284,8 @@ pub fn is_deterministic_invalid_join_payload_err(msg : String) -> Bool {
 }
 
 /// Idempotently finalize promoted-home lock cleanup + new home pending pin when recovering
+/// a crash that occurred after `cloud.json` was promoted to the new home workspace.
+/// Verifies old-home ownership if `old_home_ws` is given, and NEVER swallows unlink failures!
 pub fn finalize_promoted_home_locks_with_fs(
   data : String,
   fs : station_cloud::CloudFs,
@@ -340,6 +345,7 @@ pub fn finalize_promoted_home_locks_with_fs(
 }
 
 /// Recover any redeemed-but-uncommitted `workspaces.join` journal (`mesh/join-pending.json`) on startup.
+/// Re-entrant even when `cloud.json` was already promoted to the new home before a crash!
 pub fn recover_pending_workspace_join(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if st.core.api.read_only_handover {
     return
@@ -455,6 +461,8 @@ fn start_join_http_attempt(ctx : DaemonCtx, tx : DurableJoinTx) -> Unit {
 }
 
 /// Detach an HTTP waiter from an in-flight `DurableJoinTx` on client disconnect or HTTP timeout.
+/// The durable transaction CONTINUES running to completion so `cloud.json` and `AdminApi`
+/// idempotency never end up half-applied after a one-time token was already redeemed!
 pub fn detach_durable_join_waiter(st : WholeRuntimeState, join_id : Int64) -> Unit {
   match st.durable_joins.get(join_id) {
     Some(tx) => {
@@ -515,6 +523,7 @@ fn finish_durable_join_tx(
 }
 
 /// Reload `CloudStore` and update `PeerAuthPolicy` fail-closed: if `ctx.cloud.reload()` fails,
+/// do NOT mutate `auth_policy` allowlist or `home_workspace`!
 fn apply_durable_join_reload(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -957,6 +966,7 @@ pub struct PeerStationTarget {
 }
 
 /// Parse non-rig workspace peer stations from `cloud.json` (1:1 with `station/src/sessions/projects.ts:1564`):
+/// ONLY explicit `online: false` marks a peer offline; missing `online` field is treated as online (`true`).
 pub fn full_peer_stations_from_json(
   peers : Array[base_codec::Json],
   self_id : String,
@@ -1117,6 +1127,8 @@ fn finish_project_op_error(
 }
 
 /// Enforce monotonic deadlines on in-flight `DurableProjectOp` preflight & peer fan-outs.
+/// Cancels straggling peer RPCs immediately (never leaves 1h background retries!) and marks
+/// timed-out peers as `status: "error"` so partial failures never enter `AdminApi` success cache.
 pub fn tick_durable_project_ops(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1259,6 +1271,8 @@ fn build_rename_result_json(
 }
 
 /// Shared 4-state `pending_info` (`0|1|2|3`) convergence function used by BOTH foreground
+/// `finalize_project_rename_op` and background `run_pending_project_rename_continuations`.
+/// Never swallows SQLite errors (returns `Some(err)` so caller never caches 200 on DB failure).
 fn converge_rename_info_state(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1526,6 +1540,7 @@ fn finalize_project_rename_op(
 }
 
 /// Start Phase 2 (peer fan-out) for `op` after Phase 1 has committed locally.
+/// Returns `Some(resp)` if completed synchronously (no online peers), or `None` if async fan-out started.
 fn start_project_op_fanout(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1701,6 +1716,7 @@ fn start_project_op_fanout(
 }
 
 /// Complete async preflight checks, execute Phase 1 (atomic SQLite + `preset_projects` + `PROJECTS.jsonl`),
+/// and transition into Phase 2 (peer fan-out).
 fn complete_project_preflight_and_commit(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -1907,6 +1923,9 @@ fn peer_projects_names_has(ans : base_codec::Json, target_name : String) -> Bool
 }
 
 /// Start durable `POST /projects/rename` or `POST /projects/merge`.
+/// Owns `idem_claim` completely (completes on clean success/4xx, aborts on `no_cache` or partial failure).
+/// Returns `Ok(async_st)` when peer preflight or fan-out is in flight (zero blocking), or `Err(resp)` when
+/// completed synchronously (or rejected with 4xx/5xx).
 pub fn start_durable_project_rename_or_merge(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
@@ -2345,6 +2364,9 @@ pub fn start_durable_project_rename_or_merge(
 }
 
 /// Durable continuation runner: executed on startup (after store opens) and on cloud peer updates
+/// to converge any unfinished `project_rename_events` (`pending_info != 0`, `pending_roster = 1`, or `pending_peers != '[]'`).
+/// Shares `converge_rename_info_state` and `claim_rename_roster_result_sql` with foreground rename/merge,
+/// and enforces single-flight `(event_seq, peer_id)` via `st.inflight_project_rpcs`.
 pub fn run_pending_project_rename_continuations(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if st.core.api.read_only_handover {
     return
@@ -3010,6 +3032,7 @@ pub fn apply_peer_classify_transition(
 }
 
 /// Enforces station-level guards for inbound `thread.classify` (1:1 with `projects.ts:491-493`):
+/// `projectsOn()`, `isRigIn(ws)`, `quietIn(ws)`, and `read_only_handover`.
 pub fn check_peer_classify_guards(
   projects_on : Bool,
   is_rig : Bool,
@@ -3040,6 +3063,8 @@ fn pw_projects_on(ctx : DaemonCtx, st : WholeRuntimeState) -> Bool {
 }
 
 /// Core single-chat classification logic shared by production SQLite transactions and unit tests.
+/// Enforces `assertKnownProject` (when `project` is non-empty), workspace-scoped thread resolution,
+/// and delegates the state transition directly to `apply_peer_classify_transition`.
 pub fn peer_classify_single_with(
   item : base_codec::Json,
   resolve_thread : (String) -> Result[Int64, String],
@@ -3088,6 +3113,7 @@ pub fn peer_classify_single_with(
 }
 
 /// Applies one peer `thread.classify` update to `st_db` with strict workspace isolation,
+/// `assertKnownProject`, and `project_locked` guard. Returns `(changed, thread_id, result_json)`.
 pub fn peer_classify_single_in_store(
   st_db : station_store::Store,
   eff_ws : String,
@@ -3230,6 +3256,7 @@ pub fn dispatch_peer_thread_classify_with(
 }
 
 /// Inbound peer RPC handler for single and batch `thread.classify`
+/// (1:1 with `station/src/sessions/projects.ts` `classifyForPeer`).
 pub fn handle_peer_thread_classify(
   ctx : DaemonCtx,
   st : WholeRuntimeState,

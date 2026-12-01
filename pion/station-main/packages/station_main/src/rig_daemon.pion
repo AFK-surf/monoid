@@ -522,6 +522,8 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
             Err("rig.join requires live control-plane enrollment")
           },
+          // Device tunneling on `stillfail/http/1` is enforced and dialled in `RigPeerHttpProxy`
+          // (`rig_handle_device_tunnel`); `reach_device` here is the `station_rig` availability hook.
           reach_device: fn(_dev : station_rig::Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
           stop_session: fn(ws : String, st : String, sess : String) -> Unit {
             let _ = remote_mgr.cancel_session_tasks(ws, st, sess, host_shim::wall_ms())
@@ -1200,7 +1202,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       match state_opt {
         Some(st) => {
           match ev {
-            DaemonExtraEvent::SysEvent(_, _) => ()
+            DaemonExtraEvent::SysEvent(ev_id, sev) => {
+              rig_proxy_on_dns_done(st.peer_http, ProxyIo::from_daemon(ctx), ev_id, sev)
+            }
             DaemonExtraEvent::DoorDone(tok, d) => {
               let _ = st.door_srv.handle_done(tok, d, st.door_cb)
             }

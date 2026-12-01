@@ -1,4 +1,7 @@
 // Remote task preparation, queuing, execution, log/stop/release, restart adoption,
+// disk budget eviction, and dirsync mirror state machine
+// (`station/src/jobs/remote.ts` & `station/src/jobs/dirsync.ts`).
+// Abstracts mesh & store callbacks so `station_jobs` does not couple to unmerged packages.
 
 import "admit"
 import "base_codec"
@@ -337,6 +340,7 @@ pub fn RemoteManager::new(
 }
 
 /// Caches sorted `[[path, hash, mode], ...]` sync entries for `(sync_dir, sid, kind)` with bounded
+/// slot (`SYNC_ENTRIES_CACHE_MAX`) and total-entry (`SYNC_ENTRIES_CACHE_MAX_TOTAL`) LRU caps.
 pub fn RemoteManager::put_sync_entries_cache(
   self : RemoteManager,
   sync_dir : String,
@@ -449,6 +453,9 @@ enum TombstoneOutcome {
 }
 
 /// Atomically renames `dir_path` into the dedicated Station-owned same-volume `<root>/tombstones`
+/// directory (`.gone-<base>-<ts>-<seq>`) before cooperative multi-tick deletion, so both `prepare`
+/// (`sessions/<rid>/mirrors/<name>`) and `prepare_scoped` (`sessions/<rid>/work/<name>`) mirror
+/// tombstones and room tombstones share one exclusive recovery home without colliding with manifest files.
 fn RemoteManager::tombstone_dir(self : RemoteManager, dir_path : String, now_ms : Int64) -> TombstoneOutcome {
   match self.fs.lstat_err {
     Some(f) => match f(dir_path) {
@@ -487,6 +494,7 @@ pub fn remote_room_id_v2(workspace : String, source_station : String, source_ses
 }
 
 /// Computes the Node/MB-compatible full 64-char SHA-256 hex incoming task ID
+/// (`rhash([workspace, peer, session, key])`, matching `remote_target.mbt:136`).
 pub fn remote_task_id(
   workspace : String,
   source_station : String,
@@ -756,6 +764,54 @@ pub fn RemoteManager::set_task_push_ref(
   }
 }
 
+pub fn RemoteManager::bump_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  let next = match self.upload_epochs.get(k) {
+    Some(v) => v + 1L
+    None => 1L
+  }
+  self.upload_epochs.set(k, next)
+  next
+}
+
+pub fn RemoteManager::current_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  match self.upload_epochs.get(k) {
+    Some(v) => v
+    None => 0L
+  }
+}
+
+pub fn RemoteManager::record_json_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+  epoch : Int64,
+) -> Unit {
+  let k = task.task_id + "\n" + rel_path
+  self.json_upload_epochs.set(k, epoch)
+}
+
+pub fn RemoteManager::current_json_upload_epoch(
+  self : RemoteManager,
+  task : RemoteTaskRecord,
+  rel_path : String,
+) -> Int64 {
+  let k = task.task_id + "\n" + rel_path
+  match self.json_upload_epochs.get(k) {
+    Some(v) => v
+    None => 0L
+  }
+}
+
 pub fn RemoteManager::record_task_upload(
   self : RemoteManager,
   task : RemoteTaskRecord,
@@ -955,6 +1011,7 @@ pub fn RemoteManager::session_work_size(
 }
 
 /// Recursively lists files under `rel` relative to `cwd` (`remote_target.mbt:460` `visit_files`),
+/// sorting directory entries lexicographically and capping at 1000 files.
 pub fn visit_files_recursive(
   fs : FsPort,
   cwd : String,

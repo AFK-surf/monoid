@@ -1,4 +1,6 @@
 // Core API host port and primary route registration (`chats`, `changed`, `sessions`, `threads`,
+// `jobs`, `events`, `overview`, `marks`, `hub`, `usage`, `resources`, `search`, `projects`,
+// `screens`, `feedback`).
 
 import "base_codec"
 import "station_common"
@@ -14,6 +16,7 @@ pub struct RouteResult {
 }
 
 /// A read that answers later: `start` hands it to a worker and calls back on the main thread with the result;
+/// `now` runs it on the caller's thread instead (a `/batch` read, or a caller that cannot wait).
 pub struct RouteLater {
   pub start : ((RouteResult) -> Unit) -> Unit
   pub now : () -> RouteResult
@@ -261,6 +264,7 @@ pub fn handle_events_route(
 }
 
 /// Dispatch core routes (`chats`, `changed`, `sessions`, `threads`, `jobs`, `overview`, `host`,
+/// `memory`, `usage`, `resources`, `search`, `projects`, `marks`, `hub`, `screens`, `feedback`).
 pub fn dispatch_core_route(
   r : ApiRequest,
   segs : Array[String],

@@ -68,6 +68,8 @@ pub fn rotate_in_place(
 }
 
 // ---------------------------------------------------------------------------
+// Bounded cleanup primitives (`keepNewest`, `removeStale`, `capByAge`, etc.)
+// ---------------------------------------------------------------------------
 
 struct DatedName {
   name : String
@@ -412,6 +414,7 @@ fn verify_owned_real_dir(
 }
 
 /// Initializes a cooperative bounded cursor for `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` eviction.
+/// Returns `None` immediately (zero `$HOME` syscalls) when `!is_dedicated` or on Windows (`fs.sep == "\\"`, where `mbc_lock` is a no-op).
 pub fn begin_dedicated_mbc_cursor(
   fs : FsPort,
   data_dir : String,
@@ -506,6 +509,8 @@ pub fn begin_dedicated_mbc_cursor(
 }
 
 /// Steps `DedicatedMbcCursor` by at most `max_buckets` `<2hex>` buckets and `max_units` `<40hex>` units
+/// per event-loop tick so `whole_daemon` / `rig_daemon` heartbeats never stall.
+/// Returns `Some(result)` when the pass completes, or `None` while more buckets/units remain.
 pub fn step_dedicated_mbc_cursor(
   fs : FsPort,
   data_dir : String,
@@ -548,6 +553,7 @@ pub fn step_dedicated_mbc_cursor(
       match (cur.ports.try_flock)(lock_path, true) {
         FlockProbeOutcome::Acquired(unlock_fn) => {
           // Re-verify unit directory under the exclusive lock and NEVER unlink `.lock`
+          // (preserving POSIX inode identity for concurrent `mbc_lock` waiters).
           match verify_owned_real_dir(fs, cur.ports, upath, cur.uid, Some(cur.mbc_dev)) {
             Some(re_st) => {
               if cur.now_ms - re_st.mtime_ms >= cur.idle_ms {
@@ -660,3 +666,4 @@ pub fn step_dedicated_mbc_cursor(
 }
 
 /// Evicts idle rebuildable `<home>/stillfail-ci/mbui/mbc/<2hex>/<40hex>` units ONLY when `is_dedicated` is true.
+/// Strictly zero syscalls outside `<data>` when `is_dedicated == false` (`personal` role).

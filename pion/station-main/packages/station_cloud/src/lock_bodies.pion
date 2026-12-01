@@ -1,4 +1,5 @@
 // Statement bodies kept for one workspace (`mesh/locks/<ws>.bodies.json`), indexed by body hash.
+// 1:1 with `station/src/cloud/lock-bodies.ts`.
 
 import "form"
 import "lock"
@@ -91,6 +92,9 @@ pub fn LockBodies::all_entries(self : LockBodies) -> Array[(String, form::Json)]
 }
 
 /// Accept statement bodies committed by kept person-log entries under `ws`'s tag.
+/// Enforces UTF-16 length limit (`BODY_MOST`, 1:1 with JS `text.length`).
+/// Persists to `self.path` BEFORE mutating in-memory `self.bodies` / `self.version` so a disk
+/// error never pollutes memory and retries succeed cleanly once disk recovers.
 pub fn LockBodies::take(
   self : LockBodies,
   ws : String,

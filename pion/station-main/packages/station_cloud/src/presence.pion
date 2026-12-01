@@ -1,4 +1,6 @@
 // Control-plane presence WebSocket state machine: heartbeat, reconnect backoff, key-conflict
+// detection (`Replaced`), `state`/`revoke`/`lock` frame application, pending lock asks, and `presence.json`.
+// 1:1 with `station/src/cloud/presence.ts` (zero dependency on `station_http` server).
 
 import "base_codec"
 import "station_common"
@@ -41,6 +43,7 @@ pub fn ReplacedTracker::new() -> ReplacedTracker {
 }
 
 /// Record a closed socket (`code`, whether it held a heartbeat before closing).
+/// Returns `Some(true)` if conflict state just became active.
 pub fn ReplacedTracker::ended(self : ReplacedTracker, code : Option[Int], held : Bool) -> Option[Bool] {
   match code {
     Some(c) => {
@@ -1218,6 +1221,7 @@ pub fn apply_frame(
 }
 
 /// Apply a raw text frame, parsing `type == "lock"` directly via lossless WTF-8 `form::parse_json`
+/// so lone surrogates (e.g. `\ud800`) inside lock entries never collapse to U+FFFD and corrupt hashes.
 pub fn apply_text_frame(
   store : CloudStore,
   text : String,
@@ -1346,6 +1350,8 @@ pub fn PresenceClient::on_open(self : PresenceClient, handle_id : Int, now_secs 
 }
 
 /// Handle a heartbeat tick (`PING_MS`).
+/// Returns `Err(reason)` if the previous ping was never answered (caller should close socket);
+/// otherwise returns `Ok(frames_to_send)` starting with `"ping"` plus any pending `lock.get` asks.
 pub fn PresenceClient::on_ping_tick(self : PresenceClient, now_secs : Int64) -> Result[Array[String], String] {
   if !self.answered {
     let spec = spec_of(self.store.provider())
@@ -1392,6 +1398,7 @@ pub fn PresenceClient::lapse(self : PresenceClient, rosters_before : Int) -> Uni
 }
 
 /// Immediately transition to `PresencePhase::Removed` (e.g. after `cloud.json` hot-reload
+/// observes `removedAt`), clearing `reached` and `peers_current` and refreshing `last_presence_json`.
 pub fn PresenceClient::mark_removed(self : PresenceClient, now_secs : Int64) -> Unit {
   self.ws_handle = None
   self.store.reached = false

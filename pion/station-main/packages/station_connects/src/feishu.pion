@@ -1,4 +1,9 @@
 // Feishu / Lark long-connection connector: 64-bit-safe protobuf `pbbp2.Frame`
+// codec, multi-part frame reassembly, explicit post-handle ACK (with card
+// response payload), `tenant_access_token` cache & refresh, `post` rich-text
+// outbound (`textPosts`, `CARD_CHARS`, `<at user_id="...">`), TS-aligned
+// topic/thread/default routing, `<at>` & language-wrapped `post` parsing, and
+// rate-limit backoff retries.
 
 import "base_codec"
 import "station_common"
@@ -33,6 +38,8 @@ pub fn is_feishu_rate_limited_code(code : Int64) -> Bool {
   code == 99991400.to_int64() || code == 11232.to_int64() || code == 230020.to_int64()
 }
 
+// ---------------------------------------------------------------------------
+// Protobuf `pbbp2.Frame` Codec (1:1 aligned with `station/src/feishu/frame.ts`)
 // ---------------------------------------------------------------------------
 
 pub struct FeishuFrame {
@@ -159,6 +166,8 @@ fn PbReader::read_varint(self : PbReader) -> Result[UInt64, String] {
 }
 
 /// 64-bit-safe length-delimited reader: compares the unsigned 64-bit length
+/// against remaining bytes BEFORE converting to `Int` so huge lengths like
+/// `0x100000001` (`42 81 80 80 80 10 41`) never truncate to 1.
 fn PbReader::read_chunk(self : PbReader) -> Result[Bytes, String] {
   let len_u = match self.read_varint() {
     Ok(v) => v
@@ -372,6 +381,8 @@ pub fn build_feishu_ack_frame(
 }
 
 // ---------------------------------------------------------------------------
+// Multi-part Frame Reassembly (`Parts`)
+// ---------------------------------------------------------------------------
 
 struct PartBucket {
   parts : Array[Option[Bytes]]
@@ -479,6 +490,8 @@ pub fn FeishuFrameParts::drop_before(self : FeishuFrameParts, before_ms : Int64)
   self.keys = keep
 }
 
+// ---------------------------------------------------------------------------
+// Tenant Access Token Cache & OpenAPI Request Builders
 // ---------------------------------------------------------------------------
 
 pub struct FeishuTokenCache {
@@ -607,8 +620,11 @@ pub fn FeishuTokenCache::get_or_refresh(
 }
 
 // ---------------------------------------------------------------------------
+// Outbound Rich-Text `textPosts` (`station/src/feishu/cards.ts:31-38`)
+// ---------------------------------------------------------------------------
 
 /// Rewrites `<at id=ou_xxx>`, `<at id="ou_xxx">`, `<at id='ou_xxx'>` into
+/// `<at user_id="ou_xxx">` as Feishu `post` `md` elements require.
 pub fn feishu_rewrite_at_tags(md : String) -> String {
   let needle = "<at id="
   let raw = md.to_bytes()
@@ -657,6 +673,8 @@ pub fn feishu_rewrite_at_tags(md : String) -> String {
 }
 
 /// Splits Markdown by `FEISHU_CARD_CHARS` (6000), rewrites `<at id=...>`, and
+/// wraps each chunk in Feishu's `post` rich-text JSON (`zh_cn.content`),
+/// matching `station/src/feishu/cards.ts` `textPosts`.
 pub fn feishu_text_posts(text : String) -> Array[String] {
   let chunks = split_for_slack(text, FEISHU_CARD_CHARS)
   let out : Array[String] = []
@@ -683,6 +701,8 @@ pub fn feishu_text_posts(text : String) -> Array[String] {
   out
 }
 
+// ---------------------------------------------------------------------------
+// Message / Card / File / `<at>` Parsing (`station/src/feishu/parse.ts`)
 // ---------------------------------------------------------------------------
 
 pub fn feishu_resource_url(message_id : String, key : String, kind : String) -> String {
@@ -804,6 +824,7 @@ fn has_style(styles : Array[base_codec::Json], target : String) -> Bool {
 }
 
 /// Unwraps either `{title, content}` or a language-keyed `{zh_cn: {title, content}}`
+/// post payload, matching `station/src/feishu/parse.ts:60`.
 fn unwrap_post_body(content : base_codec::Json) -> base_codec::Json {
   match base_codec::json_get(content, "content") {
     Some(base_codec::Json::Arr(_)) => return content
@@ -825,6 +846,9 @@ fn unwrap_post_body(content : base_codec::Json) -> base_codec::Json {
 }
 
 /// Parses an `im.message.receive_v1` event payload, substituting `@_user_N`
+/// mentions and `<at>` tags, handling language-wrapped `post` + styles +
+/// `code_block` + `emotion`, extracting attachments, and computing `addressed`
+/// and `fresh`.
 pub fn feishu_parse_message(
   event : base_codec::Json,
   bot_open_id : String,
@@ -1089,6 +1113,8 @@ pub struct FeishuCardAnswer {
 }
 
 /// Parses a `card.action.trigger` event. Matches TS `typeof value.l === "string"`
+/// semantics: an explicit empty string `l: ""` stays `""` and does NOT fall
+/// through to `form_value.answer`.
 pub fn feishu_parse_card_answer(
   event : base_codec::Json,
   event_id : String,
@@ -1189,6 +1215,8 @@ pub fn feishu_send_message_request(
 }
 
 // ---------------------------------------------------------------------------
+// Feishu Connector (at-least-once ACK + TS routing + `post` outbound)
+// ---------------------------------------------------------------------------
 
 pub struct FeishuStatusCard {
   pub card_id : Option[String]
@@ -1280,6 +1308,9 @@ pub fn FeishuConnector::topic_root(self : FeishuConnector, thread_ts : String) -
 }
 
 /// Explicitly sends the protobuf ACK frame (`code`, optional base64 `data` for
+/// `card.action.trigger` toast + updated card) AFTER the caller finishes
+/// handling the event, and records ONLY that frame's `dedupe_key` upon
+/// confirmation (never keyed by `SeqID`, which pbbp2 does not guarantee unique).
 pub fn FeishuConnector::ack_frame(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -1435,6 +1466,7 @@ pub enum FeishuStep {
 }
 
 /// Decodes an incoming binary `pbbp2.Frame` WITHOUT prematurely ACKing it
+/// (strict at-least-once semantics).
 pub fn FeishuConnector::handle_frame(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -1575,6 +1607,10 @@ pub enum FeishuPostOutcome {
 }
 
 /// Sends a Markdown message as Feishu `post` rich-text (`textPosts`), splitting
+/// by `FEISHU_CARD_CHARS`, rewriting `<at id=...>` -> `<at user_id="...">`,
+/// transparently refreshing an expired `tenant_access_token` on `99991663` /
+/// `99991661`, and surfacing rate-limit backoff from `x-ogw-ratelimit-reset` /
+/// `retry-after`.
 pub fn FeishuConnector::post_markdown_step(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -1671,6 +1707,8 @@ pub fn FeishuConnector::post_text(
 }
 
 // ---------------------------------------------------------------------------
+// Feishu `reply_to` Validation & Thread Root Resolution (#9045)
+// ---------------------------------------------------------------------------
 
 /// Validates `chat_post.reply_to` 1:1 with `station/src/sessions/conversations.ts:105-110`.
 pub fn feishu_validate_reply_to(
@@ -1696,6 +1734,7 @@ pub fn feishu_validate_reply_to(
 }
 
 /// Resolves the Feishu message id to reply under: explicit `reply_to` takes
+/// precedence over `topic_root(thread_ts)` (1:1 with `feishu/surface.ts:375`).
 pub fn FeishuConnector::resolve_reply_root(
   self : FeishuConnector,
   thread_ts : String,
@@ -2208,6 +2247,7 @@ pub fn FeishuConnector::download_file(
 }
 
 /// Call a Feishu/Lark OpenAPI method using already-validated `(verb, clean_path, raw_query)` components,
+/// retrying once on token expiry. Never re-parses a raw `method` string.
 pub fn FeishuConnector::call_api_parsed(
   self : FeishuConnector,
   transport : ConnectTransport,
@@ -2316,6 +2356,8 @@ pub fn FeishuConnector::call_api_parsed(
 }
 
 // ---------------------------------------------------------------------------
+// Feishu `called` / `said` Tracking & Status Card Gating (#9052)
+// ---------------------------------------------------------------------------
 
 pub let FEISHU_RECENT_TRACK_CAP : Int = 500
 
@@ -2372,6 +2414,9 @@ pub fn FeishuConnector::is_heard(self : FeishuConnector, ts : String) -> Bool {
 }
 
 /// 1:1 with `station/src/feishu/status.ts` (`FeishuStatus.show` open gate):
+/// A turn woken without a chat message (`message_ts == None`) or by a message
+/// not heard from a person in this chat (a sub-chat letter or station notice)
+/// MUST NOT open a Feishu status card (avoids 「消息已撤回」 spam, FB-61).
 pub fn feishu_should_open_status_card(
   status : String,
   is_idle : Bool,
@@ -2396,6 +2441,8 @@ pub fn feishu_should_open_status_card(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Feishu Reconnect Checkpoint & Bounded Catch-Up (`feishu/threads.ts`, #6911)
 // ---------------------------------------------------------------------------
 
 struct FeishuPendingHold {
@@ -2433,6 +2480,7 @@ pub struct FeishuCatchUpCursor {
 }
 
 /// Tracks safe per-chat reconnect cursors with delivery and catch-up holds
+/// 1:1 with `station/src/feishu/threads.ts` (`#6911`).
 pub struct FeishuThreadsState {
   seen : Map[String, Int64]
   seen_order : Array[(String, String)]
@@ -2550,6 +2598,7 @@ pub fn FeishuThreadsState::load_json_string(self : FeishuThreadsState, raw : Str
 }
 
 /// Holds the reconnect cursor before `when_ms` (`when_ms - 1`) until the hub
+/// commits the delivery via `commit_taking`.
 pub fn FeishuThreadsState::taking(
   self : FeishuThreadsState,
   connect : String,
@@ -2644,6 +2693,7 @@ pub fn FeishuThreadsState::commit_taking(
 }
 
 /// Holds the cursor at `since_ms` while a bounded catch-up run reads history.
+/// Never releases another catch-up that was still reading when this one began.
 pub fn FeishuThreadsState::catching_up(
   self : FeishuThreadsState,
   connect : String,
@@ -2756,6 +2806,12 @@ pub fn FeishuThreadsState::finish_catching_up(
 }
 
 /// Bounded reconnect catch-up (1:1 with `station/src/feishu/surface.ts:262-304`, #6911):
+/// holds every chat before the first request, resumes bounded 10-page traversal
+/// independently of failed-message safe cursor, forgets expired page tokens on
+/// API error, and releases every catch-up hold on exit.
+/// Async-confirm variant of `catch_up` (R9 P1-5): hands each message's real `on_done : (Bool) -> Unit`
+/// to `on_message` so `commit_taking(hold)` + `finish_catching_up` + `on_progress()` fire ONLY when
+/// delivery (including async cross-station `movedTo` RPC) confirms `true`, never advancing cursors prematurely!
 pub fn FeishuConnector::catch_up_async(
   self : FeishuConnector,
   connect_id : String,
@@ -2793,6 +2849,7 @@ pub fn FeishuConnector::catch_up_async(
     let (chat, read, _cu_tok) = runs[r_idx]
     let mut failed = false
     // R12 P1-3: Keep pagination token in a local variable; NEVER advance `read.token` until
+    // every message in this batch has been confirmed with `on_done(true)`!
     let mut page_tok = read.token
     for _page in 0..<10 {
       let tok = match self.tokens.get_or_refresh(transport) {
@@ -2950,6 +3007,12 @@ pub fn FeishuConnector::catch_up_async(
     }
   }
   // R10/R11/R12 P1-3: Strictly 1-at-a-time ordered async delivery per conversation:
+  // - Create `taking` hold on-demand right when dispatching `msgs[idx]` (zero orphan holds).
+  // - Advance `read.token = next_tokens[r_idx]` ONLY after all messages in this batch succeed.
+  // - Break closure self-reference (`step_fn[0] = fn() {}`) on BOTH completion and failure paths.
+  // - On `on_done(false)`, clear `read.token = ""` + `catch_ups.remove(chat)` so the 5s retry
+  //   re-fetches strictly from the last committed `read.through`, release `reading = false`,
+  //   and emit `on_finished(false)`.
   let pending_runs : Array[Int] = [0]
   let any_failed : Array[Bool] = [err_out is Some(_)]
   let finished_emitted : Array[Bool] = [false]
@@ -3051,6 +3114,9 @@ pub fn FeishuConnector::catch_up_async(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Feishu CardKit Status Card & Card Update / Edit
+// 1:1 with `station/src/feishu/status.ts` & `cards.ts`
 // ---------------------------------------------------------------------------
 
 fn feishu_card_v2_json(elements : Array[base_codec::Json], summary : Option[String] = None) -> String {
@@ -3190,6 +3256,7 @@ pub fn FeishuConnector::mark_status_spoke(self : FeishuConnector, thread : Threa
 }
 
 /// Opens, updates, or finishes a Feishu CardKit status card for `thread`, falling back to
+/// inline `PATCH /open-apis/im/v1/messages/<id>` per-thread if `cardkit:card:write` is unavailable.
 pub fn FeishuConnector::update_status_card(
   self : FeishuConnector,
   transport : ConnectTransport,

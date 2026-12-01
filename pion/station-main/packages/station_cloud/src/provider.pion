@@ -1,4 +1,5 @@
 // Control-plane provider specs (`stillfail` and `comma`) and shared Ed25519 request-header signing.
+// 1:1 with `station/src/cloud/provider.ts`.
 
 pub enum Provider {
   Stillfail
@@ -119,6 +120,7 @@ pub fn release_base_for(spec : ProviderSpec, origin : String) -> String {
 }
 
 /// Build `x-<prefix>-*` signed headers for `prefixes`.
+/// Comma reads the `x-stillfail-*` header names (contract §1), while signing under the `"comma"` prefix.
 pub fn signed_headers(
   prefixes : Array[String],
   station : String,

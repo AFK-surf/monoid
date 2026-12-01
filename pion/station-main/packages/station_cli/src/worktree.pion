@@ -1,6 +1,9 @@
 import "station_common"
 
 // Lockless 2-generation immutable copy-on-write git worktree creation (`stillfail worktree add`).
+// Native Pion implementation in `station_cli` (primary Station engine): populates detached worktrees
+// by CoW-cloning a cached generation under `<common_git_dir>/cow/<oid>-<fp16>/` and running `git reset --hard -q`,
+// falling back transparently to native `git worktree` whenever any pre-flight safety gate does not pass.
 
 let WT_TMP_EXPIRE_MS : Int64 = 3600000L
 let WT_KEEP_GENERATIONS : Int = 2
@@ -549,6 +552,7 @@ fn wt_has_dotdot_segment(raw_path : String) -> Bool {
 }
 
 /// Returns `Ok(None)` if no post-checkout hook exists, `Ok(Some(tree_path))` if a relative
+/// in-tree path must be checked against `ls-tree -r -z`, or `Err(())` to bypass CoW.
 fn wt_check_post_checkout_hook(
   ports : CliPorts,
   repo : String,
@@ -581,6 +585,7 @@ fn wt_check_post_checkout_hook(
         }
       }
       // Relative hooksPath:
+      // 1) Check on disk relative to the new worktree root (catches ../hooks/post-checkout).
       let disk_hook = wt_resolve_path(ports.sep, abs_path, nodepath::join(ports.sep, [hp, "post-checkout"]))
       if wt_is_hook_executable(ports, disk_hook) {
         return Err(())
@@ -895,6 +900,7 @@ fn wt_parse_meta(meta_text : String) -> Option[(String, String)] {
 }
 
 /// Shared validator for both readers (`wt_list_matching_generations`) and GC (`wt_cleanup_cow_dir`):
+/// requires `tree/` dir, `index` file, valid `meta.json`, and `wt_make_gen_key(oid, fp) == name`.
 fn wt_validate_generation(
   ports : CliPorts,
   cow_dir : String,
@@ -1567,6 +1573,8 @@ pub fn run_worktree_cow_detailed(
   }
 
   // Pre-Step A normalization for `-B <name>`: if `refs/heads/<name>` does not exist yet,
+  // normalize Step A to `-b <name>` so a concurrent branch creator is never clobbered silently,
+  // and rollback knows this invocation created a brand-new branch.
   let mut new_branch_for_rollback : Option[String] = None
   let mut normalized_force_b = false
   let step_a_args : Array[String] = ["worktree", "add", "--no-checkout"]
@@ -1664,6 +1672,7 @@ pub fn run_worktree_cow_detailed(
   }
 
   // Post-Step A TOCTOU verification for `-b`/`-B` and `Checkout`: confirm `HEAD` resolved to `pre.commit_oid`.
+  // Once Step A succeeds, NEVER delete the branch and re-run `worktree add`; materialize in-place!
   let mut actual_oid = pre.commit_oid
   match fp.mode {
     WorktreeAddMode::Detach => ()

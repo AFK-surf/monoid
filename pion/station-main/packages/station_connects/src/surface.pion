@@ -1,16 +1,24 @@
 // Unified external connect abstractions, virtual clock, injectable transport
+// (`client/shell` `fetch` / `ws.*` contract), canonical thread address parsing,
+// generation-safe inbound deduplication, platform formatting/splitting, and
+// reconnect/backoff/throttle state machines.
 
 import "base_codec"
 import "station_common"
 
 // ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
 
 /// Invisible separator (U+2063) appended to station-generated notices so bots
+/// across workspace stations ignore them instead of looping.
 pub let NOTICE_MARK : String = "\u{2063}"
 
 pub let DEFAULT_BACKOFF_MS : Int64 = 1000.to_int64()
 pub let MAX_BACKOFF_MS : Int64 = 60000.to_int64()
 
+// ---------------------------------------------------------------------------
+// String / byte utilities (pure Pion, zero external regex dependency)
 // ---------------------------------------------------------------------------
 
 /// Compat export retained for `station_main` callers; `station_connects` calls `station_common::slice_bytes_str` directly.
@@ -153,6 +161,7 @@ pub fn json_str_or(j : base_codec::Json, key : String) -> String {
 }
 
 /// Strictly parses a non-negative JS safe integer (`0 <= n <= 2^53 - 1`),
+/// rejecting floats, negatives, NaN, and non-numbers.
 pub fn json_safe_count(j : base_codec::Json) -> Option[Int64] {
   match j {
     base_codec::Json::Num(n, repr) => {
@@ -196,7 +205,11 @@ pub fn json_bool_or(j : base_codec::Json, key : String) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
+// Deterministic Virtual Clock
+// ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Injectable Transport (aligned with `client/shell` `fetch` and `ws.*`)
 // ---------------------------------------------------------------------------
 
 pub struct HttpRequest {
@@ -271,6 +284,7 @@ pub enum WsFrame {
 }
 
 /// Injectable network I/O boundary aligned with `client/shell` `fetch` and
+/// `ws.open` / `ws.next` / `ws.send` / `ws.ping` / `ws.close`.
 pub struct ConnectTransport {
   pub fetch : (HttpRequest) -> HttpResponse
   pub ws_open : (WsOpenRequest) -> Result[Int64, String]
@@ -281,6 +295,8 @@ pub struct ConnectTransport {
   pub now_ms : () -> Int64
 }
 
+// ---------------------------------------------------------------------------
+// Platforms, Thread Addresses & Message Envelopes
 // ---------------------------------------------------------------------------
 
 pub enum ConnectPlatform {
@@ -346,6 +362,8 @@ pub fn is_notice(text : String) -> Bool {
 }
 
 // ---------------------------------------------------------------------------
+// Generation-safe Inbound Message Deduplicator (bounded FIFO + virtual TTL)
+// ---------------------------------------------------------------------------
 
 pub struct InboundDedupe {
   pub max_entries : Int
@@ -391,6 +409,8 @@ pub fn InboundDedupe::prune(self : InboundDedupe, now_ms : Int64) -> Unit {
 }
 
 /// Read-only check: returns `true` if `key` is already confirmed within `ttl_ms`.
+/// Use this BEFORE handling an inbound event so an un-ACKed failure never
+/// suppresses a platform redelivery.
 pub fn InboundDedupe::is_duplicate(self : InboundDedupe, key : String, now_ms : Int64) -> Bool {
   if key == "" {
     return false
@@ -402,6 +422,7 @@ pub fn InboundDedupe::is_duplicate(self : InboundDedupe, key : String, now_ms : 
 }
 
 /// Records `key` under a fresh generation (call ONLY after durable handling /
+/// ACK / commit).
 pub fn InboundDedupe::remember(self : InboundDedupe, key : String, now_ms : Int64) -> Unit {
   if key == "" {
     return
@@ -431,6 +452,8 @@ pub fn InboundDedupe::remember(self : InboundDedupe, key : String, now_ms : Int6
   }
 }
 
+// ---------------------------------------------------------------------------
+// Platform Mention/Link Formatting & Slack Splitting / Truncation
 // ---------------------------------------------------------------------------
 
 pub fn utf8_code_points(s : String) -> Array[String] {
@@ -465,6 +488,8 @@ pub fn join_cps(cps : Array[String], start : Int, end : Int) -> String {
 }
 
 /// Splits text for Slack/Feishu/Group message limits (in Unicode code points),
+/// preferring paragraph (`\n\n`), then line (`\n`), then hard boundary.
+/// Matches `station/src/sessions/chat.ts` `splitForSlack`.
 pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
   let chunks : Array[String] = []
   if limit <= 0 {
@@ -515,6 +540,8 @@ pub fn split_for_slack(text : String, limit : Int) -> Array[String] {
 }
 
 // ---------------------------------------------------------------------------
+// Refusal Words & Reconnect / Heartbeat / Stale State Machine
+// ---------------------------------------------------------------------------
 
 pub struct ReconnectPolicy {
   pub initial_backoff_ms : Int64
@@ -553,6 +580,10 @@ pub enum SocketAction {
 }
 
 /// Pure deterministic socket lifecycle state machine (connect, ping, stale
+/// detection, exponential backoff up to `max_backoff_ms`).
+/// Backoff is NOT reset immediately on `on_open` (preventing connect-then-drop
+/// tight loops); it resets only after a clean close or once the connection
+/// remains healthy for `policy.stale_ms`.
 pub struct SocketMachine {
   pub kind : String
   pub policy : ReconnectPolicy
@@ -669,6 +700,8 @@ pub fn SocketMachine::tick(self : SocketMachine, now_ms : Int64) -> SocketAction
 }
 
 // ---------------------------------------------------------------------------
+// Outbound Rate-Limit / Throttle State Machine
+// ---------------------------------------------------------------------------
 
 pub struct OutboundThrottle {
   pub max_retries : Int
@@ -707,6 +740,7 @@ pub fn OutboundThrottle::on_success(self : OutboundThrottle) -> Unit {
 }
 
 /// Records a rate-limit response (`retry_after_sec`). Returns `Some(wait_ms)` if
+/// the caller should retry after `wait_ms`, or `None` if retries are exhausted.
 pub fn OutboundThrottle::on_rate_limited(
   self : OutboundThrottle,
   now_ms : Int64,
@@ -727,8 +761,12 @@ pub fn OutboundThrottle::on_rate_limited(
 }
 
 // ---------------------------------------------------------------------------
+// Turn Status Line State Machine (`station/src/connects/status.ts`, #9052)
+// ---------------------------------------------------------------------------
 
 /// Tracks the active turn's status line and originating `message_ts`.
+/// Clearing `status == ""` MUST clear `message_ts` so a later turn woken by
+/// a sub-chat letter or station notice never inherits an earlier mention.
 pub struct StatusLineState {
   pub mut message_ts : Option[String]
   pub mut page : Option[String]

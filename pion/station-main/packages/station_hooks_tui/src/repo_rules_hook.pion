@@ -1,4 +1,10 @@
 // Pure Pion implementation of `station/assets/agents/repo-rules-hook.mjs`.
+//
+// PostToolUse / PostInvocation / SessionStart / PostCompact hook for Claude Code, Codex, and
+// Antigravity CLI: discovers `AGENTS.md` (else `CLAUDE.md`, else `.claude/CLAUDE.md` at the
+// repository root) from the repo root down to each directory touched by a tool, deduplicates
+// per session/subagent by mtime, skips rules files edited by the tool itself, resets state on
+// compaction, and paginates output within Claude Code's 10,000-character hook budget.
 
 import "base_codec"
 import "js_json"
@@ -91,6 +97,7 @@ fn js_array_to_string(items : Array[base_codec::Json]) -> String {
 }
 
 /// JS `String(v)` for JSON values (numbers use canonical JS formatting; arrays join with `,`
+/// turning `null` slots into empty strings, matching `Array.prototype.toString`).
 pub fn js_string_of_json(v : base_codec::Json) -> String {
   match v {
     base_codec::Json::Str(s) => s
@@ -383,6 +390,7 @@ fn begins_part_u16(units : Array[Int], start : Int, avail : Int) -> Bool {
 }
 
 /// Cut UTF-16 slice starting at `offset` within `room` code units: before a heading, list item, or
+/// paragraph in the second half of `room`, else at a line end, else at `room`.
 fn cut_u16(units : Array[Int], offset : Int, room : Int) -> Int {
   let rem = units.length() - offset
   let limit = if room < rem { room } else { rem }
@@ -494,6 +502,7 @@ fn join_strings(parts : Array[String], sep : String) -> String {
 }
 
 /// Evaluate `repo-rules-hook.mjs` against `env` and raw stdin text.
+/// Returns the exact stdout string (`""` or `"{}"` when nothing is injected).
 pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
   let parsed = match base_codec::json_parse(input) {
     base_codec::JsonParseResult::Ok(v) => v
@@ -746,6 +755,7 @@ pub fn eval_repo_rules_hook(env : RepoRulesEnv, input : String) -> String {
 }
 
 /// CLI entrypoint for `repo-rules-hook.mjs`. Reads stdin, evaluates against `io.env`, writes
+/// non-empty stdout, and always exits with code 0.
 pub fn run_repo_rules_hook(io : RepoRulesHookIo) -> Int {
   let input = (io.read_stdin)()
   let out = eval_repo_rules_hook(io.env, input)

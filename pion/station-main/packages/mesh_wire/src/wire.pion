@@ -1,4 +1,6 @@
 // Generic mesh stream wire framing: JSON head lines, binary bodies, hop headers,
+// 4-byte length-prefixed pipe frames, and front stream handoff headers.
+// Program-agnostic: zero station business imports and zero product names.
 
 import "base_codec"
 import "host_shim"
@@ -37,6 +39,17 @@ pub fn wire_error_message(err : WireError) -> String {
     WireError::Refused(msg) => msg
     WireError::HttpRefusal(_, msg, _) => msg
     WireError::DeviceRefused(_, msg) => msg
+  }
+}
+
+pub fn wire_error_status(err : WireError) -> Int {
+  match err {
+    WireError::HttpRefusal(code, _, _) => code
+    WireError::DeviceRefused(code, _) => code
+    WireError::HeadTooLarge(_) => 431
+    WireError::BodyTooLarge(_) => 413
+    WireError::Refused(_) => 403
+    _ => 502
   }
 }
 
@@ -321,6 +334,8 @@ pub fn encode_line(v : base_codec::Json) -> Bytes {
 }
 
 /// Encode an HTTP-like mesh response head line `{status, headers}`.
+/// Automatically injects `content-length` for whole bodies when neither `content-length` nor
+/// `content-encoding` is already set.
 pub fn encode_answer_head(
   status : Int,
   headers : Array[(String, String)],
@@ -351,7 +366,14 @@ pub fn encode_answer_head(
   encode_line(head)
 }
 
+/// Encode a whole `Answer` (head line + raw body bytes).
+pub fn encode_answer(ans : Answer) -> Bytes {
+  let head = encode_answer_head(ans.status, ans.headers, Some(ans.body.length()))
+  bytes_concat(head, ans.body)
+}
+
 /// Incremental JSON-line + binary-rest stream reader backed by an amortized O(1)-append `ChunkQueue`.
+/// Mirrors `station/src/mesh/wire.ts` `Reader` semantics without quadratic re-copying.
 pub struct LineStreamReader {
   pub max_line : Int
   pub max_body : Int
@@ -394,6 +416,10 @@ pub fn LineStreamReader::take_carry(self : LineStreamReader) -> Bytes {
 }
 
 /// Attempt to read the next `\n`-delimited JSON line.
+/// Returns:
+/// - `Ok(Some(json))` when a complete line was parsed, leaving trailing bytes in the queue.
+/// - `Ok(None)` when more bytes are needed (not yet EOF) or clean EOF with empty buffer.
+/// - `Err(HeadTooLarge | EndedMidLine | InvalidJson)` on protocol violation.
 pub fn LineStreamReader::try_line(
   self : LineStreamReader,
 ) -> Result[Option[base_codec::Json], WireError] {
@@ -424,6 +450,7 @@ pub fn LineStreamReader::try_line(
 }
 
 /// Check whether EOF has been reached and return the entire remaining body if within `max_body`.
+/// Returns `Ok(None)` if not yet EOF and within `max_body`.
 pub fn LineStreamReader::try_rest(self : LineStreamReader) -> Result[Option[Bytes], WireError] {
   if self.q.total_len > self.max_body {
     return Err(WireError::BodyTooLarge(self.max_body))
@@ -493,7 +520,25 @@ pub fn encode_pipe_frame(frame : PipeFrame) -> Bytes {
   }
 }
 
+pub fn encode_pipe_data_chunks(data : Bytes, max_frame : Int = FRAME_MAX) -> Array[Bytes] {
+  let limit = if max_frame > 0 { max_frame } else { FRAME_MAX }
+  let out : Array[Bytes] = []
+  if data.length() == 0 {
+    return out
+  }
+  let mut off = 0
+  while off < data.length() {
+    let rem = data.length() - off
+    let take = if rem > limit { limit } else { rem }
+    out.push(encode_pipe_frame(PipeFrame::Data(bytes_slice(data, off, take))))
+    off = off + take
+  }
+  out
+}
+
 /// Incremental decoder for 4-byte length-prefixed pipe frames (`Data`, `End`, `Failed`).
+/// Enters an irreversible terminal state upon `End`, `Failed`, `cancel()`, `finish_eof()`,
+/// or framing error so subsequent calls never deliver trailing `Data` frames.
 pub struct PipeFrameDecoder {
   pub max_frame : Int
   q : ChunkQueue
@@ -519,6 +564,10 @@ pub fn PipeFrameDecoder::feed(self : PipeFrameDecoder, chunk : Bytes) -> Unit {
   }
 }
 
+pub fn PipeFrameDecoder::buffered_len(self : PipeFrameDecoder) -> Int {
+  self.q.total_len
+}
+
 /// Cancel the decoder permanently, discarding any buffered bytes.
 pub fn PipeFrameDecoder::cancel(self : PipeFrameDecoder) -> Unit {
   self.closed = true
@@ -526,6 +575,11 @@ pub fn PipeFrameDecoder::cancel(self : PipeFrameDecoder) -> Unit {
 }
 
 /// Signal physical stream EOF. Transitions the decoder into an irreversible terminal state.
+/// Mirrors `station/src/mesh/front.ts:347-352`:
+/// - If protocol `END` was already received, returns `Ok(())`.
+/// - For a send-only unidirectional stream (`both = false`) with no partial bytes, returns `Ok(())`.
+/// - Otherwise (including clean frame boundary after `DATA` without `END`, or partial frame bytes),
+///   returns `Err` so premature truncation is never mistaken for a normal stream end.
 pub fn PipeFrameDecoder::finish_eof(
   self : PipeFrameDecoder,
   both : Bool = true,
@@ -649,6 +703,8 @@ pub fn encode_stream_hand(h : StreamHandHeader) -> Bytes {
 }
 
 /// Decode a front stream handoff header from `buf`.
+/// Returns `Ok(None)` if more bytes are needed, `Ok(Some((header, carry)))` when complete,
+/// or `Err` if the kind byte is unknown.
 pub fn decode_stream_hand(buf : Bytes) -> Result[Option[(StreamHandHeader, Bytes)], WireError] {
   if buf.length() < 17 {
     return Ok(None)

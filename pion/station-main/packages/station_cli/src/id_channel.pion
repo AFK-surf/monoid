@@ -1,4 +1,5 @@
 // `id` and `channel` subcommands.
+// 1:1 with `station/src/cli.ts` (`id`) and `station/src/updates/channel.ts` + `versions.ts`.
 
 import "base_codec"
 import "station_common"
@@ -93,6 +94,7 @@ pub fn set_channel_in(
 }
 
 /// Put the station of `data` on `channel`: ask running station via `channel-ask` + HUP when running
+/// and accepting channel asks (`channel: 1`), otherwise write `config.json` directly.
 pub fn set_channel(
   data : String,
   channel : String,

@@ -1228,6 +1228,10 @@ fn r2_make_mock_proxy_io(
       }
       Ok(b)
     },
+    resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+      if host == "127.0.0.1" && reject_lo { station_sys::TunnelResolveResult::BlockedLoopback } else { station_sys::TunnelResolveResult::Allowed(host) }
+    },
+    resolve_host_async: fn(_ev : Int64, _host : String, _reject_lo : Bool) -> Bool { false },
     log: fn(_s : String) -> Unit {},
   }
 }
@@ -2443,6 +2447,10 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
       stream_conn_id: fn(_s : Int64) -> Int64 { 1L },
       close_mesh_conn: fn(_cid : Int64, _f : Bool, _code : Int, _r : String) -> Unit {},
       random_bytes: fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
+      resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+        if host == "127.0.0.1" && reject_lo { station_sys::TunnelResolveResult::BlockedLoopback } else { station_sys::TunnelResolveResult::Allowed(host) }
+      },
+      resolve_host_async: fn(_ev : Int64, _host : String, _reject_lo : Bool) -> Bool { false },
       log: fn(_m : String) -> Unit {},
     }
     let proxy = RigPeerHttpProxy::new()

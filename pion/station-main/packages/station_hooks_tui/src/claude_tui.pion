@@ -1,4 +1,18 @@
 // Pure Pion implementation of `station/assets/agents/claude-tui.mjs`.
+//
+// Implements all three CLI modes of the Claude TUI bridge over injectable I/O ports plus a
+// deterministic, zero-IO state machine (`TuiBridgeMachine`):
+//   1. `hook`: reads Claude hook JSON from stdin, filters by `agent_id` and
+//      `STILLFAIL_RUNTIME_SESSION_ID`, hashes `UserPromptSubmit` prompts (stripping
+//      `<pasted_content>`), truncates `StopFailure` errors to 1500 UTF-16 units, and notifies
+//      the bridge over `127.0.0.1:<STILLFAIL_TUI_PORT>`.
+//   2. `mcp <url>`: bridges stateless HTTP JSON-RPC MCP requests over stdio, handles
+//      `notifications/cancelled`, emits JSON-RPC `-32603` errors on non-aborted failures, and
+//      notifies the bridge with `ToolsListed` once `tools/list` finishes without `nextCursor`.
+//   3. `run <node> <runner> <claude> [args...]`: rewrites `--settings` (injecting 6 lifecycle
+//      hooks + `skipDangerousModePermissionPrompt: true`) and `--mcp-config` (switching
+//      `stillfail` to stdio `mcp`), binds a local `127.0.0.1` hook listener, spawns the PTY
+//      relay, and drives the turn/compaction/interrupt/deadline protocol.
 
 import "base_codec"
 import "crypto"
@@ -77,6 +91,7 @@ pub struct ClaudeTuiIo {
   /// Send a single JSON line to `127.0.0.1:<port>` and return the full reply text.
   pub notify_local_hook : (Int, String) -> HookNotifyResult
   /// Non-blocking start of `POST <url>` with `Bearer <token>` and raw JSON-RPC `body` (no redirects).
+  /// Completion is delivered asynchronously as `McpEvent::HttpDone(req_key, result)`.
   pub mcp_http_start : (String, String, String, String) -> Unit
   /// Abort an in-flight MCP HTTP request by its `req_key` (serialized `requestId` for requests).
   pub mcp_http_abort : (String) -> Unit
@@ -98,6 +113,7 @@ pub struct ClaudeTuiIo {
 }
 
 /// Parse `argv` to determine which `claude-tui.mjs` mode to run.
+/// Accepts `argv[1]` ending with `/claude-tui.mjs`, `claude-tui.mjs`, or `claude-tui`.
 pub fn claude_tui_mode(argv : Array[String]) -> Option[ClaudeTuiMode] {
   if argv.length() < 2 {
     return None
@@ -174,6 +190,7 @@ fn hex_lower_digit(v : Int) -> Byte {
 }
 
 /// Escape control bytes and C1 controls (`0x00..0x08`, `0x0B..0x1F`, `0x7F..0x9F`) as `\uXXXX`
+/// and normalize `\r\n` to `\n`, matching `claude-tui.mjs`'s `literal` transform.
 pub fn tui_literal(text : String) -> String {
   let units = js_json::utf16_units(text)
   let n = units.length()
@@ -250,6 +267,8 @@ pub fn tui_failure_reason(h : base_codec::Json) -> String {
 }
 
 /// Pure evaluation of `claude-tui hook` stdin payload.
+/// Returns `Ok(None)` when the hook belongs to a subagent or another session (silent exit 0),
+/// `Ok(Some(json_line))` when an event should be sent to the bridge, or `Err(msg)` on invalid JSON.
 pub fn eval_claude_tui_hook(
   input : String,
   runtime_session_id : Option[String],
@@ -299,6 +318,8 @@ pub fn eval_claude_tui_hook(
 }
 
 /// Rewrite Claude CLI args for TUI mode: inject the 6 lifecycle hooks and
+/// `skipDangerousModePermissionPrompt: true` into `--settings`, and switch `--mcp-config`'s
+/// `mcpServers.stillfail` to stdio `mcp <url>`.
 pub fn rewrite_claude_tui_args(
   script : String,
   node : String,
@@ -618,6 +639,7 @@ pub fn TuiBridgeMachine::on_stdin_eof(self : TuiBridgeMachine) -> Array[TuiEffec
 }
 
 /// Handle a raw line received on the local `127.0.0.1` hook socket.
+/// Returns `(accepted, effects)` where `accepted == true` means the caller should reply `"ok\n"`.
 pub fn TuiBridgeMachine::on_hook_line(
   self : TuiBridgeMachine,
   raw_line : String,
@@ -1139,6 +1161,8 @@ pub fn run_claude_tui(io : ClaudeTuiIo, argv : Array[String]) -> Int {
 }
 
 /// Like `run_claude_tui`, but overrides the script path written into rewritten hook/MCP callback
+/// args (e.g., `realpath` of a symlinked `./claude-tui.mjs -> claude-tui-v3.mjs`) while preserving
+/// mode dispatch on the caller's original `argv[1]`.
 pub fn run_claude_tui_with_script(
   io : ClaudeTuiIo,
   argv : Array[String],

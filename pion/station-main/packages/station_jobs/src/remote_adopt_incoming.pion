@@ -7,6 +7,7 @@ import "nodepath"
 import "station_common"
 
 /// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` records (both Node/MB and Pion format)
+/// and reconciles them against adopted `self.jobs` records.
 pub fn RemoteManager::adopt_incoming_tasks(
   self : RemoteManager,
   now_ms : Int64,
@@ -696,3 +697,5 @@ pub fn RemoteManager::adopt_incoming_tasks(
 }
 
 /// Prepares a scoped remote task keyed by full 64-char `remote_task_id(ws, peer, session, key)`.
+/// Rejects conflicting re-prepare of the same key with different `spec_json`, and derives safe
+/// mirror names from `spec.dir` (never using raw `spec.dir` as a directory name).

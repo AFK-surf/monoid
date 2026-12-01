@@ -87,6 +87,8 @@ pub fn prune_expired_repo_bundles(
 }
 
 // ---------------------------------------------------------------------------
+// Multi-level `<data>/repos` discovery & `repo-bundles` key encoding
+// ---------------------------------------------------------------------------
 
 pub struct DiscoveredRepo {
   /// POSIX-slash relative name under `<data>/repos` (e.g. `"monoid"` or `"AFK-surf/monoid"`).
@@ -107,6 +109,12 @@ struct RepoBfsItem {
 }
 
 /// Deterministic sorted BFS discovery of shared git clones under `<data>/repos` up to depth
+/// `MAX_REPO_DISCOVERY_DEPTH` (4) and `MAX_REPO_DISCOVERY_ENTRIES` (4096):
+/// - rejects a symlinked `<data>/repos` root and constrains all children strictly inside `realpath(<data>/repos)`;
+/// - skips dot-prefixed entries, symlinks, non-directories, and cross-filesystem mounts;
+/// - emits directories whose `.git` child is a real directory (`!is_symlink`) and stops descending;
+/// - skips worktree/submodule directories (`.git` is a file/symlink) and bare repos (`HEAD` file + `objects` dir)
+///   and stops descending.
 pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[DiscoveredRepo] {
   let out : Array[DiscoveredRepo] = []
   let raw_repos = nodepath::join(fs.sep, [data_dir, "repos"])
@@ -221,6 +229,8 @@ pub fn discover_shared_clones(fs : FsPort, data_dir : String) -> Array[Discovere
 }
 
 // ---------------------------------------------------------------------------
+// Safe worktree registration pruning (`pruneRepoWorktrees`)
+// ---------------------------------------------------------------------------
 
 fn path_is_inside(sep : String, child : String, parent : String) -> Bool {
   let c = nodepath::join(sep, [child])
@@ -239,6 +249,7 @@ fn path_is_within(sep : String, child : String, parent : String) -> Bool {
 }
 
 /// Resolves `raw_path` (or its longest existing ancestor when the leaf is gone) via `fs.realpath`
+/// so macOS `/var` -> `/private/var` or symlinked data dirs are normalized accurately.
 fn normalize_realpath_prefix(fs : FsPort, raw_path : String) -> Option[String] {
   let norm = nodepath::join(fs.sep, [raw_path])
   match (fs.realpath)(norm) {
@@ -272,6 +283,10 @@ fn normalize_realpath_prefix(fs : FsPort, raw_path : String) -> Option[String] {
 }
 
 /// Removes stale `<data>/repos/**/.git/worktrees/*` registrations pointing to gone paths:
+/// - unlocked registrations whose `gitdir` target lies strictly inside local `<data>/sessions`;
+/// - locked registrations whose `locked` file starts with `ARCHIVE_WORKTREE_LOCK_PREFIX`
+///   (`"still.fail archived workspace: "`), where BOTH the archived room path and `gitdir` target
+///   lie outside `realpath`-normalized local `<data>/sessions`.
 pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
   let raw_sessions = nodepath::join(fs.sep, [data_dir, "sessions"])
   let real_sessions = normalize_realpath_prefix(fs, raw_sessions)
@@ -431,6 +446,8 @@ pub fn prune_repo_worktrees(fs : FsPort, data_dir : String) -> Array[String] {
 }
 
 // ---------------------------------------------------------------------------
+// Shared repo git gc & maintenance
+// ---------------------------------------------------------------------------
 
 pub let REPO_GC_TIMEOUT_MS : Int64 = (30 * 60000).to_int64()
 pub let REPO_GIT_TERM_GRACE_MS : Int64 = 10000.to_int64()
@@ -438,6 +455,7 @@ pub let GC_LOOSE_MOST : Int = 6700
 pub let GC_PACKS_MOST : Int = 50
 
 /// Config `(key, value)` pairs kept in every shared clone (`#8900`, `#8901`).
+/// Delegates to `station_sessions::shared_repo_config_pairs` as the single source of truth.
 pub fn shared_repo_config_pairs() -> Array[(String, String)] {
   station_sessions::shared_repo_config_pairs()
 }
@@ -464,6 +482,7 @@ pub fn is_temp_pack_name(name : String) -> Bool {
 }
 
 /// Counts `pack-*.pack` files in `<repo>/.git/objects/pack` without a matching `.keep` file (`#8900`, `#8901`).
+/// Temporary packs from a killed repack are excluded so they never force a 30-minute gc every round.
 pub fn packs_counted(fs : FsPort, repo_path : String) -> Int {
   let pack_dir = nodepath::join(fs.sep, [repo_path, ".git", "objects", "pack"])
   let names = match (fs.read_dir)(pack_dir) {
@@ -499,6 +518,7 @@ fn path_within_root(path : String, root : String, sep : String) -> Bool {
 }
 
 /// Removes temporary pack files in `<repo>/.git/objects/pack` untouched for `max_age_ms` (`#8901`),
+/// never following a symlink or a `.git/objects` resolving outside `repo_path`.
 pub fn prune_stale_temp_packs_in(
   fs : FsPort,
   repo_path : String,
@@ -577,6 +597,7 @@ fn non_empty_trimmed_lines(text : String) -> Array[String] {
 }
 
 /// Keeps a shared clone's git auto-maintenance and reachability bitmaps off (`maintenance.auto=false`, `gc.auto=0`,
+/// `gc.autoDetach=false`, `repack.writeBitmaps=false`), prunes day-old temp packs on `daily`, and runs foreground
 /// backgrounded `git gc --auto --quiet` with `-c repack.writeBitmaps=false` when `daily` or `packs_counted > 50`.
 pub fn keep_shared_clone_packs(
   fs : FsPort,

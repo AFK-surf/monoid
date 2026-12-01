@@ -56,6 +56,7 @@ pub fn build_of(said : Option[String]) -> Option[Int] {
 }
 
 /// Whether a core advertising `stillfail-build` is older than `oldest`.
+/// Cores omitting the header or reporting `< COUNTED_FROM` are not gated.
 pub fn core_too_old(req : station_http::HttpRequest, oldest : Int) -> Bool {
   if oldest <= 0 {
     return false

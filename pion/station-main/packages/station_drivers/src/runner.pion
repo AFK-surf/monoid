@@ -1,10 +1,14 @@
 // Runner control-frame protocol, single-shot restart adoption, liveness/sweep,
+// no-keychain stub, machine logins, sandbox (`l4es` + `colab` 3-VM lease pool
+// & `reapColab`), and `agenthome` single-flight coordinator.
 
 import "base64"
 import "base_codec"
 import "crypto"
 import "nodepath"
 
+// ---------------------------------------------------------------------------
+// Runner protocol, IDs, liveness & single-shot restart adoption
 // ---------------------------------------------------------------------------
 
 pub let TERMINAL_RUNNER : String = "term-"
@@ -41,6 +45,7 @@ pub fn runners_dir(data : String, sep : String) -> String {
 }
 
 /// Safe filename key part for runner IDs: replaces every non-`[A-Za-z0-9_-]` UTF-16 code unit
+/// with `_` and truncates to 24 UTF-16 code units, appending a 10-hex SHA-256 suffix when changed.
 pub fn key_part(key : String) -> String {
   let cps = decode_utf8_points(key)
   let sb = StringBuilder::new()
@@ -123,7 +128,24 @@ fn trim_dashes_local(s : String) -> String {
   str_slice_bytes(s, a, b)
 }
 
+pub fn describe_exit(code : Option[Int], signal : Option[String]) -> String {
+  match code {
+    Some(c) => c.to_string()
+    None => match signal {
+      Some(s) => {
+        if arr_contains_str(["TERM", "KILL", "INT", "HUP"], s) {
+          "SIG" + s
+        } else {
+          "signal " + s
+        }
+      }
+      None => "unknown"
+    }
+  }
+}
+
 /// Check whether a runner is still alive and matches its original start time (1:1 with Node:
+/// 60s slack, `None => true` when the OS does not expose start time for adoption/sweep).
 pub fn is_runner_live(info : RunnerInfo, pid_alive : Bool, os_start_time_ms : Option[Int64]) -> Bool {
   if !pid_alive {
     return false
@@ -135,6 +157,7 @@ pub fn is_runner_live(info : RunnerInfo, pid_alive : Bool, os_start_time_ms : Op
 }
 
 /// Strict identity check used ONLY before sending fallback OS signals (`safe_kill_runner_info`):
+/// tight symmetric 5s slack and fail-closed (`None => false`) when OS start time is unavailable.
 pub fn is_runner_live_strict(info : RunnerInfo, pid_alive : Bool, os_start_time_ms : Option[Int64]) -> Bool {
   if !pid_alive {
     return false
@@ -175,6 +198,10 @@ pub fn encode_runner_write(text : String) -> String {
   json_stringify(json_obj([("op", json_str("write")), ("data", json_str(b64))])) + "\n"
 }
 
+pub fn encode_runner_close_stdin() -> String {
+  "{\"op\":\"close_stdin\"}\n"
+}
+
 pub fn encode_runner_signal(signal : String, group : Bool) -> String {
   json_stringify(
     json_obj([
@@ -187,6 +214,10 @@ pub fn encode_runner_signal(signal : String, group : Bool) -> String {
 
 pub fn encode_runner_done() -> String {
   "{\"op\":\"done\"}\n"
+}
+
+pub fn encode_runner_leave() -> String {
+  "{\"op\":\"leave\"}\n"
 }
 
 pub fn decode_runner_frame(line : String) -> Option[RunnerFrame] {
@@ -247,6 +278,7 @@ pub fn decode_runner_frame(line : String) -> Option[RunnerFrame] {
 }
 
 /// Single-shot restart adoption state machine:
+/// each live runner can be adopted at most once; unadopted non-terminal runners are orphans.
 pub struct RunnerAdoptionMachine {
   pub live_ids : Array[String]
   pub adopted_ids : Array[String]
@@ -283,6 +315,8 @@ pub fn RunnerAdoptionMachine::orphan_agent_runners(self : RunnerAdoptionMachine)
 }
 
 // ---------------------------------------------------------------------------
+// Runner sentinel removal order & `endRunner` exiting-runner wait (`6d2dde849a` #8954)
+// ---------------------------------------------------------------------------
 
 /// Files owned by a single runner under `<data>/run/runners/<id>.{out,err,sock,json}`.
 pub struct RunnerPaths {
@@ -303,6 +337,9 @@ pub fn RunnerPaths::for_id(data : String, id : String, sep : String) -> RunnerPa
 }
 
 /// Reference contract port of `station/native/runner/src/main.rs` (`Paths::remove_with`):
+/// remove `.out`, `.err`, and `.sock` strictly BEFORE removing the `.json` ownership sentinel
+/// checked by `live_runner` (`6d2dde849a` #8954), so a successor runner started under the same
+/// id never has its freshly created `.out`/`.err` unlinked out from under it.
 pub fn RunnerPaths::remove_with(self : RunnerPaths, unlink : (String, Bool) -> Unit) -> Unit {
   unlink(self.out, false)
   unlink(self.err, false)
@@ -333,6 +370,13 @@ pub struct EndRunnerOutcome {
 }
 
 /// 1:1 aligned with `station/src/agents/process.ts` `endRunner` (`6d2dde849a` #8954):
+/// - Verifies `info.id == id` and optional `only` `(runner_pid, started_at)`.
+/// - Checks `is_runner_live` BEFORE `listening_soon` so stale/reused PIDs return immediately.
+/// - When listening: sends `TERM`, waits for exit/socket-close/grace, escalates to `KILL` only if
+///   socket is not closed and `group_alive(pgid)`, sends `done`, then waits for `pid_alive` to clear.
+/// - When live but NOT listening (socket already unlinked while exiting): still waits for `pid_alive`
+///   to clear (max 300 polls) so `.json` sentinel finishes unlinking before a successor starts, and
+///   returns `ended_listening: false, waited_exiting: true`.
 pub fn end_runner_with(
   info_opt : Option[RunnerInfo],
   id : String,
@@ -399,8 +443,14 @@ pub fn end_runner_with(
 }
 
 // ---------------------------------------------------------------------------
+// No-keychain & Machine logins
+// ---------------------------------------------------------------------------
 
 pub let NO_KEYCHAIN_STUB : String = "#!/bin/sh\n# still.fail: profile logins are kept in files, not the keychain; the rest goes to the real security.\ncase \"$*\" in *\"Claude Code\"*) exit 44 ;; esac\nif [ \"$1\" = \"-i\" ]; then\n  input=$(cat)\n  case \"$input\" in *\"Claude Code\"*) exit 44 ;; esac\n  printf '%s\\n' \"$input\" | /usr/bin/security \"$@\"\n  exit $?\nfi\nexec /usr/bin/security \"$@\"\n"
+
+pub fn keychain_item(home : String) -> String {
+  "Claude Code-credentials-" + str_slice_bytes(crypto::sha256_hex(home.to_bytes()), 0, 8)
+}
 
 pub fn apply_file_credentials(env : Array[(String, String)], has_keychain : Bool, stub_dir : String) -> Array[(String, String)] {
   if !has_keychain {
@@ -422,6 +472,37 @@ pub struct MachineToken {
   pub rate_limit_tier : Option[String]
 }
 
+pub fn parse_claude_credentials(text : String) -> Option[MachineToken] {
+  let v = match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(parsed) => parsed
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let oauth = match json_get_field(v, "claudeAiOauth") {
+    Some(o) => o
+    None => return None
+  }
+  let token = match json_get_str(oauth, "accessToken") {
+    Some(t) => if t != "" { t } else { return None }
+    None => return None
+  }
+  let expires_at = match json_get_num(oauth, "expiresAt") {
+    Some(n) => n.to_int64()
+    None => 0L
+  }
+  Some(MachineToken::{
+    token: token,
+    expires_at: expires_at,
+    subscription_type: json_get_str(oauth, "subscriptionType"),
+    rate_limit_tier: json_get_str(oauth, "rateLimitTier"),
+  })
+}
+
+pub fn is_claude_token_usable(tok : MachineToken, now_ms : Int64) -> Bool {
+  tok.expires_at == 0L || tok.expires_at - now_ms > CLAUDE_TOKEN_MARGIN_MS
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox (`l4es` + `colab` auto-expose, 3-VM lease pool, `reapColab`)
 // ---------------------------------------------------------------------------
 
 pub let SANDBOX_PREFIX : String = "sandbox:"
@@ -461,7 +542,25 @@ pub fn default_colab_sandboxes() -> Array[Sandbox] {
   ]
 }
 
+pub fn parse_remote_sandbox(station : String) -> Option[(String, String)] {
+  if !str_starts_with(station, SANDBOX_PREFIX) {
+    return None
+  }
+  let rest = str_slice_bytes(station, SANDBOX_PREFIX.to_bytes().length(), station.to_bytes().length())
+  let colon = str_index_of(rest, ":", 0)
+  if colon <= 0 || colon == rest.to_bytes().length() - 1 {
+    return None
+  }
+  let host_id = str_slice_bytes(rest, 0, colon)
+  let name = str_slice_bytes(rest, colon + 1, rest.to_bytes().length())
+  if str_contains(name, ":") || name == "" {
+    return None
+  }
+  Some((host_id, name))
+}
+
 /// Auto-expose `colab-g4`, `colab-l4`, `colab-t4` when `colab_account_count > 0`
+/// and no explicit `kind: "colab"` entry exists (skipping names taken by l4es).
 pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : Int) -> Array[Sandbox] {
   let mut has_colab = false
   let taken : Array[String] = []
@@ -486,6 +585,8 @@ pub fn effective_sandboxes(configured : Array[Sandbox], colab_account_count : In
 }
 
 /// 1:1 aligned with `station/src/sessions/config.ts` `allowedIn`:
+/// - Borrowed profiles are restricted strictly to `share_workspaces` (empty => allowed NOWHERE).
+/// - Sessions of the home workspace (`ws == None` or `ws == home`) are never blocked by `withheld`.
 pub fn allowed_in(p : Profile, ws : Option[String], home : Option[String]) -> Bool {
   let at = match ws {
     Some(w) => Some(w)
@@ -577,6 +678,7 @@ pub fn colab_accounts_for(
 }
 
 /// All Colab accounts on disk (IGNORING `enabled` and `withheld`), sorted by id, so `reapColab`
+/// still stops VMs held by later-disabled or withheld profiles!
 pub fn all_colab_accounts(
   profiles : Array[Profile],
   has_file : (String) -> Bool,
@@ -652,6 +754,7 @@ pub struct ReapColabCommand {
 }
 
 /// Plan `reapColab` invocation: runs whenever there is ANY Colab account (even disabled)
+/// OR `<data>/colab/vms` directory exists on disk.
 pub fn plan_reap_colab(
   data : String,
   all_accounts : Array[ColabAccount],
@@ -672,6 +775,8 @@ pub fn plan_reap_colab(
   Some(ReapColabCommand::{ program: node_exec, args: [colab_script, "reap", payload] })
 }
 
+// ---------------------------------------------------------------------------
+// AgentHome single-flight coordinator (`station/src/agenthome/module.ts`)
 // ---------------------------------------------------------------------------
 
 pub struct AgentHomeCoordinator {

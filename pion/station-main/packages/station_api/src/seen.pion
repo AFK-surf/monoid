@@ -68,6 +68,7 @@ pub fn remote_ws(key : String) -> Option[String] {
 }
 
 /// Visibility of a session key not present in the local store (`station/src/store/rows.ts` `seesMissing`):
+/// another station's task belongs strictly to its `<ws>`, whichever this station's home is.
 pub fn sees_missing(viewer : Viewer, key : String) -> Bool {
   match remote_ws(key) {
     Some(ws) => ws == viewer.workspace

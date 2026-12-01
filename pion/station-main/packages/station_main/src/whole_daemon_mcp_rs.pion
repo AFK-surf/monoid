@@ -1,4 +1,10 @@
 // Wave 17E-2A (R2): Production daemon wiring for `DomainHandlers.remote` + `DomainHandlers.system`
+// and non-blocking async deferred `/mcp` HTTP state machine (zero `host_shim::wait`).
+//
+// All `/mcp` requests pass through `McpServer::handle` FIRST (origin, Bearer auth, JSON-RPC id,
+// `station_tool` unwrapping, `bump_heard`, `UNBOUND_REFUSAL`). Cross-station RPC intents are
+// captured into `DeferredMcpCapture`, queued as `HandlerAction::Defer`, and launched by
+// `flush_deferred_mcp_starts` strictly AFTER `HttpServer` has entered `ConnMode::Deferred`.
 
 import "base64"
 import "base_codec"
@@ -501,6 +507,7 @@ fn ways_to_mcp_view(ctx : DaemonCtx, ways : station_mesh::WaysStore, ws : String
     off.push(v.off[i])
   }
   // Fall back to cloud membership `m.ways` ONLY when no synced record is kept yet for `ws`
+  // (1:1 with `effective_ways_store` and Node `ways.ts`, so stale cloud `off` never reappears).
   if ways.record(ws) is None {
     let now_secs = (host_shim::wall_ms() / 1000L).to_double()
     match ctx.cloud.membership(ws, now_secs) {
@@ -568,6 +575,7 @@ pub fn wire_daemon_mcp_remote_system(
       build_daemon_station_peers(ctx, core, ws)
     },
     list_sandboxes: fn() -> Array[station_whole::McpSandboxInfo] { [] },
+    // Zero fake success: `station_use` returns honest not-wired error until signed rig_requests + SSE cards land.
     rig_requests: rig_reqs,
     prepared_tasks: Map::new(),
     defer_capture: Some(defer_capture),
@@ -785,6 +793,9 @@ fn dispatch_local_remote_task(
 }
 
 // ---------------------------------------------------------------------------
+// Deferred `/mcp` Lifecycle: Launch after `ConnMode::Deferred`, Cleanup on
+// Disconnect / Timeout / Shutdown, and Streaming File Chunk Transfer
+// ---------------------------------------------------------------------------
 
 fn close_mcp_req_handles(req : station_whole::McpPendingReq) -> Unit {
   match req.upload_fd {
@@ -828,6 +839,7 @@ fn cleanup_aborted_mcp_req(
   worker_owns_part : Bool = false,
 ) -> Unit {
   // P1-1: Orchestrated write RPCs (`detach_on_abort == true`) detach rather than cancelling in-flight
+  // peer RPCs so `session.create` / `session.message` callbacks still persist `opened_chats` and finish delivery.
   if !req.detach_on_abort {
     if req.ask_id > 0L {
       let _ = ctx.cancel_peer_rpc(req.ask_id)
@@ -850,6 +862,7 @@ fn cleanup_aborted_mcp_req(
     let _ = station_sys::fsync_cancel(req.fsync_ev_id)
   }
   // P2-2: For detached orchestrated write RPCs, let the in-flight upload chain close `upload_fd` itself
+  // so attachment uploads for `chat_create`/`session_send` can finish after caller disconnect.
   if req.detach_on_abort {
     req.upload_fd = None
   }
@@ -1217,6 +1230,8 @@ pub fn sweep_expired_mcp_pending(
   let expired = mcp_pending.sweep_expired_where(now_mono_ms, fn(r : station_whole::McpPendingReq) -> Bool {
     if r.fsync_ev_id > 0L {
       // 3-state CAS: evict ONLY if cancel won PENDING -> CANCELLED.
+      // `sts_fsync_run_task` pushes via unbounded `sth_push_sys`, so if cancel returns false
+      // (worker entered COMMITTING), FsyncDone is guaranteed to arrive with the real publish outcome.
       return station_sys::fsync_cancel(r.fsync_ev_id)
     }
     true
@@ -1225,6 +1240,7 @@ pub fn sweep_expired_mcp_pending(
     let p = expired[i]
     let worker_owns_part = p.fsync_ev_id > 0L
     // Already cancelled fsync_ev_id in `can_evict` (or worker already exited); avoid duplicate cancel call,
+    // and never unlink `.part` by path from main thread once handed to the async worker.
     p.fsync_ev_id = 0L
     cleanup_aborted_mcp_req(ctx, fs, p, worker_owns_part=worker_owns_part)
     let reply = station_tools::error_reply(format_mcp_pending_timeout_error(p.tool))
@@ -1516,7 +1532,6 @@ pub fn flush_deferred_mcp_starts(
   mcp_pending : station_whole::McpPendingTable,
   remote_outbox : station_whole::RemoteTaskOutbox,
   peer_inbound : PeerInboundState,
-  st_opt : Option[WholeRuntimeState] = None,
 ) -> Unit {
   let intents = mcp_pending.drain_starts()
   if intents.length() == 0 {
@@ -1525,17 +1540,6 @@ pub fn flush_deferred_mcp_starts(
   let now_mono = host_shim::now_ms()
   for i in 0..<intents.length() {
     let intent = intents[i]
-    match st_opt {
-      Some(st) => {
-        if intent.tool == "device_use" || intent.tool == "phone_use" || intent.tool == "phone_send" {
-          let req_gen = mcp_pending.register(intent.conn_id, intent.rpc_id, intent.session, intent.caller_ws, intent.tool, now_mono)
-          if adb_handle_deferred_mcp(ctx, st, intent, req_gen) {
-            continue
-          }
-        }
-      }
-      None => ()
-    }
     if dispatch_cross_station_deferred_mcp(ctx, core, fs, mcp_srv, mcp_cb, mcp_pending, intent, now_mono) {
       continue
     }

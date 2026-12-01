@@ -1,4 +1,7 @@
 // SSE `GET /events` hub, `heldWaits` backpressure buffering, `overviewComparable` disk hysteresis,
+// per-device `OverviewKeyMemo` / `overview-patch` incremental streaming, legacy 30s counts-only coalescing,
+// `eventsHandoverFile` cross-handover serialization/restoration, and disconnect cleanup
+// (`station/src/api/events.ts`: `#8864`, `#8966`, `#9013`, `#9020`, `#9059`).
 
 import "base_codec"
 import "station_common"
@@ -33,6 +36,8 @@ pub fn viewer_device_str(viewer : Viewer) -> String {
 }
 
 /// Per-device, per-privilege overview identity (`#9013` + Wave 17E-4C R2):
+/// per-device fields (`device`, `lockDevice`, `lockId`) belong to each device alone, and privilege
+/// tier (`mgr`/`mem`/`ro`) is included so a downgraded member NEVER receives manager login data.
 pub fn overview_key(viewer : Viewer, lang : Lang) -> String {
   let priv_tag = if viewer.manages_station() {
     "mgr"
@@ -179,6 +184,8 @@ pub fn is_event_for(
   true
 }
 
+// ---------------------------------------------------------------------------
+// Overview Comparable, DiskBucket, OverviewMemo, OverviewKeyMemo, Patch (`#8864`, `#8966`, `#9013`, `#9020`)
 // ---------------------------------------------------------------------------
 
 pub struct DiskBucket {
@@ -731,6 +738,7 @@ fn is_overview_refresh_key(k : String) -> Bool {
 }
 
 /// Serialize a top-level `overview-patch` (`{"set":{...},"del":[...]}`) between `prev_memo` and `next_memo` (`#9020`).
+/// Always refreshes raw values of normalized/stripped keys (`machine`, `disk`, `processes`, `copies`).
 pub fn serialize_overview_patch(
   value : base_codec::Json,
   prev_memo : OverviewKeyMemo,
@@ -843,6 +851,8 @@ pub fn serialize_overview_patch(
 }
 
 // ---------------------------------------------------------------------------
+// SSE Client & EventsHub
+// ---------------------------------------------------------------------------
 
 /// Active SSE client subscription with `heldWaits` backpressure queue and `overviewPatch` opt-in.
 pub struct SseClient {
@@ -915,6 +925,7 @@ pub struct OverviewFlushStats {
 }
 
 /// Pure-Pion SSE hub managing clients, resumable `EventLog`, `heldWaits`, per-device overview memos,
+/// incremental `overview-patch`, legacy 30s counts-only coalescing, and handover state.
 pub struct EventsHub {
   pub mut log : EventLog
   clients : Array[SseClient]
@@ -1061,6 +1072,7 @@ pub fn EventsHub::flush_workload(self : EventsHub, now : Int64, force : Bool = f
 }
 
 /// Take the most recent `EventsOpenResult` produced by `open_stream` (for transport adapters
+/// that receive `HandlerAction::UpgradeSse` from `AdminApi` without opening a duplicate stream).
 pub fn EventsHub::take_last_opened(self : EventsHub) -> Option[EventsOpenResult] {
   let res = self.last_opened
   self.last_opened = None
@@ -1083,6 +1095,8 @@ pub fn EventsHub::get_client(self : EventsHub, id : Int) -> Option[SseClient] {
 }
 
 /// Immediately re-project an active SSE client's viewer on live role/lock change (Wave 17E-4C R3 P1-1):
+/// clears any pending outbox frames from the prior privilege tier and forces a fresh overview push
+/// under the new `overview_key`, so a downgraded manager NEVER receives privileged login URLs or codes.
 pub fn EventsHub::update_client_viewer(self : EventsHub, id : Int, next_viewer : Viewer) -> Bool {
   match self.get_client(id) {
     Some(c) if !c.closed => {
@@ -1217,6 +1231,7 @@ fn EventsHub::defer_legacy_counts(self : EventsHub, ok : String, due_at : Int64)
 }
 
 /// Mark one overview key dirty while keeping `dirty_overview_of` bounded when no `flush_overviews`
+/// consumer is attached (pruning keys without an active client once the list grows past 512).
 fn EventsHub::mark_dirty_overview_of(self : EventsHub, ok : String) -> Unit {
   if self.dirty_overview_of.length() >= 512 {
     let active : Map[String, Bool] = Map::new()
@@ -1648,6 +1663,7 @@ fn host_dedup_key(info : base_codec::Json) -> String {
 }
 
 /// Periodically push `event: host` (every `HOST_PUSH_MS`) to SSE clients subscribed with `?host=1`
+/// whenever the visible host telemetry (excluding `checkedAt`/`uptimeSec`) changes (`station/src/api/events.ts:1306`).
 pub fn EventsHub::flush_host(
   self : EventsHub,
   now_ms : Int64,

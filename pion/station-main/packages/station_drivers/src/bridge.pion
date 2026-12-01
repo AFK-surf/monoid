@@ -1,9 +1,16 @@
 // Bridge wire-protocol encoders and SDK/token/session-path helpers for
+// `cursor`, `copilot`, `dsh`, and `pi` — 1:1 aligned with:
+//   - `station/src/agents/cursor.ts` + `station/assets/agents/cursor-bridge.mjs`
+//   - `station/src/agents/copilot.ts` + `station/assets/agents/copilot-bridge.mjs`
+//   - `station/src/agents/dsh.ts` + `station/assets/agents/dsh-bridge.mjs`
+//   - `station/src/agents/pi.ts` + `station/assets/agents/pi-bridge.mjs`
 
 import "base_codec"
 import "crypto"
 import "nodepath"
 
+// ---------------------------------------------------------------------------
+// SDK, credential, session-file, and model helpers
 // ---------------------------------------------------------------------------
 
 /// Candidate directories where `@cursor/sdk` may be installed under `<data>/runtimes/cursor`.
@@ -36,6 +43,9 @@ pub fn parse_cursor_auth_key(auth_json_text : String) -> Option[String] {
 }
 
 /// Resolves a profile's own GitHub Copilot token (`copilot.ts:114-122`):
+/// 1. `profile.access_key` starting with `gho_`, `ghu_`, or `github_pat_`
+/// 2. `profile.env` `COPILOT_GITHUB_TOKEN` (non-empty)
+/// 3. `<profile.home>/copilot/github-token` file content (non-empty)
 pub fn resolve_copilot_token(profile : Profile, kept_token_file : Option[String]) -> Option[String] {
   let key = str_trim(profile.access_key)
   if str_starts_with(key, "gho_") || str_starts_with(key, "ghu_") || str_starts_with(key, "github_pat_") {
@@ -126,6 +136,7 @@ pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
 }
 
 /// Heuristic aligned with `station/src/accounts/models.ts` `seesImages`: most modern vision-capable
+/// model families accept image inputs; pure text-only DeepSeek chat/reasoner models do not.
 pub fn model_sees_images(model : String) -> Bool {
   let lower = ascii_lower(str_trim(model))
   if lower == "" {
@@ -150,6 +161,8 @@ pub fn model_sees_images(model : String) -> Bool {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Wire-protocol stdin frame encoders (newline-delimited JSON)
 // ---------------------------------------------------------------------------
 
 fn encode_bridge_open_frame(setup_json : String) -> String {
@@ -321,6 +334,9 @@ pub fn encode_pi_cancel(seq : Int) -> String {
 }
 
 /// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
+/// Returns true when opening a session failed for a non-conversation cause (timeout,
+/// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
+/// blocked/rate_limit/overloaded), so the persisted `runtime_session_id` MUST NOT be cleared.
 pub fn is_non_session_open_error(err_msg : String) -> Bool {
   let lower = ascii_lower(err_msg)
   if str_contains(lower, "timed out")

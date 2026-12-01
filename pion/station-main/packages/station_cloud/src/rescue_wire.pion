@@ -1,4 +1,5 @@
 // Wire codec, tool-argument parser, and relay merger for `stillfail/rescue/1`.
+// Exact 1:1 parity with Rust `station/native/rescue/src/proto.rs` and Node `station/src/rescue/client.ts`.
 
 import "base64"
 import "station_common"
@@ -16,6 +17,8 @@ pub let RESCUE_PRIMARY_CHECK_MS : Int64 = 2000L
 pub let RESCUE_MAX_TIMEOUT_MS : Int64 = 120000L
 
 /// True for rescue actions that mutate host state or run arbitrary commands.
+/// Read-only diagnostics (`ping`, `diag`, `file_stat`, `file_read`) and signed slow-channel rescue
+/// upgrades (`upgrade_rescue`) return false so they are not blocked by the primary-liveness guard.
 pub fn is_rescue_mutating_action(action : String) -> Bool {
   action == "exec" ||
   action == "file_write" ||
@@ -26,6 +29,7 @@ pub fn is_rescue_mutating_action(action : String) -> Bool {
 }
 
 /// Maps a target rescue daemon's `ping` `{ os, arch }` (Rust `std::env::consts` or Node names)
+/// to its release platform key in `rescue.json`.
 pub fn rescue_platform_key(os : String, arch : String) -> Option[String] {
   let o = station_common::ascii_lower(os.trim())
   let a = station_common::ascii_lower(arch.trim())
@@ -45,6 +49,8 @@ pub fn rescue_platform_key(os : String, arch : String) -> Option[String] {
 }
 
 /// Parses a `rescue.json` envelope and extracts `(version, file, size, sha256)` for `platform`.
+/// Full Ed25519 signature + SHA-256 + `--self-check` verification is enforced on the target
+/// `stillfail-rescue` daemon before touching `bin/current`.
 pub fn extract_rescue_upgrade_build(
   manifest : base_codec::Json,
   platform : String,
@@ -182,6 +188,9 @@ fn parse_rescue_body_len(parsed : base_codec::Json) -> Result[Int, String] {
 }
 
 /// Inspect a partially-buffered response frame:
+/// - `Ok(None)` -> need more bytes
+/// - `Ok(Some(total_bytes))` -> exact full frame length known (call `decode_rescue_response` once `buf.length() >= total_bytes`)
+/// - `Err(msg)` -> invalid/oversized length or malformed JSON header
 pub fn probe_rescue_response_len(buf : Bytes) -> Result[Option[Int], String] {
   if buf.length() < 4 {
     return Ok(None)

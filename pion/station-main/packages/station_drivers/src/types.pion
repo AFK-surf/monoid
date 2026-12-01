@@ -1,4 +1,5 @@
 // Core domain types, failure classification, speaking-tool guards, and
+// environment sanitization for `station_drivers`.
 
 import "base_codec"
 import "station_common"
@@ -209,6 +210,7 @@ pub struct Profile {
   pub withheld : Array[String]
   pub max_concurrent_sessions : Option[Int]
   /// Whether an Antigravity CLI subscription profile may call Google's Cloud Code API directly
+  /// beside `agy -p /usage` (`f5bbb1cbf3` #8859: defaults to `false` unless explicitly turned on).
   pub direct_quota : Bool
   /// Explicit user-configured priority for pay-as-you-go API key profiles (smaller integer = higher priority).
   pub priority : Option[Int]
@@ -258,6 +260,7 @@ pub struct OpenOptions {
   pub instructions : String
   pub skills : Option[String]
   /// 1:1 with `runtime.ts` `tmpDir`: where Claude Code keeps its own temporary files (`CLAUDE_CODE_TMPDIR`), the
+  /// session's `tmp/` beside its workspace; `None` for a session continued from a terminal.
   pub tmp_dir : Option[String]
   pub mcp_token : String
   pub mcp_url : String
@@ -414,8 +417,13 @@ pub struct DriverLaunchSpec {
 }
 
 // ---------------------------------------------------------------------------
+// Explicit CredentialLease & DriverCapabilities contracts (1:1 with runtime.ts)
+// ---------------------------------------------------------------------------
 
 /// How a session's runtime process holds its credential, strictly decoupled from concurrency slot leases:
+/// - `HotReloadable`: refreshed on disk or via local door under a running process (borrowed Codex / Copilot).
+/// - `ProcessBound`: read once at process start and never hot-reloaded (borrowed `agy`, Claude TUI machine token).
+/// - `External`: externally managed or CLI self-refreshed credential with no station-enforced process expiry.
 pub enum CredentialLeaseKind {
   HotReloadable
   ProcessBound
@@ -431,6 +439,9 @@ pub fn credential_lease_kind_to_str(k : CredentialLeaseKind) -> String {
 }
 
 /// Explicit runtime credential lease bound to a session/process (decoupled from concurrency slots).
+/// Hot-reloadability is derived solely from `kind` via `CredentialLease::is_hot_reloadable` so invalid
+/// combinations (`ProcessBound` + hot-reloadable) are unrepresentable.
+/// Note: wired into Pion runtime sessions in W2-B1 / W3-A.
 pub struct CredentialLease {
   pub profile_id : String
   pub kind : CredentialLeaseKind
@@ -483,6 +494,7 @@ pub fn process_bound_credential_lease(
 }
 
 /// Between turns, whether a session's process must be evicted because its non-hot-reloadable credential lease
+/// is within `renew_margin_ms` of expiry (or has unknown expiry `0L` after crash adoption).
 pub fn credential_lease_needs_eviction(lease : CredentialLease, now_ms : Int64, renew_margin_ms : Int64) -> Bool {
   if lease.is_hot_reloadable() {
     return false
@@ -502,6 +514,7 @@ pub fn credential_lease_expired(lease : CredentialLease, now_ms : Int64, expire_
 }
 
 /// Whether a process-bound borrowed lease opened with a known expiry, ran for at least `min_run_ms`,
+/// and has now reached expiry (anti-loop guard for mid-turn borrowed agy reopens).
 pub fn credential_lease_lent_expired(
   lease : CredentialLease,
   now_ms : Int64,
@@ -531,6 +544,8 @@ pub struct DriverCapabilities {
   pub notice_failure : Bool
 }
 
+// ---------------------------------------------------------------------------
+// Failure classification & speaking-tool guards
 // ---------------------------------------------------------------------------
 
 pub enum FailureReason {
@@ -635,6 +650,16 @@ pub fn is_slack_write(method : String) -> Bool {
   false
 }
 
+pub fn speaks_in_slack(method : String) -> Bool {
+  let list = slack_spoken()
+  for i in 0..<list.length() {
+    if str_starts_with(method, list[i]) {
+      return true
+    }
+  }
+  false
+}
+
 pub fn station_tool(name : String) -> Bool {
   let servers = tool_servers()
   for i in 0..<servers.length() {
@@ -644,6 +669,26 @@ pub fn station_tool(name : String) -> Bool {
     }
   }
   false
+}
+
+pub fn unreachable_error(text : String) -> Bool {
+  let lower = ascii_lower(text)
+  let needles = [
+    "econnrefused",
+    "econnreset",
+    "unable to connect",
+    "is not connected",
+    "fetch failed",
+    "socket hang up",
+    "connection refused",
+    "failed to connect to mcp server",
+  ]
+  any_contains(lower, needles)
+}
+
+pub fn account_restricted(text : String) -> Bool {
+  let lower = ascii_lower(text)
+  any_contains(lower, ["can't receive replies", "cannot receive replies", "verification portal"])
 }
 
 pub fn failure_rest(text : String) -> FailureReason {
@@ -796,8 +841,11 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
 }
 
 // ---------------------------------------------------------------------------
+// Security: environment sanitization & loopback MCP URL validation
+// ---------------------------------------------------------------------------
 
 /// Station internal variables and forbidden third-party managed MCP env prefixes
+/// that must NEVER leak into any runtime driver's environment.
 pub fn is_forbidden_driver_env_key(key : String) -> Bool {
   if key == "STILLFAIL_MESH_FRONT" || key == "MallocSpaceEfficient" {
     return true
@@ -813,6 +861,8 @@ pub fn is_forbidden_driver_env_key(key : String) -> Bool {
 }
 
 /// Strictly validate that an MCP endpoint URL is loopback (`127.0.0.1`, `[::1]`, or `localhost`)
+/// over `http://` with NO userinfo (`@`), NO backslashes/whitespace, and a valid optional port
+/// (1..65535), or empty (for textOnly/probe sessions).
 pub fn is_local_mcp_url(url : String) -> Bool {
   if url == "" {
     return true
@@ -945,6 +995,8 @@ pub fn keep_local(env : Array[(String, String)]) -> Array[(String, String)] {
 }
 
 /// Build the clean base environment for a driver:
+/// station_env + agent_env, minus `scrubbed` and forbidden keys (`STILLFAIL_MESH_FRONT`,
+/// `MallocSpaceEfficient`, managed MCP secrets), then `keep_local`.
 pub fn clean_env(
   station_env : Array[(String, String)],
   agent_env : Array[(String, String)],
@@ -966,6 +1018,8 @@ pub fn clean_env(
   keep_local(merged)
 }
 
+// ---------------------------------------------------------------------------
+// Shared string / env / JSON helpers
 // ---------------------------------------------------------------------------
 
 pub fn env_get(env : Array[(String, String)], key : String) -> Option[String] {

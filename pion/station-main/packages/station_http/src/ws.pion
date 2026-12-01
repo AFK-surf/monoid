@@ -49,6 +49,7 @@ pub fn WsConnState::new(
 }
 
 /// Validate a raw HTTP/1.1 Upgrade request head and build the 101 Switching Protocols response
+/// using `pion-packages/websocket`.
 pub fn validate_ws_upgrade(
   raw_head : Bytes,
   selected_protocol : Option[String],
@@ -93,6 +94,7 @@ pub fn ws_close_code_for_error(err : websocket::WsError) -> Int {
 }
 
 /// Validate an RFC 6455 §7.4.1 wire close status code.
+/// Rejects < 1000, >= 5000, and reserved/non-wire codes (1004, 1005, 1006, 1015, 1016..2999).
 pub fn is_valid_ws_close_code(code : Int) -> Bool {
   (code >= 1000 && code <= 1003) ||
   (code >= 1007 && code <= 1014) ||

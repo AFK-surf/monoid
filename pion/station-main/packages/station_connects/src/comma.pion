@@ -1,4 +1,7 @@
 // Comma Tasks connector (`<server>/v1/connect`, origin-normalized URL, bearer
+// auth + instance id, explicit post-handle `commit_put` for at-least-once
+// `task.put`, `task.invite` validation, `task.status`, `task.leave`,
+// `task.hello`, `task.posted_file` verification, and `question` card support).
 
 import "base_codec"
 import "station_common"
@@ -30,8 +33,12 @@ pub let COMMA_INDEX_PAGE_BYTES : Int = 61440
 pub let COMMA_SOURCE : String = "stillfail"
 
 // ---------------------------------------------------------------------------
+// URL (origin-only, matching `new URL("/v1/connect", server)`), Auth & Helpers
+// ---------------------------------------------------------------------------
 
 /// Builds the Comma connector WebSocket URL, discarding any path/query/hash on
+/// `server` (matching `new URL("/v1/connect", server)`) and mapping `http://`
+/// to `ws://` and any other scheme to `wss://`.
 pub fn comma_connect_url(
   server : String,
   name : String,
@@ -123,6 +130,8 @@ fn pad6(n : Int64) -> String {
 }
 
 /// Deterministic thread_ts for a Comma Task address: SHA-256 first two big-endian
+/// u32 words formatted as `<u32_0>.<u32_1 % 1_000_000 padded 6>`, matching
+/// `station/src/comma/tasks.ts` `threadTsOf`.
 pub fn comma_thread_ts(task : String) -> String {
   let h = crypto::sha256_hex(task.to_bytes())
   let secs = hex_u32_be(h, 0)
@@ -144,6 +153,7 @@ fn cut_cps(s : String, max_cps : Int) -> String {
 }
 
 /// Converts a still.fail options card into Comma's `ConversationQuestion`
+/// (2 to 6 choices), matching `station/src/comma/surface.ts` `questionOf`.
 pub fn comma_question_of(
   card : base_codec::Json,
   prompt : String,
@@ -233,6 +243,8 @@ struct PostedEntry {
 }
 
 /// Returned by `handle_frame` for `task.put` BEFORE advancing `fetched` /
+/// `answered` or replying `{through}` (strict at-least-once semantics).
+/// Call `commit_put(transport, batch)` after handling `batch.events`.
 pub struct CommaPutBatch {
   pub req_id : String
   pub task : String
@@ -243,6 +255,8 @@ pub struct CommaPutBatch {
   pub dedupe_keys : Array[String]
 }
 
+// ---------------------------------------------------------------------------
+// Comma Connector (WS JSON-RPC state machine + task registry + file sync)
 // ---------------------------------------------------------------------------
 
 pub struct CommaPendingAsk {
@@ -494,6 +508,7 @@ pub fn comma_product_of(raw : String) -> Option[String] {
 }
 
 /// Infers `cft` vs `personal` from Salix's `connected` frame: prefers explicit `product`,
+/// falling back to `owner_user_id` for older Salix servers (non-empty string => personal, null => cft).
 pub fn comma_product_from_frame(j : base_codec::Json) -> Option[String] {
   match base_codec::json_get(j, "product") {
     Some(base_codec::Json::Str(s)) => {
@@ -697,6 +712,8 @@ fn comma_send_json(
 }
 
 /// Explicitly advances `fetched`/`answered` (`tasks.given`) and sends the
+/// `task.put` response `{through}` AFTER the caller has durably handled
+/// `batch.events` (strict at-least-once semantics).
 pub fn CommaConnector::commit_put(
   self : CommaConnector,
   transport : ConnectTransport,
@@ -948,6 +965,7 @@ pub fn CommaConnector::handle_frame(
           None => 0.to_int64()
         }
         // Align with `comma/surface.ts:812`: if task already exists and is not left,
+        // return it as-is without mutating its `answered` watermark.
         let tts = match self.tasks.get(task) {
           Some(existing) => {
             if existing.left {
@@ -1488,6 +1506,7 @@ pub fn CommaConnector::handle_frame(
 }
 
 /// Sends a `task.post` request frame over the active Comma socket (including
+/// optional `question` card via `comma_question_of`), returning the request id.
 pub fn CommaConnector::send_post(
   self : CommaConnector,
   transport : ConnectTransport,
@@ -1567,6 +1586,8 @@ pub fn CommaConnector::send_post(
   Ok(req_id)
 }
 
+// ---------------------------------------------------------------------------
+// Inbound Comma File Download (`task.file`, 1:1 `comma/surface.ts:977-998`)
 // ---------------------------------------------------------------------------
 
 pub struct CommaFileLoc {
@@ -1678,6 +1699,8 @@ pub fn comma_parse_post_seq(res : base_codec::Json) -> Result[Int64, String] {
 }
 
 // ---------------------------------------------------------------------------
+// Outbound RPC Ask Timeout Cancellation (`#8908`) & `task.read_file` Reply (`#9001`)
+// ---------------------------------------------------------------------------
 
 pub fn CommaConnector::register_ask(
   self : CommaConnector,
@@ -1701,6 +1724,7 @@ pub fn CommaConnector::register_ask(
 }
 
 /// Immediately cancels the timeout entry for `req_id` upon settlement (`#8908`),
+/// and releases any staged `posted_files` bound to that `task.post` request.
 pub fn CommaConnector::settle_ask(self : CommaConnector, req_id : String) -> Bool {
   match self.ask_post_keys.get(req_id) {
     Some(pk) => {
@@ -1718,6 +1742,7 @@ pub fn CommaConnector::settle_ask(self : CommaConnector, req_id : String) -> Boo
 }
 
 /// Cancels all in-flight ask timers immediately on socket close (`#8908`) and
+/// releases all staged `posted_files`.
 pub fn CommaConnector::close_asks(self : CommaConnector) -> Array[CommaPendingAsk] {
   let out : Array[CommaPendingAsk] = []
   let keys = self.pending_asks.keys()
@@ -1833,6 +1858,8 @@ pub fn CommaConnector::respond_error(
 }
 
 // ---------------------------------------------------------------------------
+// Cross-Station Comma Sync Retry State Machines (`#8886`)
+// ---------------------------------------------------------------------------
 
 pub fn comma_peer_change_retry_ms() -> Array[Int64] {
   [2000.to_int64(), 5000.to_int64(), 15000.to_int64()]
@@ -1853,6 +1880,8 @@ struct PeerChangeRetryEntry {
 }
 
 /// Coalesces local chat changes over `settle_ms` and retries failed `comma.changed`
+/// peer notifications or roster lookups with bounded backoff `[2s, 5s, 15s]`
+/// (1:1 with `station/src/comma/peer.ts` `peerChangeNotifier`, `#8886`).
 pub struct PeerChangeNotifier {
   pub settle_ms : Int64
   pub retry_ms : Array[Int64]
@@ -1956,6 +1985,9 @@ pub fn PeerChangeNotifier::close(self : PeerChangeNotifier) -> Unit {
 }
 
 /// Bounded exponential backoff retry for unread workspace peers in `CommaStats`
+/// (`5s` up to `60s`, max 6 attempts) + immediate `rebuild_if_unread` on reconnect,
+/// preserving pending usage refresh across 1-second chats-only fast builds
+/// (1:1 with `station/src/comma/stats.ts` & `workspace-index.ts`, `#8886`).
 pub struct CommaUnreadRetry {
   pub base_ms : Int64
   pub max_ms : Int64
@@ -2039,6 +2071,9 @@ pub fn CommaUnreadRetry::on_build_result_for(
     None
   } else {
     // A chats-only fast build succeeded, but an earlier full build left usage unread:
+    // keep `has_unread` and any armed usage retry timer intact (return `None` so callers
+    // do not re-arm an already-scheduled timer); if no timer is armed, arm a new one
+    // returning its relative delay.
     match self.next_retry_ms {
       Some(_) => None
       None => {
@@ -2090,6 +2125,9 @@ pub fn CommaUnreadRetry::close(self : CommaUnreadRetry) -> Unit {
   self.next_retry_ms = None
 }
 
+// ---------------------------------------------------------------------------
+// Comma Stats & Task Index Wire Protocol (`stats.index`, `task.index`, `chatRef`)
+// 1:1 with `station/src/comma/stats.ts`
 // ---------------------------------------------------------------------------
 
 pub struct CommaChatRef {
@@ -2347,6 +2385,7 @@ pub fn comma_task_wire(
 }
 
 /// Builds the next bounded `stats.index` or `task.index` page given `epoch`, `rev`,
+/// `pruned_floor`, `held`, and `rows` (ordered by `rev > since`).
 pub fn comma_build_next_index_page(
   epoch : String,
   rev : Int64,
@@ -2412,6 +2451,7 @@ pub fn comma_build_next_index_page(
 }
 
 /// Tracks quantized 30s owner activity buckets from local reads & workspace peers
+/// without re-gossiping peer data (1:1 with `station/src/comma/surface.ts` `OwnerActivity`).
 pub struct CommaOwnerActivity {
   local_by_viewer : Map[String, Int64]
   mut local_latest_at : Option[Int64]
@@ -2511,6 +2551,7 @@ pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]
 }
 
 /// Canonical `stats.index` row key matching `station/src/comma/stats.ts:104`:
+/// `[SOURCE, "usage", ...("@" + station), day, session, person, account, runtime, model].join("\0")`.
 pub fn comma_stats_row_key(
   station_id : Option[String],
   day : String,
@@ -2542,6 +2583,8 @@ pub fn comma_stats_row_key(
 }
 
 /// Validates an `outflowMessages` JSON response 1:1 with `station/src/comma/chats.ts:69-90`:
+/// requires array `messages`, non-negative integer `last`, boolean `more` when `messagesOnly`,
+/// and strictly monotonic `n > cursor && n <= last`.
 pub fn comma_validate_outflow_messages_page(
   got : base_codec::Json,
   cursor : Int64,
@@ -2641,6 +2684,8 @@ pub fn CommaIndexSyncState::new(method : String, epoch : String, rev : Int64, pr
 }
 
 /// Applies a fresh snapshot of `raw_rows`, assigning strictly monotonic `rev` values whenever a
+/// row is added, modified (even when total row count is unchanged), or removed (tombstone).
+/// Stores the resulting rev-ordered rows in `self.cached_rows` and clears `self.dirty`.
 pub fn CommaIndexSyncState::apply_snapshot(
   self : CommaIndexSyncState,
   raw_rows : Array[CommaIndexRow],

@@ -7,6 +7,11 @@ import "nodepath"
 import "station_common"
 
 /// Scans `<data>/remote/sessions/*` and `<room>/mirrors/*` on startup to adopt rooms & mirrors
+/// created before a station restart so `sweep` and `remote_budget` govern them.
+/// - When `latest_in_checked` truncates past `latest_limit`, preserves the room/mirror (`last_used_at = now_ms`,
+///   aligned with TS `Infinity`) rather than falling back to a stale directory mtime.
+/// - Cross-checks `self.jobs` for any active `remote_*` job whose `cwd` lies inside a room or mirror
+///   so live remote work is never evicted.
 pub fn RemoteManager::adopt_existing(
   self : RemoteManager,
   now_ms : Int64,
@@ -415,6 +420,14 @@ fn RemoteManager::ensure_adopted_mirror(
 }
 
 /// Unified handover reconciliation order (Pass 1 `task.json` & Pass 2 `meta.json`):
+/// 1. Live in-memory `self.jobs.get(lookup_jid)` (if up -> preserve; if terminal -> hold as fallback).
+/// 2. SQLite `jobs` via `lookup_job(lookup_jid)` for ALL states when not live (including `Prepared`/`Syncing`);
+///    SQLite terminal state takes precedence over `relaunch()`'s terminal `Failed` fallback and over exit files.
+/// 3. Exit file `<jobs_dir>/exit/<lookup_jid>` when still unresolved.
+/// 4. Zombie fallback (only when `!db_err`): `Running`/`Stopping` or (`Queued` with `job_id is Some(_)`) ->
+///    `Failed` with `job_id = Some(lookup_jid)` and `ended_at = Some(now_ms)`; `Queued` with `job_id is None`
+///    and `Prepared`/`Syncing` are preserved intact.
+/// Returns `(state, job_id, exit_code, ended_at, should_persist, became_terminal, db_err)`.
 fn RemoteManager::reconcile_adopted_task_state(
   self : RemoteManager,
   task_id : String,
@@ -474,6 +487,7 @@ fn RemoteManager::reconcile_adopted_task_state(
   }
 
   // Step 2: When not live, query SQLite `jobs` (even for `Prepared`/`Syncing` — Node `task.json`
+  // omits `state`/`job_id`, and SQLite terminal beats `relaunch()`'s fallback `Failed` & exit files).
   if !has_live_job {
     match lookup_job {
       Some(f) => {
@@ -496,6 +510,7 @@ fn RemoteManager::reconcile_adopted_task_state(
               jid_opt = Some(lookup_jid)
               self.job_to_task.set(lookup_jid, task_id)
               // R2-P1-2: Keep any in-memory `JobRecord` in `self.jobs` 100% in sync with SQLite
+              // so wire (`task.get`/`task.list`) and `on_task_changed` never serve or write back stale `Failed`.
               match self.jobs.get(lookup_jid) {
                 Some(j) => {
                   j.state = if jst == "exited" {
@@ -565,6 +580,7 @@ fn RemoteManager::reconcile_adopted_task_state(
   }
 
   // Step 4: Dead-zombie fallback (only when `!db_err`).
+  // Never infer `Exited` from `pushed`; preserve `Queued` when `job_id is None` (valid queued task).
   if !has_live_job && !resolved_terminal && !db_err {
     let is_zombie = match st {
       RemoteTaskState::Running | RemoteTaskState::Stopping => true
@@ -595,3 +611,5 @@ fn RemoteManager::reconcile_adopted_task_state(
 }
 
 /// Reloads persisted `<data>/remote/incoming/<task_id>/task.json` AND
+/// `<data>/remote/sessions/<room>/tasks/<key>/meta.json` records (both Node/MB and Pion formats)
+/// with symlink/`..` rejection, and reconciles them against adopted `self.jobs` and persisted logs.

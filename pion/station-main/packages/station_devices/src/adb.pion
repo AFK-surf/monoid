@@ -1,4 +1,12 @@
 // Complete `adb` subdomain (`station/src/adb/{activity,displays,door,servers,grants,title,send,link,tool}.ts`):
+// - `AdbActivity`: 24-byte ADB transport wire parser filtering station maintenance commands.
+// - `displays`: `display_of`, `density_of`, `surface_of`, `root_tasks_on`, `PhoneDisplays` lifecycle + idle eviction.
+// - `door`: `adb_failure_frame` (`FAIL<4-hex-len><msg>`), `gate_admit` process/job/workspace admission check.
+// - `servers`: per-grant isolated ADB server lifecycle + PID/port/start-time record & `reap` logic.
+// - `grants`: `PhoneGrants` authorization state machine (`hour`/`idle`/`eight`/`chat`, `ask`/`decide`/`sign`/`revoke`/
+//   `release`/`used`/`linked`, signed revokes, expiration & idle timeout).
+// - `send` / `link` / `title` / `tool`: `stage_upload_name`, `parse_fetch_line`, `AdbShares`, `phone_reached`,
+//   `phone_displayed`, `adb_devices_listed`.
 
 import "base_codec"
 import "station_common"

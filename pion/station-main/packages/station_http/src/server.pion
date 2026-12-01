@@ -1,4 +1,6 @@
 // Asynchronous HTTP/1.1 + SSE + WebSocket server over `builders_core::ShellMux` and `SerialOutbox`.
+// Zero RC cycles: `ShellMux.pending` holds only integer `MuxToken::Tagged` values,
+// `HttpConn` holds only data (no server/mux references or closures), and callbacks are passed per step.
 
 import "base_codec"
 import "builders_core"
@@ -14,6 +16,7 @@ let HTTP_TOK_CLOSE : Int = 2006
 let HTTP_TOK_LISTEN_CLOSE : Int = 2007
 
 /// Callbacks supplied to `HttpServer::step` / `HttpServer::handle_done`.
+/// Passed per tick rather than stored on connections so Pion RC can never form cycles.
 pub struct ServerCallbacks {
   pub on_accept : (Int, String) -> Bool
   pub on_request : (HttpRequest) -> HandlerAction
@@ -245,6 +248,10 @@ pub fn HttpServer::is_listen_pending(self : HttpServer) -> Bool {
   self.listen_pending
 }
 
+pub fn HttpServer::is_closing(self : HttpServer) -> Bool {
+  self.closing
+}
+
 pub fn HttpServer::port(self : HttpServer) -> Int {
   self.listen_port
 }
@@ -307,6 +314,7 @@ fn HttpServer::enqueue_pending_close(self : HttpServer, conn_id : Int) -> Unit {
 }
 
 /// Start listening on a local `ListenSource` (loopback 127.0.0.1, inherited fd, or Unix socket).
+/// Rejects concurrent/duplicate calls while a listen request is already in-flight or active.
 pub fn HttpServer::listen(self : HttpServer, source : ListenSource) -> Unit {
   if self.listening || self.listen_pending || self.closing {
     return ()
@@ -473,6 +481,7 @@ fn HttpServer::close_conn_silent(self : HttpServer, conn_id : Int) -> Unit {
 }
 
 /// Send `listen.close` to release the shell listener handle before clearing `listen_id`.
+/// Note: waking an in-flight `tcp.accept` on `listen.close` is handled at the `client/shell` root layer.
 fn HttpServer::close_listener_handle(self : HttpServer) -> Unit {
   self.listening = false
   self.accept_retry_at_ms = 0L
@@ -515,6 +524,7 @@ pub fn HttpServer::close_with_callbacks(self : HttpServer, callbacks : ServerCal
 }
 
 /// Sweep idle HTTP keep-alive connections past `limits.idle_timeout_ms`
+/// and WebSocket connections stuck in `WsClosing` past their close-handshake deadline.
 // timer: idle keep-alive connection timeout and WS closing handshake timeout cleanup
 pub fn HttpServer::sweep_idle(
   self : HttpServer,
@@ -561,6 +571,17 @@ pub fn HttpServer::sweep_idle(
     wi = wi + 1
   }
   expired_http.length() + expired_ws.length()
+}
+
+fn has_header_named(headers : Array[http1::Header], name : String) -> Bool {
+  let mut i = 0
+  while i < headers.length() {
+    if ascii_eq_ci(headers[i].name, name) {
+      return true
+    }
+    i = i + 1
+  }
+  false
 }
 
 fn is_nonneg_decimal_ascii(s : String) -> Bool {
@@ -866,6 +887,7 @@ pub fn HttpServer::is_deferred_open(self : HttpServer, conn_id : Int) -> Bool {
 }
 
 /// Close and release a connection currently in `ConnMode::Deferred` (e.g. when `peer_eof`
+/// causes a deferred handler to abandon its reply so the socket never leaks in `self.conns`).
 pub fn HttpServer::cancel_deferred(
   self : HttpServer,
   conn_id : Int,
@@ -881,6 +903,8 @@ pub fn HttpServer::cancel_deferred(
 }
 
 /// Complete a previously deferred request (`HandlerAction::Defer`) with `Respond`, `StartChunked`, or `UpgradeSse`,
+/// immediately resuming any buffered pipelined HTTP requests in `rx_buf`.
+/// Must be called after `on_request` has returned `HandlerAction::Defer` (not re-entrantly inside `on_request`).
 pub fn HttpServer::respond_with_callbacks(
   self : HttpServer,
   conn_id : Int,
@@ -1335,6 +1359,7 @@ fn HttpServer::process_rx(
     }
   }
   // Fair step budget: if buffered pipelined bytes remain after 16 steps, schedule continuation on next tick
+  // instead of rejecting legitimate pipelined bursts or stalling on already-buffered bodies.
   if steps == 16 && !conn.closed && conn.rx_buf.length() > 0 {
     match conn.mode {
       ConnMode::ReadingHead
@@ -1348,6 +1373,7 @@ fn HttpServer::process_rx(
 }
 
 /// Send a streaming chunk on a connection in `WritingChunked` mode.
+/// Uses HTTP/1.1 chunked framing when `use_chunked` is true, or raw bytes for HTTP/1.0 close-delimited streams.
 pub fn HttpServer::send_chunk(self : HttpServer, conn_id : Int, data : Bytes) -> Bool {
   if data.length() == 0 {
     return true
@@ -1373,6 +1399,7 @@ pub fn HttpServer::send_chunk(self : HttpServer, conn_id : Int, data : Bytes) ->
 }
 
 /// Finish a streaming chunked (or HTTP/1.0 close-delimited) response and immediately resume any
+/// pipelined HTTP requests buffered in `rx_buf`.
 pub fn HttpServer::finish_chunked_with_callbacks(
   self : HttpServer,
   conn_id : Int,
@@ -1480,6 +1507,8 @@ pub fn HttpServer::sse_ping(self : HttpServer, conn_id : Int) -> Bool {
 }
 
 /// Close an active SSE connection cleanly by writing the terminating `0\r\n\r\n` chunk (HTTP/1.1)
+/// or closing the stream (HTTP/1.0). Returns `true` if queued cleanly, `false` if not SSE or backpressure-failed.
+/// `on_sse_close` is guaranteed to fire exactly once when the connection finishes closing.
 pub fn HttpServer::sse_close(self : HttpServer, conn_id : Int) -> Bool {
   let conn = match self.conns.get(conn_id) {
     Some(c) => c
@@ -1548,7 +1577,36 @@ pub fn HttpServer::ws_send_binary(self : HttpServer, conn_id : Int, data : Bytes
   }
 }
 
+/// Send a WebSocket ping frame (payload <= 125 bytes) on an upgraded connection.
+pub fn HttpServer::ws_send_ping(
+  self : HttpServer,
+  conn_id : Int,
+  payload : Bytes,
+) -> Result[Bool, String] {
+  let frame = match encode_ws_ping(payload) {
+    Ok(b) => b
+    Err(e) => return Err(e)
+  }
+  let conn = match self.conns.get(conn_id) {
+    Some(c) => c
+    None => return Ok(false)
+  }
+  match conn.mode {
+    ConnMode::WebSocket(_) => {
+      if !self.enqueue_write(conn, frame) {
+        conn.mode = ConnMode::Closing
+        conn.close_after_flush = true
+        self.enqueue_pending_close(conn_id)
+        return Ok(false)
+      }
+      Ok(true)
+    }
+    _ => Ok(false)
+  }
+}
+
 /// Initiate RFC 6455 closing handshake: validates code/reason, rejects further `ws_send_*`,
+/// flushes the Close frame, and waits up to 5s for the peer's Close reply before closing TCP.
 pub fn HttpServer::ws_close(
   self : HttpServer,
   conn_id : Int,
@@ -1862,6 +1920,9 @@ fn min_wake_opt(cur : Option[Int64], cand : Int64) -> Option[Int64] {
 }
 
 /// Earliest remaining wait duration (in ms, >= 0) until `HttpServer::tick` needs to run.
+/// Shared-mux callers should bound `mux.step(wait_ms, ...)` with this value so pipelined RX
+/// continuations, transient `tcp.accept` backoff retries, idle keep-alive timeouts, and
+/// `WsClosing` 5s deadlines fire promptly.
 pub fn HttpServer::next_wake_ms(self : HttpServer) -> Option[Int64] {
   if self.pending_rx_conns.length() > 0 || self.pending_close_conns.length() > 0 {
     return Some(0L)
@@ -1899,6 +1960,8 @@ pub fn HttpServer::next_wake_ms(self : HttpServer) -> Option[Int64] {
 }
 
 /// Drive all non-I/O server house-keeping in one call for shared-mux event loops:
+/// drains `pending_rx_conns` and `pending_close_conns`, fires due `tcp.accept` backoff retries,
+/// and sweeps idle keep-alive / `WsClosing` 5s timeouts.
 pub fn HttpServer::tick(self : HttpServer, callbacks : ServerCallbacks) -> Bool {
   let mut progressed = self.drain_pending_rx(callbacks)
   if self.drain_pending_closes(callbacks) {
@@ -1922,6 +1985,10 @@ pub fn HttpServer::tick(self : HttpServer, callbacks : ServerCallbacks) -> Bool 
 }
 
 /// Run one event-loop tick on the underlying `ShellMux`, dispatching HTTP/SSE/WS events,
+/// draining pipelined RX continuations, firing transient `tcp.accept` backoff retries,
+/// and sweeping idle keep-alive / WS closing-handshake timeouts.
+/// Note: `step` is intended for dedicated-mux callers; shared-mux event loops should use `next_wake_ms` + `tick`.
+/// Caller contract: `wait_ms` MUST be `<= self.limits.idle_timeout_ms` so idle sweeps run on time.
 pub fn HttpServer::step(
   self : HttpServer,
   wait_ms : Int64,

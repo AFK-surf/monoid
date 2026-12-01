@@ -1,4 +1,11 @@
 // Complete `terminals` subdomain (`station/src/terminals/{terminals,link}.ts`):
+// - Bounded terminal session registry (max 16 active, workspace-isolated).
+// - Exclusive typing view with `control` / `taken` takeover and read-only watcher enforcement.
+// - Binary client frame protocol (`kind(1B) + len(4B BE) + payload`, max 64 KiB inbound).
+// - Runner wire NDJSON codec (`attach`/`ack`/`write`/`resize`/`screen`/`signal`/`done`/`leave`)
+//   with contiguous `out` chunk coalescing and `past_screen` offset slicing.
+// - Shell live cwd detection (`OSC 7` file://host/path + ConPTY `OSC 9;9;path`) with split-chunk tail.
+// - Injectable PTY/runner output & idle-cleanup state machine decoupled from `station_sys`.
 
 import "base_codec"
 import "station_common"

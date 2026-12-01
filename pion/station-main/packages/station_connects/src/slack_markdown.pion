@@ -1,4 +1,14 @@
 // Markdown -> Slack Block Kit blocks (1:1 with `station/src/slack/markdown.ts`).
+//
+// Preserves Slack's native `{ type: "markdown", text }` for ordinary content
+// (headings, tables, quotes, code blocks, simple lists) while:
+// 1. Emitting native `rich_text` blocks with explicit `indent` and `offset` for
+//    ordered list groups that Slack's markdown block resets to `1.` (nested
+//    lists, loose blank lines between ordered items, mixed styles, or non-1
+//    starting numbers).
+// 2. Inserting a zero-width boundary inside `markdown` blocks where `*`/`**`/`***`
+//    touches an inline code span on the inside and a non-ASCII character on the
+//    outside, avoiding Slack's flanking bug that leaks literal asterisks.
 
 import "base_codec"
 import "station_common"

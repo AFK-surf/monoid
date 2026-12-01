@@ -1,4 +1,14 @@
 // Complete `logins` subdomain (`station/src/logins/{run,relay,pages,index,tool}.ts`):
+// - `LoginRun` state machine backed by pure-Pion `VtTerminal` (1000x40, OSC 10/11 replies,
+//   DSR 6n replies, auto-Enter on `asks_enter`, secret-prompt echo guard, URL/device-code
+//   extraction, stall & timeout handling).
+// - Loopback callback relay validation (`check_callback`, `state_of_callback`, hop-header filter,
+//   address preference order `::1` vs `127.0.0.1`).
+// - `LoginPages` tab tracking with cross-workspace isolation guard.
+// - `LoginsManager` lifecycle (dedup by command, history cap 50, ended cap 20, `again`, `to_code`,
+//   read-only `limited` projection, `slack_page`).
+// - MCP `login` tool masking (`screen_for` hiding URLs -> `<link>` and code -> `<code>`),
+//   validation, `told` response formatting, and notices.
 
 import "base_codec"
 import "station_common"
@@ -400,6 +410,8 @@ fn LoginRun::re_read(self : LoginRun) -> Unit {
 }
 
 /// Called when PTY output has been quiet for `LOGIN_QUIET_MS`.
+/// `echo_probe`: optional OS-level tty echo check (`Some(true/false)`); falls back to `!secret_asked(line)`.
+/// Returns `true` if auto-Enter was pressed (caller should wait for next quiet).
 pub fn LoginRun::on_settled(self : LoginRun, echo_probe : Option[Bool]) -> Bool {
   if !self.active() {
     return false
@@ -802,6 +814,7 @@ fn starter_scope_matches(a : LoginStarter, b : LoginStarter) -> Bool {
 }
 
 /// Start a login using pre-tokenized argv words (preserving exact argument boundaries),
+/// deduplicating strictly within the same `(workspace, chat)` scope.
 pub fn LoginsManager::start_words(
   self : LoginsManager,
   raw_words : Array[String],
@@ -870,6 +883,8 @@ pub fn LoginsManager::start(
 }
 
 /// Start an isolated login run that NEVER deduplicates across profiles/workspaces by command words.
+/// Each call allocates a fresh unique `login_id` so concurrent logins for two profiles of the same
+/// runtime never collide or overwrite each other's process entry.
 pub fn LoginsManager::start_isolated(
   self : LoginsManager,
   command_line : String,
@@ -1404,6 +1419,7 @@ struct LogicalLine {
 }
 
 /// Render screen for the agent: unwraps wrapped lines & URL continuations, hides URLs/codes,
+/// marks cursor line with `▏`, collapses consecutive blanks, keeps last 30 lines.
 pub fn screen_for_agent(screen : LoginScreen, code : Option[String]) -> String {
   let wrapped : Array[LogicalLine] = []
   let mut y = 0

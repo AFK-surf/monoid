@@ -1,4 +1,6 @@
 // Admin API gateway orchestrating `station_http::Router`, `OLDEST_CORE` gating, read-only &
+// cross-workspace isolation, `Idempotency-Key` replay/handover, `POST /batch`, and `runtime_compatible`
+// (`station/src/api/admin.ts`).
 
 import "base_codec"
 import "crypto"
@@ -543,6 +545,7 @@ fn AdminApi::handle_batch(self : AdminApi, r : ApiRequest) -> station_http::Http
 }
 
 /// Export all successful `POST /threads/:id/messages` idempotency slots with identity thread IDs
+/// (no caller-supplied `thread_map` row limit).
 pub fn AdminApi::kept_sends_identity(self : AdminApi) -> Array[KeptSend] {
   let out : Array[KeptSend] = []
   let mut i = 0
@@ -574,6 +577,7 @@ pub fn AdminApi::kept_sends_identity(self : AdminApi) -> Array[KeptSend] {
 }
 
 /// Import handed-over `KeptSend` records into this station's idempotency cache (`keepSends`).
+/// Overwrites any prior non-2xx refusal slot in place; never overwrites an existing 2xx slot.
 pub fn AdminApi::keep_sends(self : AdminApi, sends : Array[KeptSend], ws_override : Option[String]) -> Unit {
   let mut i = 0
   while i < sends.length() {

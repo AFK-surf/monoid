@@ -100,6 +100,9 @@ fn evaluate_proxy_stream_kick(
             match rig_opt {
               None => return Some(ProxyStreamKick::StreamOnly(3, "the rig is starting"))
               Some(rig) => {
+                if rig.grants.held() {
+                  return Some(ProxyStreamKick::StreamOnly(3, "the rig is stopping"))
+                }
                 if !rig.devices_enabled {
                   return Some(ProxyStreamKick::StreamOnly(3, "rig device requires owner approval"))
                 }
@@ -144,6 +147,8 @@ struct ProxyIo {
   stream_conn_id : (Int64) -> Int64
   close_mesh_conn : (Int64, Bool, Int, String) -> Unit
   random_bytes : (Int) -> Result[Bytes, String]
+  resolve_host : (String, Bool) -> station_sys::TunnelResolveResult
+  resolve_host_async : (Int64, String, Bool) -> Bool
   log : (String) -> Unit
 }
 
@@ -159,6 +164,12 @@ fn ProxyIo::from_daemon(ctx : DaemonCtx) -> ProxyIo {
     stream_conn_id: fn(sid : Int64) -> Int64 { ctx.stream_conn_id(sid) },
     close_mesh_conn: fn(cid : Int64, is_f : Bool, code : Int, r : String) -> Unit { ctx.close_mesh_conn(cid, is_f, code, r) },
     random_bytes: fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) },
+    resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+      station_sys::resolve_host_for_tunnel(host, reject_lo)
+    },
+    resolve_host_async: fn(ev_id : Int64, host : String, reject_lo : Bool) -> Bool {
+      station_sys::resolve_host_for_tunnel_async(ev_id, host, reject_lo)
+    },
     log: fn(s : String) -> Unit { ctx.log(s) },
   }
 }
@@ -308,10 +319,12 @@ fn proxy_io_close_local(io : ProxyIo, proxy_by_sock : Map[Int64, Int64], pstream
 struct RigPeerHttpProxy {
   proxy_streams : Map[Int64, ProxyStreamState]
   proxy_by_sock : Map[Int64, Int64]
+  dns_streams : Map[Int64, Int64]
+  mut next_dns_ev_id : Int64
 }
 
 fn RigPeerHttpProxy::new() -> RigPeerHttpProxy {
-  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new() }
+  RigPeerHttpProxy::{ proxy_streams: Map::new(), proxy_by_sock: Map::new(), dns_streams: Map::new(), next_dns_ev_id: 200000L }
 }
 
 fn rig_proxy_send_refusal_io(io : ProxyIo, sid : Int64, status : Int, text : String) -> Unit {
@@ -723,7 +736,7 @@ fn RigPeerHttpProxy::on_data_with_io(
           Ok(())
         }
         Ok(station_mesh::PeerHttpAction::DeviceTunnel(ws, session, dev_id, is_probe)) => {
-          rig_handle_device_tunnel(io, rig, own_ports, pstream, ws, session, dev_id, is_probe, carry)
+          rig_handle_device_tunnel(self, io, rig, own_ports, pstream, ws, session, dev_id, is_probe, carry)
           Ok(())
         }
       }

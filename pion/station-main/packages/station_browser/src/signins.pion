@@ -1,4 +1,5 @@
 // Browser sign-ins (cookies + passkeys vault format) and sign-in form autofill
+// state machine (`station/src/browser/signins.ts`, `signin-form.ts`, `passkeys.ts` helpers).
 
 import "base_codec"
 import "station_common"
@@ -39,6 +40,8 @@ pub fn site_passkeys(all : Array[Passkey], sites : Array[String]) -> Array[Passk
 }
 
 // ============================================================================
+// Sign-in & secret_save(kind="browser") Gate Validation
+// ============================================================================
 
 /// Validate a `sign_in` site argument: must normalize to a non-empty host that is not a public suffix.
 pub fn validate_signin_site(raw_site : String) -> Result[String, String] {
@@ -52,6 +55,8 @@ pub fn validate_signin_site(raw_site : String) -> Result[String, String] {
   Ok(h)
 }
 
+// ============================================================================
+// Sign-in Form Driver (`station/src/browser/signin-form.ts`)
 // ============================================================================
 
 pub enum FormField {
@@ -81,6 +86,8 @@ pub enum Driven {
 }
 
 /// Injectable sign-in form driver port (Chrome `TabForm` or Farview `FarviewForm`).
+/// `type_field(kind, value, expected_origin)` must atomically verify `location.origin === expected_origin`
+/// before inserting credentials (aligns `signin-form.ts::atomicTypeScript`).
 pub struct SignInFormPort {
   pub get_url : () -> String
   pub on_site : (String) -> Bool

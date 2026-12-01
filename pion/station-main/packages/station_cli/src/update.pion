@@ -1,4 +1,6 @@
 // `update` subcommand: feed fetch + Ed25519 verification, delta download/apply,
+// `--apply-delta`, and `--replace-*`.
+// 1:1 with `station/src/updates/{command,release,replace}.ts`.
 
 import "base_codec"
 import "station_common"
@@ -411,6 +413,7 @@ pub fn plan_update(
 }
 
 /// Download and verify an archive or delta to `to_path` (checks `content-length`, exact size,
+/// and sha256; retries 502/503/504 and transient network/timeout errors with 1s/2s/4s backoff).
 fn download_verified(
   url : String,
   expected_sha : String,
@@ -483,6 +486,7 @@ fn download_verified(
 }
 
 /// Try to apply `plan.delta` if present; returns extra env vars (`STILLFAIL_ARCHIVE`, `STILLFAIL_RELEASE_SHA256`)
+/// or empty array on any failure (cleaning up the entire exclusive temp directory so installer falls back cleanly).
 pub fn take_delta(plan : UpdatePlan, app : String, ports : CliPorts) -> Array[(String, String)] {
   let d = match plan.delta {
     Some(ds) => ds
@@ -558,6 +562,7 @@ pub fn validate_bundle(fs : station_ops::OpsFs, dir : String, sep : String = "/"
 }
 
 /// Stage a validated bundle or overlay directory (`prepareReplace` in `station/src/updates/replace.ts`).
+/// Cleans up `stage` (and any `scratch` extraction dir) on failure so callers never receive a half-baked stage.
 pub fn prepare_replace(
   app : String,
   data : String,
@@ -982,6 +987,7 @@ pub fn replace_status_text(
 }
 
 /// Dispatch `--replace-*` subcommands in exact TS order:
+/// `--replace-prepare`, `--replace-wait`, `--replace-status`, `--replace-reconcile-revert`.
 fn run_replace_subcommand(
   args : Array[String],
   data : String,
@@ -1090,6 +1096,8 @@ fn has_replace_flag(args : Array[String]) -> Bool {
 }
 
 /// `stillfail-station update [--beta|--stable] --app DIR [--data DIR] [--json]`
+/// `stillfail-station update --apply-delta --app DIR --delta FILE --out FILE`
+/// `stillfail-station update --replace-...`
 pub fn run_update_command(
   args : Array[String],
   data : String,
@@ -1178,6 +1186,7 @@ pub fn run_update_command(
   }
   let handed = take_delta(plan, app, ports)
   // Merge plan.env with handed: override matching keys IN PLACE (matching JS `{ ...plan.env, ...handed }`),
+  // then append any new keys from `handed`.
   let merged_env : Array[(String, String)] = []
   let handed_map : Map[String, String] = Map::new()
   for hi in 0..<handed.length() { handed_map.set(handed[hi].0, handed[hi].1) }

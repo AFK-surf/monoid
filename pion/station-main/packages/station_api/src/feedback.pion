@@ -1,4 +1,6 @@
 // Bug reports and failure notice reporting (`station/src/feedback/{module,notice}.ts`).
+// HARD REDLINE: Official team replies on bug reports are NEVER automatically delivered to agents!
+// People read team replies in the app; stations only notify sessions when a reported bug is fixed & released.
 
 import "base_codec"
 import "crypto"
@@ -35,6 +37,7 @@ pub fn scrub_home_path(text : String, home : String) -> String {
 }
 
 /// Filter log tail lines matching any of `names` or runtime warnings/errors, scrubbing home paths
+/// and bounding output to `FEEDBACK_LOG_LINES` lines and `FEEDBACK_LOG_MOST_BYTES` bytes.
 pub fn filter_feedback_logs(
   text : String,
   names : Array[String],

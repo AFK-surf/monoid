@@ -728,7 +728,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     rig_meet_tracker: RigMeetTracker::new(),
     rig_reqs: rig_reqs,
     rig_req_cards: rig_req_cards,
-    adb: AdbPhoneRuntime::new(),
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -736,11 +735,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       ctx.self_pid,
     ),
   }
-  dsb.defer_capture = Some(mcp_defer_capture)
-  dsb.list_phones = Some(fn(ws : String, sess : String) -> Array[base_codec::Json] {
-    adb_list_phone_entries(st_made, ctx.station_key.id, ws, sess)
-  })
-  st_made.core.agents.wired_extra_tool_names = dsb.honest_wired_tool_names()
   st_made.core.api.hooks.on_session_retry = Some(fn(key : String, tid : Int64, seq : Int64) -> Result[Unit, station_api::ApiError] {
     st_made.sessions_host.retry_session(ctx, st_made, key, tid, seq)
   })
@@ -1042,7 +1036,6 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
           rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
           match st.core.store.require_open() { Ok(sdb) => ensure_rig_requests_schema(sdb.db); Err(_) => () }
-          ensure_adb_requests_schema(st.core.store)
           // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
           st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {

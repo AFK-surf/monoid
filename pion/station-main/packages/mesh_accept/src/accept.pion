@@ -1,4 +1,6 @@
 // Program-agnostic connection acceptor, ALPN router, connection lifecycle manager,
+// plus zero-payload storm detection and superseded-connection tracking.
+// Zero station business imports, zero product names, zero RC cycles.
 
 import "mesh_wire"
 import "mesh_door"
@@ -40,6 +42,8 @@ struct ActiveConn {
 }
 
 /// Pure connection accept & ALPN dispatch manager (mirrors `station/src/mesh/accept.ts`).
+/// Tracks active connections by ID, records relay reach timestamps, closes finished connections
+/// with code 0 + `closing_reason` unless the handler already closed them with its own refusal.
 pub struct AcceptLoop {
   pub config : AcceptConfig
   mut routes : Map[String, String]
@@ -114,6 +118,7 @@ pub fn AcceptLoop::on_accepted(self : AcceptLoop, meta : ConnMeta) -> AcceptActi
 }
 
 /// Record that the connection's handler already closed it with an explicit refusal code/reason,
+/// so `on_served` does not overwrite that close with code 0.
 pub fn AcceptLoop::mark_handler_closed(self : AcceptLoop, conn_id : Int64) -> Unit {
   match self.active.get(conn_id) {
     Some(ac) => ac.handler_closed = true
@@ -122,6 +127,7 @@ pub fn AcceptLoop::mark_handler_closed(self : AcceptLoop, conn_id : Int64) -> Un
 }
 
 /// Complete serving `conn_id`: removes it from `active` and returns a `CloseDirective` with
+/// code 0 + `closing_reason` unless the handler already closed it.
 pub fn AcceptLoop::on_served(self : AcceptLoop, conn_id : Int64) -> Option[CloseDirective] {
   match self.active.get(conn_id) {
     None => None

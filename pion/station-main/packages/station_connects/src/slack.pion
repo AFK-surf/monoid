@@ -1,4 +1,7 @@
 // Slack Socket Mode & Web API connector (`apps.connections.open`, explicit
+// post-handle `envelope_id` ACK, `hello`/`disconnect`/`events_api`/
+// `interactive`/`slash_commands`, `rich_text` & `table` extraction, markdown
+// blocks, 3-step external upload + `sharedTs`, and resumable 429 retries).
 
 import "base_codec"
 import "station_common"
@@ -8,6 +11,8 @@ pub let SLACK_PING_MS : Int64 = 5000.to_int64()
 pub let SLACK_STALE_MS : Int64 = 20000.to_int64()
 pub let SLACK_POST_SPLIT_LIMIT : Int = 3500
 
+// ---------------------------------------------------------------------------
+// Token Validation & Web API Request Builders
 // ---------------------------------------------------------------------------
 
 pub fn validate_slack_tokens(app_token : String, bot_token : String) -> Result[Unit, String] {
@@ -162,6 +167,7 @@ pub fn parse_slack_api_response(method : String, resp : HttpResponse) -> SlackAp
 }
 
 /// Extracts `shares.{public,private}[channel][0].ts` from a Slack file object,
+/// matching `station/src/slack/surface.ts` `sharedTs`.
 pub fn slack_file_shared_ts(file_obj : base_codec::Json, channel : String) -> Option[String] {
   let shares = match base_codec::json_get(file_obj, "shares") {
     Some(s) => s
@@ -189,6 +195,8 @@ pub fn slack_file_shared_ts(file_obj : base_codec::Json, channel : String) -> Op
   None
 }
 
+// ---------------------------------------------------------------------------
+// Socket Mode Envelope Codec (`hello`, `disconnect`, `events_api`, `interactive`)
 // ---------------------------------------------------------------------------
 
 pub enum SlackEnvelopeKind {
@@ -242,6 +250,8 @@ pub fn encode_slack_ack(envelope_id : String, payload : Option[base_codec::Json]
   base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
+// ---------------------------------------------------------------------------
+// Slack Rich Text & Table Block Extraction (`messageText` 1:1 with TS)
 // ---------------------------------------------------------------------------
 
 fn slack_rich_text(el : base_codec::Json) -> String {
@@ -384,6 +394,7 @@ fn slack_table_text(block : base_codec::Json) -> String {
 }
 
 /// Extracts message text plus any `table` blocks in `blocks` or
+/// `attachments[].blocks`, matching `station/src/slack/surface.ts` `messageText`.
 pub fn slack_message_text(m : base_codec::Json) -> String {
   let parts : Array[String] = []
   let base_txt = json_str_or(m, "text")
@@ -432,6 +443,8 @@ pub fn slack_message_text(m : base_codec::Json) -> String {
   sb.to_string()
 }
 
+// ---------------------------------------------------------------------------
+// Slack Event Parsing (`toEvent`, `files`, mention & `thread_ts`)
 // ---------------------------------------------------------------------------
 
 fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
@@ -509,6 +522,7 @@ fn is_own_slack_event(e : base_codec::Json, bot_user_id : String, bot_id : Strin
 }
 
 /// Converts a Slack Events API `event` object into a `ChatEvent`, matching
+/// `station/src/slack/surface.ts` `toEvent`.
 pub fn slack_to_event(
   event : base_codec::Json,
   bot_user_id : String,
@@ -616,6 +630,8 @@ pub fn slack_to_event(
 }
 
 // ---------------------------------------------------------------------------
+// Slack Socket Mode Connector (at-least-once explicit ACK + resumable post)
+// ---------------------------------------------------------------------------
 
 pub struct SlackConnector {
   pub base_url : String
@@ -676,6 +692,9 @@ pub fn SlackConnector::new(
 }
 
 /// Explicitly sends a Socket Mode ACK for `envelope_id` (optionally with
+/// `payload`, e.g. `{"options": [...]}` for `block_suggestion` or validation
+/// errors for `view_submission`) AFTER the caller finishes handling the event,
+/// and records its dedupe key only upon confirmation.
 pub fn SlackConnector::ack(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -785,6 +804,7 @@ pub enum SlackStep {
 }
 
 /// Decodes a single incoming WebSocket frame WITHOUT prematurely ACKing it
+/// (strict at-least-once semantics: caller ACKs via `ack()` after handling).
 pub fn SlackConnector::handle_frame(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -841,6 +861,8 @@ pub fn SlackConnector::handle_frame(
                 ChatEvent::OwnNotice(m) => "slack:own:" + m.channel + "/" + m.thread_ts + "#" + m.ts
                 ChatEvent::Changed(ch, tts, ts, _) => {
                   // Distinct edits to the same message share `(ch, tts, ts)`: key on the edit
+                  // event's own unique id (`payload.event_id` -> `inner.event_ts` -> `inner.message.edited.ts`).
+                  // If none is present, skip transport dedupe and let SQLite `cur_text == new_text` dedupe.
                   let ev_id = json_str_or(payload, "event_id")
                   let ev_ts = json_str_or(inner, "event_ts")
                   let edited_ts = match base_codec::json_get(inner, "message") {
@@ -928,6 +950,7 @@ pub fn SlackConnector::handle_frame(
 }
 
 /// Tracks resumable multi-part post progress so a 429 retry never re-sends
+/// already-posted message parts or re-uploads already-uploaded files.
 pub struct SlackPostProgress {
   pub mut uploaded : Array[(String, String)]
   pub mut uploaded_count : Int
@@ -951,6 +974,9 @@ pub enum SlackPostOutcome {
 }
 
 /// Resumable post step: uploads remaining files, sends remaining markdown-block
+/// parts (`blocks: [{"type":"markdown","text":...}]`), completes upload and
+/// resolves `sharedTs` from `files[0].shares` / `files.info`. On 429, records
+/// throttle backoff and returns `RateLimited(wait_ms)` with `progress` intact.
 fn slack_card_blocks(card : base_codec::Json, thread : ThreadRef) -> Array[base_codec::Json] {
   let blocks : Array[base_codec::Json] = []
   let ctype = json_str_or(card, "type")
@@ -1181,6 +1207,8 @@ pub fn SlackConnector::post_message(
 }
 
 // ---------------------------------------------------------------------------
+// Inbound Slack File Download (`station/src/slack/web.ts:117-137`)
+// ---------------------------------------------------------------------------
 
 fn slack_parse_url_origin(raw : String) -> Option[(String, String, String)] {
   let u = station_common::trim_ascii(raw)
@@ -1325,6 +1353,9 @@ pub fn SlackConnector::call_api(
   }
 }
 
+// ---------------------------------------------------------------------------
+// Slack Interactive Cards (`block_actions`, `/sf`, `chat.update`, `cardEnded`, `edit`)
+// 1:1 with `station/src/slack/cards.ts` & `surface.ts`
 // ---------------------------------------------------------------------------
 
 fn slack_escape_mrkdwn(s : String) -> String {
@@ -1479,6 +1510,9 @@ pub fn SlackConnector::close_card(
 }
 
 /// Updates or clears the thread's stands indicator (`sayStands` parity):
+/// - `kind_opt == None`: deletes the previous stands message (if any).
+/// - `kind_opt == Some(kind)`: updates the existing stands message via `chat.update` in place,
+///   or posts a new one once and records its `ts` (bounded to 500 threads).
 pub fn SlackConnector::update_stands_at(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -1552,6 +1586,7 @@ pub fn SlackConnector::update_stands_at(
 }
 
 /// Resolves a Slack user's `(name, email)` via `users.info` with a bounded 500-entry FIFO cache
+/// and strict 5s timeout (P1-3, P1-5, P2).
 pub fn SlackConnector::lookup_person(
   self : SlackConnector,
   transport : ConnectTransport,
@@ -1621,6 +1656,7 @@ pub fn SlackConnector::lookup_user_name(
 }
 
 /// Resolves a Slack channel's name via `conversations.info` with a bounded 500-entry FIFO cache
+/// and strict 5s timeout.
 pub fn SlackConnector::lookup_channel_name(
   self : SlackConnector,
   transport : ConnectTransport,

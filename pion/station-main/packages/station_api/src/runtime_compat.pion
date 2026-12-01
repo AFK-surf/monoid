@@ -1,4 +1,6 @@
 // Runtime compatibility projection for older cores (`station/src/api/runtime-compat.ts`).
+// Never rewrites user messages, tool inputs/results, files, previews, or module payloads;
+// projects closed-enum runtime metadata only.
 
 import "base_codec"
 import "station_common"
@@ -291,6 +293,7 @@ fn filter_profiles_or_logins(
 }
 
 /// Filter an overview JSON object for older clients (filtering unsupported runtime profiles, logins,
+/// connects, disabledRuntimes, contextCaps.runtimes, and omitting `profileServices` when unsupported).
 pub fn filter_overview_json(
   value : base_codec::Json,
   supported : Array[String],
@@ -344,6 +347,7 @@ pub fn filter_overview_json(
 }
 
 /// Project a single thread/chat item: returns `None` if its required `runtime` is unsupported,
+/// otherwise filters nested `sessions` and strips unsupported `authorRuntime` on `lastMessage`/`entries`.
 fn project_thread_or_chat(item : base_codec::Json, supported : Array[String]) -> Option[base_codec::Json] {
   if !session_runtime_supported(item, supported) {
     return None
