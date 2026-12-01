@@ -23,7 +23,7 @@ const VAULT_WORDS = {
   plain: "The workspace has no security mode: secret_save keeps a credential in their library on this station, unencrypted, once they approve.",
   off: "Their vault is not turned on: secret_save's card offers them to turn it on in the still.fail app, then keeps the credential.",
   none: "No one started this chat who could keep a credential (secret_save is refused).",
-  unknown: "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here: their vault was not looked in. Pass person (their email) once they have written in this chat from the still.fail app.",
+  unknown: "Whoever started this chat wrote from Slack, Feishu or a group, and their still.fail account is not known here yet: their vault was not looked in. Try again in a moment (the platform is being asked), or pass person (their email) once they have written in this chat from the still.fail app.",
 };
 
 export const SECRET_LIST_DESCRIPTION =
