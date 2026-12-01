@@ -2903,7 +2903,7 @@ test "Station Settings Git commit identity: lists members, edits, adds, clears, 
       ..base,
       call: fn(name, params, done) {
         if name == "gitIdentity.list" {
-          done(Err(obj([("status", Json::number(404.0)), ("message", str("Not Found"))])))
+          done(Err(obj([("code", str("http_404")), ("status", Json::number(404.0)), ("message", str("no route GET /git-identities"))])))
         } else {
           (base.call)(name, params, done)
         }
@@ -2914,6 +2914,274 @@ test "Station Settings Git commit identity: lists members, edits, adds, clears, 
       station_git_identity_node(p, core_404, here_fn, "ws1/st1", true, fn() { true })
     }, w~, h=500.0, platform~)
     t_404.run_for(@ui.move_most_ms)
-    assert_true(t_404.find("Git 提交身份") is None, msg="404 hides section cleanly: \{w}")
+    assert_true(t_404.find("Git 提交身份") is None, msg="http_404 + 404 hides section cleanly: \{w}")
+  }
+}
+
+///|
+test "Station Settings Git commit identity: viewer role, error + retry (initial & refresh), unset member, validation branches, server error, and code-only http_404" {
+  // Unit checks for whitespace trimming & validation helpers
+  assert_false(git_identity_valid_email("lin\u{00A0}@example.com"), msg="rejects NBSP inside email")
+  assert_false(git_identity_valid_email("lin@exam\u{3000}ple.com"), msg="rejects ideographic space inside email")
+  assert_true(git_identity_valid_email("\u{00A0}lin@example.com\u{3000}"), msg="trims leading/trailing non-ASCII whitespace")
+  assert_false(git_identity_single_line("Lin\nDev"), msg="rejects newline in name")
+  assert_false(git_identity_single_line("a".repeat(257)), msg="rejects >256 char name")
+  assert_true(git_identity_single_line("a".repeat(256)), msg="allows 256 char name")
+  assert_true(
+    git_identity_is_unsupported(obj([("code", str("http_404")), ("message", str("no route GET /git-identities"))])),
+    msg="code=http_404 alone counts as unsupported",
+  )
+
+  for (w, platform) in page_cases {
+    @sfbase.reset()
+    reset()
+    @settings.reset()
+    @sffixture.fixture_reset()
+    @sf.presenters_reset()
+    @sf.set_words(@sfbase.fill)
+    let base = @sffixture.fixture("settings")
+    let here_fn = fn() {
+      let h = @settings.here_of(@sfbase.settings_core(base, rig_workspace), rig_workspace.id, rig_workspace.name)
+      { ..h, email: "lin@example.com" }
+    }
+    let with_role = fn(src : Source, role : String) -> Source {
+      {
+        ..src,
+        topic_read: fn(name, params) {
+          let r = (src.topic_read)(name, params)
+          if name == "workspace" {
+            match r.value {
+              Some(Object(m)) => {
+                let copy = m.copy()
+                copy["role"] = str(role)
+                { ..r, value: Some(Json::object(copy)) }
+              }
+              _ => r
+            }
+          } else {
+            r
+          }
+        },
+      }
+    }
+
+    // 1. Viewer role: read-only, no Add/SetMine buttons, no clickable rows
+    let src_viewer = with_role(
+      {
+        ..base,
+        call: fn(name, params, done) {
+          if name == "gitIdentity.list" {
+            done(
+              Ok(
+                obj([
+                  (
+                    "members",
+                    [
+                      obj([("email", str("ana@example.com")), ("gitName", str("Ana Dev")), ("gitEmail", str("ana@example.com"))]),
+                    ],
+                  ),
+                  ("me", obj([("email", str("lin@example.com")), ("gitName", Json::null()), ("gitEmail", Json::null())])),
+                ]),
+              ),
+            )
+          } else {
+            (base.call)(name, params, done)
+          }
+        },
+      },
+      "viewer",
+    )
+    let core_viewer = @sfbase.settings_core(src_viewer, rig_workspace)
+    let t_viewer = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_viewer, here_fn, "ws1/st1", false, fn() { true })
+    }, w~, h=900.0, platform~)
+    t_viewer.run_for(@ui.move_most_ms)
+    assert_true(t_viewer.find("Ana Dev") is Some(_), msg="viewer sees configured member: \{w}")
+    assert_true(t_viewer.find("添加成员") is None, msg="viewer hides Add: \{w}")
+    assert_true(t_viewer.find("设置我的身份") is None, msg="viewer hides Set mine: \{w}")
+    assert_eq(t_viewer.all(Link, label="Ana Dev").length(), 0, msg="viewer row is read-only: \{w}")
+    assert_eq(t_viewer.audit(), [], msg="viewer audit: \{w} " + t_viewer.audit().join("; "))
+
+    // 2. Member with nothing set yet: shows 设置我的身份 + unset row, edit dialog has NO 清除 button
+    git_identity_reset()
+    let src_unset = with_role(
+      {
+        ..base,
+        call: fn(name, params, done) {
+          if name == "gitIdentity.list" {
+            done(
+              Ok(
+                obj([
+                  ("members", []),
+                  ("me", obj([("email", str("lin@example.com")), ("gitName", Json::null()), ("gitEmail", Json::null())])),
+                ]),
+              ),
+            )
+          } else {
+            (base.call)(name, params, done)
+          }
+        },
+      },
+      "member",
+    )
+    let core_unset = @sfbase.settings_core(src_unset, rig_workspace)
+    let t_unset = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_unset, here_fn, "ws1/st1", false, fn() { true })
+    }, w~, h=900.0, platform~)
+    t_unset.run_for(@ui.move_most_ms)
+    assert_true(t_unset.find("设置我的身份") is Some(_), msg="unset member sees Set mine: \{w}")
+    assert_true(t_unset.find("未设置 · 使用 station 默认 git 配置") is Some(_), msg="unset note shown: \{w}")
+    assert_eq(t_unset.audit(), [], msg="unset member audit: \{w} " + t_unset.audit().join("; "))
+    t_unset.click(Button, label="设置我的身份")
+    presented_in(t_unset)
+    assert_true(t_unset.find("设置 Git 提交身份") is Some(_), msg="unset dialog title: \{w}")
+    assert_true(t_unset.find("清除") is None, msg="unset dialog has no Clear button: \{w}")
+    t_unset.key_named("esc") |> ignore
+    presented_in(t_unset)
+
+    // 3. Initial error state (multi-line message + first-line alignment + audit) -> Retry succeeds -> cached refresh failure shows error & Retry above list -> Retry clears error
+    git_identity_reset()
+    let list_mode : Ref[String] = Ref("fail1")
+    let set_err : Ref[String] = Ref("")
+    let long_err = "Failed to reach station git-identities endpoint after retrying gateway connection across fallback relays"
+    let src_err : Source = {
+      ..base,
+      call: fn(name, params, done) {
+        match name {
+          "gitIdentity.list" =>
+            if list_mode.val == "fail1" || list_mode.val == "fail2" {
+              done(Err(obj([("message", str(long_err))])))
+            } else {
+              done(
+                Ok(
+                  obj([
+                    ("members", [obj([("email", str("lin@example.com")), ("gitName", str("Lin")), ("gitEmail", str("lin@example.com"))])]),
+                    ("me", obj([("email", str("lin@example.com")), ("gitName", str("Lin")), ("gitEmail", str("lin@example.com"))])),
+                  ]),
+                ),
+              )
+            }
+          "gitIdentity.set" =>
+            if set_err.val != "" {
+              done(Err(obj([("message", str(set_err.val))])))
+            } else {
+              done(Ok(obj([("member", obj([("email", str("lin@example.com")), ("gitName", str("Lin")), ("gitEmail", str("lin@example.com"))]))])))
+            }
+          _ => (base.call)(name, params, done)
+        }
+      },
+    }
+    let core_err = @sfbase.settings_core(src_err, rig_workspace)
+    let t_err = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_err, here_fn, "ws1/st1", true, fn() { true })
+    }, w~, h=900.0, platform~)
+    t_err.run_for(@ui.move_most_ms)
+    assert_true(t_err.find("重试") is Some(_), msg="initial error shows Retry: \{w}")
+    assert_eq(t_err.first_line_faults(), [], msg="initial multi-line error first-line alignment: \{w} " + t_err.first_line_faults().join("; "))
+    assert_eq(t_err.audit(), [], msg="initial error audit: \{w} " + t_err.audit().join("; "))
+
+    // Click Retry -> succeeds and caches data
+    list_mode.val = "ok"
+    t_err.click(Button, label="重试")
+    t_err.run_for(@ui.move_most_ms)
+    assert_true(t_err.find("Lin") is Some(_), msg="retry recovers list: \{w}")
+    assert_true(t_err.find("重试") is None, msg="retry hides error after recovery: \{w}")
+
+    // Trigger a refresh failure AFTER data is cached (save succeeds -> reload() fails)
+    list_mode.val = "fail2"
+    t_err.click(Link, label="Lin")
+    presented_in(t_err)
+    t_err.click(Button, label="保存")
+    presented_in(t_err)
+    t_err.run_for(@ui.move_most_ms)
+    assert_true(t_err.find("Lin") is Some(_), msg="cached list stays visible on refresh failure: \{w}")
+    assert_true(t_err.find("重试") is Some(_), msg="refresh failure shows Retry above cached list: \{w}")
+    assert_eq(t_err.first_line_faults(), [], msg="refresh error first-line alignment: \{w} " + t_err.first_line_faults().join("; "))
+    assert_eq(t_err.audit(), [], msg="refresh error audit: \{w} " + t_err.audit().join("; "))
+
+    // Click Retry on refresh failure -> clears error
+    list_mode.val = "ok"
+    t_err.click(Button, label="重试")
+    t_err.run_for(@ui.move_most_ms)
+    assert_true(t_err.find("重试") is None, msg="retry clears refresh error: \{w}")
+
+    // 4. Validation branches & server error echoed in dialog
+    t_err.click(Button, label="添加成员")
+    presented_in(t_err)
+    // 4a. Non-ASCII whitespace in member email -> member required error
+    t_err.click(TextField, label="成员邮箱")
+    t_err.type_text("bob\u{00A0}@example.com")
+    t_err.click(Button, label="保存")
+    t_err.draw()
+    assert_true(t_err.find("请输入有效的成员邮箱") is Some(_), msg="rejects NBSP in member email: \{w}")
+    t_err.key_named("esc") |> ignore
+    presented_in(t_err)
+
+    // 4b. Valid member email but both Git name and Git email empty -> value required
+    t_err.click(Button, label="添加成员")
+    presented_in(t_err)
+    t_err.click(TextField, label="成员邮箱")
+    t_err.type_text("bob@example.com")
+    t_err.click(Button, label="保存")
+    t_err.draw()
+    assert_true(t_err.find("请至少填写 Git 姓名或 Git 邮箱") is Some(_), msg="requires name or email: \{w}")
+
+    // 4c. Bad Git name (>256 chars) -> name invalid error (NOT email invalid)
+    t_err.click(TextField, label="Git 姓名 (user.name)")
+    t_err.type_text("n".repeat(257))
+    t_err.click(Button, label="保存")
+    t_err.draw()
+    assert_true(t_err.find("Git 姓名需为单行，且不超过 256 个字符") is Some(_), msg="reports bad name with name message: \{w}")
+    assert_true(t_err.find("Git 邮箱格式无效") is None, msg="does not report bad name as bad email: \{w}")
+    t_err.key_named("esc") |> ignore
+    presented_in(t_err)
+
+    // 4d. Bad Git email (non-ASCII space) -> email invalid error
+    t_err.click(Button, label="添加成员")
+    presented_in(t_err)
+    t_err.click(TextField, label="成员邮箱")
+    t_err.type_text("bob@example.com")
+    t_err.click(TextField, label="Git 邮箱 (user.email)")
+    t_err.type_text("bob\u{3000}@example.com")
+    t_err.click(Button, label="保存")
+    t_err.draw()
+    assert_true(t_err.find("Git 邮箱格式无效") is Some(_), msg="rejects ideographic space in git email: \{w}")
+    t_err.key_named("esc") |> ignore
+    presented_in(t_err)
+
+    // 4e. Server error echoed inline in dialog
+    set_err.val = "only a station admin may change another member's Git identity"
+    t_err.click(Button, label="添加成员")
+    presented_in(t_err)
+    t_err.click(TextField, label="成员邮箱")
+    t_err.type_text("bob@example.com")
+    t_err.click(TextField, label="Git 姓名 (user.name)")
+    t_err.type_text("Bob Dev")
+    t_err.click(Button, label="保存")
+    t_err.draw()
+    assert_true(t_err.find("only a station admin may change another member's Git identity") is Some(_), msg="server error echoed in dialog: \{w}")
+    assert_eq(t_err.audit(), [], msg="server error dialog audit: \{w} " + t_err.audit().join("; "))
+    t_err.key_named("esc") |> ignore
+    presented_in(t_err)
+    set_err.val = ""
+
+    // 5. Code-only http_404 (without numeric status) hides section
+    git_identity_reset()
+    let src_code404 : Source = {
+      ..base,
+      call: fn(name, params, done) {
+        if name == "gitIdentity.list" {
+          done(Err(obj([("code", str("http_404")), ("message", str("no route GET /git-identities"))])))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+    let core_code404 = @sfbase.settings_core(src_code404, rig_workspace)
+    let t_code404 = station_part_tester(fn(p) {
+      station_git_identity_node(p, core_code404, here_fn, "ws1/st1", true, fn() { true })
+    }, w~, h=500.0, platform~)
+    t_code404.run_for(@ui.move_most_ms)
+    assert_true(t_code404.find("Git 提交身份") is None, msg="code-only http_404 hides section cleanly: \{w}")
   }
 }

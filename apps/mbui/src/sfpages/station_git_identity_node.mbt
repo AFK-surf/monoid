@@ -14,7 +14,7 @@ fn git_identity_reset() -> Unit {
 
 ///|
 // kept across runs: a value (no field of it changes)
-let st_git_err_row : @ui.Style = @ui.css("w=Full row align=ACenter gap=S2_5 py=S2")
+let st_git_err_row : @ui.Style = @ui.css("w=Full row align=AStart gap=S2_5 py=S2")
 
 ///|
 #derive(Eq)
@@ -27,13 +27,57 @@ priv struct GitIdentityRow {
 }
 
 ///|
+fn git_identity_is_ws(c : Char) -> Bool {
+  let code = c.to_int()
+  c == ' ' ||
+  c == '\t' ||
+  c == '\n' ||
+  c == '\r' ||
+  code == 0x000B ||
+  code == 0x000C ||
+  code == 0x00A0 ||
+  code == 0x1680 ||
+  (code >= 0x2000 && code <= 0x200A) ||
+  code == 0x2028 ||
+  code == 0x2029 ||
+  code == 0x202F ||
+  code == 0x205F ||
+  code == 0x3000 ||
+  code == 0xFEFF
+}
+
+///|
+fn git_identity_trim(raw : String) -> String {
+  let chars : Array[Char] = []
+  for c in raw {
+    chars.push(c)
+  }
+  let mut start = 0
+  let mut end = chars.length()
+  while start < end && git_identity_is_ws(chars[start]) {
+    start += 1
+  }
+  while end > start && git_identity_is_ws(chars[end - 1]) {
+    end -= 1
+  }
+  if start == 0 && end == chars.length() {
+    return raw
+  }
+  let buf = StringBuilder()
+  for i in start..<end {
+    buf.write_char(chars[i])
+  }
+  buf.to_string()
+}
+
+///|
 fn git_identity_valid_email(raw : String) -> Bool {
-  let s = raw.trim(chars=" \t\r\n").to_owned()
+  let s = git_identity_trim(raw)
   if s == "" || s.length() > 256 {
     return false
   }
   for c in s {
-    if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\u{0}' {
+    if git_identity_is_ws(c) || c == '\u{0}' {
       return false
     }
   }
@@ -67,7 +111,25 @@ fn git_identity_is_unsupported(err : Json) -> Bool {
   let msg = @settings.error_text(err).to_lower()
   let code = text(Some(err), "code").to_lower()
   let status = count(Some(err), "status")
-  status == 404 || code == "not_found" || msg.contains("404") || msg.contains("not found")
+  status == 404 || code == "not_found" || code == "http_404" || msg.contains("404") || msg.contains("not found")
+}
+
+///|
+fn git_identity_error_row_node(
+  p : @view.View,
+  err_msg : @signals.Signal[String],
+  reload : () -> Unit,
+) -> Unit {
+  p.box(fn(er) {
+    @sf.style_node(er, fn() { st_git_err_row })
+    er.box(fn(tx) {
+      tx.grow(Is(1.0)) |> ignore
+      @sf.words_node(tx, fn() { err_msg.get() }, fn() { st_mcp_err }) |> ignore
+    })
+    |> ignore
+    @sf.button_node(er, fn() { @sf.t("web-pages.stations.gitIdentityRetry") }, reload, tone=Ghost) |> ignore
+  })
+  |> ignore
 }
 
 ///|
@@ -78,15 +140,15 @@ fn git_identity_rows(data : Json?, viewer_email : String, can_self_edit : Bool) 
     "" => viewer_email
     e => e
   }
-  let me_email = me_email_raw.trim(chars=" \t\r\n").to_owned().to_lower()
+  let me_email = git_identity_trim(me_email_raw).to_lower()
   let by_email : Map[String, (String, String)] = Map([])
   for m in members {
-    let em = text(Some(m), "email").trim(chars=" \t\r\n").to_owned().to_lower()
+    let em = git_identity_trim(text(Some(m), "email")).to_lower()
     if em == "" {
       continue
     }
-    let gn = text(Some(m), "gitName").trim(chars=" \t\r\n").to_owned()
-    let ge = text(Some(m), "gitEmail").trim(chars=" \t\r\n").to_owned()
+    let gn = git_identity_trim(text(Some(m), "gitName"))
+    let ge = git_identity_trim(text(Some(m), "gitEmail"))
     if gn != "" || ge != "" {
       by_email[em] = (gn, ge)
     }
@@ -95,7 +157,7 @@ fn git_identity_rows(data : Json?, viewer_email : String, can_self_edit : Bool) 
   if me_email != "" {
     let (gn, ge) = match by_email.get(me_email) {
       Some(pair) => pair
-      None => (text(me_obj, "gitName").trim(chars=" \t\r\n").to_owned(), text(me_obj, "gitEmail").trim(chars=" \t\r\n").to_owned())
+      None => (git_identity_trim(text(me_obj, "gitName")), git_identity_trim(text(me_obj, "gitEmail")))
     }
     let configured = gn != "" || ge != ""
     if configured || can_self_edit {
@@ -289,17 +351,11 @@ fn station_git_identity_node(
           if kind == 0 {
             @sf.section_none_node(p, fn() { @sf.t("web-pages.stations.gitIdentityLoading") })
           } else if kind == 1 {
-            p.box(fn(er) {
-              @sf.style_node(er, fn() { st_git_err_row })
-              er.box(fn(tx) {
-                tx.grow(Is(1.0)) |> ignore
-                @sf.words_node(tx, fn() { err_msg.get() }, fn() { st_mcp_err }) |> ignore
-              })
-              |> ignore
-              @sf.button_node(er, fn() { @sf.t("web-pages.stations.gitIdentityRetry") }, reload, tone=Ghost) |> ignore
-            })
-            |> ignore
+            git_identity_error_row_node(p, err_msg, reload)
           } else {
+            p.show(fn() { err_msg.get() != "" }, fn(ep) {
+              git_identity_error_row_node(ep, err_msg, reload)
+            })
             p.pick(fn() { rows().length() == 0 }, fn(lp, empty) {
               if empty {
                 @sf.section_none_node(lp, fn() { @sf.t("web-pages.stations.gitIdentityEmpty") })
@@ -496,9 +552,9 @@ fn open_git_identity_dialog(
         v,
         fn() { @sf.t("common.save") },
         fn() {
-          let member_email = f_member.text().trim(chars=" \t\r\n").to_owned().to_lower()
-          let git_name = f_name.text().trim(chars=" \t\r\n").to_owned()
-          let git_email = f_email.text().trim(chars=" \t\r\n").to_owned()
+          let member_email = git_identity_trim(f_member.text()).to_lower()
+          let git_name = git_identity_trim(f_name.text())
+          let git_email = git_identity_trim(f_email.text())
           if !git_identity_valid_email(member_email) {
             err_msg.set(@sf.t("web-pages.stations.gitIdentityMemberRequired"))
             return
@@ -507,7 +563,11 @@ fn open_git_identity_dialog(
             err_msg.set(@sf.t("web-pages.stations.gitIdentityValueRequired"))
             return
           }
-          if !git_identity_single_line(git_name) || (git_email != "" && !git_identity_valid_email(git_email)) {
+          if !git_identity_single_line(git_name) {
+            err_msg.set(@sf.t("web-pages.stations.gitIdentityNameInvalid"))
+            return
+          }
+          if git_email != "" && !git_identity_valid_email(git_email) {
             err_msg.set(@sf.t("web-pages.stations.gitIdentityEmailInvalid"))
             return
           }

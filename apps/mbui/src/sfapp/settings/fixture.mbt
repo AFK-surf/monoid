@@ -661,13 +661,25 @@ let fx_connect_auto : Map[String, Bool] = Map([])
 let fx_git_identities : Map[String, (String, String)] = {
   "lin@example.com": ("Lin", "lin@example.com"),
   "ana@example.com": ("Ana Dev", "1024+ana@users.noreply.github.com"),
+  "zhou@example.com": ("Zhou", "zhou@example.com"),
 }
+
+///|
+// kept across runs: fixture workspace role override for station Git identity screenshots; fixture_reset resets it
+let fx_git_role : Ref[String] = Ref("")
+
+///|
+// kept across runs: fixture old-station 404 mode for Git identity screenshots; fixture_reset resets it
+let fx_git_unsupported : Ref[Bool] = Ref(false)
 
 ///|
 fn fx_git_identities_reset() -> Unit {
   fx_git_identities.clear()
   fx_git_identities["lin@example.com"] = ("Lin", "lin@example.com")
   fx_git_identities["ana@example.com"] = ("Ana Dev", "1024+ana@users.noreply.github.com")
+  fx_git_identities["zhou@example.com"] = ("Zhou", "zhou@example.com")
+  fx_git_role.val = ""
+  fx_git_unsupported.val = false
 }
 
 ///|
@@ -1199,6 +1211,17 @@ pub fn fixture_page(mode : String) -> String {
     }
     // the page's 设置 (its variables' sheet up over it), its 软件与设备
     "settings-station-env" => station_parts["ws1/st1"] = "settings"
+    // its 设置 as a regular member (own Git commit identity row only) and on an older station (404 hides section)
+    "settings-station-git-member" => {
+      station_parts["ws1/st1"] = "settings"
+      fx_git_role.val = "member"
+      fx_git_identities.clear()
+      fx_git_identities["lin@example.com"] = ("Lin", "lin@example.com")
+    }
+    "settings-station-git-404" => {
+      station_parts["ws1/st1"] = "settings"
+      fx_git_unsupported.val = true
+    }
     // its 设置 while it is away: only what can be changed then
     "settings-stations-incompatible" => fx.willow_incompatible = true
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
@@ -1670,7 +1693,7 @@ pub fn fixture_page(mode : String) -> String {
     _ if moves => "move:ws1/st1"
     "settings-backup" => "backup"
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
-    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
+    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-git-member" | "settings-station-git-404" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
       "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
       "stations"
@@ -4444,7 +4467,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         obj([
           ("id", str("ws1")),
           ("name", str("星火工作室")),
-          ("role", str("owner")),
+          ("role", str(if fx_git_role.val == "" { "owner" } else { fx_git_role.val })),
           (
             "members",
             fx_members(me),
@@ -5920,7 +5943,12 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "software.check" | "software.update" | "software.channel" | "search.setPersonal" | "permissions.request" =>
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
-    "gitIdentity.list" => Some(Ok(fx_git_identities_json()))
+    "gitIdentity.list" =>
+      if fx_git_unsupported.val {
+        Some(Err(obj([("code", str("http_404")), ("status", Json::number(404.0)), ("message", str("no route GET /git-identities"))])))
+      } else {
+        Some(Ok(fx_git_identities_json()))
+      }
     "gitIdentity.set" => {
       let em = match text(p, "email").trim(chars=" \t\r\n").to_owned().to_lower() {
         "" => "lin@example.com"
