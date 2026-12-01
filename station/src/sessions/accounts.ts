@@ -243,6 +243,9 @@ export class Accounts {
     const row = this.deps.store.getSession(key);
     if (!row) return false;
     if (row.profile !== failedProfile && !excluded.has(row.profile) && this.can(row.profile, row.model)) return true;
+    // Already tried on `failedProfile` and `recheck(..., force=true)` left it usable (`this.can` still true,
+    // e.g. API-key profile whose check passed): `runOn` will stay on `failedProfile`, so retrying would spin.
+    if (row.profile === failedProfile && this.can(failedProfile, row.model)) return false;
     if (row.profilePinned) return false;
     const fallbacks = [...this.others(row), ...this.acrossOthers(row)];
     return fallbacks.some((p) => !excluded.has(p.id) && this.can(p.id, row.model));
