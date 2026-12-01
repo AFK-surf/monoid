@@ -50,7 +50,11 @@ struct FoldedPerson {
   genesis_at : Int64
   non_removal_at : Int64
   chain : Array[form::Json]
+  /// Active (non-removed) devices at the current head — used for authorization.
   devices : Array[lock::PersonDevice]
+  /// All verified devices/sign_keys ever declared in `genesis`/`device` entries — used only to preserve
+  /// vault/box root selection when the vault-signing device itself is later removed.
+  historical_devices : Array[lock::PersonDevice]
 }
 
 fn sub_of_chain(chain : Array[form::Json]) -> Option[String] {
@@ -66,6 +70,53 @@ fn sub_of_chain(chain : Array[form::Json]) -> Option[String] {
       }
     }
     _ => None
+  }
+}
+
+fn record_hist_device(hist : form::OrderedMap[lock::PersonDevice], dev_opt : Option[form::Json]) -> Unit {
+  let id = match form::json_field(dev_opt, "id") {
+    Some(form::Json::Str(s)) => s
+    _ => return
+  }
+  let key = match form::json_field(dev_opt, "key") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+  let label = match form::json_field(dev_opt, "label") {
+    Some(form::Json::Str(s)) => s
+    _ => ""
+  }
+  let sign_key : Option[String] = match form::json_field(dev_opt, "sign_key") {
+    Some(form::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let add_keys : Array[String] = match sign_key {
+    Some(sk) => [sk]
+    None => []
+  }
+  match hist.get(id) {
+    Some(prev) => {
+      let next_sk = match sign_key {
+        Some(sk) => Some(sk)
+        None => prev.sign_key
+      }
+      hist.set(id, lock::PersonDevice::{
+        key: if key != "" { key } else { prev.key },
+        id: id,
+        label: if label != "" { label } else { prev.label },
+        sign_key: next_sk,
+        sign_keys: merge_unique_strings(prev.sign_keys, add_keys),
+      })
+    }
+    None => {
+      hist.set(id, lock::PersonDevice::{
+        key: key,
+        id: id,
+        label: label,
+        sign_key: sign_key,
+        sign_keys: add_keys,
+      })
+    }
   }
 }
 
@@ -88,13 +139,15 @@ fn fold_one_person(
     0.to_int64()
   }
   let mut non_removal_at = genesis_at
+  let hist : form::OrderedMap[lock::PersonDevice] = form::OrderedMap::new()
   for i in 0..<chain.length() {
-    let is_removal = match form::json_field(Some(chain[i]), "kind") {
-      Some(form::Json::Str(k)) => k == "device.remove"
-      _ => false
+    let entry_opt = Some(chain[i])
+    let kind = match form::json_field(entry_opt, "kind") {
+      Some(form::Json::Str(k)) => k
+      _ => ""
     }
-    if !is_removal {
-      match form::json_field(Some(chain[i]), "at") {
+    if kind != "device.remove" {
+      match form::json_field(entry_opt, "at") {
         Some(form::Json::Num(n)) => {
           let t = n.to_int64()
           if t > non_removal_at {
@@ -104,6 +157,11 @@ fn fold_one_person(
         _ => ()
       }
     }
+    if kind == "genesis" {
+      record_hist_device(hist, form::json_field(form::json_field(entry_opt, "body"), "device"))
+    } else if kind == "device" {
+      record_hist_device(hist, form::json_field(entry_opt, "body"))
+    }
   }
   Some(FoldedPerson::{
     genesis: genesis,
@@ -112,6 +170,7 @@ fn fold_one_person(
     non_removal_at: non_removal_at,
     chain: chain,
     devices: p.devices.values(),
+    historical_devices: hist.values(),
   })
 }
 
@@ -156,8 +215,8 @@ fn lock_of_one(ws : String, sub : String, f : FoldedPerson) -> lock::LockState {
   let devices : form::OrderedMap[lock::Device] = form::OrderedMap::new()
   let sign_keys : form::OrderedMap[Array[String]] = form::OrderedMap::new()
   let mut i = 0
-  while i < f.devices.length() {
-    let d = f.devices[i]
+  while i < f.historical_devices.length() {
+    let d = f.historical_devices[i]
     let sign_key = match d.sign_key {
       Some(k) => Some(k)
       None => match devices.get(d.id) {
@@ -205,8 +264,8 @@ fn device_has_key(d : lock::PersonDevice, key : String) -> Bool {
 
 fn log_has_key(f : FoldedPerson, key : String) -> Bool {
   let mut i = 0
-  while i < f.devices.length() {
-    if device_has_key(f.devices[i], key) {
+  while i < f.historical_devices.length() {
+    if device_has_key(f.historical_devices[i], key) {
       return true
     }
     i = i + 1
@@ -216,8 +275,8 @@ fn log_has_key(f : FoldedPerson, key : String) -> Bool {
 
 fn log_has_device(f : FoldedPerson, dev_id : String) -> Bool {
   let mut i = 0
-  while i < f.devices.length() {
-    if f.devices[i].id == dev_id {
+  while i < f.historical_devices.length() {
+    if f.historical_devices[i].id == dev_id {
       return true
     }
     i = i + 1

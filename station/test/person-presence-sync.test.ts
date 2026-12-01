@@ -7,7 +7,7 @@
 // - malicious cloud adversarial defenses (unpinned genesis refused, forged sig, rollback, fork/aside, cross-person)
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -378,20 +378,20 @@ test("established vault root cannot be displaced by independently signed root de
   const chains = personChainsOf(s.state);
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
 
-  // Established root G0 signed by realLogKey, whose vault signer is vaultSignerPub.
-  const realLogKey = ed();
-  const realBase = ed();
+  // Established root G0 has vaultSignerDev (which signed the vault) AND survivingDev (another trusted device).
+  const vaultLogKey = ed();
+  const vaultBase = ed();
   const vaultSigner = ed();
-  const revDev = { key: ed(), base: ed() };
+  const survivingDev = { key: ed(), base: ed() };
   const g0Chain: Entry[] = [];
-  const addG0 = (kind: string, body: unknown, ts: number) => {
+  const addG0 = (kind: string, body: unknown, ts: number, by = vaultLogKey) => {
     const last = g0Chain.at(-1);
-    const e = signed({ v: 1, ws: "person:alice", seq: g0Chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, realLogKey);
+    const e = signed({ v: 1, ws: "person:alice", seq: g0Chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, by);
     g0Chain.push(e);
     return e;
   };
-  const g0E0 = addG0("genesis", { sub: "alice", device: { key: realLogKey.id, id: realBase.hex, label: "real", sign_key: vaultSigner.id } }, 1700000100);
-  addG0("device", { key: revDev.key.id, id: revDev.base.hex, label: "to-revoke", sign_key: revDev.key.id }, 1700000110);
+  const g0E0 = addG0("genesis", { sub: "alice", device: { key: vaultLogKey.id, id: vaultBase.hex, label: "vault-signer", sign_key: vaultSigner.id } }, 1700000100);
+  addG0("device", { key: survivingDev.key.id, id: survivingDev.base.hex, label: "surviving", sign_key: survivingDev.key.id }, 1700000110);
   const g0Genesis = entryHash(g0E0);
 
   // Two INDEPENDENTLY signed roots (different personal-log private keys!) that merely declare the SAME public
@@ -426,23 +426,26 @@ test("established vault root cannot be displaced by independently signed root de
   assert.equal(pre.devices.has(newerClaim.evilBase), false, "newer attacker device NOT authorized");
   assert.equal(pre.devices.has(backdatedClaim.evilBase), false, "backdated attacker device NOT authorized");
 
-  // Revoke revDev on G0 via presence: G0 MUST update in place and stay selected (never flip to newerClaim or backdatedClaim).
-  const rev = addG0("device.remove", { key: revDev.key.id }, 1700001200);
+  // Revoke the ACTUAL vault-signing device (vaultLogKey) on G0 via presence (signed by survivingDev):
+  // G0 MUST stay selected via its verified historical signers while authorizing ONLY survivingDev!
+  const rev = addG0("device.remove", { key: vaultLogKey.id }, 1700001200, survivingDev.key);
   assert.equal(await applyPersonLockFrame(s.state, {
     type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: g0Genesis }, entries: [rev],
   }, () => {}), true);
   const after = personalVaultLock({}, ws, sources, held);
-  assert.equal(after.persons.get("alice"), g0Genesis, "established G0 stays selected after revocation");
-  assert.equal(after.devices.has(revDev.base.hex), false, "revoked device absent");
-  assert.equal(after.devices.has(newerClaim.evilBase), false, "newer attacker device still absent");
-  assert.equal(after.devices.has(backdatedClaim.evilBase), false, "backdated attacker device still absent");
+  assert.equal(after.persons.get("alice"), g0Genesis, "established G0 MUST stay selected even after its vault-signing device is removed");
+  assert.equal(after.devices.has(vaultBase.hex), false, "removed vault-signing device is no longer authorized");
+  assert.equal(after.devices.has(survivingDev.base.hex), true, "surviving device on G0 remains authorized");
+  assert.equal(after.devices.has(newerClaim.evilBase), false, "newer attacker device still NOT authorized");
+  assert.equal(after.devices.has(backdatedClaim.evilBase), false, "backdated attacker device still NOT authorized");
 
   const reloaded = new Cloud(s.data);
   try {
     seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
     const relLock = personalVaultLock({}, ws, { chains: personChainsOf(reloaded), members: seenDevicesOf(reloaded) }, held);
     assert.equal(relLock.persons.get("alice"), g0Genesis, "established G0 stays selected after restart");
-    assert.equal(relLock.devices.has(revDev.base.hex), false, "revoked device stays absent after restart");
+    assert.equal(relLock.devices.has(vaultBase.hex), false, "removed vault-signing device stays absent after restart");
+    assert.equal(relLock.devices.has(survivingDev.base.hex), true, "surviving device remains authorized after restart");
     assert.equal(relLock.devices.has(newerClaim.evilBase), false, "attacker device stays absent after restart");
   } finally {
     reloaded.close();
@@ -534,6 +537,27 @@ test("presence catches up when a wakeup precedes first local import on the same 
   await chains.durableWritten();
   assert.equal(chains.kept(alice.genesis)?.length, 3, "revocation applied from first-import catch-up");
   assert.equal(s.personGets().length, 1, "no redundant follow-up ask emitted for the same root");
+
+  // 3. Transient local write failure on root A followed by a successful write on root B (no second A event):
+  //    reconcile MUST ask for BOTH A and B once the whole-store save succeeds on the same open socket.
+  const rootA = personal("carol", 1700000100);
+  const rootB = personal("dan", 1700000200);
+  const chainsPath = join(s.data, "mesh", "person-chains.json");
+  rmSync(chainsPath, { recursive: true, force: true });
+  mkdirSync(chainsPath, { recursive: true });
+  writeFileSync(join(chainsPath, "blocker"), "x");
+  chains.take(rootA.genesis, "carol", rootA.chain, ws);
+  await chains.written().then(() => assert.fail("expected rootA write to fail while blocker dir exists"), () => {});
+  assert.equal(s.personGets().length, 1, "failed write for rootA does not emit ask yet");
+
+  // Clear the transient blocker and import unrelated rootB (no second event for rootA).
+  rmSync(chainsPath, { recursive: true, force: true });
+  chains.take(rootB.genesis, "dan", rootB.chain, ws);
+  await s.fake.when(() => {
+    const roots = new Set(s.personGets().map((q) => q.root));
+    return roots.has(rootA.genesis) && roots.has(rootB.genesis);
+  });
+  assert.equal(s.fake.sockets.length, 1, "reconciled both rootA and rootB on the same open socket");
 });
 
 test("Node presence sync shares single commit queue (N+1 never overwrites newer acknowledged take N+2) and triggers reconnect recovery on disk failure", async (t) => {

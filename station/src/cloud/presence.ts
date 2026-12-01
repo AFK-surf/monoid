@@ -20,7 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
-import { type PersonSyncOptions, applyPersonLockFrame, personLockAskForRoot, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
+import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -271,29 +271,40 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         if (plane.provider === "stillfail") {
           const chains = personChainsOf(s);
           const syncedRoots = new Set<string>();
-          const pendingRoots = new Set<string>();
+          let reconciling = false;
+          let again = false;
           const asks = personLockAsksAll(s);
           for (const a of asks) syncedRoots.add(a.root);
           sendPersonLockAsks(asks, (frame) => open() && send(frame));
-          // When a genesis first becomes durably kept through an authorized local/mesh path while this socket is
-          // already open, send one catch-up ask so a wakeup that arrived before first import is never missed.
-          unlistenPerson = chains.watch((genesis) => {
-            if (!open() || syncedRoots.has(genesis) || pendingRoots.has(genesis)) return;
-            pendingRoots.add(genesis);
+          // Whenever a local/mesh whole-store save succeeds on disk while this socket is already open, reconcile
+          // ALL kept roots not yet asked on this socket so a transient write error on root A still catches up once
+          // a subsequent save for root B persists the full store (matching Pion's save callback).
+          const reconcile = () => {
+            if (!open()) return;
+            if (reconciling) {
+              again = true;
+              return;
+            }
+            reconciling = true;
             void chains.written().then(
               () => {
-                pendingRoots.delete(genesis);
-                if (!open() || syncedRoots.has(genesis)) return;
-                const ask = personLockAskForRoot(s, genesis);
-                if (ask === null) return;
-                syncedRoots.add(genesis);
-                sendPersonLockAsks([ask], (frame) => open() && send(frame));
+                reconciling = false;
+                if (!open()) return;
+                const fresh = personLockAsksAll(s).filter((a) => !syncedRoots.has(a.root));
+                for (const a of fresh) syncedRoots.add(a.root);
+                sendPersonLockAsks(fresh, (frame) => open() && send(frame));
+                if (again) {
+                  again = false;
+                  reconcile();
+                }
               },
               () => {
-                pendingRoots.delete(genesis);
+                reconciling = false;
+                again = false;
               },
             );
-          });
+          };
+          unlistenPerson = chains.watch(() => reconcile());
         }
         // The cloud's answering is in the machine's time.
         ping = every(PING_MS, () => { // timer: a heartbeat that keeps the connection

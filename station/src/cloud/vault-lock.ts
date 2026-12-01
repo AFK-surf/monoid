@@ -41,10 +41,12 @@ export function personalVaultLock(owner: object, ws: string, from: PersonalSourc
 }
 
 /// A person's devices as their log folds them, those of an app only (a web page keeps no vault).
-/// `nonRemovalAt` (latest non-`device.remove` timestamp), `genesisAt`, and `genesis` define a deterministic
-/// highest-priority order independent of chain update/reinsertion order so archived revocations (`device.remove`)
-/// never flip root selection.
-type Folded = { genesis: string; head: string; genesisAt: number; nonRemovalAt: number; chain: unknown[]; devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[] };
+/// `devices` holds ONLY active (non-removed) devices at the current head for authorization.
+/// `historicalDevices` retains every verified device/sign_key declared in `genesis`/`device` entries so removing
+/// the device that signed an existing vault or box cert never lets an independently signed later root declaring
+/// that same public `sign_key` hijack the established root.
+type FoldedDevice = { id: string; label: string; sign_key?: string; sign_keys: string[] };
+type Folded = { genesis: string; head: string; genesisAt: number; nonRemovalAt: number; chain: unknown[]; devices: FoldedDevice[]; historicalDevices: FoldedDevice[] };
 
 function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
   try {
@@ -52,13 +54,31 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     const first = chain[0] as { at?: unknown } | undefined;
     const genesisAt = typeof first?.at === "number" ? first.at : 0;
     let nonRemovalAt = genesisAt;
+    const hist = new Map<string, { id: string; label: string; sign_key?: string; sign_keys: Set<string> }>();
+    const recordHist = (dev: any) => {
+      if (!dev || typeof dev !== "object" || typeof dev.id !== "string") return;
+      const cur: { id: string; label: string; sign_key?: string; sign_keys: Set<string> } = hist.get(dev.id) ?? {
+        id: dev.id,
+        label: typeof dev.label === "string" ? dev.label : "",
+        sign_keys: new Set<string>(),
+      };
+      if (typeof dev.label === "string") cur.label = dev.label;
+      if (typeof dev.sign_key === "string") {
+        cur.sign_key = dev.sign_key;
+        cur.sign_keys.add(dev.sign_key);
+      }
+      hist.set(dev.id, cur);
+    };
     for (const raw of chain) {
-      const e = raw as { kind?: unknown; at?: unknown } | undefined;
+      const e = raw as { kind?: unknown; at?: unknown; body?: any } | undefined;
       if (e?.kind !== "device.remove" && typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
+      if (e?.kind === "genesis") recordHist(e.body?.device);
+      else if (e?.kind === "device") recordHist(e.body);
     }
     return {
       genesis, head: p.head, genesisAt, nonRemovalAt, chain,
       devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
+      historicalDevices: [...hist.values()].map((d) => ({ id: d.id, label: d.label, ...(d.sign_key !== undefined ? { sign_key: d.sign_key } : {}), sign_keys: [...d.sign_keys] })),
     };
   } catch {
     return null;
@@ -70,18 +90,18 @@ const subOf = (chain: unknown[]): string | null => {
   return typeof ws === "string" && ws.startsWith("person:") ? ws.slice("person:".length) : null;
 };
 
-/// The lock of one person's log alone, as `makeLock` names their devices: what a box certificate is checked by.
-function lockOfOne(ws: string, sub: string, f: Folded): LockState {
+/// The lock of one person's log alone, from a device list: what a box certificate is checked by during root selection.
+function lockOfDevices(ws: string, sub: string, genesis: string, list: readonly FoldedDevice[]): LockState {
   const devices = new Map<string, Device>();
   const signKeys = new Map<string, string[]>();
-  for (const d of f.devices) {
+  for (const d of list) {
     const had = devices.get(d.id);
     const prev = signKeys.get(d.id) ?? [];
     const signKey = d.sign_key ?? had?.sign_key;
     devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
     signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
   }
-  return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, f.genesis]]));
+  return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, genesis]]));
 }
 
 function bare(ws: string, members: Map<string, Member>, devices: Map<string, Device>, signKeys: Map<string, string[]>, persons: Map<string, string>): LockState {
@@ -92,10 +112,10 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
 }
 
 /// Which of `sub`'s logs is theirs here:
-/// 1. First-seen / established log signed by an active own vault of theirs (immutable first-seen order in
-///    `person-chains.json` so a later independently signed root declaring the same `sign_key` can never displace
-///    an established vault's root, across updates, revocations, and restarts);
-/// 2. Else first-seen / established log verified by their newest box certificate;
+/// 1. First-seen / established log whose verified history ever held the signer of an active own vault (immutable
+///    first-seen order in `person-chains.json`, retained even after that vault-signing device is later removed,
+///    so a later independently signed root declaring the same `sign_key` can never displace an established root);
+/// 2. Else first-seen / established log whose verified history checks against their newest box certificate;
 /// 3. Else (no active vault or box yet) highest `(nonRemovalAt, genesisAt, genesis)` descending so an archived
 ///    root receiving a late `device.remove` never flips selection back to the retired root.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
@@ -103,12 +123,12 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
   for (const v of vaults ?? []) {
     if (v.owner !== sub || v.deleted) continue;
     const key = v.sig?.key;
-    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    const by = logs.find((l) => l.historicalDevices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
     if (by !== undefined) return by;
   }
   const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
   for (const cert of certs) {
-    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+    const by = logs.find((l) => l.historicalDevices.some((d) => d.id === cert.device) && certOk(lockOfDevices(ws, sub, l.genesis, l.historicalDevices), cert));
     if (by !== undefined) return by;
   }
   return [...logs].sort(

@@ -542,7 +542,9 @@ test "person_sync: established vault root resists independently signed newer roo
   assert_true(vl_pre.persons.get("alice") == Some(g0_h))
   assert_true(!vl_pre.devices.contains(evil_pub))
 
-  let g0_rev = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(g0_e1), 1700001200.0, rev_pub)
+  // Revoke the ACTUAL vault-signing device (ps_dev1_seed / shared_pub), signed by surviving device ps_dev2_seed!
+  // Established G0 MUST remain selected (via historical signers) while authorizing ONLY surviving rev_pub (not shared_pub or evil_pub).
+  let g0_rev = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(g0_e1), 1700001200.0, shared_pub)
   let rev_frame = form::json_stringify(form::Json::Obj([
     ("type", form::Json::Str("person_lock")),
     ("sub", form::Json::Str("alice")),
@@ -553,13 +555,15 @@ test "person_sync: established vault root resists independently signed newer roo
   assert_true(r_rev.person_changed.length() == 1)
   let vl_post = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: shared_vaults })
   assert_true(vl_post.persons.get("alice") == Some(g0_h))
-  assert_true(!vl_post.devices.contains(rev_pub))
+  assert_true(!vl_post.devices.contains(shared_pub))
+  assert_true(vl_post.devices.contains(rev_pub))
   assert_true(!vl_post.devices.contains(evil_pub))
 
   let sv_reloaded = CloudStore::open("/dv", fs_v)
   let vl_rel = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv_reloaded.person_chains, member_emails: v_members, vaults: shared_vaults })
   assert_true(vl_rel.persons.get("alice") == Some(g0_h))
-  assert_true(!vl_rel.devices.contains(rev_pub))
+  assert_true(!vl_rel.devices.contains(shared_pub))
+  assert_true(vl_rel.devices.contains(rev_pub))
   assert_true(!vl_rel.devices.contains(evil_pub))
 
   // 1b. Wakeup arrives before first local import -> ignored; when local path durably saves the older prefix,
