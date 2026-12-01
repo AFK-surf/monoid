@@ -13,18 +13,7 @@ import "vault"
 // ── Byte & hex helpers ──
 
 pub fn is_lower_hex_of(s : String, n : Int) -> Bool {
-  if s.length() != n {
-    return false
-  }
-  let mut i = 0
-  while i < n {
-    let c = s.code_unit_at(i)
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-    i = i + 1
-  }
-  true
+  station_common::is_lower_hex_len(s, n)
 }
 
 pub fn is_hex32(s : String) -> Bool {
@@ -36,20 +25,7 @@ pub fn is_hex16(s : String) -> Bool {
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  let na = a.length()
-  let nb = b.length()
-  let out = Bytes::new(na + nb)
-  let mut i = 0
-  while i < na {
-    out[i] = a[i]
-    i = i + 1
-  }
-  let mut j = 0
-  while j < nb {
-    out[na + j] = b[j]
-    j = j + 1
-  }
-  out
+  station_common::bytes_concat_all([a, b])
 }
 
 fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
