@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [1ced88265](https://github.com/AFK-surf/monoid/commit/1ced88265d5a548d409e36845759a7c81196a4f3) perf(ui,mbui): Perf-86 ride_put, view_paint, damag | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 3.05 | 4.18 | 17.75 | 40.37 | 62.98 | 35.49 | 72.24 | 119.57 | 139.46 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
 | [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
-| [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [930db4b8c](https://github.com/AFK-surf/monoid/commit/930db4b8c0f4ef4b6567638c3b038cc26bf24404) fix(mbui): show drives at the Windows station home | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
 | [1ced88265](https://github.com/AFK-surf/monoid/commit/1ced88265d5a548d409e36845759a7c81196a4f3) perf(ui,mbui): Perf-86 ride_put, view_paint, damag | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [dab4cd606](https://github.com/AFK-surf/monoid/commit/dab4cd60600131bb06356f668503d33b4e7bfb28) fix(mbui): show the quota period on agent cards (# | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.25 |
 | [a25512226](https://github.com/AFK-surf/monoid/commit/a255122261f439ad392f78402a124f3abba43d3a) refactor(pion-station): share sweep traversal and  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 58.95 |
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.48 |
-| [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
