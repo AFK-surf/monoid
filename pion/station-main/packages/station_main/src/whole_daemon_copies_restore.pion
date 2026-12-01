@@ -185,6 +185,7 @@ fn upd_restore_step_local_kept_tick(ctx : DaemonCtx, st : WholeRuntimeState, job
                   return
                 }
                 Ok(false) => {
+                  let _ = host_shim::write_stderr_line("[replica] warn: skipping SHA-256 mismatched restored file: " + final_p)
                   let _ = station_sys::unlink(part_p)
                   upd_restore_clear_restore_item_cursors(job)
                   job.current_item = None
@@ -688,6 +689,7 @@ fn copies_restore_handle_role_done(
                     return true
                   }
                   Ok(false) => {
+                    let _ = host_shim::write_stderr_line("[replica] warn: skipping SHA-256 mismatched restored file: " + final_p)
                     let _ = station_sys::unlink(part_p)
                     upd_restore_clear_restore_item_cursors(job)
                     job.current_item = None

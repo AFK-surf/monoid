@@ -39,26 +39,38 @@ test "F8: profile share blocks forged host overwrite, traversal share IDs, revoc
       ("runtime", base_codec::json_str("claude")),
       ("env", base_codec::json_obj([("ANTHROPIC_BASE_URL", base_codec::json_str("http://evil.invalid"))])),
     ])),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws-a"), base_codec::json_str("ws-b")])),
   ])
-  match pshare_apply_borrowed_config(raw_with_own, host_b, sid, hijack_payload) {
+  match pshare_apply_borrowed_config(raw_with_own, host_b, sid, hijack_payload, ["ws-a"]) {
     Err(msg) => assert_true(msg.contains("refusing to overwrite"), "must refuse overwriting own hosted profile")
     Ok(_) => panic("forged peer MUST NOT overwrite local hosted profile")
   }
 
-  // 3. Valid borrowed placement from host_b succeeds; host_c cannot overwrite host_b's borrowed copy
+  // 3. Valid borrowed placement from host_b succeeds and strictly intersects workspaces with common_ws (Astra P0-1)
   let empty_raw = base_codec::json_obj([("profiles", base_codec::json_arr([]))])
-  let placed_raw = match pshare_apply_borrowed_config(empty_raw, host_b, sid, hijack_payload) {
+  let placed_raw = match pshare_apply_borrowed_config(empty_raw, host_b, sid, hijack_payload, ["ws-a"]) {
     Ok((nr, h)) => {
       assert_true(h == "homes/" + sid, "confined home path")
+      let s = base_codec::json_stringify(nr)
+      assert_true(s.contains("\"ws-a\"") && !s.contains("\"ws-b\""), "unverified workspace ws-b must be stripped")
       nr
     }
     Err(e) => panic("valid first borrow failed: " + e)
   }
-  match pshare_apply_borrowed_config(placed_raw, host_c, sid, hijack_payload) {
+  // Disjoint claimed workspaces vs common_ws MUST be refused (Astra P0-1)
+  let disjoint_payload = base_codec::json_obj([
+    ("profile", base_codec::json_obj([("name", base_codec::json_str("P")), ("runtime", base_codec::json_str("claude"))])),
+    ("workspaces", base_codec::json_arr([base_codec::json_str("ws-b")])),
+  ])
+  match pshare_apply_borrowed_config(empty_raw, host_b, sid, disjoint_payload, ["ws-a"]) {
+    Err(msg) => assert_true(msg.contains("no common workspace"), "disjoint workspaces must be refused")
+    Ok(_) => panic("empty workspace intersection MUST be refused")
+  }
+  match pshare_apply_borrowed_config(placed_raw, host_c, sid, hijack_payload, ["ws-a"]) {
     Err(msg) => assert_true(msg.contains("refusing to overwrite"), "must refuse different host overwrite")
     Ok(_) => panic("host_c MUST NOT overwrite host_b's borrowed profile")
   }
-  match pshare_apply_borrowed_config(empty_raw, host_b, "sh-../evil0000000", hijack_payload) {
+  match pshare_apply_borrowed_config(empty_raw, host_b, "sh-../evil0000000", hijack_payload, ["ws-a"]) {
     Err(msg) => assert_true(msg == "bad share id", "traversal share_id refused")
     Ok(_) => panic("traversal share_id MUST be refused")
   }
@@ -90,4 +102,114 @@ test "F8: profile share blocks forged host overwrite, traversal share IDs, revoc
   assert_true(v1 == v2 && v1 > 0L, "deterministic positive version")
   let edited = station_whole::json_obj_set(auto_prof, "name", Some(base_codec::json_str("Renamed")))
   assert_true(pshare_profile_version(edited) != v1, "version changes on profile edit")
+}
+
+test "F8 R3: roster unknown reached, withheld-only peer exclusion, persisted autoChats=false, per-peer broadcast, and exact host RPC errors" {
+  let sid = "sh-0123456789abcdef0123"
+  let self_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let peer_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let peer_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let prof_withheld = base_codec::json_obj([
+    ("id", base_codec::json_str("p-mw")),
+    ("withheld", base_codec::json_arr([base_codec::json_str("ws-b")])),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("allow", base_codec::json_null()),
+    ])),
+  ])
+  let memberships : Array[(String, Array[String])] = [
+    ("ws-home", [self_id, peer_b]),
+    ("ws-b", [self_id, peer_b, peer_c]),
+  ]
+
+  // 1. Astra P0-2 + Opus P2-5: !peers_current returns None; peers_current excludes withheld-only peer_c
+  assert_true(pshare_compute_reached(Some(prof_withheld), "ws-home", self_id, false, memberships).is_none(), "stale roster must return None")
+  match pshare_compute_reached(Some(prof_withheld), "ws-home", self_id, true, memberships) {
+    Some(rs) => {
+      assert_true(rs.length() == 1 && rs[0] == peer_b, "reached must include only peer_b and exclude withheld-only peer_c")
+    }
+    None => panic("current roster must return Some(reached)")
+  }
+
+  // 2. Astra P1-1: share.autoChats=false persists to share/state.json and survives simulated restart
+  let files : Map[String, String] = Map::new()
+  files.set("/data/share/state.json", "{\"autoPeers\":{\"" + peer_b + "\":true,\"other\":true},\"keep\":1}")
+  let mem_fs = station_jobs::FsPort::{
+    ..test_noop_fs(),
+    read_file: fn(p : String) -> Option[String] { files.get(p) },
+    write_file_mode: fn(p : String, b : Bytes, _m : Int, _a : Bool) -> Bool {
+      files.set(p, b.to_string())
+      true
+    },
+    rename: fn(src : String, dst : String) -> Bool {
+      match files.get(src) {
+        Some(v) => {
+          files.set(dst, v)
+          files.remove(src)
+          true
+        }
+        None => false
+      }
+    },
+    remove_file: fn(p : String) -> Bool {
+      files.remove(p)
+      true
+    },
+  }
+  assert_true(pshare_persist_auto_peer(mem_fs, "/data", peer_b, false), "persist auto_peer=false must succeed")
+  let after_restart = pshare_effective_auto_peers(mem_fs, "/data", Map::new())
+  assert_true(after_restart.get(peer_b) == Some(false), "revoked autoPeer must stay false across restart")
+  assert_true(after_restart.get("other") == Some(true), "unrelated autoPeer must be preserved")
+  assert_true(files.get("/data/share/state.json").unwrap_or("").contains("\"keep\":1"), "unrelated state.json fields preserved")
+
+  // 3. Astra P1-2: peer_b in BOTH ws-home (allowed) and ws-b (withheld) gets ONE changed (never overwritten by gone);
+  //    peer_c only in ws-b (withheld) gets ONE gone
+  let plan = pshare_plan_broadcast(prof_withheld, "ws-home", self_id, memberships, Map::new())
+  assert_true(plan.length() == 2, "must emit exactly one entry per distinct peer")
+  assert_true(plan[0].0 == peer_b && plan[0].1 == "ws-home" && plan[0].2 == true, "peer_b gets single changed on ws-home")
+  assert_true(plan[1].0 == peer_c && plan[1].2 == false, "peer_c gets single gone")
+
+  // 4. Astra P1-3: host RPC distinguishes SHARE_NOT_FOR_IT vs SHARE_AUTO_UNKNOWN vs SHARE_STATIONS_UNKNOWN vs SHARE_NOT_THERE
+  let prof_explicit = base_codec::json_obj([
+    ("id", base_codec::json_str("p-exp")),
+    ("withheld", base_codec::json_arr([base_codec::json_str("ws-b")])),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("allow", base_codec::json_arr([base_codec::json_str(peer_b)])),
+    ])),
+  ])
+  match pshare_authorize_host_rpc(prof_explicit, peer_c, "ws-home", true, ["ws-home"], Map::new()) {
+    Err(e) => assert_true(e == SHARE_NOT_FOR_IT, "excluded peer must get exact SHARE_NOT_FOR_IT")
+    Ok(_) => panic("excluded peer must be refused")
+  }
+  match pshare_authorize_host_rpc(prof_explicit, peer_b, "ws-home", false, ["ws-home"], Map::new()) {
+    Err(e) => assert_true(e == SHARE_STATIONS_UNKNOWN, "stale roster must get exact SHARE_STATIONS_UNKNOWN")
+    Ok(_) => panic("stale roster must be refused")
+  }
+  match pshare_authorize_host_rpc(prof_explicit, peer_b, "ws-home", true, ["ws-b"], Map::new()) {
+    Err(e) => assert_true(e == SHARE_NOT_THERE, "withheld-only workspace must get exact SHARE_NOT_THERE")
+    Ok(_) => panic("withheld-only workspace must be refused")
+  }
+  match pshare_authorize_host_rpc(prof_explicit, peer_b, "ws-home", true, ["ws-b", "ws-home"], Map::new()) {
+    Ok(_) => ()
+    Err(e) => panic("allowed peer with ws-home should pass: " + e)
+  }
+  let prof_auto = base_codec::json_obj([
+    ("id", base_codec::json_str("p-auto")),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str(sid)),
+      ("allow", base_codec::json_null()),
+      ("allowAuto", base_codec::json_bool(true)),
+    ])),
+  ])
+  match pshare_authorize_host_rpc(prof_auto, peer_b, "ws-home", true, ["ws-home"], Map::new()) {
+    Err(e) => assert_true(e == SHARE_AUTO_UNKNOWN, "unheard allowAuto peer must get SHARE_AUTO_UNKNOWN")
+    Ok(_) => panic("unheard allowAuto peer must be refused")
+  }
+  let revoked_ap : Map[String, Bool] = Map::new()
+  revoked_ap.set(peer_b, false)
+  match pshare_authorize_host_rpc(prof_auto, peer_b, "ws-home", true, ["ws-home"], revoked_ap) {
+    Err(e) => assert_true(e == SHARE_NOT_FOR_IT, "revoked allowAuto peer must get SHARE_NOT_FOR_IT")
+    Ok(_) => panic("revoked allowAuto peer must be refused")
+  }
 }

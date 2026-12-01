@@ -81,29 +81,24 @@ test "F8: accounts.profiles.share manager guard, refusal rules, sh- id, allowAut
   }
   if !sid1.starts_with("sh-") || sid1.length() != 23 { panic("bad share id: " + sid1) }
 
-  // 4. allowAuto preserves extra lendTo stations in allow
+  // 4. allowAuto clears allow to null (1:1 with Node station/src/api/routes/accounts.ts:229)
   let st_lend = "1111111111111111111111111111111111111111111111111111111111111111"
-  let auto_with_lend = base_codec::json_obj([
+  let auto_req = base_codec::json_obj([
     ("on", base_codec::json_bool(true)),
     ("allowAuto", base_codec::json_bool(true)),
     ("allow", base_codec::json_arr([base_codec::json_str(st_lend)])),
   ])
-  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", auto_with_lend, port, Some(cfg), None, hooks) {
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", auto_req, port, Some(cfg), None, hooks) {
     Ok(_) => ()
-    Err(e) => panic("allowAuto with lendTo failed: " + e.message)
-  }
-  // Re-posting allowAuto without explicit allow keeps existing lendTo station
-  let auto_again = base_codec::json_obj([
-    ("on", base_codec::json_bool(true)),
-    ("allowAuto", base_codec::json_bool(true)),
-  ])
-  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", auto_again, port, Some(cfg), None, hooks) {
-    Ok(_) => ()
-    Err(e) => panic("allowAuto re-save failed: " + e.message)
+    Err(e) => panic("allowAuto failed: " + e.message)
   }
   let sh_auto = base_codec::json_get(jarr_field(cfg.raw(), "profiles")[0], "share").unwrap_or(base_codec::json_obj([]))
-  if !base_codec::json_stringify(sh_auto).contains(st_lend) {
-    panic("allowAuto dropped lendTo station: " + base_codec::json_stringify(sh_auto))
+  if !station_common::json_bool_field(sh_auto, "allowAuto").unwrap_or(false) {
+    panic("allowAuto must be true")
+  }
+  match base_codec::json_get(sh_auto, "allow") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("allowAuto must clear allow to null: " + base_codec::json_stringify(sh_auto))
   }
 
   // 5. Share OFF removes share, keeps host key intact
@@ -196,5 +191,16 @@ test "F8: dual-workspace among update preserves other workspace allow/deny decis
   }
   if !has(st_me) || !has(st_a) || has(st_b) || !has(st_c) || has(st_d) {
     panic("cross-workspace among update corrupted WS2 allow/deny list")
+  }
+  // Astra P0-2: when roster is unknown (`reached == None`, i.e. !peers_current), selecting all in `among`
+  // MUST NOT collapse to `Ok(None)` (global `allow: null`), preserving WS2's denial of st_d!
+  match compute_allow_among(prof, None, [st_a, st_b], Some(st_me), None, Map::new()) {
+    Ok(Some(xs)) => {
+      let mut has_d = false
+      for i in 0..<xs.length() { if xs[i] == st_d { has_d = true } }
+      if has_d { panic("unknown roster leaked denied st_d") }
+    }
+    Ok(None) => panic("unknown roster MUST NOT collapse local select-all into global allow:null")
+    Err(e) => panic("unexpected error on explicit-before among with unknown roster: " + e)
   }
 }

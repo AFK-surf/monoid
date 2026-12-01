@@ -33,7 +33,7 @@ fn is_copilot_scrubbed_env(k : String) -> Bool {
 pub fn portable_profile_json(p : base_codec::Json, moving~ : Bool = false) -> base_codec::Json {
   let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
   let allow_keys = [
-    "name", "runtime", "access", "env", "model", "models", "disabledModels", "backgroundOnMessage",
+    "name", "runtime", "access", "env", "model", "models", "backgroundOnMessage",
     "fast", "enabled", "maxConcurrentSessions", "newAccountProtection", "directQuota", "priority",
   ]
   let out : Array[(String, base_codec::Json)] = []
@@ -328,18 +328,7 @@ pub fn handle_accounts_profiles_share(
       }
       changed_share_id = sid
       let stored_allow : Option[Array[String]] = if auto {
-        match allow_list {
-          Some(ids) if ids.length() > 0 => Some(ids)
-          _ => match had_share {
-            Some(sh) if station_common::json_bool_field(sh, "allowAuto").unwrap_or(false) => {
-              match json_str_list(base_codec::json_get(sh, "allow")) {
-                Some(prev_extra) if prev_extra.length() > 0 => Some(prev_extra)
-                _ => None
-              }
-            }
-            _ => None
-          }
-        }
+        None
       } else {
         match among_opt {
           None => allow_list
