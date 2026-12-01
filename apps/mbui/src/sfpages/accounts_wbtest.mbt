@@ -3876,15 +3876,13 @@ test "profile detail header shows attached station tag and keeps 所在 station 
     assert_eq(t.first_line_faults(), [], msg="\{at}: first_line_faults")
     assert_eq(t.line_start_faults(), [], msg="\{at}: line_start_faults")
     assert_eq(t.audit(), [], msg="\{at}: audit")
-    t.click(Button, label="Willow")
-    t.run_for(@ui.move_most_ms)
-    assert_true(app.nav.top() == Setting(Station("ws1/st1")), msg="\{at}: station tag opens its details")
+    assert_true(t.query(Button, label="Willow") is None, msg="\{at}: station tag stays static")
   }
-  // Borrowed copy (`share.role == "user"`): header shows both current station and borrowed-from host note.
+  // Borrowed copy (`share.role == "user"`): header shows both current station and full borrowed-from host note.
   let t_copy = setting_tester(Profile("ws1/st1", "bx"), 1280.0, mode="settings-profile-copy")
   assert_true(t_copy.find("所属 station：") is Some(_), msg="copy header shows station label")
   assert_true(t_copy.words().iter().any(fn(x) { x.0 == "Willow" }), msg="copy header shows current station")
-  assert_true(t_copy.find("Maple") is Some(_), msg="copy header notes host station")
+  assert_true(t_copy.find("向 Maple 借用") is Some(_), msg="copy header shows full borrow note without 120pt truncation")
   assert_eq(t_copy.audit(), [])
 }
 
@@ -3898,16 +3896,43 @@ test "profile station header fits a long station name at 320pt and large text" {
   @sf.set_words(@sfbase.fill)
   let t = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
   @ui.set_view_app(fn(root) {
-    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true, open_station=fn(_) { @halt.saying("unavailable station opened") })
+    profile_station_tag_node(root, fn() { Some(s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
   }, theme=@sf.ui_theme_now)
   t.set_font_scale(1.3)
   t.draw()
   assert_true(t.query(Button, label=station_name) is None, msg="a station without an address is a plain tag")
   assert_true(t.find(host_name) is None, msg="the phone shows the source in its Station section")
+  assert_eq(t.audit(), [])
   let boxes = t.words().filter(fn(x) { x.0 == station_name })
   assert_eq(boxes.length(), 1)
   let box = boxes[0]
   assert_true(box.1 >= 0.0 && box.1 + box.3 <= 320.0)
+
+  // Full ws/station address stays a static tag that fits and passes audit at 320pt + 1.3x.
+  let nav_s : Json = { "station": "ws1/st1", "name": Json::string(station_name), "online": true }
+  let t_nav = @ui.Tester::new(fn(_) {  }, w=320.0, h=480.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    profile_station_tag_node(root, fn() { Some(nav_s) }, fn() { Some(p) }, fn() { Some(entry) }, fn() { 0 }, narrow=true)
+  }, theme=@sf.ui_theme_now)
+  t_nav.set_font_scale(1.3)
+  t_nav.draw()
+  assert_true(t_nav.query(Button, label=station_name) is None, msg="ws/station address stays a static tag")
+  assert_eq(t_nav.audit(), [], msg="static station tag has zero audit faults at 320pt 1.3x")
+  let nav_boxes = t_nav.words().filter(fn(x) { x.0 == station_name })
+  assert_eq(nav_boxes.length(), 1)
+  let nav_box = nav_boxes[0]
+  assert_true(nav_box.1 >= 0.0 && nav_box.1 + nav_box.3 <= 320.0)
+
+  // Wide shared-copy header keeps full host suffix without 120pt cutoff.
+  let s_wide : Json = { "station": "ws1/st1", "name": Json::string("Willow"), "online": true }
+  let entry_wide : Json = { "stations": [{ "id": "st2", "name": Json::string("Maple") }] }
+  let t_wide = @ui.Tester::new(fn(_) {  }, w=1280.0, h=480.0, platform=0)
+  @ui.set_view_app(fn(root) {
+    profile_station_tag_node(root, fn() { Some(s_wide) }, fn() { Some(p) }, fn() { Some(entry_wide) }, fn() { 0 }, narrow=false)
+  }, theme=@sf.ui_theme_now)
+  t_wide.draw()
+  assert_true(t_wide.find("来自 Maple 的共享副本") is Some(_), msg="wide copy suffix shows in full without 120pt truncation")
+  assert_eq(t_wide.audit(), [])
 }
 
 ///|

@@ -394,7 +394,7 @@ fn profile_head_node(
     }
     join(info, " · ")
   }
-  @sf.own_head_node(
+  @sf.own_head_box_node(
     h,
     fn(m, side) {
       let glyph = if side <= 32.0 { pf_mark_wide_glyph } else { pf_mark_glyph }
@@ -403,23 +403,28 @@ fn profile_head_node(
       })
     },
     fn() { text(p(), "name") },
-    narrow_name_style=@ui.text_style(size=Title, weight=Semibold, color=Fg, w=Full),
-    rename=fn() { profile_rename(core, address, @signals.untracked(p)) },
-    renames=fn() { !flag(p(), "machine") && !profile_copy(p()) },
-    rename_label=fn() { @sf.t("web-pages.settings.stations.rename") },
-    // its new name shows while it is saved
-    busy=fn() { is_doing(core, ["profile.put"], on) },
-    tags=fn(t) {
-      profile_station_tag_node(t, s, p, entry, stint, narrow=false, open_station=fn(addr) { (core.push)(Station(addr)) })
-      runtime_tags_node(t, p)
+    fn(head) {
+      head.name_style(@ui.text_style(size=Title, weight=Semibold, color=Fg, w=Full))
+      head.rename(
+        fn() { profile_rename(core, address, @signals.untracked(p)) },
+        renames=fn() { !flag(p(), "machine") && !profile_copy(p()) },
+        label=fn() { @sf.t("web-pages.settings.stations.rename") },
+      )
+      // its new name shows while it is saved
+      head.busy(fn() { is_doing(core, ["profile.put"], on) })
+      head.tags(
+        fn(t) {
+          profile_station_tag_node(t, s, p, entry, stint, narrow=false)
+          runtime_tags_node(t, p)
+        },
+        narrow=fn(t) {
+          profile_station_tag_node(t, s, p, entry, stint, narrow=true)
+        },
+      )
+      head.lines(fn() { [facts(false)] }, narrow=fn() { [facts(true)] })
+      head.state(fn(st) { profile_state_node(st, core, address, id, p, tips) })
+      head.actions(fn(a) { profile_more_node(a, core, here, address, s, p) })
     },
-    narrow_tags=fn(t) {
-      profile_station_tag_node(t, s, p, entry, stint, narrow=true, open_station=fn(addr) { (core.push)(Station(addr)) })
-    },
-    lines=fn() { [facts(false)] },
-    narrow_lines=fn() { [facts(true)] },
-    state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
-    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
   )
 }
 
@@ -444,7 +449,6 @@ fn profile_station_tag_node(
   entry : () -> Json?,
   stint : () -> Int,
   narrow~ : Bool,
-  open_station~ : (String) -> Unit,
 ) -> Unit {
   let st_id_c = @signals.computed(
     fn(_) -> ProfileHeadStation {
@@ -470,13 +474,10 @@ fn profile_station_tag_node(
   }
   let tag = fn(row : @view.View) {
     let name = fn() { st_id_c.get().name }
-    @sf.button_while_node(row, fn() {
-      let addr = st_id_c.get().addr
-      addr.contains("/") && !addr.has_prefix("/") && !addr.has_suffix("/")
-    }, name, fn(_) { open_station(st_id_c.untracked().addr) }, in_row=true, fn(item, _) {
+    row.box(fn(item) {
       @sf.tag_node(item, name, cuts=true, lead=mark)
-      if !narrow { item.max_width(Is(Some(120.0))) |> ignore }
     })
+    |> ignore
   }
   if narrow {
     t.show(fn() { st_id_c.get().name != "" }, fn(row) {
@@ -520,7 +521,7 @@ fn profile_station_tag_node(
           }
         },
         fn() { pf_tags_lead },
-      ).max_width(Is(Some(120.0))).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
+      ).shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
     })
   })
 }

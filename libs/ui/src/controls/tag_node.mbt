@@ -78,6 +78,7 @@ pub fn tag_node(
   }
   let label = words_node(tag, words, fn() { tag_words }, loc~)
   if cuts {
+    tag.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
     label.shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
   }
 }
