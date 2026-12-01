@@ -221,33 +221,6 @@ fn open_workspace_git_identity_dialog(
       })
     },
     fn(v, shut) {
-      if is_configured {
-        @sf.button_node(
-          v,
-          fn() { @sf.t("web-pages.workspace.gitIdentityClear") },
-          fn() {
-            @sf.confirm(
-              @sf.t("web-pages.workspace.gitIdentityClearTitle"),
-              @sf.t("web-pages.workspace.gitIdentityClearBody"),
-              @sf.t("web-pages.workspace.gitIdentityClear"),
-              fn() {
-                @settings.act(
-                  core,
-                  @sf.t("web-pages.workspace.gitIdentityClear"),
-                  "gitIdentity.clearMine",
-                  obj([("workspace", str(workspace_id))]),
-                  done=@sf.t("web-pages.workspace.gitIdentityCleared"),
-                )
-                shut()
-              },
-              danger=true,
-            )
-          },
-          tone=Danger,
-          disabled=fn() { saving.get() },
-        )
-        |> ignore
-      }
       @sf.button_node(v, fn() { @sf.t("common.cancel") }, shut, tone=Ghost, disabled=fn() { saving.get() }) |> ignore
       @sf.button_node(
         v,
@@ -258,8 +231,21 @@ fn open_workspace_git_identity_dialog(
           }
           let gn = git_identity_trim(f_name.text())
           let ge = git_identity_trim(f_email.text())
+          // (both emptied: the identity cleared, as the field's hint says; nothing set yet, nothing to save)
           if gn == "" && ge == "" {
-            err_msg.set(@sf.t("web-pages.workspace.gitIdentityValueRequired"))
+            if !is_configured {
+              err_msg.set(@sf.t("web-pages.workspace.gitIdentityValueRequired"))
+              return
+            }
+            err_msg.set("")
+            @settings.act(
+              core,
+              @sf.t("web-pages.workspace.gitIdentityClear"),
+              "gitIdentity.clearMine",
+              obj([("workspace", str(workspace_id))]),
+              done=@sf.t("web-pages.workspace.gitIdentityCleared"),
+            )
+            shut()
             return
           }
           if !git_identity_single_line(gn) {
