@@ -675,6 +675,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
         self.recheck_live_proxy_streams(ctx, st, (wall / 1000L).to_double(), false)
       }
       st.sessions_host.on_tick(ctx, st, now, wall)
+      rig_carry_due(ctx, st, now)
       if st.core.store.is_primary_open() {
         let _ = station_whole::drain_card_outbox_once(st.core.store, Some(st.core.api.events), wall)
       }
@@ -1014,7 +1015,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
       }
       if st.core.store.require_open() is Ok(_) {
         rig_meet_look(st.rig_meet_tracker, ctx, now_s)
-        rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+        rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx, st.rig_retries)
       }
       let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
       let ac_keys = st.admin_conns.keys()

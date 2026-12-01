@@ -198,6 +198,8 @@ struct WholeRuntimeState {
   rig_meet_tracker : RigMeetTracker
   rig_reqs : station_rig::RigRequests
   rig_req_cards : Map[String, (Int64, String)]
+  /// What could not be brought to a rig, tried again with a backoff on the tick (FB-100).
+  rig_retries : station_rig::RigRetries
   sessions_host : WholeSessionsHostBridge
 }
 
