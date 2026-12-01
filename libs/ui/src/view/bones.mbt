@@ -92,8 +92,8 @@ fn Tree::bones_of_at(self : Tree, at : Int) -> Int64 {
 ///|
 /// How node `at` is drawn in its bones (Content::bone_as): nothing, in one drawn whole above it (2); one piece of its own
 /// box (1); as its words, shapes and grounds are (0, or out of its bones).
-fn Tree::bone_as_at(self : Tree, at : Int) -> Int {
-  if self.bones_of_at(at) == 0L {
+fn Tree::bone_as_at_with(self : Tree, at : Int, bones : Int64) -> Int {
+  if bones == 0L {
     return 0
   }
   // (in one that is drawn whole, in its bones itself: one said whole out of them is drawn as ever, and holds it so)
