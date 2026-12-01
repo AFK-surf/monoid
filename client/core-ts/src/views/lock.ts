@@ -712,6 +712,7 @@ export function install(inner: Inner): void {
     touch(inner, ws);
   };
   hooks.lockRefused = refused;
+  hooks.lockAsked = nextWord;
   hooks.lockWaiting = waiting;
   inner.cloudSync.carry = (ws) => carried(inner, ws);
   inner.cloudSync.carryPerson = (ws) => carriedPerson(inner, ws);
@@ -1415,10 +1416,11 @@ export function refusedAgain(inner: Inner, ws: string): void {
 
 /// A station refused this device for the lock: noted, not asked again until the lock moves on. What the refusal says
 /// then: which workspace, and where to approve it.
-function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }): CoreError | null {
+/// `asked`: the number the refused request took as it began (`nextWord`); none, it is numbered as it lands.
+function refused(inner: Inner, ws: string, station: string, theirs: unknown, told?: { person?: unknown; entries?: unknown; out?: unknown; left?: unknown }, asked?: number): CoreError | null {
   if (inner.provider.kind !== "stillfail") return null;
   const p = part(inner, ws);
-  heardRefused(inner, ws, told?.person, station);
+  heardRefused(inner, ws, told?.person, station, asked ?? nextWord(inner));
   heardTail(inner, ws, told?.entries);
   heardOut(inner, ws, told?.out);
   heardOwnOnPage(inner, ws, told?.person);
@@ -2370,8 +2372,9 @@ export function tellStations(inner: Inner, sub: string, chain: Entry[]): void {
 /// face to face), and what a read of them all hears of each that refuses it (`personalStations`), its own word, never
 /// another station's.
 const refusedChains = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
-/// `station`: the one that refused: what it told is its word (`personalStations` `words`).
-function heardRefused(inner: Inner, ws: string, person: unknown, station: string): void {
+/// `station`: the one that refused: what it told is its word (`personalStations` `words`), as of `n`, the number its
+/// request took as it began.
+function heardRefused(inner: Inner, ws: string, person: unknown, station: string, n: number): void {
   const sub = inner.workspaces.owner(ws);
   if (sub === null || !Array.isArray(person)) return;
   const chains = person.map((c) => arr(get(c, "entries")) as Entry[]).filter((c) => c.length > 0);
@@ -2380,15 +2383,31 @@ function heardRefused(inner: Inner, ws: string, person: unknown, station: string
   let of = m.get(sub);
   if (!of) m.set(sub, (of = new Map()));
   of.set(station, chains);
-  said(inner, sub, `${ws}/${station}`, chains);
+  said(inner, sub, `${ws}/${station}`, chains, n);
   inner.runner.fork(Effect.ignore(inner.adb.personal().heardFrom(sub, chains), { log: "Unhandled", message: "personal lock heard of a refusal" }));
 }
 
 /// What each station of a person's said last of their own lock this run, its own word, by its address (a station of
 /// several workspaces is asked in each): an answer to a read of it, or a refusal of this device telling the chains it
-/// keeps (one telling none says nothing). Per core.
+/// keeps (one telling none says nothing). Per core. Each word is put by the number its read or refused request took
+/// as it began (`nextWord`, `wordNos`): an answer begun before another of the same station's, landing after it, is an
+/// older word and puts nothing, so a station's latest word is never undone by one it said earlier.
 const wordsOf = new WeakMap<Inner, Map<string, Map<string, Entry[][]>>>();
-function said(inner: Inner, sub: string, address: string, chains: Entry[][]): void {
+const wordNos = new WeakMap<Inner, { last: number; by: Map<string, Map<string, number>> }>();
+/// The number of a read of a person's own lock, or of any request a refusal may answer, begun now: one counter a core.
+function nextWord(inner: Inner): number {
+  let w = wordNos.get(inner);
+  if (w === undefined) wordNos.set(inner, (w = { last: 0, by: new Map() }));
+  return ++w.last;
+}
+function said(inner: Inner, sub: string, address: string, chains: Entry[][], n: number): void {
+  let w = wordNos.get(inner);
+  if (w === undefined) wordNos.set(inner, (w = { last: 0, by: new Map() }));
+  const nos = w.by;
+  let no = nos.get(sub);
+  if (no === undefined) nos.set(sub, (no = new Map()));
+  if (n < (no.get(address) ?? 0)) return;
+  no.set(address, n);
   let m = wordsOf.get(inner);
   if (m === undefined) wordsOf.set(inner, (m = new Map()));
   let of = m.get(sub);
@@ -2582,7 +2601,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
       const shown = m.shown.get(sub) ?? new Set<string>();
       m.shown.set(sub, shown);
       // (what it keeps, for `carry`: the entries of every chain it answered with)
-      const kept = (at: StationAddr, answer: unknown) => Effect.sync(() => {
+      const kept = (at: StationAddr, answer: unknown, n: number) => Effect.sync(() => {
         const rawServes = get(answer, "serves");
         if (Array.isArray(rawServes) && typeof inner.workspaces?.of === "function") {
           const dk = part(inner, at.workspace).deviceKeys;
@@ -2599,7 +2618,7 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
         }
         last.set(at.toString(), has);
         for (const h of has) shown.add(h);
-        said(inner, sub, at.toString(), arr(get(answer, "chains")).map((c) => arr(get(c, "entries")) as Entry[]));
+        said(inner, sub, at.toString(), arr(get(answer, "chains")).map((c) => arr(get(c, "entries")) as Entry[]), n);
       });
       const ask = (at: StationAddr) => {
         const noted = Effect.sync(() => {
@@ -2611,7 +2630,11 @@ export function personalStations(inner: Inner): NonNullable<PersonalEnv["station
           // back for it alone, is asked again now. Nothing else would ask it until a lock of theirs next moved.
           if (!before && answered(sub)) inner.runner.fork(ownLockFor(inner, at.workspace));
         });
-        return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer))), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
+        // (numbered as it begins: what it hears is the station's word as of then, `said`)
+        return Effect.suspend(() => {
+          const n = nextWord(inner);
+          return Effect.tapError(Effect.tap(inner.stations.requests.call(at, "GET", "/lock/person", null, { quiet: true }), (answer) => Effect.andThen(noted, kept(at, answer, n))), (e) => (e.code === "lock_unconfirmed" ? Effect.andThen(Effect.sync(() => void refusedNow.add(at.station)), noted) : Effect.void));
+        });
       };
       return Effect.map(answersOf(inner, asked.map(ask), () => OTHERS_MS, asked.map(String)), (answers) => {
         if (only === undefined) {
