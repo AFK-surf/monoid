@@ -14,6 +14,7 @@ let menu_drag_lent : @view.Lent[MenuDrag] = @view.Lent::new()
 pub fn menu_drag_button(
   button : @view.View,
   count? : () -> Int = fn() { 1 },
+  presented? : Bool = true,
   search? : Bool = false,
   can? : () -> Bool = fn() { true },
   side? : @ui.Side = Bottom,
@@ -23,7 +24,9 @@ pub fn menu_drag_button(
   button.lends(menu_drag_lent, drag)
   .claims(fn(dx, dy) {
     let toward = if side == Top { -dy } else { dy }
-    menu_pull_down(dx, toward) && can() && menu_drag_pick_fits(button, count(), search~)
+    guard menu_pull_down(dx, toward) && can() else { return false }
+    let options = count()
+    options > 0 && (!presented || menu_drag_pick_fits(button, options, search~))
   }, from=fn(x, y) { button.finger_target_local(x, y) })
   .on_drag(fn(d) {
     match d.kind {
@@ -55,7 +58,7 @@ pub fn menu_drag_button(
 
 ///|
 fn MenuDrag::item_at(self : MenuDrag, x : Double, y : Double) -> @view.View? {
-  guard self.layer is Some(layer) && !layer.leaving() &&
+  guard self.layer is Some(layer) && !layer.leaving_now() &&
     layer.finger_target_id(x, y) is Some(id) && layer.tree.holds(layer.id(), id) &&
     layer.tree.said_of(id) is Some(s) else { return None }
   match s.role {

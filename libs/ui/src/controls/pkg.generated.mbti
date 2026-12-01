@@ -1564,7 +1564,7 @@ pub fn menu(Array[MenuItem?], from~ : Beside, title? : String, along? : @view.Al
 
 pub fn menu_clean_items(Array[MenuItem?]) -> Array[MenuItem?]
 
-pub fn menu_drag_button(@view.View, count? : () -> Int32, search? : Bool, can? : () -> Bool, side? : @view.Side) -> @view.View
+pub fn menu_drag_button(@view.View, count? : () -> Int32, presented? : Bool, search? : Bool, can? : () -> Bool, side? : @view.Side) -> @view.View
 
 pub fn menu_held_node() -> Unit
 

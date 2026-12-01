@@ -103,20 +103,52 @@ test "a Small menu takes a drag only where the presenter opens a popover" {
 
 ///|
 test "a drag on a separate control in a menu row leaves the row alone" {
-  let opens = Ref(0)
+  for wide in [false, true] {
+    let opens = Ref(0)
+    let t = @ui.Tester::new(fn(_) {  }, w=if wide { 1024.0 } else { 390.0 }, h=844.0, platform=1)
+    @ui.set_view_app(fn(root) {
+      if wide { root.lends(part_at, { look: Wide, section: false, list: false, card: false }) |> ignore }
+      row_box_node(root, fn() { "Menu row" }, opener=fn(row) {
+        menu_drag_button(row, count=fn() { 2 }) |> ignore
+        fn() { opens.val += 1 }
+      }, fn(parts) {
+        parts.control(fn(c) { button_node(c, fn() { "Separate" }, fn() {  }) |> ignore })
+      })
+    }, theme=ui_theme_now)
+    t.draw()
+    let (x, y) = t.find("Separate").unwrap()
+    t.touch(0, x, y)
+    t.touch(1, x, y + 20.0)
+    t.touch(3, x, y + 20.0)
+    assert_eq(opens.val, 0)
+    let (rx, ry) = t.find("Menu row").unwrap()
+    t.tap(rx, ry)
+    assert_eq(opens.val, 1)
+    t.touch(0, rx, ry)
+    t.touch(1, rx, ry + 20.0)
+    assert_eq(opens.val, 2)
+    t.touch(3, rx, ry + 20.0)
+  }
+}
+
+///|
+test "a direct chooser above a low trigger tracks an upward drag on Small" {
+  let result = Ref("")
   let t = @ui.Tester::new(fn(_) {  }, w=390.0, h=844.0, platform=1)
   @ui.set_view_app(fn(root) {
-    row_box_node(root, fn() { "Menu row" }, opener=fn(row) {
-      menu_drag_button(row, count=fn() { 2 }) |> ignore
-      fn() { opens.val += 1 }
-    }, fn(parts) {
-      parts.control(fn(c) { button_node(c, fn() { "Separate" }, fn() {  }) |> ignore })
-    })
+    root.grow(Is(1.0)).lines_up(Is(Some(Start))).lies_along(Is(End)) |> ignore
+    let button = capsule_chooser_node(root, fn() { "Options" }, fn() { [("a", "One"), ("b", "Two")] },
+      fn() { result.val }, fn(k) { result.val = k }, side=Top)
+    menu_drag_button(button, side=Top, presented=false) |> ignore
   }, theme=ui_theme_now)
   t.draw()
-  let (x, y) = t.find("Separate").unwrap()
+  let (x, y) = t.find("Options").unwrap()
+  assert_true(y > 422.0)
   t.touch(0, x, y)
-  t.touch(1, x, y + 20.0)
-  t.touch(3, x, y + 20.0)
-  assert_eq(opens.val, 0)
+  t.touch(1, x, y - 20.0)
+  t.draw()
+  let (rx, ry) = t.find("Two").unwrap()
+  t.touch(1, rx, ry)
+  t.touch(2, rx, ry)
+  assert_eq(result.val, "b")
 }
