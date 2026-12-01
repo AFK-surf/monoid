@@ -1,0 +1,942 @@
+import "base64"
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "http1"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_cloud"
+import "station_http"
+import "station_main"
+import "station_mesh"
+import "station_sessions_host"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+/// `--smoke-sessions-host-sqlite` (W3-A2 R7), on the real SQLite store and real files:
+/// - a Codex thread whose batch its actor refused, in a running turn: `fail_undelivered_codex_thread` leaves that
+///   turn `ended_at` set and the session `running = 0` before the route is dropped (`codexDrop`, `turnEnded` told);
+/// - a claimed handover over the cap is moved to `handover.json.oversized`, never back to `handover.json`.
+pub fn smoke_sessions_host_r7_sqlite(tmp_dir : String) -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let seed = [
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at) VALUES ('chat:r7-1', 'c1', 'thread', 'codex', 'prof-r7', 'ws-1', 'tok-r7-1', 1, 100, 100)",
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at) VALUES ('chat:r7-2', 'c2', 'thread', 'codex', 'prof-r7', 'ws-1', 'tok-r7-2', 1, 100, 100)",
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES ('t-r7-1', 'chat:r7-1', 'prompt', 200)",
+    "INSERT INTO turns (id, session_key, kind, started_at) VALUES ('t-r7-2', 'chat:r7-2', 'prompt', 200)",
+  ]
+  for i in 0..<seed.length() {
+    match sdb.db.exec(seed[i]) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("seed sql[" + i.to_string() + "] failed: " + e.message)
+      }
+    }
+  }
+  let lines : Array[String] = []
+  let tr = station_sessions_host::WorkerTransport::{
+    post_line: fn(line : String) -> Bool {
+      lines.push(line)
+      true
+    },
+    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
+    is_closed: fn() -> Bool { false },
+    is_stalled: fn() -> Bool { false },
+    close: fn() -> Unit { () },
+    kill: fn() -> Unit { () },
+  }
+  let b = station_sessions_host::SessionsHostBundle::new(
+    tr,
+    fn() -> Int64 { 1000L },
+    "linux",
+    station_sessions_host::LiveHostPorts::noop(),
+    station_sessions_host::FsWatchPort::noop(),
+    station_sessions_host::JobsHostPorts::noop(),
+    station_sessions_host::RemoteHostPorts::noop(),
+    station_sessions_host::PlacesPort::noop(),
+    station_sessions_host::RemoteBulkQueue::new(4, 0L, None),
+  )
+  let bridge = station_main::WholeSessionsHostBridge::new(tmp_dir, "/", "linux", 1)
+  bridge.bundle = Some(b)
+  bridge.log_sink = fn(_m : String) -> Unit { () }
+  bridge.end_undelivered_turn = fn(k : String) -> Result[Int, String] { station_main::end_undelivered_codex_turn(sdb, k, 900L) }
+  for ki in 1..<3 {
+    let key = "chat:r7-" + ki.to_string()
+    bridge.actors_by_key.set(key, b.actors.create_actor(key, "codex", station_sessions_host::ActorDispatchPorts::noop()))
+  }
+  let host = match bridge.adopt_or_create_codex_shared_host_with(
+    fn(p : Int) -> Option[Int64] { Some(1700000000000L + p.to_int64()) },
+    fn() -> Int64 { 1700000000500L },
+    "prof-r7",
+    "prof-r7",
+    "codex-prof-r7",
+    tmp_dir + "/r7.sock",
+    4243,
+    4242,
+    4243,
+    1700000000000L,
+  ) {
+    Ok(h) => h
+    Err(e) => {
+      sdb.close()
+      return Err("host: " + e.message)
+    }
+  }
+  for ki in 1..<3 {
+    match bridge.mount_codex_thread_on_host_with(
+      0,
+      fn() -> Int64 { 1700000000500L },
+      fn(_k : String, _t : String) -> Unit { () },
+      host,
+      "chat:r7-" + ki.to_string(),
+      "thr-r7-" + ki.to_string(),
+      init_busy=true,
+    ) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("mount: " + e.message)
+      }
+    }
+  }
+  bridge.fail_undelivered_codex_thread(b, host, "thr-r7-2")
+  let turn_ended = fn(key : String) -> Result[Bool, String] {
+    match sdb.db.first("SELECT ended_at FROM turns WHERE session_key = ?1", [base_codec::json_str(key)]) {
+      Ok(Some(r)) => match r.get("ended_at") {
+        Some(base_codec::Json::Num(_, _)) => Ok(true)
+        _ => Ok(false)
+      }
+      Ok(None) => Err("no turn of " + key)
+      Err(e) => Err(e.message)
+    }
+  }
+  let running = fn(key : String) -> Result[Bool, String] {
+    match sdb.get_session(key) {
+      Ok(Some(row)) => Ok(row.running)
+      Ok(None) => Err("no session " + key)
+      Err(e) => Err(e.message)
+    }
+  }
+  let mut drops = 0
+  let mut ended_told = 0
+  for li in 0..<lines.length() {
+    if lines[li].contains("\"codexDrop\"") {
+      drops = drops + 1
+    }
+    if lines[li].contains("\"turnEnded\"") && lines[li].contains("chat:r7-2") {
+      ended_told = ended_told + 1
+    }
+  }
+  let res : Result[Unit, String] = match (turn_ended("chat:r7-2"), running("chat:r7-2"), turn_ended("chat:r7-1"), running("chat:r7-1")) {
+    (Ok(true), Ok(false), Ok(false), Ok(true)) =>
+    if drops == 1 && ended_told == 1 && !host.threads.contains("thr-r7-2") && host.threads.contains("thr-r7-1") {
+      Ok(())
+    } else {
+      Err("route not dropped once after the write (drops=" + drops.to_string() + ", told=" + ended_told.to_string() + ")")
+    }
+    (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => Err(e)
+    _ => Err("undelivered turn not ended in SQLite (or the other session's touched)")
+  }
+  sdb.close()
+  match res {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  // Oversized handover set aside on real files.
+  let claimed = "handover.claimed-1-2.json"
+  if !station_sys::write_file_atomic(tmp_dir + "/" + claimed, "{\"sessions\":[]}".to_bytes()) {
+    return Err("seed claimed handover failed")
+  }
+  match station_main::set_oversized_handover_aside(tmp_dir, claimed) {
+    Ok(_) => ()
+    Err(rc) => return Err("set aside failed (" + rc.to_string() + ")")
+  }
+  let ok = station_sys::lstat_raw(tmp_dir + "/handover.json.oversized") is Some(_) &&
+  station_sys::lstat_raw(tmp_dir + "/" + claimed) is None &&
+  station_sys::lstat_raw(tmp_dir + "/handover.json") is None
+  let _ = station_sys::unlink_under_nofollow(tmp_dir, "handover.json.oversized")
+  if !ok {
+    return Err("oversized handover not set aside as handover.json.oversized")
+  }
+  Ok(())
+}
+
+/// `--smoke-sessions-host-sqlite` (W3-A2 R8), on real files and a real SQLite table, the takeover's own order: a keyed
+/// message written once, its answer handed over in `kept-sends.json` beside a `handover.json` over the (here 256 byte)
+/// cap; the successor takes the kept sends up first, sets the snapshot aside as `.oversized`, and answers the client's
+/// retry with the very first answer, the message still written once. Without the file, the same retry writes again.
+pub fn smoke_sessions_host_r8_kept_sends(tmp_dir : String) -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let res = r8_kept_sends_flow(tmp_dir, sdb)
+  sdb.close()
+  res
+}
+
+fn r8_kept_sends_flow(tmp_dir : String, sdb : station_store::Store) -> Result[Unit, String] {
+  match sdb.db.exec("CREATE TABLE r8_sent (thread INTEGER NOT NULL, text TEXT NOT NULL)") {
+    Ok(_) => ()
+    Err(e) => return Err("create table: " + e.message)
+  }
+  let rows = fn() -> Int {
+    match sdb.db.first("SELECT COUNT(*) AS n FROM r8_sent", []) {
+      Ok(Some(r)) => match r.get("n") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int()
+        _ => -1
+      }
+      _ => -1
+    }
+  }
+  let writes = [0]
+  let stub = station_api::ApiHost::stub()
+  let host = station_api::ApiHost::{
+    ..stub,
+    call: fn(op : String, _r : station_api::ApiRequest, params : Array[String], body : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+      writes[0] = writes[0] + 1
+      let thread = if params.length() > 0 { params[0] } else { "0" }
+      match sdb.db.run(
+        "INSERT INTO r8_sent (thread, text) VALUES (?1, ?2)",
+        [base_codec::json_str(thread), base_codec::json_str(sh_json_str(body, "text"))],
+      ) {
+        Ok(_) => Ok(base_codec::json_obj([("op", base_codec::json_str(op)), ("written", base_codec::json_int(writes[0]))]))
+        Err(e) => Err(station_api::ApiError::new(500, e.message))
+      }
+    },
+  }
+  let viewer = station_api::Viewer::member("lin@example.com", "ws-1")
+  let send = fn(api : station_api::AdminApi, now : Int64) -> Result[station_http::HttpResponse, String] {
+    let (path, qraw, q) = station_http::parse_request_target("/threads/5/messages")
+    let req = station_http::HttpRequest::{
+      conn_id: 1,
+      method: "POST",
+      raw_target: "/threads/5/messages",
+      path: path,
+      query_raw: qraw,
+      query: q,
+      version: http1::Version::Http11,
+      headers: [http1::Header::new("Idempotency-Key", "r8-retry-1")],
+      body: "{\"text\":\"only once\"}".to_bytes(),
+      peer: "127.0.0.1:0",
+      raw_head: Bytes::new(0),
+    }
+    match api.handle_http(req, viewer, now) {
+      station_http::HandlerAction::Respond(r) => Ok(r)
+      _ => Err("no immediate answer")
+    }
+  }
+  // The first station: written once.
+  let api1 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let first = match send(api1, 1700000000000L) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if first.status != 200 || rows() != 1 {
+    return Err("first send: status " + first.status.to_string() + ", rows " + rows().to_string())
+  }
+  // Its handover: the kept sends in their own file, a snapshot over the successor's cap.
+  let kept = api1.kept_sends_identity()
+  let kept_json : Array[base_codec::Json] = []
+  for i in 0..<kept.length() {
+    kept_json.push(station_whole::kept_send_to_json(kept[i]))
+  }
+  if kept_json.length() != 1 {
+    return Err("expected 1 kept send, got " + kept_json.length().to_string())
+  }
+  let run_dir = nodepath::join("/", [tmp_dir, "run"])
+  let _ = station_sys::mkdir_p(run_dir)
+  match station_main::publish_kept_sends_file(run_dir, kept_json) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let pad = StringBuilder::new()
+  for _i in 0..<512 {
+    pad.write_string("x")
+  }
+  let snapshot = station_sessions_host::encode_handover_json(
+    station_sessions_host::HandoverFile::{
+      sessions: [base_codec::json_obj([("key", base_codec::json_str("chat:r8")), ("pad", base_codec::json_str(pad.to_string()))])],
+      kept_sends: kept_json,
+    },
+  )
+  if !station_sys::write_file_atomic(nodepath::join("/", [run_dir, "handover.json"]), snapshot.to_bytes()) {
+    return Err("write handover.json failed")
+  }
+  // The successor, in takeover order: the kept sends first, then the snapshot (over its cap: set aside).
+  let api2 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  let records = match station_main::take_up_kept_sends_file(run_dir, station_main::KEPT_SENDS_MAX_BYTES) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if station_main::restore_kept_sends(api2, records) != 1 || station_sys::lstat_raw(nodepath::join("/", [run_dir, station_main::KEPT_SENDS_FILE])) is Some(_) {
+    return Err("kept-sends.json not taken up (and removed)")
+  }
+  match station_main::read_claimed_handover(run_dir, "handover.json", 256L) {
+    station_main::ClaimedHandoverRead::Oversized => ()
+    _ => return Err("handover.json over 256 bytes was not refused as oversized")
+  }
+  match station_main::set_oversized_handover_aside(run_dir, "handover.json") {
+    Ok(_) => ()
+    Err(rc) => return Err("set aside failed (" + rc.to_string() + ")")
+  }
+  let again = match send(api2, 1700000005000L) {
+    Ok(r) => r
+    Err(e) => return Err(e)
+  }
+  if again.status != first.status || again.body.to_string() != first.body.to_string() {
+    return Err("retry not answered with the first answer: " + again.status.to_string() + " " + again.body.to_string())
+  }
+  if writes[0] != 1 || rows() != 1 {
+    return Err("retry wrote again: writes " + writes[0].to_string() + ", rows " + rows().to_string())
+  }
+  // Control: a successor without the kept sends writes the same retry a second time.
+  let api3 = station_api::AdminApi::new(host, station_api::SeenStore::empty(), "0.1.9000")
+  match send(api3, 1700000006000L) {
+    Ok(r) if r.status == 200 && rows() == 2 => ()
+    _ => return Err("control: a station without the kept sends did not write again")
+  }
+  // A kept-sends file over its cap is refused and removed; nothing to keep removes a stale one.
+  match station_main::publish_kept_sends_file(run_dir, kept_json) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  match station_main::take_up_kept_sends_file(run_dir, 8L) {
+    Err(_) => ()
+    Ok(_) => return Err("kept-sends.json over its cap was loaded")
+  }
+  let _ = station_main::publish_kept_sends_file(run_dir, kept_json)
+  match station_main::publish_kept_sends_file(run_dir, []) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  if station_sys::lstat_raw(nodepath::join("/", [run_dir, station_main::KEPT_SENDS_FILE])) is Some(_) {
+    return Err("a stale kept-sends.json stayed")
+  }
+  Ok(())
+}
+
+/// Real in-memory SQLite verification for `query_active_notice_target`:
+/// - thread 1 joined earlier (`joined_at=100`) and has a recent delivery
+/// - thread 2 joined later (`joined_at=200`) with no delivery
+/// - thread 3 left (`left_at=300`) even with a newer delivery
+/// Must select thread 1 with its real `connect_id`!
+pub fn smoke_sessions_host_notice_sqlite() -> Result[Unit, String] {
+  let sdb = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("open :memory: failed: " + e.message)
+  }
+  let stmts = [
+    "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at) VALUES ('s-notice-1', 'conn-slack-1', 'thread', 'claude', 'default', 'ws-1', 'tok-notice-1', 100, 100)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (1, 'slack', 'C1', '1.1', 100)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (2, 'slack', 'C2', '2.2', 200)",
+    "INSERT INTO threads (id, surface, channel, thread_ts, created_at) VALUES (3, 'slack', 'C3', '3.3', 150)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (1, 's-notice-1', 'conn-slack-1', 100, NULL)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (2, 's-notice-1', 'conn-slack-2', 200, NULL)",
+    "INSERT INTO thread_sessions (thread, session, connect, joined_at, left_at) VALUES (3, 's-notice-1', 'conn-slack-3', 150, 300)",
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (1, 1, 'message', '10.1', 'person', 'lin@example.com', 'hi1', 110)",
+    "INSERT INTO entries (thread, n, kind, ts, author_kind, author, text, at) VALUES (3, 1, 'message', '20.1', 'person', 'lin@example.com', 'hi3', 160)",
+    "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (1, 1, 's-notice-1', 110)",
+    "INSERT INTO deliveries (thread, n, session, delivered_at) VALUES (3, 1, 's-notice-1', 160)",
+  ]
+  for i in 0..<stmts.length() {
+    match sdb.db.exec(stmts[i]) {
+      Ok(_) => ()
+      Err(e) => {
+        sdb.close()
+        return Err("seed sql[" + i.to_string() + "] failed: " + e.message)
+      }
+    }
+  }
+  let res = match station_main::query_active_notice_target(sdb, "s-notice-1") {
+    Ok(Some(t)) => if t.tid == 1L && t.channel == "C1" && t.connect_id == "conn-slack-1" {
+      Ok(())
+    } else {
+      Err("expected thread 1 (conn-slack-1), got tid=" + t.tid.to_string() + " connect=" + t.connect_id)
+    }
+    Ok(None) => Err("expected thread 1, got None")
+    Err(e) => Err("unexpected SQLite error: " + e)
+  }
+  match res {
+    Err(e) => {
+      sdb.close()
+      return Err(e)
+    }
+    Ok(_) => ()
+  }
+  // 2. W3-A2 R4: Verify stable-key cursor pagination covers ALL 513 open turns & 513 running sessions (zero 512 truncation)!
+  let seed_513 = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<513 {
+      let skey = "sess-p513-" + i.to_string()
+      let tid = "turn-p513-" + i.to_string()
+      match txdb.run(
+        "INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, running, ws) VALUES (?1, 'chat', 'chat', 'claude', 'default', '/tmp', ?2, 100, 100, 1, 'ws-1')",
+        [base_codec::json_str(skey), base_codec::json_str("tok-p513-" + i.to_string())],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+      match txdb.run(
+        "INSERT INTO turns (id, session_key, kind, started_at, profile) VALUES (?1, ?2, 'turn', 100, 'default')",
+        [base_codec::json_str(tid), base_codec::json_str(skey)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(())
+  })
+  match seed_513 {
+    Err(e) => {
+      sdb.close()
+      return Err("seed 513 failed: " + e.message)
+    }
+    Ok(_) => ()
+  }
+  match station_main::query_all_open_turn_sessions(sdb.db) {
+    Ok(v) if v.length() == 513 => ()
+    Ok(v) => {
+      sdb.close()
+      return Err("expected 513 open turns, got " + v.length().to_string())
+    }
+    Err(e) => {
+      sdb.close()
+      return Err("query_all_open_turn_sessions failed: " + e)
+    }
+  }
+  match station_main::query_all_running_sessions(sdb.db) {
+    Ok(v) if v.length() == 513 => ()
+    Ok(v) => {
+      sdb.close()
+      return Err("expected 513 running sessions, got " + v.length().to_string())
+    }
+    Err(e) => {
+      sdb.close()
+      return Err("query_all_running_sessions failed: " + e)
+    }
+  }
+  // 3. W3-A2 R4: Verify `progress_prefs` custom interval (10m) & `"require"` strength lookup!
+  let _ = sdb.db.exec("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, created_by) VALUES ('s-prog', 'chat', 'chat', 'claude', 'default', '/tmp', 'tok-p', 100, 100, 'ws-1', 'lin@example.com')")
+  let _ = sdb.db.exec("INSERT INTO progress_prefs (ws, sub, email, json) VALUES ('ws-1', 'sub-1', 'lin@example.com', '{\"minutes\":10,\"strength\":\"require\"}')")
+  let (pmin, pstr) = station_main::query_session_progress_prefs(sdb, "s-prog", "ws-1")
+  if pmin != 10 || pstr != "require" {
+    sdb.close()
+    return Err("expected progress_prefs (10, require), got (" + pmin.to_string() + ", " + pstr + ")")
+  }
+  sdb.close()
+  // 4. W3-A2 R4: Verify `whole: true` `read_local_file_get_chunk_under` reads >256 KiB (300 KiB) completely!
+  let tmp_root = "/tmp/sf-w3a2r4-fg-" + host_shim::wall_ms().to_string()
+  let _ = station_sys::mkdir_p(tmp_root)
+  let big_len = 300 * 1024
+  let big_buf = Bytes::new(big_len)
+  for bi in 0..<big_len {
+    big_buf[bi] = ((bi % 251) + 1).to_byte()
+  }
+  let big_path = tmp_root + "/big.bin"
+  if !station_sys::write_file_atomic(big_path, big_buf) {
+    let _ = station_sys::rmdir(tmp_root)
+    return Err("write 300KiB test file failed")
+  }
+  let fg_res = station_main::read_local_file_get_chunk_under(tmp_root, "big.bin", 0L, whole=true)
+  let _ = station_sys::unlink(big_path)
+  let _ = station_sys::rmdir(tmp_root)
+  match fg_res {
+    Ok(j) => {
+      if sh_json_i64(j, "size", 0L) != big_len.to_int64() || !sh_json_bool(j, "eof") {
+        return Err("whole fileGet size/eof mismatch")
+      }
+      match base64::decode(sh_json_str(j, "data")) {
+        Ok(dec) if dec.length() == big_len && dec[big_len - 1] == big_buf[big_len - 1] => Ok(())
+        _ => Err("whole fileGet truncated or corrupted 300KiB payload")
+      }
+    }
+    Err(e) => Err("whole fileGet failed: " + e)
+  }
+}
+
+fn smoke_envelope_deferred_files_sqlite() -> Result[Unit, String] {
+  let now = 1700000200000L
+  let st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=now) {
+    Ok(s) => s
+    Err(e) => return Err("store open failed: " + e.message)
+  }
+  let skey = "cm1:TASK/900.000001"
+  let _ = st.insert_session(station_store::NewSession::{
+    key: skey,
+    connect: "cm1",
+    sess_scope: "TASK/900.000001",
+    title: None,
+    created_by: Some("zanwei"),
+    created_by_sub: None,
+    runtime: "claude",
+    profile: "default",
+    model: None,
+    effort: None,
+    workspace: "/mem/ws",
+    cwd: None,
+    token: "tok-env",
+    created_at: now,
+    last_active_at: now,
+    ws: Some("ws-main"),
+    told_notes: 0L,
+  })
+  let tid = match st.ensure_thread("comma:cm1", "TASK", "900.000001", Some("Bug"), Some("zanwei"), now, home=Some(skey)) {
+    Ok(id) => id
+    Err(e) => {
+      st.close()
+      return Err("ensure_thread: " + e.message)
+    }
+  }
+  let _ = st.join_thread(tid, skey, "cm1", now)
+  let (n1, _) = match st.insert_message(station_store::NewMessage::{
+    thread: tid,
+    ts: Some("1.000000"),
+    author_kind: "person",
+    author: "zanwei",
+    agent_identity: None,
+    text: Some("look at this"),
+    attachments: Some("[{\"name\":\"local.png\",\"path\":\"/ws/uploads/local.png\",\"size\":1234}]"),
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now + 10L,
+  }) {
+    Ok(v) => v
+    Err(e) => {
+      st.close()
+      return Err("insert n1: " + e.message)
+    }
+  }
+  let (n2, _) = match st.insert_message(station_store::NewMessage::{
+    thread: tid,
+    ts: Some("2.000000"),
+    author_kind: "person",
+    author: "zanwei",
+    agent_identity: None,
+    text: Some("and this"),
+    attachments: None,
+    quotes: None,
+    declared: None,
+    client: None,
+    card: None,
+    options: None,
+    proposal: None,
+    at: now + 20L,
+  }) {
+    Ok(v) => v
+    Err(e) => {
+      st.close()
+      return Err("insert n2: " + e.message)
+    }
+  }
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 't1:1-0', 'image.png', 109287, 'comma:{}', 0)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n1)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord, resolved_at) VALUES (?1, ?2, 't1:1-1', 'done.png', 512, 'comma:{}', 1, ?3)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n1), sql_db::int64_to_json(now + 15L)],
+  )
+  let _ = st.db.run(
+    "INSERT INTO deferred_files (thread, n, file_id, name, size, url, ord) VALUES (?1, ?2, 't1:2-0', 'huge.zip', ?3, 'comma:{}', 0)",
+    [sql_db::int64_to_json(tid), sql_db::int64_to_json(n2), sql_db::int64_to_json(station_whole::MAX_AGENT_FILE_BYTES + 100L)],
+  )
+  let (env, tid_out, _) = station_main::build_enveloped_prompt_for_session(
+    st,
+    skey,
+    "and this",
+    is_internal=false,
+    handed=[(tid, n1, false), (tid, n2, false)],
+  )
+  st.close()
+  if tid_out != Some(tid) {
+    return Err("envelope tid mismatch")
+  }
+  if !env.contains("via=\"comma\"") || !env.contains("thread=\"TASK/900.000001\"") {
+    return Err("envelope missing comma header: " + env)
+  }
+  if !env.contains("Attached files:\n- /ws/uploads/local.png (local.png, 1234 bytes)") {
+    return Err("envelope missing Attached files: " + env)
+  }
+  if !env.contains("Unfetched files (call chat_history with to=\"TASK/900.000001\" and fetch=[\"<id>\"] to download what you need):") {
+    return Err("envelope missing Unfetched files header: " + env)
+  }
+  if !env.contains("- id=t1:1-0 (image.png, 109287 bytes)") || !env.contains("- id=t1:2-0 (huge.zip, 52428900 bytes, over 50 MB limit)") {
+    return Err("envelope missing expected deferred entries: " + env)
+  }
+  if env.contains("t1:1-1") {
+    return Err("envelope must exclude resolved deferred file: " + env)
+  }
+  Ok(())
+}
+
+/// Real in-memory SQLite smoke test exercising `mesh_directory_store_sql` against production
+/// `station_store::core_schema_ddl()` (`mesh_relay_registrations`, `mesh_relay_records`, `mesh_announcements`).
+fn smoke_mesh_directory_sqlite() -> Result[Unit, String] {
+  let st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => return Err("store open: " + e.message)
+  }
+  let store = station_main::mesh_directory_store_sql(st.db)
+  let mk_key = fn(seed_b : Int) -> Result[station_cloud::StationKey, String] {
+    let seed = Bytes::new(32)
+    for i in 0..<32 {
+      seed[i] = ((seed_b + i * 7) & 0xFF).to_byte()
+    }
+    match crypto::ed25519_public_key(seed) {
+      Ok(pub_b) => Ok(station_cloud::StationKey::{ id: crypto::bytes_to_hex(pub_b), seed: seed })
+      Err(_) => Err("ed25519_public_key failed")
+    }
+  }
+  let self_k = match mk_key(71) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let peer_k = match mk_key(72) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let relay_k = match mk_key(73) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let scope_id = station_mesh::workspace_scope("https://app.still.fail", "ws-sql")
+  // Seed an active registration in `mesh_relay_registrations` held by `self_k.id`.
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'edge-sql','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(relay_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed registration: " + e.message) }
+  }
+  let reg1 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: relay_k.id,
+    issuer: self_k.id,
+    generation: 1L,
+    name: "edge-sql",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed1 = match station_mesh::sign_relay_record_ed25519(reg1, self_k.seed) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("sign relay1: " + e) }
+  }
+  match (store.upsert_relays)(scope_id, [(reg1, signed1)]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("upsert_relays: " + e) }
+  }
+  // Revoke once: must update BOTH `mesh_relay_registrations` (revoked=1, generation=2) AND `mesh_relay_records`.
+  let rev1 = match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("revoke_relay 1: " + e) }
+  }
+  match station_mesh::verify_relay_record(rev1, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 2L || r.revoked != 1 {
+        st.close()
+        return Err("revoke 1 expected gen=2 revoked=1")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rev1: " + e) }
+  }
+  // Verify `mesh_relay_registrations` row in real SQLite was updated!
+  match st.db.all(
+    "SELECT generation, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_id), base_codec::json_str(relay_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "generation") != 2L || row_i64_col(rows[0], "revoked") != 1L {
+        st.close()
+        return Err("mesh_relay_registrations was not updated to gen=2 revoked=1")
+      }
+    }
+    Err(e) => { st.close(); return Err("select registration: " + e.message) }
+  }
+  // Idempotent second revoke must keep generation at 2 (not bump to 3).
+  let rev2 = match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("revoke_relay 2: " + e) }
+  }
+  match station_mesh::verify_relay_record(rev2, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 2L || r.revoked != 1 {
+        st.close()
+        return Err("idempotent revoke must keep generation=2")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rev2: " + e) }
+  }
+  // Non-issuer revoke must fail cleanly.
+  match (store.revoke_relay)(
+    scope_id,
+    relay_k.id,
+    peer_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, peer_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("non-issuer revoke must fail") }
+    Err(_) => ()
+  }
+  // Insert 260 historical announcements sorting before `peer_k.id`; `list_announcements` queried
+  // by admitted nodes must still return `peer_k.id` without truncation.
+  for hi in 0..<260 {
+    let hex_pref = if hi < 10 {
+      "0000000" + hi.to_string()
+    } else if hi < 100 {
+      "000000" + hi.to_string()
+    } else {
+      "00000" + hi.to_string()
+    }
+    let hist_node = hex_pref + "00000000000000000000000000000000000000000000000000000000"
+    let _ = match st.db.run(
+      "INSERT INTO mesh_announcements(scope,node,revision,body,signature) VALUES(?1,?2,1,'{}','00')",
+      [base_codec::json_str(scope_id), base_codec::json_str(hist_node)],
+    ) {
+      Ok(n) => n
+      Err(e) => { st.close(); return Err("insert hist ann: " + e.message) }
+    }
+  }
+  match (store.upsert_announcements)(scope_id, [(peer_k.id, 9L, "{\"node\":\"peer\"}", "aa")]) {
+    Ok(_) => ()
+    Err(e) => { st.close(); return Err("upsert_announcements: " + e) }
+  }
+  match (store.list_announcements)(scope_id, [peer_k.id]) {
+    Ok(rows) => {
+      if rows.length() != 1 || rows[0].node != peer_k.id || rows[0].revision != 9L {
+        st.close()
+        return Err("list_announcements failed to return admitted node past 260 historical rows")
+      }
+    }
+    Err(e) => { st.close(); return Err("list_announcements: " + e) }
+  }
+  // Same-generation active record divergence test (Codex R3 P1-2):
+  // `mesh_relay_registrations` has (gen=1, revoked=0) while `mesh_relay_records` ALREADY holds
+  // an active (gen=2, revoked=0) record (e.g. after issuer backup restore + peer exchange).
+  // `revoke_relay` MUST advance strictly past BOTH tables to gen=3 so neighbor Node/Pion stations
+  // holding gen=2 (which enforce strict `generation < excluded.generation`) adopt the revocation!
+  let diverge_k = match mk_key(74) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'div-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(diverge_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed diverge reg: " + e.message) }
+  }
+  let active_gen2 = station_mesh::RelayRegistration::{
+    scope_id: scope_id,
+    node: diverge_k.id,
+    issuer: self_k.id,
+    generation: 2L,
+    name: "div-reg",
+    made_by: "alice@example.com",
+    revoked: 0,
+  }
+  let signed_active2 = match station_mesh::sign_relay_record_ed25519(active_gen2, self_k.seed) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("sign active2: " + e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,2,?4,?5)",
+    [
+      base_codec::json_str(scope_id),
+      base_codec::json_str(diverge_k.id),
+      base_codec::json_str(self_k.id),
+      base_codec::json_str(signed_active2.body),
+      base_codec::json_str(signed_active2.signature),
+    ],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed diverge rec: " + e.message) }
+  }
+  let rev_div = match (store.revoke_relay)(
+    scope_id,
+    diverge_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("diverge revoke failed: " + e) }
+  }
+  let parsed_div = match station_mesh::verify_relay_record(rev_div, scope_id, [self_k.id]) {
+    Ok(r) => {
+      if r.generation != 3L || r.revoked != 1 {
+        st.close()
+        return Err("same-gen active divergence must advance strictly to gen=3 revoked=1")
+      }
+      r
+    }
+    Err(e) => { st.close(); return Err("verify rev_div: " + e) }
+  }
+  // Verify Node/Pion neighbor holding active gen=2 strictly accepts `rev_div` (gen=3 > 2).
+  let neighbor_st = match station_store::Store::open(":memory:", wait_ms=1000, now_ms=1700000000000L) {
+    Ok(s) => s
+    Err(e) => { st.close(); return Err("open neighbor db: " + e.message) }
+  }
+  let neighbor_store = station_main::mesh_directory_store_sql(neighbor_st.db)
+  match (neighbor_store.upsert_relays)(scope_id, [(active_gen2, signed_active2)]) {
+    Ok(_) => ()
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor seed active2: " + e) }
+  }
+  match (neighbor_store.upsert_relays)(scope_id, [(parsed_div, rev_div)]) {
+    Ok(_) => ()
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor accept rev_div: " + e) }
+  }
+  match (neighbor_store.list_relays)(scope_id) {
+    Ok(nrs) => {
+      if nrs.length() != 1 || nrs[0].generation != 3L || !nrs[0].body.contains("\"revoked\":1") {
+        neighbor_st.close()
+        st.close()
+        return Err("neighbor station did not adopt gen=3 revocation over gen=2 active record")
+      }
+    }
+    Err(e) => { neighbor_st.close(); st.close(); return Err("neighbor list: " + e) }
+  }
+  neighbor_st.close()
+  // Retry on the now-revoked gen=3 record must stay idempotent at gen=3.
+  match (store.revoke_relay)(
+    scope_id,
+    diverge_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(s2) => {
+      match station_mesh::verify_relay_record(s2, scope_id, [self_k.id]) {
+        Ok(r2) => {
+          if r2.generation != 3L || r2.revoked != 1 {
+            st.close()
+            return Err("retry after diverge revoke must stay at gen=3")
+          }
+        }
+        Err(e) => { st.close(); return Err("verify retry div: " + e) }
+      }
+    }
+    Err(e) => { st.close(); return Err("retry div revoke: " + e) }
+  }
+  // Conflict & rollback test: different issuer in `mesh_relay_records` must fail AND roll back `mesh_relay_registrations`.
+  let conflict_k = match mk_key(75) {
+    Ok(k) => k
+    Err(e) => { st.close(); return Err(e) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'c-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed conflict reg: " + e.message) }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,1,'{\"revoked\":0}','00')",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id), base_codec::json_str(peer_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed conflict rec: " + e.message) }
+  }
+  match (store.revoke_relay)(
+    scope_id,
+    conflict_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("divergent issuer revoke must fail") }
+    Err(_) => ()
+  }
+  match st.db.all(
+    "SELECT generation, revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_id), base_codec::json_str(conflict_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "revoked") != 0L || row_i64_col(rows[0], "generation") != 1L {
+        st.close()
+        return Err("failed revoke must roll back mesh_relay_registrations")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify rollback reg: " + e.message) }
+  }
+  // 256-row capacity test: in a full scope (`scope_cap`), revoking a registration that lacks a
+  // `mesh_relay_records` row must fail AND roll back `mesh_relay_registrations`.
+  let scope_cap = station_mesh::workspace_scope("https://app.still.fail", "ws-cap")
+  for ci in 0..<256 {
+    let pref = if ci < 10 {
+      "0000000" + ci.to_string()
+    } else if ci < 100 {
+      "000000" + ci.to_string()
+    } else {
+      "00000" + ci.to_string()
+    }
+    let fill_node = pref + "11111111111111111111111111111111111111111111111111111111"
+    let _ = match st.db.run(
+      "INSERT INTO mesh_relay_records(scope,node,issuer,generation,body,signature) VALUES(?1,?2,?3,1,'{}','00')",
+      [base_codec::json_str(scope_cap), base_codec::json_str(fill_node), base_codec::json_str(self_k.id)],
+    ) {
+      Ok(n) => n
+      Err(e) => { st.close(); return Err("seed cap rec: " + e.message) }
+    }
+  }
+  let _ = match st.db.run(
+    "INSERT INTO mesh_relay_registrations(scope,node,issuer,generation,name,made_by,revoked) VALUES(?1,?2,?3,1,'cap-reg','alice@example.com',0)",
+    [base_codec::json_str(scope_cap), base_codec::json_str(conflict_k.id), base_codec::json_str(self_k.id)],
+  ) {
+    Ok(n) => n
+    Err(e) => { st.close(); return Err("seed cap reg: " + e.message) }
+  }
+  match (store.revoke_relay)(
+    scope_cap,
+    conflict_k.id,
+    self_k.id,
+    fn(reg : station_mesh::RelayRegistration) -> Result[station_mesh::SignedRelayRecord, String] {
+      station_mesh::sign_relay_record_ed25519(reg, self_k.seed)
+    },
+  ) {
+    Ok(_) => { st.close(); return Err("revoke over 256-row scope cap must fail") }
+    Err(_) => ()
+  }
+  match st.db.all(
+    "SELECT revoked FROM mesh_relay_registrations WHERE scope = ?1 AND node = ?2",
+    [base_codec::json_str(scope_cap), base_codec::json_str(conflict_k.id)],
+  ) {
+    Ok(rows) => {
+      if rows.length() != 1 || row_i64_col(rows[0], "revoked") != 0L {
+        st.close()
+        return Err("cap-rejected revoke must roll back mesh_relay_registrations")
+      }
+    }
+    Err(e) => { st.close(); return Err("verify cap rollback reg: " + e.message) }
+  }
+  st.close()
+  Ok(())
+}

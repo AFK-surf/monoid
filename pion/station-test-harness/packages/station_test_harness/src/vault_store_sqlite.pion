@@ -1,3 +1,4 @@
+import "station_vault"
 // Real SQLite integration self-test for `VaultStore::new(db)` (`sql_db::Db`).
 // Exercises live SQLite DDL, Node-era pre-existing vault migration & backfill compatibility,
 // gated `vault_member_add/change/drop` triggers, `approveJoin` + `prune_asks` atomic CAS transactions,
@@ -68,7 +69,7 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
   }
 
   // Install Pion VaultStore schema on top of existing Node-era vaults.
-  let store = match VaultStore::new(db) {
+  let store = match station_vault::VaultStore::new(db) {
     Ok(s) => s
     Err(e) => return Err("VaultStore::new failed: " + e)
   }
@@ -128,7 +129,7 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
 
   // 2. Verify `EXPLAIN QUERY PLAN` uses indexes with 0 TEMP B-TREE on all hot queries.
   match check_plan_no_temp_btree(
-    db, "member_vaults", MEMBER_VAULTS_SQL,
+    db, "member_vaults", station_vault::MEMBER_VAULTS_SQL,
     [base_codec::json_str(ws), base_codec::json_str("alice")],
     "USING PRIMARY KEY (ws=? AND sub=?)",
   ) {
@@ -137,7 +138,7 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
   }
   match check_plan_no_temp_btree(
     db, "active_workspace_vaults",
-    ACTIVE_WORKSPACE_VAULTS_SQL,
+    station_vault::ACTIVE_WORKSPACE_VAULTS_SQL,
     [base_codec::json_str(ws), base_codec::json_int(64)],
     "vaults_workspace_active",
   ) {
@@ -209,14 +210,14 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
     ("keys", form::Json::Arr([form::Json::Obj([("cert", bob_cert), ("wrapped", form::Json::Str("AAAA"))])])),
     ("at", form::Json::Num(700.0)),
   ])
-  let bad_approve = ApproveJoinSpec::{ sub: "bob", at: 600L, device: "dev_bob", box_key: "x25519:bob", sig: "wrong_sig" }
+  let bad_approve = station_vault::ApproveJoinSpec::{ sub: "bob", at: 600L, device: "dev_bob", box_key: "x25519:bob", sig: "wrong_sig" }
   match store.put_vault_checked(ws_v1, Some(v0_body), added_subs=["bob"], approve_join=Some(bad_approve), prune_key_pairs=[("dev_bob", "x25519:bob")]) {
-    VaultWriteResult::JoinCancelled => ()
+    station_vault::VaultWriteResult::JoinCancelled => ()
     _ => return Err("expected JoinCancelled for wrong sig on real SQLite")
   }
-  let ok_approve = ApproveJoinSpec::{ sub: "bob", at: 600L, device: "dev_bob", box_key: "x25519:bob", sig: "sig_bob_1" }
+  let ok_approve = station_vault::ApproveJoinSpec::{ sub: "bob", at: 600L, device: "dev_bob", box_key: "x25519:bob", sig: "sig_bob_1" }
   match store.put_vault_checked(ws_v1, Some(v0_body), added_subs=["bob"], approve_join=Some(ok_approve), prune_key_pairs=[("dev_bob", "x25519:bob")]) {
-    VaultWriteResult::Saved => ()
+    station_vault::VaultWriteResult::Saved => ()
     _ => return Err("expected Saved for matching approveJoin on real SQLite")
   }
   // Verify trigger `vault_member_change` added vid_ws to bob's 5 legacy vaults (= 6) and ask was pruned atomically!
@@ -273,7 +274,7 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
     Err(e) => return Err("create fail_ask_prune trigger failed: " + e.message)
   }
   match store.put_vault_checked(ws_v1_rebox, Some(v1_body), prune_key_pairs=[("dev_rebox", "x25519:rebox")]) {
-    VaultWriteResult::DbError(_) => ()
+    station_vault::VaultWriteResult::DbError(_) => ()
     _ => return Err("expected DbError when ask-prune fails inside CAS tx")
   }
   // Vault body MUST still be v1_body (rolled back) and rebox_ask MUST still exist!
@@ -286,7 +287,7 @@ pub fn run_vault_sqlite_selftest() -> Result[Unit, String] {
     Err(e) => return Err("drop fail_ask_prune trigger failed: " + e.message)
   }
   match store.put_vault_checked(ws_v1_rebox, Some(v1_body), prune_key_pairs=[("dev_rebox", "x25519:rebox")]) {
-    VaultWriteResult::Saved => ()
+    station_vault::VaultWriteResult::Saved => ()
     _ => return Err("expected Saved for KeyAsk-only rebox CAS update")
   }
   match store.ask_snapshot(ws, vid_ws, "dev_rebox") {

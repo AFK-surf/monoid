@@ -1,5 +1,5 @@
-// Wire-protocol encoders, SDK/token/session-path helpers, and failure/outcome
-// classifiers for `cursor`, `copilot`, `dsh`, and `pi` — 1:1 aligned with:
+// Bridge wire-protocol encoders and SDK/token/session-path helpers for
+// `cursor`, `copilot`, `dsh`, and `pi` — 1:1 aligned with:
 //   - `station/src/agents/cursor.ts` + `station/assets/agents/cursor-bridge.mjs`
 //   - `station/src/agents/copilot.ts` + `station/assets/agents/copilot-bridge.mjs`
 //   - `station/src/agents/dsh.ts` + `station/assets/agents/dsh-bridge.mjs`
@@ -129,11 +129,6 @@ pub fn dsh_deepseek_effort(effort : Option[String]) -> Option[String] {
   }
 }
 
-/// Whether a Pi `extension_ui_request` method opens a blocking dialog that must be cancelled (`pi.ts:57`).
-pub fn is_pi_dialog_method(method : String) -> Bool {
-  arr_contains_str(["select", "confirm", "input", "editor"], method)
-}
-
 /// Heuristic aligned with `station/src/accounts/models.ts` `seesImages`: most modern vision-capable
 /// model families accept image inputs; pure text-only DeepSeek chat/reasoner models do not.
 pub fn model_sees_images(model : String) -> Bool {
@@ -243,20 +238,6 @@ pub fn encode_copilot_cancel(seq : Int) -> String {
   encode_cursor_cancel(seq)
 }
 
-/// Copilot `retune` frame (`copilot.ts:338`).
-pub fn encode_copilot_retune(seq : Int, model : String, effort : Option[String]) -> String {
-  let entries : Array[(String, base_codec::Json)] = [
-    ("id", json_str("retune:" + seq.to_string())),
-    ("op", json_str("retune")),
-    ("model", json_str(model)),
-  ]
-  match effort {
-    Some(e) => if e != "" { entries.push(("effort", json_str(e))) }
-    None => ()
-  }
-  json_stringify(json_obj(entries)) + "\n"
-}
-
 /// Copilot `compact` frame (`copilot.ts:349`).
 pub fn encode_copilot_compact(req_id : String) -> String {
   json_stringify(
@@ -346,123 +327,6 @@ pub fn encode_pi_cancel(seq : Int) -> String {
   ) + "\n"
 }
 
-/// Pi `extension_ui_response` cancellation frame for blocking extension dialogs (`pi.ts:241`).
-pub fn encode_pi_dialog_cancel(raw_id : base_codec::Json) -> String {
-  json_stringify(
-    json_obj([
-      ("type", json_str("extension_ui_response")),
-      ("id", raw_id),
-      ("cancelled", json_bool(true)),
-    ]),
-  ) + "\n"
-}
-
-// ---------------------------------------------------------------------------
-// Wire-protocol failure & turn-outcome classifiers
-// ---------------------------------------------------------------------------
-
-/// Cursor & Copilot failure classification (`cursor.ts:101`).
-pub fn cursor_classify_failure(code : String, text : String) -> FailureReason {
-  failure_of(code + " " + text, FailureWords::empty())
-}
-
-/// Cursor & Copilot `ev: "end"` outcome mapping (`cursor.ts:104-109`).
-pub fn cursor_outcome_from_end(end_obj : base_codec::Json) -> TurnOutcome {
-  let status = match json_get_str(end_obj, "status") {
-    Some(s) => s
-    None => ""
-  }
-  if status == "cancelled" {
-    return TurnOutcome::Aborted
-  }
-  if status == "finished" {
-    return TurnOutcome::Completed
-  }
-  let (code, msg) = match json_get_field(end_obj, "error") {
-    Some(err_v) => {
-      let c = match json_get_str(err_v, "code") {
-        Some(s) => s
-        None => ""
-      }
-      let m = match json_get_str(err_v, "message") {
-        Some(s) => if s != "" { s } else { "the run ended " + (if status != "" { status } else { "without saying how" }) }
-        None => "the run ended " + (if status != "" { status } else { "without saying how" })
-      }
-      (c, m)
-    }
-    None => ("", "the run ended " + (if status != "" { status } else { "without saying how" }))
-  }
-  TurnOutcome::Failed(cursor_classify_failure(code, msg), msg)
-}
-
-/// DeepSeek Harness failure classification (`dsh.ts:168-169`).
-pub fn dsh_classify_failure(code : String, text : String) -> FailureReason {
-  let words = FailureWords::{
-    auth_codes: ["auth", "missing_credential", "invalid_credential"],
-    auth: [],
-    limit_codes: [],
-    limit: ["insufficient balance"],
-  }
-  failure_of(code + " " + text, words)
-}
-
-/// DeepSeek Harness `turn/end` `reason` outcome mapping (`dsh.ts:172-181`).
-pub fn dsh_outcome_from_reason(reason : base_codec::Json) -> TurnOutcome {
-  let kind = match json_get_str(reason, "kind") {
-    Some(s) => s
-    None => ""
-  }
-  if kind == "aborted" {
-    return TurnOutcome::Aborted
-  }
-  if kind == "error" {
-    let err_v = match json_get_field(reason, "error") {
-      Some(e) => e
-      None => json_obj([])
-    }
-    let code = match json_get_str(err_v, "code") {
-      Some(s) => s
-      None => ""
-    }
-    let msg = match json_get_str(err_v, "message") {
-      Some(s) => s
-      None => json_stringify(err_v)
-    }
-    return TurnOutcome::Failed(dsh_classify_failure(code, msg), msg)
-  }
-  TurnOutcome::Completed
-}
-
-/// Pi failure classification (`parse_pi::classify_failure`).
-pub fn pi_classify_failure(text : String) -> FailureReason {
-  failure_of(text, FailureWords::empty())
-}
-
-/// Pi `agent_settled` outcome mapping (`parse_pi::outcome_of`).
-pub fn pi_outcome_from_settled(aborted : Bool, error_opt : Option[String]) -> TurnOutcome {
-  if aborted {
-    return TurnOutcome::Aborted
-  }
-  match error_opt {
-    Some(e) => TurnOutcome::Failed(pi_classify_failure(e), e)
-    None => TurnOutcome::Completed
-  }
-}
-
-/// Bridge/RPC open handshake deadline (`own-process.ts` `ANSWER_MS = 120_000`).
-pub let BRIDGE_OPEN_TIMEOUT_MS : Int64 = 120000L
-
-/// TS-aligned timeout message when a bridge/RPC runtime does not answer `open`/`get_state` in time.
-pub fn bridge_open_timeout_message(kind : RuntimeKind) -> String {
-  match kind {
-    RuntimeKind::Cursor => "Cursor's SDK did not open the agent in time"
-    RuntimeKind::Copilot => "Copilot's SDK did not open the session in time"
-    RuntimeKind::Dsh => "dsh did not open the session (its driver plugin did not load, or the station's tools never answered its MCP client?)"
-    RuntimeKind::Pi => "Pi did not answer (it could not start, or it is older than 1.0?)"
-    _ => "runtime did not open the session in time"
-  }
-}
-
 /// 1:1 aligned with `station/src/sessions/actor.ts` `isNonSessionOpenError`:
 /// Returns true when opening a session failed for a non-conversation cause (timeout,
 /// missing binary/SDK, unmounted station tools, not signed in, network/auth/refused/
@@ -491,12 +355,4 @@ pub fn is_non_session_open_error(err_msg : String) -> Bool {
     | FailureReason::Overloaded => true
     _ => false
   }
-}
-
-/// System note prepended to a prompt when a broken runtime session could not be resumed
-/// and the station started a fresh runtime session instead (`actor.ts:580`).
-pub fn resume_lost_notice(session_key : String) -> String {
-  "[system notice] The previous runtime session for " +
-  session_key +
-  " could not be resumed, so a fresh session was started. Read recent chat history with chat_history if needed."
 }

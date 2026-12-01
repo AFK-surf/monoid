@@ -70,7 +70,7 @@ fn make_mem_whole_api_fixture_full(
     Err(e) => panic("ConfigFile::open failed: " + station_ops::config_err_msg(e))
   }
   let store = WholeStore::new_pre_handover_with_sep("/tmp/w17c2-api-test", "/")
-  store.vault_store = Some(station_vault::VaultStore::in_memory())
+  store.vault_store = Some(stub_vault_store())
   let job_fs = match job_fs_override {
     Some(f) => f
     None => mem_job_fs_port(fn() -> Int64 { 1700000000000L })

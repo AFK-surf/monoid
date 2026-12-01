@@ -226,7 +226,7 @@ fn synthetic_remote_task_job_form(
   form::Json::Obj(fields)
 }
 
-fn remote_task_job_form(
+pub fn remote_task_job_form(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
 ) -> form::Json {
