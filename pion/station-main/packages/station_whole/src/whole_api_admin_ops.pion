@@ -2599,7 +2599,51 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
       }
     },
     list_decided_requests: fn(ws : String, vault_opt : Option[String], owner_opt : Option[String], cross_only : Bool) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      vault_list_decided_requests(whole_store, ws, vault_opt, owner_opt, cross_only)
+      let st = match whole_store.require_open() {
+        Ok(s) => s
+        Err(e) => return Err(api_unavail(e))
+      }
+      match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
+      let mut sql = "SELECT status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') AND json_valid(body)"
+      let qparams : Array[base_codec::Json] = [base_codec::json_str(ws)]
+      let mut p_idx = 2
+      match vault_opt {
+        Some(v) => {
+          sql = sql + " AND json_extract(body, '$.vault') = ?" + p_idx.to_string()
+          qparams.push(base_codec::json_str(v))
+          p_idx = p_idx + 1
+        }
+        None => ()
+      }
+      match owner_opt {
+        Some(o) => {
+          sql = sql + " AND lower(json_extract(body, '$.owner')) = ?" + p_idx.to_string()
+          qparams.push(base_codec::json_str(station_common::ascii_lower(o)))
+          p_idx = p_idx + 1
+        }
+        None => ()
+      }
+      if cross_only {
+        sql = sql + " AND json_type(body, '$.cross') = 'object'"
+      }
+      sql = sql + " ORDER BY id DESC LIMIT 500"
+      match st.db.all(sql, qparams) {
+        Ok(rows) => {
+          let out : Array[base_codec::Json] = []
+          for i in 0..<rows.length() {
+            let status = sql_row_str(rows[i], "status")
+            match rows[i].get("body") {
+              Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
+                base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
+                _ => ()
+              }
+              _ => ()
+            }
+          }
+          Ok(out)
+        }
+        Err(e) => Err(api_internal(e.message))
+      }
     },
     seed_request_for_test: fn(_ws : String, _id : String, _sess : String, _st : String, _b : base_codec::Json) -> Unit { () },
   }
