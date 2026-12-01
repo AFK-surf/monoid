@@ -10,56 +10,6 @@ on:
       - "pion/station-test-harness/pion.lock"
       - "pion/station-test-harness/packages/station_readops_harness/**"
       - "pion/base/**"
-      - "station/mb/src/acp/**"
-      - "station/mb/src/activity/**"
-      - "station/mb/src/admit/**"
-      - "station/mb/src/archivelast/**"
-      - "station/mb/src/bindings/**"
-      - "station/mb/src/cards/**"
-      - "station/mb/src/cc/**"
-      - "station/mb/src/claude/**"
-      - "station/mb/src/codex/**"
-      - "station/mb/src/counts/**"
-      - "station/mb/src/cursor/**"
-      - "station/mb/src/dsh/**"
-      - "station/mb/src/footprint/**"
-      - "station/mb/src/front/**"
-      - "station/mb/src/history/**"
-      - "station/mb/src/host/**"
-      - "station/mb/src/jobs/**"
-      - "station/mb/src/jscase/**"
-      - "station/mb/src/jsjson/**"
-      - "station/mb/src/legacy/**"
-      - "station/mb/src/letters/**"
-      - "station/mb/src/live_wire/**"
-      - "station/mb/src/locate/**"
-      - "station/mb/src/lookups/**"
-      - "station/mb/src/marks/**"
-      - "station/mb/src/memory/**"
-      - "station/mb/src/nodepath/**"
-      - "station/mb/src/outflow/**"
-      - "station/mb/src/packed/**"
-      - "station/mb/src/pi/**"
-      - "station/mb/src/pieces/**"
-      - "station/mb/src/posts/**"
-      - "station/mb/src/reader/*.mbt"
-      - "station/mb/src/readops/**"
-      - "station/mb/src/recent/**"
-      - "station/mb/src/replica/**"
-      - "station/mb/src/said/**"
-      - "station/mb/src/search/**"
-      - "station/mb/src/searchscope/**"
-      - "station/mb/src/sessions/**"
-      - "station/mb/src/signin/**"
-      - "station/mb/src/sql/**"
-      - "station/mb/src/turns/**"
-      - "station/mb/src/upjobs/**"
-      - "station/mb/src/usage/**"
-      - "station/mb/src/usagecount/**"
-      - "station/mb/src/usagefill/**"
-      - "station/mb/src/vaultuses/**"
-      - "station/mb/src/widgets/**"
-      - "station/mb/src/wire/**"
       - "station/src/agents/acp.ts"
       - "station/src/agents/claude.ts"
       - "station/src/agents/codex.ts"
@@ -792,8 +742,6 @@ jobs:
     if: ${{ !cancelled() && needs.c-shims.result == 'success' && needs.pion-unit.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    outputs:
-      has_reader: ${{ steps.reader.outputs.has_reader }}
     steps:
       - name: Record job start time
         run: |
@@ -869,8 +817,8 @@ jobs:
           echo "PION_RT_DIR=$PION_RT_DIR" >> "$GITHUB_ENV"
           "$PIONC" --version
 
-      - name: Whether shell-station and MoonBit reader are prebuilt (reuse pipeline shell-station when missing)
-        id: reader
+      - name: Whether shell-station is prebuilt (reuse pipeline shell-station when missing)
+        id: shell
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -882,16 +830,11 @@ jobs:
           echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
 
           shell_key="$(node scripts/native.ts key shell-station linux-x64)"
-          reader_key="$(node scripts/native.ts key reader linux-x64)"
           shell_asset="shell-station-linux-x64-$shell_key.tar.gz"
-          reader_asset="reader-linux-x64-$reader_key.tar.gz"
           missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
-          missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
 
           # stillfail-pion (build.sh) links libstillfail_shell.a (shell-station:linux-x64).
           # When client/shell/** changed, the pipeline's Linux x64 shell job builds it with cargo-zigbuild.
-          # Wait only for shell-station here; if reader:linux-x64 is still missing afterwards, build-linux-reader
-          # acquires it in its own 3-minute job so build-linux never times out waiting for stage-2 readers.
           run="" shell_state="" natives_state=""
           if [ -n "$missing_shell" ]; then
             echo "shell-station:linux-x64 not published yet; waiting for same-SHA pipeline shell-station"
@@ -996,20 +939,14 @@ jobs:
             if [ -n "$missing_shell" ]; then
               if m="$(node scripts/native.ts missing shell-station:linux-x64)"; then missing_shell="$m"; fi
             fi
-            if [ -n "$missing_reader" ]; then
-              if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
-            fi
           fi
 
           if [ -f "$inbox/$shell_asset" ]; then missing_shell=""; fi
-          if [ -f "$inbox/$reader_asset" ]; then missing_reader=""; fi
           if [ -n "$missing_shell" ]; then
             echo "::error::shell-station:linux-x64 ($shell_key) is not prebuilt and same-SHA pipeline natives did not provide it (run=${run:-none}, state=${shell_state:-${natives_state:-none}}; may have failed, been cancelled/superseded by a newer push, or timed out). Cold-building Rust shell-station does not fit in this 3m job."
             exit 1
           fi
-          has_reader=$([ -z "$missing_reader" ] && echo true || echo false)
-          echo "has_reader=$has_reader" >> "$GITHUB_OUTPUT"
-          echo "shell_missing=false has_reader=$has_reader"
+          echo "shell_missing=false"
 
       - id: build
         name: Build linux-x64 Pion binary, run smoke suite, and stage artifact
@@ -1020,7 +957,6 @@ jobs:
           STAGE="$RUNNER_TEMP/pion-station-bins"
           mkdir -p "$STAGE"
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
-          BIN_MB="$STAGE/stillfail-reader-linux-x64"
 
           ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station/scripts/build.sh linux-x64 "$BIN_PION"
           ls -lh "$BIN_PION"
@@ -1056,29 +992,13 @@ jobs:
           "$BIN_HARNESS" --smoke-parse-codex-num
 
           chmod +x "$BIN_PION"
-          if [ "${{ steps.reader.outputs.has_reader }}" = "true" ]; then
-            MB_SRC="$(node scripts/native.ts file reader linux-x64)"
-            test -x "$MB_SRC"
-            cp "$MB_SRC" "$BIN_MB"
-            chmod +x "$BIN_MB"
-            ls -lh "$BIN_MB"
-            (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
-            cat "$STAGE/SHA256SUMS"
-          fi
+          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
+          cat "$STAGE/SHA256SUMS"
 
-      - name: Upload Linux binaries artifact (with prebuilt reader)
-        if: steps.reader.outputs.has_reader == 'true'
+      - name: Upload Linux binaries artifact
         uses: actions/upload-artifact@v4
         with:
           name: pion-station-linux-bins
-          path: ${{ runner.temp }}/pion-station-bins
-          retention-days: 1
-
-      - name: Upload Pion-only Linux binaries (reader deferred to build-linux-reader)
-        if: steps.reader.outputs.has_reader != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: pion-station-linux-pion
           path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
@@ -1111,255 +1031,11 @@ jobs:
             echo "::warning title=CI duration > 60s::build-linux took ${ELAPSED}s (> 60s budget)"
           fi
 
-  build-linux-reader:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    needs: build-linux
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && needs.build-linux.outputs.has_reader != 'true' }}
-    steps:
-      - name: Record job start time
-        run: |
-          now=$(date +%s)
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v5
-      - uses: ./.github/actions/node
-
-      - name: Download Pion binaries from build-linux
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-pion "$RUNNER_TEMP/pion-station-bins"
-          test -f "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64"
-          test -f "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
-          chmod +x "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
-
-      - name: Acquire MoonBit reader:linux-x64 (reuse same-SHA pipeline natives or build locally)
-        id: reader
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          inbox="$RUNNER_TEMP/natives"
-          mkdir -p "$inbox"
-          echo "STILLFAIL_NATIVE_INBOX=$inbox" >> "$GITHUB_ENV"
-
-          shell_key="$(node scripts/native.ts key shell-station linux-x64)"
-          reader_key="$(node scripts/native.ts key reader linux-x64)"
-          shell_asset="shell-station-linux-x64-$shell_key.tar.gz"
-          reader_asset="reader-linux-x64-$reader_key.tar.gz"
-          missing_reader="$(node scripts/native.ts missing reader:linux-x64)"
-
-          run="" reader_state="" natives_state=""
-          if [ -n "$missing_reader" ]; then
-            echo "reader:linux-x64 not published yet; waiting for same-SHA pipeline reader"
-            api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
-            t0=$SECONDS
-            tick=0
-            # Leave >= 105 s in this fresh 3m job to fall back to a local -O0 reader build if pipeline did not run.
-            deadline=$(( JOB_END - 105 ))
-            while :; do
-              if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
-                if m="$(node scripts/native.ts missing reader:linux-x64)"; then
-                  missing_reader="$m"
-                  if [ -z "$missing_reader" ]; then
-                    echo "(reader:linux-x64 published after $((SECONDS - t0)) s)"
-                    break
-                  fi
-                fi
-              fi
-              if [ "$(date +%s)" -ge "$deadline" ]; then
-                echo "pipeline reader not ready after $((SECONDS - t0)) s (run=${run:-none}, reader=${reader_state:-none}, natives=${natives_state:-none}); falling back to local build"
-                break
-              fi
-              [ -n "$run" ] || run="$(api "actions/workflows/pipeline.yml/runs?head_sha=$GITHUB_SHA&per_page=1" '.workflow_runs[0].id // empty' || true)"
-              if [ -n "$run" ]; then
-                jobs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" || true)"
-                reader_state="$(printf '%s' "$jobs_json" | jq -r '[.jobs[]? | select(.name == "natives-linux-readers (linux-x64)" or .name == "natives-build (linux-x64)" or .name == "natives") | "\(.status) \(.conclusion // "")"] | (map(select(. == "completed success"))[0] // map(select(startswith("completed ") and . != "completed skipped"))[0] // .[0] // empty)' 2>/dev/null || true)"
-                natives_state="$(printf '%s' "$jobs_json" | jq -r '[.jobs[]? | select(.name == "natives") | "\(.status) \(.conclusion // "")"] | .[0] // empty' 2>/dev/null || true)"
-                if [ "$GITHUB_REF" != refs/heads/main ]; then
-                  arts_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?per_page=100" || true)"
-                  reader_art="$(printf '%s' "$arts_json" | jq -r '[.artifacts[]? | select((.expired | not) and (.name == "natives-linux-x64-readers-'"$GITHUB_SHA"'" or .name == "natives-linux-x64-'"$GITHUB_SHA"'" or .name == "natives-'"$GITHUB_SHA"'")) | .name][0] // empty' 2>/dev/null || true)"
-                  if [ -n "$reader_art" ] || [ "$reader_state" = "completed success" ]; then
-                    [ "$(date +%s)" -ge "$deadline" ] && break
-                    dl="$RUNNER_TEMP/natives-dl-readers"
-                    rm -rf "$dl" && mkdir -p "$dl"
-                    if ( { [ -n "$reader_art" ] && gh run download "$run" -R "$GITHUB_REPOSITORY" -n "$reader_art" -D "$dl"; } ||
-                         gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-linux-x64-readers-$GITHUB_SHA" -D "$dl" ||
-                         gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-linux-x64-$GITHUB_SHA" -D "$dl" ) && \
-                       find "$dl" -type f -name '*.r2.json' -exec mv {} "$inbox"/ \; && \
-                       rm -rf "$dl" && \
-                       node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets linux-x64 --exclude-parts mesh && \
-                       [ -f "$inbox/$reader_asset" ]; then
-                      rm -f "$inbox"/*.r2.json
-                      echo "(restored $reader_asset after $((SECONDS - t0)) s: run $run)"
-                      break
-                    fi
-                    rm -rf "$dl" "$inbox"/*.r2.json
-                  fi
-                  case "$reader_state" in
-                    completed*)
-                      echo "pipeline linux reader ended '$reader_state' (run $run)"
-                      break ;;
-                  esac
-                  case "$natives_state" in
-                    completed*)
-                      echo "pipeline natives ended '$natives_state' (run $run)"
-                      break ;;
-                  esac
-                else
-                  case "$reader_state" in
-                    completed*)
-                      if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
-                      echo "pipeline linux reader ended '$reader_state' (run $run) after $((SECONDS - t0)) s"
-                      break ;;
-                  esac
-                  case "$natives_state" in
-                    completed*)
-                      if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
-                      echo "pipeline natives ended '$natives_state' (run $run) after $((SECONDS - t0)) s"
-                      break ;;
-                  esac
-                fi
-              elif [ $((SECONDS - t0)) -ge 25 ]; then
-                echo "no same-SHA pipeline run found after $((SECONDS - t0)) s (e.g. workflow_dispatch); building reader locally"
-                break
-              fi
-              tick=$((tick + 1))
-              rem=$(( deadline - $(date +%s) ))
-              if [ "$rem" -le 0 ]; then
-                echo "pipeline reader not ready after $((SECONDS - t0)) s (run=${run:-none}, reader=${reader_state:-none}, natives=${natives_state:-none}); falling back to local build"
-                break
-              fi
-              sleep $(( rem < 15 ? rem : 15 ))
-            done
-            if [ -n "$missing_reader" ]; then
-              if m="$(node scripts/native.ts missing reader:linux-x64)"; then missing_reader="$m"; fi
-            fi
-          fi
-
-          if [ -f "$inbox/$reader_asset" ]; then missing_reader=""; fi
-          # If falling back to a local reader build on a branch where shell-station is also unprebuilt,
-          # restore shell-station from the same-SHA pipeline run so reader links without compiling Rust.
-          if [ -n "$missing_reader" ] && [ -n "$run" ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-            missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
-            if [ -n "$missing_shell" ] && [ ! -f "$inbox/$shell_asset" ]; then
-              dl="$RUNNER_TEMP/natives-dl-shell"
-              rm -rf "$dl" && mkdir -p "$dl"
-              if (gh run download "$run" -R "$GITHUB_REPOSITORY" -n "natives-linux-x64-shell-$GITHUB_SHA" -D "$dl" ||
-                  gh run download "$run" -R "$GITHUB_REPOSITORY" -p "natives-linux-x64*-$GITHUB_SHA" -D "$dl") && \
-                 find "$dl" -type f -name '*.r2.json' -exec mv {} "$inbox"/ \; && \
-                 rm -rf "$dl" && \
-                 node scripts/native-handoff.mjs get "$inbox" "$GITHUB_SHA" --targets linux-x64 --exclude-parts mesh && \
-                 [ -f "$inbox/$shell_asset" ]; then
-                rm -f "$inbox"/*.r2.json
-                echo "(restored $shell_asset for local reader build: run $run)"
-              else
-                rm -rf "$dl" "$inbox"/*.r2.json
-              fi
-            fi
-          fi
-          if [ -n "$missing_reader" ]; then
-            missing_shell="$(node scripts/native.ts missing shell-station:linux-x64)"
-            if [ -n "$missing_shell" ] && [ ! -f "$inbox/$shell_asset" ]; then
-              echo "::error::reader:linux-x64 ($reader_key) and shell-station:linux-x64 ($shell_key) are both unavailable (run=${run:-none}, reader=${reader_state:-none}); cannot build reader locally without shell-station"
-              exit 1
-            fi
-          fi
-          echo "missing=$([ -n "$missing_reader" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-          echo "reader_missing=$([ -n "$missing_reader" ] && echo true || echo false)"
-
-      - if: steps.reader.outputs.missing == 'true'
-        uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
-
-      - name: Restore shared Zig 0.16.0 toolchain (when building reader)
-        if: steps.reader.outputs.missing == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ runner.tool_cache }}/zig-0.16.0
-          key: zig-linux-x64-0.16.0-zb-0.24.1
-
-      - name: Zig 0.16.0 (when building reader)
-        if: steps.reader.outputs.missing == 'true'
-        run: |
-          set -euo pipefail
-          zbase="$RUNNER_TOOL_CACHE/zig-0.16.0"
-          d="$zbase/zig-x86_64-linux-0.16.0"
-          if [ ! -x "$d/zig" ]; then
-            mkdir -p "$zbase"
-            t="$RUNNER_TEMP/zig.tar.xz"
-            curl -fsSL --retry 5 --retry-all-errors --speed-limit 1024 --speed-time 20 -o "$t" https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
-            echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $t" | sha256sum -c --quiet
-            tar -xf "$t" -C "$zbase"
-            rm -f "$t"
-          fi
-          [ "$("$d/zig" version)" = 0.16.0 ]
-          mkdir -p "$RUNNER_TEMP/zig-bin"
-          printf '#!/bin/sh\nif [ "${1:-}" = cc ]; then shift; exec "%s/zig" cc -fno-sanitize=undefined "$@"; fi\nexec "%s/zig" "$@"\n' "$d" "$d" > "$RUNNER_TEMP/zig-bin/zig"
-          chmod +x "$RUNNER_TEMP/zig-bin/zig"
-
-      - if: steps.reader.outputs.missing == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/zig
-          key: native-zig-cache-v1-linux-x64-reader-${{ hashFiles('.github/actions/setup-native-linux/action.yml') }}
-          restore-keys: native-zig-cache-v1-linux-x64-reader-
-
-      - if: steps.reader.outputs.missing == 'true'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/stillfail-reader-mbc
-          key: native-reader-mbc-v2-linux-x64-branch-${{ github.sha }}
-          restore-keys: |
-            native-reader-mbc-v2-linux-x64-branch-
-            native-reader-mbc-v2-natives-harness-main-
-
-      - name: Stage combined Linux binaries artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          STAGE="$RUNNER_TEMP/pion-station-bins"
-          BIN_PION="$STAGE/stillfail-pion-linux-x64"
-          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
-          BIN_MB="$STAGE/stillfail-reader-linux-x64"
-          test -x "$BIN_PION"
-          test -x "$BIN_HARNESS"
-          if [ "${{ steps.reader.outputs.missing }}" = "true" ]; then
-            MB_SRC="$(PATH="$RUNNER_TEMP/zig-bin:$PATH" STATION_READER_OPT=-O0 MBC_UNIT_KB=8192 MBC_INIT_SPLIT=0 node scripts/native.ts run reader -- sh -c 'printf "%s" "$STILLFAIL_MB_READER"')"
-          else
-            MB_SRC="$(node scripts/native.ts file reader linux-x64)"
-          fi
-          test -x "$MB_SRC"
-          cp "$MB_SRC" "$BIN_MB"
-          chmod +x "$BIN_MB" "$BIN_PION" "$BIN_HARNESS"
-          ls -lh "$BIN_MB"
-          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
-          cat "$STAGE/SHA256SUMS"
-
-      - name: Upload Linux binaries artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pion-station-linux-bins
-          path: ${{ runner.temp }}/pion-station-bins
-          retention-days: 1
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::build-linux-reader took ${ELAPSED}s (> 60s budget)"
-          fi
-
   gate-workers:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1375,8 +1051,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       # (the footprint tests mount a tmpfs in a user namespace, which Ubuntu 24.04's AppArmor keeps from a user's)
       - run: sudo -n sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -1391,16 +1066,16 @@ jobs:
           node --test station/test/reader-contract-select.test.ts station/test/reader-config-select.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-footprint.test.ts
-          STILLFAIL_MB_READER="$BIN_PION" node --test station/test/mb-footprint.test.ts
+          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-footprint.test.ts
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/footprint-pion-switch.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-memory.test.ts
-          STILLFAIL_MB_READER="$BIN_PION" node --test station/test/mb-memory-merge.test.ts
-          STILLFAIL_MB_READER="$BIN_PION" node --test station/test/mb-share-skills.test.ts
+          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-memory-merge.test.ts
+          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-share-skills.test.ts
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/memory-pion-switch.test.ts
 
           STILLFAIL_READER_CANDIDATE="$BIN_PION" node --test station/test/reader-contract-packed.test.ts
-          STILLFAIL_MB_READER="$BIN_PION" node --test station/test/mb-packed.test.ts
+          STILLFAIL_PION_READER="$BIN_PION" node --test station/test/mb-packed.test.ts
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test station/test/packed-pion-switch.test.ts
 
       - name: Warn if job exceeded 60s budget
@@ -1415,8 +1090,8 @@ jobs:
   gate-sqlite-w14:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1432,8 +1107,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 4 SQLite builder contracts, mb-* compatibility, and dual-engine switch gates
         run: |
@@ -1442,12 +1116,12 @@ jobs:
           BIN_MB="$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
           pnpm --dir station install --frozen-lockfile --prefer-offline
 
-          STILLFAIL_MB_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { mbReaderBinary } from "./station/src/read/mb-reader.ts"; const got = mbReaderBinary(); const want = resolve(process.env.STILLFAIL_MB_READER); if (got !== want) { console.error("mbReaderBinary mismatch:", { got, want }); process.exit(1); }'
+          STILLFAIL_PION_READER="$BIN_PION" node -e 'import { resolve } from "node:path"; import { readerBinary } from "./station/src/read/mb-reader.ts"; const got = readerBinary(); const want = resolve(process.env.STILLFAIL_PION_READER); if (got !== want) { console.error("readerBinary mismatch:", { got, want }); process.exit(1); }'
 
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_READER_CANDIDATE="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
             node --test station/test/reader-contract-builders.test.ts
 
-          STILLFAIL_MB_READER="$BIN_PION" node --test \
+          STILLFAIL_PION_READER="$BIN_PION" node --test \
             station/test/mb-archive-marks.test.ts \
             station/test/mb-session-bindings.test.ts \
             station/test/mb-session-counts.test.ts \
@@ -1482,8 +1156,8 @@ jobs:
   gate-sqlite-w5:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1499,8 +1173,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 5 foundation, vault-uses, and MB Permit regression suites
         run: |
@@ -1512,11 +1185,7 @@ jobs:
           STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
             node --test station/test/w5-foundation.test.ts
 
-          STILLFAIL_MB_READER="$BIN_MB" node --test \
-            station/test/mb-turn-counts.test.ts \
-            station/test/mb-said.test.ts
-
-          STILLFAIL_MB_READER="$BIN_PION" node --test \
+          STILLFAIL_PION_READER="$BIN_PION" node --test \
             station/test/mb-turn-counts.test.ts \
             station/test/mb-said.test.ts \
             station/test/mb-cc-index.test.ts \
@@ -1550,8 +1219,8 @@ jobs:
   gate-w6-locate-search:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1567,8 +1236,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 6 live-locator and search gates (Pion forced + idle subsets + dual-engine switches)
         run: |
@@ -1580,18 +1248,18 @@ jobs:
           echo "BIN_PION=$BIN_PION"
           "$BIN_PION" --version
 
-          LOC_OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-live-locator.test.ts)"
+          LOC_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-live-locator.test.ts)"
           printf '%s\n' "$LOC_OUT"
           grep -qE '^# tests [1-9][0-9]*$' <<<"$LOC_OUT"
           grep -qE '^# skipped 0$' <<<"$LOC_OUT"
 
           # Run ONLY the live-locator and search idle lifecycle cases from mb-idle-programs.test.ts (never feed --data to Pion)
-          IDLE_OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap --test-name-pattern "live locator's program goes when trimmed|a search starts its program when asked" station/test/mb-idle-programs.test.ts)"
+          IDLE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap --test-name-pattern "live locator's program goes when trimmed|a search starts its program when asked" station/test/mb-idle-programs.test.ts)"
           printf '%s\n' "$IDLE_OUT"
           grep -qE '^# tests ([2-9]|[1-9][0-9]+)$' <<<"$IDLE_OUT"
           grep -qE '^# skipped 0$' <<<"$IDLE_OUT"
 
-          SRCH_OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-search.test.ts station/test/mb-search-history.test.ts)"
+          SRCH_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap station/test/mb-search.test.ts station/test/mb-search-history.test.ts)"
           printf '%s\n' "$SRCH_OUT"
           grep -qE '^# tests ([2-9]|[1-9][0-9]+)$' <<<"$SRCH_OUT"
           grep -qE '^# skipped 0$' <<<"$SRCH_OUT"
@@ -1620,8 +1288,8 @@ jobs:
   gate-w6-usage:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1637,8 +1305,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 6 usage-counter and cold-start/hot-reload selection gates
         run: |
@@ -1673,17 +1340,17 @@ jobs:
             node --test --test-reporter=tap station/test/w6-selection-coldstart.test.ts)"
           check_tap_strict "w6-selection-coldstart.test.ts" "$COLD_OUT"
 
-          MB_USAGE_OUT="$(STILLFAIL_MB_READER="$BIN_PION" \
+          MB_USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap station/test/mb-usage-counter.test.ts)"
           check_tap_strict "mb-usage-counter.test.ts" "$MB_USAGE_OUT"
 
-          TIMING_OUT="$(STILLFAIL_MB_READER="$BIN_PION" \
+          TIMING_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap station/test/usage-timing-bounded.test.ts)"
           check_tap_strict "usage-timing-bounded.test.ts" "$TIMING_OUT"
 
           # Deterministic subset of usage-counter.test.ts: exclude the local-snapshot test via --test-skip-pattern
           # (in Node 24.x, excluded tests are not counted in `# skipped`, enforcing strict `# skipped 0`).
-          USAGE_OUT="$(STILLFAIL_MB_READER="$BIN_PION" \
+          USAGE_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap --test-skip-pattern="^on a real station's copy" station/test/usage-counter.test.ts)"
           check_tap_strict "usage-counter.test.ts" "$USAGE_OUT"
           grep -qE '^# tests 46$' <<<"$USAGE_OUT"
@@ -1705,8 +1372,8 @@ jobs:
   gate-w6-replica:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1722,8 +1389,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 6 replica gates (Pion forced 6 suites + dual-engine switch)
         run: |
@@ -1812,7 +1478,7 @@ jobs:
               station/test/replica-manifest.test.ts \
               station/test/mb-replica-carry.test.ts; do
               run_tap_suite "Forced Pion suite: $suite" \
-                env STILLFAIL_MB_READER="$BIN_PION" \
+                env STILLFAIL_PION_READER="$BIN_PION" \
                 node --test --test-reporter=tap "$suite"
             done
           ) > "$LOG_DIR/lane-3.log" 2>&1 &
@@ -1821,7 +1487,7 @@ jobs:
           (
             set -euo pipefail
             run_tap_suite "Forced Pion suite: station/test/replica-transcript.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_PION" \
+              env STILLFAIL_PION_READER="$BIN_PION" \
               node --test --test-reporter=tap station/test/replica-transcript.test.ts
             run_tap_suite "Dual-engine 0-diff suite: station/test/replica-chat-pion-switch.test.ts" \
               env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
@@ -1833,7 +1499,7 @@ jobs:
             echo "replica-chat-bounded Pion replica-chat spawns: $CHAT_SPAWNS"
             test "${CHAT_SPAWNS:-0}" -ge 5
             run_tap_suite "Forced Pion suite: station/test/carry-walk-bounded.test.ts" \
-              env STILLFAIL_MB_READER="$BIN_PION" \
+              env STILLFAIL_PION_READER="$BIN_PION" \
               node --test --test-reporter=tap station/test/carry-walk-bounded.test.ts
           ) > "$LOG_DIR/lane-4.log" 2>&1 &
           pid4=$!
@@ -1864,8 +1530,8 @@ jobs:
   gate-w7-front:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1881,8 +1547,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 7 front gate (W7-A forced Pion + dual-engine switch + foundation strict TAP)
         run: |
@@ -1922,7 +1587,7 @@ jobs:
           fi
           check_tap_strict "w7-foundation.test.ts" "$OUT"
 
-          if ! FRONT_OUT="$(STILLFAIL_MB_READER="$BIN_PION" \
+          if ! FRONT_OUT="$(STILLFAIL_PION_READER="$BIN_PION" \
             node --test --test-reporter=tap station/test/front-alpns.test.ts station/test/front-bind-race.test.ts 2>&1)"; then
             printf '%s\n' "$FRONT_OUT"
             exit 1
@@ -1948,8 +1613,8 @@ jobs:
   gate-w7-data-1:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -1965,8 +1630,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 7 data-1 gate (stdio contract + mb-reader + first 17 mb-reader-* suites + idle/close forced Pion)
         run: |
@@ -2004,7 +1668,7 @@ jobs:
           fi
           check_tap_strict "reader-contract-stdio.test.ts" "$STDIO_OUT"
 
-          if ! DATA1_OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap \
+          if ! DATA1_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader.test.ts \
             station/test/mb-reader-archive-look.test.ts \
             station/test/mb-reader-background.test.ts \
@@ -2042,8 +1706,8 @@ jobs:
   gate-w7-data-2:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2059,8 +1723,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 7 data-2 gate (remaining 11 mb-reader-* suites forced Pion + dual-engine switch/foundation/tail)
         run: |
@@ -2086,7 +1749,7 @@ jobs:
             grep -qE '^# todo 0$' <<<"$out"
           }
 
-          if ! DATA2_OUT="$(STILLFAIL_MB_READER="$BIN_PION" node --test --test-reporter=tap \
+          if ! DATA2_OUT="$(STILLFAIL_PION_READER="$BIN_PION" node --test --test-reporter=tap \
             station/test/mb-reader-usage-page.test.ts \
             station/test/mb-reader-outflow.test.ts \
             station/test/mb-reader-pages.test.ts \
@@ -2126,8 +1789,8 @@ jobs:
   gate-w7-serve:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
+    needs: [pion-unit, build-linux, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2157,8 +1820,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 7 serve gate (W7-G serve mode + served-programs + dual-engine Unix-socket & real mesh.node Served switch strict TAP)
         env:
@@ -2214,8 +1876,8 @@ jobs:
   gate-w8-foundation:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [build-linux, build-linux-reader]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) }}
+    needs: [build-linux]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2231,8 +1893,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 8 W8-F foundation gate (advertised sessions + dual-reader strict TAP + contracts)
         run: |
@@ -2285,8 +1946,8 @@ jobs:
   gate-w8-sessions-1:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
+    needs: [pion-unit, build-linux, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2321,8 +1982,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 8 sessions-1 gate (Hub / concurrency / handover under forced Pion --sessions)
         env:
@@ -2351,8 +2011,7 @@ jobs:
           }
 
           if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            STILLFAIL_READER_ENGINE=pion STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
             station/test/hub-e2e.test.ts \
             station/test/hub-max-concurrent-turns.test.ts \
@@ -2389,8 +2048,8 @@ jobs:
   gate-w8-sessions-2:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
+    needs: [pion-unit, build-linux, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2425,8 +2084,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 8 sessions-2 gate (6 runtimes + agents + zero-spawn + dual-engine parity)
         env:
@@ -2493,8 +2151,8 @@ jobs:
   gate-w8-sessions-3:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [pion-unit, build-linux, build-linux-reader, gate-natives]
-    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.build-linux-reader.result) && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
+    needs: [pion-unit, build-linux, gate-natives]
+    if: ${{ !cancelled() && needs.build-linux.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.gate-natives.result) }}
     steps:
       - name: Record job start time
         run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
@@ -2529,8 +2187,7 @@ jobs:
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-bins "$RUNNER_TEMP/bins"
           (cd "$RUNNER_TEMP/bins" && sha256sum -c SHA256SUMS)
-          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/bins/stillfail-reader-linux-x64"
-          test "$(realpath "$RUNNER_TEMP/bins/stillfail-pion-linux-x64")" != "$(realpath "$RUNNER_TEMP/bins/stillfail-reader-linux-x64")"
+          chmod +x "$RUNNER_TEMP/bins/stillfail-pion-linux-x64"
 
       - name: Run Wave 8 sessions-3 gate (#live + #jobs + #remote + dirsync under forced Pion --sessions)
         env:
@@ -2559,8 +2216,7 @@ jobs:
           }
 
           if ! OUT="$(node scripts/native.ts run mesh runner archive-rs -- env \
-            STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
-            STILLFAIL_READER_ENGINE=pion STILLFAIL_REQUIRE_PION_SESSIONS=1 \
+            STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
             station/test/live-follow-order.test.ts \
             station/test/live-follow-bounded.test.ts \
@@ -2603,7 +2259,7 @@ jobs:
   verify-linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
-    needs: [c-shims, pion-unit, wait-shell, gate-natives, build-linux, build-linux-reader, gate-workers, gate-sqlite-w14, gate-sqlite-w5, gate-w6-locate-search, gate-w6-usage, gate-w6-replica, gate-w7-front, gate-w7-data-1, gate-w7-data-2, gate-w7-serve, gate-w8-foundation, gate-w8-sessions-1, gate-w8-sessions-2, gate-w8-sessions-3]
+    needs: [c-shims, pion-unit, wait-shell, gate-natives, build-linux, gate-workers, gate-sqlite-w14, gate-sqlite-w5, gate-w6-locate-search, gate-w6-usage, gate-w6-replica, gate-w7-front, gate-w7-data-1, gate-w7-data-2, gate-w7-serve, gate-w8-foundation, gate-w8-sessions-1, gate-w8-sessions-2, gate-w8-sessions-3]
     if: always()
     steps:
       - name: Record job start time
@@ -2616,7 +2272,6 @@ jobs:
           R_WAIT_SHELL: ${{ needs.wait-shell.result }}
           R_GATE_NATIVES: ${{ needs.gate-natives.result }}
           R_BUILD: ${{ needs.build-linux.result }}
-          R_READER: ${{ needs.build-linux-reader.result }}
           R_WORKERS: ${{ needs.gate-workers.result }}
           R_W14: ${{ needs.gate-sqlite-w14.result }}
           R_W5: ${{ needs.gate-sqlite-w5.result }}
@@ -2633,17 +2288,13 @@ jobs:
           R_W8_SESSIONS_3: ${{ needs.gate-w8-sessions-3.result }}
         run: |
           set -euo pipefail
-          echo "c-shims=$R_CSHIMS pion-unit=$R_UNIT wait-shell=$R_WAIT_SHELL gate-natives=$R_GATE_NATIVES build-linux=$R_BUILD build-linux-reader=$R_READER gate-workers=$R_WORKERS gate-sqlite-w14=$R_W14 gate-sqlite-w5=$R_W5 gate-w6-locate-search=$R_W6_LOCATE_SEARCH gate-w6-usage=$R_W6_USAGE gate-w6-replica=$R_W6_REPLICA gate-w7-front=$R_W7_FRONT gate-w7-data-1=$R_W7_DATA_1 gate-w7-data-2=$R_W7_DATA_2 gate-w7-serve=$R_W7_SERVE gate-w8-foundation=$R_W8_FOUNDATION gate-w8-sessions-1=$R_W8_SESSIONS_1 gate-w8-sessions-2=$R_W8_SESSIONS_2 gate-w8-sessions-3=$R_W8_SESSIONS_3"
+          echo "c-shims=$R_CSHIMS pion-unit=$R_UNIT wait-shell=$R_WAIT_SHELL gate-natives=$R_GATE_NATIVES build-linux=$R_BUILD gate-workers=$R_WORKERS gate-sqlite-w14=$R_W14 gate-sqlite-w5=$R_W5 gate-w6-locate-search=$R_W6_LOCATE_SEARCH gate-w6-usage=$R_W6_USAGE gate-w6-replica=$R_W6_REPLICA gate-w7-front=$R_W7_FRONT gate-w7-data-1=$R_W7_DATA_1 gate-w7-data-2=$R_W7_DATA_2 gate-w7-serve=$R_W7_SERVE gate-w8-foundation=$R_W8_FOUNDATION gate-w8-sessions-1=$R_W8_SESSIONS_1 gate-w8-sessions-2=$R_W8_SESSIONS_2 gate-w8-sessions-3=$R_W8_SESSIONS_3"
           if [ "$R_WAIT_SHELL" != "success" ] && [ "$R_WAIT_SHELL" != "skipped" ]; then
             echo "FAIL: wait-shell result is '$R_WAIT_SHELL' (expected 'success' or 'skipped')" >&2
             exit 1
           fi
           if [ "$R_GATE_NATIVES" != "success" ] && [ "$R_GATE_NATIVES" != "skipped" ]; then
             echo "FAIL: gate-natives result is '$R_GATE_NATIVES' (expected 'success' or 'skipped')" >&2
-            exit 1
-          fi
-          if [ "$R_READER" != "success" ] && [ "$R_READER" != "skipped" ]; then
-            echo "FAIL: build-linux-reader result is '$R_READER' (expected 'success' or 'skipped')" >&2
             exit 1
           fi
           for r in "$R_CSHIMS" "$R_UNIT" "$R_BUILD" "$R_WORKERS" "$R_W14" "$R_W5" "$R_W6_LOCATE_SEARCH" "$R_W6_USAGE" "$R_W6_REPLICA" "$R_W7_FRONT" "$R_W7_DATA_1" "$R_W7_DATA_2" "$R_W7_SERVE" "$R_W8_FOUNDATION" "$R_W8_SESSIONS_1" "$R_W8_SESSIONS_2" "$R_W8_SESSIONS_3"; do

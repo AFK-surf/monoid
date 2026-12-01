@@ -1,6 +1,6 @@
 // A person's drafts of 待派发 carried between a workspace's stations by their own devices (src/views/board-drafts.ts,
-// src/board-drafts.ts), on the stations' own MoonBit code (station/mb/src/api_routes/board.mbt,
-// station/mb/src/session_chats/board_drafts.mbt via `harness-core-routes`):
+// src/board-drafts.ts), on the stations' own code (station/src in this process via `harness-core-routes`,
+// ./node-station.ts):
 // what one device writes shows on another; a draft's picture is put up to the station it is to run on, shown on the
 // other device and sent by it as an upload; a draft started on one is let go of on the other and not brought back; a
 // station away is brought what it missed as its stream comes back; the drafts kept on the device before are taken in.

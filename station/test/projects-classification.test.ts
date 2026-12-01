@@ -664,7 +664,7 @@ test("instructions & migrations gate projects on FEATURES.projects; long-session
   }
 });
 
-test("MoonBit stillfail-reader emits project, projectLocked, tags, and proposal across chats, changed, thread, entries, and stateQuestion", async () => {
+test("the reader (stillfail-pion) emits project, projectLocked, tags, and proposal across chats, changed, thread, entries, and stateQuestion", async () => {
   const r = withModels(new Rig({ link: true, workspaces: ["ws-1"], projectsOn: () => true }));
   const readers = new Readers(r.dir, 1, undefined, 1);
   try {

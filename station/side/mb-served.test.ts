@@ -22,7 +22,7 @@ import { Admin } from "../src/api/admin.ts";
 import { REFERENCE, readersOf } from "../test/reference.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 const ALPN = Buffer.from("stillfail/test/served");
 const OTHER = Buffer.from("stillfail/test/other");
 

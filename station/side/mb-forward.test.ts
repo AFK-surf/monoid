@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 /// What a socket sends until it ends.
 function all(s: Socket): Promise<Buffer> {

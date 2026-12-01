@@ -1,6 +1,6 @@
 // A person's presets and starred models carried between a workspace's stations by their own devices
-// (src/views/presets.ts, src/presets-kept.ts), on the stations' own MoonBit code (station/mb/src/api_routes/presets.mbt,
-// station/mb/src/session_chats/presets.mbt via `harness-core-routes`): two stations that never talk and devices that
+// (src/views/presets.ts, src/presets-kept.ts), on the stations' own code (station/src in this
+// process via `harness-core-routes`, ./node-station.ts): two stations that never talk and devices that
 // each reach some of them come to the same records by the devices alone; a deletion is not brought back; what was
 // changed with a station away reaches it as its link opens; a station from before is read and written the old way and
 // shows nothing twice; someone else's preset is read at a press, picked, kept with its station away and copied; a chat

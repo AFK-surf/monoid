@@ -72,7 +72,7 @@ function resolveCandidate(): { binary: string } | { fail: string } | { skip: str
   }
   const binary = pionBinary();
   if (binary !== null) return { binary: resolve(binary) };
-  const why = "stillfail-reader is not built here; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`";
+  const why = "stillfail-pion is not built here; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run pion-reader -- ...`";
   return process.env.CI ? { fail: why } : { skip: why };
 }
 

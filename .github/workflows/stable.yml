@@ -593,7 +593,7 @@ jobs:
       contents: write # the release native-artifacts' assets
     env:
       WANT: >-
-        reader:linux-x64 pion-reader:linux-x64 station-pion:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 screen-linux:linux-x64 launcher:win32-x64
+        pion-reader:linux-x64 station-pion:linux-x64 launcher:linux-x64 mesh:linux-x64 runner:linux-x64 screen-linux:linux-x64 launcher:win32-x64
         mesh:win32-x64 runner:win32-x64 screen:win32-x64 agent-desktop:win32-x64
     steps: &station-natives-linux-steps
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -626,9 +626,6 @@ jobs:
           done
           echo "list=$missing" >> "$GITHUB_OUTPUT"
       - if: steps.missing.outputs.list != ''
-        uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
-      - if: steps.missing.outputs.list != ''
         uses: actions/checkout@v5
         with:
           ref: "${{ github.sha }}"
@@ -650,12 +647,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MISSING: ${{ steps.missing.outputs.list }}
         run: |
-          # (the readers side by side share the cores, as the pipeline's natives)
-          r=$(printf '%s\n' $MISSING | grep -c '^reader:' || true)
-          [ "$r" -ge 1 ] || r=1
-          [ "$r" -le 3 ] || r=3
           # shellcheck disable=SC2086 # part:target words
-          STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish $MISSING
+          node scripts/native.ts ensure --publish $MISSING
 
   # The arm64 parts apart, as Windows' reader: a release's readers are in main's store only where main built the same
   # revision's, never for one with fixes picked onto it, and two cold readers in one job were more than its 5 minutes.
@@ -666,7 +659,7 @@ jobs:
     permissions:
       contents: write # the release native-artifacts' assets
     env:
-      WANT: reader:linux-arm64 pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64
+      WANT: pion-reader:linux-arm64 station-pion:linux-arm64 launcher:linux-arm64 mesh:linux-arm64 runner:linux-arm64 screen-linux:linux-arm64
     steps: *station-natives-linux-steps
 
   station-natives-win:
@@ -676,7 +669,7 @@ jobs:
     permissions:
       contents: write # the release native-artifacts' assets
     env:
-      WANT: reader:win32-x64 pion-reader:win32-x64 station-pion:win32-x64
+      WANT: pion-reader:win32-x64 station-pion:win32-x64
     steps: *station-natives-linux-steps
 
   station-natives-mac:
@@ -689,7 +682,7 @@ jobs:
     permissions:
       contents: write # the release native-artifacts' assets
     env:
-      WANT: reader:darwin-arm64 pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64
+      WANT: pion-reader:darwin-arm64 shell-apple-station:darwin-arm64 station-pion:darwin-arm64 launcher:darwin-arm64 mesh:darwin-arm64 runner:darwin-arm64 helper:darwin-arm64
     steps:
       - uses: actions/checkout@v5
         with:
@@ -697,9 +690,6 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup-mac
       - *station-natives-missing
-      - if: steps.missing.outputs.list != ''
-        uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
       - name: Build and publish what neither has
         if: steps.missing.outputs.list != ''
         env:
@@ -707,14 +697,11 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           MISSING: ${{ steps.missing.outputs.list }}
         run: |
-          r=$(printf '%s\n' $MISSING | grep -c '^reader:' || true)
-          [ "$r" -ge 1 ] || r=1
-          [ "$r" -le 3 ] || r=3
           # shellcheck disable=SC2086 # part:target words
           if [ -n "${CLOUDFLARE_API_TOKEN:-}" ]; then
-            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish-store $MISSING
+            node scripts/native.ts ensure --publish-store $MISSING
           else
-            STILLFAIL_NATIVE_READERS=$r node scripts/native.ts ensure --publish $MISSING
+            node scripts/native.ts ensure --publish $MISSING
           fi
 
   # Offer compatible apps before making the station update available. Built and signed as the pipeline's station job
@@ -740,10 +727,6 @@ jobs:
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-      # (MoonBit for the station's reader, station/mb/build.sh, where one is not prebuilt after all: mbc alone of mbui's
-      # tools)
-      - uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc' }
       # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
       # made of them)
       - uses: actions/cache@v4

@@ -22,7 +22,7 @@ import { gather, linesOf, place, preview, sizes } from "./carry-reference.ts";
 import { HOME, OTHER, chat, dataDir as madeDir, station as madeStation } from "./replica-fakes.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 // What ends this file's process, said as it ends (scripts/check.sh shows each `as it ended:` line of a failing slice):
 // CI's Linux slice failed this file whole at 299b40fd64 and b6631c119d, every line of its own out of the tail, nothing

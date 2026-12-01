@@ -29,7 +29,7 @@ function resolveCandidateBinary(): string {
   const binary = pionBinary();
   assert.ok(
     binary !== null,
-    "stillfail-reader binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`",
+    "stillfail-pion binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run pion-reader -- ...`",
   );
   return binary;
 }

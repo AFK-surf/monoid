@@ -23,7 +23,7 @@ import { type Connection, type Endpoint, type Mesh, type Stream, loadMesh } from
 import type { MeshDescriptor } from "../src/mesh/endpoint.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 const ALPN = Buffer.from("stillfail/test/1");
 
 /// The front, listening at a socket of its own; what stops it.

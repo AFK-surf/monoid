@@ -1,6 +1,5 @@
-// Shared JSON-RPC client for the stand-in station's `harness-lock` (`./harness.ts`: MoonBit's
-// station/mb/src/reader_harness/cloud_lock.mbt, or Pion's pion/station-test-harness/packages/station_core_harness/src/
-// lock.pion). Zero `station/src/` imports: drives a station's real lock keeping, its `/lock` routes and member
+// Shared JSON-RPC client for the stand-in station's `harness-lock` (`./harness.ts`: the station's own
+// Node code in this process, ./node-station.ts). Drives a station's real lock keeping, its `/lock` routes and member
 // admission, passing the test clock's current `nowMs` on every RPC so virtual time stays in lockstep.
 import { after } from "node:test";
 import type { Entry as StationEntry, LockState } from "../../../shared/lock.ts";

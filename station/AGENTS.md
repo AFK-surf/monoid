@@ -42,7 +42,7 @@ Narrower rules:
 ## Core invariants
 
 - Subagents never speak in a chat; agent plain text is never forwarded; turns end with a state; bug-report replies never reach agents by themselves (`station/src/agents/AGENTS.md`, `station/src/sessions/AGENTS.md`).
-- Workspace `MEMORY.md` and team skills sync to all stations by `--builder memory` 3-way merges. Every reader and builder is `stillfail-pion` (`station/src/read/mb-reader.ts` `readerBinary`: `STILLFAIL_PION_READER`, beside `main.js`, or `pion/station/_build` in a checkout); `config.json` `readers` and `STILLFAIL_READER_*` choose nothing any more. Each person's devices carry presets and starred models (`station/src/share/AGENTS.md`).
+- Workspace `MEMORY.md` and team skills sync to all stations by `--builder memory` 3-way merges. Every reader and builder is `stillfail-pion` (`station/src/read/mb-reader.ts` `readerBinary`: `STILLFAIL_PION_READER`, beside `main.js`, or what `pion/station/scripts/build.sh` built in a checkout); `config.json` `readers` and `STILLFAIL_READER_*` choose nothing any more. Each person's devices carry presets and starred models (`station/src/share/AGENTS.md`).
 - Relays: kept on stations, added by agents without approval after a probe; disabled ones apply to stations too (`station/src/mesh/AGENTS.md`).
 - Rigs run tasks only under owner-signed grants; a whole station becomes a rig by its adder or a workspace owner/admin, who then owns it, and only that owner makes it whole again (`station/src/rig/AGENTS.md`).
 - Pinned locks are released only by `disable` or the local CLI, follow fork choice, enforce moved-workspace build floors (`station/src/cloud/AGENTS.md`).

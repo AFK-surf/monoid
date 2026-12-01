@@ -26,7 +26,7 @@ const skip = viaSelection
     ? "Pion asked for, but no stillfail-pion is built here (STILLFAIL_PION_READER)"
     : false
   : binary === null
-    ? "the MoonBit program is not built here (station/mb/build.sh)"
+    ? "stillfail-pion is not built here (pion/station/scripts/build.sh)"
     : false;
 // (a run given a Pion reader that is not there fails rather than skips: pion-pinned.ts)
 if (viaSelection && pionBinary() === null && pinnedPion() !== undefined) throw new Error(`STILLFAIL_PION_READER=${pinnedPion()} given but not there`);

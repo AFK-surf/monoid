@@ -25,7 +25,7 @@ import { HOME, dataDir, station } from "./replica-fakes.ts";
 
 type Json = any;
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];

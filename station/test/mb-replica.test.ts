@@ -22,7 +22,7 @@ import { testClock } from "./hub-fakes.ts";
 
 type Json = any;
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 const places = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }, { workspace: OTHER, name: "laptop there" }] };
 const NOW = 1_700_000_000_000;
 /// The programs started, ended after the tests whatever came of them (one a failed assertion left running would keep

@@ -27,7 +27,7 @@ const RELAY_BIN = process.env.STILLFAIL_RELAY_BIN;
 const reader = pionBinary();
 const needs = () => {
   assert.ok(RELAY_BIN && existsSync(RELAY_BIN), "no iroh-relay here (STILLFAIL_RELAY_BIN: node ../scripts/native.ts run … iroh-relay)");
-  assert.ok(reader !== null, "the MoonBit program is not built here (station/mb/build.sh)");
+  assert.ok(reader !== null, "stillfail-pion is not built here (pion/station/scripts/build.sh)");
 };
 const ALPN = Buffer.from("stillfail/test/1");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

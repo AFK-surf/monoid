@@ -11,7 +11,7 @@ import { MemoryProgram } from "../src/share/memory-mb.ts";
 
 export const binary = pionBinary();
 /// What a test of the program says where it is not built.
-export const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+export const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 let program: MemoryProgram | null = null;
 const dirs: string[] = [];

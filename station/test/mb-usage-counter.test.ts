@@ -23,7 +23,7 @@ import { keepUsage } from "../src/usage/module.ts";
 import { testClock } from "./hub-fakes.ts";
 
 const binary = pionBinary();
-const skip = binary === null && "no MoonBit reader built (station/mb/build.sh)";
+const skip = binary === null && "stillfail-pion is not built here (pion/station/scripts/build.sh)";
 
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];

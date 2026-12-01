@@ -51,7 +51,7 @@ import { checksum, fileOf, gnuHeader, numberInto, packTree, padding, tarOfHeader
 import { SEGMENT, framesOf, readSegments, seekTable, segmented, segmentedBytes, segmentedSoon, segmentsFrom, unpackedWhole } from "./reference/packed.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const dirs: string[] = [];
 let program: PackedProgram | null = null;

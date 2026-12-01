@@ -33,7 +33,7 @@ import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 
 const binary = pionBinary();
-const skipMb = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
+const skipMb = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const scopes: Scope.Closeable[] = [];
 const closing: (() => Promise<void>)[] = [];

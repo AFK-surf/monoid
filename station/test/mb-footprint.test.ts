@@ -16,7 +16,7 @@ import { measureRoomReference, measuredReference, measuredUpToReference } from "
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
 
 const binary = pionBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 const dirs: string[] = [];
 after(() => {

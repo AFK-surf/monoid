@@ -49,7 +49,7 @@
 //        failing every branch's bundle, static and check-linux; the store is asked first. And the readers: the release
 //        keeps 10 of a part, a few hours of main's, so a stable release of the day before found its readers gone and
 //        built all four in its station job, past its 10 minutes. scripts/release-prune.ts deletes a reader there after
-//        14 days. Not reader-harness, the tests' alone.)
+//        14 days. Not pion-harness, the tests' alone.)
 //
 // STILLFAIL_NATIVE=build never downloads (builds what the cache lacks); STILLFAIL_NATIVE=offline neither downloads nor
 // builds. Builds go to $CARGO_TARGET_DIR/native/<part> when it is set (station crates add the target to the part),
@@ -151,36 +151,6 @@ const HERMES_CMAKE = ["-G", "Ninja", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX
 /// The bsdtar Windows has (Git Bash's GNU tar takes C:\… for a remote host).
 const TAR = osPlatform() === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 
-/// Packages transitively imported by `station/mb/src/reader` (kept in sync with `station/mb/build.sh`
-/// and guarded by `station/test/mb-reader-deps-guard.test.ts`). Frozen whole-station packages such as
-/// `station_main`, `drive`, `cloud_lock`, `api_routes`, `session_hub` are excluded so edits there
-/// never invalidate `stillfail-reader`'s native cache key.
-const READER_PKGS = [
-  "acp", "activity", "admit", "archivelast", "bindings", "cards", "cc", "claude", "codex", "counts",
-  "cursor", "dsh", "footprint", "front", "history", "host", "jobs", "jscase", "jsjson", "legacy",
-  "letters", "live_wire", "locate", "lookups", "marks", "memory", "nodepath", "outflow", "packed", "pi",
-  "pieces", "posts", "reader", "readops", "recent", "replica", "said", "search", "searchscope", "sessions",
-  "shim_plan", "signin", "sql", "turns", "upjobs", "usage", "usagecount", "usagefill", "vaultuses", "widgets", "wire",
-];
-const READER_COMMON_INPUTS = [
-  "station/mb/moon.mod", "station/mb/moon.work", "station/mb/build.sh",
-  "libs/base/src", "libs/base/moon.mod",
-  "libs/ui/src/effect", "libs/ui/src/halt", "libs/ui/moon.mod",
-  "libs/ui/scripts/mbc", "libs/ui/scripts/mbc-stub.sh", "libs/ui/tools/mbc",
-  "libs/ui/tools/moon.mod", "libs/ui/tools/moon.work",
-  ":(exclude,glob)**/*_test.mbt", ":(exclude,glob)**/*_wbtest.mbt", ":(exclude,glob)**/pkg.generated.mbti",
-];
-/// Shipped `stillfail-reader`: only its transitive packages, `cprep`, and common MoonBit workspace files.
-const READER_INPUTS = [
-  ...READER_PKGS.map((p) => `station/mb/src/${p}`),
-  "station/mb/src/cprep",
-  ...READER_COMMON_INPUTS,
-];
-/// Tests' `stillfail-reader-harness`: full `station/mb/src` (including frozen `station_main` & harnesses) and `rules/`.
-const HARNESS_INPUTS = [
-  "station/mb/src", "rules/src", "rules/moon.mod",
-  ...READER_COMMON_INPUTS,
-];
 /// Shipped `stillfail-pion`: the Pion station workspace, pinned toolchain, build scripts, and `base_codec`
 /// (excluding tests and docs, but keeping `selftest.pion` which `packages/smoke` imports directly).
 const PION_READER_INPUTS = [
@@ -249,7 +219,6 @@ const PION_HARNESS_INPUTS = [
   "pion/station-test-harness/pion.lock",
   "pion/station-test-harness/packages/station_core_harness",
 ];
-const readerRecipe = (t: Target) => ({ moon: "native release", shell: t === "darwin-arm64" ? key("shell-apple", t) : key("shell-station", t) });
 type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
   /// What the artifact holds.
@@ -582,26 +551,6 @@ const PARTS: Record<string, Part> = {
       copyFileSync(join(target, "aarch64-linux-android/release/libstillfail_shell.so"), join(out, "libstillfail_shell.so"));
     },
   },
-  // The station's reader in MoonBit (station/mb: read/mb-reader.ts), for every station: its C made by moon, compiled
-  // and linked for each target (station/mb/build.sh: zig for Linux and Windows, on a Mac or a Linux x86-64 machine),
-  // with the shell's static library for it (shell-apple's on the Mac, shell-station's elsewhere: its key in this one's).
-  reader: {
-    files: (t) => [exe("stillfail-reader")(t)],
-    targets: STATION_BINS,
-    env: "STILLFAIL_MB_READER",
-    rust: false,
-    inputs: READER_INPUTS,
-    recipe: readerRecipe,
-    build(t, out) {
-      const mac = osPlatform() === "darwin" && osArch() === "arm64";
-      const linux = osPlatform() === "linux" && osArch() === "x64";
-      if (!mac && !(linux && t !== "darwin-arm64")) {
-        throw new Error(`the reader for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
-      }
-      const shell = ensure(t === "darwin-arm64" ? "shell-apple" : "shell-station", t);
-      run("bash", [join(ROOT, "station/mb/build.sh"), t, join(out, exe("stillfail-reader")(t))], { env: { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a") } });
-    },
-  },
   // The station's reader in Pion (pion/station/packages/smoke: read/reader-select.ts), for every station: built with
   // the pinned pionc toolchain (pion/station/scripts/build.sh: zig for Linux and Windows, on a Mac or a Linux x86-64
   // machine), linked against the shell's static library (shell-apple's on the Mac, shell-station's elsewhere).
@@ -668,28 +617,6 @@ const PARTS: Record<string, Part> = {
       const env: NodeJS.ProcessEnv = { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a"), PION_REQUIRE_PINNED: "1" };
       for (const k of ["PIONC", "PION_QBE", "PION_RT_DIR", "PION_REPO_URL", "ZIG_BIN"]) delete env[k];
       run("bash", [join(ROOT, "pion/station-test-harness/build.sh"), "--core", t, join(out, exe("stillfail-pion-harness")(t))], { env });
-    },
-  },
-  // The tests' program beside it (station/mb/src/reader_harness: every package's harness, `--builder harness-*`, which
-  // station/test/mb-*.test.ts hold to the TypeScript), kept out of the reader every station runs: built as it is
-  // (build.sh --harness), for this machine's tests and CI's check-station alone (published for Linux x86-64 only: no
-  // station, release or Apple job takes it).
-  "reader-harness": {
-    files: (t) => [exe("stillfail-reader-harness")(t)],
-    targets: ["darwin-arm64", "linux-x64"],
-    publish: ["linux-x64"],
-    env: "STILLFAIL_MB_HARNESS",
-    rust: false,
-    inputs: HARNESS_INPUTS,
-    recipe: (t) => ({ ...readerRecipe(t), harness: true }),
-    build(t, out) {
-      const mac = osPlatform() === "darwin" && osArch() === "arm64";
-      const linux = osPlatform() === "linux" && osArch() === "x64";
-      if (!mac && !(linux && t !== "darwin-arm64")) {
-        throw new Error(`the reader's harness for ${t} is built on an Apple Silicon Mac${t !== "darwin-arm64" ? " or a Linux x86-64 machine" : ""}`);
-      }
-      const shell = ensure(t === "darwin-arm64" ? "shell-apple" : "shell-station", t);
-      run("bash", [join(ROOT, "station/mb/build.sh"), "--harness", t, join(out, exe("stillfail-reader-harness")(t))], { env: { ...process.env, SHELL_LIB: join(shell, "libstillfail_shell.a") } });
     },
   },
   // The shell (client/shell) as a static library for the stations that are not Macs, the reader's (above): built on a
@@ -2316,11 +2243,6 @@ async function main(argv: string[]) {
         }
       }
       if (outbox) mkdirSync(outbox, { recursive: true });
-      // The readers sharing the cores are those built here, not those asked for: a caller counts what the store and the
-      // release lack, one of which may be in this machine's cache (stable's reader:linux-x64 on ci-1, its linux-arm64
-      // left alone at -j 8 of 16, 130 s, the job cut at its 5 minutes, 44770813931).
-      const readersToBuild = Math.max(1, Math.min(3, todo.filter(([p]) => p === "reader").length));
-      if (todo.length <= 1 && !process.env.STILLFAIL_NATIVE_ONE) process.env.STILLFAIL_NATIVE_READERS = "1";
       // Parallelize both multi-part builds AND multi-part release uploads (cached parts with todo.length === 0 would
       // otherwise upload sequentially in one thread and burn the 5-minute job limit if any single upload stalls).
       const toPublish = publish ? wanted.filter(([p, t]) => !remote.has(asset(p, t, key(p, t))))
@@ -2330,7 +2252,7 @@ async function main(argv: string[]) {
         const flags = [...(publish ? ["--publish"] : []), ...(publishStore ? ["--publish-store"] : []), ...(outbox ? ["--outbox", outbox] : []), ...(windows ? ["--windows"] : []), ...(mac ? ["--mac"] : []), ...(linux ? ["--linux"] : [])];
         const one = (p: string, t: Target) => new Promise<number>((done) => {
           const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "ensure", ...flags, `${p}:${t}`],
-            { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, STILLFAIL_NATIVE_ONE: "1", STILLFAIL_NATIVE_READERS: String(readersToBuild) } });
+            { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, STILLFAIL_NATIVE_ONE: "1" } });
           child.on("exit", (code) => done(code ?? 1));
         });
         if (!needRemote) {
@@ -2423,8 +2345,8 @@ async function main(argv: string[]) {
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
       try {
-        // (not the tests' programs, reader-harness and pion-harness: only check-station and check-core run them, from the release)
-        const parts = ours().filter(([p]) => p !== "reader-harness" && p !== "pion-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
+        // (not the tests' program, pion-harness: only check-core runs it, from the release)
+        const parts = ours().filter(([p]) => p !== "pion-harness").map(([p, t]) => ({ p, t, name: asset(p, t, key(p, t)) }));
         // (the store asked 8 at a time, and the release once for all it lacks, by its API: each asked in turn, a HEAD
         // a part for the release, was ~45 s of the job, 44669202703)
         const stored = await inTurn(parts, 8, ({ name }) => inStore(name));

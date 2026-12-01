@@ -47,7 +47,7 @@ const ITS_WORDS = /(?<![A-Za-z0-9])(conversations?|members?|im)(?![A-Za-z0-9])/g
 /// Where a file still says one of WORDS: [file, the text it is said in, how many times the file says it, what takes
 /// it away]. The text is let be only whole (not as part of a longer name), and as many times as said here: once more
 /// is refused, once fewer lowers the count. This table only falls.
-const C_INTERFACE = "the Rust shell's C interface named for no program (client/shell/src/lib.rs: what every program linked to it declares, station/mb/src/host/host.c too)";
+const C_INTERFACE = "the Rust shell's C interface named for no program (client/shell/src/lib.rs: what every program linked to it declares)";
 const KEY = "the key renamed in the device base's words (client/core-ts/src/lang.zh.json, lang.en.json, whose texts say \"the server\" already)";
 const REASON = "another reason on the wire: it is what a peer closes a connection with as it takes a device out (client/core-ts/src/mesh.ts reads the same), and the key of the words for it";
 const NAMED: [file: string, text: string, times: number, until: string][] = [
