@@ -461,6 +461,52 @@ export function serializeOverviewPatch(
   return `{${parts.join(",")}}`;
 }
 
+/// Merges two consecutive top-level `overview-patch` JSON payloads (`{"set":{...},"del":[...]}`) into a single patch
+/// equivalent to applying `prevJson` followed by `nextJson`: a later `set` overrides an earlier `set` and removes the
+/// key from `del`; a later `del` removes the key from `set` and adds it to `del`.
+export function mergeOverviewPatchJson(prevJson: string, nextJson: string): string | null {
+  let prev: unknown;
+  let next: unknown;
+  try {
+    prev = JSON.parse(prevJson);
+    next = JSON.parse(nextJson);
+  } catch {
+    return null;
+  }
+  if (prev === null || typeof prev !== "object" || Array.isArray(prev) || next === null || typeof next !== "object" || Array.isArray(next)) return null;
+  const p = prev as { set?: unknown; del?: unknown };
+  const n = next as { set?: unknown; del?: unknown };
+  const setMap = new Map<string, unknown>();
+  const delSet = new Set<string>();
+  if (p.set !== undefined && p.set !== null && typeof p.set === "object" && !Array.isArray(p.set)) {
+    for (const [k, v] of Object.entries(p.set as Record<string, unknown>)) setMap.set(k, v);
+  }
+  if (Array.isArray(p.del)) {
+    for (const k of p.del) if (typeof k === "string") delSet.add(k);
+  }
+  if (n.set !== undefined && n.set !== null && typeof n.set === "object" && !Array.isArray(n.set)) {
+    for (const [k, v] of Object.entries(n.set as Record<string, unknown>)) {
+      setMap.set(k, v);
+      delSet.delete(k);
+    }
+  }
+  if (Array.isArray(n.del)) {
+    for (const k of n.del) {
+      if (typeof k === "string") {
+        setMap.delete(k);
+        delSet.add(k);
+      }
+    }
+  }
+  const setKeys = [...setMap.keys()].sort();
+  const delKeys = [...delSet].sort();
+  if (setKeys.length === 0 && delKeys.length === 0) return null;
+  const parts: string[] = [];
+  if (setKeys.length > 0) parts.push(`"set":{${setKeys.map((k) => `${JSON.stringify(k)}:${JSON.stringify(setMap.get(k))}`).join(",")}}`);
+  if (delKeys.length > 0) parts.push(`"del":${JSON.stringify(delKeys)}`);
+  return `{${parts.join(",")}}`;
+}
+
 /// Top-level keys whose serialized value differs between two comparable overview snapshots (names only, never values).
 export function overviewChangedKeys(previous: string, next: string): string[] {
   try {
@@ -633,6 +679,12 @@ type Client = {
   heldWaits?: Map<string, unknown[]>;
   send(event: string, data: unknown): void;
   raw(text: string): void;
+  /// Enqueues an overview (`full=true`) or `overview-patch` (`full=false`). A full overview supersedes any
+  /// unconsumed overview / overview-patch still queued; an incoming `overview-patch` merges with any unconsumed
+  /// queued `overview-patch` at the tail using the newer `id` so bursts never amplify healthy streams to full.
+  rawOverview(text: string, full: boolean, patchJson?: string, id?: string): void;
+  /// True when this stream still has an unconsumed *full* overview waiting in its queue.
+  hasPendingFullOverview(): boolean;
   /// What it follows besides (live sessions, job logs): ended with it.
   stops: (() => void)[];
   /// Ends its stream from this side: its client opens another.
@@ -1082,7 +1134,13 @@ export class Events {
     this.openingShared++;
     try { while (this.sharedTold === null) await this.prepareShared(); }
     catch (error) { this.openingShared--; throw error; }
-    const queue: string[] = [];
+    type QueueEntry =
+      | { kind: "other"; text: string }
+      | { kind: "full"; text: string }
+      | { kind: "patch"; text: string; patchJson: string };
+    const queue: QueueEntry[] = [];
+    let pendingFull = 0;
+    let pendingPatch = 0;
     let wakeReader: (() => void) | null = null;
     let closed = false;
     // Given what carries it (`relay`): each piece handed it at once, no queue between.
@@ -1090,7 +1148,51 @@ export class Events {
     const push = (text: string) => {
       if (closed) return;
       if (carried !== null) return carried.send(text);
-      queue.push(text);
+      queue.push({ kind: "other", text });
+      wakeReader?.();
+    };
+    const pushOverview = (text: string, full: boolean, patchJson?: string, id?: string) => {
+      if (closed) return;
+      if (carried !== null) return carried.send(text);
+      if (full) {
+        if (pendingFull > 0 || pendingPatch > 0) {
+          let w = 0;
+          for (let r = 0; r < queue.length; r++) {
+            const entry = queue[r]!;
+            if (entry.kind === "other") queue[w++] = entry;
+          }
+          queue.length = w;
+          pendingFull = 0;
+          pendingPatch = 0;
+        }
+        queue.push({ kind: "full", text });
+        pendingFull = 1;
+        wakeReader?.();
+        return;
+      }
+      if (pendingPatch > 0 && patchJson !== undefined && id !== undefined) {
+        let prevPatch: string | null = null;
+        let w = 0;
+        for (let r = 0; r < queue.length; r++) {
+          const entry = queue[r]!;
+          if (entry.kind === "patch") {
+            prevPatch = prevPatch === null ? entry.patchJson : (mergeOverviewPatchJson(prevPatch, entry.patchJson) ?? entry.patchJson);
+          } else {
+            queue[w++] = entry;
+          }
+        }
+        queue.length = w;
+        pendingPatch = 0;
+        const mergedJson = prevPatch !== null ? mergeOverviewPatchJson(prevPatch, patchJson) : patchJson;
+        if (mergedJson !== null) {
+          queue.push({ kind: "patch", text: `id: ${id}\nevent: overview-patch\ndata: ${mergedJson}\n\n`, patchJson: mergedJson });
+          pendingPatch = 1;
+          wakeReader?.();
+          return;
+        }
+      }
+      queue.push({ kind: "patch", text, patchJson: patchJson ?? "" });
+      pendingPatch++;
       wakeReader?.();
     };
     const client: Client = {
@@ -1104,6 +1206,8 @@ export class Events {
       // Its own (a session's steps, a log, a host sample, `missed`): not of the log, and without an id (event-log.ts).
       send: (event, data) => push(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
       raw: push,
+      rawOverview: pushOverview,
+      hasPendingFullOverview: () => pendingFull > 0,
       stops: [],
       end: () => remove(),
     };
@@ -1214,7 +1318,10 @@ export class Events {
         while (!closed && queue.length === 0) await new Promise<void>((resolve) => (wakeReader = resolve));
         wakeReader = null;
         if (queue.length === 0) return { done: true, value: undefined };
-        return { done: false, value: Buffer.from(queue.shift()!) };
+        const entry = queue.shift()!;
+        if (entry.kind === "full") pendingFull--;
+        else if (entry.kind === "patch") pendingPatch--;
+        return { done: false, value: Buffer.from(entry.text) };
       },
       return: async () => {
         remove();
@@ -1225,7 +1332,9 @@ export class Events {
     // what is waiting first; told when it ends from this side. The same text told several streams at once is one
     // string, which it gives the program once.
     (body as AsyncIterableIterator<Buffer> & { relay?: unknown }).relay = (send: (text: string) => void, ended: () => void) => {
-      for (const text of queue.splice(0)) send(text);
+      pendingFull = 0;
+      pendingPatch = 0;
+      for (const entry of queue.splice(0)) send(entry.text);
       carried = { send, ended };
       if (closed) ended();
     };
@@ -1432,7 +1541,9 @@ export class Events {
       const fullClients: Client[] = [];
       for (const c of this.clients) {
         if (!isFor(to, c, this.deps)) continue;
-        if (canPatch && c.overviewPatch && !(missedSet?.has(c))) patchClients.push(c);
+        // Only streams with an unconsumed *full* overview queued stay on full overview (replacing it); streams with a
+        // queued `overview-patch` merge consecutive patches instead of amplifying healthy bursts to full snapshots.
+        if (canPatch && c.overviewPatch && !(missedSet?.has(c)) && !c.hasPendingFullOverview()) patchClients.push(c);
         else fullClients.push(c);
       }
       pushed++;
@@ -1461,11 +1572,12 @@ export class Events {
     }
     for (const [patchJson, group] of patchGroups) {
       const n = this.log.nextSeq();
-      const patchSse = `id: ${this.log.run}.${n}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
+      const id = `${this.log.run}.${n}`;
+      const patchSse = `id: ${id}\nevent: overview-patch\ndata: ${patchJson}\n\n`;
       for (const d of group) {
         this.overviewToldSeq.set(d.ok, n);
         this.clearOverviewCountsLater(d.ok);
-        for (const c of d.clients) c.raw(patchSse);
+        for (const c of d.clients) c.rawOverview(patchSse, false, patchJson, id);
       }
     }
     for (const [rawJson, group] of fullGroups) {
@@ -1475,7 +1587,7 @@ export class Events {
         this.overviewToldSeq.set(d.ok, n);
         this.overviewFullSentAt.set(d.ok, roundNow);
         this.clearOverviewCountsLater(d.ok);
-        for (const c of d.clients) c.raw(fullSse);
+        for (const c of d.clients) c.rawOverview(fullSse, true);
       }
     }
     for (const ok of emptyDevices) {
@@ -1790,7 +1902,7 @@ export class Events {
                     const n = this.log.nextSeq();
                     const rawJson = serializeRawOverview(value, next, jsonCache);
                     const sse = `id: ${this.log.run}.${n}\nevent: overview\ndata: ${rawJson}\n\n`;
-                    for (const c of active) c.raw(sse);
+                    for (const c of active) c.rawOverview(sse, true);
                     this.overviewFullSentAt.set(ok, now);
                   }
                 }
