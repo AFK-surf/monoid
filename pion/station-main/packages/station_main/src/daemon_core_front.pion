@@ -604,7 +604,7 @@ fn DaemonLoop::on_front_stream_read_done(self : DaemonLoop, owner_id : Int, kind
                           }
                         }
                       }
-                      None => front_early_out_socks.set(fs.stream_id, (sock_id, host_shim::now_ms()))
+                      None => self.on_front_unmatched_out_sock(fs.stream_id, sock_id)
                     }
                   }
                 }

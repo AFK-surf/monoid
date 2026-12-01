@@ -378,6 +378,8 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                     }
                   }
                 }
+              } else if k == "admin_open" && oid > 0L {
+                self.on_front_admin_open_reply(oid, Some(ok_val), None)
               } else if k == "out_open" && oid > 0L {
                 match active_outbounds.get(oid) {
                   Some(ob) => {
@@ -605,6 +607,8 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                     None => ()
                   }
                 }
+              } else if k == "admin_open" && oid > 0L {
+                self.on_front_admin_open_reply(oid, None, Some(msg))
               } else if k == "out_open" && oid > 0L {
                 match active_outbounds.get(oid) {
                   Some(ob) => {

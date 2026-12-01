@@ -93,6 +93,8 @@ struct DaemonLoop {
   front_out_by_sock : Map[Int64, Int64]
   front_early_out_socks : Map[Int64, (Int64, Int64)]
   front_cancelled_out_streams : Map[Int64, Int64]
+  pending_admin_open_bi : Map[Int64, (Int64, Bool, (Result[Int64, String]) -> Unit)]
+  front_admin_open_by_stream : Map[Int64, (Int64, (Result[Int64, String]) -> Unit)]
   edge_hub : station_whole::EdgeMuxHub
   hub_transport : builders_core::MuxTransport
   slot_loopback : MuxSlot

@@ -678,6 +678,10 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         return Ok(())
       }
       let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
+      match base_codec::json_get(head_j, "adb") {
+        Some(adb_j) => { handle_admin_adb_stream(self, ctx, st, astream, adb_j); return Ok(()) }
+        None => ()
+      }
       let is_socket = station_common::json_bool_field(head_j, "socket").unwrap_or(false)
       let expected_cl : Option[Int64] = match req_header_ci(headers, "content-length") {
         Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
@@ -1150,6 +1154,7 @@ fn WholeDaemonRuntime::process_admin_stream_rx(self : WholeDaemonRuntime, ctx : 
     | AdminStreamMode::WaitingLinkPreview(_)
     | AdminStreamMode::WaitingFeedbackReport(_)
     | AdminStreamMode::WaitingRead
+    | AdminStreamMode::AdbShareStreaming(_)
     | AdminStreamMode::SendingBody(_) => {
       astream.rx_buf = Bytes::new(0)
       return Ok(())
@@ -1336,6 +1341,7 @@ fn WholeDaemonRuntime::on_admin_conn_close(self : WholeDaemonRuntime, ctx : Daem
         },
       )
       // Also close any `/preview/` proxy streams belonging to this closing admin connection.
+      adb_on_admin_conn_close(ctx, st, conn_id)
       let pv_sids = st.proxy_streams.keys()
       for pi in 0..<pv_sids.length() {
         let psid = pv_sids[pi]

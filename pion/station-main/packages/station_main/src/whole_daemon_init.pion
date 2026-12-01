@@ -601,6 +601,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards)
   let move_sched = build_daemon_move_scheduler(core)
   wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox, rig_reqs=Some(rig_reqs))
+  wire_daemon_adb_tools(self, ctx, core, mcp_defer_capture)
   let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
     Ok(text) => Some(text)
     Err(_) => None
@@ -616,6 +617,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   )
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
+    adb: WholeAdbState::new(),
     core: core,
     replica: replica,
     replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),

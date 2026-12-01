@@ -458,11 +458,15 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
 fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
   match self.state_opt {
     Some(st) => {
+      if adb_on_peer_http_data(ctx, st, sid, chunk) {
+        return Ok(())
+      }
       match st.admin_streams.get(sid) {
         Some(astream) => {
           match astream.mode {
             AdminStreamMode::Done
             | AdminStreamMode::SseStreaming(_)
+            | AdminStreamMode::AdbShareStreaming(_)
             | AdminStreamMode::DriveDownloading(_)
             | AdminStreamMode::SessionFileDownloading(_)
             | AdminStreamMode::WaitingArchiveExtract(_)
@@ -502,6 +506,9 @@ fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : Daemon
 fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
+      if adb_on_peer_http_end_or_close(ctx, st, sid) {
+        return
+      }
       match st.admin_streams.get(sid) {
         Some(astream) => {
           match astream.mode {
@@ -594,6 +601,7 @@ fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonC
 fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
+      let _ = adb_on_peer_http_end_or_close(ctx, st, sid)
       match st.admin_streams.get(sid) {
         Some(astream) => {
           let is_ctrl = match astream.mode {

@@ -39,23 +39,6 @@ struct WholeDaemonRuntime {
   mut read_sid : Int64
 }
 
-fn xshare_host_station_of(key : String) -> String {
-  // 1:1 with Node `station/src/xshare/index.ts:207-211` `hostKey(key, h)[1]`:
-  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`); value fields are never trusted for identity.
-  let mut slash_idx = -1
-  for i in 0..<key.length() {
-    if key.code_unit_at(i) == 47 {
-      slash_idx = i
-      break
-    }
-  }
-  if slash_idx >= 0 {
-    key.slice(slash_idx + 1, key.length())
-  } else {
-    key
-  }
-}
-
 /// Pure testable cross-workspace reachability predicate 1:1 with Node `station/src/xshare/index.ts:240-245`
 /// (`reaches(target, workspace)`): checks exact `(station, workspace)` in `hosts`, `borrowed`, or `guests[ws].stations`.
 pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : String) -> Bool {
@@ -328,6 +311,7 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
     Some(st) => {
       if route_whole_config_fs_event(st.core, ev_id, sev) {
         copilot_recheck_recipients(ctx, st)
+        adb_on_cloud_changed(ctx, st)
         replica_daemon_on_cloud_changed(st, host_shim::now_ms())
         return
       }
@@ -463,6 +447,9 @@ fn WholeDaemonRuntime::on_sys_event(self : WholeDaemonRuntime, ctx : DaemonCtx, 
       }
       let now_sys = host_shim::now_ms()
       if st.managed_mcp.handle_sys_event(ev_id, sev, now_sys) {
+        return
+      }
+      if adb_on_sys_event(ctx, st, ev_id, sev) {
         return
       }
       if st.devices.handle_sys_event(ev_id, sev, now_sys) {
@@ -772,6 +759,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
       let _ = st.devices.tick_expiry(now, wall)
       let _ = st.devices.adb_runner.tick(now)
+      adb_on_tick(ctx, st, now, wall)
       let _ = st.logins.tick(now)
       flush_ended_logins(ctx, st)
       if st.accounts_logins.tick(now) {
@@ -994,6 +982,7 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
   match self.state_opt {
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
+      adb_on_cloud_changed(ctx, st)
       profile_share_reconcile_on_cloud_changed(ctx, st)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!
@@ -1100,6 +1089,7 @@ fn WholeDaemonRuntime::on_handover_start(self : WholeDaemonRuntime, ctx : Daemon
         return Ok(())
       }
       st.memory_sync.suspend(MemoryRpcTransport::from_daemon(ctx))
+      adb_on_shutdown(ctx, st)
       st.sessions_host.begin_async_handover(ctx, st)
     }
     None => Ok(())
@@ -1110,6 +1100,7 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
   match self.state_opt {
     Some(st) => {
       st.secret_runs.shutdown(ctx.mux_role)
+      adb_on_shutdown(ctx, st)
       st.memory_sync.shutdown(MemoryRpcTransport::from_daemon(ctx))
       st.peer_inbound.shutdown()
       let as_keys = st.admin_streams.keys()

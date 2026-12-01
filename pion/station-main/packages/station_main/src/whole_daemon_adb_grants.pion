@@ -1,0 +1,756 @@
+// ADB / Phone grants SQLite persistence, atomic `card_outbox` transitions, local ADB door
+// process-ownership gate (`station/src/adb/{grants,door,servers,send,tool}.ts`), and staging helpers.
+
+import "base_codec"
+import "crypto"
+import "nodepath"
+import "sql_db"
+import "station_api"
+import "station_common"
+import "station_store"
+import "station_sys"
+import "station_whole"
+
+pub let ADB_LASTS_HOUR : Int64 = 3600L
+pub let ADB_LASTS_IDLE : Int64 = 2592000L
+pub let ADB_LASTS_EIGHT : Int64 = 28800L
+pub let ADB_LASTS_CHAT : Int64 = 2592000L
+pub let ADB_IDLE_FOR_MS : Int64 = 3600000L
+pub let ADB_SIGNED_MAX : Int = 4096
+pub let ADB_REVOKES_PER_OWNER_MAX : Int = 256
+
+pub struct AdbPhoneReq {
+  pub id : String
+  pub session : String
+  pub chat : String
+  pub owner : String
+  pub reason : String
+  pub at : Int64
+  pub mut status : String
+  pub mut grant_scope : Option[String]
+  pub mut exp : Option[Int64]
+  pub mut thread : Option[Int64]
+  pub mut card_ts : Option[String]
+  pub mut why : Option[String]
+  pub mut last_used_at : Option[Int64]
+  pub mut signed : Option[base_codec::Json]
+  pub mut link : Option[String]
+  pub mut told_link : Option[String]
+}
+
+pub struct AdbProcRow {
+  pub pid : Int
+  pub ppid : Int
+  pub pgid : Int
+}
+
+fn adb_row_str(row : Map[String, base_codec::Json], k : String) -> Option[String] {
+  match row.get(k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn adb_row_i64(row : Map[String, base_codec::Json], k : String) -> Option[Int64] {
+  match row.get(k) {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
+  }
+}
+
+pub fn adb_is_scope(s : String) -> Bool {
+  s == "hour" || s == "idle" || s == "eight" || s == "chat"
+}
+
+pub fn adb_scope_lasts(s : String) -> Int64 {
+  if s == "hour" { ADB_LASTS_HOUR } else if s == "eight" { ADB_LASTS_EIGHT } else { ADB_LASTS_CHAT }
+}
+
+pub fn adb_scope_said(grant_scope : Option[String]) -> String {
+  match grant_scope {
+    Some("hour") => "for an hour"
+    Some("idle") => "until this chat has used it for nothing for an hour"
+    Some("eight") => "for eight hours"
+    _ => "until this chat is archived"
+  }
+}
+
+pub fn adb_req_said(r : AdbPhoneReq) -> String {
+  if r.status == "granted" {
+    "Your request " + r.id + " to debug " + r.owner + "'s phone was granted (" + adb_scope_said(r.grant_scope) + "). Call phone_use again for how to reach it."
+  } else if r.status == "denied" {
+    let w = match r.why { Some(s) if s.length() > 0 => " (" + s + ")"; _ => "" }
+    "Your request " + r.id + " to debug " + r.owner + "'s phone was refused" + w + "."
+  } else if r.status == "ended" {
+    let w = match r.why { Some(s) if s.length() > 0 => s; _ => "ended" }
+    "Your grant " + r.id + " of " + r.owner + "'s phone ended (" + w + "): adb no longer reaches it."
+  } else {
+    "Your request " + r.id + " to debug " + r.owner + "'s phone waits for them to approve it on the card in your chat. Do not wait for it in this turn; end your turn with kind: need_human."
+  }
+}
+
+pub fn ensure_adb_schema(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  db.exec(
+    "CREATE TABLE IF NOT EXISTS adb_requests (id TEXT PRIMARY KEY, session TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);" +
+    "CREATE INDEX IF NOT EXISTS adb_requests_by_owner ON adb_requests (owner, status);" +
+    "CREATE INDEX IF NOT EXISTS adb_requests_by_session ON adb_requests (session, status);" +
+    "CREATE TABLE IF NOT EXISTS adb_lasts (owner TEXT PRIMARY KEY, lasts TEXT NOT NULL, at INTEGER NOT NULL);" +
+    "CREATE TABLE IF NOT EXISTS adb_revokes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, exp INTEGER NOT NULL, body TEXT NOT NULL);" +
+    "CREATE INDEX IF NOT EXISTS adb_revokes_by_owner ON adb_revokes (owner, exp);",
+  )
+}
+
+fn adb_req_json_fields(r : AdbPhoneReq) -> Array[(String, base_codec::Json)] {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("session", base_codec::json_str(r.session)),
+    ("chat", base_codec::json_str(r.chat)),
+    ("owner", base_codec::json_str(r.owner)),
+    ("reason", base_codec::json_str(r.reason)),
+    ("at", base_codec::json_int64(r.at)),
+    ("status", base_codec::json_str(r.status)),
+  ]
+  if r.grant_scope is Some(s) { fs.push(("scope", base_codec::json_str(s))) }
+  if r.exp is Some(e) { fs.push(("exp", base_codec::json_int64(e))) }
+  if r.thread is Some(t) { fs.push(("thread", base_codec::json_int64(t))) }
+  if r.card_ts is Some(c) { fs.push(("cardTs", base_codec::json_str(c))) }
+  if r.why is Some(w) { fs.push(("why", base_codec::json_str(w))) }
+  if r.last_used_at is Some(u) { fs.push(("lastUsedAt", base_codec::json_int64(u))) }
+  if r.signed is Some(s) { fs.push(("signed", s)) }
+  if r.link is Some(l) { fs.push(("link", base_codec::json_str(l))) }
+  if r.told_link is Some(tl) { fs.push(("toldLink", base_codec::json_str(tl))) }
+  fs
+}
+
+fn adb_req_from_json(raw : String) -> Option[AdbPhoneReq] {
+  let j = match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(v) => v; _ => return None }
+  let id = match station_common::json_str_field(j, "id") { Some(s) if s.length() > 0 => s; _ => return None }
+  let session = match station_common::json_str_field(j, "session") { Some(s) => s; _ => return None }
+  Some(AdbPhoneReq::{
+    id, session,
+    chat: station_common::json_str_field(j, "chat").unwrap_or(""),
+    owner: station_common::ascii_lower(station_common::json_str_field(j, "owner").unwrap_or("")),
+    reason: station_common::json_str_field(j, "reason").unwrap_or(""),
+    at: station_common::json_int64_field(j, "at").unwrap_or(0L),
+    status: station_common::json_str_field(j, "status").unwrap_or("pending"),
+    grant_scope: station_common::json_str_field(j, "scope"),
+    exp: station_common::json_int64_field(j, "exp"),
+    thread: station_common::json_int64_field(j, "thread"),
+    card_ts: station_common::json_str_field(j, "cardTs"),
+    why: station_common::json_str_field(j, "why"),
+    last_used_at: station_common::json_int64_field(j, "lastUsedAt"),
+    signed: base_codec::json_get(j, "signed"),
+    link: station_common::json_str_field(j, "link"),
+    told_link: station_common::json_str_field(j, "toldLink"),
+  })
+}
+
+pub fn adb_req_public_json(core : station_whole::WholeCore, r : AdbPhoneReq) -> base_codec::Json {
+  let title_opt = match core.store.require_open() {
+    Ok(s) => match s.db.first(
+      "SELECT t.title FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY t.id DESC LIMIT 1",
+      [base_codec::json_str(r.session)],
+    ) { Ok(Some(row)) => adb_row_str(row, "title"); _ => None }
+    Err(_) => None
+  }
+  let out = adb_req_json_fields(r)
+  out.push(("chatTitle", match title_opt { Some(t) => base_codec::json_str(t); None => base_codec::json_null() }))
+  base_codec::json_obj(out)
+}
+
+fn adb_req_outcome_json(r : AdbPhoneReq) -> String {
+  let fs : Array[(String, base_codec::Json)] = [("status", base_codec::json_str(r.status))]
+  if r.grant_scope is Some(s) { fs.push(("scope", base_codec::json_str(s))) }
+  if r.why is Some(w) { fs.push(("why", base_codec::json_str(w))) }
+  if r.status == "granted" && r.link is Some(l) { fs.push(("link", base_codec::json_str(l))) }
+  base_codec::json_stringify(base_codec::json_obj(fs))
+}
+
+fn adb_persist_req_sql(db : sql_db::Db, r : AdbPhoneReq) -> Result[Unit, sql_db::SqlError] {
+  if ensure_adb_schema(db) is Err(e) { return Err(e) }
+  match db.run(
+    "INSERT INTO adb_requests (id, session, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (id) DO UPDATE SET status = excluded.status, body = excluded.body",
+    [
+      base_codec::json_str(r.id), base_codec::json_str(r.session), base_codec::json_str(r.owner),
+      base_codec::json_str(r.status), base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(adb_req_json_fields(r)))),
+    ],
+  ) { Ok(_) => Ok(()); Err(e) => Err(e) }
+}
+
+pub fn adb_save_with_outcome(core : station_whole::WholeCore, r : AdbPhoneReq, close : Bool, now_ms : Int64) -> Result[Unit, String] {
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(e) => return Err(e) }
+  match (r.thread, r.card_ts) {
+    (Some(tid), Some(cts)) => match station_store::save_with_card_outcome(
+      st_db.db, tid, cts, r.session, "adb", close, adb_req_outcome_json(r),
+      fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] { adb_persist_req_sql(txdb, r) },
+    ) {
+      Ok(_) => {
+        let _ = station_whole::drain_card_outbox_once(core.store, Some(core.api.events), now_ms)
+        let _ = core.api.events.emit(
+          "chat-changed", base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+          station_api::EventTarget::with(sees_thread=Some(tid.to_int())), now_ms, Some("chat-changed:" + tid.to_string()),
+        )
+        Ok(())
+      }
+      Err(e) => Err(e.message)
+    }
+    _ => match adb_persist_req_sql(st_db.db, r) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+  }
+}
+
+pub fn adb_grants_workspace_of(core : station_whole::WholeCore, session : String) -> String {
+  match core.store.require_open() {
+    Ok(s) => match s.get_session(session) {
+      Ok(Some(row)) => match row.ws { Some(w) if w.length() > 0 => w; _ => core.config.home_workspace }
+      _ => core.config.home_workspace
+    }
+    Err(_) => core.config.home_workspace
+  }
+}
+
+pub fn adb_grants_session_ended(core : station_whole::WholeCore, session : String) -> Bool {
+  match core.store.require_open() {
+    Ok(s) => match s.get_session(session) { Ok(Some(row)) => row.archived_at is Some(_); _ => true }
+    Err(_) => false
+  }
+}
+
+fn adb_emit_grant_event(core : station_whole::WholeCore, r : AdbPhoneReq, ws : String, now_ms : Int64) -> Unit {
+  if ws.length() == 0 { return }
+  let _ = core.api.events.emit(
+    "adb-grant", adb_req_public_json(core, r),
+    station_api::EventTarget::with(workspace=Some(ws), email=Some(r.owner)), now_ms, Some("adb-grant\u{0000}" + r.id),
+  )
+}
+
+fn adb_load_reqs(core : station_whole::WholeCore, sql : String, args : Array[base_codec::Json]) -> Array[AdbPhoneReq] {
+  let out : Array[AdbPhoneReq] = []
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(_) => return out }
+  let _ = ensure_adb_schema(st_db.db)
+  match st_db.db.all(sql, args) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        match adb_row_str(rows[i], "body") {
+          Some(b) => match adb_req_from_json(b) { Some(r) => out.push(r); None => () }
+          None => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+pub fn adb_grants_get(core : station_whole::WholeCore, id : String) -> Option[AdbPhoneReq] {
+  let rows = adb_load_reqs(core, "SELECT body FROM adb_requests WHERE id = ?1 LIMIT 1", [base_codec::json_str(id)])
+  if rows.length() > 0 { Some(rows[0]) } else { None }
+}
+
+pub fn adb_grants_live_check(core : station_whole::WholeCore, r : AdbPhoneReq, now_ms : Int64) -> Bool {
+  if r.status != "granted" { return r.status == "pending" }
+  let exp = r.exp.unwrap_or(0L)
+  let expired = exp <= (now_ms / 1000L)
+  let archived = adb_grants_session_ended(core, r.session)
+  let idle_exp = r.grant_scope == Some("idle") && (r.last_used_at.unwrap_or((exp - ADB_LASTS_IDLE) * 1000L) + ADB_IDLE_FOR_MS <= now_ms)
+  if expired || archived || idle_exp {
+    r.status = "ended"
+    r.why = Some(if expired { "授权已到期" } else if archived { "对话已归档" } else { "闲置超时" })
+    r.last_used_at = None
+    let _ = adb_save_with_outcome(core, r, true, now_ms)
+    adb_emit_grant_event(core, r, adb_grants_workspace_of(core, r.session), now_ms)
+    return false
+  }
+  true
+}
+
+pub fn adb_grants_held(core : station_whole::WholeCore, session : String, now_ms : Int64) -> Array[AdbPhoneReq] {
+  let rows = adb_load_reqs(core, "SELECT body FROM adb_requests WHERE session = ?1 AND status = 'granted'", [base_codec::json_str(session)])
+  let out : Array[AdbPhoneReq] = []
+  for i in 0..<rows.length() {
+    if rows[i].status == "granted" && adb_grants_live_check(core, rows[i], now_ms) { out.push(rows[i]) }
+  }
+  out
+}
+
+pub fn adb_grants_by_owner(core : station_whole::WholeCore, owner : String, workspace_opt : Option[String], granted_only : Bool, now_ms : Int64) -> Array[AdbPhoneReq] {
+  let sql = if granted_only {
+    "SELECT body FROM adb_requests WHERE owner = ?1 AND status = 'granted'"
+  } else {
+    "SELECT body FROM adb_requests WHERE owner = ?1 AND status IN ('pending', 'granted')"
+  }
+  let rows = adb_load_reqs(core, sql, [base_codec::json_str(station_common::ascii_lower(owner))])
+  let out : Array[AdbPhoneReq] = []
+  for i in 0..<rows.length() {
+    let ws_ok = match workspace_opt { Some(w) => adb_grants_workspace_of(core, rows[i].session) == w; None => true }
+    if ws_ok && (!granted_only || rows[i].status == "granted") && adb_grants_live_check(core, rows[i], now_ms) {
+      out.push(rows[i])
+    }
+  }
+  out
+}
+
+fn adb_post_request_card(core : station_whole::WholeCore, r : AdbPhoneReq, thread_id : Int64, starter : Option[String], now_ms : Int64) -> Option[String] {
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(_) => return None }
+  let card_ts = (now_ms / 1000L).to_string() + "." + ((now_ms % 1000L) * 1000L + 1000000L).to_string().slice(1, 7)
+  let whose = match starter { Some(e) if station_common::ascii_lower(e) == r.owner => "你的手机"; _ => r.owner + " 的手机" }
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", base_codec::json_arr([
+      base_codec::json_obj([("label", base_codec::json_str("本对话 1 小时内")), ("detail", base_codec::json_str("1 小时内这个对话的 agent 可以用这台手机"))]),
+      base_codec::json_obj([("label", base_codec::json_str("闲置 1 小时后失效")), ("detail", base_codec::json_str("这个对话 1 小时不用这台手机就失效，最长 30 天")), ("recommended", base_codec::json_bool(true))]),
+      base_codec::json_obj([("label", base_codec::json_str("本对话 8 小时内")), ("detail", base_codec::json_str("8 小时内这个对话的 agent 可以用这台手机"))]),
+      base_codec::json_obj([("label", base_codec::json_str("本对话直到归档")), ("detail", base_codec::json_str("这个对话归档或删除前都能用，最长 30 天"))]),
+      base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("通知 agent 已拒绝"))]),
+    ])),
+    ("assignee", base_codec::json_str(r.owner)),
+    ("adb", base_codec::json_obj([("request", base_codec::json_str(r.id)), ("reason", base_codec::json_str(r.reason)), ("lasts", base_codec::json_str("chat"))])),
+  ])
+  let msg = station_store::NewMessage::{
+    thread: thread_id, ts: Some(card_ts), author_kind: "agent", author: r.session, agent_identity: None,
+    text: Some("申请调试" + whose + "：" + r.reason), attachments: None, quotes: None, declared: None, client: None,
+    card: Some(base_codec::json_stringify(card)), options: None, proposal: None, at: now_ms,
+  }
+  match st_db.insert_message(msg) {
+    Ok(_) => {
+      let _ = core.api.events.emit(
+        "chat-changed", base_codec::json_obj([("thread", base_codec::json_int64(thread_id))]),
+        station_api::EventTarget::with(sees_thread=Some(thread_id.to_int())), now_ms, Some("chat-changed:" + thread_id.to_string()),
+      )
+      Some(card_ts)
+    }
+    Err(_) => None
+  }
+}
+
+pub fn adb_grants_ask(core : station_whole::WholeCore, session : String, reason : String, owner_opt : Option[String], now_ms : Int64) -> Result[AdbPhoneReq, String] {
+  if adb_grants_session_ended(core, session) { return Err("this chat is archived or gone") }
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(e) => return Err(e) }
+  let starter_opt = match st_db.db.first("SELECT created_by FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(session)]) {
+    Ok(Some(row)) => match adb_row_str(row, "created_by") { Some(v) if v.length() > 0 => Some(v); _ => None }
+    _ => None
+  }
+  let owner = match owner_opt {
+    Some(o) if o.trim().length() > 0 => station_common::ascii_lower(o.trim())
+    _ => match starter_opt {
+      Some(e) => station_common::ascii_lower(e)
+      None => return Err("this chat has no person who started it: nobody to lend a phone")
+    }
+  }
+  let held = adb_grants_held(core, session, now_ms)
+  for i in 0..<held.length() { if held[i].owner == owner { return Ok(held[i]) } }
+  let trimmed = reason.trim()
+  if trimmed.length() == 0 { return Err("say why you need the phone (reason)") }
+  let pending = adb_load_reqs(
+    core, "SELECT body FROM adb_requests WHERE session = ?1 AND owner = ?2 AND status = 'pending' ORDER BY rowid LIMIT 1",
+    [base_codec::json_str(session), base_codec::json_str(owner)],
+  )
+  if pending.length() > 0 { return Ok(pending[0]) }
+  let (thread_id, chat_addr) = match st_db.db.first(
+    "SELECT t.id, t.channel, t.thread_ts FROM thread_sessions ts JOIN threads t ON t.id = ts.thread WHERE ts.session = ?1 ORDER BY t.id DESC LIMIT 1",
+    [base_codec::json_str(session)],
+  ) {
+    Ok(Some(row)) => (adb_row_i64(row, "id").unwrap_or(0L), adb_row_str(row, "channel").unwrap_or("CHAT") + "/" + adb_row_str(row, "thread_ts").unwrap_or(session))
+    _ => return Err("this session has no chat to ask in")
+  }
+  if thread_id <= 0L { return Err("this session has no chat to ask in") }
+  let req_id = match station_sys::random_bytes(8) { Ok(b) => "p_" + base_codec::hex_encode(b); Err(_) => "p_" + now_ms.to_string() }
+  let r = AdbPhoneReq::{
+    id: req_id, session, chat: chat_addr, owner, reason: trimmed, at: now_ms / 1000L, status: "pending",
+    grant_scope: None, exp: None, thread: Some(thread_id), card_ts: None, why: None, last_used_at: None, signed: None, link: None, told_link: None,
+  }
+  match adb_persist_req_sql(st_db.db, r) { Ok(_) => (); Err(e) => return Err(e.message) }
+  match adb_post_request_card(core, r, thread_id, starter_opt, now_ms) {
+    Some(cts) => { r.card_ts = Some(cts); let _ = adb_persist_req_sql(st_db.db, r) }
+    None => ()
+  }
+  adb_emit_grant_event(core, r, adb_grants_workspace_of(core, session), now_ms)
+  Ok(r)
+}
+
+fn adb_check_owner_req(core : station_whole::WholeCore, email : String, id : String, workspace : String, not_owner_msg : String) -> Result[AdbPhoneReq, (Int, String)] {
+  let r = match adb_grants_get(core, id) { Some(v) => v; None => return Err((422, "no such request")) }
+  if adb_grants_workspace_of(core, r.session) != workspace { return Err((422, "no such request")) }
+  if r.owner != station_common::ascii_lower(email) { return Err((422, not_owner_msg)) }
+  Ok(r)
+}
+
+fn adb_commit_req(core : station_whole::WholeCore, r : AdbPhoneReq, ws : String, now_ms : Int64) -> Result[AdbPhoneReq, (Int, String)] {
+  match adb_save_with_outcome(core, r, true, now_ms) { Ok(_) => { adb_emit_grant_event(core, r, ws, now_ms); Ok(r) }; Err(e) => Err((500, e)) }
+}
+
+pub fn adb_grants_decide(core : station_whole::WholeCore, email : String, id : String, scope_opt : Option[String], workspace : String, signed_opt : Option[base_codec::Json], now_ms : Int64) -> Result[AdbPhoneReq, (Int, String)] {
+  let r = match adb_check_owner_req(core, email, id, workspace, "only the person the chat's agent works for decides its requests") { Ok(v) => v; Err(e) => return Err(e) }
+  if r.status != "pending" { return Err((422, "the request is " + r.status + " already")) }
+  match scope_opt {
+    None => { r.status = "denied"; r.last_used_at = None }
+    Some(sc) => {
+      if !adb_is_scope(sc) { return Err((422, "scope: hour, idle, eight or chat")) }
+      if adb_grants_session_ended(core, r.session) { return Err((422, "the chat is archived")) }
+      r.grant_scope = Some(sc)
+      r.exp = Some((now_ms / 1000L) + adb_scope_lasts(sc))
+      if sc == "idle" { r.last_used_at = Some(now_ms) }
+      if signed_opt is Some(sj) && base_codec::json_stringify(sj).length() <= ADB_SIGNED_MAX { r.signed = Some(sj) }
+      r.status = "granted"
+    }
+  }
+  adb_commit_req(core, r, workspace, now_ms)
+}
+
+pub fn adb_grants_sign(core : station_whole::WholeCore, email : String, id : String, signed_opt : Option[base_codec::Json], workspace : String, now_ms : Int64) -> Result[AdbPhoneReq, (Int, String)] {
+  let r = match adb_check_owner_req(core, email, id, workspace, "only the person the chat's agent works for signs its grants") { Ok(v) => v; Err(e) => return Err(e) }
+  if r.status != "granted" { return Err((422, "the request is " + r.status)) }
+  match signed_opt {
+    Some(sj) if base_codec::json_stringify(sj).length() <= ADB_SIGNED_MAX => r.signed = Some(sj)
+    _ => return Err((422, "not a signature"))
+  }
+  adb_commit_req(core, r, workspace, now_ms)
+}
+
+pub fn adb_grants_keep_revoke(core : station_whole::WholeCore, email : String, signed_opt : Option[base_codec::Json], workspace : String, now_ms : Int64) -> Result[Unit, String] {
+  let sj = match signed_opt { Some(v) => v; None => return Err("not a signature") }
+  let body = match base_codec::json_get(sj, "body") { Some(b) => b; None => return Err("not a signature") }
+  if base_codec::json_get(sj, "sig") is None { return Err("not a signature") }
+  let req_id = match station_common::json_str_field(body, "request") { Some(s) if s.length() > 0 && s.length() <= 128 => s; _ => return Err("not a signature") }
+  if station_common::json_str_field(body, "station").unwrap_or("").length() == 0 { return Err("not a signature") }
+  let exp = match station_common::json_int64_field(body, "exp") { Some(v) => v; None => return Err("not a signature") }
+  let text = base_codec::json_stringify(sj)
+  if text.length() > ADB_SIGNED_MAX { return Err("not a signature") }
+  let now_secs = now_ms / 1000L
+  if exp <= now_secs { return Ok(()) }
+  let owner = station_common::ascii_lower(email)
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(e) => return Err(e) }
+  match ensure_adb_schema(st_db.db) { Ok(_) => (); Err(e) => return Err(e.message) }
+  match st_db.db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match tx.run("DELETE FROM adb_revokes WHERE owner = ?1 AND exp <= ?2", [base_codec::json_str(owner), sql_db::int64_to_json(now_secs)]) { Ok(_) => (); Err(e) => return Err(e) }
+    match tx.run("INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)", [base_codec::json_str(owner + " " + req_id), base_codec::json_str(owner), sql_db::int64_to_json(exp), base_codec::json_str(text)]) { Ok(_) => (); Err(e) => return Err(e) }
+    match tx.run("DELETE FROM adb_revokes WHERE id IN (SELECT id FROM adb_revokes WHERE owner = ?1 ORDER BY exp DESC LIMIT -1 OFFSET ?2)", [base_codec::json_str(owner), base_codec::json_int(ADB_REVOKES_PER_OWNER_MAX)]) { Ok(_) => Ok(()); Err(e) => Err(e) }
+  }) {
+    Ok(_) => {
+      let _ = core.api.events.emit("adb-revoke", sj, station_api::EventTarget::with(workspace=Some(workspace), email=Some(owner)), now_ms, Some("adb-revoke\u{0000}" + owner + "\u{0000}" + req_id))
+      Ok(())
+    }
+    Err(e) => Err(e.message)
+  }
+}
+
+pub fn adb_grants_revokes_of_owner(core : station_whole::WholeCore, email : String, now_ms : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let st_db = match core.store.require_open() { Ok(s) => s; Err(_) => return out }
+  let _ = ensure_adb_schema(st_db.db)
+  match st_db.db.all(
+    "SELECT body FROM adb_revokes WHERE owner = ?1 AND exp > ?2 ORDER BY exp LIMIT ?3",
+    [base_codec::json_str(station_common::ascii_lower(email)), sql_db::int64_to_json(now_ms / 1000L), base_codec::json_int(ADB_REVOKES_PER_OWNER_MAX)],
+  ) {
+    Ok(rows) => {
+      for i in 0..<rows.length() {
+        match adb_row_str(rows[i], "body") {
+          Some(s) => match base_codec::json_parse(s) { base_codec::JsonParseResult::Ok(j) => out.push(j); _ => () }
+          None => ()
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+pub fn adb_grants_revoke(core : station_whole::WholeCore, email : String, id : String, workspace : String, signed_opt : Option[base_codec::Json], now_ms : Int64) -> Result[AdbPhoneReq, (Int, String)] {
+  if signed_opt is Some(_) { let _ = adb_grants_keep_revoke(core, email, signed_opt, workspace, now_ms) }
+  let r = match adb_check_owner_req(core, email, id, workspace, "only its owner takes a grant back") { Ok(v) => v; Err(e) => return Err(e) }
+  if r.status != "granted" && r.status != "pending" { return Err((422, "the request is " + r.status + " already")) }
+  r.why = Some("已收回")
+  r.status = if r.status == "pending" { "denied" } else { "ended" }
+  r.last_used_at = None
+  adb_commit_req(core, r, workspace, now_ms)
+}
+
+pub fn adb_grants_release(core : station_whole::WholeCore, session : String, owner_opt : Option[String], now_ms : Int64) -> Array[AdbPhoneReq] {
+  let rows = adb_load_reqs(core, "SELECT body FROM adb_requests WHERE session = ?1 AND status IN ('pending', 'granted')", [base_codec::json_str(session)])
+  let owner_filter = match owner_opt { Some(o) => Some(station_common::ascii_lower(o)); None => None }
+  let ended : Array[AdbPhoneReq] = []
+  let ws = adb_grants_workspace_of(core, session)
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let ok_owner = match owner_filter { Some(of) => r.owner == of; None => true }
+    if ok_owner && adb_grants_live_check(core, r, now_ms) {
+      r.why = Some("agent 已交还")
+      r.status = if r.status == "pending" { "denied" } else { "ended" }
+      r.last_used_at = None
+      if adb_save_with_outcome(core, r, true, now_ms) is Ok(_) { adb_emit_grant_event(core, r, ws, now_ms); ended.push(r) }
+    }
+  }
+  ended
+}
+
+pub fn adb_grants_used(core : station_whole::WholeCore, id : String, force : Bool, now_ms : Int64) -> Unit {
+  let r = match adb_grants_get(core, id) { Some(v) => v; None => return }
+  if r.status != "granted" || !adb_grants_live_check(core, r, now_ms) { return }
+  if r.last_used_at is Some(prev) && ((!force && now_ms >= prev && now_ms - prev < 1000L) || prev == now_ms) { return }
+  r.last_used_at = Some(now_ms)
+  if core.store.require_open() is Ok(s) { let _ = adb_persist_req_sql(s.db, r) }
+}
+
+pub fn adb_grants_linked(core : station_whole::WholeCore, owner : String, workspace : String, state_adb_opt : Option[String], now_ms : Int64) -> Unit {
+  let link = state_adb_opt.unwrap_or("gone")
+  if link != "connected" && link != "unpaired" && link != "off" && link != "unauthorized" && link != "missing" && link != "failed" && link != "gone" { return }
+  let live = adb_grants_by_owner(core, owner, Some(workspace), true, now_ms)
+  for i in 0..<live.length() {
+    if live[i].link != Some(link) { live[i].link = Some(link); let _ = adb_save_with_outcome(core, live[i], false, now_ms) }
+  }
+}
+
+// ── Local ADB Door Gate & Process Ownership (`station/src/adb/{door,servers}.ts`) ──
+
+pub fn adb_failure_frame(message : String) -> Bytes {
+  let raw = message.to_bytes()
+  let n = if raw.length() > 65535 { 65535 } else { raw.length() }
+  let hex = "0123456789abcdef".to_bytes()
+  let out = Bytes::new(8 + n)
+  out[0] = 70 as Byte; out[1] = 65 as Byte; out[2] = 73 as Byte; out[3] = 76 as Byte
+  out[4] = hex[(n >> 12) & 15]; out[5] = hex[(n >> 8) & 15]; out[6] = hex[(n >> 4) & 15]; out[7] = hex[n & 15]
+  for i in 0..<n { out[8 + i] = raw[i] }
+  out
+}
+
+pub fn adb_parse_peer_port(peer : String) -> Option[Int] {
+  let mut last_colon = -1
+  for i in 0..<peer.length() { if peer.code_unit_at(i) == 58 { last_colon = i } }
+  if last_colon < 0 || last_colon + 1 >= peer.length() { return None }
+  match base_codec::parse_int64_str(peer.slice(last_colon + 1, peer.length())) {
+    Some(n) if n >= 1L && n <= 65535L => Some(n.to_int())
+    _ => None
+  }
+}
+
+fn adb_int_in(xs : Array[Int], v : Int) -> Bool {
+  for i in 0..<xs.length() { if xs[i] == v { return true } }
+  false
+}
+
+/// Pure testable admission gate aligned 1:1 with Node `station/src/adb/door.ts gate()`.
+pub fn adb_gate_admit(
+  session_workspace : Option[String],
+  holders : Array[Int],
+  proc_table : Option[Array[AdbProcRow]],
+  runners : Array[Int],
+  session_job_pgids : Array[Int],
+  all_job_pgids : Array[Int],
+  cwds : Map[Int, String],
+  self_pid : Int,
+) -> Option[String] {
+  let elsewhere = "this phone is granted to another chat: ask for it with phone_use in this chat"
+  let table = match proc_table { Some(t) => t; None => return Some("could not tell who asks: the machine's processes were not read") }
+  let by_pid : Map[Int, AdbProcRow] = Map::new()
+  for i in 0..<table.length() { by_pid.set(table[i].pid, table[i]) }
+  for hi in 0..<holders.length() {
+    match by_pid.get(holders[hi]) {
+      Some(row) => {
+        if row.ppid == self_pid && !adb_int_in(all_job_pgids, row.pgid) { return None }
+        let mut cur : Option[AdbProcRow] = Some(row)
+        let mut steps = 0
+        while steps < 256 {
+          match cur {
+            None => break
+            Some(p) => {
+              if adb_int_in(runners, p.pid) || adb_int_in(session_job_pgids, p.pgid) { return None }
+              if p.ppid <= 0 || p.ppid == p.pid { break }
+              cur = by_pid.get(p.ppid)
+              steps = steps + 1
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let ws = match session_workspace { Some(w) if w.length() > 0 && w != "/" => w; _ => return Some(elsewhere) }
+  let prefix = if ws.ends_with("/") { ws } else { ws + "/" }
+  for hi in 0..<holders.length() {
+    match cwds.get(holders[hi]) { Some(dir) if dir == ws || dir.starts_with(prefix) => return None; _ => () }
+  }
+  Some(elsewhere + " (the chat holding it runs adb under its agent or from its own directory, " + ws + ")")
+}
+
+/// Pure testable port-holder -> grant-server PID check aligned 1:1 with `station/src/adb/servers.ts owner()`.
+pub fn adb_owner_of_pids(server_pids : Array[(String, Int)], grant_ids : Array[String], holders : Array[Int]) -> Option[String] {
+  for i in 0..<server_pids.length() {
+    let (gid, pid) = server_pids[i]
+    for j in 0..<grant_ids.length() {
+      if grant_ids[j] == gid && adb_int_in(holders, pid) { return Some(gid) }
+    }
+  }
+  None
+}
+
+fn adb_hex4_upper(port : Int) -> String {
+  let d = "0123456789ABCDEF".to_bytes()
+  let b = Bytes::new(4)
+  b[0] = d[(port >> 12) & 15]; b[1] = d[(port >> 8) & 15]; b[2] = d[(port >> 4) & 15]; b[3] = d[port & 15]
+  b.to_string()
+}
+
+fn adb_split_ws(line : String) -> Array[String] {
+  let out : Array[String] = []
+  let b = line.to_bytes()
+  let mut i = 0
+  while i < b.length() {
+    while i < b.length() && (b[i].to_int() == 32 || b[i].to_int() == 9 || b[i].to_int() == 13) { i = i + 1 }
+    let start = i
+    while i < b.length() && b[i].to_int() != 32 && b[i].to_int() != 9 && b[i].to_int() != 13 { i = i + 1 }
+    if i > start { out.push(station_common::slice_bytes_str(b, start, i)) }
+  }
+  out
+}
+
+pub fn adb_linux_tcp_port_pids(port : Int, self_pid : Int) -> Array[Int] {
+  let suffix = ":" + adb_hex4_upper(port)
+  let inodes : Map[String, Bool] = Map::new()
+  for fi in 0..<2 {
+    let f = if fi == 0 { "/proc/net/tcp" } else { "/proc/net/tcp6" }
+    if station_sys::read_file_strict(f) is Ok(raw) {
+      let lines = raw.to_string().split("\n")
+      for li in 1..<lines.length() {
+        let fs = adb_split_ws(lines[li])
+        if fs.length() > 9 && fs[1].ends_with(suffix) && fs[3] == "01" { inodes.set(fs[9], true) }
+      }
+    }
+  }
+  if inodes.length() == 0 { return [] }
+  let pids : Array[Int] = []
+  if station_sys::read_dir("/proc") is Some(entries) {
+    for ei in 0..<entries.length() {
+      let pid = match base_codec::parse_int64_str(entries[ei]) { Some(n) if n > 0L && n.to_int() != self_pid => n.to_int(); _ => continue }
+      if station_sys::read_dir("/proc/" + pid.to_string() + "/fd") is Some(fds) {
+        for fdi in 0..<fds.length() {
+          if station_sys::readlink("/proc/" + pid.to_string() + "/fd/" + fds[fdi]) is Some(link) && link.starts_with("socket:[") && link.ends_with("]") {
+            if inodes.contains(link.slice(8, link.length() - 1)) { pids.push(pid); break }
+          }
+        }
+      }
+    }
+  }
+  pids
+}
+
+pub fn adb_linux_process_table() -> Option[Array[AdbProcRow]] {
+  let entries = match station_sys::read_dir("/proc") { Some(e) => e; None => return None }
+  let rows : Array[AdbProcRow] = []
+  for i in 0..<entries.length() {
+    let pid = match base_codec::parse_int64_str(entries[i]) { Some(n) if n > 0L => n.to_int(); _ => continue }
+    if station_sys::read_file_strict("/proc/" + pid.to_string() + "/stat") is Ok(raw) {
+      let s = raw.to_string()
+      let mut rp = -1
+      for ci in 0..<s.length() { if s.code_unit_at(ci) == 41 { rp = ci } }
+      if rp > 0 && rp + 2 < s.length() {
+        let fs = adb_split_ws(s.slice(rp + 2, s.length()))
+        if fs.length() >= 3 {
+          if (base_codec::parse_int64_str(fs[1]), base_codec::parse_int64_str(fs[2])) is (Some(pp), Some(pg)) {
+            rows.push(AdbProcRow::{ pid, ppid: pp.to_int(), pgid: pg.to_int() })
+          }
+        }
+      }
+    }
+  }
+  Some(rows)
+}
+
+pub fn adb_linux_cwds(pids : Array[Int]) -> Map[Int, String] {
+  let out : Map[Int, String] = Map::new()
+  for i in 0..<pids.length() {
+    if station_sys::readlink("/proc/" + pids[i].to_string() + "/cwd") is Some(dir) && dir.length() > 0 { out.set(pids[i], dir) }
+  }
+  out
+}
+
+pub fn adb_collect_session_runners(data_dir : String, sep : String, session_key : String) -> Array[Int] {
+  let out : Array[Int] = []
+  let rdir = nodepath::join(sep, [data_dir, "run", "runners"])
+  if station_sys::read_dir(rdir) is Some(files) {
+    for i in 0..<files.length() {
+      if !files[i].ends_with(".json") { continue }
+      if station_sys::read_file_strict(nodepath::join(sep, [rdir, files[i]])) is Ok(raw) {
+        if base_codec::json_parse(raw.to_string()) is base_codec::JsonParseResult::Ok(j) {
+          if station_common::json_str_field(j, "session").unwrap_or("") == session_key || files[i].contains(session_key) {
+            if station_common::json_int64_field(j, "runner") is Some(n) { out.push(n.to_int()) }
+            if station_common::json_int64_field(j, "pid") is Some(n) { out.push(n.to_int()) }
+          }
+        }
+      }
+    }
+  }
+  out
+}
+
+pub fn adb_collect_session_jobs(core : station_whole::WholeCore, session_key : String) -> (Array[Int], Array[Int]) {
+  let mine : Array[Int] = []
+  let all : Array[Int] = []
+  if core.store.require_open() is Ok(s) {
+    if s.db.all("SELECT session, pid FROM jobs WHERE state = 'running' AND pid IS NOT NULL", []) is Ok(rows) {
+      for i in 0..<rows.length() {
+        let pid = adb_row_i64(rows[i], "pid").unwrap_or(0L).to_int()
+        if pid > 0 {
+          all.push(pid)
+          if adb_row_str(rows[i], "session").unwrap_or("") == session_key { mine.push(pid) }
+        }
+      }
+    }
+  }
+  (mine, all)
+}
+
+pub fn adb_resolve_bin() -> Option[String] {
+  let cands : Array[String] = []
+  if station_sys::env_get("PATH") is Some(p) {
+    let parts = p.split(":")
+    for i in 0..<parts.length() { if parts[i].length() > 0 { cands.push(nodepath::join("/", [parts[i], "adb"])) } }
+  }
+  if station_sys::env_get("ANDROID_HOME") is Some(d) && d.length() > 0 { cands.push(d + "/platform-tools/adb") }
+  if station_sys::env_get("ANDROID_SDK_ROOT") is Some(d) && d.length() > 0 { cands.push(d + "/platform-tools/adb") }
+  if station_sys::env_get("HOME") is Some(h) && h.length() > 0 {
+    cands.push(h + "/Library/Android/sdk/platform-tools/adb")
+    cands.push(h + "/Android/Sdk/platform-tools/adb")
+  }
+  cands.push("/opt/homebrew/bin/adb"); cands.push("/usr/local/bin/adb"); cands.push("/usr/bin/adb")
+  for i in 0..<cands.length() { if stat_raw_has_type(station_sys::stat_raw(cands[i]), "file") { return Some(cands[i]) } }
+  None
+}
+
+pub fn adb_phone_id(email : String, serial : String) -> String {
+  let hex = base_codec::hex_encode(crypto::sha256((station_common::ascii_lower(email) + "\u{0000}" + serial).to_bytes()))
+  if hex.length() >= 16 { hex.slice(0, 16) } else { hex }
+}
+
+pub fn adb_usual_port(device : String, start_port : Int, end_port : Int) -> Int {
+  if end_port <= start_port { return start_port }
+  let d = crypto::sha256(device.to_bytes())
+  start_port + ((((d[0].to_int() & 0xFF) << 8) | (d[1].to_int() & 0xFF)) % (end_port - start_port))
+}
+
+pub fn adb_stage_phone_send_file(workspace : String, given : String, sep : String) -> Result[(String, Int64), String] {
+  if given.trim().length() == 0 { return Err("path is required") }
+  let path = if nodepath::is_absolute(sep, given) { given } else { nodepath::join(sep, [workspace, given]) }
+  match station_sys::stat_raw(path) {
+    None => return Err("no such file: " + given)
+    Some(_) if !stat_raw_has_type(station_sys::stat_raw(path), "file") => return Err("not a file: " + given)
+    _ => ()
+  }
+  let bytes = match station_sys::read_file_strict_capped(path, 52428800L) {
+    Ok(b) => b
+    Err(_) => return Err("could not read file (or exceeds 50 MiB cap): " + given)
+  }
+  let hash_hex = base_codec::hex_encode(crypto::sha256(bytes))
+  let prefix = if hash_hex.length() >= 16 { hash_hex.slice(0, 16) } else { hash_hex }
+  let raw_b = nodepath::basename(sep, path).to_bytes()
+  let safe_b = Bytes::new(raw_b.length())
+  for i in 0..<raw_b.length() {
+    let c = raw_b[i].to_int() & 0xFF
+    safe_b[i] = if c == 92 || c == 47 || c < 32 { 95 as Byte } else { raw_b[i] }
+  }
+  let staged_name = prefix + "-" + safe_b.to_string()
+  let dir = nodepath::join(sep, [workspace, "uploads"])
+  let _ = station_sys::mkdir_p(dir)
+  if !station_sys::write_file_atomic(nodepath::join(sep, [dir, staged_name]), bytes, mode=420) {
+    return Err("failed to stage file into uploads")
+  }
+  Ok((staged_name, bytes.length().to_int64()))
+}

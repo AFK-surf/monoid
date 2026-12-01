@@ -26,6 +26,9 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
         st.sessions_host.on_sessions_app_shell_done(sid, d)
         return
       }
+      if adb_handle_role_done(ctx, st, kind, sid, d) {
+        return
+      }
       // Wave 17E-4B: durable async `workspaces.join` HTTP completion (`5310..5311`).
       if kind == JOIN_TOK_HTTP_OPEN || kind == JOIN_TOK_HTTP_READ {
         step_durable_join_http_done(ctx, st, kind, sid, d, fn(a0 : DaemonCtx, a1 : Int64, a2 : station_http::HttpResponse) -> Unit { self.send_admin_resp_and_finish(a0, a1, a2) })

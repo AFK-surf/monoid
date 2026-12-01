@@ -1,0 +1,887 @@
+// Live ADB / Phone daemon runtime (`station/src/adb/{link,module,servers,door,send}.ts`):
+// - `POST /admin/api/adb` (`op: share | grants | lasts | decide | revoke | sign`)
+// - Per-phone local TCP listener (`servers.owner()` PID gate) + outbound mesh tunnel relay
+// - Per-grant isolated `adb server nodaemon` behind `door.ts` process-ownership TCP->Unix gate
+// - Graceful shutdown (application code 0 on phone connections) & `ProcExit` / archive cleanup
+
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "http1"
+import "nodepath"
+import "station_api"
+import "station_common"
+import "station_http"
+import "station_sys"
+import "station_whole"
+
+let ADB_TOK_PHONE_LISTEN : Int = 5401
+let ADB_TOK_PHONE_ACCEPT : Int = 5402
+let ADB_TOK_PHONE_TCP_READ : Int = 5403
+let ADB_TOK_PHONE_TCP_WRITE : Int = 5404
+let ADB_TOK_DOOR_LISTEN : Int = 5405
+let ADB_TOK_DOOR_ACCEPT : Int = 5406
+let ADB_TOK_DOOR_UNIX_OPEN : Int = 5407
+let ADB_TOK_DOOR_CLIENT_READ : Int = 5408
+let ADB_TOK_DOOR_CLIENT_WRITE : Int = 5409
+let ADB_TOK_DOOR_UNIX_READ : Int = 5410
+let ADB_TOK_DOOR_UNIX_WRITE : Int = 5411
+let ADB_TOK_SERVER_PROBE_OPEN : Int = 5412
+let ADB_TOK_UI_NET_LISTEN : Int = 5413
+let ADB_TOK_UI_NET_ACCEPT : Int = 5414
+let ADB_TOK_UI_NET_CONNECT : Int = 5415
+
+let ADB_EVENT_ID_BASE : Int64 = 21474836480L // EventDomain::Adb (5 << 32)
+let ADB_SHARE_WRITE_CAP : Int = 262144
+let ADB_FETCH_TIMEOUT_MS : Int64 = 120000L
+let ADB_MAX_TUNNELS : Int = 64
+let ADB_MAX_DOOR_PIPES : Int = 64
+let ADB_MAX_PRE_HANDSHAKE_BYTES : Int = 262144
+let ADB_MAX_HANDSHAKE_LINE_BYTES : Int = 16384
+let ADB_MAX_FETCH_BUF_BYTES : Int = 65536
+
+struct AdbPhoneShare {
+  key : String
+  workspace : String
+  owner_sub : String
+  owner_email : String
+  owner_name : String
+  mut conn_id : Int64
+  mut is_front : Bool
+  mut remote_id : String
+  mut share_sid : Int64
+  mut device : String
+  mut android : String
+  mut pkg : String
+  mut adbd : Bool
+  mut pair_open : Bool
+  mut listener_id : Int64
+  mut port : Int
+  mut serial : String
+  mut adb_state : String
+  mut adb_message : String
+  mut closing : Bool
+  mut listen_tried_usual : Bool
+  mut connect_in_flight : Bool
+  mut connect_again : Bool
+}
+
+struct AdbGrantServer {
+  grant_id : String
+  session : String
+  workspace : String
+  owner_email : String
+  dir : String
+  socket_path : String
+  mut door_listener_id : Int64
+  mut door_port : Int
+  mut proc : Option[station_sys::ChildProcess]
+  mut pid : Int
+  mut ev_id : Int64
+  mut ready : Bool
+  mut probing : Bool
+  mut probe_tries : Int
+  mut next_probe_ms : Int64
+  mut stopping : Bool
+  waiters : Array[(Int, base_codec::Json, String)]
+}
+
+struct AdbDoorPipe {
+  client_sock : Int64
+  grant_id : String
+  mut unix_sock : Int64
+  mut closed : Bool
+}
+
+struct AdbPhoneTunnel {
+  tcp_sock : Int64
+  share_key : String
+  grant_id : Option[String]
+  mut mesh_sid : Int64
+  mut handshake_done : Bool
+  mut mesh_rx_buf : Bytes
+  mut pending_tcp : Array[Bytes]
+  mut closed : Bool
+}
+
+struct AdbPhoneFetch {
+  id : Int64
+  mcp_conn_id : Int
+  rpc_id : base_codec::Json
+  session : String
+  grant_id : String
+  staged_name : String
+  size : Int64
+  mut mesh_sid : Int64
+  mut rx_buf : Bytes
+  mut at : Int64
+  deadline_ms : Int64
+  mut done : Bool
+}
+
+struct AdbAsyncCmd {
+  ev_id : Int64
+  share_key : String
+  step : String
+  adb_bin : String
+  server_port : Int
+  serial : String
+  proc : station_sys::ChildProcess
+  mut out_buf : Bytes
+  deadline_ms : Int64
+  mut settle_left : Int
+}
+
+struct UiNetAskWaiter {
+  mcp_conn_id : Int
+  op : String
+}
+
+pub struct WholeAdbState {
+  shares : Map[String, AdbPhoneShare]
+  share_by_sid : Map[Int64, String]
+  share_by_listener : Map[Int64, String]
+  grant_servers : Map[String, AdbGrantServer]
+  grant_by_door_listener : Map[Int64, String]
+  grant_by_ev : Map[Int64, String]
+  door_pipes : Map[Int64, AdbDoorPipe]
+  door_pipe_by_unix : Map[Int64, Int64]
+  phone_tunnels : Map[Int64, AdbPhoneTunnel]
+  tunnel_by_mesh_sid : Map[Int64, Int64]
+  phone_fetches : Map[Int64, AdbPhoneFetch]
+  fetch_by_mesh_sid : Map[Int64, Int64]
+  adb_cmds : Map[Int64, AdbAsyncCmd]
+  gone : Map[String, (Int64, String)]
+  mut next_ev_seq : Int64
+  mut next_tag_id : Int64
+  mut next_fetch_id : Int64
+  ui_net_waiters : Map[Int64, UiNetAskWaiter]
+  ui_net_remote_ports : Map[Int64, Option[Int]]
+}
+
+pub fn WholeAdbState::new() -> WholeAdbState {
+  WholeAdbState::{
+    shares: Map::new(), share_by_sid: Map::new(), share_by_listener: Map::new(),
+    grant_servers: Map::new(), grant_by_door_listener: Map::new(), grant_by_ev: Map::new(),
+    door_pipes: Map::new(), door_pipe_by_unix: Map::new(), phone_tunnels: Map::new(),
+    tunnel_by_mesh_sid: Map::new(), phone_fetches: Map::new(), fetch_by_mesh_sid: Map::new(),
+    adb_cmds: Map::new(), gone: Map::new(), next_ev_seq: 1L, next_tag_id: 1L, next_fetch_id: 1L,
+    ui_net_waiters: Map::new(), ui_net_remote_ports: Map::new(),
+  }
+}
+
+fn WholeAdbState::alloc_ev(self : WholeAdbState) -> Int64 {
+  let id = ADB_EVENT_ID_BASE + self.next_ev_seq
+  self.next_ev_seq = self.next_ev_seq + 1L
+  id
+}
+
+fn WholeAdbState::alloc_tag(self : WholeAdbState) -> Int64 {
+  let id = self.next_tag_id
+  self.next_tag_id = id + 1L
+  id
+}
+
+fn adb_mux(ctx : DaemonCtx, tok : Int, tag : Int64, op : String, args : String, bytes : Option[Bytes] = None) -> Unit {
+  let _ = ctx.mux_role.call_async_raw(builders_core::MuxToken::Tagged(0, tok, tag), op, args, bytes)
+}
+
+fn adb_id_arg(id : Int64) -> String { "{\"id\":" + id.to_string() + "}" }
+fn adb_close_sock(ctx : DaemonCtx, id : Int64) -> Unit { let _ = ctx.edge_hub.call_async_discard("tcp.close", adb_id_arg(id), None) }
+fn adb_close_listen(ctx : DaemonCtx, id : Int64) -> Unit { let _ = ctx.edge_hub.call_async_discard("listen.close", adb_id_arg(id), None) }
+
+fn adb_send_mcp(st : WholeRuntimeState, conn_id : Int, rpc_id : base_codec::Json, text : String, is_err : Bool) -> Unit {
+  let body = encode_mcp_tool_rpc_result(rpc_id, text, is_err)
+  let _ = st.mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body)), st.mcp_cb)
+}
+
+fn adb_reply_admin(rt : WholeDaemonRuntime, ctx : DaemonCtx, astream : AdminStreamState, status : Int, body : base_codec::Json) -> Unit {
+  rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_status(status, body))
+  astream.mode = AdminStreamMode::Done
+}
+
+fn adb_share_push_state(ctx : DaemonCtx, share : AdbPhoneShare) -> Unit {
+  if share.closing || share.share_sid <= 0L || ctx.peer_http_write_queued_bytes(share.share_sid) > ADB_SHARE_WRITE_CAP { return }
+  let line = base_codec::json_stringify(base_codec::json_obj([
+    ("serial", base_codec::json_str(share.serial)),
+    ("adb", base_codec::json_str(share.adb_state)),
+    ("message", base_codec::json_str(share.adb_message)),
+  ])) + "\n"
+  ctx.write_peer_http_chunk(share.share_sid, line.to_bytes())
+}
+
+fn adb_set_share_state(ctx : DaemonCtx, st : WholeRuntimeState, share : AdbPhoneShare, adb_st : String, msg : String) -> Unit {
+  share.adb_state = adb_st
+  share.adb_message = msg.trim()
+  adb_share_push_state(ctx, share)
+  adb_grants_linked(st.core, share.owner_email, share.workspace, Some(adb_st), host_shim::wall_ms())
+}
+
+fn adb_spawn_env() -> Array[String] {
+  let env : Array[String] = []
+  let keys = ["PATH", "HOME", "TMPDIR", "FAKE_ADB_DIR", "ANDROID_HOME", "ANDROID_SDK_ROOT", "USER", "LANG"]
+  for i in 0..<keys.length() { if station_sys::env_get(keys[i]) is Some(v) { env.push(keys[i] + "=" + v) } }
+  env
+}
+
+fn adb_spawn_cli_cmd(st : WholeRuntimeState, share_key : String, step : String, adb_bin : String, server_port : Int, serial : String, args : Array[String], timeout_ms : Int64, settle_left : Int) -> Bool {
+  let full_args : Array[String] = []
+  if server_port > 0 { full_args.push("-P"); full_args.push(server_port.to_string()) }
+  for i in 0..<args.length() { full_args.push(args[i]) }
+  let ev_id = st.adb.alloc_ev()
+  let opts = station_sys::SpawnOptions::{
+    program: adb_bin, args: full_args, env: Some(adb_spawn_env()), cwd: "",
+    new_pgid: false, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: true, pipe_stderr: true,
+  }
+  match station_sys::proc_spawn(ev_id, opts) {
+    Ok(proc) => {
+      st.adb.adb_cmds.set(ev_id, AdbAsyncCmd::{ ev_id, share_key, step, adb_bin, server_port, serial, proc, out_buf: Bytes::new(0), deadline_ms: host_shim::now_ms() + timeout_ms, settle_left })
+      true
+    }
+    Err(_) => false
+  }
+}
+
+fn adb_connect_share(ctx : DaemonCtx, st : WholeRuntimeState, share : AdbPhoneShare) -> Unit {
+  if share.closing || share.serial.length() == 0 { return }
+  if share.connect_in_flight { share.connect_again = true; return }
+  let adb_bin = match adb_resolve_bin() { Some(b) => b; None => { adb_set_share_state(ctx, st, share, "missing", "adb not found on PATH"); return } }
+  let grants = adb_grants_by_owner(st.core, share.owner_email, Some(share.workspace), true, host_shim::wall_ms())
+  let mut server_port = 0
+  if grants.length() > 0 {
+    let g = grants[0]
+    match st.adb.grant_servers.get(g.id) {
+      Some(gs) if gs.ready && gs.door_port > 0 => server_port = gs.door_port
+      Some(_) => return
+      None => { adb_ensure_grant_server(ctx, st, g.id, g.session, share.workspace, share.owner_email); return }
+    }
+  }
+  share.connect_in_flight = true
+  share.connect_again = false
+  if !share.adbd {
+    let _ = adb_spawn_cli_cmd(st, share.key, "share_disconnect", adb_bin, server_port, share.serial, ["disconnect", share.serial], 5000L, 0)
+    share.connect_in_flight = false
+    adb_set_share_state(ctx, st, share, "off", "Wireless debugging is off")
+    return
+  }
+  if server_port > 0 {
+    let _ = adb_spawn_cli_cmd(st, share.key, "share_disconnect", adb_bin, 0, share.serial, ["disconnect", share.serial], 5000L, 0)
+  }
+  if !adb_spawn_cli_cmd(st, share.key, "pre_get_state", adb_bin, server_port, share.serial, ["-s", share.serial, "get-state"], 5000L, 0) {
+    share.connect_in_flight = false
+    adb_set_share_state(ctx, st, share, "failed", "failed to spawn adb")
+  }
+}
+
+fn adb_regrant_owner(ctx : DaemonCtx, st : WholeRuntimeState, owner_email : String, workspace : String) -> Unit {
+  let lo = station_common::ascii_lower(owner_email)
+  let keys = st.adb.shares.keys()
+  for i in 0..<keys.length() {
+    if st.adb.shares.get(keys[i]) is Some(sh) && sh.owner_email == lo && sh.workspace == workspace && !sh.closing {
+      adb_connect_share(ctx, st, sh)
+    }
+  }
+}
+
+fn adb_close_door_pipe(ctx : DaemonCtx, st : WholeRuntimeState, client_sock : Int64) -> Unit {
+  if st.adb.door_pipes.get(client_sock) is Some(p) && !p.closed {
+    p.closed = true
+    st.adb.door_pipes.remove(client_sock)
+    if p.unix_sock > 0L { st.adb.door_pipe_by_unix.remove(p.unix_sock); adb_close_sock(ctx, p.unix_sock) }
+    adb_close_sock(ctx, p.client_sock)
+  }
+}
+
+fn adb_close_phone_tunnel(ctx : DaemonCtx, st : WholeRuntimeState, tcp_sock : Int64) -> Unit {
+  if st.adb.phone_tunnels.get(tcp_sock) is Some(t) && !t.closed {
+    t.closed = true
+    st.adb.phone_tunnels.remove(tcp_sock)
+    if t.mesh_sid > 0L { st.adb.tunnel_by_mesh_sid.remove(t.mesh_sid); ctx.close_peer_http(t.mesh_sid) }
+    adb_close_sock(ctx, t.tcp_sock)
+  }
+}
+
+fn adb_stop_grant_server(ctx : DaemonCtx, st : WholeRuntimeState, grant_id : String) -> Unit {
+  let tks = st.adb.phone_tunnels.keys()
+  for i in 0..<tks.length() { if st.adb.phone_tunnels.get(tks[i]) is Some(t) && t.grant_id == Some(grant_id) { adb_close_phone_tunnel(ctx, st, tks[i]) } }
+  let dks = st.adb.door_pipes.keys()
+  for i in 0..<dks.length() { if st.adb.door_pipes.get(dks[i]) is Some(p) && p.grant_id == grant_id { adb_close_door_pipe(ctx, st, dks[i]) } }
+  if st.adb.grant_servers.get(grant_id) is Some(gs) {
+    gs.stopping = true
+    st.adb.grant_servers.remove(grant_id)
+    if gs.door_listener_id > 0L { st.adb.grant_by_door_listener.remove(gs.door_listener_id); adb_close_listen(ctx, gs.door_listener_id) }
+    if gs.ev_id > 0L { st.adb.grant_by_ev.remove(gs.ev_id) }
+    if gs.proc is Some(p) { let _ = p.kill(station_sys::SIG_TERM, false); let _ = p.close() }
+    let _ = station_sys::unlink(gs.socket_path)
+    let _ = station_sys::rmdir(gs.dir)
+    for wi in 0..<gs.waiters.length() { adb_send_mcp(st, gs.waiters[wi].0, gs.waiters[wi].1, "This chat's phone grant ended before its adb server was ready.", true) }
+    gs.waiters.clear()
+  }
+}
+
+fn adb_format_reached(st : WholeRuntimeState, workspace : String, owner_email : String, door_port : Int) -> String {
+  let lo = station_common::ascii_lower(owner_email)
+  let lines : Array[String] = []
+  let keys = st.adb.shares.keys()
+  for i in 0..<keys.length() {
+    if st.adb.shares.get(keys[i]) is Some(sh) && sh.workspace == workspace && sh.owner_email == lo && !sh.closing && sh.serial.length() > 0 {
+      let dname = if sh.device.length() > 0 { sh.device } else { "phone" }
+      lines.push("- " + dname + ": adb -P " + door_port.to_string() + " -s " + sh.serial + " … (adb " + sh.adb_state + ")")
+    }
+  }
+  if lines.length() == 0 { return "Granted, but the phone is not lent to this station right now. Call phone_use again in a minute." }
+  let mut out = "Granted. Use this chat's adb server, with -P on every adb command (the station's own adb, 5037, does not have the phone; another server is turned away; run from under this session or its own directory, others are refused):\n"
+  for i in 0..<lines.length() { out = out + lines[i] + "\n" }
+  out + "To put a file on the phone, use phone_send, not adb push."
+}
+
+fn adb_ensure_grant_server(ctx : DaemonCtx, st : WholeRuntimeState, grant_id : String, session : String, workspace : String, owner_email : String) -> Unit {
+  if st.adb.grant_servers.contains(grant_id) { return }
+  let adb_bin = match adb_resolve_bin() { Some(b) => b; None => return }
+  let rnd = match station_sys::random_bytes(6) { Ok(b) => base_codec::hex_encode(b); Err(_) => host_shim::now_ms().to_string() }
+  let dir = nodepath::join(ctx.sep, [ctx.run_dir, "sf-adb-" + rnd])
+  let _ = station_sys::mkdir_mode(dir, mode=448)
+  let socket_path = nodepath::join(ctx.sep, [dir, "s"])
+  let env = adb_spawn_env()
+  env.push("ADB_SERVER_SOCKET=localfilesystem:" + socket_path)
+  let ev_id = st.adb.alloc_ev()
+  let opts = station_sys::SpawnOptions::{
+    program: adb_bin, args: ["server", "nodaemon"], env: Some(env), cwd: "",
+    new_pgid: false, strip_malloc_space_efficient: false, pipe_stdin: false, pipe_stdout: false, pipe_stderr: false,
+  }
+  let proc = match station_sys::proc_spawn(ev_id, opts) { Ok(p) => p; Err(_) => { let _ = station_sys::rmdir(dir); return } }
+  st.adb.grant_servers.set(grant_id, AdbGrantServer::{
+    grant_id, session, workspace, owner_email: station_common::ascii_lower(owner_email), dir, socket_path,
+    door_listener_id: 0L, door_port: 0, proc: Some(proc), pid: proc.pid, ev_id, ready: false, probing: false,
+    probe_tries: 0, next_probe_ms: host_shim::now_ms(), stopping: false, waiters: [],
+  })
+  st.adb.grant_by_ev.set(ev_id, grant_id)
+  let tag = st.adb.alloc_tag()
+  st.adb.grant_by_door_listener.set(-tag, grant_id)
+  adb_mux(ctx, ADB_TOK_DOOR_LISTEN, tag, "tcp.listen", "{\"port\":0}")
+}
+
+fn adb_retire_share(ctx : DaemonCtx, st : WholeRuntimeState, share : AdbPhoneShare, reason : String) -> Unit {
+  if share.closing { return }
+  share.closing = true
+  st.adb.shares.remove(share.key)
+  if share.share_sid > 0L { st.adb.share_by_sid.remove(share.share_sid) }
+  if share.listener_id > 0L { st.adb.share_by_listener.remove(share.listener_id); adb_close_listen(ctx, share.listener_id) }
+  let tks = st.adb.phone_tunnels.keys()
+  for i in 0..<tks.length() { if st.adb.phone_tunnels.get(tks[i]) is Some(t) && t.share_key == share.key { adb_close_phone_tunnel(ctx, st, tks[i]) } }
+  st.adb.gone.set(share.workspace + "\u{0000}" + share.owner_email, (host_shim::wall_ms(), reason))
+  adb_grants_linked(st.core, share.owner_email, share.workspace, None, host_shim::wall_ms())
+  if share.serial.length() > 0 && adb_resolve_bin() is Some(bin) {
+    let _ = adb_spawn_cli_cmd(st, share.key, "share_disconnect", bin, 0, share.serial, ["disconnect", share.serial], 5000L, 0)
+  }
+}
+
+fn handle_admin_adb_stream(rt : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, astream : AdminStreamState, adb_j : base_codec::Json) -> Unit {
+  let viewer = match rt.member_identity_for_conn(st, astream.conn_id, astream.remote_id) {
+    station_whole::PeerIdentity::AuthenticatedMember(v, _) if v.workspace.length() > 0 => v
+    _ => { adb_reply_admin(rt, ctx, astream, 403, base_codec::json_obj([("error", base_codec::json_str("unauthenticated peer rejected"))])); return }
+  }
+  if viewer.is_read_only() {
+    adb_reply_admin(rt, ctx, astream, 403, base_codec::json_obj([("error", base_codec::json_str("read-only members cannot lend or use phones"))]))
+    return
+  }
+  let op = station_common::json_str_field(adb_j, "op").unwrap_or("")
+  let email = station_common::ascii_lower(viewer.email)
+  let now_w = host_shim::wall_ms()
+  if op == "grants" {
+    let list = adb_grants_by_owner(st.core, email, Some(viewer.workspace), false, now_w)
+    let arr : Array[base_codec::Json] = []
+    for i in 0..<list.length() { arr.push(adb_req_public_json(st.core, list[i])) }
+    adb_reply_admin(rt, ctx, astream, 200, base_codec::json_obj([
+      ("grants", base_codec::json_arr(arr)), ("revokes", base_codec::json_arr(adb_grants_revokes_of_owner(st.core, email, now_w))),
+      ("lasts", base_codec::json_str("chat")), ("signs", base_codec::json_bool(true)),
+    ]))
+    return
+  }
+  if op == "lasts" { adb_reply_admin(rt, ctx, astream, 200, base_codec::json_obj([("lasts", base_codec::json_str("chat"))])); return }
+  if op == "revoke" && station_common::json_bool_field(adb_j, "relay") == Some(true) {
+    match adb_grants_keep_revoke(st.core, email, base_codec::json_get(adb_j, "signed"), viewer.workspace, now_w) {
+      Ok(_) => adb_reply_admin(rt, ctx, astream, 200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      Err(why) => adb_reply_admin(rt, ctx, astream, 422, base_codec::json_obj([("message", base_codec::json_str(why))]))
+    }
+    return
+  }
+  if op == "decide" || op == "revoke" || op == "sign" {
+    let req_id = station_common::json_str_field(adb_j, "request").unwrap_or("")
+    let signed_opt = base_codec::json_get(adb_j, "signed")
+    let res = if op == "decide" {
+      let sc_opt = match station_common::json_str_field(adb_j, "scope") { Some(s) if adb_is_scope(s) => Some(s); _ => None }
+      adb_grants_decide(st.core, email, req_id, sc_opt, viewer.workspace, signed_opt, now_w)
+    } else if op == "sign" {
+      adb_grants_sign(st.core, email, req_id, signed_opt, viewer.workspace, now_w)
+    } else {
+      adb_grants_revoke(st.core, email, req_id, viewer.workspace, signed_opt, now_w)
+    }
+    match res {
+      Ok(r) => {
+        if r.status == "denied" || r.status == "ended" { adb_stop_grant_server(ctx, st, r.id) } else if r.status == "granted" { adb_regrant_owner(ctx, st, email, viewer.workspace) }
+        adb_reply_admin(rt, ctx, astream, 200, base_codec::json_obj([("request", adb_req_public_json(st.core, r))]))
+      }
+      Err((code, why)) => adb_reply_admin(rt, ctx, astream, code, base_codec::json_obj([("message", base_codec::json_str(why))]))
+    }
+    return
+  }
+  if op == "share" {
+    let phone_hex = station_common::json_str_field(adb_j, "phone").unwrap_or("")
+    let dev_id = if phone_hex.length() >= 16 { phone_hex } else { astream.remote_id }
+    let skey = viewer.workspace + "\u{0000}" + viewer.sub + "/" + dev_id
+    ctx.set_stream_idle_exempt(astream.sid, true)
+    astream.mode = AdminStreamMode::AdbShareStreaming(skey)
+    ctx.write_peer_http_chunk(astream.sid, encode_admin_head_line(200, [http1::Header::new("content-type", "application/x-ndjson")], None))
+    match st.adb.shares.get(skey) {
+      Some(sh) => {
+        if sh.share_sid > 0L && sh.share_sid != astream.sid { st.adb.share_by_sid.remove(sh.share_sid); ctx.finish_peer_http(sh.share_sid) }
+        sh.conn_id = astream.conn_id; sh.is_front = astream.is_front; sh.remote_id = astream.remote_id; sh.share_sid = astream.sid
+        sh.device = station_common::json_str_field(adb_j, "device").unwrap_or("")
+        sh.android = station_common::json_str_field(adb_j, "android").unwrap_or("")
+        sh.pkg = station_common::json_str_field(adb_j, "package").unwrap_or("")
+        sh.adbd = station_common::json_bool_field(adb_j, "adbd").unwrap_or(true)
+        sh.pair_open = station_common::json_bool_field(adb_j, "pair").unwrap_or(false)
+        st.adb.share_by_sid.set(astream.sid, skey)
+        adb_share_push_state(ctx, sh)
+        if sh.port > 0 { adb_connect_share(ctx, st, sh) }
+      }
+      None => {
+        st.adb.shares.set(skey, AdbPhoneShare::{
+          key: skey, workspace: viewer.workspace, owner_sub: viewer.sub, owner_email: email, owner_name: viewer.name,
+          conn_id: astream.conn_id, is_front: astream.is_front, remote_id: astream.remote_id, share_sid: astream.sid,
+          device: station_common::json_str_field(adb_j, "device").unwrap_or(""),
+          android: station_common::json_str_field(adb_j, "android").unwrap_or(""),
+          pkg: station_common::json_str_field(adb_j, "package").unwrap_or(""),
+          adbd: station_common::json_bool_field(adb_j, "adbd").unwrap_or(true),
+          pair_open: station_common::json_bool_field(adb_j, "pair").unwrap_or(false),
+          listener_id: 0L, port: 0, serial: "", adb_state: "connecting", adb_message: "", closing: false,
+          listen_tried_usual: true, connect_in_flight: false, connect_again: false,
+        })
+        st.adb.share_by_sid.set(astream.sid, skey)
+        let tag = st.adb.alloc_tag()
+        st.adb.share_by_listener.set(-tag, skey)
+        adb_mux(ctx, ADB_TOK_PHONE_LISTEN, tag, "tcp.listen", "{\"port\":" + adb_usual_port(skey, 37000, 38000).to_string() + "}")
+      }
+    }
+    return
+  }
+  adb_reply_admin(rt, ctx, astream, 400, base_codec::json_obj([("message", base_codec::json_str("unknown adb op: " + op))]))
+}
+
+fn adb_handle_role_done(ctx : DaemonCtx, st : WholeRuntimeState, kind : Int, tag : Int64, d : host_shim::ShellDone) -> Bool {
+  if kind < ADB_TOK_PHONE_LISTEN || kind > ADB_TOK_UI_NET_CONNECT { return false }
+  if kind >= ADB_TOK_UI_NET_LISTEN { adb_handle_ui_net_done(st, kind, tag, d); return true }
+  if kind == ADB_TOK_PHONE_LISTEN {
+    let skey = match st.adb.share_by_listener.get(-tag) { Some(k) => { st.adb.share_by_listener.remove(-tag); k }; None => return true }
+    let share = match st.adb.shares.get(skey) {
+      Some(sh) if !sh.closing => sh
+      _ => { if builders_core::decode_shell_done(d) is Ok((Some(v), _)) && station_common::json_int64_field(v, "id") is Some(id) { adb_close_listen(ctx, id) }; return true }
+    }
+    if builders_core::decode_shell_done(d) is Ok((Some(v), _)) {
+      let lid = station_common::json_int64_field(v, "id").unwrap_or(0L)
+      let port = station_common::json_int64_field(v, "port").unwrap_or(0L).to_int()
+      if lid > 0L && port > 0 {
+        share.listener_id = lid; share.port = port; share.serial = "127.0.0.1:" + port.to_string()
+        st.adb.share_by_listener.set(lid, skey)
+        adb_mux(ctx, ADB_TOK_PHONE_ACCEPT, lid, "tcp.accept", adb_id_arg(lid))
+        adb_share_push_state(ctx, share)
+        adb_connect_share(ctx, st, share)
+        return true
+      }
+    }
+    if share.listen_tried_usual {
+      share.listen_tried_usual = false
+      let tag2 = st.adb.alloc_tag()
+      st.adb.share_by_listener.set(-tag2, skey)
+      adb_mux(ctx, ADB_TOK_PHONE_LISTEN, tag2, "tcp.listen", "{\"port\":0}")
+    } else { adb_set_share_state(ctx, st, share, "failed", "could not bind local adb listener") }
+    return true
+  }
+  if kind == ADB_TOK_PHONE_ACCEPT {
+    let skey = match st.adb.share_by_listener.get(tag) { Some(k) => k; None => return true }
+    let share = match st.adb.shares.get(skey) { Some(sh) if !sh.closing && sh.listener_id == tag => sh; _ => return true }
+    if builders_core::decode_shell_done(d) is Ok((Some(v), _)) {
+      adb_mux(ctx, ADB_TOK_PHONE_ACCEPT, tag, "tcp.accept", adb_id_arg(tag))
+      let sock_id = station_common::json_int64_field(v, "id").unwrap_or(0L)
+      if sock_id <= 0L { return true }
+      if st.adb.phone_tunnels.length() >= ADB_MAX_TUNNELS { adb_close_sock(ctx, sock_id); return true }
+      let now_w = host_shim::wall_ms()
+      let grants = adb_grants_by_owner(st.core, share.owner_email, Some(share.workspace), true, now_w)
+      let mut matched_grant : Option[String] = None
+      if grants.length() > 0 {
+        let rport = match adb_parse_peer_port(station_common::json_str_field(v, "peer").unwrap_or("")) { Some(p) => p; None => { adb_close_sock(ctx, sock_id); return true } }
+        let gids : Array[String] = []
+        for gi in 0..<grants.length() { gids.push(grants[gi].id) }
+        let spids : Array[(String, Int)] = []
+        let gks = st.adb.grant_servers.keys()
+        for ki in 0..<gks.length() { if st.adb.grant_servers.get(gks[ki]) is Some(gs) && !gs.stopping && gs.pid > 0 { spids.push((gs.grant_id, gs.pid)) } }
+        let holders = if station_sys::os_name() == "linux" { adb_linux_tcp_port_pids(rport, ctx.self_pid) } else { [] }
+        match adb_owner_of_pids(spids, gids, holders) {
+          Some(gid) => { matched_grant = Some(gid); adb_grants_used(st.core, gid, true, now_w) }
+          None => { adb_close_sock(ctx, sock_id); return true }
+        }
+      }
+      st.adb.phone_tunnels.set(sock_id, AdbPhoneTunnel::{ tcp_sock: sock_id, share_key: skey, grant_id: matched_grant, mesh_sid: 0L, handshake_done: false, mesh_rx_buf: Bytes::new(0), pending_tcp: [], closed: false })
+      ctx.open_mesh_bi(share.conn_id, share.is_front, fn(res : Result[Int64, String]) -> Unit {
+        match (st.adb.phone_tunnels.get(sock_id), res) {
+          (Some(t), Ok(msid)) if !t.closed => {
+            t.mesh_sid = msid; st.adb.tunnel_by_mesh_sid.set(msid, sock_id)
+            ctx.write_peer_http_chunk(msid, "{\"tunnel\":\"connect\"}\n".to_bytes())
+            adb_mux(ctx, ADB_TOK_PHONE_TCP_READ, sock_id, "tcp.read", adb_id_arg(sock_id))
+          }
+          (Some(t), Err(_)) if !t.closed => adb_close_phone_tunnel(ctx, st, sock_id)
+          (_, Ok(msid)) => ctx.close_peer_http(msid)
+          _ => ()
+        }
+      })
+    }
+    return true
+  }
+  if kind == ADB_TOK_PHONE_TCP_READ {
+    let tun = match st.adb.phone_tunnels.get(tag) { Some(t) if !t.closed => t; _ => return true }
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(_), Some(chunk))) if chunk.length() > 0 => {
+        if tun.handshake_done && tun.mesh_sid > 0L {
+          if ctx.peer_http_write_queued_bytes(tun.mesh_sid) > PEER_HTTP_WRITE_HARD_CAP { adb_close_phone_tunnel(ctx, st, tag); return true }
+          ctx.write_peer_http_chunk(tun.mesh_sid, chunk)
+          if tun.grant_id is Some(gid) { adb_grants_used(st.core, gid, false, host_shim::wall_ms()) }
+        } else {
+          let mut q = chunk.length()
+          for qi in 0..<tun.pending_tcp.length() { q = q + tun.pending_tcp[qi].length() }
+          if q > ADB_MAX_PRE_HANDSHAKE_BYTES { adb_close_phone_tunnel(ctx, st, tag); return true }
+          tun.pending_tcp.push(chunk)
+        }
+        adb_mux(ctx, ADB_TOK_PHONE_TCP_READ, tag, "tcp.read", adb_id_arg(tag))
+      }
+      Ok((_, _)) => {
+        if tun.mesh_sid > 0L { ctx.finish_peer_http(tun.mesh_sid) }
+        adb_close_phone_tunnel(ctx, st, tag)
+      }
+      _ => adb_close_phone_tunnel(ctx, st, tag)
+    }
+    return true
+  }
+  if kind == ADB_TOK_PHONE_TCP_WRITE { if builders_core::decode_shell_done(d) is Err(_) { adb_close_phone_tunnel(ctx, st, tag) }; return true }
+  if kind == ADB_TOK_DOOR_LISTEN {
+    let gid = match st.adb.grant_by_door_listener.get(-tag) { Some(g) => { st.adb.grant_by_door_listener.remove(-tag); g }; None => return true }
+    let gs = match st.adb.grant_servers.get(gid) {
+      Some(s) if !s.stopping => s
+      _ => { if builders_core::decode_shell_done(d) is Ok((Some(v), _)) && station_common::json_int64_field(v, "id") is Some(id) { adb_close_listen(ctx, id) }; return true }
+    }
+    if builders_core::decode_shell_done(d) is Ok((Some(v), _)) {
+      let lid = station_common::json_int64_field(v, "id").unwrap_or(0L)
+      let port = station_common::json_int64_field(v, "port").unwrap_or(0L).to_int()
+      if lid > 0L && port > 0 {
+        gs.door_listener_id = lid; gs.door_port = port; st.adb.grant_by_door_listener.set(lid, gid)
+        adb_mux(ctx, ADB_TOK_DOOR_ACCEPT, lid, "tcp.accept", adb_id_arg(lid))
+        return true
+      }
+    }
+    adb_stop_grant_server(ctx, st, gid)
+    return true
+  }
+  if kind == ADB_TOK_DOOR_ACCEPT {
+    let gid = match st.adb.grant_by_door_listener.get(tag) { Some(g) => g; None => return true }
+    let gs = match st.adb.grant_servers.get(gid) { Some(s) if !s.stopping && s.door_listener_id == tag => s; _ => return true }
+    if builders_core::decode_shell_done(d) is Ok((Some(v), _)) {
+      adb_mux(ctx, ADB_TOK_DOOR_ACCEPT, tag, "tcp.accept", adb_id_arg(tag))
+      let csock = station_common::json_int64_field(v, "id").unwrap_or(0L)
+      if csock <= 0L { return true }
+      if st.adb.door_pipes.length() >= ADB_MAX_DOOR_PIPES { adb_close_sock(ctx, csock); return true }
+      let now_w = host_shim::wall_ms()
+      let live_ok = match adb_grants_get(st.core, gid) { Some(r) => r.status == "granted" && adb_grants_live_check(st.core, r, now_w); None => false }
+      if !live_ok {
+        let _ = ctx.edge_hub.call_async_discard("tcp.write", adb_id_arg(csock), Some(adb_failure_frame("this phone grant is no longer active")))
+        adb_close_sock(ctx, csock)
+        adb_stop_grant_server(ctx, st, gid)
+        return true
+      }
+      let os_n = station_sys::os_name()
+      let refusal = if os_n == "linux" {
+        match adb_parse_peer_port(station_common::json_str_field(v, "peer").unwrap_or("")) {
+          None => Some("could not determine client port")
+          Some(rport) => {
+            let holders = adb_linux_tcp_port_pids(rport, ctx.self_pid)
+            let (my_jobs, all_jobs) = adb_collect_session_jobs(st.core, gs.session)
+            let ws_dir = match st.core.store.require_open() {
+              Ok(s) => match s.get_session(gs.session) {
+                Ok(Some(row)) => match station_sys::realpath(row.workspace) { Some(rp) if rp.length() > 0 => Some(rp); _ => Some(row.workspace) }
+                _ => None
+              }
+              Err(_) => None
+            }
+            adb_gate_admit(ws_dir, holders, adb_linux_process_table(), adb_collect_session_runners(ctx.data, ctx.sep, gs.session), my_jobs, all_jobs, adb_linux_cwds(holders), ctx.self_pid)
+          }
+        }
+      } else if os_n == "win32" { None } else { Some("could not tell who asks: process-table door verification is unavailable on " + os_n) }
+      if refusal is Some(why) {
+        let _ = ctx.edge_hub.call_async_discard("tcp.write", adb_id_arg(csock), Some(adb_failure_frame(why)))
+        adb_close_sock(ctx, csock)
+        return true
+      }
+      st.adb.door_pipes.set(csock, AdbDoorPipe::{ client_sock: csock, grant_id: gid, unix_sock: 0L, closed: false })
+      adb_mux(ctx, ADB_TOK_DOOR_UNIX_OPEN, csock, "unix.open", base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(gs.socket_path))])))
+    }
+    return true
+  }
+  if kind == ADB_TOK_DOOR_UNIX_OPEN {
+    let pipe = match st.adb.door_pipes.get(tag) {
+      Some(p) if !p.closed => p
+      _ => { if builders_core::decode_shell_done(d) is Ok((Some(v), _)) && station_common::json_int64_field(v, "id") is Some(id) { adb_close_sock(ctx, id) }; return true }
+    }
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(v), _)) => {
+        let usock = station_common::json_int64_field(v, "id").unwrap_or(0L)
+        if usock <= 0L { adb_close_door_pipe(ctx, st, tag); return true }
+        pipe.unix_sock = usock; st.adb.door_pipe_by_unix.set(usock, tag)
+        adb_mux(ctx, ADB_TOK_DOOR_CLIENT_READ, tag, "tcp.read", adb_id_arg(tag))
+        adb_mux(ctx, ADB_TOK_DOOR_UNIX_READ, usock, "tcp.read", adb_id_arg(usock))
+      }
+      _ => {
+        let _ = ctx.edge_hub.call_async_discard("tcp.write", adb_id_arg(tag), Some(adb_failure_frame("this chat's adb server is gone: call phone_use again")))
+        adb_close_door_pipe(ctx, st, tag)
+      }
+    }
+    return true
+  }
+  if kind == ADB_TOK_DOOR_CLIENT_READ {
+    let pipe = match st.adb.door_pipes.get(tag) { Some(p) if !p.closed => p; _ => return true }
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(_), Some(chunk))) if chunk.length() > 0 && pipe.unix_sock > 0L => {
+        adb_mux(ctx, ADB_TOK_DOOR_UNIX_WRITE, tag, "tcp.write", adb_id_arg(pipe.unix_sock), bytes=Some(chunk))
+        adb_mux(ctx, ADB_TOK_DOOR_CLIENT_READ, tag, "tcp.read", adb_id_arg(tag))
+      }
+      _ => adb_close_door_pipe(ctx, st, tag)
+    }
+    return true
+  }
+  if kind == ADB_TOK_DOOR_UNIX_READ {
+    let csock = match st.adb.door_pipe_by_unix.get(tag) { Some(c) => c; None => return true }
+    let pipe = match st.adb.door_pipes.get(csock) { Some(p) if !p.closed => p; _ => return true }
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(_), Some(chunk))) if chunk.length() > 0 => {
+        adb_mux(ctx, ADB_TOK_DOOR_CLIENT_WRITE, csock, "tcp.write", adb_id_arg(pipe.client_sock), bytes=Some(chunk))
+        adb_mux(ctx, ADB_TOK_DOOR_UNIX_READ, tag, "tcp.read", adb_id_arg(tag))
+      }
+      _ => adb_close_door_pipe(ctx, st, csock)
+    }
+    return true
+  }
+  if kind == ADB_TOK_DOOR_CLIENT_WRITE || kind == ADB_TOK_DOOR_UNIX_WRITE {
+    if builders_core::decode_shell_done(d) is Err(_) { adb_close_door_pipe(ctx, st, tag) }
+    return true
+  }
+  if kind == ADB_TOK_SERVER_PROBE_OPEN {
+    let gid = match st.adb.grant_by_ev.get(tag) { Some(g) => g; None => return true }
+    let gs = match st.adb.grant_servers.get(gid) { Some(s) if !s.stopping => s; _ => return true }
+    gs.probing = false
+    match builders_core::decode_shell_done(d) {
+      Ok((Some(v), _)) => {
+        if station_common::json_int64_field(v, "id") is Some(id) { adb_close_sock(ctx, id) }
+        gs.ready = true
+        adb_regrant_owner(ctx, st, gs.owner_email, gs.workspace)
+        for wi in 0..<gs.waiters.length() {
+          adb_send_mcp(st, gs.waiters[wi].0, gs.waiters[wi].1, adb_format_reached(st, gs.workspace, gs.waiters[wi].2, gs.door_port), false)
+        }
+        gs.waiters.clear()
+      }
+      _ => {
+        gs.probe_tries = gs.probe_tries + 1
+        if gs.probe_tries >= 50 { adb_stop_grant_server(ctx, st, gid) } else {
+          // timer: retry unix.open probe while newly spawned adb server nodaemon binds its socket
+          gs.next_probe_ms = host_shim::now_ms() + 100L
+        }
+      }
+    }
+    return true
+  }
+  false
+}
+
+fn adb_finish_fetch(ctx : DaemonCtx, st : WholeRuntimeState, fid : Int64, text : String, is_error : Bool) -> Unit {
+  if st.adb.phone_fetches.get(fid) is Some(f) && !f.done {
+    f.done = true
+    st.adb.phone_fetches.remove(fid)
+    if f.mesh_sid > 0L { st.adb.fetch_by_mesh_sid.remove(f.mesh_sid); ctx.close_peer_http(f.mesh_sid) }
+    adb_send_mcp(st, f.mcp_conn_id, f.rpc_id, text, is_error)
+  }
+}
+
+fn adb_on_peer_http_data(ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, chunk : Bytes) -> Bool {
+  if st.adb.tunnel_by_mesh_sid.get(sid) is Some(tcp_sock) {
+    if st.adb.phone_tunnels.get(tcp_sock) is Some(tun) && !tun.closed {
+      if !tun.handshake_done {
+        tun.mesh_rx_buf = concat_bytes_local(tun.mesh_rx_buf, chunk)
+        let nl = find_newline_byte(tun.mesh_rx_buf)
+        if nl < 0 {
+          if tun.mesh_rx_buf.length() > ADB_MAX_HANDSHAKE_LINE_BYTES { adb_close_phone_tunnel(ctx, st, tcp_sock) }
+          return true
+        }
+        let line = bytes_to_str_local(tun.mesh_rx_buf, nl)
+        let tail = slice_bytes_local(tun.mesh_rx_buf, nl + 1, tun.mesh_rx_buf.length())
+        tun.mesh_rx_buf = Bytes::new(0)
+        match base_codec::json_parse(line) {
+          base_codec::JsonParseResult::Ok(j) if station_common::json_str_field(j, "error") is None => ()
+          _ => { adb_close_phone_tunnel(ctx, st, tcp_sock); return true }
+        }
+        tun.handshake_done = true
+        for pi in 0..<tun.pending_tcp.length() { ctx.write_peer_http_chunk(sid, tun.pending_tcp[pi]) }
+        tun.pending_tcp.clear()
+        if tail.length() > 0 { adb_mux(ctx, ADB_TOK_PHONE_TCP_WRITE, tcp_sock, "tcp.write", adb_id_arg(tcp_sock), bytes=Some(tail)) }
+      } else if chunk.length() > 0 {
+        adb_mux(ctx, ADB_TOK_PHONE_TCP_WRITE, tcp_sock, "tcp.write", adb_id_arg(tcp_sock), bytes=Some(chunk))
+      }
+    }
+    return true
+  }
+  if st.adb.fetch_by_mesh_sid.get(sid) is Some(fid) {
+    if st.adb.phone_fetches.get(fid) is Some(f) && !f.done {
+      f.rx_buf = concat_bytes_local(f.rx_buf, chunk)
+      if f.rx_buf.length() > ADB_MAX_FETCH_BUF_BYTES {
+        adb_finish_fetch(ctx, st, fid, "Not all there: the phone sent an oversized fetch status line. Call phone_send again to go on from there.", false)
+        return true
+      }
+      while !f.done {
+        let nl = find_newline_byte(f.rx_buf)
+        if nl < 0 { break }
+        let line = bytes_to_str_local(f.rx_buf, nl)
+        f.rx_buf = slice_bytes_local(f.rx_buf, nl + 1, f.rx_buf.length())
+        if base_codec::json_parse(line) is base_codec::JsonParseResult::Ok(j) {
+          if station_common::json_str_field(j, "path") is Some(p) {
+            adb_finish_fetch(ctx, st, fid, "On the phone at " + p + " (" + f.size.to_string() + " bytes). pm cannot read that folder: to install an APK, adb … shell 'cp " + p + " /data/local/tmp/a.apk && pm install -r /data/local/tmp/a.apk'.", false)
+            break
+          }
+          if station_common::json_str_field(j, "error") is Some(err_s) {
+            let at_v = station_common::json_int64_field(j, "at").unwrap_or(f.at)
+            let msg = if base_codec::json_get(j, "at") is None && err_s == "无法识别的通道" {
+              "The still.fail app on the phone is too old to take files this way: use adb push, or ask its person to update the app."
+            } else {
+              "Not all there: the phone has " + at_v.to_string() + " of " + f.size.to_string() + " bytes (" + err_s + "). Call phone_send again to go on from there."
+            }
+            adb_finish_fetch(ctx, st, fid, msg, false)
+            break
+          }
+          if station_common::json_int64_field(j, "at") is Some(n) { f.at = n; adb_grants_used(st.core, f.grant_id, true, host_shim::wall_ms()) }
+        }
+      }
+    }
+    return true
+  }
+  false
+}
+
+fn adb_on_peer_http_end_or_close(ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64) -> Bool {
+  if st.adb.share_by_sid.get(sid) is Some(skey) {
+    st.adb.share_by_sid.remove(sid)
+    if st.adb.shares.get(skey) is Some(sh) && sh.share_sid == sid { adb_retire_share(ctx, st, sh, "stopped") }
+    return true
+  }
+  if st.adb.tunnel_by_mesh_sid.get(sid) is Some(tcp_sock) { adb_close_phone_tunnel(ctx, st, tcp_sock); return true }
+  if st.adb.fetch_by_mesh_sid.get(sid) is Some(fid) {
+    if st.adb.phone_fetches.get(fid) is Some(f) && !f.done {
+      adb_finish_fetch(ctx, st, fid, "Not all there: the phone has " + f.at.to_string() + " of " + f.size.to_string() + " bytes (the phone ended the fetch). Call phone_send again to go on from there.", false)
+    }
+    return true
+  }
+  false
+}
+
+fn adb_on_admin_conn_close(ctx : DaemonCtx, st : WholeRuntimeState, conn_id : Int64) -> Unit {
+  let keys = st.adb.shares.keys()
+  for i in 0..<keys.length() { if st.adb.shares.get(keys[i]) is Some(sh) && sh.conn_id == conn_id { adb_retire_share(ctx, st, sh, "closed") } }
+}
+
+fn adb_on_sys_event(ctx : DaemonCtx, st : WholeRuntimeState, ev_id : Int64, sev : station_sys::SysEvent) -> Bool {
+  if ev_id < ADB_EVENT_ID_BASE || ev_id >= ADB_EVENT_ID_BASE + 4294967296L { return false }
+  if st.adb.grant_by_ev.get(ev_id) is Some(gid) {
+    if sev is station_sys::SysEvent::ProcExit(_) { adb_stop_grant_server(ctx, st, gid) }
+    return true
+  }
+  if st.adb.adb_cmds.get(ev_id) is Some(cmd) {
+    match sev {
+      station_sys::SysEvent::ProcStdout(b) | station_sys::SysEvent::ProcStderr(b) => {
+        if cmd.out_buf.length() < 65536 { cmd.out_buf = concat_bytes_local(cmd.out_buf, b) }
+      }
+      station_sys::SysEvent::ProcExit(_) => {
+        st.adb.adb_cmds.remove(ev_id)
+        let _ = cmd.proc.close()
+        let out = cmd.out_buf.to_string().trim()
+        if st.adb.shares.get(cmd.share_key) is Some(sh) && !sh.closing {
+          if cmd.step == "pre_get_state" {
+            if out == "device" { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "connected", ""); if sh.connect_again { adb_connect_share(ctx, st, sh) } }
+            else {
+              adb_set_share_state(ctx, st, sh, "connecting", "")
+              if !adb_spawn_cli_cmd(st, sh.key, "disconnect", cmd.adb_bin, cmd.server_port, cmd.serial, ["disconnect", cmd.serial], 5000L, 0) { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "failed", "failed to spawn adb disconnect") }
+            }
+          } else if cmd.step == "disconnect" {
+            if !adb_spawn_cli_cmd(st, sh.key, "connect", cmd.adb_bin, cmd.server_port, cmd.serial, ["connect", cmd.serial], 15000L, 0) { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "failed", "failed to spawn adb connect") }
+          } else if cmd.step == "connect" {
+            if !adb_spawn_cli_cmd(st, sh.key, "post_get_state", cmd.adb_bin, cmd.server_port, cmd.serial, ["-s", cmd.serial, "get-state"], 5000L, 6) { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "failed", "failed to spawn adb get-state") }
+          } else if cmd.step == "post_get_state" {
+            if out == "device" { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "connected", ""); if sh.connect_again { adb_connect_share(ctx, st, sh) } }
+            else if out == "unauthorized" { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "unauthorized", "Allow USB debugging on phone") }
+            else if cmd.settle_left > 0 { let _ = adb_spawn_cli_cmd(st, sh.key, "post_get_state", cmd.adb_bin, cmd.server_port, cmd.serial, ["-s", cmd.serial, "get-state"], 5000L, cmd.settle_left - 1) }
+            else { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "unpaired", "Phone needs pairing") }
+          }
+        }
+      }
+      _ => ()
+    }
+    return true
+  }
+  false
+}
+
+fn adb_on_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_m : Int64, now_w : Int64) -> Unit {
+  let gks = st.adb.grant_servers.keys()
+  for i in 0..<gks.length() {
+    let gid = gks[i]
+    if st.adb.grant_servers.get(gid) is Some(gs) && !gs.stopping {
+      let live_ok = match adb_grants_get(st.core, gid) { Some(r) => r.status == "granted" && adb_grants_live_check(st.core, r, now_w); None => false }
+      if !live_ok { adb_stop_grant_server(ctx, st, gid); continue }
+      if !gs.ready && !gs.probing && gs.door_port > 0 && now_m >= gs.next_probe_ms {
+        gs.probing = true
+        adb_mux(ctx, ADB_TOK_SERVER_PROBE_OPEN, gs.ev_id, "unix.open", base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(gs.socket_path))])))
+      }
+    }
+  }
+  let cks = st.adb.adb_cmds.keys()
+  for i in 0..<cks.length() {
+    if st.adb.adb_cmds.get(cks[i]) is Some(cmd) && now_m >= cmd.deadline_ms {
+      st.adb.adb_cmds.remove(cks[i]); let _ = cmd.proc.kill(station_sys::SIG_KILL, false); let _ = cmd.proc.close()
+      if st.adb.shares.get(cmd.share_key) is Some(sh) { sh.connect_in_flight = false; adb_set_share_state(ctx, st, sh, "failed", "adb did not answer in time") }
+    }
+  }
+  let fks = st.adb.phone_fetches.keys()
+  for i in 0..<fks.length() {
+    if st.adb.phone_fetches.get(fks[i]) is Some(f) && !f.done && now_m >= f.deadline_ms {
+      adb_finish_fetch(ctx, st, fks[i], "Not all there: the phone has " + f.at.to_string() + " of " + f.size.to_string() + " bytes (fetch timed out). Call phone_send again to go on from there.", false)
+    }
+  }
+}
+
+fn adb_on_cloud_changed(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  if !ctx.cloud.removed() { return }
+  let keys = st.adb.shares.keys()
+  for i in 0..<keys.length() { if st.adb.shares.get(keys[i]) is Some(sh) { adb_retire_share(ctx, st, sh, "removed") } }
+}
+
+fn adb_on_shutdown(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let sks = st.adb.shares.keys()
+  for i in 0..<sks.length() {
+    if st.adb.shares.get(sks[i]) is Some(sh) {
+      let (cid, is_f) = (sh.conn_id, sh.is_front)
+      adb_retire_share(ctx, st, sh, "stopping")
+      if cid > 0L { ctx.close_mesh_conn(cid, is_f, 0, "station stopping") }
+    }
+  }
+  let gks = st.adb.grant_servers.keys()
+  for i in 0..<gks.length() { adb_stop_grant_server(ctx, st, gks[i]) }
+  let cks = st.adb.adb_cmds.keys()
+  for i in 0..<cks.length() {
+    if st.adb.adb_cmds.get(cks[i]) is Some(cmd) { st.adb.adb_cmds.remove(cks[i]); let _ = cmd.proc.kill(station_sys::SIG_KILL, false); let _ = cmd.proc.close() }
+  }
+  let fks = st.adb.phone_fetches.keys()
+  for i in 0..<fks.length() { adb_finish_fetch(ctx, st, fks[i], "station stopping", true) }
+}

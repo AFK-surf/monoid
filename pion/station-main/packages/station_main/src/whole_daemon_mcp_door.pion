@@ -511,6 +511,16 @@ fn WholeDaemonRuntime::handle_mcp_http(
     }
     return self.handle_local_parts_http(ctx, core, req)
   }
+  if (req.path == "/ui-ask" || req.path.starts_with("/ui-ask/")) && station_sys::env_get("STILLFAIL_TEST_UI_ASK").is_some() {
+    match check_local_door_origin(req.header("host"), req.header("origin"), door_ports) {
+      Some(why) => return station_http::HandlerAction::Respond(station_http::HttpResponse::text(403, why))
+      None => ()
+    }
+    match self.state_opt {
+      Some(st) => return handle_ui_ask_http(ctx, st, req)
+      None => return station_http::HandlerAction::Respond(station_http::HttpResponse::json(503, "{\"error\":\"not ready\"}"))
+    }
+  }
   if req.path == "/mcp" || req.path.starts_with("/mcp/") {
     let req_body = req.body_text()
     let host_hdr = req.header("host")

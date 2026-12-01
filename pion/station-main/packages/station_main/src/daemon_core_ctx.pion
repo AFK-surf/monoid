@@ -85,6 +85,7 @@ pub struct DaemonCtx {
   set_stream_idle_exempt_fn : (Int64, Bool) -> Unit
   set_peer_http_read_paused_fn : (Int64, Bool) -> Unit
   close_mesh_conn_fn : (Int64, Bool, Int, String) -> Unit
+  open_mesh_bi_fn : (Int64, Bool, (Result[Int64, String]) -> Unit) -> Unit
   sync_rescue_trust_now_fn : () -> Unit
   record_rescue_describe_fn : (String, String, String, base_codec::Json) -> Unit
   resolve_rescue_target_fn : (String, String) -> Result[ResolvedRescueTarget, String]
@@ -260,6 +261,18 @@ pub fn DaemonCtx::close_mesh_conn(
   reason : String,
 ) -> Unit {
   (self.close_mesh_conn_fn)(conn_id, is_front, code, reason)
+}
+
+/// Open an outbound bidirectional stream on an existing mesh connection (`conn_id`, `is_front`)
+/// registered as a full-duplex `active_peer_http_streams` handle (`write_peer_http_chunk` /
+/// `finish_peer_http` / `close_peer_http` + `on_peer_http_*` callbacks).
+pub fn DaemonCtx::open_mesh_bi(
+  self : DaemonCtx,
+  conn_id : Int64,
+  is_front : Bool,
+  on_open : (Result[Int64, String]) -> Unit,
+) -> Unit {
+  (self.open_mesh_bi_fn)(conn_id, is_front, on_open)
 }
 
 pub fn DaemonCtx::is_role_ready(self : DaemonCtx) -> Bool {

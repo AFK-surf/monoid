@@ -83,6 +83,8 @@ fn DaemonLoop::on_mesh_tagged_done(self : DaemonLoop, owner_id : Int, kind : Int
     self.on_mesh_out_finish_done(owner_id, kind, tag, d)
   } else if kind == MESH_TOK_OUT_READ {
     self.on_mesh_out_read_done(owner_id, kind, tag, d)
+  } else if kind == MESH_TOK_ADMIN_OPEN_BI {
+    self.on_mesh_admin_open_bi_done(tag, d)
   } else if kind == FRONT_TOK_LISTEN {
     self.on_front_listen_done(owner_id, kind, tag, d)
   } else if kind == FRONT_TOK_OPEN {

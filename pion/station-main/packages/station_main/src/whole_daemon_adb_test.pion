@@ -1,0 +1,77 @@
+// Adversarial pure-Pion unit tests for Track F6B ADB / Phone security invariants:
+// - Local ADB door gate (`adb_gate_admit`: self-child, runner descendant, session job, workspace cwd,
+//   cross-session job under self_pid refusal, workspace prefix-trap refusal, fail-closed on None table)
+// - Phone listener PID ownership (`adb_owner_of_pids`: active grant server PID only)
+// - Wire framing (`adb_failure_frame`), peer port parsing (`adb_parse_peer_port`), deterministic
+//   phone ID & usual port hashing (`adb_phone_id`, `adb_usual_port`), and scope/message formatting.
+
+fn adb_t_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("whole_daemon_adb_test: " + msg)
+  }
+}
+
+test "adb door gate: admits self-child, runner descendant, session job, and workspace cwd; refuses others and prefix traps" {
+  let table : Array[AdbProcRow] = [
+    AdbProcRow::{ pid: 100, ppid: 1, pgid: 100 }, // station (self)
+    AdbProcRow::{ pid: 101, ppid: 100, pgid: 100 }, // station's own adb CLI child
+    AdbProcRow::{ pid: 102, ppid: 100, pgid: 202 }, // another session's job spawned by station
+    AdbProcRow::{ pid: 200, ppid: 1, pgid: 200 }, // session s1 runner
+    AdbProcRow::{ pid: 201, ppid: 200, pgid: 200 }, // shell under runner
+    AdbProcRow::{ pid: 202, ppid: 201, pgid: 200 }, // adb under shell under runner
+    AdbProcRow::{ pid: 300, ppid: 1, pgid: 300 }, // session s1 job
+    AdbProcRow::{ pid: 400, ppid: 1, pgid: 400 }, // unrelated process in s1 workspace
+    AdbProcRow::{ pid: 401, ppid: 1, pgid: 401 }, // prefix-trap process in /tmp/ws-s1-evil
+    AdbProcRow::{ pid: 500, ppid: 1, pgid: 500 }, // unrelated process in /tmp/ws-s2
+  ]
+  let cwds : Map[Int, String] = Map::new()
+  cwds.set(400, "/tmp/ws-s1/sub")
+  cwds.set(401, "/tmp/ws-s1-evil")
+  cwds.set(500, "/tmp/ws-s2")
+
+  let ws = Some("/tmp/ws-s1")
+  let runners = [200]
+  let my_jobs = [300]
+  let all_jobs = [202, 300]
+
+  // Allowed cases:
+  adb_t_assert(adb_gate_admit(ws, [101], Some(table), runners, my_jobs, all_jobs, cwds, 100) is None, "station direct child admitted")
+  adb_t_assert(adb_gate_admit(ws, [202], Some(table), runners, my_jobs, all_jobs, cwds, 100) is None, "runner descendant admitted")
+  adb_t_assert(adb_gate_admit(ws, [300], Some(table), runners, my_jobs, all_jobs, cwds, 100) is None, "session job pgid admitted")
+  adb_t_assert(adb_gate_admit(ws, [400], Some(table), runners, my_jobs, all_jobs, cwds, 100) is None, "session workspace subdir cwd admitted")
+
+  // Refused cases:
+  adb_t_assert(adb_gate_admit(ws, [102], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "other session job under self_pid refused")
+  adb_t_assert(adb_gate_admit(ws, [401], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "workspace prefix trap refused")
+  adb_t_assert(adb_gate_admit(ws, [500], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "other session process refused")
+  adb_t_assert(adb_gate_admit(ws, [], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "empty holders refused")
+  adb_t_assert(adb_gate_admit(ws, [202], None, runners, my_jobs, all_jobs, cwds, 100) is Some(_), "unreadable process table fails closed")
+  adb_t_assert(adb_gate_admit(Some("/"), [400], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "root workspace refused")
+  adb_t_assert(adb_gate_admit(None, [400], Some(table), runners, my_jobs, all_jobs, cwds, 100) is Some(_), "missing workspace refused")
+}
+
+test "adb servers owner_of_pids: admits only active grant server PIDs" {
+  let servers = [("g1", 1111), ("g2", 2222)]
+  adb_t_assert(adb_owner_of_pids(servers, ["g1"], [1111]) == Some("g1"), "active grant server PID admitted")
+  adb_t_assert(adb_owner_of_pids(servers, ["g1"], [2222]) is None, "non-active grant server PID refused")
+  adb_t_assert(adb_owner_of_pids(servers, ["g1", "g2"], [9999]) is None, "unknown client PID refused")
+  adb_t_assert(adb_owner_of_pids(servers, [], [1111]) is None, "empty grant list refuses")
+}
+
+test "adb wire helpers: FAIL frame, peer port, phone id, usual port, and scope durations" {
+  adb_t_assert(adb_failure_frame("denied").to_string() == "FAIL0006denied", "FAIL frame length hex")
+  adb_t_assert(adb_failure_frame("").to_string() == "FAIL0000", "empty FAIL frame")
+  adb_t_assert(adb_parse_peer_port("127.0.0.1:54321") == Some(54321), "ipv4 peer port")
+  adb_t_assert(adb_parse_peer_port("[::1]:8080") == Some(8080), "ipv6 peer port")
+  adb_t_assert(adb_parse_peer_port("127.0.0.1:0") is None, "port 0 rejected")
+  adb_t_assert(adb_parse_peer_port("127.0.0.1:70000") is None, "port > 65535 rejected")
+  adb_t_assert(adb_parse_peer_port("invalid") is None, "invalid peer port")
+  let pid_a = adb_phone_id("Pat@Example.COM", "127.0.0.1:37123")
+  let pid_b = adb_phone_id("pat@example.com", "127.0.0.1:37123")
+  adb_t_assert(pid_a.length() == 16 && pid_a == pid_b, "phone id is 16 hex chars and case-insensitive on email")
+  let up = adb_usual_port("ws-1\u{0000}pat/phone1", 37000, 38000)
+  adb_t_assert(up >= 37000 && up < 38000, "usual port in [37000, 38000)")
+  adb_t_assert(adb_is_scope("hour") && adb_is_scope("idle") && adb_is_scope("eight") && adb_is_scope("chat"), "valid scopes")
+  adb_t_assert(!adb_is_scope("forever") && !adb_is_scope(""), "invalid scopes rejected")
+  adb_t_assert(adb_scope_lasts("hour") == 3600L && adb_scope_lasts("eight") == 28800L && adb_scope_lasts("chat") == 2592000L, "scope durations")
+}

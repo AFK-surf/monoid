@@ -860,3 +860,20 @@ pub fn xshare_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64) -> U
     }
   }
 }
+
+fn xshare_host_station_of(key : String) -> String {
+  // 1:1 with Node `station/src/xshare/index.ts:207-211` `hostKey(key, h)[1]`:
+  // keys are `<own_ws>/<host_station>` (or legacy `<host_station>`); value fields are never trusted for identity.
+  let mut slash_idx = -1
+  for i in 0..<key.length() {
+    if key.code_unit_at(i) == 47 {
+      slash_idx = i
+      break
+    }
+  }
+  if slash_idx >= 0 {
+    key.slice(slash_idx + 1, key.length())
+  } else {
+    key
+  }
+}

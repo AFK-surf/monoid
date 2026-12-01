@@ -68,6 +68,7 @@ let MESH_TOK_OUT_WRITE : Int = 4022
 let MESH_TOK_OUT_FINISH : Int = 4023
 let MESH_TOK_OUT_CLOSE : Int = 4024
 let MESH_TOK_OUT_READ : Int = 4025
+let MESH_TOK_ADMIN_OPEN_BI : Int = 4026
 let FRONT_TOK_LISTEN : Int = 4030
 let FRONT_TOK_OPEN : Int = 4031
 let FRONT_TOK_CTRL_READ : Int = 4032
@@ -497,6 +498,8 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     front_out_by_sock: front_out_by_sock,
     front_early_out_socks: front_early_out_socks,
     front_cancelled_out_streams: front_cancelled_out_streams,
+    pending_admin_open_bi: Map::new(),
+    front_admin_open_by_stream: Map::new(),
     edge_hub: edge_hub,
     hub_transport: hub_transport,
     slot_loopback: slot_loopback,
@@ -759,6 +762,9 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
           None => ()
         }
       }
+    },
+    open_mesh_bi_fn: fn(conn_id : Int64, is_front : Bool, on_open : (Result[Int64, String]) -> Unit) -> Unit {
+      lp.open_mesh_bi_impl(conn_id, is_front, on_open)
     },
     sync_rescue_trust_now_fn: fn() -> Unit { lp.sync_rescue_trust_now() },
     record_rescue_describe_fn: fn(a0 : String, a1 : String, a2 : String, a3 : base_codec::Json) -> Unit { lp.record_rescue_describe(a0, a1, a2, a3) },
