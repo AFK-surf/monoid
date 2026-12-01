@@ -629,21 +629,44 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
           break
         }
       }
-      // Transcript files: remap path via carried_to, enforce whitelist, stream-decompress chunks into place.
-      let materialize_tr = async fn(chunks : Array[String], tmp : String) {
+      // Transcript files: remap path via carried_to, enforce whitelist, copy each chunk ONCE to a private
+      // temp file, verify SHA-256 on that private copy, then decompress the exact verified copy (Astra P1-5).
+      let materialize_tr = async fn(chunks : Array[String], tmp : String) -> Bool {
         if chunks.length() == 0 {
           ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(0.0), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
-        } else {
-          let mut offset = 0.0
-          for ch in chunks {
-            let chunk_path = files.join([from_files, ch])
-            let (_, plain_opt) = host.shell("zstd.unpack", { "path": Json::string(chunk_path), "most": Json::number(67108864.0) })
+          return true
+        }
+        let mut offset = 0.0
+        for ci = 0; ci < chunks.length(); ci = ci + 1 {
+          let ch = chunks[ci]
+          let ch_path = match files.safe_blob(from_files, ch) {
+            Some(b) => b
+            None => return false
+          }
+          let chk_tmp = "\{tmp}.c\{ci}"
+          try {
+            files.copy(ch_path, chk_tmp)
+            match files.hash(chk_tmp) {
+              Some(actual) if actual == ch => ()
+              _ => {
+                files.remove(chk_tmp) catch { _ => () }
+                return false
+              }
+            }
+            let (_, plain_opt) = host.shell("zstd.unpack", { "path": Json::string(chk_tmp), "most": Json::number(67108864.0) })
+            files.remove(chk_tmp) catch { _ => () }
             guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
             ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
             offset += plain.length().to_double()
+          } catch {
+            e => {
+              files.remove(chk_tmp) catch { _ => () }
+              raise e
+            }
           }
-          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
         }
+        ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
+        true
       }
       let mut after_path = ""
       while true {
@@ -670,22 +693,9 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
               all_present = false
               break
             }
-            let ch_path = match files.safe_blob(from_files, ch) {
-              Some(b) => b
-              None => {
-                all_present = false
-                break
-              }
-            }
-            match files.hash(ch_path) {
-              Some(actual) => if actual != ch {
-                all_present = false
-                break
-              }
-              None => {
-                all_present = false
-                break
-              }
+            if files.safe_blob(from_files, ch) is None {
+              all_present = false
+              break
             }
           }
           match files.lstat(safe_dest) {
@@ -696,10 +706,14 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
               }
               let tmp_chk = "\{safe_dest}.\{files.random(6)}.verify"
               let matched = try {
-                materialize_tr(chunks, tmp_chk)
-                let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
-                  (Some(h1), Some(h2)) => h1 == h2
-                  _ => false
+                let ok_mat = materialize_tr(chunks, tmp_chk)
+                let eq = if ok_mat {
+                  match (files.hash(tmp_chk), files.hash(safe_dest)) {
+                    (Some(h1), Some(h2)) => h1 == h2
+                    _ => false
+                  }
+                } else {
+                  false
                 }
                 files.remove(tmp_chk) catch { _ => () }
                 eq
@@ -729,7 +743,11 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             fail("refusing to overwrite existing temp file: \{tmp}")
           }
           try {
-            materialize_tr(chunks, tmp)
+            if !materialize_tr(chunks, tmp) {
+              files.remove(tmp) catch { _ => () }
+              missing += 1
+              continue
+            }
             let raw_mode = field_num(row, "mode").to_int()
             let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
             ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))

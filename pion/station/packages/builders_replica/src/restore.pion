@@ -899,21 +899,8 @@ fn place_restored_files(
           all_present = false
           break
         }
-        let ch_path = match files.safe_blob(from_files, ch) {
-          Ok(Some(b)) => b
-          Ok(None) => {
-            all_present = false
-            break
-          }
-          Err(e) => return Err(e)
-        }
-        match files.hash(ch_path) {
-          Ok(Some(actual)) => {
-            if actual != ch {
-              all_present = false
-              break
-            }
-          }
+        match files.safe_blob(from_files, ch) {
+          Ok(Some(_)) => ()
           Ok(None) => {
             all_present = false
             break
@@ -934,7 +921,7 @@ fn place_restored_files(
           }
           let tmp_chk = safe_dest + "." + rand_chk + ".verify"
           let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk) {
-            Ok(()) => {
+            Ok(true) => {
               let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
                 (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2
                 _ => false
@@ -942,7 +929,7 @@ fn place_restored_files(
               let _ = files.remove(tmp_chk)
               eq
             }
-            Err(_) => {
+            _ => {
               let _ = files.remove(tmp_chk)
               false
             }

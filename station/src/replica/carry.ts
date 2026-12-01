@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { claudeProject } from "../read/transcript.ts";
 import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
 import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
@@ -353,3 +354,68 @@ export const previewSoon = (
   home: boolean,
   readers?: ReaderSelectConfig | (() => ReaderSelectConfig),
 ) => inProgram<Counted>({ op: "preview", dataDir, db, ws, home }, undefined, undefined, readers);
+
+export type RuntimeTranscriptEntry = { key: string; runtime: string; id: string; profile: string | null; oldWorkspace?: string | null };
+
+/// Derive authoritative allowed transcript target paths under `dataDir` from verified `(runtime, profile, id)` entries.
+/// Shared by Handover (`handover.ts`) and Retire (`retire.ts`) so carry lists never self-authorize transcript paths.
+export async function deriveAllowedTranscripts(
+  dataDir: string,
+  entries: readonly RuntimeTranscriptEntry[],
+  allowedWorkspacesMap: Readonly<Record<string, string>>,
+): Promise<{ allowedTranscripts: string[]; claudeNullProject: boolean }> {
+  const out = new Set<string>();
+  let claudeNullProject = false;
+  for (const e of entries) {
+    if (!validSingleFilename(e.runtime) || !validSingleFilename(e.id)) continue;
+    if (e.runtime === "claude") {
+      const wsCandidates: string[] = [];
+      const wsPath = allowedWorkspacesMap[e.key];
+      if (wsPath) {
+        wsCandidates.push(wsPath);
+        const realWs = await realpath(wsPath).catch(() => wsPath);
+        if (realWs !== wsPath) wsCandidates.push(realWs);
+      }
+      if (typeof e.oldWorkspace === "string" && e.oldWorkspace !== "") wsCandidates.push(e.oldWorkspace);
+      if (wsCandidates.length > 0) {
+        const projs = new Set(wsCandidates.map((w) => claudeProject(w)).filter((p): p is string => p !== null));
+        if (projs.size === 0) claudeNullProject = true;
+        for (const proj of projs) {
+          for (const base of ["transcripts", "transcripts-old"]) {
+            const dirP = join(dataDir, base, "claude", proj);
+            out.add(join(dirP, `${e.id}.jsonl`));
+            out.add(join(dirP, `${e.id}.jsonl.zst`));
+            out.add(join(dirP, e.id));
+          }
+        }
+      }
+    } else if (e.runtime === "agy") {
+      out.add(join(dataDir, "transcripts", "agy", `${e.id}.jsonl`));
+      out.add(join(dataDir, "transcripts", "agy", `${e.id}.jsonl.zst`));
+      if (e.profile !== null && validSingleFilename(e.profile)) {
+        const kept = cliKeptOf(dataDir, e.profile, e.id);
+        for (const f of kept.files) out.add(f);
+        for (const d of kept.dirs) out.add(d);
+      }
+    } else if (e.runtime === "codex") {
+      out.add(join(dataDir, "transcripts", "codex", `${e.id}.jsonl`));
+      out.add(join(dataDir, "transcripts", "codex", `${e.id}.jsonl.zst`));
+      out.add(join(dataDir, "transcripts", "codex", e.id));
+      out.add(`codex-id:${e.id}`);
+    } else if (e.runtime === "grok") {
+      out.add(join(dataDir, "transcripts", "grok", `${e.id}.jsonl`));
+      out.add(join(dataDir, "transcripts", "grok", `${e.id}.jsonl.zst`));
+      out.add(`grok-id:${e.id}`);
+    } else if (e.runtime === "dsh") {
+      out.add(join(dataDir, "transcripts", "dsh", `${e.id}.jsonl`));
+      out.add(join(dataDir, "transcripts", "dsh", `${e.id}.jsonl.zst`));
+      out.add(`dsh-id:${e.id}`);
+    } else {
+      out.add(join(dataDir, "transcripts", e.runtime, `${e.id}.jsonl`));
+      out.add(join(dataDir, "transcripts", e.runtime, `${e.id}.jsonl.zst`));
+      out.add(join(dataDir, "transcripts", e.runtime, `${e.id}.json`));
+      out.add(join(dataDir, "transcripts", e.runtime, e.id));
+    }
+  }
+  return { allowedTranscripts: [...out], claudeNullProject };
+}

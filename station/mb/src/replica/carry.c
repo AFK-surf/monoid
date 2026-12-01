@@ -3,6 +3,11 @@
 // times set as Node's utimesSync sets them, how many names a file has (lstat's nlink), a hard link that says why it
 // could not be made, and whether what did not open was refused (EACCES, EPERM) rather than gone. Each path is UTF-8,
 // ended by a NUL.
+#ifdef __linux__
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +44,12 @@ static HANDLE opened(const char *path, DWORD access) {
 #include <time.h>
 #include <unistd.h>
 #include <dirent.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1U << 0)
+#endif
+#endif
 #endif
 
 /// `path` opened for writing (made where it is not): appended to with `append`, else emptied first. Its descriptor, or
@@ -111,8 +122,10 @@ int sfc_write(int fd, moonbit_bytes_t data) {
 
 int sfc_close(int fd) {
 #ifdef _WIN32
+  _commit(fd);
   return _close(fd);
 #else
+  (void)fsync(fd);
   return close(fd);
 #endif
 }
@@ -200,8 +213,27 @@ int sfc_publish_excl(moonbit_bytes_t from, moonbit_bytes_t to) {
   if (ok) return 0;
   return (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? 1 : -1;
 #else
-  if (link((const char *)from, (const char *)to) == 0) {
-    unlink((const char *)from);
+  const char *f = (const char *)from;
+  const char *t = (const char *)to;
+#if defined(__linux__) && defined(SYS_renameat2)
+  if (syscall(SYS_renameat2, AT_FDCWD, f, AT_FDCWD, t, RENAME_NOREPLACE) == 0) return 0;
+  if (errno == EEXIST) return 1;
+  if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+      && errno != EOPNOTSUPP
+#endif
+  ) return -1;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+  if (renamex_np(f, t, RENAME_EXCL) == 0) return 0;
+  if (errno == EEXIST) return 1;
+  if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+      && errno != EOPNOTSUPP
+#endif
+  ) return -1;
+#endif
+  if (link(f, t) == 0) {
+    unlink(f);
     return 0;
   }
   return errno == EEXIST ? 1 : -1;

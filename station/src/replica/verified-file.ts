@@ -1,13 +1,16 @@
-// Single-fd streaming verified file reader shared by FolderPlace, S3Place, and PeerPlace:
+// Single-fd verified file reader shared by FolderPlace, S3Place, and PeerPlace:
 // opens ONCE with O_RDONLY | O_NOFOLLOW | O_NONBLOCK, verifies regular file via fstat,
-// streams chunks in bounded PIECE increments while computing SHA-256, and throws
-// FileDigestMismatchError at EOF if the digest mismatches — zero temp-file copies,
-// zero whole-file memory buffering, zero TOCTOU, zero symlink/FIFO following.
-import { createHash } from "node:crypto";
+// snapshots into an immutable buffer (<= 16 MiB) or private 0600 unlinked temp fd (> 16 MiB)
+// while computing SHA-256, rejects before yielding 1 byte on mismatch, and streams strictly
+// from the verified immutable snapshot so in-place source mutations can never leak unverified bytes.
+import { createHash, randomBytes } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
+import { open, unlink, type FileHandle } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const PIECE = 1 << 20;
+const SMALL_LIMIT = 16 << 20;
 
 export class FileDigestMismatchError extends Error {
   readonly path: string;
@@ -37,51 +40,117 @@ export type VerifiedFile = {
   close(): Promise<void>;
 };
 
-export async function openVerifiedFile(path: string, expectedHash: string): Promise<VerifiedFile> {
+export async function openVerifiedFile(path: string, expectedHash: string, smallLimit = SMALL_LIMIT): Promise<VerifiedFile> {
   const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   const src: FileHandle = await open(path, flags);
+  let snapFd: FileHandle | null = null;
+  let snapPath: string | null = null;
+  let memBuf: Buffer | null = null;
+
+  const cleanupSnap = async () => {
+    const fd = snapFd;
+    snapFd = null;
+    if (fd !== null) await fd.close().catch(() => {});
+    const sp = snapPath;
+    snapPath = null;
+    if (sp !== null) await unlink(sp).catch(() => {});
+  };
+
   try {
     const st = await src.stat();
     if (!st.isFile()) throw new Error(`refusing to send non-regular file: ${path}`);
-    // Pre-verify SHA-256 on the opened O_NOFOLLOW fd BEFORE delivering a single byte to any peer/S3.
-    const pre = createHash("sha256");
-    for (let pos = 0; ; ) {
-      const piece = Buffer.allocUnsafe(PIECE);
-      const { bytesRead } = await src.read(piece, 0, PIECE, pos);
-      if (bytesRead === 0) break;
-      pre.update(piece.subarray(0, bytesRead));
-      pos += bytesRead;
+    const h = createHash("sha256");
+    if (st.size <= smallLimit) {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      for (let pos = 0; ; ) {
+        const piece = Buffer.allocUnsafe(PIECE);
+        const { bytesRead } = await src.read(piece, 0, PIECE, pos);
+        if (bytesRead === 0) break;
+        const slice = piece.subarray(0, bytesRead);
+        h.update(slice);
+        total += bytesRead;
+        if (total > smallLimit) {
+          // File grew past smallLimit mid-read: spill accumulated chunks to private unlinked temp fd.
+          const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
+          snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
+          if (process.platform !== "win32") await unlink(tmp).catch(() => {});
+          else snapPath = tmp;
+          let wpos = 0;
+          for (const prev of chunks) {
+            await snapFd.write(prev, 0, prev.length, wpos);
+            wpos += prev.length;
+          }
+          chunks.length = 0;
+          await snapFd.write(slice, 0, slice.length, wpos);
+          wpos += slice.length;
+          pos += bytesRead;
+          for (;;) {
+            const p2 = Buffer.allocUnsafe(PIECE);
+            const r2 = await src.read(p2, 0, PIECE, pos);
+            if (r2.bytesRead === 0) break;
+            const s2 = p2.subarray(0, r2.bytesRead);
+            h.update(s2);
+            await snapFd.write(s2, 0, s2.length, wpos);
+            wpos += r2.bytesRead;
+            pos += r2.bytesRead;
+          }
+          break;
+        }
+        chunks.push(slice);
+        pos += bytesRead;
+      }
+      if (snapFd === null) memBuf = Buffer.concat(chunks, total);
+    } else {
+      const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
+      snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
+      if (process.platform !== "win32") await unlink(tmp).catch(() => {});
+      else snapPath = tmp;
+      for (let pos = 0; ; ) {
+        const piece = Buffer.allocUnsafe(PIECE);
+        const { bytesRead } = await src.read(piece, 0, PIECE, pos);
+        if (bytesRead === 0) break;
+        const slice = piece.subarray(0, bytesRead);
+        h.update(slice);
+        await snapFd.write(slice, 0, slice.length, pos);
+        pos += bytesRead;
+      }
     }
-    const actualPre = pre.digest("hex");
-    if (actualPre !== expectedHash) throw new FileDigestMismatchError(path, expectedHash, actualPre);
+    const actual = h.digest("hex");
+    if (actual !== expectedHash) throw new FileDigestMismatchError(path, expectedHash, actual);
   } catch (e) {
-    await src.close().catch(() => {});
+    await cleanupSnap();
     throw e;
+  } finally {
+    await src.close().catch(() => {});
   }
 
   let closed = false;
   const closeOnce = async () => {
     if (closed) return;
     closed = true;
-    await src.close().catch(() => {});
+    memBuf = null;
+    await cleanupSnap();
   };
 
   return {
     async *stream() {
-      const h = createHash("sha256");
       try {
-        // Stream from offset 0 on the same fd and re-verify SHA-256 at EOF against concurrent mutation.
-        for (let pos = 0; ; ) {
-          const piece = Buffer.allocUnsafe(PIECE);
-          const { bytesRead } = await src.read(piece, 0, PIECE, pos);
-          if (bytesRead === 0) break;
-          const slice = piece.subarray(0, bytesRead);
-          h.update(slice);
-          pos += bytesRead;
-          yield slice;
+        if (memBuf !== null) {
+          const buf = memBuf;
+          for (let off = 0; off < buf.length; off += PIECE) {
+            yield buf.subarray(off, Math.min(off + PIECE, buf.length));
+          }
+        } else if (snapFd !== null) {
+          const fd = snapFd;
+          for (let pos = 0; ; ) {
+            const piece = Buffer.allocUnsafe(PIECE);
+            const { bytesRead } = await fd.read(piece, 0, PIECE, pos);
+            if (bytesRead === 0) break;
+            yield piece.subarray(0, bytesRead);
+            pos += bytesRead;
+          }
         }
-        const actual = h.digest("hex");
-        if (actual !== expectedHash) throw new FileDigestMismatchError(path, expectedHash, actual);
       } finally {
         await closeOnce();
       }

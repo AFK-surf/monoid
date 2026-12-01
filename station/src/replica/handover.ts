@@ -39,7 +39,7 @@ import { usageNow } from "../read/usage.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
 import { STILLFAIL_SURFACE, comingWs, handedWs } from "../store/rows.ts";
-import { type CarriedJob, type CarryIndex, type Gathered, carriedPlace, cliKept, cliKeptOf, listFile, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
+import { type CarriedJob, type CarryIndex, type Gathered, carriedPlace, cliKept, cliKeptOf, deriveAllowedTranscripts, listFile, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
 import { sessionRoomDirOf } from "../sessions/internal.ts";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH, STATION, WORKSPACE } from "./format.ts";
@@ -1872,56 +1872,9 @@ export class Handover {
         addEntry(rs.key, rs.runtime, rs.id, rs.profile);
       }
     }
-    const out = new Set<string>();
-    let claudeNullProject = false;
-    for (const e of entries) {
-      if (e.runtime === "claude") {
-        const wsPath = allowedWorkspacesMap[e.key];
-        if (wsPath) {
-          const realWs = await realOfSoon(wsPath);
-          const projs = new Set([claudeProject(wsPath), claudeProject(realWs)].filter((p): p is string => p !== null));
-          if (projs.size === 0) {
-            claudeNullProject = true;
-          }
-          for (const proj of projs) {
-            for (const base of ["transcripts", "transcripts-old"]) {
-              const dirP = join(this.#d.data, base, "claude", proj);
-              out.add(join(dirP, `${e.id}.jsonl`));
-              out.add(join(dirP, `${e.id}.jsonl.zst`));
-              out.add(join(dirP, e.id));
-            }
-          }
-        }
-      } else if (e.runtime === "agy") {
-        out.add(join(this.#d.data, "transcripts", "agy", `${e.id}.jsonl`));
-        out.add(join(this.#d.data, "transcripts", "agy", `${e.id}.jsonl.zst`));
-        if (e.profile !== null && validSingleFilename(e.profile)) {
-          const kept = cliKeptOf(this.#d.data, e.profile, e.id);
-          for (const f of kept.files) out.add(f);
-          for (const d of kept.dirs) out.add(d);
-        }
-      } else if (e.runtime === "codex") {
-        out.add(join(this.#d.data, "transcripts", "codex", `${e.id}.jsonl`));
-        out.add(join(this.#d.data, "transcripts", "codex", `${e.id}.jsonl.zst`));
-        out.add(join(this.#d.data, "transcripts", "codex", e.id));
-        out.add(`codex-id:${e.id}`);
-      } else if (e.runtime === "grok") {
-        out.add(join(this.#d.data, "transcripts", "grok", `${e.id}.jsonl`));
-        out.add(join(this.#d.data, "transcripts", "grok", `${e.id}.jsonl.zst`));
-        out.add(`grok-id:${e.id}`);
-      } else if (e.runtime === "dsh") {
-        out.add(join(this.#d.data, "transcripts", "dsh", `${e.id}.jsonl`));
-        out.add(join(this.#d.data, "transcripts", "dsh", `${e.id}.jsonl.zst`));
-        out.add(`dsh-id:${e.id}`);
-      } else {
-        out.add(join(this.#d.data, "transcripts", e.runtime, `${e.id}.jsonl`));
-        out.add(join(this.#d.data, "transcripts", e.runtime, `${e.id}.jsonl.zst`));
-        out.add(join(this.#d.data, "transcripts", e.runtime, `${e.id}.json`));
-        out.add(join(this.#d.data, "transcripts", e.runtime, e.id));
-      }
-    }
+    const { allowedTranscripts, claudeNullProject } = await deriveAllowedTranscripts(this.#d.data, entries, allowedWorkspacesMap);
     return {
-      allowedTranscripts: [...out],
+      allowedTranscripts,
       skipUnallowedTranscripts: i.hasRuntimeSessions !== true || claudeNullProject,
     };
   }
@@ -2411,17 +2364,31 @@ export class Handover {
     const list = join(aside, "list.txt");
     const had = await readFile(list, "utf8").catch(() => "");
     const made = await readFile(inMade(this.#d.data, i.id), "utf8").catch(() => "");
-    const hasPath = (raw: string) =>
-      raw.split("\n").some((l) => {
-        if (l === "") return false;
-        try {
-          const v = JSON.parse(l);
-          return v !== null && typeof v === "object" && v.path === path;
-        } catch {
-          return false;
+    const hasMade = made.split("\n").some((l) => {
+      if (l === "") return false;
+      try {
+        const v = JSON.parse(l);
+        return v !== null && typeof v === "object" && v.path === path;
+      } catch {
+        return false;
+      }
+    });
+    // An aside/list.txt entry only counts as already moved aside if `aside/<name>` actually exists on disk
+    // (if a prior run crashed after writing the intent log and before rename, `path` is still the original).
+    let hasStagedAside = false;
+    for (const l of had.split("\n")) {
+      if (l === "") continue;
+      try {
+        const v = JSON.parse(l);
+        if (v !== null && typeof v === "object" && v.path === path && typeof v.name === "string" && validSingleFilename(v.name)) {
+          if (await lstat(join(aside, v.name)).then(() => true, () => false)) {
+            hasStagedAside = true;
+            break;
+          }
         }
-      });
-    if (hasPath(had) || hasPath(made)) {
+      } catch {}
+    }
+    if (hasMade || hasStagedAside) {
       await rm(path, { force: true });
       return true;
     }
@@ -2595,7 +2562,7 @@ export class Handover {
       p !== null && typeof p === "object" && typeof p.dir === "string" && typeof p.repo === "string" ? (p as MadeGit) : null,
     )) {
       const was = gits.get(m.dir);
-      gits.set(m.dir, { ...m, branch: m.branch ?? was?.branch ?? null, ref: m.ref ?? was?.ref ?? null });
+      gits.set(m.dir, { ...m, branch: m.branch ?? was?.branch ?? null, ref: m.ref ?? was?.ref ?? null, beside: m.beside ?? was?.beside ?? null });
     }
     await this.#work.drop?.(i.id);
     // What git made for it: each worktree's own `.git` taken out and its registration with it, the
@@ -2606,14 +2573,16 @@ export class Handover {
       if (this.#d.git === undefined || !carriedPlace(this.#d.data, join(m.dir, ".git"))) continue;
       let gitFailed = false;
       try {
-        for (const at of [join(m.dir, ".git"), join(`${m.dir}.git-carrying`, ".git")]) {
+        const safeBeside = typeof m.beside === "string" && m.beside !== "" && carriedPlace(this.#d.data, m.beside) ? m.beside : null;
+        const gitTargets = safeBeside !== null ? [join(m.dir, ".git"), join(safeBeside, ".git")] : [join(m.dir, ".git")];
+        for (const at of gitTargets) {
           const atText = await readRollbackLog(at);
           const named = /^gitdir: (.+)$/m.exec(atText)?.[1]?.trim();
           const ours = named === undefined ? false : (await realpath(dirname(named)).catch(() => "")) === (await realpath(join(m.repo, ".git", "worktrees")).catch(() => null));
           if (ours) await rm(named!, { recursive: true, force: true });
           await rm(at, { force: true });
         }
-        await rm(`${m.dir}.git-carrying`, { recursive: true, force: true });
+        if (safeBeside !== null) await rm(safeBeside, { recursive: true, force: true });
         if (m.branch !== null) {
           await this.#d.git(m.repo, ["branch", "-D", m.branch]).catch((e) => {
             if (!/not found/i.test((e as Error).message)) throw e;

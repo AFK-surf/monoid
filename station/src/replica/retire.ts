@@ -40,8 +40,9 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
-import { DatabaseSync } from "node:sqlite";
+import { zstdDecompressSync } from "node:zlib";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import type { Store } from "../store/store.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { stopBytes } from "../mesh/files.ts";
@@ -50,7 +51,8 @@ import { clonesAt } from "../ops/clone.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { knownOf, localOf } from "../connects/remote.ts";
-import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, carriedPlace, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
+import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, type RuntimeTranscriptEntry, carriedPlace, deriveAllowedTranscripts, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
+import { keptDir } from "./copies.ts";
 import { sessionRoomDirOf } from "../sessions/internal.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { GEN, HASH, STATION, WORKSPACE } from "./format.ts";
@@ -158,6 +160,7 @@ type DropOwed = { to: string; workspace: string; keep?: boolean };
 
 export type RetireDeps = {
   data: string;
+  store?: Store;
   here: () => string | null;
   home: () => string | null;
   /// The stations of `ws` with their names (null while not current).
@@ -1509,7 +1512,11 @@ export class Retire {
     const indexPath = await safeSingleFileIn(files, t.carry, true);
     if (indexPath === null) throw new Error(`missing or unsafe retire carry index: ${t.carry}`);
     const index = JSON.parse(await readFile(indexPath, "utf8")) as CarryIndex;
-    const { allowedRoomsMap, allowedWorkspacesMap, newSessions, allowedTranscripts } = await planRetireCarry(this.#d.data, index, files);
+    const copyGenDir = join(keptDir(this.#d.data), t.workspace, t.origin, t.gen);
+    const { allowedRoomsMap, allowedWorkspacesMap, newSessions, allowedTranscripts, skipUnallowedTranscripts } = await planRetireCarry(this.#d.data, index, {
+      store: this.#d.store,
+      copyGenDir,
+    });
     if (t.step === "placing") {
       // (the rooms put here that were not: what a cancel takes away again — derived strictly from allowedRoomsMap)
       if (t.rooms === null) {
@@ -1533,7 +1540,7 @@ export class Retire {
           allowedRooms: allowedRoomsMap,
           allowedWorkspaces: allowedWorkspacesMap,
           allowedTranscripts,
-          skipUnallowedTranscripts: true,
+          skipUnallowedTranscripts,
         });
       } finally {
         if (tmpIndex !== null) await rm(tmpIndex, { force: true }).catch(() => {});
@@ -1791,7 +1798,7 @@ export class Retire {
 /// repository moved before it by the repos module (move/repos.ts), and only adds its worktree.
 /// A linked worktree `rebuildGits` made: its directory, its repository, the branch and the ref it made there (none: there
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
-export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null };
+export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null; beside?: string | null };
 
 export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number }> {
   let made = 0;
@@ -1882,7 +1889,7 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
         // git's to take over)
         await git(repo, ["worktree", "add", "-f", "-f", "-q", "--no-checkout", "--detach", beside, g.head]);
         // (said before it is in place, so that one cut between the two is taken out too)
-        await opts.made?.({ dir, repo, branch: null, ref: refBefore ? null : ref });
+        await opts.made?.({ dir, repo, branch: null, ref: refBefore ? null : ref, beside });
         await rename(join(beside, ".git"), join(dir, ".git"));
       } finally {
         await rm(beside, { recursive: true, force: true }).catch(() => {});
@@ -1893,7 +1900,7 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
         const at = await git(repo, ["rev-parse", "-q", "--verify", `refs/heads/${g.branch}`]).catch(() => null);
         // (a branch of that name here already is another's: the checkout stays at its commit, detached)
         if (at === null) {
-          await opts.made?.({ dir, repo, branch: g.branch, ref: refBefore ? null : ref });
+          await opts.made?.({ dir, repo, branch: g.branch, ref: refBefore ? null : ref, beside });
           await git(dir, ["checkout", "-q", "-b", g.branch]);
         }
       }
@@ -1923,49 +1930,40 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
 
 /**
  * Derive receiver-authoritative carry rooms, workspaces, new session list, and transcript allowlist
- * for a retire handover, excluding any session/room/runtime_session_id already owned locally.
+ * for a retire handover:
+ * - Excludes active local sessions/rooms/runtime_session_ids via Store (never excluding sessions handed over away from this station).
+ * - Compares room paths case-insensitively on macOS/Windows.
+ * - Derives `allowedTranscripts` authoritatively from verified incoming replica copy rows `(runtime, profile, id)`
+ *   (reusing handover's `deriveAllowedTranscripts`), never trusting raw paths from the incoming carry list.
  */
 export async function planRetireCarry(
   dataDir: string,
   index: CarryIndex,
-  files: string,
+  opts: { store?: Pick<Store, "activeLocalSessions">; copyGenDir?: string; caseInsensitive?: boolean } = {},
 ): Promise<{
   allowedRoomsMap: Record<string, string>;
   allowedWorkspacesMap: Record<string, string>;
   newSessions: CarriedSession[];
   allowedTranscripts: string[];
+  skipUnallowedTranscripts: boolean;
 }> {
+  const ci = opts.caseInsensitive ?? (process.platform === "darwin" || process.platform === "win32");
+  const normRoom = (p: string) => (ci ? resolve(p).toLowerCase() : resolve(p));
   const existingKeys = new Set<string>();
   const existingRooms = new Set<string>();
   const existingRuntimeIds = new Set<string>();
-  const localDb = join(dataDir, "stillfail.db");
-  if (await there(localDb)) {
-    const db = new DatabaseSync(localDb, { readOnly: true, timeout: 30_000 });
-    try {
-      for (const r of db.prepare("SELECT key, workspace, runtime_session_id FROM sessions").all() as {
-        key?: string;
-        workspace?: string;
-        runtime_session_id?: string | null;
-      }[]) {
-        if (typeof r.key === "string" && r.key !== "") {
-          existingKeys.add(r.key);
-          const dr = sessionRoomDirOf(dataDir, r.key);
-          if (dr !== null) existingRooms.add(resolve(dr));
-        }
-        if (typeof r.workspace === "string" && r.workspace !== "") {
-          const wr = sessionRoomOfPath(dataDir, r.workspace);
-          if (wr !== null) existingRooms.add(resolve(wr));
-        }
-        if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") existingRuntimeIds.add(r.runtime_session_id.toLowerCase());
-      }
-      const hasRs = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_sessions'").get();
-      if (hasRs !== undefined) {
-        for (const r of db.prepare("SELECT id FROM runtime_sessions WHERE id IS NOT NULL AND id <> ''").all() as { id?: string }[]) {
-          if (typeof r.id === "string" && r.id !== "") existingRuntimeIds.add(r.id.toLowerCase());
-        }
-      }
-    } finally {
-      db.close();
+  for (const s of opts.store?.activeLocalSessions() ?? []) {
+    if (s.key !== "") {
+      existingKeys.add(s.key);
+      const dr = sessionRoomDirOf(dataDir, s.key);
+      if (dr !== null) existingRooms.add(normRoom(dr));
+    }
+    if (s.workspace !== "") {
+      const wr = sessionRoomOfPath(dataDir, s.workspace);
+      if (wr !== null) existingRooms.add(normRoom(wr));
+    }
+    for (const rid of s.runtimeIds) {
+      if (rid !== "") existingRuntimeIds.add(rid.toLowerCase());
     }
   }
   const allowedRoomsMap: Record<string, string> = {};
@@ -1983,7 +1981,7 @@ export async function planRetireCarry(
       if (wsRoom === null || resolve(wsRoom) !== movedRoom) {
         throw new Error(`unsafe retire session room outside sessions/: ${s.room}`);
       }
-      if ((derived !== null && resolve(derived) === movedRoom) || basename(movedRoom) === s.key) {
+      if ((derived !== null && normRoom(derived) === normRoom(movedRoom)) || basename(movedRoom) === s.key) {
         authRoom = movedRoom;
       } else {
         throw new Error(`unsafe retire session room outside authorized key room: ${s.key}`);
@@ -1992,38 +1990,81 @@ export async function planRetireCarry(
     if (authRoom === null) {
       throw new Error(`cannot derive authorized room for retire session key: ${s.key}`);
     }
-    if (existingKeys.has(s.key) || existingRooms.has(resolve(authRoom))) continue;
+    if (existingKeys.has(s.key) || existingRooms.has(normRoom(authRoom))) continue;
     allowedRoomsMap[s.key] = authRoom;
     allowedWorkspacesMap[s.key] = join(authRoom, "workspace");
     newSessions.push(s);
   }
-  const transcriptOwnsExistingId = (dest: string): boolean => {
-    if (existingRuntimeIds.size === 0) return false;
-    const rel = resolve(dest).slice(resolve(dataDir).length + 1).split(sep);
-    const base = rel[rel.length - 1] ?? "";
-    const stem = base.replace(/\.(jsonl\.zst|jsonl|json|pbtxt|pb|db-wal|db-shm|db)$/i, "");
-    if (existingRuntimeIds.has(stem.toLowerCase())) return true;
-    const codexMatch = /^rollout-(?:\d{4}-\d{2}-\d{2}(?:T\d{2}-\d{2}-\d{2})?-)?(.+)$/i.exec(stem);
-    if (codexMatch && existingRuntimeIds.has(codexMatch[1]!.toLowerCase())) return true;
-    for (const seg of rel) {
-      if (existingRuntimeIds.has(seg.toLowerCase())) return true;
-    }
-    return false;
+  // Authoritatively derive allowedTranscripts from the incoming replica copy's verified batches
+  // (never from the untrusted carry list files).
+  const entries: RuntimeTranscriptEntry[] = [];
+  const seen = new Set<string>();
+  const addEntry = (key: string, runtime: string, id: string, profile: string | null, oldWorkspace: string | null) => {
+    if (allowedRoomsMap[key] === undefined || !validSingleFilename(runtime) || !validSingleFilename(id)) return;
+    if (existingRuntimeIds.has(id.toLowerCase())) return;
+    const tag = `${key}\0${runtime}\0${id}\0${profile ?? ""}\0${oldWorkspace ?? ""}`;
+    if (seen.has(tag)) return;
+    seen.add(tag);
+    entries.push({ key, runtime, id, profile, oldWorkspace });
   };
-  const allowedTranscripts: string[] = [];
-  for (const s of newSessions) {
-    const lp = await safeSingleFileIn(files, s.list);
-    if (lp === null) continue;
-    for (const line of (await readFile(lp, "utf8").catch(() => "")).split("\n")) {
-      if (line === "") continue;
+  let hasCopyHead = false;
+  if (opts.copyGenDir) {
+    const headRaw = await readFile(join(opts.copyGenDir, "head.json"), "utf8").catch(() => null);
+    if (headRaw !== null) {
       try {
-        const rec = JSON.parse(line) as { path?: unknown };
-        if (typeof rec.path !== "string") continue;
-        const dest = moved(rec.path, index.dataDir, dataDir);
-        if (!carriedPlace(dataDir, dest) || sessionRoomOfPath(dataDir, dest) !== null) continue;
-        if (!transcriptOwnsExistingId(dest)) allowedTranscripts.push(dest);
+        const head = JSON.parse(headRaw) as { batches?: unknown };
+        const batches = Array.isArray(head?.batches) ? head.batches.filter((b): b is string => typeof b === "string" && validSingleFilename(b)) : [];
+        hasCopyHead = true;
+        const sessionMeta = new Map<string, { runtime: string; profile: string | null; oldWorkspace: string | null }>();
+        const pendingRs: { key: string; runtime: string | null; id: string; profile: string | null }[] = [];
+        for (const b of batches) {
+          const bp = await safeSingleFileIn(join(opts.copyGenDir, "log"), b);
+          if (bp === null) continue;
+          const text = zstdDecompressSync(await readFile(bp)).toString("utf8");
+          for (const line of text.split("\n")) {
+            if (line === "") continue;
+            let rec: { r?: unknown; row?: Record<string, unknown> };
+            try {
+              rec = JSON.parse(line);
+            } catch {
+              continue;
+            }
+            const row = rec?.row;
+            if (!row || typeof row !== "object") continue;
+            if (rec.r === "sessions") {
+              const key = typeof row.key === "string" ? row.key : "";
+              const runtime = typeof row.runtime === "string" ? row.runtime : "";
+              const profile = typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+              const oldWs = typeof row.workspace === "string" && row.workspace !== "" ? row.workspace : null;
+              if (key !== "" && runtime !== "") {
+                sessionMeta.set(key, { runtime, profile, oldWorkspace: oldWs });
+                if (typeof row.runtime_session_id === "string" && row.runtime_session_id !== "") {
+                  addEntry(key, runtime, row.runtime_session_id, profile, oldWs);
+                }
+              }
+            } else if (rec.r === "runtime_sessions") {
+              const key = typeof row.session_key === "string" ? row.session_key : "";
+              const id = typeof row.id === "string" ? row.id : "";
+              const runtime = typeof row.runtime === "string" && row.runtime !== "" ? row.runtime : null;
+              const profile = typeof row.profile === "string" && row.profile !== "" ? row.profile : null;
+              if (key !== "" && id !== "") pendingRs.push({ key, runtime, id, profile });
+            }
+          }
+        }
+        for (const rs of pendingRs) {
+          const sm = sessionMeta.get(rs.key);
+          const runtime = rs.runtime ?? sm?.runtime ?? "";
+          if (runtime !== "") addEntry(rs.key, runtime, rs.id, rs.profile ?? sm?.profile ?? null, sm?.oldWorkspace ?? null);
+        }
       } catch {}
     }
   }
-  return { allowedRoomsMap, allowedWorkspacesMap, newSessions, allowedTranscripts };
+  const { allowedTranscripts, claudeNullProject } = await deriveAllowedTranscripts(dataDir, entries, allowedWorkspacesMap);
+  return {
+    allowedRoomsMap,
+    allowedWorkspacesMap,
+    newSessions,
+    allowedTranscripts,
+    skipUnallowedTranscripts: !hasCopyHead || claudeNullProject,
+  };
 }

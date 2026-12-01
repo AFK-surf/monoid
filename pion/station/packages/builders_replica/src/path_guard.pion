@@ -665,7 +665,17 @@ fn validate_carry_dest(
           match files.under_of(sr, safe_path) {
             Some(srel) => {
               let sparts = files.segments(srel)
-              if (sparts.length() == 1 && sparts[0] == "uploads") || (sparts.length() == 2 && sparts[0] == "workspace" && sparts[1] == "uploads") {
+              let norm_seg = fn(s : String) -> String {
+                let low = str_to_ascii_lower(s)
+                let b = low.to_bytes()
+                let mut end = b.length()
+                while end > 0 {
+                  let c = b[end - 1].to_int() & 0xFF
+                  if c == 46 || c == 32 { end = end - 1 } else { break }
+                }
+                str_slice(low, 0, end)
+              }
+              if (sparts.length() == 1 && norm_seg(sparts[0]) == "uploads") || (sparts.length() == 2 && norm_seg(sparts[0]) == "workspace" && norm_seg(sparts[1]) == "uploads") {
                 return Err("unsafe carry symlink at uploads mount: " + safe_path)
               }
             }
@@ -777,34 +787,54 @@ fn load_carry_logs(
   placed : Option[String],
 ) -> Result[(Map[String, Bool], Map[String, String]), String] {
   let ours : Map[String, Bool] = Map::new()
-  let aside_list = match aside {
-    Some(a) => Some(files.join([a, "list.txt"]))
-    None => None
-  }
-  let ours_paths = [made, aside_list]
-  for i in 0..<ours_paths.length() {
-    match ours_paths[i] {
-      Some(p) => {
-        if files.exists(p) {
-          match files.each_line(p, fn(line : String) -> Result[Unit, String] {
-            match js_json::parse(line) {
-              Ok(v) => {
-                match text_of(jval_get(v, "path")) {
-                  Some(lp) => ours.set(lp, true)
-                  None => ()
-                }
+  match made {
+    Some(p) => {
+      if files.exists(p) {
+        match files.each_line(p, fn(line : String) -> Result[Unit, String] {
+          match js_json::parse(line) {
+            Ok(v) => {
+              match text_of(jval_get(v, "path")) {
+                Some(lp) => ours.set(lp, true)
+                None => ()
               }
-              Err(_) => ()
             }
-            Ok(())
-          }) {
-            Ok(()) => ()
-            Err(e) => return Err(e)
+            Err(_) => ()
           }
+          Ok(())
+        }) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
         }
       }
-      None => ()
     }
+    None => ()
+  }
+  match aside {
+    Some(a) => {
+      let ap = files.join([a, "list.txt"])
+      if files.exists(ap) {
+        match files.each_line(ap, fn(line : String) -> Result[Unit, String] {
+          match js_json::parse(line) {
+            Ok(v) => {
+              match (text_of(jval_get(v, "path")), text_of(jval_get(v, "name"))) {
+                (Some(lp), Some(nm)) => {
+                  if valid_single_filename(nm) && files.lstat(files.join([a, nm])) is Some(_) {
+                    ours.set(lp, true)
+                  }
+                }
+                _ => ()
+              }
+            }
+            Err(_) => ()
+          }
+          Ok(())
+        }) {
+          Ok(()) => ()
+          Err(e) => return Err(e)
+        }
+      }
+    }
+    None => ()
   }
   let known : Map[String, String] = Map::new()
   match placed {

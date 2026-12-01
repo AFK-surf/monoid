@@ -9,9 +9,11 @@ import { withBytes } from "../src/mesh/bus.ts";
 import { openVerifiedFile } from "../src/replica/verified-file.ts";
 import { FolderPlace } from "../src/replica/places.ts";
 import { Copies } from "../src/replica/copies.ts";
+import { placeSoon } from "../src/replica/carry.ts";
 import { rebuildGits, planRetireCarry } from "../src/replica/retire.ts";
 import { Handover } from "../src/replica/handover.ts";
 import { Store } from "../src/store/store.ts";
+import { handedWs } from "../src/store/rows.ts";
 
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
@@ -29,25 +31,37 @@ const HOME = "ws-home";
 const ORIGIN = "a".repeat(64);
 const NOW = 1_760_000_000_000;
 
-describe("Node replica hardening (Astra P1-1..P1-7 + P2-3)", () => {
-  test("Astra P1-2: openVerifiedFile yields 0 bytes to peer on SHA-256 mismatch", async () => {
+function writeReplicaCopyGen(copyGenDir: string, oldData: string, records: unknown[]) {
+  mkdirSync(join(copyGenDir, "log"), { recursive: true });
+  const batch = [JSON.stringify({ v: 1, gen: "g1", from: 1, to: 1, made: NOW }), ...records.map((r) => JSON.stringify(r))].join("\n") + "\n";
+  const zst = zstdCompressSync(Buffer.from(batch));
+  const bName = `0000000001-0000000001-${sha256(zst).slice(0, 8)}.ndjson.zst`;
+  writeFileSync(join(copyGenDir, "log", bName), zst);
+  writeFileSync(join(copyGenDir, "head.json"), JSON.stringify({ v: 1, origin: ORIGIN, workspace: HOME, gen: "g1", to: 1, dataDir: oldData, batches: [bName], files: {}, runs: [] }));
+}
+
+describe("Node replica hardening (Opus + Astra R1/R2)", () => {
+  test("Astra P1-2: openVerifiedFile yields 0 bytes on mismatch and streams immutable snapshot on in-place mutation", async () => {
     const dir = tempDir("vf-p12-");
     const file = join(dir, "blob.bin");
     writeFileSync(file, "SENSITIVE-TAMPERED-PAYLOAD");
-    const wrongHash = sha256("EXPECTED-DIFFERENT");
-    await assert.rejects(() => openVerifiedFile(file, wrongHash), /mismatch/i);
+    await assert.rejects(() => openVerifiedFile(file, sha256("EXPECTED-DIFFERENT")), /mismatch/i);
 
-    // Valid hash streams full bytes from offset 0
-    const good = Buffer.from("VERIFIED-OK-DATA");
-    writeFileSync(file, good);
-    const vf = await openVerifiedFile(file, sha256(good));
-    const chunks: Buffer[] = [];
-    try {
-      for await (const c of vf.stream()) chunks.push(Buffer.from(c));
-    } finally {
-      await vf.close();
+    // Test both small (memory buffer) and large (private unlinked 0600 temp fd) snapshot paths under in-place mutation.
+    const good = Buffer.from("VERIFIED-IMMUTABLE-SNAPSHOT-DATA");
+    const goodH = sha256(good);
+    for (const smallLimit of [1024 * 1024, 8]) {
+      writeFileSync(file, good);
+      const vf = await openVerifiedFile(file, goodH, smallLimit);
+      writeFileSync(file, "IN-PLACE-MUTATED-ATTACKER-BYTES!");
+      const chunks: Buffer[] = [];
+      try {
+        for await (const c of vf.stream()) chunks.push(Buffer.from(c));
+      } finally {
+        await vf.close();
+      }
+      assert.equal(Buffer.concat(chunks).toString("utf8"), good.toString("utf8"));
     }
-    assert.equal(Buffer.concat(chunks).toString("utf8"), good.toString("utf8"));
   });
 
   test("Astra P1-3: FolderPlace.putFileFrom rejects tampered CAS upload without publishing", async () => {
@@ -92,110 +106,156 @@ describe("Node replica hardening (Astra P1-1..P1-7 + P2-3)", () => {
     assert.equal(existsSync(join(d, "restore", "copy", "files", missingH)), false);
   });
 
-  test("Astra P1-6: rebuildGits uses mkdtemp inside room and never deletes adjacent <dir>.git-carrying", async () => {
-    const base = tempDir("git-p16-");
-    const dataDir = join(base, "data");
-    const fromDir = join(base, "from");
-    const room = join(dataDir, "sessions", "chat", "s1");
-    const ws = join(room, "workspace");
-    mkdirSync(ws, { recursive: true });
-    mkdirSync(fromDir, { recursive: true });
-    const repoDir = join(ws, "myrepo");
-    const bystander = `${repoDir}.git-carrying`;
-    mkdirSync(bystander, { recursive: true });
-    writeFileSync(join(bystander, "keep.txt"), "DO-NOT-DELETE");
-    const bHash = sha256("bundle-data");
-    writeFileSync(join(fromDir, bHash), "bundle-data");
-    const res = await rebuildGits(
-      dataDir, join(dataDir, "repos"),
-      { dataDir, gits: [{ dir: repoDir, remote: "https://example.com/r.git", head: "a".repeat(40), branch: null, bundle: bHash }] },
-      fromDir, async () => { throw new Error("git fail"); }, { allowedRooms: [room] },
-    );
-    assert.equal(res.failed, 1);
-    assert.equal(readFileSync(join(bystander, "keep.txt"), "utf8"), "DO-NOT-DELETE");
-  });
-
-  test("Astra P1-1: Retire excludes existing local sessions & case-insensitive runtime_session_id before carry.place", async () => {
+  test("Opus P1-B + Astra P1-1 + P1-6: planRetireCarry restores handed-over session, enforces case-insensitive rooms, and rejects snuck transcript via real place", async () => {
     const base = tempDir("ret-p11-");
     const dataDir = join(base, "data");
-    const copyDir = join(base, "copy");
-    const carryFrom = join(copyDir, "carry");
+    const carryFrom = join(base, "carry");
+    const copyGenDir = join(base, "copy-g1");
     mkdirSync(carryFrom, { recursive: true });
     mkdirSync(dataDir, { recursive: true });
 
-    // Local DB already owns session chat:existing with runtime_session_id "LocalSid"
     const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
-    const existingWs = join(dataDir, "sessions", "chat", "existing", "workspace");
-    mkdirSync(existingWs, { recursive: true });
-    writeFileSync(join(existingWs, "local.txt"), "LOCAL-KEEP");
-    store.insertSession({ key: "chat:existing", connect: "chat", runtime: "agy", profile: "p1", workspace: existingWs, token: "tok1", createdAt: NOW, lastActiveAt: NOW, ws: HOME });
-    store.setRuntimeSessionId("chat:existing", "LocalSid");
-    const existingTr = join(dataDir, "transcripts", "agy", "localsid.jsonl");
-    mkdirSync(dirname(existingTr), { recursive: true });
-    writeFileSync(existingTr, "LOCAL-TR-KEEP");
-    store.close();
+    try {
+      // Active local session `chat:existing` with runtime_session_id "LocalSid"
+      const existingWs = join(dataDir, "sessions", "chat", "existing", "workspace");
+      mkdirSync(existingWs, { recursive: true });
+      writeFileSync(join(existingWs, "local.txt"), "LOCAL-KEEP");
+      store.insertSession({ key: "chat:existing", connect: "chat", runtime: "agy", profile: "p1", workspace: existingWs, token: "tok1", createdAt: NOW, lastActiveAt: NOW, ws: HOME });
+      store.setRuntimeSessionId("chat:existing", "LocalSid");
 
-    // Incoming replica has both chat:existing (collision) and chat:fresh (new, claiming LOCALSID + freshsid)
-    const genDir = join(copyDir, "g1");
-    mkdirSync(genDir, { recursive: true });
-    const oldData = "/old/data";
-    const batch = [
-      JSON.stringify({ t: "sessions", r: { key: "chat:existing", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "existing", "workspace"), runtime_session_id: "LocalSid" } }),
-      JSON.stringify({ t: "sessions", r: { key: "chat:fresh", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), runtime_session_id: "freshsid" } }),
-      JSON.stringify({ t: "runtime_sessions", r: { session_key: "chat:fresh", runtime: "agy", id: "LOCALSID" } }),
-    ].join("\n") + "\n";
-    const bName = `0-${sha256(batch).slice(0, 12)}.jsonl.zst`;
-    writeFileSync(join(genDir, bName), zstdCompressSync(Buffer.from(batch)));
-    writeFileSync(join(genDir, "head.json"), JSON.stringify({ v: 1, origin: ORIGIN, workspace: HOME, gen: "g1", at: NOW, dataDir: oldData, batches: [bName], files: [] }));
+      // Session `chat:roundtrip` was handed over A -> B (`ws = handedWs(HOME)`): when B retires back to A, it MUST be restored!
+      const rtWs = join(dataDir, "sessions", "chat", "roundtrip", "workspace");
+      store.insertSession({ key: "chat:roundtrip", connect: "chat", runtime: "agy", profile: "p1", workspace: rtWs, token: "tok2", createdAt: NOW, lastActiveAt: NOW, ws: handedWs(HOME) });
+      store.setRuntimeSessionId("chat:roundtrip", "rtsid");
 
-    // Carry index contains both sessions; fresh tries to write both freshsid and localsid transcripts
-    const fPayload = "OVERWRITE";
-    const fH = sha256(fPayload);
-    writeFileSync(join(carryFrom, fH), fPayload);
-    const lEx = `${JSON.stringify({ path: join(oldData, "sessions", "chat", "existing", "workspace", "local.txt"), hash: fH, size: fPayload.length, mode: 0o644, mtimeMs: NOW })}\n`;
-    const lFr = [
-      { path: join(oldData, "sessions", "chat", "fresh", "workspace", "new.txt"), hash: fH, size: fPayload.length, mode: 0o644, mtimeMs: NOW },
-      { path: join(oldData, "transcripts", "agy", "localsid.jsonl"), hash: fH, size: fPayload.length, mode: 0o644, mtimeMs: NOW },
-      { path: join(oldData, "transcripts", "agy", "freshsid.jsonl"), hash: fH, size: fPayload.length, mode: 0o644, mtimeMs: NOW },
-    ].map((x) => JSON.stringify(x)).join("\n") + "\n";
-    const lExH = sha256(lEx), lFrH = sha256(lFr);
-    writeFileSync(join(carryFrom, lExH), lEx);
-    writeFileSync(join(carryFrom, lFrH), lFr);
-    const idx = {
-      v: 2, dataDir: oldData,
-      sessions: [
-        { key: "chat:existing", workspace: join(oldData, "sessions", "chat", "existing", "workspace"), room: join(oldData, "sessions", "chat", "existing"), list: lExH, files: 1, bytes: fPayload.length, at: lExH },
-        { key: "chat:fresh", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), room: join(oldData, "sessions", "chat", "fresh"), list: lFrH, files: 3, bytes: fPayload.length * 3, at: lFrH },
-      ],
-      gits: [], skipped: [], jobs: [], bundles: {}, files: 4, bytes: fPayload.length * 4,
-    };
-    const idxPath = join(carryFrom, "index.json");
-    writeFileSync(idxPath, JSON.stringify(idx));
+      const oldData = "/old/data";
+      writeReplicaCopyGen(copyGenDir, oldData, [
+        { r: "sessions", row: { key: "chat:existing", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "existing", "workspace"), runtime_session_id: "LocalSid" } },
+        { r: "sessions", row: { key: "chat:roundtrip", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "roundtrip", "workspace"), runtime_session_id: "rtsid" } },
+        { r: "sessions", row: { key: "chat:fresh", connect: "chat", runtime: "agy", profile: "p1", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), runtime_session_id: "freshsid" } },
+        { r: "runtime_sessions", row: { session_key: "chat:fresh", runtime: "agy", id: "LOCALSID" } },
+      ]);
 
-    const plan = await planRetireCarry(dataDir, idx as any, carryFrom);
-    assert.deepEqual(plan.newSessions.map((s) => s.key), ["chat:fresh"]);
-    assert.equal("chat:existing" in plan.allowedRoomsMap, false);
-    assert.ok(plan.allowedRoomsMap["chat:fresh"]);
-    assert.deepEqual(plan.allowedTranscripts, [join(dataDir, "transcripts", "agy", "freshsid.jsonl")]);
-    assert.equal(readFileSync(join(existingWs, "local.txt"), "utf8"), "LOCAL-KEEP");
-    assert.equal(readFileSync(existingTr, "utf8"), "LOCAL-TR-KEEP");
+      const payload = "RESTORED-DATA";
+      const fH = sha256(payload);
+      writeFileSync(join(carryFrom, fH), payload);
+      const writeList = (lines: unknown[]) => {
+        const txt = lines.map((x) => JSON.stringify(x)).join("\n") + "\n";
+        const h = sha256(txt);
+        writeFileSync(join(carryFrom, h), txt);
+        return h;
+      };
+      const lExH = writeList([{ path: join(oldData, "sessions", "chat", "existing", "workspace", "local.txt"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW }]);
+      const lRtH = writeList([
+        { path: join(oldData, "sessions", "chat", "roundtrip", "workspace", "back.txt"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW },
+        { path: join(oldData, "transcripts", "agy", "rtsid.jsonl"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW },
+      ]);
+      const lFrH = writeList([
+        { path: join(oldData, "sessions", "chat", "fresh", "workspace", "new.txt"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW },
+        { path: join(oldData, "transcripts", "agy", "freshsid.jsonl"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW },
+      ]);
+      const lSneakH = writeList([
+        { path: join(oldData, "transcripts", "agy", "unowned-sneak.jsonl"), hash: fH, size: payload.length, mode: 0o644, mtimeMs: NOW },
+      ]);
+
+      const mkIdx = (sessions: unknown[]) => ({ v: 2, dataDir: oldData, sessions, gits: [], skipped: [], jobs: [], bundles: {}, files: 1, bytes: payload.length });
+      const idx = mkIdx([
+        { key: "chat:existing", workspace: join(oldData, "sessions", "chat", "existing", "workspace"), room: join(oldData, "sessions", "chat", "existing"), list: lExH, files: 1, bytes: payload.length, at: lExH },
+        // Astra P1-6: case-variant room collision on macOS/Windows
+        { key: "chat:case-dup", workspace: join(oldData, "sessions", "chat", "EXISTING", "workspace"), room: join(oldData, "sessions", "chat", "EXISTING"), list: lExH, files: 1, bytes: payload.length, at: lExH },
+        { key: "chat:roundtrip", workspace: join(oldData, "sessions", "chat", "roundtrip", "workspace"), room: join(oldData, "sessions", "chat", "roundtrip"), list: lRtH, files: 2, bytes: payload.length * 2, at: lRtH },
+        { key: "chat:fresh", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), room: join(oldData, "sessions", "chat", "fresh"), list: lFrH, files: 2, bytes: payload.length * 2, at: lFrH },
+      ]);
+      // Case-variant room must be rejected/excluded on case-insensitive FS (chat:case-dup room doesn't match key so test room-only collision via key "chat:EXISTING")
+      idx.sessions[1] = { key: "chat:EXISTING", workspace: join(oldData, "sessions", "chat", "EXISTING", "workspace"), room: join(oldData, "sessions", "chat", "EXISTING"), list: lExH, files: 1, bytes: payload.length, at: lExH };
+
+      const plan = await planRetireCarry(dataDir, idx as any, { store, copyGenDir, caseInsensitive: true });
+      assert.deepEqual(plan.newSessions.map((s) => s.key), ["chat:roundtrip", "chat:fresh"]);
+      assert.equal(plan.skipUnallowedTranscripts, false);
+      assert.ok(plan.allowedTranscripts.includes(join(dataDir, "transcripts", "agy", "rtsid.jsonl")));
+      assert.ok(plan.allowedTranscripts.includes(join(dataDir, "transcripts", "agy", "freshsid.jsonl")));
+      assert.equal(plan.allowedTranscripts.some((p) => p.toLowerCase().includes("localsid")), false);
+
+      // (a) Real place restores roundtrip room file & transcript while preserving local existing session
+      const filteredPath = join(carryFrom, "filtered.json");
+      writeFileSync(filteredPath, JSON.stringify({ ...idx, sessions: plan.newSessions }));
+      await placeSoon(dataDir, filteredPath, carryFrom, null, null, null, false, undefined, {
+        allowedRooms: plan.allowedRoomsMap, allowedWorkspaces: plan.allowedWorkspacesMap,
+        allowedTranscripts: plan.allowedTranscripts, skipUnallowedTranscripts: plan.skipUnallowedTranscripts,
+      });
+      assert.equal(readFileSync(join(rtWs, "back.txt"), "utf8"), payload);
+      assert.equal(readFileSync(join(dataDir, "transcripts", "agy", "rtsid.jsonl"), "utf8"), payload);
+      assert.equal(readFileSync(join(existingWs, "local.txt"), "utf8"), "LOCAL-KEEP");
+
+      // (b) Carry list sneaking unowned transcript in same dir is REJECTED by actual placeSoon
+      const sneakIdxPath = join(carryFrom, "sneak.json");
+      writeFileSync(sneakIdxPath, JSON.stringify(mkIdx([
+        { key: "chat:fresh", workspace: join(oldData, "sessions", "chat", "fresh", "workspace"), room: join(oldData, "sessions", "chat", "fresh"), list: lSneakH, files: 1, bytes: payload.length, at: lSneakH },
+      ])));
+      await assert.rejects(
+        () => placeSoon(dataDir, sneakIdxPath, carryFrom, null, null, null, false, undefined, {
+          allowedRooms: plan.allowedRoomsMap, allowedWorkspaces: plan.allowedWorkspacesMap,
+          allowedTranscripts: plan.allowedTranscripts, skipUnallowedTranscripts: plan.skipUnallowedTranscripts,
+        }),
+        /transcript|authorized/i,
+      );
+      assert.equal(existsSync(join(dataDir, "transcripts", "agy", "unowned-sneak.jsonl")), false);
+    } finally {
+      store.close();
+    }
   });
 
-  test("Astra P1-7 + P2-3: Handover #dropIn refuses deleting non-empty aside/ and supports legacy plain-text rollback", async () => {
-    const base = tempDir("ho-p17-");
+  test("Astra P1-4 + P1-6 + P1-7 + P2-3: rebuildGits rollback preserves bystander .git-carrying & cleans mkdtemp; Handover aside/legacy rollback", async () => {
+    const base = tempDir("ho-p14-");
     const dataDir = join(base, "data");
+    const fromDir = join(base, "from");
     mkdirSync(dataDir, { recursive: true });
+    mkdirSync(fromDir, { recursive: true });
     const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
     try {
       const handover = new Handover({
         data: dataDir, store, home: () => HOME, here: () => "b".repeat(64),
         ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
         roster: () => [], peers: () => [], changed: () => {},
+        git: async () => "",
         fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
       } as any);
       const answer = handover.answers(() => true);
 
-      // P2-3: unambiguous legacy plain-text made.txt and aside/list.txt roll back cleanly
+      // Astra P1-4 + P1-6: bystander <dir>.git-carrying is untouched by both rebuildGits AND handover rollback, while recorded mkdtemp beside IS cleaned.
+      const room = join(dataDir, "sessions", "chat", "s1");
+      const ws = join(room, "workspace");
+      mkdirSync(ws, { recursive: true });
+      const repoDir = join(ws, "myrepo");
+      const bystander = `${repoDir}.git-carrying`;
+      mkdirSync(bystander, { recursive: true });
+      writeFileSync(join(bystander, "keep.txt"), "DO-NOT-DELETE");
+      const bHash = sha256("bundle-data");
+      writeFileSync(join(fromDir, bHash), "bundle-data");
+      const res = await rebuildGits(
+        dataDir, join(dataDir, "repos"),
+        { dataDir, gits: [{ dir: repoDir, remote: "https://example.com/r.git", head: "a".repeat(40), branch: null, bundle: bHash }] },
+        fromDir, async () => { throw new Error("git fail"); }, { allowedRooms: [room] },
+      );
+      assert.equal(res.failed, 1);
+      assert.equal(readFileSync(join(bystander, "keep.txt"), "utf8"), "DO-NOT-DELETE");
+
+      const idGit = "ho-git-rb";
+      await answer(ORIGIN, {
+        method: "handover.begin", workspace: HOME, origin: ORIGIN, id: idGit, keys: ["chat:s1"], ws: HOME, dataDir: "/old/data",
+        accounts: {}, nowhere: [], machines: {}, connects: {}, described: [], stoppedFor: null, bindings: {}, runtimeSessions: [],
+      }, HOME);
+      const recordedBeside = mkdtempSync(join(room, ".git-carrying-"));
+      writeFileSync(join(recordedBeside, "temp.txt"), "CLEAN-ME");
+      const hoGitDir = join(dataDir, "replica", "handover", "in", idGit);
+      mkdirSync(hoGitDir, { recursive: true });
+      writeFileSync(join(hoGitDir, "gits.jsonl"), `${JSON.stringify({ dir: repoDir, repo: join(dataDir, "repos", "r"), branch: null, ref: null, beside: recordedBeside })}\n`);
+      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: idGit }, HOME);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(readFileSync(join(bystander, "keep.txt"), "utf8"), "DO-NOT-DELETE", "rollback must never delete unrelated <dir>.git-carrying");
+      assert.equal(existsSync(recordedBeside), false, "rollback must clean recorded mkdtemp beside dir");
+
+      // P2-3 + P1-3: legacy plain-text rollback + crash-before-rename intent (missing aside/<slot>) preserves original
       const id1 = "ho-legacy-1";
       await answer(ORIGIN, {
         method: "handover.begin", workspace: HOME, origin: ORIGIN, id: id1, keys: ["chat:leg1"], ws: HOME, dataDir: "/old/data",
@@ -208,15 +268,18 @@ describe("Node replica hardening (Astra P1-1..P1-7 + P2-3)", () => {
       mkdirSync(room1, { recursive: true });
       const madeFile = join(room1, "fresh.txt");
       const origFile = join(room1, "orig.txt");
+      const intentOnlyFile = join(room1, "intent-only.txt");
       writeFileSync(madeFile, "NEW");
       writeFileSync(origFile, "REPLACED");
+      writeFileSync(intentOnlyFile, "STILL-AT-DEST");
       writeFileSync(join(aside1, "bak-1"), "LEGACY-ORIG");
       writeFileSync(join(ho1, "made.txt"), `${madeFile}\n`);
-      writeFileSync(join(aside1, "list.txt"), `${origFile}\tbak-1\n`);
+      writeFileSync(join(aside1, "list.txt"), `${origFile}\tbak-1\n${JSON.stringify({ path: intentOnlyFile, name: "never-renamed" })}\n`);
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: id1 }, HOME);
       await new Promise((r) => setTimeout(r, 80));
       assert.equal(existsSync(madeFile), false);
       assert.equal(readFileSync(origFile, "utf8"), "LEGACY-ORIG");
+      assert.equal(readFileSync(intentOnlyFile, "utf8"), "STILL-AT-DEST");
 
       // P1-7: non-empty aside/ with untracked file refuses deletion and preserves the untracked file
       const id2 = "ho-untracked-1";
@@ -232,7 +295,7 @@ describe("Node replica hardening (Astra P1-1..P1-7 + P2-3)", () => {
       writeFileSync(join(aside2, "list.txt"), "");
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: id2 }, HOME);
       await new Promise((r) => setTimeout(r, 80));
-      assert.equal(readFileSync(untracked, "utf8"), "PRESERVE-ME", "untracked file in aside/ must not be deleted");
+      assert.equal(readFileSync(untracked, "utf8"), "PRESERVE-ME");
     } finally {
       store.close();
     }

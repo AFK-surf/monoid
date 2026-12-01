@@ -2066,11 +2066,25 @@ pub fn carry_place(
   guard files.read(index_path) is Some(text) else { fail("ENOENT: no such file or directory, open '\{index_path}'") }
   let index = @jsjson.parse(text)
   // (what is there that is this placing's own already, made or put aside before: replaced, not put aside again)
+  // An aside/list.txt entry only counts as ours if its staged `aside/<name>` actually exists on disk
+  // (if a previous run crashed after writing the intent log and before rename, the original is still at `path`).
   let ours : Set[String] = Set([])
-  for at in [made, aside.map(a => files.join([a, "list.txt"]))] {
-    if at is Some(p) && files.exists(p) {
-      files.each_line(p, line => {
-        if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) && text_of(get(v, "path")) is Some(lp) {
+  if made is Some(p) && files.exists(p) {
+    files.each_line(p, line => {
+      if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) && text_of(get(v, "path")) is Some(lp) {
+        ours.add(lp)
+      }
+    })
+  }
+  if aside is Some(a) {
+    let ap = files.join([a, "list.txt"])
+    if files.exists(ap) {
+      files.each_line(ap, line => {
+        if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) &&
+          text_of(get(v, "path")) is Some(lp) &&
+          text_of(get(v, "name")) is Some(nm) &&
+          valid_single_filename(nm) &&
+          files.lstat(files.join([a, nm])) is Some(_) {
           ours.add(lp)
         }
       })
@@ -2227,11 +2241,20 @@ pub fn carry_place(
         if target == "" || has_nul(target) {
           fail("unsafe empty or NUL symlink target")
         }
-        // Opus P1-3: Never allow a carried symlink at `<room>/workspace/uploads` or `<room>/uploads`
-        // (legitimate cross-disk `uploads` symlinks are created locally by `ops/files.ts`, never carried from a peer).
+        // Opus P1-3 / P1-A: Never allow a carried symlink at `<room>/workspace/uploads` or `<room>/uploads`
+        // (case-insensitive + trailing dot/space stripped for macOS/Windows safety).
+        let norm_seg = fn(s : String) -> String {
+          let low = s.to_lower()
+          let mut end = low.length()
+          while end > 0 {
+            let c = low.unsafe_get(end - 1)
+            if c == '.' || c == ' ' { end -= 1 } else { break }
+          }
+          low.view(end_offset=end).to_string()
+        }
         let is_uploads_slot = in_sessions &&
-          ((rel_parts.length() == 5 && rel_parts[3] == "workspace" && rel_parts[4] == "uploads") ||
-            (rel_parts.length() == 4 && rel_parts[3] == "uploads"))
+          ((rel_parts.length() == 5 && norm_seg(rel_parts[3]) == "workspace" && norm_seg(rel_parts[4]) == "uploads") ||
+            (rel_parts.length() == 4 && norm_seg(rel_parts[3]) == "uploads"))
         if is_uploads_slot {
           fail("unsafe carry symlink at uploads mount point: \{safe_path}")
         }

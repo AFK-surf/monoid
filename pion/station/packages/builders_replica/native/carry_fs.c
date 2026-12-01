@@ -3,6 +3,7 @@
 // borrowed `const char *` (NUL-terminated UTF-8) and `const uint8_t * + int64_t byte_len`.
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#define _GNU_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
 #ifdef __APPLE__
@@ -70,6 +71,12 @@ static HANDLE sfc_opened(const char *path, DWORD access) {
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1U << 0)
+#endif
+#endif
 #endif
 
 int32_t sfc_open(const char *path, int32_t append) {
@@ -172,8 +179,10 @@ int32_t sfc_write(int32_t fd, const uint8_t *data, int64_t byte_len) {
 
 int32_t sfc_close(int32_t fd) {
 #ifdef _WIN32
+    (void)_commit((int)fd);
     return (int32_t)_close((int)fd);
 #else
+    (void)fsync((int)fd);
     return (int32_t)close((int)fd);
 #endif
 }
@@ -276,6 +285,23 @@ int32_t sfc_publish_excl(const char *from, const char *to) {
     if (ok) return 0;
     return (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? 1 : -1;
 #else
+#if defined(__linux__) && defined(SYS_renameat2)
+    if (syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE) == 0) return 0;
+    if (errno == EEXIST) return 1;
+    if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+        && errno != EOPNOTSUPP
+#endif
+    ) return -1;
+#elif defined(__APPLE__) && defined(RENAME_EXCL)
+    if (renamex_np(from, to, RENAME_EXCL) == 0) return 0;
+    if (errno == EEXIST) return 1;
+    if (errno != ENOSYS && errno != ENOTSUP && errno != EINVAL
+#ifdef EOPNOTSUPP
+        && errno != EOPNOTSUPP
+#endif
+    ) return -1;
+#endif
     if (link(from, to) == 0) {
         unlink(from);
         return 0;

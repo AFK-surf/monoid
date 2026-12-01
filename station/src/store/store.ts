@@ -2213,6 +2213,26 @@ export class Store {
     return false;
   }
 
+  /// Active local sessions currently owned by this station (excluding sessions handed over to another station
+  /// whose `ws` starts with `handedWs("")` or that have a row in `handed_over`), with their runtime session ids.
+  activeLocalSessions(): { key: string; workspace: string; runtimeIds: string[] }[] {
+    const handedPrefix = handedWs("");
+    const rows = this.#all(
+      `SELECT s.key, s.workspace, s.runtime_session_id FROM sessions s
+       WHERE (s.ws IS NULL OR s.ws NOT LIKE ? || '%')
+         AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session = s.key)`,
+      handedPrefix,
+    ) as { key: string; workspace: string; runtime_session_id: string | null }[];
+    return rows.map((r) => {
+      const ids: string[] = [];
+      if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") ids.push(r.runtime_session_id);
+      for (const rs of this.allRuntimeSessions(r.key)) {
+        if (typeof rs.id === "string" && rs.id !== "") ids.push(rs.id);
+      }
+      return { key: String(r.key ?? ""), workspace: String(r.workspace ?? ""), runtimeIds: ids };
+    });
+  }
+
   // ── chats shared with other workspaces (chat_shares; xshare/) ──
 
   /// What a chat (by the session key its link names) is shared with now, if anything: the workspaces whose share did

@@ -455,7 +455,7 @@ fn materialize_transcript_to_tmp(
   from_files : String,
   chunks : Array[String],
   tmp : String,
-) -> Result[Unit, String] {
+) -> Result[Bool, String] {
   let empty = Bytes::new(0)
   if chunks.length() == 0 {
     let args = base_codec::json_obj([
@@ -465,18 +465,45 @@ fn materialize_transcript_to_tmp(
       ("sync", base_codec::json_bool(true)),
     ])
     match files.client.shell_call_wait("fs.put", args, Some(empty)) {
-      Ok(_) => Ok(())
+      Ok(_) => Ok(true)
       Err(e) => Err(e.message)
     }
   } else {
     let mut offset = 0.0
     for ci in 0..<chunks.length() {
-      let chunk_path = files.join([from_files, chunks[ci]])
+      let ch = chunks[ci]
+      let ch_path = match files.safe_blob(from_files, ch) {
+        Ok(Some(b)) => b
+        Ok(None) => return Ok(false)
+        Err(e) => return Err(e)
+      }
+      // Copy chunk ONCE to a private temp file, verify SHA-256 on that copy, then unpack the same verified copy (Astra P1-5).
+      let chk_tmp = tmp + ".c" + ci.to_string()
+      match files.copy(ch_path, chk_tmp) {
+        Ok(()) => ()
+        Err(e) => {
+          let _ = files.remove(chk_tmp)
+          return Err(e)
+        }
+      }
+      match files.hash(chk_tmp) {
+        Ok(Some(actual)) if actual == ch => ()
+        Ok(_) => {
+          let _ = files.remove(chk_tmp)
+          return Ok(false)
+        }
+        Err(e) => {
+          let _ = files.remove(chk_tmp)
+          return Err(e)
+        }
+      }
       let unpack_args = base_codec::json_obj([
-        ("path", base_codec::json_str(chunk_path)),
+        ("path", base_codec::json_str(chk_tmp)),
         ("most", base_codec::json_num(67108864.0)),
       ])
-      let plain = match files.client.shell_call_wait("zstd.unpack", unpack_args, None) {
+      let plain_res = files.client.shell_call_wait("zstd.unpack", unpack_args, None)
+      let _ = files.remove(chk_tmp)
+      let plain = match plain_res {
         Ok((_, Some(b))) => b
         Ok((_, None)) => return Err("zstd.unpack returned no bytes")
         Err(e) => return Err(e.message)
@@ -498,7 +525,7 @@ fn materialize_transcript_to_tmp(
       ("sync", base_codec::json_bool(true)),
     ])
     match files.client.shell_call_wait("fs.put", fin_args, Some(empty)) {
-      Ok(_) => Ok(())
+      Ok(_) => Ok(true)
       Err(e) => Err(e.message)
     }
   }
@@ -558,7 +585,11 @@ fn place_one_transcript(
   raw_mode : Int,
 ) -> Result[Bool, String] {
   match materialize_transcript_to_tmp(files, from_files, chunks, tmp) {
-    Ok(()) => ()
+    Ok(true) => ()
+    Ok(false) => {
+      let _ = files.remove(tmp)
+      return Ok(false)
+    }
     Err(e) => return Err(e)
   }
   let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
