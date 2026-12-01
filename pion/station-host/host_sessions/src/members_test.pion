@@ -71,3 +71,18 @@ test "a station stopping tells a command waiting for another station's end at on
   away.unlock()
   debug_assert(clock_monotonic_us() - started < 500000L, "at once, not at its hour's end")
 }
+
+test "a command another station sent runs only while that station says its grant holds" {
+  let now = 1800000000L
+  let said = fn(until : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] { Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("until", until)]), None)) }
+  let later = base_codec::json_int64(now + 600L)
+  debug_assert(holds_until(said(later), false, now + 3600L, now) == now + 600L, "a time to come: it runs, no longer than said")
+  debug_assert(holds_until(said(later), true, now + 60L, now) == now + 600L, "an idle grant renewed")
+  // (each of these never runs: what the station gives `door.execute` only past `now`)
+  debug_assert(holds_until(Err("no such command sent to that station"), false, now + 3600L, now) == 0L, "done there already, given again: refused")
+  debug_assert(holds_until(Err("peer request timed out"), false, now + 3600L, now) == 0L, "no answer: refused")
+  debug_assert(holds_until(said(base_codec::json_null()), false, now + 3600L, now) == 0L, "taken back there")
+  debug_assert(holds_until(said(base_codec::json_int64(now)), false, now + 3600L, now) == 0L, "run out there")
+  debug_assert(holds_until(said(later), true, 0L, now) == 0L, "revoked here stays revoked")
+  debug_assert(holds_until(said(base_codec::json_str("soon")), false, now + 3600L, now) == 0L, "no time: refused")
+}

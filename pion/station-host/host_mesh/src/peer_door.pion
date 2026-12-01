@@ -80,6 +80,8 @@ pub fn register_peer_door(routes : host_http::Routes, inbox : PlaneInbox) -> Uni
     // (and those its Connection header names: they are the door's hop too, but an upgrade's own)
     let named : Array[String] = []
     for t in req.head.header("connection").unwrap_or("").split(",") { named.push(station_common::ascii_lower(t.trim())) }
+    // (a body's length is never the door's to drop: such a request is refused whole)
+    if named.contains("content-length") || named.contains("transfer-encoding") { return host_http::HijackDecision::Reject(host_http::Reply::{ status: 400, body: "Connection may not name the body's length\n" }) }
     for h in req.head.headers {
       let n = station_common::ascii_lower(h.name)
       let kept = if upgrade && (n == "connection" || n == "upgrade") { true } else { !hop(h.name) && !named.contains(n) }

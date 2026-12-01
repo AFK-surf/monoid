@@ -85,7 +85,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
       let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment()) {
         Err(e) => Err(e)
         Ok(Here(text)) => Ok(text)
-        Ok(Elsewhere(remote)) => self.elsewhere(ask.caller.workspace,ask.session,ask.seconds,remote)
+        Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
       }
       self.rooms.end(ask.session)
       answer(rid,ran,done)
@@ -107,7 +107,7 @@ fn from_before(why : String) -> Bool {
 }
 
 // A command with a grant for station `remote.station`, sent there, its end waited for (secrets.ts `#elsewhere`).
-fn VaultRuns::elsewhere(self : VaultRuns, ws : String, session : String, seconds : Int64, remote : host_vault::Remote) -> Result[String,String] {
+fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : String, seconds : Int64, remote : host_vault::Remote) -> Result[String,String] {
   let plane = match self.plane { Some(p) => p; None => return Err("this station does not reach the workspace's other stations") }
   let on = remote.name
   if remote.timed {
@@ -117,6 +117,8 @@ fn VaultRuns::elsewhere(self : VaultRuns, ws : String, session : String, seconds
       Ok(a) => if !(base_codec::json_get(a.json(),"timeouts") is Some(Bool(true))) { return Err(on + " needs an update before a timed grant can run there") }
     }
   }
+  // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent)
+  if self.door.used(w,remote).is_none() { return Err("this grant ran out or was taken back: ask again") }
   let id = "x_" + host_vault::ulid(host_shim::wall_ms())
   let done : Channel[String] = Channel::new(1)
   let away = self.away.lock()
@@ -194,17 +196,14 @@ fn VaultRuns::incoming(self : VaultRuns, w : World, peer : String, ws : String, 
       let cwd = if under == "" { work } else { work + "/" + under }
       let _ = station_sys::mkdir_p(cwd)
       // (told it is used as it starts: its station renews an idle grant, and says until when)
-      // (its station says the grant still holds before the secret is given: taken back meanwhile, nothing runs)
-      match self.plane {
-        Some(p) => match p.ask(Some(ws),peer,base_codec::json_obj([("method",base_codec::json_str("vault.used")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None) {
-          Ok(a) => match base_codec::json_get(a.json(),"until") {
-            Some(Num(n,_)) => if idle { let v = held.lock(); if v > 0L { held.set(n.to_int64()) }; held.unlock() }
-            _ => revoke(held)
-          }
-          Err(_) => ()
-        }
-        None => ()
+      // (its station says the grant still holds before the secret is given: anything else, nothing runs)
+      let said = match self.plane {
+        Some(p) => p.ask(Some(ws),peer,base_codec::json_obj([("method",base_codec::json_str("vault.used")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None)
+        None => Err("this station does not reach the workspace's other stations")
       }
+      let v = held.lock()
+      held.set(holds_until(said,idle,v,clock_now_ms(w)/1000L))
+      held.unlock()
       let left = held.lock()
       held.unlock()
       if left <= clock_now_ms(w)/1000L {
@@ -286,6 +285,18 @@ fn taken_from(away : Mutex[Map[String,Away]], id : String, peer : String, ws : S
   if take && found.is_some() { let _ = held.remove(id) }
   away.unlock()
   found
+}
+
+// Until when a command another station sent may run, as that station answered `vault.used` (`current`: until when
+// it was sent with, 0 once taken back): only a time to come it said, none for whatever else (a refusal, no such
+// command there, no answer); an idle grant's renewed to it, a fixed one's kept.
+fn holds_until(said : Result[host_mesh::PeerAnswer,String], idle : Bool, current : Int64, now : Int64) -> Int64 {
+  let until = match said {
+    Ok(a) => match base_codec::json_get(a.json(),"until") { Some(Num(n,_)) if n.to_int64().to_double() == n => n.to_int64(); _ => return 0L }
+    Err(_) => return 0L
+  }
+  if current <= 0L || until <= now { return 0L }
+  if idle { until } else if until < current { until } else { current }
 }
 
 fn valid_command_id(id : String) -> Bool {
