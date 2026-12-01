@@ -1,0 +1,49 @@
+import "station_sys"
+import "station_jobs"
+import "host_shim"
+
+fn scratch(name : String) -> String {
+  let dir = station_sys::tmpdir() + "/host-sessions-" + name + "-" + host_shim::pid().to_string()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  debug_assert(station_sys::mkdir_p(dir), "scratch made")
+  dir
+}
+
+fn bytes_of(s : String) -> Bytes { s.to_bytes() }
+
+test "a file sent in chunks is whole, its last chunk cutting it to what was sent, a gap and a link refused" {
+  let dir = scratch("chunks")
+  let path = dir + "/out.bin"
+  debug_assert(put_chunk(path, 0L, bytes_of("hello "), false).is_ok(), "first chunk")
+  debug_assert(put_chunk(path, 6L, bytes_of("world"), true).is_ok(), "last chunk")
+  debug_assert(read_text(path) == "hello world", "whole, nothing cut away")
+  // Sent again shorter: the last chunk cuts what was there past its end.
+  debug_assert(put_chunk(path, 0L, bytes_of("hi"), true).is_ok(), "shorter, again")
+  debug_assert(read_text(path) == "hi", "cut to its end")
+  debug_assert(put_chunk(path, 10L, bytes_of("x"), false).is_err(), "a gap refused")
+  debug_assert(put_chunk(path, -1L, bytes_of("x"), false).is_err(), "a negative offset refused")
+  debug_assert(station_sys::symlink(path, dir + "/link"), "link made")
+  debug_assert(put_chunk(dir + "/link", 0L, bytes_of("x"), true).is_err(), "a link refused")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "a transfer's path stays in its root: no link at any step, no . or .." {
+  let dir = scratch("paths")
+  let root = dir + "/root"
+  let outside = dir + "/outside"
+  debug_assert(station_sys::mkdir_p(root + "/sub") && station_sys::mkdir_p(outside), "dirs")
+  let _ = station_sys::symlink(outside, root + "/away")
+  debug_assert(transfer_path(root, "sub/a.txt", false) == Ok(root + "/sub/a.txt"), "a plain path")
+  debug_assert(transfer_path(root, "away/a.txt", false).is_err(), "a link to outside refused")
+  debug_assert(transfer_path(root, "away/a.txt", true).is_err(), "and not made through")
+  for bad in ["../a", "sub/../../a", "./a", "/etc/passwd", "", "/"] {
+    debug_assert(transfer_path(root, bad, false).is_err(), "refused: " + bad)
+  }
+  debug_assert(transfer_path(root, "new/deep/a.txt", true) == Ok(root + "/new/deep/a.txt"), "made on download")
+  debug_assert(station_sys::stat_raw(root + "/new/deep").unwrap_or("").starts_with("dir|"), "its directory made")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn read_text(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+}

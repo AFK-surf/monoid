@@ -13,6 +13,12 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
+An HTTP door is one actor: a handler that waits on another actor (`/mcp`)
+answers through `Handler::Later`, never by blocking it.
+
+Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
+station_file) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh and the station's `JobManager` records.
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell
