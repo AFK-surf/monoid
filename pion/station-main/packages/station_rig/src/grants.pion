@@ -51,10 +51,6 @@ pub fn refusal_code_str(c : RefusalCode) -> String {
   }
 }
 
-pub fn refusal_code_eq(a : RefusalCode, b : RefusalCode) -> Bool {
-  refusal_code_str(a) == refusal_code_str(b)
-}
-
 pub struct Refusal {
   pub code : RefusalCode
   pub message : String
@@ -2339,14 +2335,6 @@ pub fn RigGrants::workspace_count(self : RigGrants) -> Int {
   (self.deps.workspaces)().length()
 }
 
-pub fn RigGrants::global_revoked_count(self : RigGrants) -> Int {
-  self.kept.revoked_global.length()
-}
-
-pub fn RigGrants::next_deadline_ms(self : RigGrants) -> Option[Int64] {
-  self.next_deadline
-}
-
 ///| Reload `grants.json` once the previous handover process has exited, releasing `held`.
 pub fn RigGrants::reload(self : RigGrants) -> Unit {
   if self.closed_flag {
@@ -3105,22 +3093,6 @@ pub fn RigGrants::device(
   Ok(())
 }
 
-pub fn RigGrants::devices(self : RigGrants, workspace : String) -> Array[Device] {
-  let out : Array[Device] = []
-  match self.kept.devices.get(workspace) {
-    Some(ws_devs) => {
-      let vals = ws_devs.values()
-      let mut i = 0
-      while i < vals.length() {
-        out.push(vals[i].0.body.device)
-        i = i + 1
-      }
-    }
-    None => ()
-  }
-  out
-}
-
 fn RigGrants::person_matches(self : RigGrants, workspace : String, self_ws : RigWs, sig_key : String) -> Bool {
   if self.pending_clears.contains(workspace) {
     return false
@@ -3668,10 +3640,6 @@ pub fn RigGrants::purge_stale_workspace_records(self : RigGrants, ws : String) -
     Ok(_) => Ok(true)
     Err(e) => Err(e)
   }
-}
-
-pub fn RigGrants::bound_person(self : RigGrants, ws : String) -> Option[String] {
-  self.kept.ws_persons.get(ws)
 }
 
 pub fn RigGrants::has_pending_clear(self : RigGrants, ws : String) -> Bool {

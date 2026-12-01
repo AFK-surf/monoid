@@ -482,9 +482,6 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       Err(e) => Err(e)
     }
   })
-  core.agents.comma_memory_managed_fn = Some(fn(skey : String) -> Bool {
-    connects.comma_task_memory(skey).is_some()
-  })
   if core.config.assets_dir.length() > 0 {
     core.agents.assets_dir_override = Some(core.config.assets_dir)
   }

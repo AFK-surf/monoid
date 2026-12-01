@@ -197,7 +197,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
   // 1. Indirect `station_tool { name: "station_task", arguments: { station: "build-ok", action: "list" } }` captures deferred intent!
   let body_indirect = "{\"jsonrpc\":\"2.0\",\"id\":42,\"method\":\"tools/call\",\"params\":{\"name\":\"station_tool\",\"arguments\":{\"name\":\"station_task\",\"arguments\":{\"station\":\"build-ok\",\"action\":\"list\"}}}}"
   cap.reset_for_request(99, extract_mcp_rpc_id(body_indirect))
-  let _ = mcp.handle("POST", Some("Bearer tok-1"), body_indirect, make_host(true))
+  let _ = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_indirect, make_host(true))
   match cap.take_pending() {
     Some(intent) => {
       r2_assert(intent.conn_id == 99 && intent.tool == "station_task" && intent.peer_id == "peer-ok" && intent.action == "list", "indirect station_tool must capture deferred intent")
@@ -208,7 +208,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
   // 1b. Remote `station_task prepare` captures a deferred intent with `action == "prepare"` and `prepared_spec` (real cross-station handshake)!
   let body_prep = "{\"jsonrpc\":\"2.0\",\"id\":44,\"method\":\"tools/call\",\"params\":{\"name\":\"station_task\",\"arguments\":{\"station\":\"build-ok\",\"action\":\"prepare\",\"key\":\"k-prep\",\"command\":\"echo hi\",\"name\":\"hello\"}}}"
   cap.reset_for_request(102, extract_mcp_rpc_id(body_prep))
-  let _ = mcp.handle("POST", Some("Bearer tok-1"), body_prep, make_host(true))
+  let _ = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_prep, make_host(true))
   match cap.take_pending() {
     Some(intent) => {
       r2_assert(intent.conn_id == 102 && intent.action == "prepare" && intent.task_key == "k-prep", "remote prepare must defer task.prepare RPC")
@@ -222,7 +222,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
 
   // 2. When unbound (`bound = false`), `UNBOUND_REFUSAL` blocks BEFORE capturing any deferred intent!
   cap.reset_for_request(100, extract_mcp_rpc_id(body_indirect))
-  let unbound_rep = mcp.handle("POST", Some("Bearer tok-1"), body_indirect, make_host(false))
+  let unbound_rep = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_indirect, make_host(false))
   r2_assert(cap.take_pending() is None, "unbound station must NEVER capture deferred peer RPC")
   let (_, _, unbound_body) = station_tools::encode_json_reply(unbound_rep)
   r2_assert(unbound_body.contains("isError"), "unbound station must return tool error")
@@ -230,7 +230,7 @@ test "w17e2a_r2 McpServer indirect station_tool routing, UNBOUND_REFUSAL, and un
   // 3. Unprotected peer is blocked BEFORE capturing any deferred intent!
   let body_unprot = "{\"jsonrpc\":\"2.0\",\"id\":43,\"method\":\"tools/call\",\"params\":{\"name\":\"station_task\",\"arguments\":{\"station\":\"build-unprot\",\"action\":\"list\"}}}"
   cap.reset_for_request(101, extract_mcp_rpc_id(body_unprot))
-  let unprot_rep = mcp.handle("POST", Some("Bearer tok-1"), body_unprot, make_host(true))
+  let unprot_rep = test_mcp_handle(mcp, "POST", Some("Bearer tok-1"), body_unprot, make_host(true))
   r2_assert(cap.take_pending() is None, "unprotected peer must NEVER capture deferred peer RPC")
   let (_, _, unprot_body) = station_tools::encode_json_reply(unprot_rep)
   r2_assert(unprot_body.contains("unprotected"), "unprotected refusal must explain why")

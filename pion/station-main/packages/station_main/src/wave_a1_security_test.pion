@@ -142,7 +142,7 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
   let now_s = 1790000000L
   let now_ms = now_s * 1000L
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -278,12 +278,12 @@ test "wave_a1_p0_1_and_p1_2_mixed_and_pure_rig_peer_http_auth_and_live_revoke_ki
   test_wd_assert(station_mesh::authorize_peer_http(roster, peer_st, tcp_head, pure_policy) is Ok(_), "pure rig granted TCP must succeed")
 
   // 4) Freeze -> live stream kicked immediately! Unfreeze -> allowed again!
-  rig.freeze_peer(ws_rig, peer_st)
+  test_rig_freeze_peer(rig, ws_rig, peer_st)
   test_wd_assert(
     evaluate_proxy_stream_kick(cloud, roster, [ws_rig], Some(rig), false, peer_st, Some(ws_rig), false) is Some(_),
     "frozen peer live stream MUST be kicked",
   )
-  rig.unfreeze_peer(ws_rig, peer_st)
+  test_rig_unfreeze_peer(rig, ws_rig, peer_st)
 
   // 5) Revoke grant -> both mixed-mode and pure-rig kick live streams AND refuse new streams!
   let revoke_signed = wa1_make_rig_stmt(
@@ -319,7 +319,7 @@ test "wave_a1_p0_2_shared_rig_persistence_writes_and_rolls_back_on_error" {
   let ws_home = "ws-home-p02"
   let ws_join = "ws-join-p02"
   let (_, st_pub, _) = test_wd_seed(75)
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -408,7 +408,7 @@ test "wave_a1_p1_3_lock_root_must_advertise_devices_and_refusal_must_include_loc
   ])
   let jwks_base = station_rules_bridge::form_to_base(jwks_form)
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -576,7 +576,7 @@ test "wave_a1_p2_1_personal_chain_eviction_uses_real_now_secs" {
   let (owner_seed, owner_pub, _) = test_wd_seed(81)
   let (_, st_pub, _) = test_wd_seed(82)
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -726,7 +726,7 @@ test "r2_p1_9_secret_run_manager_proxy_timeout_uses_monotonic_clock_not_wall_clo
 }
 
 fn r2_make_cloud_with_ws(ws : String, st_pub : String, dir : String) -> station_cloud::CloudStore {
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -961,7 +961,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -1243,7 +1243,7 @@ test "r2_p1_1_pure_rig_accept_peer_http_enabled_for_direct_and_front" {
   let (owner_seed, owner_pub, _) = test_wd_seed(115)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1401,7 +1401,7 @@ test "r2_p1_2_pure_rig_websocket_proxy_upgrade_frames_close_and_bounded_rx" {
   let (owner_seed, owner_pub, _) = test_wd_seed(118)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1582,7 +1582,7 @@ test "r2_p1_3_readonly_recheck_must_not_mutate_idle_used_at_and_fixed_timeout_ki
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let clock_ms : Array[Int64] = [1796000000000L]
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let cs = station_cloud::CloudState::{
     provider: None,
@@ -1804,7 +1804,7 @@ test "r3_p2_1_pure_rig_http_proxy_handles_1xx_provisional_same_and_split_read" {
   let (_, peer_st, _) = test_wd_seed(122)
   let (owner_seed, owner_pub, _) = test_wd_seed(123)
   let (pgen, person_genesis) = wa1_make_person_gen(owner_seed, owner_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let peer_j = base_codec::json_obj([("id", base_codec::json_str(peer_st)), ("name", base_codec::json_str("Peer"))])
   let cs = station_cloud::CloudState::{
@@ -1987,7 +1987,7 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (mei_gen, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
 
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2086,7 +2086,7 @@ test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
   let (lin_seed, lin_pub, _) = test_wd_seed(141)
   let (_, st_pub, _) = test_wd_seed(142)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2173,7 +2173,7 @@ test "r5_p1_1_whole_core_running_cancels_active_remote_tasks_on_close_and_leave"
   let (_, st_pub, _) = test_wd_seed(152)
   let (_, peer_st, _) = test_wd_seed(153)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2329,7 +2329,7 @@ test "r5_p1_6_held_prevents_advancing_prev_owners_until_persisted" {
   let (_, st_pub, _) = test_wd_seed(156)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
   let (_, mei_lock) = wa1_make_person_gen(mei_seed, mei_pub, "sub-mei", "mei@example.com", "Mei Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2495,7 +2495,7 @@ test "r7_p1_3_sync_rig_workspace_memberships_retries_pending_clears_until_persis
   let (lin_seed, lin_pub, _) = test_wd_seed(161)
   let (_, st_pub, _) = test_wd_seed(162)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2610,7 +2610,7 @@ test "r8_p2_flush_pending_clears_returns_flushed_workspaces" {
   let (lin_seed, lin_pub, _) = test_wd_seed(171)
   let (_, st_pub, _) = test_wd_seed(172)
   let (lin_gen, lin_lock) = wa1_make_person_gen(lin_seed, lin_pub, "sub-lin", "lin@example.com", "Lin Mac")
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let make_joined = fn(ws : String, rig_opt : Option[station_cloud::RigSelf]) -> station_cloud::Joined {
     station_cloud::Joined::{
@@ -2727,7 +2727,7 @@ test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_s
   let e2 = sign_person_entry(h1, 2, "device.remove", form::Json::Obj([
     ("key", form::Json::Str("ed25519:" + lin_b_pub)),
   ]))
-  let mfs = station_cloud::MemCloudFs::new()
+  let mfs = MemCloudFs::new()
   let fs = mfs.as_fs()
   let rig_lin = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: lin_lock }
   let cs = station_cloud::CloudState::{

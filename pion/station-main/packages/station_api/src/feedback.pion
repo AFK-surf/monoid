@@ -5,30 +5,8 @@
 import "base_codec"
 import "crypto"
 
-/// Hard policy constant: official feedback replies must NEVER be auto-delivered to agents.
-pub let OFFICIAL_REPLY_AUTO_DELIVER : Bool = false
-
 pub let FEEDBACK_LOG_LINES : Int = 300
 pub let FEEDBACK_LOG_MOST_BYTES : Int = 49152
-
-/// Feedback delivery policy enforcing the redline by construction.
-pub struct FeedbackPolicy {
-  pub channel : String
-  pub cloud_feedback_enabled : Bool
-}
-
-pub fn FeedbackPolicy::enabled(self : FeedbackPolicy) -> Bool {
-  self.channel == "stable" && self.cloud_feedback_enabled
-}
-
-/// Official replies on bug reports are NEVER auto-delivered to agents (`station/src/feedback/module.ts`).
-pub fn FeedbackPolicy::should_deliver_reply_to_agent(
-  self : FeedbackPolicy,
-  _reply_author : String,
-) -> Bool {
-  let _ = self
-  OFFICIAL_REPLY_AUTO_DELIVER
-}
 
 /// Whether a thread entry is a station failure notice eligible for `POST /threads/:id/report`.
 pub fn is_failure_notice_entry(author_kind : String, text : String) -> Bool {

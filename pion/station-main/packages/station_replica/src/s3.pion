@@ -2,10 +2,9 @@
 // 1:1 aligned with `station/src/replica/s3.ts`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
-pub let multipart_threshold : Int = 16 * 1024 * 1024
-pub let multipart_part_size : Int = 8 * 1024 * 1024
 pub let delete_objects_batch : Int = 1000
 
 fn upper_hex_char(n : Int) -> Byte {
@@ -362,7 +361,7 @@ struct ParsedEndpoint {
 }
 
 fn parse_s3_endpoint(endpoint : String) -> ParsedEndpoint {
-  let lower = ascii_lower(endpoint)
+  let lower = station_common::ascii_lower(endpoint)
   let is_https = lower.length() >= 8 && lower.slice(0, 8) == "https://"
   let scheme = if is_https { "https:" } else { "http:" }
   let rest = if is_https { endpoint.slice(8, endpoint.length()) } else { endpoint.slice(7, endpoint.length()) }
@@ -501,7 +500,7 @@ pub fn sign_s3_request(
   for i in 0..<ekeys.length() {
     let k = ekeys[i]
     match extra_headers.get(k) {
-      Some(v) => lower_headers.set(ascii_lower(k), trim_ascii(v))
+      Some(v) => lower_headers.set(station_common::ascii_lower(k), station_common::trim_ascii(v))
       None => ()
     }
   }
@@ -601,7 +600,7 @@ pub fn classify_s3_status(status : Int, body_text : String) -> S3ErrorKind {
     None => ""
   }
   let summary = if code != "" || msg != "" {
-    "S3 " + status.to_string() + ": " + trim_ascii(code + " " + msg)
+    "S3 " + status.to_string() + ": " + station_common::trim_ascii(code + " " + msg)
   } else {
     "S3 " + status.to_string()
   }
@@ -661,77 +660,20 @@ fn S3Client::request(
   }
 }
 
-pub fn S3Client::test_connection(self : S3Client) -> Result[Unit, S3ErrorKind] {
-  let query : Map[String, String] = Map::new()
-  query.set("list-type", "2")
-  query.set("max-keys", "1")
-  if self.target.prefix != "" {
-    query.set("prefix", self.target.prefix + "/")
-  }
-  let res = match self.request("GET", "", query, Bytes::new(0), Map::new()) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  if res.status >= 200 && res.status < 300 {
-    Ok(())
-  } else {
-    Err(classify_s3_status(res.status, bytes_to_str(res.body)))
-  }
-}
-
-pub fn S3Client::list_prefix(self : S3Client, prefix : String) -> Result[Array[String], S3ErrorKind] {
-  let keys : Array[String] = []
-  let mut token : Option[String] = None
-  while true {
-    let query : Map[String, String] = Map::new()
-    query.set("list-type", "2")
-    query.set("prefix", prefix)
-    match token {
-      Some(t) => query.set("continuation-token", t)
-      None => ()
-    }
-    let res = match self.request("GET", "", query, Bytes::new(0), Map::new()) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
-    let xml = bytes_to_str(res.body)
-    if res.status < 200 || res.status >= 300 {
-      return Err(classify_s3_status(res.status, xml))
-    }
-    let found = extract_all_xml_tags(xml, "Key")
-    for i in 0..<found.length() {
-      keys.push(found[i])
-    }
-    let trunc = extract_xml_tag(xml, "IsTruncated")
-    let next = extract_xml_tag(xml, "NextContinuationToken")
-    match (trunc, next) {
-      (Some("true"), Some(nt)) => {
-        if nt != "" {
-          token = Some(nt)
-        } else {
-          break
-        }
-      }
-      _ => break
-    }
-  }
-  Ok(keys)
-}
-
 pub fn S3Client::get_object(self : S3Client, key : String, max_bytes : Option[Int]) -> Result[Bytes, S3ErrorKind] {
   let res = match self.request("GET", key, Map::new(), Bytes::new(0), Map::new()) {
     Ok(r) => r
     Err(e) => return Err(e)
   }
   if res.status < 200 || res.status >= 300 {
-    return Err(classify_s3_status(res.status, bytes_to_str(res.body)))
+    return Err(classify_s3_status(res.status, (res.body).to_string()))
   }
   match max_bytes {
     Some(lim) => {
       // Pre-check Content-Length header before consuming body (anti-bomb guard).
       let hkeys = res.headers.keys()
       for i in 0..<hkeys.length() {
-        if ascii_lower(hkeys[i]) == "content-length" {
+        if station_common::ascii_lower(hkeys[i]) == "content-length" {
           match res.headers.get(hkeys[i]) {
             Some(cl_str) => {
               let mut cl : Int64 = 0L
@@ -772,7 +714,7 @@ pub fn S3Client::put_object(self : S3Client, key : String, data : Bytes) -> Resu
   if res.status >= 200 && res.status < 300 {
     Ok(())
   } else {
-    Err(classify_s3_status(res.status, bytes_to_str(res.body)))
+    Err(classify_s3_status(res.status, (res.body).to_string()))
   }
 }
 
@@ -805,7 +747,7 @@ pub fn S3Client::delete_objects(self : S3Client, keys : Array[String]) -> Result
       Ok(r) => r
       Err(e) => return Err(e)
     }
-    let text = bytes_to_str(res.body)
+    let text = (res.body).to_string()
     if res.status < 200 || res.status >= 300 {
       return Err(classify_s3_status(res.status, text))
     }

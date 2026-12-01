@@ -72,15 +72,15 @@ test "b2b station_main: encode_runtime_* never falls back to Claude for cursor/c
   }
 }
 
-test "b2b r3 P0-R2: skills dir isolates joined workspace and hides workspace skills from Comma sessions" {
+test "b2b r3 P0-R2: skills dir isolates joined workspace and keeps workspace skills for Comma sessions" {
   let home_sk = resolve_session_skills_dir("/data/agent", None, "/")
   b2b_m_true(home_sk == Some("/data/agent/skills"), "home workspace uses <data>/agent/skills")
   let joined_sk = resolve_session_skills_dir("/data/agent/workspaces/ws-joined", None, "/")
   b2b_m_true(joined_sk == Some("/data/agent/workspaces/ws-joined/skills"), "joined workspace uses isolated agent_home/skills")
   b2b_m_true(joined_sk != home_sk, "joined workspace never leaks home workspace skills")
   let comma_sk = resolve_session_skills_dir("/data/agent", Some("comma memory"), "/")
-  b2b_m_true(comma_sk is None, "Comma-managed session must not receive workspace skills dir")
-  // Verify Cursor pre-spawn file prep with skills=None creates zero skills symlinks
+  b2b_m_true(comma_sk == Some("/data/agent/skills"), "Comma session receives workspace skills dir")
+  // Verify Cursor pre-spawn file prep with workspace skills symlinks into .cursor/skills
   let prof = station_drivers::Profile::default("p-comma", Some(station_drivers::RuntimeKind::Cursor), "/homes/p-comma")
   let spec = station_drivers::DriverLaunchSpec::{
     runtime: station_drivers::RuntimeKind::Cursor,
@@ -118,7 +118,7 @@ test "b2b r3 P0-R2: skills dir isolates joined workspace and hides workspace ski
     fn(_w) { () },
   )
   b2b_m_true(r is Ok(()), "Cursor prep succeeds for Comma session")
-  b2b_m_true(linked.length() == 0, "Comma session must not symlink workspace skills into .cursor/skills")
+  b2b_m_true(linked.length() > 0, "Comma session symlinks workspace skills into .cursor/skills")
 }
 
 test "agy third-party quota notice after partial output classifies as rate_limit (FB-91)" {

@@ -1671,15 +1671,13 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
     return Err("wa3 feishu_api must reject traversal, extra space, single dot, TAB, and ?x=/reactions bypass")
   }
 
-  // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; Comma-managed reads ONLY builtin release assets
+  // 15c. `skill_read`: traversal `..`, symlink, `0600` private rejected; builtin fallback reads release assets
   //      via `agents.config.assets_dir` resolved from `app = Some(tmp)` -> `<tmp>/station/skills/<name>.md` (NO `assets_dir_override`!).
   let wa3_agent_home = tmp + "/wa3-agent-home"
   let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/team-sk")
-  let _ = station_sys::mkdir_p(wa3_agent_home + "/skills/stillfail-chats")
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/SKILL.md", "team ok".to_bytes(), mode=420)
   let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/team-sk/secret.md", "private 0600".to_bytes(), mode=384)
   let _ = station_sys::symlink(wa3_agent_home + "/skills/team-sk/SKILL.md", wa3_agent_home + "/skills/team-sk/link.md")
-  let _ = station_sys::write_file_mode(wa3_agent_home + "/skills/stillfail-chats/SKILL.md", "SPOOFED WORKSPACE".to_bytes(), mode=420)
   agents.agent_home_override = Some(wa3_agent_home)
   agents.assets_dir_override = None
   let sk_ok = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("team-sk"))]))
@@ -1693,17 +1691,15 @@ pub fn run_w17c3a_sqlite_selftest() -> Result[Unit, String] {
   if !sk_priv.is_error || !sk_sym.is_error || !sk_dot.is_error || !sk_xst.is_error {
     return Err("wa3 skill_read must reject 0600, symlink, traversal, and remote station")
   }
-  // Comma-managed session reading `stillfail-chats` MUST get REAL BUILTIN FLAT from assets (+ `ref.md`), NOT SPOOFED WORKSPACE!
-  agents.comma_memory_managed_fn = Some(fn(k : String) -> Bool { k == "s-main" })
-  let sk_comma = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats"))]))
-  let sk_comma_ref = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("file", base_codec::json_str("ref.md"))]))
-  if sk_comma.is_error || !wa3_reply_str(sk_comma).contains("REAL BUILTIN FLAT") || !wa3_reply_str(sk_comma).contains("\"ref.md\"") || wa3_reply_str(sk_comma).contains("SPOOFED") {
-    return Err("wa3 Comma skill_read must read ONLY builtin flat assets: " + wa3_reply_str(sk_comma))
+  // Reading `stillfail-chats` falls back to REAL BUILTIN FLAT from release assets (+ `ref.md`).
+  let sk_builtin = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats"))]))
+  let sk_builtin_ref = (wa3_handlers.search)("s-main", "skill_read", base_codec::json_obj([("name", base_codec::json_str("stillfail-chats")), ("file", base_codec::json_str("ref.md"))]))
+  if sk_builtin.is_error || !wa3_reply_str(sk_builtin).contains("REAL BUILTIN FLAT") || !wa3_reply_str(sk_builtin).contains("\"ref.md\"") {
+    return Err("wa3 builtin skill_read must read builtin flat assets: " + wa3_reply_str(sk_builtin))
   }
-  if sk_comma_ref.is_error || !wa3_reply_str(sk_comma_ref).contains("REAL BUILTIN REF") {
-    return Err("wa3 Comma skill_read subfile failed: " + wa3_reply_str(sk_comma_ref))
+  if sk_builtin_ref.is_error || !wa3_reply_str(sk_builtin_ref).contains("REAL BUILTIN REF") {
+    return Err("wa3 builtin skill_read subfile failed: " + wa3_reply_str(sk_builtin_ref))
   }
-  agents.comma_memory_managed_fn = None
 
   // 15d. `runnerAssignee`, card persistence -> `pending_cards` -> `withdraw` -> real `"chat-changed"` SSE with `"thread"`,
   //      `chat_state(need_human)` rejects withdrawn, superseded, and human-answered `about`,

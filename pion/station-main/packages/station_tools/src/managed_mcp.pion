@@ -3,6 +3,7 @@
 // 1:1 aligned with `station/src/tools/managed-mcp-config.ts` and `station/src/tools/managed-mcp-tool.ts`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 pub let MOST_SERVERS : Int = 32
@@ -42,14 +43,6 @@ pub struct ManagedServerRuntime {
 
 fn is_ascii_alpha(c : Int) -> Bool {
   (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
-}
-
-fn is_ascii_digit(c : Int) -> Bool {
-  c >= 48 && c <= 57
-}
-
-fn is_ascii_alnum(c : Int) -> Bool {
-  is_ascii_alpha(c) || is_ascii_digit(c)
 }
 
 fn has_double_underscore(s : String) -> Bool {
@@ -94,7 +87,7 @@ fn is_valid_env_name(name : String) -> Bool {
   }
   for i in 1..<n {
     let c = name.code_unit_at(i)
-    if !is_ascii_alnum(c) && c != 95 {
+    if !station_common::is_ascii_alnum(c) && c != 95 {
       return false
     }
   }
@@ -108,7 +101,7 @@ fn is_valid_header_name(name : String) -> Bool {
   }
   for i in 0..<n {
     let c = name.code_unit_at(i)
-    let ok = is_ascii_alnum(c) ||
+    let ok = station_common::is_ascii_alnum(c) ||
     c == 33 || c == 35 || c == 36 || c == 37 || c == 38 || c == 39 || c == 42 ||
     c == 43 || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126
     if !ok {
@@ -122,7 +115,7 @@ fn is_reserved_server_name(lower : String) -> Bool {
   if lower == "stillfail" || lower == "mcp_servers" || lower == INDIRECT_TOOL || lower == SPEAKS_WRITING {
     return true
   }
-  if str_starts_with(lower, "stillfail-") || str_starts_with(lower, "stillfail_") {
+  if station_common::str_has_prefix(lower, "stillfail-") || station_common::str_has_prefix(lower, "stillfail_") {
     return true
   }
   let sp = speaks_tools()
@@ -178,12 +171,12 @@ pub fn check_server_name(name : String) -> Result[Unit, String] {
   let n = name.length()
   let mut valid = n >= 1 && n <= 64 && !has_double_underscore(name)
   if valid {
-    if !is_ascii_alnum(name.code_unit_at(0)) {
+    if !station_common::is_ascii_alnum(name.code_unit_at(0)) {
       valid = false
     } else {
       for i in 1..<n {
         let c = name.code_unit_at(i)
-        if !is_ascii_alnum(c) && c != 45 && c != 95 {
+        if !station_common::is_ascii_alnum(c) && c != 45 && c != 95 {
           valid = false
           break
         }
@@ -195,7 +188,7 @@ pub fn check_server_name(name : String) -> Result[Unit, String] {
       "mcpServers: invalid server name " + base_codec::json_stringify(base_codec::json_str(name)) + " (use letters, digits, '-' or '_', no '__', max 64 chars)",
     )
   }
-  let lower = ascii_lower(name)
+  let lower = station_common::ascii_lower(name)
   if is_reserved_server_name(lower) {
     return Err(
       "mcpServers: server name " + base_codec::json_stringify(base_codec::json_str(name)) + " is reserved",
@@ -263,7 +256,7 @@ fn is_valid_port_str(port_str : String) -> Bool {
     return false
   }
   for i in 0..<port_str.length() {
-    if !is_ascii_digit(port_str.code_unit_at(i)) {
+    if !station_common::is_ascii_digit(port_str.code_unit_at(i)) {
       return false
     }
   }
@@ -287,10 +280,10 @@ fn is_valid_http_url(raw_url : String) -> Result[Unit, String] {
     }
   }
   let url = clean_sb.to_string()
-  let lower = ascii_lower(url)
-  let rest = if str_starts_with(lower, "http://") {
+  let lower = station_common::ascii_lower(url)
+  let rest = if station_common::str_has_prefix(lower, "http://") {
     url.slice(7, url.length())
-  } else if str_starts_with(lower, "https://") {
+  } else if station_common::str_has_prefix(lower, "https://") {
     url.slice(8, url.length())
   } else {
     let mut has_scheme = false
@@ -301,7 +294,7 @@ fn is_valid_http_url(raw_url : String) -> Result[Unit, String] {
           has_scheme = true
           break
         }
-        if !is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
+        if !station_common::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
           break
         }
       }
@@ -809,10 +802,10 @@ fn normalize_http_url_text(raw_url : String) -> String {
 /// Applies identical normalization to `is_valid_http_url`; returns `"[redacted-url]"` if malformed.
 pub fn redact_url_userinfo(raw_url : String) -> String {
   let url = normalize_http_url_text(raw_url)
-  let lower = ascii_lower(url)
-  let scheme_len = if str_starts_with(lower, "http://") {
+  let lower = station_common::ascii_lower(url)
+  let scheme_len = if station_common::str_has_prefix(lower, "http://") {
     7
-  } else if str_starts_with(lower, "https://") {
+  } else if station_common::str_has_prefix(lower, "https://") {
     8
   } else {
     return "[redacted-url]"
@@ -1009,7 +1002,7 @@ fn sanitize_tool_segment(tool : String) -> String {
   while i < n {
     let b = raw_bytes[i].to_int()
     if b < 0x80 {
-      if is_ascii_alnum(b) || b == 95 || b == 45 {
+      if station_common::is_ascii_alnum(b) || b == 95 || b == 45 {
         sb.write_byte(b as Byte)
       } else {
         sb.write_byte(95 as Byte)
@@ -1090,24 +1083,6 @@ pub fn exported_tool_names(server : String, tools : Array[String]) -> Array[(Str
 }
 
 /// Truncate UTF-8 string to at most `max_bytes` without splitting a multi-byte character.
-pub fn truncate_utf8(s : String, max_bytes : Int) -> String {
-  if max_bytes <= 0 {
-    return ""
-  }
-  let buf = s.to_bytes()
-  if buf.length() <= max_bytes {
-    return s
-  }
-  let mut end = max_bytes
-  while end > 0 && (buf[end].to_int() & 0xC0) == 0x80 {
-    end -= 1
-  }
-  let sb = StringBuilder::new()
-  for i in 0..<end {
-    sb.write_byte(buf[i])
-  }
-  sb.to_string()
-}
 
 /// Bound serialized MCP tool reply content to `max_bytes` (`managed-mcp-config.ts:354-407`).
 pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[ContentItem] {
@@ -1133,7 +1108,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
     match item {
       ContentItem::Text(text) => {
         if remaining > 0 {
-          out.push(ContentItem::Text(truncate_utf8(text, remaining) + notice))
+          out.push(ContentItem::Text(station_common::truncate_utf8(text, remaining) + notice))
         } else {
           out.push(ContentItem::Text(notice_trimmed))
         }
@@ -1153,7 +1128,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                   base_codec::json_obj_set(
                     next_fields,
                     "text",
-                    base_codec::json_str(truncate_utf8(rtext, text_budget) + notice),
+                    base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
                   )
                   out.push(ContentItem::Resource(base_codec::json_obj(next_fields)))
                 }
@@ -1184,7 +1159,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                     base_codec::json_obj_set(
                       next_fields,
                       "text",
-                      base_codec::json_str(truncate_utf8(text, remaining) + notice),
+                      base_codec::json_str(station_common::truncate_utf8(text, remaining) + notice),
                     )
                     out.push(ContentItem::Raw(base_codec::json_obj(next_fields)))
                   } else {
@@ -1208,7 +1183,7 @@ pub fn truncate_content(items : Array[ContentItem], max_bytes : Int) -> Array[Co
                         base_codec::json_obj_set(
                           next_rfields,
                           "text",
-                          base_codec::json_str(truncate_utf8(rtext, text_budget) + notice),
+                          base_codec::json_str(station_common::truncate_utf8(rtext, text_budget) + notice),
                         )
                         let next_fields : Array[(String, base_codec::Json)] = []
                         for j in 0..<fields.length() {
@@ -1284,19 +1259,6 @@ pub struct ManagedMcpAsks {
 /// tests may inject a deterministic generator).
 pub fn ManagedMcpAsks::new_with_rng(random_hex : (Int) -> String) -> ManagedMcpAsks {
   ManagedMcpAsks::{ asks: [], seq: 0, random_hex: random_hex }
-}
-
-/// Default `ManagedMcpAsks` with SHA-256-mixed 6-byte hex IDs when no external CSPRNG is provided.
-pub fn ManagedMcpAsks::new() -> ManagedMcpAsks {
-  let state : Array[Int] = [1]
-  ManagedMcpAsks::new_with_rng(
-    fn(n_bytes : Int) -> String {
-      state[0] = state[0] + 1
-      let digest = crypto::sha256_hex(("station_tools:mcp_ask:" + state[0].to_string()).to_bytes())
-      let want = if n_bytes * 2 < digest.length() { n_bytes * 2 } else { digest.length() }
-      digest.slice(0, want)
-    },
-  )
 }
 
 fn format_server_summary(
@@ -1513,7 +1475,7 @@ pub fn ManagedMcpAsks::tool(
     None => return Err("this chat is of no workspace here")
   }
   let reason = match base_codec::json_get(args, "reason") {
-    Some(base_codec::Json::Str(r)) => slice_utf16_safe(r.trim(), 400)
+    Some(base_codec::Json::Str(r)) => station_common::truncate_utf16(r.trim(), 400)
     _ => ""
   }
 

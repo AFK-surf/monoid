@@ -3,6 +3,7 @@
 // 1:1 with `station/src/cloud/state.ts` and `station/src/cli.ts` (`joinWorkspace`, `nameJoinedLock`).
 
 import "base_codec"
+import "station_common"
 import "builders_core"
 import "crypto"
 import "form"
@@ -15,8 +16,6 @@ pub let MODE_PENDING_S : Int64 = 3600.to_int64()
 pub let FORK_MSG : String = "the entry disagrees with this station's lock (a fork)"
 pub let FORMER_HOST : String = "https://ember.3720.org"
 pub let CURRENT_HOST : String = "https://app.still.fail"
-pub let UNPROTECTED_MSG : String = "that station is in this workspace but not protected by its safe mode (安全模式): it was offline or too old when safe mode was turned on. It is not a bug: stations safe mode protects run no remote tasks for an unprotected one, nor share with it, and it cannot be called from here. An owner or admin of the workspace protects it in the app's Settings → Security (设置 → 安全) with Protect (保护), updating it first if it is too old."
-pub let NOT_GIVEN_MSG : String = "this station has not yet been given this workspace's settings by a trusted device: connect from a device of the workspace's owner, or wait for another of its stations to bring them"
 
 let OFF_LOGS_MAX : Int = 4
 
@@ -242,96 +241,6 @@ pub struct CloudFs {
   pub rename_file : (String, String) -> Result[Unit, String]
   pub mkdir_p : (String) -> Result[Unit, String]
   pub exists : (String) -> Bool
-}
-
-pub struct MemCloudFs {
-  pub files : Map[String, String]
-}
-
-pub fn MemCloudFs::new() -> MemCloudFs {
-  MemCloudFs::{ files: Map::new() }
-}
-
-pub fn MemCloudFs::as_fs(self : MemCloudFs) -> CloudFs {
-  CloudFs::{
-    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
-    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
-      self.files.set(p, text)
-      Ok(())
-    },
-    remove_file: fn(p : String) -> Result[Unit, String] {
-      self.files.remove(p)
-      Ok(())
-    },
-    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
-      match self.files.get(from) {
-        Some(v) => {
-          self.files.remove(from)
-          self.files.set(to, v)
-          Ok(())
-        }
-        None => Err("ENOENT: " + from)
-      }
-    },
-    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
-    exists: fn(p : String) -> Bool { self.files.contains(p) },
-  }
-}
-
-fn bytes_to_utf8_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < b.length() {
-    sb.write_byte(b[i])
-    i = i + 1
-  }
-  sb.to_string()
-}
-
-pub fn CloudFs::from_shell(client : builders_core::ShellClient, sep : String = "/") -> CloudFs {
-  CloudFs::{
-    read_text: fn(p : String) -> Result[Option[String], String] {
-      match shell_read_bytes_strict(client, p, sep=sep) {
-        Ok(Some(b)) => Ok(Some(bytes_to_utf8_str(b)))
-        Ok(None) => Ok(None)
-        Err(e) => Err(e)
-      }
-    },
-    write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
-      match client.write_atomic(p, text.to_bytes(), mode=PRIVATE_FILE_MODE, sync=false, mkdir=true, sep=sep) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-      }
-    },
-    remove_file: fn(p : String) -> Result[Unit, String] {
-      let args = base_codec::json_obj([("path", base_codec::json_str(p))])
-      // sync: atomic lock/state file cleanup beside cloud.json
-      let _ = client.shell_sync_json("fs.remove", args)
-      Ok(())
-    },
-    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
-      let args = base_codec::json_obj([("from", base_codec::json_str(from)), ("to", base_codec::json_str(to))])
-      // sync: atomic lock handover rename beside cloud.json
-      match client.shell_sync_json("fs.rename", args) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-      }
-    },
-    mkdir_p: fn(p : String) -> Result[Unit, String] {
-      let args = base_codec::json_obj([("path", base_codec::json_str(p)), ("recursive", base_codec::json_bool(true))])
-      // sync: create mesh/locks directory before atomic lock write or rename
-      match client.shell_sync_json("fs.mkdir", args) {
-        Ok(_) => Ok(())
-        Err(e) => Err(e.message)
-      }
-    },
-    exists: fn(p : String) -> Bool {
-      match client.read_bytes(p) {
-        Ok(Some(_)) => true
-        _ => false
-      }
-    },
-  }
 }
 
 // ── JSON parsing & serialization for CloudState ──
@@ -1189,15 +1098,6 @@ pub fn read_person_chains_doc(
   PersonChainsDoc::{ chains: out, heard: heard, aside: aside, room: room, granted: granted }
 }
 
-/// Read persisted personal lock chains from `<data>/mesh/person-chains.json`.
-pub fn read_person_chains(
-  data : String,
-  fs : CloudFs,
-  sep : String = "/",
-) -> Array[(String, Array[form::Json])] {
-  read_person_chains_doc(data, fs, sep=sep).chains
-}
-
 /// Persist personal lock chains along with preserved `heard` and `aside` metadata to `<data>/mesh/person-chains.json`.
 pub fn write_person_chains_doc(
   data : String,
@@ -1335,17 +1235,6 @@ fn serialize_kept_lock(kept : Kept) -> String {
     obj.push(("aside", form::Json::Arr(kept.aside)))
   }
   form::json_stringify(form::Json::Obj(obj))
-}
-
-fn str_array_contains(xs : Array[String], target : String) -> Bool {
-  let mut i = 0
-  while i < xs.length() {
-    if xs[i] == target {
-      return true
-    }
-    i = i + 1
-  }
-  false
 }
 
 // ── CloudStore (1:1 with `Cloud` class in `station/src/cloud/state.ts`) ──
@@ -1573,21 +1462,6 @@ pub fn CloudStore::reload(self : CloudStore) -> Bool {
     self.peers_current = false
   }
   true
-}
-
-/// Production constructor: wires `CloudFs::from_shell` and defaults signature verification
-/// to `client/shell`'s formally verified `libcrux` `crypto.verify` op.
-pub fn CloudStore::open_with_shell(
-  data : String,
-  client : builders_core::ShellClient,
-  sep : String = "/",
-) -> CloudStore {
-  CloudStore::open(
-    data,
-    CloudFs::from_shell(client, sep=sep),
-    sep=sep,
-    verify_fn=Some(shell_verifier_of_client(client)),
-  )
 }
 
 pub fn CloudStore::provider(self : CloudStore) -> Provider {
@@ -2347,22 +2221,6 @@ pub fn CloudStore::lock_kept(self : CloudStore, ws : Option[String] = None) -> A
   out
 }
 
-pub fn CloudStore::set_plane_lists(
-  self : CloudStore,
-  peers : Array[base_codec::Json],
-  gateways : Option[Array[String]],
-) -> Unit {
-  let ws = match self.state {
-    Some(s) => s.workspace
-    None => ""
-  }
-  if ws.length() > 0 {
-    self.home_plane = Some(HomePlaneRoster::{ workspace: ws, peers: peers, gateways: gateways, from_plane: true })
-  } else {
-    self.home_plane = None
-  }
-}
-
 /// Single atomic commit entry point for a home workspace's control-plane roster snapshot
 /// (`workspace`, `peers`, `gateways`, `peers_current`, `reached`, `rosters_said`).
 /// Ensures `home_plane` is ALWAYS bound to `st.workspace` AFTER home resolution:
@@ -2817,16 +2675,8 @@ pub fn CloudStore::left_joined(self : CloudStore, ws : String) -> Unit {
 
 pub let MONOID_ORIGIN : String = "https://app.monoid.build"
 
-fn trim_trailing_slashes(s : String) -> String {
-  let mut end = s.length()
-  while end > 0 && s.code_unit_at(end - 1) == 47 {
-    end = end - 1
-  }
-  if end == s.length() { s } else { s.slice(0, end) }
-}
-
 pub fn is_legacy_stillfail_origin(origin : String) -> Bool {
-  let norm = trim_trailing_slashes(origin)
+  let norm = station_common::trim_trailing_slashes(origin)
   norm == "https://app.still.fail" ||
   norm == "https://app.youdid.wtf" ||
   norm == "https://ember.3720.org"
@@ -2856,7 +2706,7 @@ pub fn CloudStore::switch_to_monoid_origin(
       if !is_stillfail {
         return Err((409, "cannot"))
       }
-      let cur = trim_trailing_slashes(s.origin)
+      let cur = station_common::trim_trailing_slashes(s.origin)
       if cur == MONOID_ORIGIN {
         return Ok(false)
       }
@@ -3144,7 +2994,7 @@ pub fn CloudStore::keep_lock(
       }
       let first_hash = hash_of_entry(first)
       let was_off = read_off(path, self.fs)
-      if str_array_contains(was_off.genesis, first_hash) {
+      if station_common::str_array_contains(was_off.genesis, first_hash) {
         if fork {
           match on_again(was_off, first_hash, entries, now_secs, self.verify_fn) {
             OnAgainResult::Reenabled(re_kept, re_st, re_taken) => {

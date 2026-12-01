@@ -257,7 +257,7 @@ test "security mode rig vouching: unvouched rig fails closed, rig.proof allowed,
   let alex_key = rsec_make_key(20)
   let alex_base = rsec_make_key(120)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/sec-rig-test"
   let rig_entry = station_cloud::Rig::{
@@ -414,7 +414,7 @@ test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined un
   let sam_key = rsec_make_key(40)
   let sam_base = rsec_make_key(140)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/open-and-joined-test"
   let cs = rsec_make_cloud_state(
@@ -508,7 +508,7 @@ test "non-security mode, self-id exclusion, is_rig_here exclusion, and joined un
   }
 
   // 3. Station acting as a rig in home workspace (is_rig_here == true): rigs and rigs_named MUST both be empty.
-  let mem_fs2 = station_cloud::MemCloudFs::new()
+  let mem_fs2 = MemCloudFs::new()
   let fs2 = mem_fs2.as_fs()
   let data2 = "/data/rig-self-test"
   let cs2 = rsec_make_cloud_state(
@@ -581,7 +581,7 @@ test "R2 P1-1: SQLite rig_adds persistence survives restart and 3 production vou
   let alex_key = rsec_make_key(60)
   let alex_base = rsec_make_key(160)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r2-p1-1-test"
   let cs = rsec_make_cloud_state(
@@ -838,7 +838,7 @@ test "R2 P1-3: revocation invalidation, moved EffectiveLock.word cache key, nega
   let alex_key = rsec_make_key(80)
   let alex_base = rsec_make_key(180)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r2-p1-3-test"
   let cs = rsec_make_cloud_state(
@@ -980,7 +980,7 @@ test "R2 P1-2 & P2-4: live outbound auth revocation 0-byte gate and CloudStore::
   let alex_key = rsec_make_key(95)
   let alex_base = rsec_make_key(195)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r2-p1-2-test"
   let cs = rsec_make_cloud_state(
@@ -1277,7 +1277,7 @@ test "R3 P2-1..P2-4: rig_outbox restart flush, 512KiB cap, meet re-probe & itera
   let alex_key = rsec_make_key(220)
   let alex_base = rsec_make_key(221)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r3-p2-test"
   // Include 1 real rig + 80 extra rigs to test iterative synchronous-failure pump without recursion
@@ -1507,7 +1507,7 @@ test "R4 closing items: atomic tx rollback, 3-state outbox + delete-err stop + c
   let alex_key = rsec_make_key(240)
   let alex_base = rsec_make_key(241)
 
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r4-test"
   let cs = rsec_make_cloud_state(
@@ -1816,7 +1816,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
   let lin_base = rsec_make_key(251)
   let alex_key = rsec_make_key(252)
   let alex_base = rsec_make_key(253)
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r5-test"
   let cs = rsec_make_cloud_state(
@@ -2062,7 +2062,7 @@ test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never
   let lin_base = rsec_make_key(261)
   let alex_key = rsec_make_key(262)
   let alex_base = rsec_make_key(263)
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r6-test"
   let cs = rsec_make_cloud_state(
@@ -2211,7 +2211,7 @@ test "R8 RED: legacy release->added outbox drains on {released:true} and malform
   let lin_base = rsec_make_key(271)
   let alex_key = rsec_make_key(272)
   let alex_base = rsec_make_key(273)
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r8-test"
   let cs = rsec_make_cloud_state(
@@ -2497,7 +2497,7 @@ test "R9 RED: all 5 Node rig_outbox kinds + unknown kind + malformed/timeout/ref
   let lin_base = rsec_make_key(281)
   let alex_key = rsec_make_key(282)
   let alex_base = rsec_make_key(283)
-  let mem_fs = station_cloud::MemCloudFs::new()
+  let mem_fs = MemCloudFs::new()
   let fs = mem_fs.as_fs()
   let data = "/data/r9-test"
   let cs = rsec_make_cloud_state(

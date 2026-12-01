@@ -5,11 +5,9 @@
 // 1:1 parity with Node `station/src/rescue/trust.ts` and Rust `station/native/rescue/src/trust.rs`.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
-/// Domain-separated binding prefix signed by `<data>/mesh/secret.key` (matches Rust & Node byte-for-byte).
-pub let RESCUE_BIND_PREFIX : String = "stillfail-rescue-bind-v1\u{0000}"
-pub let RESCUE_BIND_V2_PREFIX : String = "stillfail-rescue-bind-v2\u{0000}"
 pub let RESCUE_BIND_V2_TTL_MS : Int64 = 86400000L
 
 pub let RESCUE_TRUST_VERSION : Int = 1
@@ -65,10 +63,6 @@ pub struct RescuePeerCache {
   pub entries : Map[String, RescuePeerEntry]
 }
 
-fn is_lower_hex_char(b : Int) -> Bool {
-  (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-}
-
 pub fn is_valid_rescue_node_id(s : String) -> Bool {
   if s.length() != 64 {
     return false
@@ -78,7 +72,7 @@ pub fn is_valid_rescue_node_id(s : String) -> Bool {
     return false
   }
   for i in 0..<64 {
-    if !is_lower_hex_char(bytes[i].to_int() & 0xFF) {
+    if !station_common::is_lower_hex_byte(bytes[i].to_int() & 0xFF) {
       return false
     }
   }
@@ -94,7 +88,7 @@ pub fn is_valid_rescue_sig_hex(s : String) -> Bool {
     return false
   }
   for i in 0..<128 {
-    if !is_lower_hex_char(bytes[i].to_int() & 0xFF) {
+    if !station_common::is_lower_hex_byte(bytes[i].to_int() & 0xFF) {
       return false
     }
   }
@@ -182,16 +176,6 @@ pub fn verify_rescue_binding(station_id : String, rescue_id : String, sig_hex : 
   }
   let payload = rescue_binding_payload(station_id, rescue_id)
   crypto::ed25519_verify(pub_bytes, payload, sig_bytes)
-}
-
-fn rt_str_slice(s : String, start : Int, end : Int) -> String {
-  let b = s.to_bytes()
-  let len = if end > start { end - start } else { 0 }
-  let out = Bytes::new(len)
-  for i in 0..<len {
-    out[i] = b[start + i]
-  }
-  out.to_string()
 }
 
 fn rt_has_bad_chars(s : String) -> Bool {
@@ -302,7 +286,7 @@ fn rt_parse_ipv6_side(side : String) -> Option[Array[Int]] {
     let at_end = i == b.length()
     let is_colon = !at_end && (b[i].to_int() & 0xFF) == 58
     if at_end || is_colon {
-      match rt_parse_hex_group(rt_str_slice(side, start, i)) {
+      match rt_parse_hex_group(station_common::slice_bytes_str((side).to_bytes(), start, i)) {
         Some(v) => out.push(v)
         None => return None
       }
@@ -344,8 +328,8 @@ fn rt_parse_strict_ipv6(host : String) -> Result[Array[Int], String] {
       None => return Err("invalid literal ip:port")
     }
   }
-  let left_s = rt_str_slice(host, 0, dbl)
-  let right_s = rt_str_slice(host, dbl + 2, b.length())
+  let left_s = station_common::slice_bytes_str((host).to_bytes(), 0, dbl)
+  let right_s = station_common::slice_bytes_str((host).to_bytes(), dbl + 2, b.length())
   let left = match rt_parse_ipv6_side(left_s) {
     Some(v) => v
     None => return Err("invalid literal ip:port")
@@ -474,8 +458,8 @@ pub fn validate_direct_dial_candidates(
         rejected.push(RejectedDirectCandidate::{ raw: item, reason: "invalid literal ip:port" })
         continue
       }
-      let host = rt_str_slice(item, 1, close_idx)
-      let port_str = rt_str_slice(item, close_idx + 2, b.length())
+      let host = station_common::slice_bytes_str((item).to_bytes(), 1, close_idx)
+      let port_str = station_common::slice_bytes_str((item).to_bytes(), close_idx + 2, b.length())
       let port = match rt_parse_strict_port(port_str) {
         Ok(p) => p
         Err(reason) => {
@@ -568,8 +552,8 @@ pub fn validate_direct_dial_candidates(
       rejected.push(RejectedDirectCandidate::{ raw: item, reason: "unbracketed ipv6 rejected" })
       continue
     }
-    let host = rt_str_slice(item, 0, colon)
-    let port_str = rt_str_slice(item, colon + 1, b.length())
+    let host = station_common::slice_bytes_str((item).to_bytes(), 0, colon)
+    let port_str = station_common::slice_bytes_str((item).to_bytes(), colon + 1, b.length())
     let port = match rt_parse_strict_port(port_str) {
       Ok(p) => p
       Err(reason) => {

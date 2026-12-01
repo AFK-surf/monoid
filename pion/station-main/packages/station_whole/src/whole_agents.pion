@@ -237,7 +237,6 @@ pub struct WholeAgents {
   pub mut read_only_handover : Bool
   pub mut agent_home_override : Option[String]
   pub mut assets_dir_override : Option[String]
-  pub mut comma_memory_managed_fn : Option[(String) -> Bool]
   pub mut profiles_json_fn : Option[() -> Array[base_codec::Json]]
   pub mut chat_link_fn : Option[(String, String) -> String]
   pub mut on_clear_remote_mirror : Option[(String, String, String) -> Unit]
@@ -330,7 +329,6 @@ pub fn WholeAgents::new_with_deps(
     read_only_handover: false,
     agent_home_override: None,
     assets_dir_override: None,
-    comma_memory_managed_fn: None,
     profiles_json_fn: None,
     chat_link_fn: None,
     on_clear_remote_mirror: None,
@@ -2360,13 +2358,6 @@ fn WholeAgents::other_station_arg(self : WholeAgents, station_opt : Option[Strin
       }
       Some(tr)
     }
-  }
-}
-
-pub fn WholeAgents::is_comma_memory_managed(self : WholeAgents, session : String) -> Bool {
-  match self.comma_memory_managed_fn {
-    Some(f) => f(session)
-    None => false
   }
 }
 
@@ -5204,9 +5195,8 @@ pub fn WholeAgents::build_domain_handlers(
       Some(ah) => if ah.length() > 0 { ah } else { nodepath::join(sep, [self.config.data_dir, "agent"]) }
       None => nodepath::join(sep, [self.config.data_dir, "agent"])
     }
-    let comma_managed = self.is_comma_memory_managed(session)
     if tool == "skill_read" {
-      match mcp_handle_skill_read_cross(self, session, caller_ws, args, comma_managed) {
+      match mcp_handle_skill_read_cross(self, session, caller_ws, args) {
         Some(r) => return r
         None => ()
       }
@@ -5232,33 +5222,20 @@ pub fn WholeAgents::build_domain_handlers(
       if !is_safe_skill_component(file) || !file.ends_with(".md") {
         return station_tools::error_reply("file must be a listed Markdown filename")
       }
-      if comma_managed && !is_builtin_skill(name) {
-        return station_tools::error_reply("Skill \"" + name + "\" is unavailable in this Comma Task because Comma manages memory for this Task")
-      }
-      // For Comma-managed sessions, ONLY read from the builtin release assets root (`<assets>/skills/<name>.md`
-      // and `<assets>/skills/<name>/<file>`), never allowing a workspace skill to spoof a builtin skill.
       let eff_assets_dir = match self.assets_dir_override {
         Some(ad) if ad.length() > 0 => ad
         _ => self.config.assets_dir
       }
-      let found = if comma_managed {
-        if eff_assets_dir.length() > 0 {
+      let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
+        Ok(r) => r
+        Err(e) => return station_tools::error_reply(e)
+      }
+      let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
+        Some(res) => Some(res)
+        None => if eff_assets_dir.length() > 0 {
           read_builtin_skill_from_assets_nofollow(eff_assets_dir, name, file, sep)
         } else {
           None
-        }
-      } else {
-        let ws_rel = match ps_ws_rel_prefix_checked(caller_ws, home_ws) {
-          Ok(r) => r
-          Err(e) => return station_tools::error_reply(e)
-        }
-        match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
-          Some(res) => Some(res)
-          None => if eff_assets_dir.length() > 0 {
-            read_builtin_skill_from_assets_nofollow(eff_assets_dir, name, file, sep)
-          } else {
-            None
-          }
         }
       }
       match found {
@@ -5292,18 +5269,7 @@ pub fn WholeAgents::build_domain_handlers(
     }
     let all_kinds : Array[String] = ["chat", "message", "history", "job", "skill", "memory", "profile", "file"]
     let asked_kinds = parse_str_array_field(args, "kinds")
-    let raw_kinds = if asked_kinds.length() > 0 { asked_kinds } else { all_kinds }
-    let kinds : Array[String] = []
-    for ki in 0..<raw_kinds.length() {
-      let k = raw_kinds[ki]
-      if comma_managed && (k == "memory" || k == "skill") {
-        continue
-      }
-      kinds.push(k)
-    }
-    if comma_managed && kinds.length() == 0 {
-      return station_tools::text_reply("This Comma Task uses Comma memory; local workspace memory and skills are not searched.")
-    }
+    let kinds = if asked_kinds.length() > 0 { asked_kinds } else { all_kinds }
     let raw_limit = mcp_arg_int(args, "limit", 5)
     let limit = if raw_limit < 1 { 1 } else if raw_limit > 50 { 50 } else { raw_limit }
     // If explicit remote `station` was given, defer directly to that station without scanning locally.
