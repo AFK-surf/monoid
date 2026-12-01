@@ -568,7 +568,7 @@ test "clip and first_chars handle astral code points without per-char array allo
   }
   let s = sb.to_string()
   let clipped = clip(s)
-  expect_bs(str_has_suffix(clipped, "\n… (2 more characters)"), "clipped suffix: " + clipped)
+  expect_bs(clipped.ends_with("\n… (2 more characters)"), "clipped suffix: " + clipped)
   expect_bs(first_chars("a🚀b中", 2) == "a🚀", "first_chars 2")
   expect_bs(first_chars("a🚀b中", 10) == "a🚀b中", "first_chars 10")
 }

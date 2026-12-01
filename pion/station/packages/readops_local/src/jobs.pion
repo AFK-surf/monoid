@@ -135,7 +135,7 @@ pub fn rust_lines(text : String) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<parts.length() {
     let l = parts[i]
-    if (i < parts.length() - 1 || ended) && readops_core::str_has_suffix(l, "\r") {
+    if (i < parts.length() - 1 || ended) && l.ends_with("\r") {
       out.push(readops_core::str_slice_bytes(l, 0, l.to_bytes().length() - 1))
     } else {
       out.push(l)
@@ -159,7 +159,7 @@ pub fn parse_usize(v : Option[base_codec::Json]) -> Result[Option[Double], reado
     }
     _ => return Ok(None)
   }
-  let body = if readops_core::str_has_prefix(text, "+") {
+  let body = if text.starts_with("+") {
     readops_core::str_slice_bytes(text, 1, text.to_bytes().length())
   } else {
     text

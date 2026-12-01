@@ -54,7 +54,7 @@ pub fn widget_state(
 }
 
 pub fn safe_key(s : String) -> Bool {
-  !str_contains_sub(s, "\u{0}") && !str_contains_sub(s, "\u{FFFD}")
+  !s.contains("\u{0}") && !s.contains("\u{FFFD}")
 }
 
 fn utf8_json_bytes(s : String) -> Array[base_codec::Json] {
@@ -198,8 +198,8 @@ pub fn profiles(
       None => continue
     }
     let hb = home.to_bytes()
-    let absolute = str_has_prefix(home, "/") ||
-    (sep == "\\" && (str_has_prefix(home, "\\") || (hb.length() >= 2 && (hb[1].to_int() & 0xFF) == 58)))
+    let absolute = home.starts_with("/") ||
+    (sep == "\\" && (home.starts_with("\\") || (hb.length() >= 2 && (hb[1].to_int() & 0xFF) == 58)))
     out.push((id, if absolute { home } else { nodepath::join(sep, [data, home]) }))
   }
   out

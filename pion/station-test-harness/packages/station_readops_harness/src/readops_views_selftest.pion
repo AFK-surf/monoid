@@ -2,27 +2,28 @@
 // Invoked by `stillfail-pion --smoke-readops <temp-dir>` in `build-linux` CI.
 // All SQL fixture paths use `Db::run` parameter binding (safe with quotes like `O'Brien`).
 
+import "readops_views"
 import "base_codec"
 import "builders_core"
 import "host_shim"
 import "readops_core"
 import "sql_db"
 
-fn check_autocommit(db : sql_db::Db, label : String) -> Result[Unit, String] {
+fn rv_check_autocommit(db : sql_db::Db, label : String) -> Result[Unit, String] {
   if !db.autocommit() {
     return Err(label + ": left transaction open (autocommit=false)")
   }
   Ok(())
 }
 
-fn mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
+fn rv_mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
   match client.shell_sync_json("fs.mkdir", base_codec::json_obj([("path", base_codec::json_str(path))])) {
     Ok(_) => Ok(())
     Err(e) => Err("fs.mkdir " + path + " failed: " + e.message)
   }
 }
 
-fn write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
+fn rv_write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
   match client.shell_sync_json(
     "fs.write",
     base_codec::json_obj([("path", base_codec::json_str(path)), ("text", base_codec::json_str(text))]),
@@ -32,28 +33,28 @@ fn write_sync(client : builders_core::ShellClient, path : String, text : String)
   }
 }
 
-fn run_sql(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Unit, String] {
+fn rv_run_sql(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Unit, String] {
   match db.run(sql, params) {
     Ok(_) => Ok(())
     Err(e) => Err("db.run failed: " + e.message + " | sql=" + sql)
   }
 }
 
-fn assert_eq_str(actual : String, expected : String, label : String) -> Result[Unit, String] {
+fn rv_assert_eq_str(actual : String, expected : String, label : String) -> Result[Unit, String] {
   if actual != expected {
     return Err(label + ": expected `" + expected + "`, got `" + actual + "`")
   }
   Ok(())
 }
 
-fn assert_true(cond : Bool, label : String) -> Result[Unit, String] {
+fn rv_assert_true(cond : Bool, label : String) -> Result[Unit, String] {
   if !cond {
     return Err("assertion failed: " + label)
   }
   Ok(())
 }
 
-pub fn run_views_selftest(temp_dir : String) -> Result[Int, String] {
+pub fn run_readops_views_selftest(temp_dir : String) -> Result[Int, String] {
   let started_shell = if !host_shim::shell_active() {
     if !host_shim::start(temp_dir, false) {
       return Err("host_shim::start failed")
@@ -62,32 +63,32 @@ pub fn run_views_selftest(temp_dir : String) -> Result[Int, String] {
   } else {
     false
   }
-  let res = run_views_selftest_inner(temp_dir)
+  let res = rv_run_views_selftest_inner(temp_dir)
   if started_shell {
     host_shim::stop()
   }
   res
 }
 
-fn run_views_selftest_inner(temp_dir : String) -> Result[Int, String] {
+fn rv_run_views_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let data_dir = temp_dir + "/w7d_O'Brien_data"
   let client = builders_core::ShellClient::new()
-  match mkdir_sync(client, data_dir) {
+  match rv_mkdir_sync(client, data_dir) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let config_json = "{\"automaticDecisions\":{\"completion\":{\"enabled\":true}},\"connects\":[{\"id\":\"slack-1\",\"kind\":\"slack\",\"slack\":{\"botName\":\"BotOne\",\"team\":{\"id\":\"T1\",\"name\":\"Acme Team\"}}}]}"
-  match write_sync(client, data_dir + "/config.json", config_json) {
+  match rv_write_sync(client, data_dir + "/config.json", config_json) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let slack_names_json = "{\"c:T1:C1\":{\"channel\":\"general\"},\"c:T1:C2\":{\"channel\":\"alerts\"}}"
-  match write_sync(client, data_dir + "/slack-names.json", slack_names_json) {
+  match rv_write_sync(client, data_dir + "/slack-names.json", slack_names_json) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let job_log_path = data_dir + "/job1.log"
-  match write_sync(client, job_log_path, "job output line\n") {
+  match rv_write_sync(client, job_log_path, "job output line\n") {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -98,12 +99,12 @@ fn run_views_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Err(e) => return Err("open selftest db failed: " + e.message)
   }
 
-  let res = run_all_checks(db, client, data_dir, job_log_path)
+  let res = rv_run_all_checks(db, client, data_dir, job_log_path)
   db.close()
   res
 }
 
-fn run_all_checks(
+fn rv_run_all_checks(
   db : sql_db::Db,
   client : builders_core::ShellClient,
   data_dir : String,
@@ -500,7 +501,7 @@ fn run_all_checks(
   ]
   for i in 0..<seed_stmts.length() {
     let (sql, params) = seed_stmts[i]
-    match run_sql(db, sql, params) {
+    match rv_run_sql(db, sql, params) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -520,19 +521,19 @@ fn run_all_checks(
   let ask_marks_own = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("own", base_codec::json_bool(true))])),
   ])
-  let marks_own = match chat_marks(db, client, data_dir, "/", ask_marks_own) {
+  let marks_own = match readops_views::chat_marks(db, client, data_dir, "/", ask_marks_own) {
     Ok(v) => v
     Err(e) => return Err("chat_marks(own) failed: " + readops_core::read_error_message(e))
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "reads")), "{\"2\":1,\"10\":1}", "chat_marks own reads numeric order") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "reads")), "{\"2\":1,\"10\":1}", "chat_marks own reads numeric order") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "pins")), "{\"s_pin2\":500,\"s1\":100}", "chat_marks own pins conversation collapse & first-seen order") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "pins")), "{\"s_pin2\":500,\"s1\":100}", "chat_marks own pins conversation collapse & first-seen order") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "dismissed")), "[\"2:2\"]", "chat_marks own dismissed") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_own, "dismissed")), "[\"2:2\"]", "chat_marks own dismissed") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -542,18 +543,18 @@ fn run_all_checks(
     ("args", base_codec::json_obj([("viewer", viewer), ("now", base_codec::json_num(now_ms))])),
     ("clientKeys", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("ck-1")])])),
   ])
-  let marks_full = match chat_marks(db, client, data_dir, "/", ask_marks_full) {
+  let marks_full = match readops_views::chat_marks(db, client, data_dir, "/", ask_marks_full) {
     Ok(v) => v
     Err(e) => return Err("chat_marks(full) failed: " + readops_core::read_error_message(e))
   }
   // pending_cards points thread 2 to n=3 (bob) and pending_system_cards has both n=2 (alice) and n=3 (bob);
   // mine_first picks alice's waiting card at n=2 and marks dismissed=true.
   let card2 = readops_core::json_val_or_null(readops_core::json_val_or_null(marks_full, "card"), "2")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(card2, "seq")), "2", "chat_marks mine_first picked alice card n=2") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(card2, "seq")), "2", "chat_marks mine_first picked alice card n=2") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(card2, "dismissed")), "true", "chat_marks card_view dismissed=true") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(card2, "dismissed")), "true", "chat_marks card_view dismissed=true") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -561,28 +562,28 @@ fn run_all_checks(
   let need10_text = readops_core::js_text(
     readops_core::json_val_or_null(readops_core::json_val_or_null(need10, "message"), "text"),
   )
-  match assert_eq_str(need10_text, "stuck here", "chat_marks need_view for thread 10") {
+  match rv_assert_eq_str(need10_text, "stuck here", "chat_marks need_view for thread 10") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "reviews")), "true", "chat_marks Known::config reviews=true") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "reviews")), "true", "chat_marks Known::config reviews=true") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "teams")), "{\"slack-1\":\"Acme Team\"}", "chat_marks Known::config teams") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "teams")), "{\"slack-1\":\"Acme Team\"}", "chat_marks Known::config teams") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "clientKeys")), "{\"s1\":\"ck-1\"}", "chat_marks clientKeys") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "clientKeys")), "{\"s1\":\"ck-1\"}", "chat_marks clientKeys") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "suggested")), "[2]", "chat_marks suggested=[2]") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "suggested")), "[2]", "chat_marks suggested=[2]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let v2 = readops_core::json_val_or_null(readops_core::json_val_or_null(marks_full, "verdicts"), "2")
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(v2, "archive")), "true", "chat_marks verdicts[2].archive=true") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(v2, "archive")), "true", "chat_marks verdicts[2].archive=true") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -590,22 +591,22 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("chat_marks answered[10] array missing")
   }
-  match assert_true(ans10.length() == 1, "chat_marks answered[10] has 1 recent answer") {
+  match rv_assert_true(ans10.length() == 1, "chat_marks answered[10] has 1 recent answer") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // P2 (R2): openers/opened/shares preserve SQL first-seen key order even when opposite to session activity order (keys = [s1, s2, s_pin2]).
   let opened_raw = sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "opened"))
-  match assert_true(
-    readops_core::str_has_prefix(opened_raw, "{\"s2\":") && readops_core::str_contains_sub(opened_raw, ",\"s1\":["),
+  match rv_assert_true(
+    opened_raw.starts_with("{\"s2\":") && opened_raw.contains(",\"s1\":["),
     "chat_marks opened preserves SQL ORDER BY created_at order [s2, s1] opposite to activity order [s1, s2]",
   ) {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let openers_raw = sql_db::stringify_json(readops_core::json_val_or_null(marks_full, "openers"))
-  match assert_true(
-    readops_core::str_has_prefix(openers_raw, "{\"s_pin2\":") && readops_core::str_contains_sub(openers_raw, ",\"s2\":{"),
+  match rv_assert_true(
+    openers_raw.starts_with("{\"s_pin2\":") && openers_raw.contains(",\"s2\":{"),
     "chat_marks openers preserves SQL first-seen order [s_pin2, s2] opposite to activity order [s1, s2, s_pin2]",
   ) {
     Ok(_) => passed = passed + 1
@@ -627,13 +628,13 @@ fn run_all_checks(
       ]),
     ),
   ])
-  let marks_shares_rev = match chat_marks(db, client, data_dir, "/", ask_shares_rev) {
+  let marks_shares_rev = match readops_views::chat_marks(db, client, data_dir, "/", ask_shares_rev) {
     Ok(v) => v
     Err(e) => return Err("chat_marks(shares rev) failed: " + readops_core::read_error_message(e))
   }
   let shares_rev_raw = sql_db::stringify_json(readops_core::json_val_or_null(marks_shares_rev, "shares"))
-  match assert_true(
-    readops_core::str_has_prefix(shares_rev_raw, "{\"s1\":") && readops_core::str_contains_sub(shares_rev_raw, ",\"s2\":{"),
+  match rv_assert_true(
+    shares_rev_raw.starts_with("{\"s1\":") && shares_rev_raw.contains(",\"s2\":{"),
     "chat_marks shares preserves SQL return order [s1, s2] opposite to scope keys [s2, s1]",
   ) {
     Ok(_) => passed = passed + 1
@@ -656,46 +657,46 @@ fn run_all_checks(
       ]),
     ),
   ])
-  let marks_scoped = match chat_marks(db, client, data_dir, "/", ask_marks_scoped) {
+  let marks_scoped = match readops_views::chat_marks(db, client, data_dir, "/", ask_marks_scoped) {
     Ok(v) => v
     Err(e) => return Err("chat_marks(scoped) failed: " + readops_core::read_error_message(e))
   }
   let sc_card2 = readops_core::json_val_or_null(readops_core::json_val_or_null(marks_scoped, "card"), "2")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sc_card2, "seq")), "2", "chat_marks scoped card[2].seq=2") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sc_card2, "seq")), "2", "chat_marks scoped card[2].seq=2") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // chat_marks pending_cards `before` fallback path (thread 2 not in pending_cards/pending_system_cards, entry <= pending_cards_from)
-  match run_sql(db, "DELETE FROM pending_cards WHERE thread = 2", []) {
+  match rv_run_sql(db, "DELETE FROM pending_cards WHERE thread = 2", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "DELETE FROM pending_system_cards WHERE thread = 2", []) {
+  match rv_run_sql(db, "DELETE FROM pending_system_cards WHERE thread = 2", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE pending_cards_from SET entry = 999999 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE pending_cards_from SET entry = 999999 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let marks_before = match chat_marks(db, client, data_dir, "/", ask_marks_scoped) {
+  let marks_before = match readops_views::chat_marks(db, client, data_dir, "/", ask_marks_scoped) {
     Ok(v) => v
     Err(e) => return Err("chat_marks(before) failed: " + readops_core::read_error_message(e))
   }
   let bf_card2 = readops_core::json_val_or_null(readops_core::json_val_or_null(marks_before, "card"), "2")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(bf_card2, "seq")), "3", "chat_marks before fallback kept=None scans entries and finds card 3") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(bf_card2, "seq")), "3", "chat_marks before fallback kept=None scans entries and finds card 3") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE pending_cards_from SET entry = 0 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE pending_cards_from SET entry = 0 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO pending_cards(thread, n) VALUES(2, 3)", []) {
+  match rv_run_sql(db, "INSERT INTO pending_cards(thread, n) VALUES(2, 3)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO pending_system_cards(thread, n) VALUES(2, 2), (2, 3)", []) {
+  match rv_run_sql(db, "INSERT INTO pending_system_cards(thread, n) VALUES(2, 2), (2, 3)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -704,11 +705,11 @@ fn run_all_checks(
   let ask_entries = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0)), ("params", base_codec::json_obj([("after", base_codec::json_str("0")), ("limit", base_codec::json_str("10"))]))])),
   ])
-  let ent_res = match thread_entries(db, client, data_dir, "/", ask_entries) {
+  let ent_res = match readops_views::thread_entries(db, client, data_dir, "/", ask_entries) {
     Ok(v) => v
     Err(e) => return Err("thread_entries failed: " + readops_core::read_error_message(e))
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(ent_res, "last")), "3", "entries last=3") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(ent_res, "last")), "3", "entries last=3") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -716,34 +717,34 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("entries array missing")
   }
-  match assert_true(ent_arr.length() == 3, "entries length == 3") {
+  match rv_assert_true(ent_arr.length() == 3, "entries length == 3") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let e1_prop = readops_core::json_val_or_null(ent_arr[0], "proposal")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e1_prop, "status")), "accepted", "entries sidecar proposal merged outcome") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e1_prop, "status")), "accepted", "entries sidecar proposal merged outcome") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(e1_prop, "resolvedAt")), "1050", "entries merge_proposal_outcome resolvedAt serialized") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(e1_prop, "resolvedAt")), "1050", "entries merge_proposal_outcome resolvedAt serialized") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let e3_prop = readops_core::json_val_or_null(ent_arr[2], "proposal")
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(e3_prop, "resolvedAt")), "1000", "entries inline proposal resolvedAt 1e3 -> 1000") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(e3_prop, "resolvedAt")), "1000", "entries inline proposal resolvedAt 1e3 -> 1000") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // Migrated proposal_outcomes schema with info_synced column: accepted + info_synced=0 must surface as pending until synced!
-  match run_sql(db, "ALTER TABLE proposal_outcomes ADD COLUMN info_synced INTEGER NOT NULL DEFAULT 1", []) {
+  match rv_run_sql(db, "ALTER TABLE proposal_outcomes ADD COLUMN info_synced INTEGER NOT NULL DEFAULT 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE proposal_outcomes SET info_synced = 0 WHERE thread = 2 AND n = 1", []) {
+  match rv_run_sql(db, "UPDATE proposal_outcomes SET info_synced = 0 WHERE thread = 2 AND n = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let ent_unsynced = match thread_entries(db, client, data_dir, "/", ask_entries) {
+  let ent_unsynced = match readops_views::thread_entries(db, client, data_dir, "/", ask_entries) {
     Ok(v) => v
     Err(e) => return Err("thread_entries unsynced failed: " + readops_core::read_error_message(e))
   }
@@ -752,15 +753,15 @@ fn run_all_checks(
     _ => return Err("unsynced entries array missing")
   }
   let u1_prop = readops_core::json_val_or_null(unsynced_arr[0], "proposal")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(u1_prop, "status")), "pending", "entries unsynced accepted outcome stays pending") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(u1_prop, "status")), "pending", "entries unsynced accepted outcome stays pending") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE proposal_outcomes SET info_synced = 1 WHERE thread = 2 AND n = 1", []) {
+  match rv_run_sql(db, "UPDATE proposal_outcomes SET info_synced = 1 WHERE thread = 2 AND n = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let ent_synced = match thread_entries(db, client, data_dir, "/", ask_entries) {
+  let ent_synced = match readops_views::thread_entries(db, client, data_dir, "/", ask_entries) {
     Ok(v) => v
     Err(e) => return Err("thread_entries synced failed: " + readops_core::read_error_message(e))
   }
@@ -769,7 +770,7 @@ fn run_all_checks(
     _ => return Err("synced entries array missing")
   }
   let s1_prop = readops_core::json_val_or_null(synced_arr[0], "proposal")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(s1_prop, "status")), "accepted", "entries synced accepted outcome surfaces accepted") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(s1_prop, "status")), "accepted", "entries synced accepted outcome surfaces accepted") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -783,7 +784,7 @@ fn run_all_checks(
     Ok(_) => ()
     Err(e) => return Err("deferred_files setup failed: " + e.message)
   }
-  let ent_def_files = match thread_entries(db, client, data_dir, "/", ask_entries) {
+  let ent_def_files = match readops_views::thread_entries(db, client, data_dir, "/", ask_entries) {
     Ok(v) => v
     Err(e) => return Err("thread_entries deferred_files failed: " + readops_core::read_error_message(e))
   }
@@ -801,15 +802,15 @@ fn run_all_checks(
     let ap = readops_core::js_text(readops_core::json_val_or_null(def_atts[ai], "path"))
     if ap == "F_IMG1-shot.png" {
       saw_def_img = true
-      match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(def_atts[ai], "name")), "shot.png", "deferred attachment name") {
+      match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(def_atts[ai], "name")), "shot.png", "deferred attachment name") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
-      match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "width")), "1200", "deferred attachment width") {
+      match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "width")), "1200", "deferred attachment width") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
-      match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "height")), "800", "deferred attachment height") {
+      match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(def_atts[ai], "height")), "800", "deferred attachment height") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
@@ -817,13 +818,13 @@ fn run_all_checks(
       saw_def_done = true
     }
   }
-  match assert_true(saw_def_img && !saw_def_done, "entries exposes unresolved deferred_files only") {
+  match rv_assert_true(saw_def_img && !saw_def_done, "entries exposes unresolved deferred_files only") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match parsed_proposal(base_codec::json_str("{\"id\":\"pr4\",\"name\":\"Big\",\"status\":\"accepted\",\"resolvedAt\":9007199254740993}")) {
+  match readops_views::parsed_proposal(base_codec::json_str("{\"id\":\"pr4\",\"name\":\"Big\",\"status\":\"accepted\",\"resolvedAt\":9007199254740993}")) {
     Some(p) => {
-      match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(p, "resolvedAt")), "9007199254740992", "entries parsed_proposal resolvedAt 9007199254740993 -> 9007199254740992") {
+      match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(p, "resolvedAt")), "9007199254740992", "entries parsed_proposal resolvedAt 9007199254740993 -> 9007199254740992") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
@@ -831,15 +832,15 @@ fn run_all_checks(
     None => return Err("parsed_proposal 9007199254740993 returned None")
   }
   let e2 = ent_arr[1]
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "declared")), "block", "entries said_before(need_decision)=block") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "declared")), "block", "entries said_before(need_decision)=block") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "ending")), "need_help", "entries ending_of(need_decision)=need_help") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "ending")), "need_help", "entries ending_of(need_decision)=need_help") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "authorModel")), "claude-opus", "entries authorModel from agentIdentity") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(e2, "authorModel")), "claude-opus", "entries authorModel from agentIdentity") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -847,7 +848,7 @@ fn run_all_checks(
   let ask_ent_before = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0)), ("params", base_codec::json_obj([("before", base_codec::json_str("3")), ("limit", base_codec::json_str("2"))]))])),
   ])
-  let ent_before = match thread_entries(db, client, data_dir, "/", ask_ent_before) {
+  let ent_before = match readops_views::thread_entries(db, client, data_dir, "/", ask_ent_before) {
     Ok(v) => v
     Err(e) => return Err("thread_entries(before) failed: " + readops_core::read_error_message(e))
   }
@@ -855,14 +856,14 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("entries(before) array missing")
   }
-  match assert_true(ent_before_arr.length() == 2 && readops_core::js_text(readops_core::json_val_or_null(ent_before_arr[1], "n")) == "2", "entries(before=3,limit=2) returns [1,2]") {
+  match rv_assert_true(ent_before_arr.length() == 2 && readops_core::js_text(readops_core::json_val_or_null(ent_before_arr[1], "n")) == "2", "entries(before=3,limit=2) returns [1,2]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let ask_ent_range = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0)), ("params", base_codec::json_obj([("from", base_codec::json_str("1")), ("to", base_codec::json_str("2"))]))])),
   ])
-  let ent_range = match thread_entries(db, client, data_dir, "/", ask_ent_range) {
+  let ent_range = match readops_views::thread_entries(db, client, data_dir, "/", ask_ent_range) {
     Ok(v) => v
     Err(e) => return Err("thread_entries(from..to) failed: " + readops_core::read_error_message(e))
   }
@@ -870,14 +871,14 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("entries(from..to) array missing")
   }
-  match assert_true(ent_range_arr.length() == 2 && readops_core::js_text(readops_core::json_val_or_null(ent_range_arr[0], "n")) == "1", "entries(from=1,to=2) returns [1,2]") {
+  match rv_assert_true(ent_range_arr.length() == 2 && readops_core::js_text(readops_core::json_val_or_null(ent_range_arr[0], "n")) == "1", "entries(from=1,to=2) returns [1,2]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let ask_ent_def = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0)), ("params", base_codec::json_obj([]))])),
   ])
-  let ent_def = match thread_entries(db, client, data_dir, "/", ask_ent_def) {
+  let ent_def = match readops_views::thread_entries(db, client, data_dir, "/", ask_ent_def) {
     Ok(v) => v
     Err(e) => return Err("thread_entries(default) failed: " + readops_core::read_error_message(e))
   }
@@ -885,7 +886,7 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("entries(default) array missing")
   }
-  match assert_true(ent_def_arr.length() == 3 && readops_core::js_text(readops_core::json_val_or_null(ent_def_arr[2], "n")) == "3", "entries(default) returns [1,2,3]") {
+  match rv_assert_true(ent_def_arr.length() == 3 && readops_core::js_text(readops_core::json_val_or_null(ent_def_arr[2], "n")) == "3", "entries(default) returns [1,2,3]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -893,9 +894,9 @@ fn run_all_checks(
   let ask_bad_range = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0)), ("params", base_codec::json_obj([("from", base_codec::json_str("1"))]))])),
   ])
-  match thread_entries(db, client, data_dir, "/", ask_bad_range) {
+  match readops_views::thread_entries(db, client, data_dir, "/", ask_bad_range) {
     Err(readops_core::ReadError::Refused(400, msg)) => {
-      match assert_eq_str(msg, "Provide from and to together", "entries from-without-to 400") {
+      match rv_assert_eq_str(msg, "Provide from and to together", "entries from-without-to 400") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
@@ -906,7 +907,7 @@ fn run_all_checks(
   let ask_letters = base_codec::json_obj([
     ("args", base_codec::json_obj([("thread", base_codec::json_num(2.0))])),
   ])
-  let let_res = match thread_letters(db, client, data_dir, "/", ask_letters) {
+  let let_res = match readops_views::thread_letters(db, client, data_dir, "/", ask_letters) {
     Ok(v) => v
     Err(e) => return Err("thread_letters failed: " + readops_core::read_error_message(e))
   }
@@ -914,7 +915,7 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("letters array missing")
   }
-  match assert_true(let_arr.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(let_arr[0], "text")) == "letter body", "thread_letters returned letter body") {
+  match rv_assert_true(let_arr.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(let_arr[0], "text")) == "letter body", "thread_letters returned letter body") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -924,11 +925,11 @@ fn run_all_checks(
   let ask_open_jobs = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("words", words)])),
   ])
-  let oj_res = match open_jobs(db, client, data_dir, "/", sig1, ask_open_jobs) {
+  let oj_res = match readops_views::open_jobs(db, client, data_dir, "/", sig1, ask_open_jobs) {
     Ok(v) => v
     Err(e) => return Err("open_jobs failed: " + readops_core::read_error_message(e))
   }
-  match assert_true(sig1.prepare_workspace_up_jobs, "open_jobs set signals.prepare_workspace_up_jobs=true") {
+  match rv_assert_true(sig1.prepare_workspace_up_jobs, "open_jobs set signals.prepare_workspace_up_jobs=true") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -936,12 +937,12 @@ fn run_all_checks(
     base_codec::Json::Arr(xs) => xs
     _ => return Err("open_jobs expected array")
   }
-  match assert_true(oj_arr.length() == 1, "open_jobs returned 1 job") {
+  match rv_assert_true(oj_arr.length() == 1, "open_jobs returned 1 job") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let oj_chat = readops_core::json_val_or_null(oj_arr[0], "chat")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(oj_chat, "title")), "Main Thread", "open_jobs chat title") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(oj_chat, "title")), "Main Thread", "open_jobs chat title") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -949,29 +950,29 @@ fn run_all_checks(
     Some(base_codec::Json::Num(n, _)) => n > 0.0
     _ => false
   }
-  match assert_true(has_output_at, "open_jobs outputAt from real file") {
+  match rv_assert_true(has_output_at, "open_jobs outputAt from real file") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match check_autocommit(db, "after open_jobs") {
+  match rv_check_autocommit(db, "after open_jobs") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // open_jobs with workspace_up_meta.ready = 1
-  match run_sql(db, "INSERT INTO workspace_up_sessions(scope, ws, session) VALUES(0, 'ws1', 's1')", []) {
+  match rv_run_sql(db, "INSERT INTO workspace_up_sessions(scope, ws, session) VALUES(0, 'ws1', 's1')", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO session_up_job_rows(session, job_rowid) SELECT 's1', rowid FROM jobs WHERE id = 'j1'", []) {
+  match rv_run_sql(db, "INSERT INTO session_up_job_rows(session, job_rowid) SELECT 's1', rowid FROM jobs WHERE id = 'j1'", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE workspace_up_meta SET ready = 1 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE workspace_up_meta SET ready = 1 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let sig_ready = readops_core::ReadSignals::new()
-  let oj_ready = match open_jobs(db, client, data_dir, "/", sig_ready, ask_open_jobs) {
+  let oj_ready = match readops_views::open_jobs(db, client, data_dir, "/", sig_ready, ask_open_jobs) {
     Ok(v) => v
     Err(e) => return Err("open_jobs(ready=1) failed: " + readops_core::read_error_message(e))
   }
@@ -979,15 +980,15 @@ fn run_all_checks(
     base_codec::Json::Arr(xs) => xs
     _ => return Err("open_jobs(ready=1) expected array")
   }
-  match assert_true(!sig_ready.prepare_workspace_up_jobs && oj_ready_arr.length() == 1, "open_jobs(ready=1) uses workspace_up_sessions") {
+  match rv_assert_true(!sig_ready.prepare_workspace_up_jobs && oj_ready_arr.length() == 1, "open_jobs(ready=1) uses workspace_up_sessions") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE workspace_up_meta SET ready = 0 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE workspace_up_meta SET ready = 0 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "DELETE FROM session_up_job_rows WHERE session = 's1'", []) {
+  match rv_run_sql(db, "DELETE FROM session_up_job_rows WHERE session = 's1'", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -1010,7 +1011,7 @@ fn run_all_checks(
   ]
   for i in 0..<p12_stmts.length() {
     let (sql, params) = p12_stmts[i]
-    match run_sql(db, sql, params) {
+    match rv_run_sql(db, sql, params) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -1018,7 +1019,7 @@ fn run_all_checks(
   for tid in 40..<48 {
     let created = (1400 + (tid - 40)).to_double()
     let ts_str = "1400." + tid.to_string()
-    match run_sql(
+    match rv_run_sql(
       db,
       "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at) VALUES(?, 'slack', 'C2', ?, NULL, 'U1', ?)",
       [base_codec::json_num(tid.to_double()), base_codec::json_str(ts_str), base_codec::json_num(created)],
@@ -1026,7 +1027,7 @@ fn run_all_checks(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match run_sql(
+    match rv_run_sql(
       db,
       "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?, 's_un', 'slack-1', ?)",
       [base_codec::json_num(tid.to_double()), base_codec::json_num(created)],
@@ -1034,7 +1035,7 @@ fn run_all_checks(
       Ok(_) => ()
       Err(e) => return Err(e)
     }
-    match run_sql(
+    match rv_run_sql(
       db,
       "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(?, 's_nochat', 'slack-1', ?)",
       [base_codec::json_num(tid.to_double()), base_codec::json_num(created)],
@@ -1044,11 +1045,11 @@ fn run_all_checks(
     }
   }
   let sig_p12 = readops_core::ReadSignals::new()
-  let oj_p12 = match open_jobs(db, client, data_dir, "/", sig_p12, ask_open_jobs) {
+  let oj_p12 = match readops_views::open_jobs(db, client, data_dir, "/", sig_p12, ask_open_jobs) {
     Ok(v) => v
     Err(e) => return Err("open_jobs(savepoints) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after open_jobs savepoints") {
+  match rv_check_autocommit(db, "after open_jobs savepoints") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1069,74 +1070,74 @@ fn run_all_checks(
       found_nochat = true
     }
   }
-  match assert_true(found_un && found_nochat, "open_jobs naming_origin_probe & latest_naming_origins resolved Slack title") {
+  match rv_assert_true(found_un && found_nochat, "open_jobs naming_origin_probe & latest_naming_origins resolved Slack title") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // Discriminative proof 1: DELETE s_un's cc_session_rows -> naming_origin_probe prepared path returns Ok(false) (original would be Ok(true))
-  match run_sql(db, "DELETE FROM cc_session_rows WHERE session = 's_un'", []) {
+  match rv_run_sql(db, "DELETE FROM cc_session_rows WHERE session = 's_un'", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match naming_origin(db, "s_un", true) {
+  match readops_views::naming_origin(db, "s_un", true) {
     Ok(false) => passed = passed + 1
     Ok(true) => return Err("naming_origin(prepared empty cc_session_rows) expected Ok(false), got Ok(true) (did not enter prepared path!)")
     Err(e) => return Err("naming_origin(prepared empty) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after naming_origin(prepared empty)") {
+  match rv_check_autocommit(db, "after naming_origin(prepared empty)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // Discriminative proof 2: keep s_un's cc_session_rows deleted + version=2 -> "copy destination index version " prefix fallback returns Ok(true)
-  match run_sql(db, "UPDATE cc_index_meta SET version = 2 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE cc_index_meta SET version = 2 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match naming_origin(db, "s_un", true) {
+  match readops_views::naming_origin(db, "s_un", true) {
     Ok(true) => passed = passed + 1
     Ok(false) => return Err("naming_origin(version=2) expected Ok(true) via fallback")
     Err(e) => return Err("naming_origin(version=2) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after naming_origin(version=2)") {
+  match rv_check_autocommit(db, "after naming_origin(version=2)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match latest_naming_origins(db, ["s_nochat"]) {
+  match readops_views::latest_naming_origins(db, ["s_nochat"]) {
     Ok(xs) => {
-      match assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "20", "latest_naming_origins(version=2) fallback=[20]") {
+      match rv_assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "20", "latest_naming_origins(version=2) fallback=[20]") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
     }
     Err(e) => return Err("latest_naming_origins(version=2) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after latest_naming_origins(version=2)") {
+  match rv_check_autocommit(db, "after latest_naming_origins(version=2)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match run_sql(db, "UPDATE cc_index_meta SET version = 1 WHERE id = 1", []) {
+  match rv_run_sql(db, "UPDATE cc_index_meta SET version = 1 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO cc_session_rows(session, thread, surface, last_at, created_at) VALUES('s_un', 20, 'slack', 1501, 1500)", []) {
+  match rv_run_sql(db, "INSERT INTO cc_session_rows(session, thread, surface, last_at, created_at) VALUES('s_un', 20, 'slack', 1501, 1500)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   // Discriminative proof 3: point s_nochat's cc_session_rows to thread 40 -> latest_naming_origins prepared path returns [40] (original would be [20])
-  match run_sql(db, "UPDATE cc_session_rows SET thread = 40 WHERE session = 's_nochat'", []) {
+  match rv_run_sql(db, "UPDATE cc_session_rows SET thread = 40 WHERE session = 's_nochat'", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match latest_naming_origins(db, ["s_nochat"]) {
+  match readops_views::latest_naming_origins(db, ["s_nochat"]) {
     Ok(xs) => {
-      match assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "40", "latest_naming_origins(prepared) returns [40] (distinct from original [20])") {
+      match rv_assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "40", "latest_naming_origins(prepared) returns [40] (distinct from original [20])") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
     }
     Err(e) => return Err("latest_naming_origins(prepared) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after latest_naming_origins(prepared)") {
+  match rv_check_autocommit(db, "after latest_naming_origins(prepared)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1152,16 +1153,16 @@ fn run_all_checks(
       ]),
     ),
   ])
-  let rc_res = match resource_chats(db, client, data_dir, "/", ask_res_chats) {
+  let rc_res = match readops_views::resource_chats(db, client, data_dir, "/", ask_res_chats) {
     Ok(v) => v
     Err(e) => return Err("resource_chats failed: " + readops_core::read_error_message(e))
   }
   let rc_s1 = readops_core::json_val_or_null(rc_res, "s1")
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(rc_s1, "thread")), "20", "resource_chats s1 latest thread=20") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(rc_s1, "thread")), "20", "resource_chats s1 latest thread=20") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(rc_s1, "title")), "slack opener text", "resource_chats s1 Slack first_text title") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(rc_s1, "title")), "slack opener text", "resource_chats s1 Slack first_text title") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1175,38 +1176,38 @@ fn run_all_checks(
     ("args", base_codec::json_obj([("key", base_codec::json_str("s1"))])),
     ("processes", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("s1"), base_codec::json_str("warmFailed")])])),
   ])
-  let sum_res = match session_summary(db, client, data_dir, "/", ask_sum) {
+  let sum_res = match readops_views::session_summary(db, client, data_dir, "/", ask_sum) {
     Ok(v) => v
     Err(e) => return Err("session_summary failed: " + readops_core::read_error_message(e))
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "process")), "warm", "summary warmFailed -> warm") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "process")), "warm", "summary warmFailed -> warm") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(sum_res, "startFailed")), "true", "summary startFailed=true") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(sum_res, "startFailed")), "true", "summary startFailed=true") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(sum_res, "boundTo")), "[\"chat\",\"slack-1\"]", "summary boundTo") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(sum_res, "boundTo")), "[\"chat\",\"slack-1\"]", "summary boundTo") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "workMs")), "4200", "summary workMs=4200") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "workMs")), "4200", "summary workMs=4200") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "transcriptLength")), "77", "summary transcriptLength=77") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "transcriptLength")), "77", "summary transcriptLength=77") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "from")), "old-station", "summary came_from -> from") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(sum_res, "from")), "old-station", "summary came_from -> from") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let ask_list = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("archived", base_codec::json_bool(false))])),
   ])
-  let list_res = match session_list(db, client, data_dir, "/", ask_list) {
+  let list_res = match readops_views::session_list(db, client, data_dir, "/", ask_list) {
     Ok(v) => v
     Err(e) => return Err("session_list failed: " + readops_core::read_error_message(e))
   }
@@ -1214,7 +1215,7 @@ fn run_all_checks(
     base_codec::Json::Arr(xs) => xs
     _ => return Err("session_list expected array")
   }
-  match assert_true(
+  match rv_assert_true(
     list_arr.length() == 2 &&
     readops_core::js_text(readops_core::json_val_or_null(list_arr[0], "key")) == "s1" &&
     readops_core::js_text(readops_core::json_val_or_null(list_arr[1], "key")) == "s2",
@@ -1227,34 +1228,34 @@ fn run_all_checks(
   let ask_list_arch = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("archived", base_codec::json_bool(true))])),
   ])
-  let list_arch = match session_list(db, client, data_dir, "/", ask_list_arch) {
+  let list_arch = match readops_views::session_list(db, client, data_dir, "/", ask_list_arch) {
     Ok(base_codec::Json::Arr(xs)) => xs
     Ok(_) => return Err("session_list(archived=true) expected array")
     Err(e) => return Err("session_list(archived=true) failed: " + readops_core::read_error_message(e))
   }
-  match assert_true(list_arch.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(list_arch[0], "key")) == "s_arch", "session_list(archived=true) returns [s_arch]") {
+  match rv_assert_true(list_arch.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(list_arch[0], "key")) == "s_arch", "session_list(archived=true) returns [s_arch]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let ask_list_conn = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("archived", base_codec::json_bool(false)), ("connect", base_codec::json_str("slack-1"))])),
   ])
-  let list_conn = match session_list(db, client, data_dir, "/", ask_list_conn) {
+  let list_conn = match readops_views::session_list(db, client, data_dir, "/", ask_list_conn) {
     Ok(base_codec::Json::Arr(xs)) => xs
     Ok(_) => return Err("session_list(connect=slack-1) expected array")
     Err(e) => return Err("session_list(connect=slack-1) failed: " + readops_core::read_error_message(e))
   }
-  match assert_true(list_conn.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(list_conn[0], "key")) == "s2", "session_list(connect=slack-1) returns [s2]") {
+  match rv_assert_true(list_conn.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(list_conn[0], "key")) == "s2", "session_list(connect=slack-1) returns [s2]") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // Refused(503) turn count pending: session with 65 turns and no session_turns row
-  match run_sql(db, "INSERT INTO sessions(key, conv, ws, title, connect, scope, created_by, runtime, profile, profile_pinned, model, running, created_at, last_active_at) VALUES('s_many_turns', 's_many_turns', 'ws1', 'Many Turns', 'chat', 'thread', 'alice@example.com', 'claude', 'p1', 0, 'claude-opus', 0, 4000, 4000)", []) {
+  match rv_run_sql(db, "INSERT INTO sessions(key, conv, ws, title, connect, scope, created_by, runtime, profile, profile_pinned, model, running, created_at, last_active_at) VALUES('s_many_turns', 's_many_turns', 'ws1', 'Many Turns', 'chat', 'thread', 'alice@example.com', 'claude', 'p1', 0, 'claude-opus', 0, 4000, 4000)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   for idx in 100..<165 {
-    match run_sql(
+    match rv_run_sql(
       db,
       "INSERT INTO turns(id, session_key, kind, outcome, declared, started_at, ended_at) VALUES(?, 's_many_turns', 'run', 'ok', 'all_done', ?, ?)",
       [base_codec::json_num(idx.to_double()), base_codec::json_num(idx.to_double()), base_codec::json_num((idx + 1).to_double())],
@@ -1266,9 +1267,9 @@ fn run_all_checks(
   let ask_many_turns = base_codec::json_obj([
     ("args", base_codec::json_obj([("key", base_codec::json_str("s_many_turns"))])),
   ])
-  match session_summary(db, client, data_dir, "/", ask_many_turns) {
+  match readops_views::session_summary(db, client, data_dir, "/", ask_many_turns) {
     Err(readops_core::ReadError::Refused(503, msg)) => {
-      match assert_true(readops_core::str_has_prefix(msg, "turn count pending:"), "session_summary Refused(503) turn count pending") {
+      match rv_assert_true(msg.starts_with("turn count pending:"), "session_summary Refused(503) turn count pending") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
@@ -1280,19 +1281,19 @@ fn run_all_checks(
   let ask_t2 = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("id", base_codec::json_str("2")), ("now", base_codec::json_num(now_ms))])),
   ])
-  let t2_res = match thread_of(db, client, data_dir, "/", ask_t2) {
+  let t2_res = match readops_views::thread_of(db, client, data_dir, "/", ask_t2) {
     Ok(v) => v
     Err(e) => return Err("thread_of(2) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after thread_of cc_threads savepoint") {
+  match rv_check_autocommit(db, "after thread_of cc_threads savepoint") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(t2_res, "tags")), "[\"rust\",\"backend\"]", "thread_of deduplicated tags") {
+  match rv_assert_eq_str(sql_db::stringify_json(readops_core::json_val_or_null(t2_res, "tags")), "[\"rust\",\"backend\"]", "thread_of deduplicated tags") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(t2_res, "letters")), "3", "thread_of letters=1+2=3") {
+  match rv_assert_eq_str(readops_core::js_text(readops_core::json_val_or_null(t2_res, "letters")), "3", "thread_of letters=1+2=3") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1300,12 +1301,12 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("thread_of(2) expected cc array")
   }
-  match assert_true(cc_arr.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(cc_arr[0], "channelName")) == "general", "thread_of(2) cc Slack thread #general") {
+  match rv_assert_true(cc_arr.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(cc_arr[0], "channelName")) == "general", "thread_of(2) cc Slack thread #general") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   let xshare_to = readops_core::json_val_or_null(readops_core::json_val_or_null(t2_res, "xshare"), "to")
-  match assert_eq_str(
+  match rv_assert_eq_str(
     sql_db::stringify_json(xshare_to),
     "[{\"workspace\":\"ws-ext\",\"name\":\"123\"},{\"workspace\":\"ws-arr\",\"name\":\"1,2\"}]",
     "thread_of(2) xshare json_js_str & 6h expiry",
@@ -1315,17 +1316,17 @@ fn run_all_checks(
   }
 
   // Insert 51 jobs for s1 + incomplete session_up_job_scopes to trigger signals.prepare_up_jobs = Some("s1")
-  match run_sql(db, "INSERT INTO session_up_job_meta(id, version, fresh) VALUES(1, 1, 0)", []) {
+  match rv_run_sql(db, "INSERT INTO session_up_job_meta(id, version, fresh) VALUES(1, 1, 0)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO session_up_job_scopes(session, complete) VALUES('s1', 0)", []) {
+  match rv_run_sql(db, "INSERT INTO session_up_job_scopes(session, complete) VALUES('s1', 0)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   for idx in 2..<53 {
     let jid = "j" + idx.to_string()
-    match run_sql(
+    match rv_run_sql(
       db,
       "INSERT INTO jobs(id, session_key, name, state, started_at) VALUES(?, 's1', ?, 'exited', ?)",
       [base_codec::json_str(jid), base_codec::json_str(jid), base_codec::json_num((1000 + idx).to_double())],
@@ -1347,7 +1348,7 @@ fn run_all_checks(
       ]),
     ),
   ])
-  let page_res = match session_page(db, client, data_dir, "/", sig2, ask_page) {
+  let page_res = match readops_views::session_page(db, client, data_dir, "/", sig2, ask_page) {
     Ok(v) => v
     Err(e) => return Err("session_page failed: " + readops_core::read_error_message(e))
   }
@@ -1355,7 +1356,7 @@ fn run_all_checks(
     Some("s1") => true
     _ => false
   }
-  match assert_true(prep_s1, "session_page(jobs=now) set signals.prepare_up_jobs=Some(s1)") {
+  match rv_assert_true(prep_s1, "session_page(jobs=now) set signals.prepare_up_jobs=Some(s1)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1363,24 +1364,24 @@ fn run_all_checks(
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return Err("session_page turns missing")
   }
-  match assert_true(page_turns.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(page_turns[0], "id")) == "3", "session_page(turns=1) returned latest turn id=3") {
+  match rv_assert_true(page_turns.length() == 1 && readops_core::js_text(readops_core::json_val_or_null(page_turns[0], "id")) == "3", "session_page(turns=1) returned latest turn id=3") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
   // thread_list_of direct call (mark s2 ready first so cc_threads succeeds)
-  match run_sql(db, "INSERT INTO cc_sessions(session, complete) VALUES('s2', 1)", []) {
+  match rv_run_sql(db, "INSERT INTO cc_sessions(session, complete) VALUES('s2', 1)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let ask_tlist = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("now", base_codec::json_num(now_ms))])),
   ])
-  let tlist_res = match thread_list_of(db, client, data_dir, "/", ask_tlist) {
+  let tlist_res = match readops_views::thread_list_of(db, client, data_dir, "/", ask_tlist) {
     Ok(base_codec::Json::Arr(xs)) => xs
     Ok(_) => return Err("thread_list_of expected array")
     Err(e) => return Err("thread_list_of failed: " + readops_core::read_error_message(e))
   }
-  match assert_true(tlist_res.length() >= 2, "thread_list_of returned visible threads") {
+  match rv_assert_true(tlist_res.length() >= 2, "thread_list_of returned visible threads") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1396,7 +1397,7 @@ fn run_all_checks(
       }
     }
   }
-  match assert_true(found_t10_opener, "thread_list_of includes opener on thread 10 (#8651)") {
+  match rv_assert_true(found_t10_opener, "thread_list_of includes opener on thread 10 (#8651)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
@@ -1404,12 +1405,12 @@ fn run_all_checks(
   let ask_t20 = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("id", base_codec::json_str("20")), ("now", base_codec::json_num(now_ms))])),
   ])
-  let t20_res = match thread_of(db, client, data_dir, "/", ask_t20) {
+  let t20_res = match readops_views::thread_of(db, client, data_dir, "/", ask_t20) {
     Ok(v) => v
     Err(e) => return Err("thread_of(20) failed: " + readops_core::read_error_message(e))
   }
   let t20_op = readops_core::json_val_or_null(t20_res, "opener")
-  match assert_true(
+  match rv_assert_true(
     readops_core::js_text(readops_core::json_val_or_null(t20_op, "session")) == "s1" &&
     readops_core::js_text(readops_core::json_val_or_null(t20_op, "title")) == "Alpha",
     "thread_of(20) without home falls back to sessions for opener (#8651)",
@@ -1418,22 +1419,22 @@ fn run_all_checks(
     Err(e) => return Err(e)
   }
   // #8651 R1: thread 50 has home='s1' (no opener) plus s2 (has opener) in thread_sessions -> must NOT fall back to s2's opener.
-  match run_sql(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES(50, 'chat', 'CHAT', 't50', 'HomeOnly', 'alice@example.com', 2500, 's1')", []) {
+  match rv_run_sql(db, "INSERT INTO threads(id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES(50, 'chat', 'CHAT', 't50', 'HomeOnly', 'alice@example.com', 2500, 's1')", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match run_sql(db, "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(50, 's1', 'chat', 2500), (50, 's2', 'chat', 2501)", []) {
+  match rv_run_sql(db, "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES(50, 's1', 'chat', 2500), (50, 's2', 'chat', 2501)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let ask_t50 = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("id", base_codec::json_str("50")), ("now", base_codec::json_num(now_ms))])),
   ])
-  let t50_res = match thread_of(db, client, data_dir, "/", ask_t50) {
+  let t50_res = match readops_views::thread_of(db, client, data_dir, "/", ask_t50) {
     Ok(v) => v
     Err(e) => return Err("thread_of(50) failed: " + readops_core::read_error_message(e))
   }
-  match assert_true(
+  match rv_assert_true(
     readops_core::json_val(t50_res, "opener") is None,
     "thread_of(50) with home='s1' does not fall back to co-member s2's opener (#8651)",
   ) {
@@ -1441,16 +1442,16 @@ fn run_all_checks(
     Err(e) => return Err(e)
   }
   // Refused(503) copy destination sessions pending: s2 not ready in cc_sessions
-  match run_sql(db, "UPDATE cc_sessions SET complete = 0 WHERE session = 's2'", []) {
+  match rv_run_sql(db, "UPDATE cc_sessions SET complete = 0 WHERE session = 's2'", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let ask_t10 = base_codec::json_obj([
     ("args", base_codec::json_obj([("viewer", viewer), ("id", base_codec::json_str("10")), ("now", base_codec::json_num(now_ms))])),
   ])
-  match thread_of(db, client, data_dir, "/", ask_t10) {
+  match readops_views::thread_of(db, client, data_dir, "/", ask_t10) {
     Err(readops_core::ReadError::Refused(503, msg)) => {
-      match assert_true(readops_core::str_has_prefix(msg, CC_SESSIONS_PENDING), "thread_of(10) Refused(503) cc sessions pending") {
+      match rv_assert_true(msg.starts_with(readops_views::CC_SESSIONS_PENDING), "thread_of(10) Refused(503) cc sessions pending") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
@@ -1458,29 +1459,29 @@ fn run_all_checks(
     _ => return Err("expected Refused(503) copy destination sessions pending for thread 10")
   }
   // P1-2: missing table fallback (DROP TABLE cc_session_rows) inside naming_origin & latest_naming_origins
-  match run_sql(db, "DROP TABLE cc_session_rows", []) {
+  match rv_run_sql(db, "DROP TABLE cc_session_rows", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match naming_origin(db, "s_un", true) {
+  match readops_views::naming_origin(db, "s_un", true) {
     Ok(true) => passed = passed + 1
     Ok(false) => return Err("naming_origin(missing table) expected Ok(true)")
     Err(e) => return Err("naming_origin(missing table) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after naming_origin(missing table)") {
+  match rv_check_autocommit(db, "after naming_origin(missing table)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }
-  match latest_naming_origins(db, ["s_nochat"]) {
+  match readops_views::latest_naming_origins(db, ["s_nochat"]) {
     Ok(xs) => {
-      match assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "20", "latest_naming_origins(missing table) fallback=[20]") {
+      match rv_assert_true(xs.length() == 1 && readops_core::js_text(xs[0]) == "20", "latest_naming_origins(missing table) fallback=[20]") {
         Ok(_) => passed = passed + 1
         Err(e) => return Err(e)
       }
     }
     Err(e) => return Err("latest_naming_origins(missing table) failed: " + readops_core::read_error_message(e))
   }
-  match check_autocommit(db, "after latest_naming_origins(missing table)") {
+  match rv_check_autocommit(db, "after latest_naming_origins(missing table)") {
     Ok(_) => passed = passed + 1
     Err(e) => return Err(e)
   }

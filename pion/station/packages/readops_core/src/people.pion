@@ -542,7 +542,7 @@ pub fn Known::creator(
       ]),
     )
   }
-  if str_has_prefix(r, "slack:") {
+  if r.starts_with("slack:") {
     let rest = str_slice_bytes(r, 6, r.to_bytes().length())
     match str_find_byte(rest, 58) {
       Some(colon) => {
@@ -826,7 +826,7 @@ pub fn Names::name(
         Some(w) => base_codec::json_str(w)
         None => base_codec::json_null()
       }
-    } else if str_has_prefix(author, "slack:") {
+    } else if author.starts_with("slack:") {
       let rest = str_slice_bytes(author, 6, author.to_bytes().length())
       match str_find_byte(rest, 58) {
         Some(colon) => {

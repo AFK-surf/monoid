@@ -564,10 +564,6 @@ fn bytes_cmp(x : Bytes, y : Bytes) -> Int {
   x.length() - y.length()
 }
 
-pub fn byte_order(a : String, b : String) -> Int {
-  bytes_cmp(js_json::utf8_bytes(a), js_json::utf8_bytes(b))
-}
-
 fn sort_strings_by_bytes(items : Array[String]) -> Unit {
   let n = items.length()
   if n <= 1 {

@@ -24,31 +24,6 @@ fn is_json_str(j : base_codec::Json) -> Bool {
   }
 }
 
-fn str_contains(haystack : String, needle : String) -> Bool {
-  let h = haystack.to_bytes()
-  let n = needle.to_bytes()
-  if n.length() == 0 {
-    return true
-  }
-  if n.length() > h.length() {
-    return false
-  }
-  let last = h.length() - n.length()
-  for i in 0..<(last + 1) {
-    let mut matched = true
-    for j in 0..<n.length() {
-      if h[i + j] != n[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      return true
-    }
-  }
-  false
-}
-
 fn join_lines(parts : Array[String]) -> String {
   let sb = StringBuilder::new()
   for i in 0..<parts.length() {

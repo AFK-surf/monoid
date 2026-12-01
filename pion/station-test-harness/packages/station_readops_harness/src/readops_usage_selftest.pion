@@ -2,6 +2,7 @@
 // outflowchats, usagepage + lossless JValue serialization + shortlex ordering + R1 regressions).
 // Invoked by `stillfail-pion --smoke-readops <temp-dir>` in `build-linux` CI.
 
+import "readops_usage"
 import "base_codec"
 import "builders_core"
 import "host_shim"
@@ -10,14 +11,14 @@ import "readops_chats"
 import "readops_core"
 import "sql_db"
 
-fn mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
+fn ru_mkdir_sync(client : builders_core::ShellClient, path : String) -> Result[Unit, String] {
   match client.shell_sync_json("fs.mkdir", base_codec::json_obj([("path", base_codec::json_str(path))])) {
     Ok(_) => Ok(())
     Err(e) => Err("fs.mkdir " + path + " failed: " + e.message)
   }
 }
 
-fn write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
+fn ru_write_sync(client : builders_core::ShellClient, path : String, text : String) -> Result[Unit, String] {
   match client.shell_sync_json(
     "fs.write",
     base_codec::json_obj([("path", base_codec::json_str(path)), ("text", base_codec::json_str(text))]),
@@ -27,14 +28,14 @@ fn write_sync(client : builders_core::ShellClient, path : String, text : String)
   }
 }
 
-fn db_exec_ok(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Unit, String] {
+fn ru_db_exec_ok(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Result[Unit, String] {
   match db.run(sql, params) {
     Ok(_) => Ok(())
     Err(e) => Err("sql failed (" + sql + "): " + e.message)
   }
 }
 
-fn check(cond : Bool, msg : String, passed : Array[Int]) -> Result[Unit, String] {
+fn ru_check(cond : Bool, msg : String, passed : Array[Int]) -> Result[Unit, String] {
   if !cond {
     return Err("readops_usage selftest failed: " + msg)
   }
@@ -42,7 +43,7 @@ fn check(cond : Bool, msg : String, passed : Array[Int]) -> Result[Unit, String]
   Ok(())
 }
 
-pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
+pub fn run_readops_usage_selftest(temp_dir : String) -> Result[Int, String] {
   let started_shell = if !host_shim::shell_active() {
     if !host_shim::start(temp_dir, false) {
       return Err("host_shim::start failed")
@@ -51,23 +52,23 @@ pub fn run_selftest(temp_dir : String) -> Result[Int, String] {
   } else {
     false
   }
-  let res = run_selftest_inner(temp_dir)
+  let res = ru_run_selftest_inner(temp_dir)
   if started_shell {
     host_shim::stop()
   }
   res
 }
 
-fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
+fn ru_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   let root = temp_dir + "/w7e_readops_usage"
   let move_dir = root + "/move"
   let client = builders_core::ShellClient::new()
   let state = readops_core::ReaderState::new(client, "/")
-  match mkdir_sync(client, root) {
+  match ru_mkdir_sync(client, root) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match mkdir_sync(client, move_dir) {
+  match ru_mkdir_sync(client, move_dir) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -89,38 +90,38 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   "{\"id\":\"dup\",\"name\":\"Second\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"xai\"}}," +
   "{\"id\":\"gw\",\"name\":\"GW\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"cloudflare-ai-gateway\",\"endpoint\":\"https://gw.example/v1/\",\"protocol\":\"responses\"}}" +
   "]}"
-  match write_sync(client, root + "/config.json", config_json) {
+  match ru_write_sync(client, root + "/config.json", config_json) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let accounts_known = "{\"dup\":{\"name\":\"ShouldNotOverride\",\"runtime\":\"pi\"},\"moved-1\":{\"name\":\"  Moved One  \",\"runtime\":\"grok\"},\"0\":{\"name\":\"ZeroMoved\"}}"
-  match write_sync(client, move_dir + "/accounts-known.json", accounts_known) {
+  match ru_write_sync(client, move_dir + "/accounts-known.json", accounts_known) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let remote_connects = "{\"c-rem\":{\"described\":{\"kind\":\"slack\",\"team\":\"T2\"}},\"\\ufffd\":{\"described\":{\"kind\":\"feishu\"}},\"\\ud800\":{\"described\":{\"kind\":\"slack\",\"team\":\"T2\"}}}"
-  match write_sync(client, root + "/remote-connects.json", remote_connects) {
+  match ru_write_sync(client, root + "/remote-connects.json", remote_connects) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let slack_names = "{\"u:T1:U1\":{\"person\":{\"name\":\"Alice\",\"email\":\"alice@acme.com\"}},\"u:T1:\\ufffd\":{\"person\":{\"name\":\"\\ud800\",\"email\":\"lone@acme.com\"}},\"c:T1:C1\":{\"channel\":\"general\"}}"
-  match write_sync(client, root + "/slack-names.json", slack_names) {
+  match ru_write_sync(client, root + "/slack-names.json", slack_names) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   let feishu_names = "{\"u:\\ufffd:U9\":{\"person\":{\"name\":\"FeishuUser\",\"email\":\"fu@acme.com\"}}}"
-  match write_sync(client, root + "/feishu-names.json", feishu_names) {
+  match ru_write_sync(client, root + "/feishu-names.json", feishu_names) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
 
   // Dedicated data dir for R2 P1 (`usage.people` via `remote-connects.json` without local `config.json` override)
   let remote_root = root + "/remote_only_data"
-  match mkdir_sync(client, remote_root) {
+  match ru_mkdir_sync(client, remote_root) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match write_sync(
+  match ru_write_sync(
     client,
     remote_root + "/remote-connects.json",
     "{\"\\ufffd\":{\"described\":{\"kind\":\"feishu\"}},\"\\ud800\":{\"described\":{\"kind\":\"slack\",\"team\":\"T2\"}}}",
@@ -128,7 +129,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match write_sync(client, remote_root + "/feishu-names.json", feishu_names) {
+  match ru_write_sync(client, remote_root + "/feishu-names.json", feishu_names) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -174,7 +175,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     "CREATE TABLE remote_run_lookup(ws TEXT, at INTEGER, session TEXT)",
   ]
   for i in 0..<schema_stmts.length() {
-    match db_exec_ok(db, schema_stmts[i], []) {
+    match ru_db_exec_ok(db, schema_stmts[i], []) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
@@ -500,14 +501,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     ("INSERT INTO remote_run_lookup(ws, at, session) VALUES ('ws1', 1704067205000, 'chat:s1/a')", []),
   ]
   for i in 0..<seeds.length() {
-    match db_exec_ok(db, seeds[i].0, seeds[i].1) {
+    match ru_db_exec_ok(db, seeds[i].0, seeds[i].1) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
   }
 
   // 1-6: outflow_messages (all entries, P1-2 U+FFFD Feishu vs \ud800 Group, card enrichment, messagesOnly, foreign ws)
-  let om_all = match outflow_messages(
+  let om_all = match readops_usage::outflow_messages(
     db,
     client,
     root,
@@ -526,7 +527,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match check(om_msgs.length() == 5, "outflow_messages all count == 5", passed) {
+  match ru_check(om_msgs.length() == 5, "outflow_messages all count == 5", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -534,7 +535,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(p) => readops_core::json_val(p, "email")
     None => None
   }
-  match check(
+  match ru_check(
     match p0_email { Some(base_codec::Json::Str("alice@acme.com")) => true; _ => false },
     "outflow_messages resolved slack person email",
     passed,
@@ -552,7 +553,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(p3_ok, "P1-2: Feishu U+FFFD connect not clobbered by Group \\ud800 connect", passed) {
+  match ru_check(p3_ok, "P1-2: Feishu U+FFFD connect not clobbered by Group \\ud800 connect", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -566,7 +567,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(p4_ok, "R2 P2-1: lone-surrogate name not falsely nulled by suffix comparison", passed) {
+  match ru_check(p4_ok, "R2 P2-1: lone-surrogate name not falsely nulled by suffix comparison", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -579,11 +580,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(card_closed, "outflow_messages enriched closed card + choice", passed) {
+  match ru_check(card_closed, "outflow_messages enriched closed card + choice", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let om_only = match outflow_messages(
+  let om_only = match readops_usage::outflow_messages(
     db,
     client,
     root,
@@ -603,11 +604,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match check(om_only_msgs.length() == 4, "outflow_messages messagesOnly excludes edit via savepoint", passed) {
+  match ru_check(om_only_msgs.length() == 4, "outflow_messages messagesOnly excludes edit via savepoint", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let om_other_ws = match outflow_messages(
+  let om_other_ws = match readops_usage::outflow_messages(
     db,
     client,
     root,
@@ -622,7 +623,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(v) => v
     Err(e) => return Err("outflow_messages other ws failed: " + readops_core::read_error_message(e))
   }
-  match check(
+  match ru_check(
     match om_other_ws { base_codec::Json::Null => true; _ => false },
     "outflow_messages foreign workspace returns null",
     passed,
@@ -634,7 +635,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   // 7-13: outflow_chats (URL encoding, before/more/next pagination, need_human card, all_done unread, failed first-line)
   // Thread 10 has person messages at n=4,5 for the outflow_messages tests above, so point turn 1 at a fresh open card
   // at n=6 before checking `need_human`, then verify a person reply at n=7 settles it to `working`.
-  match db_exec_ok(
+  match ru_db_exec_ok(
     db,
     "INSERT INTO entries(thread, n, kind, author_kind, author, text, at, card) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     [
@@ -651,11 +652,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match db_exec_ok(db, "UPDATE turns SET about_n = 6 WHERE id = 1", []) {
+  match ru_db_exec_ok(db, "UPDATE turns SET about_n = 6 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let oc_page1 = match outflow_chats(
+  let oc_page1 = match readops_usage::outflow_chats(
     db,
     client,
     root,
@@ -687,7 +688,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     _ => []
   }
   let oc_next1 = readops_core::json_val_or_null(oc_page1, "next")
-  match check(
+  match ru_check(
     oc_list1.length() == 2 &&
     readops_chats::mb_json_eq(readops_core::json_val_or_null(oc_page1, "more"), base_codec::json_bool(true)) &&
     readops_chats::mb_json_eq(oc_next1, base_codec::json_str("910.30")),
@@ -698,7 +699,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Err(e) => return Err(e)
   }
   let c0 = oc_list1[0]
-  match check(
+  match ru_check(
     readops_chats::mb_json_eq(readops_core::json_val_or_null(c0, "state"), base_codec::json_str("need_human")),
     "outflow_chats maps need_decision -> need_human via last_turn_of",
     passed,
@@ -706,7 +707,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match check(
+  match ru_check(
     readops_chats::mb_json_eq(
       readops_core::json_val_or_null(c0, "url"),
       base_codec::json_str("https://app.test/o/ws1/st1/chat%3As1%2Fa"),
@@ -725,11 +726,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(att0_ok, "outflow_chats attention card & trimmed note", passed) {
+  match ru_check(att0_ok, "outflow_chats attention card & trimmed note", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match check(
+  match ru_check(
     readops_chats::mb_json_eq(readops_core::json_val_or_null(c0, "router"), base_codec::json_bool(true)) &&
     readops_chats::mb_json_eq(readops_core::json_val_or_null(c0, "surface"), base_codec::json_str("stillfail")) &&
     sql_db::stringify_json(readops_core::json_val_or_null(c0, "routerConnects")) == "[\"c-slack\"]" &&
@@ -748,12 +749,12 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(att1_ok, "outflow_chats attention all_done unread branch", passed) {
+  match ru_check(att1_ok, "outflow_chats attention all_done unread branch", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   // Page 2 using `before: "910.30"` -> returns thread 40 (failed turn, first line of detail) with more=false, next=null
-  let oc_page2 = match outflow_chats(
+  let oc_page2 = match readops_usage::outflow_chats(
     db,
     client,
     root,
@@ -787,7 +788,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(page2_ok, "outflow_chats page2 cursor pagination & failed attention first-line note", passed) {
+  match ru_check(page2_ok, "outflow_chats page2 cursor pagination & failed attention first-line note", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -803,12 +804,12 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     "INSERT INTO comma_task_participants(thread, connect, email, at) VALUES (10, 'zz', 'carol@acme.com', 1002)",
   ]
   for i in 0..<comma_stmts.length() {
-    match db_exec_ok(db, comma_stmts[i], []) {
+    match ru_db_exec_ok(db, comma_stmts[i], []) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
   }
-  let oc_comma = match outflow_chats(
+  let oc_comma = match readops_usage::outflow_chats(
     db,
     client,
     root,
@@ -831,7 +832,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match check(
+  match ru_check(
     oc_comma_list.length() == 1 &&
     sql_db::stringify_json(readops_core::json_val_or_null(oc_comma_list[0], "routerConnects")) == "[\"zz\",\"abc\",\"st1/c-slack\"]" &&
     sql_db::stringify_json(readops_core::json_val_or_null(oc_comma_list[0], "connectParticipants")) == "{\"st1/c-slack\":[\"bob@acme.com\"],\"zz\":[\"carol@acme.com\"]}",
@@ -841,7 +842,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match db_exec_ok(
+  match ru_db_exec_ok(
     db,
     "INSERT INTO entries(thread, n, kind, author_kind, author, text, at) VALUES (?, ?, 'message', 'person', ?, ?, ?)",
     [
@@ -855,7 +856,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let oc_settled = match outflow_chats(
+  let oc_settled = match readops_usage::outflow_chats(
     db,
     client,
     root,
@@ -884,7 +885,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     None => true
     Some(_) => false
   }
-  match check(settled_ok, "outflow_chats clears need_human once card is answered by person", passed) {
+  match ru_check(settled_ok, "outflow_chats clears need_human once card is answered by person", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -909,12 +910,12 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   ])
-  let usage_wire = match usage_page_json_str(db, state, root, usage_ask) {
+  let usage_wire = match readops_usage::usage_page_json_str(db, state, root, usage_ask) {
     Ok(s) => s
     Err(e) => return Err("usage_page_json_str failed: " + readops_core::read_error_message(e))
   }
-  match check(
-    readops_core::str_contains_sub(usage_wire, "\"\\ud800\":{\"name\":\"Lone\\ud800\",\"runtime\":\"agy\"}"),
+  match ru_check(
+    usage_wire.contains("\"\\ud800\":{\"name\":\"Lone\\ud800\",\"runtime\":\"agy\"}"),
     "usage_page_json_str preserves lone surrogate key and trimmed value losslessly",
     passed,
   ) {
@@ -922,8 +923,8 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Err(e) => return Err(e)
   }
   // P1-1: history.places MUST preserve insertion order ["chat","10","2"] (NOT reordered to ["2","10","chat"])!
-  match check(
-    readops_core::str_contains_sub(usage_wire, "\"places\":{\"chat\":3,\"10\":4,\"2\":5}"),
+  match ru_check(
+    usage_wire.contains("\"places\":{\"chat\":3,\"10\":4,\"2\":5}"),
     "P1-1: history.places preserves MB insertion order [chat, 10, 2]",
     passed,
   ) {
@@ -941,12 +942,12 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   ])
-  let big_wire = match usage_page_json_str(db, state, root, big_ask) {
+  let big_wire = match readops_usage::usage_page_json_str(db, state, root, big_ask) {
     Ok(s) => s
     Err(e) => return Err("usage_page_json_str big i64 failed: " + readops_core::read_error_message(e))
   }
-  match check(
-    readops_core::str_contains_sub(big_wire, "\"from\":9007199254740993,\"to\":9007199254740993"),
+  match ru_check(
+    big_wire.contains("\"from\":9007199254740993,\"to\":9007199254740993"),
     "P1-1: exact i64 decimal repr 9007199254740993 preserved in raw wire JSON",
     passed,
   ) {
@@ -958,11 +959,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return Err("parse 1e400 ask failed: " + e)
   }
-  let inf_ok = match usage_page_json_str(db, state, root, inf_ask) {
+  let inf_ok = match readops_usage::usage_page_json_str(db, state, root, inf_ask) {
     Err(readops_core::ReadError::App(m)) => m == "Cannot convert 1e400 to a BigInt"
     _ => false
   }
-  match check(inf_ok, "P2-3: 1e400 returns exact 'Cannot convert 1e400 to a BigInt'", passed) {
+  match ru_check(inf_ok, "P2-3: 1e400 returns exact 'Cannot convert 1e400 to a BigInt'", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -976,7 +977,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) => a < b && b < c && c < d && d < e && e < f
     _ => false
   }
-  match check(order_ok, "usage_page_json_str integer-index key reorder & dup last-wins at first pos", passed) {
+  match ru_check(order_ok, "usage_page_json_str integer-index key reorder & dup last-wins at first pos", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -989,14 +990,14 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(js_json::JValue::Obj(es)) => es.length()
     _ => 0
   }
-  match check(prof_count == 8, "profiles has 8 distinct keys (0, 2, 10, dup, \\ud800, U+FFFD, gw, moved-1)", passed) {
+  match ru_check(prof_count == 8, "profiles has 8 distinct keys (0, 2, 10, dup, \\ud800, U+FFFD, gw, moved-1)", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match check(
-    readops_core::str_contains_sub(usage_wire, "\"beforeDay\":\"2024-01-02\"") &&
-    readops_core::str_contains_sub(usage_wire, "\"remoteRuns\":[{\"at\":1704067205000,\"session\":\"chat:s1/a\",\"count\":2}]") &&
-    readops_core::str_contains_sub(usage_wire, "\"cards\":2,\"picked\":1"),
+  match ru_check(
+    usage_wire.contains("\"beforeDay\":\"2024-01-02\"") &&
+    usage_wire.contains("\"remoteRuns\":[{\"at\":1704067205000,\"session\":\"chat:s1/a\",\"count\":2}]") &&
+    usage_wire.contains("\"cards\":2,\"picked\":1"),
     "usage_page history beforeDay, remoteRuns count=2, and cards/picked",
     passed,
   ) {
@@ -1005,7 +1006,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
   }
 
   // 22-24: outflow_usage (renames profile -> account, resolves people, clamps tz/span)
-  let ou = match outflow_usage(
+  let ou = match readops_usage::outflow_usage(
     db,
     state,
     root,
@@ -1024,7 +1025,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(v) => v
     Err(e) => return Err("outflow_usage failed: " + readops_core::read_error_message(e))
   }
-  match check(
+  match ru_check(
     readops_chats::mb_json_eq(readops_core::json_val_or_null(ou, "tz"), base_codec::json_num(1440.0)),
     "outflow_usage clamps tz to 1440",
     passed,
@@ -1036,7 +1037,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match check(
+  match ru_check(
     ou_rows.length() == 1 &&
     readops_chats::mb_json_eq(readops_core::json_val_or_null(ou_rows[0], "account"), base_codec::json_str("dup")),
     "outflow_usage maps profile -> account",
@@ -1054,39 +1055,39 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
     None => false
   }
-  match check(ou_person_ok, "outflow_usage resolves people map", passed) {
+  match ru_check(ou_person_ok, "outflow_usage resolves people map", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
 
   // 25-27: cardsIncomplete, chatsIncomplete, and SAVEPOINT 503 swallow-error recovery
-  match db_exec_ok(db, "CREATE TABLE card_outcomes_incomplete(id INTEGER)", []) {
+  match ru_db_exec_ok(db, "CREATE TABLE card_outcomes_incomplete(id INTEGER)", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let cards_inc_wire = match usage_page_json_str(db, state, root, usage_ask) {
+  let cards_inc_wire = match readops_usage::usage_page_json_str(db, state, root, usage_ask) {
     Ok(s) => s
     Err(e) => return Err("cardsIncomplete usage_page failed: " + readops_core::read_error_message(e))
   }
-  match check(
-    readops_core::str_contains_sub(cards_inc_wire, "\"cardsIncomplete\":true"),
+  match ru_check(
+    cards_inc_wire.contains("\"cardsIncomplete\":true"),
     "usage_history sets cardsIncomplete when card_outcomes_incomplete exists",
     passed,
   ) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match db_exec_ok(db, "UPDATE usage_chat_progress SET done = 0 WHERE id = 1", []) {
+  match ru_db_exec_ok(db, "UPDATE usage_chat_progress SET done = 0 WHERE id = 1", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let chats_inc_wire = match usage_page_json_str(db, state, root, usage_ask) {
+  let chats_inc_wire = match readops_usage::usage_page_json_str(db, state, root, usage_ask) {
     Ok(s) => s
     Err(e) => return Err("chatsIncomplete usage_page failed: " + readops_core::read_error_message(e))
   }
-  match check(
-    readops_core::str_contains_sub(chats_inc_wire, "\"chatsIncomplete\":true") &&
-    readops_core::str_contains_sub(chats_inc_wire, "\"places\":{}"),
+  match ru_check(
+    chats_inc_wire.contains("\"chatsIncomplete\":true") &&
+    chats_inc_wire.contains("\"places\":{}"),
     "usage_history sets chatsIncomplete and empty places when chat stats pending",
     passed,
   ) {
@@ -1106,26 +1107,26 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   ])
-  let remote_usage_wire = match usage_page_json_str(db, state, remote_root, remote_usage_ask) {
+  let remote_usage_wire = match readops_usage::usage_page_json_str(db, state, remote_root, remote_usage_ask) {
     Ok(s) => s
     Err(e) => return Err("R2 P1 usage_page_json_str failed: " + readops_core::read_error_message(e))
   }
-  let r2_p1_ok = readops_core::str_contains_sub(remote_usage_wire, "\"name\":\"FeishuUser\"") &&
-  readops_core::str_contains_sub(remote_usage_wire, "\"email\":\"fu@acme.com\"") &&
-  readops_core::str_contains_sub(remote_usage_wire, "\"via\":\"feishu\"")
-  match check(r2_p1_ok, "R2 P1: usage.people remote-connects U+FFFD Feishu not clobbered by \\ud800 Slack", passed) {
+  let r2_p1_ok = remote_usage_wire.contains("\"name\":\"FeishuUser\"") &&
+  remote_usage_wire.contains("\"email\":\"fu@acme.com\"") &&
+  remote_usage_wire.contains("\"via\":\"feishu\"")
+  match ru_check(r2_p1_ok, "R2 P1: usage.people remote-connects U+FFFD Feishu not clobbered by \\ud800 Slack", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
 
   // Drop entries_letters index and seed 70 edit rows on thread 10 to trigger 503 PAGE_LETTER_PENDING
   // inside `savepoint_swallow_err("message_entries_after_read", ...)`, verifying db.autocommit() == true before & after!
-  match db_exec_ok(db, "DROP INDEX entries_letters", []) {
+  match ru_db_exec_ok(db, "DROP INDEX entries_letters", []) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
   for k in 0..<70 {
-    match db_exec_ok(
+    match ru_db_exec_ok(
       db,
       "INSERT INTO entries(thread, n, kind, target, author_kind, author, text, at) VALUES (?, ?, 'edit', 1, 'agent', 'chat:s1/a', 'e', ?)",
       [base_codec::json_num(10.0), base_codec::json_num((100 + k).to_double()), base_codec::json_num((2000 + k).to_double())],
@@ -1135,7 +1136,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   let ac_before = db.autocommit()
-  let sp_503 = match outflow_messages(
+  let sp_503 = match readops_usage::outflow_messages(
     db,
     client,
     root,
@@ -1148,7 +1149,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ("ws", base_codec::json_obj([("workspace", base_codec::json_str("ws1")), ("home", base_codec::json_bool(false))])),
     ]),
   ) {
-    Err(readops_core::ReadError::Refused(503, m)) => readops_core::str_has_prefix(m, readops_core::PAGE_LETTER_PENDING)
+    Err(readops_core::ReadError::Refused(503, m)) => m.starts_with(readops_core::PAGE_LETTER_PENDING)
     _ => false
   }
   let ac_after = db.autocommit()
@@ -1156,7 +1157,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     Ok(Some(_)) => true
     _ => false
   }
-  match check(
+  match ru_check(
     ac_before && sp_503 && ac_after && still_usable,
     "R2 P2-2: page_keys_after 503 + savepoint_swallow_err keeps db.autocommit() == true",
     passed,
@@ -1177,18 +1178,18 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     "CREATE TABLE remote_run_progress(id INTEGER PRIMARY KEY, done INTEGER)",
   ]
   for i in 0..<min_stmts.length() {
-    match db_exec_ok(db2, min_stmts[i], []) {
+    match ru_db_exec_ok(db2, min_stmts[i], []) {
       Ok(_) => ()
       Err(e) => return Err(e)
     }
   }
   // Note: usage_page_json_str calls detail_since which queries usage_15m_meta unless metadata=false;
   // check usage_history directly returns Null when usage_15m_meta is absent!
-  let hist_unavail = match usage_history(db2, 0.to_int64(), None, None) {
+  let hist_unavail = match readops_usage::usage_history(db2, 0.to_int64(), None, None) {
     Ok(base_codec::Json::Null) => true
     _ => false
   }
-  match check(hist_unavail, "usage_history returns Null (historyUnavailable) when usage_15m_meta absent", passed) {
+  match ru_check(hist_unavail, "usage_history returns Null (historyUnavailable) when usage_15m_meta absent", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
@@ -1196,7 +1197,7 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
 
   // 29-30: Non-finite float -> null & shortlex ordering sanity on linked binary
   let nf_str = js_json::stringify(
-    normalize_jval(
+    readops_usage::normalize_jval(
       js_json::JValue::Obj([
         (js_json::utf16_units("nan"), js_json::JValue::Num(0.0 / 0.0)),
         (js_json::utf16_units("inf"), js_json::JValue::Num(1.0 / 0.0)),
@@ -1204,11 +1205,11 @@ fn run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ]),
     ),
   )
-  match check(nf_str == "{\"nan\":null,\"inf\":null,\"ok\":42}", "non-finite floats serialize as null", passed) {
+  match ru_check(nf_str == "{\"nan\":null,\"inf\":null,\"ok\":42}", "non-finite floats serialize as null", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match check(shortlex_compare("z", "aa") < 0 && shortlex_compare("2024-01-02", "2024-01-10") < 0, "shortlex_compare parity", passed) {
+  match ru_check(readops_usage::shortlex_compare("z", "aa") < 0 && readops_usage::shortlex_compare("2024-01-02", "2024-01-10") < 0, "shortlex_compare parity", passed) {
     Ok(_) => ()
     Err(e) => return Err(e)
   }

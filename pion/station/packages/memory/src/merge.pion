@@ -3,34 +3,12 @@
 // 3-way line merge (LCS up to 3000 differing lines), union_lines with station marks,
 // station_tag, conflict_path, front matter parsing, alike, and aside_of.
 
+import "jscase"
+
 let MOST_LINES : Int = 3000
 
 pub fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let n = prefix.length()
-  if s.length() < n {
-    return false
-  }
-  for i in 0..<n {
-    if s.code_unit_at(i) != prefix.code_unit_at(i) {
-      return false
-    }
-  }
-  true
-}
-
-pub fn str_has_suffix(s : String, suffix : String) -> Bool {
-  let sn = s.length()
-  let pn = suffix.length()
-  if sn < pn {
-    return false
-  }
-  let off = sn - pn
-  for i in 0..<pn {
-    if s.code_unit_at(off + i) != suffix.code_unit_at(i) {
-      return false
-    }
-  }
-  true
+  s.starts_with(prefix)
 }
 
 pub fn str_contains_byte(s : String, b : Int) -> Bool {
@@ -1208,7 +1186,7 @@ pub fn station_tag(station : String) -> String {
   let mut run = false
   while i < n {
     let (cp, blen) = utf8_at(station, i)
-    let kept = cp == 95 || cp == 45 || word_char(cp)
+    let kept = cp == 95 || cp == 45 || jscase::is_word_point(cp)
     if kept {
       sb.write_string(station.slice(i, i + blen))
       run = false

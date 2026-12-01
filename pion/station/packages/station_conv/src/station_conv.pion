@@ -10,35 +10,6 @@ pub let owned_ws_sql : String = "(ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws N
 
 let CONV_MEMBER_JOIN_SQL : String = "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL WHERE thread_sessions.left_at IS NOT NULL"
 
-fn str_has_prefix(s : String, prefix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = prefix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  for i in 0..<pb.length() {
-    if sb[i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
-fn str_has_suffix(s : String, suffix : String) -> Bool {
-  let sb = s.to_bytes()
-  let pb = suffix.to_bytes()
-  if pb.length() > sb.length() {
-    return false
-  }
-  let off = sb.length() - pb.length()
-  for i in 0..<pb.length() {
-    if sb[off + i] != pb[i] {
-      return false
-    }
-  }
-  true
-}
-
 fn slice_bytes_str(b : Bytes, start : Int, end : Int) -> String {
   if start >= end {
     return ""
@@ -59,7 +30,7 @@ fn is_json_null(v : base_codec::Json) -> Bool {
 
 pub fn is_owned_ws(ws : base_codec::Json) -> Bool {
   match ws {
-    base_codec::Json::Str(w) => !str_has_prefix(w, "handed:") && !str_has_prefix(w, "coming:")
+    base_codec::Json::Str(w) => !w.starts_with("handed:") && !w.starts_with("coming:")
     _ => true
   }
 }
@@ -311,7 +282,7 @@ pub fn settle_conversation_in_tx(
       continue
     }
     let key = match conv_str(sql_db::row_val(r, "key")) {
-      Some(k) => if str_has_suffix(k, suffix) { k } else { continue }
+      Some(k) => if k.ends_with(suffix) { k } else { continue }
       None => continue
     }
     birth_count = birth_count + 1

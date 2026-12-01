@@ -246,34 +246,9 @@ pub fn double_is_i64_integer(d : Double) -> Bool {
   d.to_int64().to_double() == d
 }
 
-fn str_contains(haystack : String, needle : String) -> Bool {
-  let h = haystack.to_bytes()
-  let n = needle.to_bytes()
-  if n.length() == 0 {
-    return true
-  }
-  if n.length() > h.length() {
-    return false
-  }
-  let last = h.length() - n.length()
-  for i in 0..<(last + 1) {
-    let mut matched = true
-    for j in 0..<n.length() {
-      if h[i + j] != n[j] {
-        matched = false
-        break
-      }
-    }
-    if matched {
-      return true
-    }
-  }
-  false
-}
-
 /// Aligns strictly with MB `sql.mbt:436-441`: database busy or locked.
 pub fn is_busy(err : SqlError) -> Bool {
-  str_contains(err.message, "database is locked") || str_contains(err.message, "is locked")
+  err.message.contains("database is locked") || err.message.contains("is locked")
 }
 
 /// Whether `repr` is a pure signed decimal integer literal (optional `-`, digits only; no `.`/`e`/`E`).
@@ -1162,7 +1137,7 @@ pub fn run_selftest(temp_db_path : String) -> Result[Unit, String] {
       return Err("Db::attach unexpectedly created missing file")
     }
     Err(e) => {
-      if e.message.length() == 0 || str_contains(e.message, "code=") {
+      if e.message.length() == 0 || e.message.contains("code=") {
         return Err("Db::attach error should be raw errstr, got: " + e.message)
       }
     }
@@ -1547,7 +1522,7 @@ pub fn run_selftest(temp_db_path : String) -> Result[Unit, String] {
     _ => { db.close(); return Err("has_schema missing should be false") }
   }
   match db.sqlite_master_sql("table", "types") {
-    Ok(Some(s)) => if !str_contains(s, "CREATE TABLE types") { db.close(); return Err("sqlite_master_sql mismatch") }
+    Ok(Some(s)) => if !s.contains("CREATE TABLE types") { db.close(); return Err("sqlite_master_sql mismatch") }
     _ => { db.close(); return Err("sqlite_master_sql failed") }
   }
   match db.schema_version() {
@@ -1805,7 +1780,7 @@ pub fn run_selftest(temp_db_path : String) -> Result[Unit, String] {
   )
   match rel_fail {
     Err(msg) => {
-      if !str_contains(msg, "release_sql:") || !str_contains(msg, "FOREIGN KEY") {
+      if !msg.contains("release_sql:") || !msg.contains("FOREIGN KEY") {
         fk_db.close()
         f2.close()
         f1.close()
@@ -1908,7 +1883,7 @@ pub fn run_selftest(temp_db_path : String) -> Result[Unit, String] {
   )
   match commit_fail {
     Err(msg) => {
-      if !str_contains(msg, "commit_sql:") || !str_contains(msg, "FOREIGN KEY") {
+      if !msg.contains("commit_sql:") || !msg.contains("FOREIGN KEY") {
         dfk.close(); f2.close(); f1.close()
         return Err("deferred_tx_err COMMIT failure expected FOREIGN KEY, got: " + msg)
       }

@@ -5,6 +5,8 @@ on:
     paths:
       - "client/shell/**"
       - "pion/station/**"
+      - "pion/station-test-harness/build-readops.sh"
+      - "pion/station-test-harness/packages/station_readops_harness/**"
       - "pion/base/**"
       - "station/mb/src/acp/**"
       - "station/mb/src/activity/**"
@@ -899,10 +901,13 @@ jobs:
           "$BIN_PION" --smoke-rc-soak 50000
           mkdir -p "$RUNNER_TEMP/mux-smoke"
           "$BIN_PION" --smoke-mux-churn 10000 "$RUNNER_TEMP/mux-smoke"
+
+          BIN_HARNESS="$RUNNER_TEMP/stillfail-station-readops-harness"
+          ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build-readops.sh linux-x64 "$BIN_HARNESS"
           mkdir -p "$RUNNER_TEMP/smoke-readops"
-          "$BIN_PION" --smoke-readops "$RUNNER_TEMP/smoke-readops"
-          "$BIN_PION" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
-          "$BIN_PION" --smoke-parse-codex-num
+          "$BIN_HARNESS" --smoke-readops "$RUNNER_TEMP/smoke-readops"
+          "$BIN_HARNESS" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
+          "$BIN_HARNESS" --smoke-parse-codex-num
 
           chmod +x "$BIN_PION"
           if [ "${{ steps.reader.outputs.has_reader }}" = "true" ]; then
