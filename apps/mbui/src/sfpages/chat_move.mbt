@@ -1,4 +1,4 @@
-// A chat moved to another station of its workspace from its own menu (a row's and its page's "…", chat_menu_items:
+// A chat moved to another station of its workspace from its agent sheet or its menu (a row's and its page's "…", chat_menu_items:
 // 迁移到另一台 station, for the workspace's owners and admins, the core's `mayMove`): the stations to choose among as
 // its station's 迁移 lists them (the core's `stationMove`, station_move_node.mbt: each its room, one it may not go to
 // faint with why under it), the one chosen asked of its station (`move.start`, the chat and what it needs), answered
@@ -8,17 +8,23 @@
 ///|
 /// Chat `item`'s 迁移到另一台 station chosen: its station's other stations picked among once the core has them
 /// (press_wait: while what it was pressed in stays as it was, its menu held meanwhile), beside where its menu opened
-/// (`from`), the one picked moved to.
-fn open_chat_move(src : Source, item : ChatItem, from~ : @sf.Beside) -> Unit {
+/// (`from`), the one picked moved to. The agent sheet stays open until a station is chosen.
+pub fn open_chat_move(src : Source, item : ChatItem, from~ : @sf.Beside, close_sheet? : () -> Unit) -> Unit {
+  let depth = @sf.panel_depth()
+  let dismissed = fn() {
+    close_sheet is Some(_) &&
+    (!@sf.presenting() || @sf.panel_depth() != depth || (from is Node(row) && row.leaving_now()))
+  }
   let scope = "chat-move/" + item.station
   let sub = @sfbase.hold(src, scope, "stationMove", {
     "station": Json::string(item.station),
     "to": Json::string(""),
     "module": Json::string(""),
   })
-  @sfbase.press_wait(fn() { @sfbase.opens_answered(sub.get()) }, fn() {
+  @sfbase.press_wait(fn() { dismissed() || @sfbase.opens_answered(sub.get()) }, fn() {
     let read = @signals.untracked(fn() { sub.get() })
     @sfbase.let_go(src, scope)
+    guard !dismissed() else { return }
     match read.error {
       Some(e) => {
         @ui.haptic(Reject)
@@ -51,6 +57,7 @@ fn open_chat_move(src : Source, item : ChatItem, from~ : @sf.Beside) -> Unit {
         Some(x) => text(Some(x), "name")
         None => id
       }
+      if close_sheet is Some(close) { close() }
       chat_move_to(src, item, id, name)
     }, from~, search=false)
   }, let_go=fn() { @sfbase.let_go(src, scope) })

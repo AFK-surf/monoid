@@ -601,9 +601,10 @@ fn info_more_row_node(
   icon : String,
   words : () -> String,
   end : () -> String,
+  look? : @ui.Style = info_flat_row,
   press : () -> Unit,
 ) -> @view.View {
-  @sf.quiet_row_node(k, words, look=info_flat_row, press~, fn(row) {
+  @sf.quiet_row_node(k, words, look~, press~, fn(row) {
     // (one line on the row's middle; more, the icon and the chevron on the first of them)
     row.box(fn(line) {
       @sf.style_node(line, fn() { info_more_line }, in_row=true)
@@ -976,6 +977,22 @@ fn agent_node(v : @view.View, src : Source, r : ChatRef, key : String, close : (
               // the station's card in place of this one
               close()
               @settings.open_station_peek(r.station, from=Unanchored, offline_note~)
+            },
+          )
+          |> ignore
+        })
+        let chat_row = fn() { @sfbase.chat_whole_held(src, r).value }
+        list.show(fn() { flag(chat_row(), "mayMove") }, fn(p) {
+          info_more_row_node(
+            p,
+            "move",
+            fn() { tr("web-pages.stations.move.menu") },
+            fn() { "" },
+            look=@sf.quiet_row_middle,
+            fn() {
+              let row = @signals.untracked(chat_row)
+              guard row is Some(item) && flag(row, "mayMove") else { return }
+              @sfpages.open_chat_move(src, @sfbase.chat_item(item), from=Node(p), close_sheet=close)
             },
           )
           |> ignore
