@@ -4027,84 +4027,81 @@ fn build_actor_dispatch_ports(
           None => ""
         }
         let comma_mem_opt : Option[String] = st.connects.comma_task_memory(actor_key)
-        let comma_managed = comma_mem_opt is Some(_) || st.core.agents.is_comma_memory_managed(actor_key)
+        let comma_managed = comma_mem_opt is Some(_)
         let eff_station_name = match ctx.cloud.state {
           Some(cs) => cs.name.trim()
           None => st.core.config.station_id
         }
         let memory_path = nodepath::join(bridge.sep, [policy.agent_home, "MEMORY.md"])
-        let memory_text = if comma_managed {
-          ""
-        } else {
-          let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
-            Ok(b) => b.to_string()
-            Err(_) => ""
-          }
-          let read_mem_entry_nofollow = fn(dir : String, rel : String) -> Option[station_drivers::MemoryFileEntry] {
-            let full = nodepath::join(bridge.sep, [dir, rel])
-            if station_sys::readlink(full) is Some(_) {
-              return None
-            }
-            match station_sys::lstat_raw(full) {
-              Some(raw_stat) if raw_stat.starts_with("file|") => {
-                match station_sys::read_under_nofollow(dir, rel, 0L, 16384L) {
-                  Some((content, sz)) if sz > 0L => Some(station_drivers::MemoryFileEntry::{
-                    is_regular: true,
-                    is_symlink: false,
-                    mode: 420,
-                    total_bytes: sz.to_int(),
-                    opened_nofollow: true,
-                    content: content,
-                  })
-                  _ => None
-                }
-              }
-              _ => None
-            }
-          }
-          let skills_dir = nodepath::join(bridge.sep, [policy.agent_home, "skills"])
-          let skills_list : Array[(String, String)] = []
-          match station_sys::read_dir(skills_dir) {
-            Some(snames) => {
-              for si in 0..<snames.length() {
-                let sname = snames[si]
-                let smd = nodepath::join(bridge.sep, [skills_dir, sname, "SKILL.md"])
-                match station_sys::lstat_raw(smd) {
-                  Some(rs) if rs.starts_with("file|") => {
-                    match (ctx.ops_fs.read_bytes)(smd) {
-                      Ok(sb) => skills_list.push((sname, sb.to_string()))
-                      Err(_) => ()
-                    }
-                  }
-                  _ => ()
-                }
-              }
-            }
-            None => ()
-          }
-          let st_tag = station_drivers::station_tag(eff_station_name)
-          let station_entry = if st_tag.length() > 0 {
-            read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "machines"]), st_tag + ".md")
-          } else {
-            None
-          }
-          let p_tag = station_drivers::person_tag(eff_person)
-          let person_entry = if p_tag.length() > 0 {
-            read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "people"]), p_tag + ".md")
-          } else {
-            None
-          }
-          station_drivers::read_memory(
-            memory_path,
-            raw_mem,
-            skills_list,
-            eff_station_name,
-            station_entry,
-            eff_person,
-            person_entry,
-            bridge.sep,
-          )
+        let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
+          Ok(b) => b.to_string()
+          Err(_) => ""
         }
+        let read_mem_entry_nofollow = fn(dir : String, rel : String) -> Option[station_drivers::MemoryFileEntry] {
+          let full = nodepath::join(bridge.sep, [dir, rel])
+          if station_sys::readlink(full) is Some(_) {
+            return None
+          }
+          match station_sys::lstat_raw(full) {
+            Some(raw_stat) if raw_stat.starts_with("file|") => {
+              match station_sys::read_under_nofollow(dir, rel, 0L, 16384L) {
+                Some((content, sz)) if sz > 0L => Some(station_drivers::MemoryFileEntry::{
+                  is_regular: true,
+                  is_symlink: false,
+                  mode: 420,
+                  total_bytes: sz.to_int(),
+                  opened_nofollow: true,
+                  content: content,
+                })
+                _ => None
+              }
+            }
+            _ => None
+          }
+        }
+        let skills_dir = nodepath::join(bridge.sep, [policy.agent_home, "skills"])
+        let skills_list : Array[(String, String)] = []
+        match station_sys::read_dir(skills_dir) {
+          Some(snames) => {
+            for si in 0..<snames.length() {
+              let sname = snames[si]
+              let smd = nodepath::join(bridge.sep, [skills_dir, sname, "SKILL.md"])
+              match station_sys::lstat_raw(smd) {
+                Some(rs) if rs.starts_with("file|") => {
+                  match (ctx.ops_fs.read_bytes)(smd) {
+                    Ok(sb) => skills_list.push((sname, sb.to_string()))
+                    Err(_) => ()
+                  }
+                }
+                _ => ()
+              }
+            }
+          }
+          None => ()
+        }
+        let st_tag = station_drivers::station_tag(eff_station_name)
+        let station_entry = if st_tag.length() > 0 {
+          read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "machines"]), st_tag + ".md")
+        } else {
+          None
+        }
+        let mem_person = if comma_managed { "" } else { eff_person }
+        let p_tag = station_drivers::person_tag(mem_person)
+        let person_entry = if p_tag.length() > 0 {
+          read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "people"]), p_tag + ".md")
+        } else {
+          None
+        }
+        let memory_text = station_drivers::read_memory(
+          memory_path,
+          raw_mem,
+          skills_list,
+          eff_station_name,
+          station_entry,
+          mem_person,
+          person_entry,
+          bridge.sep,
+        )
         let site_path = nodepath::join(bridge.sep, [policy.agent_home, "INSTRUCTIONS.md"])
         let site_text = match (ctx.ops_fs.read_bytes)(site_path) {
           Ok(b) => station_drivers::read_site_instructions(b.to_string())
