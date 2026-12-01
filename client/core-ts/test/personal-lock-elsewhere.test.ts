@@ -442,3 +442,19 @@ test("这不是我的 turns down only what the card showed: a lock told of since
     d.runner.shutdown();
   }
 });
+
+test("a station saying a new genesis after one was said not to be theirs: told again, and 开启 offered beside it (`dismissedElsewhere`)", async () => {
+  const { st, d } = await onB();
+  try {
+    st.kept.set("st9", [await forged(1)]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.dismissedElsewhere(SUB), false, "nothing said yet: the notice alone");
+    await d.runner.run(d.lock.rejectElsewhere(SUB, d.lock.elsewhereRoots(SUB)));
+    st.kept.set("st9", [await forged(2)]);
+    await d.runner.run(d.lock.refresh(SUB));
+    assert.equal(d.lock.elsewhereRoots(SUB).length, 1, "the new one told");
+    assert.equal(d.lock.dismissedElsewhere(SUB), true, "and a first vault offered beside it");
+  } finally {
+    d.runner.shutdown();
+  }
+});

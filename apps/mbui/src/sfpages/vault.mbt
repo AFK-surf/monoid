@@ -1484,6 +1484,7 @@ fn vault_first_node(
     "lock-waiting" =>
       @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { "" }, words=fn() { text(view().value, "stateText") }) })
     "off" => vault_off_node(b, core, here, view)
+    "off-beside" => vault_off_node(b, core, here, view, beside=true)
     k if k.has_prefix("named/") => {
       let id = k.exact_view(start=6).to_owned()
       vault_named_node(b, core, ws, fn() { named.get(id) })
@@ -1513,10 +1514,13 @@ fn vault_personal_node(b : @view.View, core : Core, here : () -> Here) -> Unit {
 /// 密钥's blocks `keys` (the library's, `library`; else what comes before it, vault_first_keys) with "elsewhere" first
 /// where the core's `vaults` (`v`) tells of devices their stations keep beside this device's (`elsewhereText`): over
 /// the library, or in the place of 开启 ("off"), which would make a vault the stations do not go by; never over what
-/// this device is to do first.
+/// this device is to do first. Once some told of were said not to be theirs (`elsewhereSetup`), 开启 comes back under
+/// the card as the lesser way ("off-beside"): a station saying ever new geneses of its own never holds a vault back.
 fn vault_told_keys(v : Json?, keys : Array[String], library : Bool) -> Array[String] {
   if text(v, "elsewhereText") == "" || !flag(v, "canSign") || !(library || keys.contains("off")) {
     keys
+  } else if flag(v, "elsewhereSetup") {
+    ["elsewhere"] + keys.map(fn(k) { if k == "off" { "off-beside" } else { k } })
   } else {
     ["elsewhere"] + keys.filter(fn(k) { k != "off" })
   }
@@ -1746,7 +1750,8 @@ fn vault_tofu_confirm_node(b : @view.View, core : Core, here : () -> Here, view 
 ///|
 /// Not set up on this device yet (Off): what it is, what agents do with it and how it is opened, a line each; 开启
 /// (confirmed first, then `vault.setup`) at its foot.
-fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read) -> Unit {
+/// `beside`: under the card of devices their stations keep (vault_elsewhere_node), the lesser way, its button plain.
+fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @settings.Read, beside? : Bool = false) -> Unit {
   let ws = fn() { here().workspace }
   @sf.page_card_node(b, footed=true, fn(k) {
     @sf.card_lines_node(
@@ -1760,7 +1765,7 @@ fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @
         f,
         fn() { @sf.t("android-settings.vault.turnOn") },
         fn() { vault_setup_confirm(core, @signals.untracked(here), @signals.untracked(view).value, create_only=false) },
-        tone=Primary,
+        tone=if beside { Plain } else { Primary },
         busy=fn() { is_doing(core, ["vault.setup"], [("workspace", ws())]) },
         card_words=true,
       )

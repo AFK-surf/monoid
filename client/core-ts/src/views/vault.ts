@@ -3521,6 +3521,9 @@ export function vaultsView(inner: Inner, ws: string): J {
     ...(thisDeviceTofuCode ? { thisDeviceTofuCode } : {}),
     ...(thisLockCode ? { thisLockCode } : {}),
     ...(elsewhereText !== null ? { elsewhereText, elsewhereNoteText: t("core-misc.personal.elsewhereNotMineNote"), elsewhereRoots } : {}),
+    // (told of more after some were said not to be theirs: 开启 offered beside the notice, never held back by a station
+    // saying ever new geneses of its own)
+    ...(elsewhereText !== null && typeof personalLock.dismissedElsewhere === "function" && personalLock.dismissedElsewhere(sub!) ? { elsewhereSetup: true } : {}),
     ...(setupPending !== undefined ? { setupPending } : {}),
     ...(tofuCand !== null ? {
       tofuCandidate: {

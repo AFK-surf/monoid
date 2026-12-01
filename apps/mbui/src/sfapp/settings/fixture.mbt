@@ -82,6 +82,11 @@ priv struct SettingsFixture {
   /// on lin's own lock, their stations keeping another set of trusted devices of theirs beside it (the core's
   /// `elsewhereText`; settings-vault-own-told, its code being typed: settings-vault-own-told-code)
   mut vault_told : Bool
+  /// …a station there saying a new genesis of its own each time one is said not to be theirs (settings-vault-own-told-again:
+  /// told again after 这不是我的, `elsewhereSetup`, 开启 beside the card)
+  mut vault_told_again : Bool
+  /// …some said not to be theirs already (`elsewhereSetup`)
+  mut vault_told_setup : Bool
   /// first-time personal vault TOFU fixture mode: "" none, "setup" device A preview with candidates, "confirm" device B
   /// confirmation card, "confirm-multi" device B competing-roots fail-closed, "done" unlocked with lock code
   mut vault_tofu : String
@@ -268,6 +273,8 @@ let fx : SettingsFixture = {
   vault_waits: false,
   vault_own: "",
   vault_told: false,
+  vault_told_again: false,
+  vault_told_setup: false,
   vault_tofu: "",
   vault_workspace: "",
   vault_workspace_members: ["u1", "u2", "u3"],
@@ -713,6 +720,8 @@ fn fixture_reset() -> Unit {
   fx.vault_waits = false
   fx.vault_own = ""
   fx.vault_told = false
+  fx.vault_told_again = false
+  fx.vault_told_setup = false
   fx.vault_tofu = ""
   fx.vault_workspace = ""
   fx.vault_workspace_members.clear()
@@ -1459,6 +1468,13 @@ pub fn fixture_page(mode : String) -> String {
       fx.vault_told = true
       fx_adb.val = "lock-member-code"
     }
+    "settings-vault-own-told-again" => {
+      fx.vault_own = "off"
+      fx.vault_off = true
+      fx.vault_told = true
+      fx.vault_told_again = true
+      fx_adb.val = "lock-member"
+    }
     "settings-lock-prompt" => fx.pairing = true
     "settings-pair-prompt" => {
       fx.pairing = true
@@ -1610,7 +1626,7 @@ pub fn fixture_page(mode : String) -> String {
     | "settings-new-connect-platform-group" | "settings-new-connect-group" => "connects"
     "settings-vault-off" | "settings-vault-elsewhere" | "settings-vault-no-key-code" | "settings-vault-words" | "settings-vault-recover" | "settings-vault-plain" | "settings-vault-waits"
     | "settings-vault-workspace-create" | "settings-vault-workspace" | "settings-vault-workspace-save-picked" | "settings-vault-workspace-members" | "settings-vault-workspace-requests" | "settings-vault-discover" | "settings-vault-discover-pending" | "settings-vault-devices-dialog"
-    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code"
+    | "settings-vault-own-off" | "settings-vault-own-off-dialog" | "settings-vault-own-tofu-setup" | "settings-vault-own-tofu-setup-dialog" | "settings-vault-own-tofu-confirm" | "settings-vault-own-tofu-confirm-multi" | "settings-vault-own-on" | "settings-vault-own-outside" | "settings-vault-own-finding" | "settings-vault-own-code" | "settings-vault-own-replaced" | "settings-vault-own-told" | "settings-vault-own-told-code" | "settings-vault-own-told-again"
     | "settings-vault-confirm" | "settings-vault-syncing" | "settings-vault-waiting" | "settings-vault-waiting-was" | "settings-vault-replaced"
     | "settings-vault-replaced-was" => "vault"
     "settings-vault-items" | "settings-vault-add" | "settings-vault-editor" | "settings-vault-workspace-editor" => "vault-items"
@@ -5015,9 +5031,10 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ..(if fx.vault_told {
             [
               ("elsewhereText", str(fx_told_words)),
-              ("elsewhereNoteText", str("如果选错了：在那组设备中的一台上批准这台设备即可")),
+              ("elsewhereNoteText", str("如果选错了：在那组设备中的一台上，从它的这张卡片发送批准请求，再输入这台设备上显示的安全码")),
               ("elsewhereRoots", Json::array([str("ab".repeat(32))])),
-            ]
+            ] +
+            (if fx.vault_told_setup { [("elsewhereSetup", Json::boolean(true))] } else { [] })
           } else {
             []
           }),
@@ -5565,8 +5582,10 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     }
     // (not theirs, they say: told of none any more, 开启 back)
     // (only with the geneses the card showed, as the core turns down no others)
+    // (a station saying a new one each time: told again, and some said not to be theirs, 开启 beside the card)
     "adb.personalNotMine" if fx.vault_told && items(Some(params), "roots").map(fn(r) { if r is String(s) { Some(s) } else { None } }).contains(Some("ab".repeat(32))) => {
-      fx.vault_told = false
+      fx.vault_told = fx.vault_told_again
+      fx.vault_told_setup = true
       fx_changed()
       Some(Ok(Json::null()))
     }

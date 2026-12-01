@@ -899,6 +899,13 @@ export class PersonalLock {
     });
   }
 
+  /// Whether this device turned down any genesis told of as not its person's (这不是我的, `rejectElsewhere`): then one told
+  /// of since may be one more of a station's own, and a first vault is offered beside the notice (the vaults'
+  /// `elsewhereSetup`), so such a station never holds it back.
+  dismissedElsewhere(sub: string): boolean {
+    return (this.#notMine.get(sub)?.size ?? 0) > 0;
+  }
+
   /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
   elsewhereRoots(sub: string): string[] {
     return (this.elsewhere(sub) ?? []).map((c) => entryHash(c[0]!));
