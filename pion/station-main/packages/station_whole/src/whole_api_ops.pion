@@ -150,13 +150,6 @@ fn hooks_notify_session(hooks : WholeApiRuntimeHooks, key : String) -> Unit {
   }
 }
 
-fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
-  match hooks.on_overview_dirty {
-    Some(f) => f(reason)
-    None => ()
-  }
-}
-
 fn err_not_implemented(op : String) -> station_api::ApiError {
   station_api::ApiError::new(501, op + " is not yet implemented on Pion station")
 }

@@ -468,3 +468,48 @@ pub fn WholeAgents::resolve_token_ct_in_store(
   self.register_adopted_token(key, tok)
   Some(key)
 }
+
+fn conn_clamp_i32(ms : Int64) -> Int {
+  if ms < 0L {
+    0
+  } else if ms > 2147483647L {
+    2147483647
+  } else {
+    ms.to_int()
+  }
+}
+
+fn admin_slug(name : String, fallback : String) -> String {
+  let lower = station_common::ascii_lower(name)
+  let sb = StringBuilder::new()
+  let mut last_dash = true
+  let mut count = 0
+  for i in 0..<lower.length() {
+    if count >= 32 {
+      break
+    }
+    let c = lower.code_unit_at(i)
+    let is_alnum = (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+    if is_alnum {
+      sb.write_byte(c.to_byte())
+      last_dash = false
+      count = count + 1
+    } else if !last_dash {
+      sb.write_byte(45.to_byte())
+      last_dash = true
+      count = count + 1
+    }
+  }
+  let mut out = sb.to_string()
+  while out.ends_with("-") {
+    out = out.slice(0, out.length() - 1)
+  }
+  if out.length() == 0 { fallback } else { out }
+}
+
+fn hooks_notify_overview(hooks : WholeApiRuntimeHooks, reason : String) -> Unit {
+  match hooks.on_overview_dirty {
+    Some(f) => f(reason)
+    None => ()
+  }
+}

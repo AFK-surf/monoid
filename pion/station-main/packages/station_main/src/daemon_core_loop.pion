@@ -1483,27 +1483,3 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
     }
   }
 }
-
-fn DaemonLoop::reconnect_presence_now(self : DaemonLoop, reason : String) -> Unit {
-  let w_ms = host_shim::wall_ms()
-  let w_s = w_ms / 1000L
-  let now_m = host_shim::now_ms()
-  let ctx = self.ctx()
-  match self.ws_guard.invalidate() {
-    Some(wid) => {
-      let _ = self.ws_client.close_async(wid)
-      let _ = self.presence.on_close(None, reason, w_s, now_m)
-      self.write_presence_status_if_changed()
-    }
-    None => ()
-  }
-  let has_origin = match self.cloud.state {
-    Some(s) => s.origin.length() > 0 && !self.cloud.removed()
-    None => false
-  }
-  if has_origin {
-    self.next_ws_connect_ms = now_m
-  }
-  self.write_health_if_allowed()
-  (self.hooks.on_cloud_changed)(ctx, w_s, w_ms, self.ws_guard.handle is Some(_))
-}

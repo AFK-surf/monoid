@@ -883,6 +883,7 @@ fn build_jobs_host_ports(
         Ok(_) => {
           let existed = st.core.agents.jobs.jobs.contains(job_id)
           st.core.agents.jobs.jobs.set(job_id, rec)
+          st.core.agents.jobs.token_to_job.set(tok, job_id)
           if !existed {
             st.core.agents.jobs.job_ids.push(job_id)
           }

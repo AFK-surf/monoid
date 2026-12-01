@@ -57,24 +57,6 @@ pub enum ResolvedDeviceTunnel {
   Refuse(Int, String)
 }
 
-fn str_array_eq(a : Option[Array[String]], b : Option[Array[String]]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(xs), Some(ys)) => {
-      if xs.length() != ys.length() {
-        return false
-      }
-      for i in 0..<xs.length() {
-        if xs[i] != ys[i] {
-          return false
-        }
-      }
-      true
-    }
-    _ => false
-  }
-}
-
 fn device_spec_changed(a : station_devices::DeviceSpec, b : station_devices::DeviceSpec) -> Bool {
   a.name != b.name ||
   a.target != b.target ||

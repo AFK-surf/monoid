@@ -60,16 +60,6 @@ fn conn_encode_headers(headers : Array[(String, String)]) -> base_codec::Json {
   base_codec::json_arr(arr)
 }
 
-fn conn_clamp_i32(ms : Int64) -> Int {
-  if ms < 0L {
-    0
-  } else if ms > 2147483647L {
-    2147483647
-  } else {
-    ms.to_int()
-  }
-}
-
 fn conn_build_http_args_json(
   method_name : String,
   url : String,
