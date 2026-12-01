@@ -143,6 +143,25 @@ fn workspace_git_identity_node(
     let ge = @signals.untracked(git_email)
     open_workspace_git_identity_dialog(core, ws_id, gn, ge, gn != "" || ge != "")
   }
+  let clear = fn() {
+    let ws_id = @signals.untracked(ws)
+    guard ws_id != "" else { return }
+    @sf.confirm(
+      @sf.t("web-pages.workspace.gitIdentityClearTitle"),
+      @sf.t("web-pages.workspace.gitIdentityClearBody"),
+      @sf.t("web-pages.workspace.gitIdentityClear"),
+      fn() {
+        @settings.act(
+          core,
+          @sf.t("web-pages.workspace.gitIdentityClear"),
+          "gitIdentity.clearMine",
+          obj([("workspace", str(ws_id))]),
+          done=@sf.t("web-pages.workspace.gitIdentityCleared"),
+        )
+      },
+      danger=true,
+    )
+  }
   let retry = fn() {
     let ws_id = @signals.untracked(ws)
     guard ws_id != "" else { return }
@@ -158,10 +177,25 @@ fn workspace_git_identity_node(
     @sf.style_node(col, fn() { st_ws_git_block })
     @sf.group_node(col, fn(g) {
       g.pick(editable, fn(p, can_edit) {
+        // (one set: 编辑 or 清除 from a menu beside the row; none yet: straight to the dialog)
+        let press = fn() {
+          if @signals.untracked(fn() { git_name() == "" && git_email() == "" }) {
+            open_edit()
+          } else {
+            @sf.menu(
+              [
+                Some(@sf.menu_item_of(@sf.t("common.edit"), icon="edit", further=true, open_edit)),
+                Some(@sf.menu_item_of(@sf.t("web-pages.workspace.gitIdentityClear"), icon="trash", danger=true, clear)),
+              ],
+              from=Node(p),
+              along=End,
+            )
+          }
+        }
         @sf.link_row_node(
           p,
           fn() { @sf.t("web-pages.workspace.gitIdentity") },
-          open_edit,
+          press,
           note=fn() { workspace_git_identity_summary(git_name(), git_email(), outdated()) },
           chevron=can_edit,
           goes=can_edit,
