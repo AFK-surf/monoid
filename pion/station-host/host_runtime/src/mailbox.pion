@@ -1,0 +1,34 @@
+extern "C" fn host_mail_new() -> Int
+extern "C" fn host_mail_take(fd : Int) -> Int
+
+// The scope owner closes the input before join, then releases the descriptor.
+// A producer never holds a lock while waiting for a free channel slot.
+pub struct Mailbox[T] {
+  queue : Channel[T]
+  pub fd : Int
+}
+
+pub fn[T] Mailbox::new(capacity : Int) -> Result[Mailbox[T], String] {
+  if capacity < 1 { return Err("empty mailbox") }
+  let fd = host_mail_new()
+  if fd < 0 { return Err("cannot open mailbox") }
+  Ok(Mailbox::{ fd: fd, queue: Channel::new(capacity) })
+}
+
+pub fn[T] Mailbox::send(self : Mailbox[T], msg : T) -> Bool {
+  if !self.queue.send(move msg) { return false }
+  host_wake(self.fd)
+  true
+}
+
+pub fn[T] Mailbox::receive(self : Mailbox[T]) -> Option[T] {
+  if host_mail_take(self.fd) == 0 { return None }
+  self.queue.recv()
+}
+
+pub fn[T] Mailbox::stop(self : Mailbox[T]) -> Unit {
+  self.queue.close()
+  host_wake(self.fd)
+}
+
+pub fn[T] Mailbox::release(self : Mailbox[T], w : World) -> Unit { tcp_close(w, self.fd) }

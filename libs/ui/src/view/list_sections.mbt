@@ -882,13 +882,17 @@ fn SectionWindowHost::sync_slots(
     for k, sv in slot_views {
       if sv.alive() && self.sec_head_set.contains(k) {
         tree.section_slots[sv.at] = (sv.gen, hat, k)
+        tree.paint_map_set(sv.at, PAINT_MAP_SECTION_SLOT)
         match slot_oob_bind.get(k) {
           Some(bind) => bind()
           None => ()
         }
       } else if sv.alive() {
         match tree.section_slots.get(sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => tree.section_slots.remove(sv.at)
+          Some((g, h, _)) if g == sv.gen && h == hat => {
+            tree.section_slots.remove(sv.at)
+            tree.paint_map_clear(sv.at, PAINT_MAP_SECTION_SLOT)
+          }
           _ => ()
         }
       }
@@ -897,7 +901,10 @@ fn SectionWindowHost::sync_slots(
     for _, sv in slot_views {
       if sv.alive() {
         match tree.section_slots.get(sv.at) {
-          Some((g, h, _)) if g == sv.gen && h == hat => tree.section_slots.remove(sv.at)
+          Some((g, h, _)) if g == sv.gen && h == hat => {
+            tree.section_slots.remove(sv.at)
+            tree.paint_map_clear(sv.at, PAINT_MAP_SECTION_SLOT)
+          }
           _ => ()
         }
       }

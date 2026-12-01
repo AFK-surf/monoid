@@ -170,16 +170,19 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
         return
       }
       if method == "share.changed" {
-        // The share protocol retains responsibility for accepting moves and updating profiles.
-        // Evict only entries issued by this authenticated peer. An old in-flight reply is discarded.
-        let changed_id = station_common::json_str_field(req, "id").unwrap_or("")
-        st.copilot.forget(auth.remote_id, changed_id)
+        profile_share_handle_changed(ctx, st, auth, req, sid, v2_bytes, is_front)
+        return
       }
-      if method == "share.autoChats" || method == "share.copilotInvalidate" {
-        if method == "share.autoChats" {
-          st.copilot.auto_peers.set(auth.remote_id, station_common::json_bool_field(req, "acceptAutoChats").unwrap_or(false) && !station_common::json_bool_field(req, "tasksOnly").unwrap_or(false))
-          copilot_recheck_recipients(ctx, st)
-        } else { st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or("")) }
+      if method == "share.version" || method == "share.get" {
+        profile_share_handle_host_rpc(ctx, st, auth, method, req, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.autoChats" {
+        profile_share_handle_auto_chats(ctx, st, auth, req, sid, v2_bytes, is_front)
+        return
+      }
+      if method == "share.copilotInvalidate" {
+        st.copilot.forget(auth.remote_id, station_common::json_str_field(req, "id").unwrap_or(""))
         let answer = base_codec::json_obj([("heard", base_codec::json_bool(true))])
         ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(answer, false, v2_bytes), None, v2_bytes, is_front)
         return
@@ -221,34 +224,41 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           }
         }
         let station_peer_id = station_whole::PeerIdentity::AuthenticatedStation(auth.remote_id, ws, false)
-        match st.core.handle_peer_http(station_peer_id, http_method, path, hdrs, body_bytes, now_w) {
-          station_http::HandlerAction::Respond(resp) => {
-            if resp.status >= 200 && resp.status < 300 {
-              match extract_session_stop_key(http_method, path) {
-                Some(stop_skey) => {
-                  let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
-                }
-                None => ()
+        let replied : Array[Bool] = [false]
+        let reply_http = fn(resp : station_http::HttpResponse) -> Unit {
+          if replied[0] { return }
+          replied[0] = true
+          if resp.status >= 200 && resp.status < 300 {
+            match extract_session_stop_key(http_method, path) {
+              Some(stop_skey) => {
+                let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
               }
+              None => ()
             }
-            let rh_arr : Array[base_codec::Json] = []
-            for hi in 0..<resp.headers.length() {
-              rh_arr.push(
-                base_codec::json_arr([
-                  base_codec::json_str(resp.headers[hi].name),
-                  base_codec::json_str(resp.headers[hi].value),
-                ]),
-              )
-            }
-            let res_j = base_codec::json_obj([
-              ("status", base_codec::json_int(resp.status)),
-              ("headers", base_codec::json_arr(rh_arr)),
-              ("body", base_codec::json_str(resp.body.to_string())),
-            ])
-            let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
-            ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
           }
+          let rh_arr : Array[base_codec::Json] = []
+          for hi in 0..<resp.headers.length() {
+            rh_arr.push(
+              base_codec::json_arr([
+                base_codec::json_str(resp.headers[hi].name),
+                base_codec::json_str(resp.headers[hi].value),
+              ]),
+            )
+          }
+          let res_j = base_codec::json_obj([
+            ("status", base_codec::json_int(resp.status)),
+            ("headers", base_codec::json_arr(rh_arr)),
+            ("body", base_codec::json_str(resp.body.to_string())),
+          ])
+          let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)
+          ctx.reply_peer_rpc(sid, reply_b, None, v2_bytes, is_front)
+        }
+        st.core.api.read_offload.set_request_wanted(Some(fn() -> Bool { !replied[0] }))
+        match st.core.handle_peer_http(station_peer_id, http_method, path, hdrs, body_bytes, now_w, later_to=Some(reply_http)) {
+          station_http::HandlerAction::Defer => ()
+          station_http::HandlerAction::Respond(resp) => reply_http(resp)
           _ => {
+            replied[0] = true
             let err_b = station_mesh::encode_peer_answer_err("streaming route requires stillfail/admin/1", v2_bytes)
             ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
           }

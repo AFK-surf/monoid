@@ -2,6 +2,7 @@ import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, verifyKeySignature } from "../grants";
 import { watchMessage, watchRequest, type MeshRelayEvents } from "../mesh-relay-events";
+import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -272,6 +273,16 @@ export class DirectorySockets {
     for (const r of this.#db.rows("SELECT key FROM live WHERE kind = 'station'")) this.deliver("station", r.key as string, { frames: [frame] });
   }
 
+  /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
+  sendPrimaryAccount(sub: string, event: AccountEvent): void {
+    const frame = JSON.stringify(event);
+    for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
+      try {
+        ws.send(frame);
+      } catch {}
+    }
+  }
+
   /** The models' catalog the cron made (models.ts `checkModels`): told to every connected station when it changed. */
   async modelsMade(etag: string): Promise<void> {
     const before = await this.#db.ctx.storage.get<string>("models-etag");
@@ -435,7 +446,16 @@ export class DirectorySockets {
 
   /** What a station said (here or on its object), answered with `send`. */
   async said(station: string, message: string, send: (frame: string) => void): Promise<void> {
-    let body: { type?: unknown; after?: unknown; entries?: unknown; workspace?: unknown; genesis?: unknown; keep?: unknown };
+    let body: {
+      type?: unknown;
+      after?: unknown;
+      entries?: unknown;
+      workspace?: unknown;
+      genesis?: unknown;
+      keep?: unknown;
+      sub?: unknown;
+      hashes?: unknown;
+    };
     try {
       body = JSON.parse(message);
     } catch {
@@ -456,6 +476,17 @@ export class DirectorySockets {
       // what the station keeps of the lock that the cloud's chain parted from (its head an entry that lost), kept by
       // the fork choice (a station from before says none, and is answered as before).
       await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch(() => this.sendState(station));
+    } else if (body.type === "person_lock.get") {
+      const targetSub = typeof body.sub === "string" && body.sub.length > 0 && body.sub.length <= 200 ? body.sub : null;
+      if (targetSub === null || !this.#host.stationSeesSub(station, targetSub, named ?? undefined)) return;
+      const entries = (await this.#db.env.ACCOUNTS.getByName(targetSub).personalLock()) as unknown as PersonalEntry[];
+      const head = personalHead(entries);
+      const after = Number.isSafeInteger(body.after) ? (body.after as number) : -1;
+      const out =
+        typeof body.genesis === "string" && head !== null && head.genesis === body.genesis && after >= 0
+          ? entries.filter((e) => e.seq > after)
+          : entries;
+      send(JSON.stringify({ type: "person_lock", sub: targetSub, head, entries: out, ...(named === null ? {} : { workspace }) }));
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

@@ -1868,6 +1868,7 @@ pub fn View::drawn_clear_of(Self, Self) -> Self
 pub fn View::drawn_off(Self, Live[(Double, Double)], exact? : Bool, loc~ : SourceLoc) -> Self
 pub fn View::drawn_past(Self, Double) -> Bool
 pub fn View::drawn_scale(Self) -> Double
+pub fn View::drawn_until(Self, Double) -> Double
 pub fn View::drawn_while(Self, (Double) -> Bool) -> Double
 #callsite(autofill(loc))
 pub fn View::drops(Self, Live[Int32], loc~ : SourceLoc) -> Self

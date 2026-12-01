@@ -9,6 +9,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type GrantBody, type RevokeBody, type Signed, type Timeout, TIMEOUT_DEFAULT, latest, timeoutRefusal, wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
@@ -97,6 +98,9 @@ export type RequestsDeps = {
   id?(): string;
 };
 
+/// Why a grant ended, in the station's language (`station.rig.ended.*`; `rigs/module.ts` words the rig's own reasons).
+export const endedWhy = (why: "archived" | "unattended" | "expired" | "idle" | "revoked" | "released" | "closed" | "over"): string => tr(stationLang(), `station.rig.ended.${why}`);
+
 export class RigRequests {
   readonly #d: RequestsDeps;
 
@@ -105,7 +109,7 @@ export class RigRequests {
     d.db.exec(SCHEMA);
     d.hub.store.subscribe((c) => {
       if ((c.type === "sessionRemoved" || c.type === "session") && typeof c.key === "string" && this.#gone(c.key)) {
-        for (const r of this.#bySession(c.key)) this.#end(r, "对话已归档", true, false);
+        for (const r of this.#bySession(c.key)) this.#end(r, endedWhy("archived"), true, false);
       }
     });
   }
@@ -141,11 +145,11 @@ export class RigRequests {
   #live(r: RigRequest): boolean {
     const now = this.#secs();
     if (r.status === "pending" && now - r.at >= PENDING_SECS) {
-      this.#end(r, "一天内无人处理", false);
+      this.#end(r, endedWhy("unattended"), false);
       return false;
     }
     if (r.status === "granted" && r.signed !== undefined && r.signed.body.exp <= now) {
-      this.#end(r, "授权已到期", false);
+      this.#end(r, endedWhy("expired"), false);
       return false;
     }
     return r.status === "pending" || r.status === "granted";
@@ -214,12 +218,15 @@ export class RigRequests {
   async #post(session: string, thread: SessionThread, r: RigRequest, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     const whose = r.ownerEmail || r.owner;
-    const what = r.device === undefined ? ` station「${r.rigName}」` : `设备「${r.deviceName ?? r.device}」（在 station「${r.rigName}」上）`;
-    const text = [`申请使用${what}：${r.reason}`, ...(stillfail ? [] : [`请它的所有者 ${whose} 在 still.fail app 中批准。`])].join("\n\n");
+    const lang = stationLang();
+    const title = r.device === undefined
+      ? tr(lang, "station.rig.card.titleRig", { rig: r.rigName, reason: r.reason })
+      : tr(lang, "station.rig.card.titleDevice", { device: r.deviceName ?? r.device, rig: r.rigName, reason: r.reason });
+    const text = [title, ...(stillfail ? [] : [tr(lang, "station.rig.card.hintOwner", { owner: whose })])].join("\n\n");
     const card = stillfail
       ? {
           type: "options",
-          options: [{ label: "允许", detail: r.device === undefined ? "这个对话的 agent 可以在这台 station 上运行任务" : "这个对话的 agent 可以连接这台设备", recommended: true }, { label: "拒绝", detail: "通知 agent 已拒绝" }],
+          options: [{ label: tr(lang, "station.rig.card.allow"), detail: tr(lang, r.device === undefined ? "station.rig.card.allowRigDetail" : "station.rig.card.allowDeviceDetail"), recommended: true }, { label: tr(lang, "station.rig.card.deny"), detail: tr(lang, "station.rig.card.denyDetail") }],
           assignee: r.ownerEmail,
           // The request as the app draws it, with what its person's device signs to approve it; its outcome added
           // once decided.
@@ -304,7 +311,7 @@ export class RigRequests {
       if (now === null || now.status !== "granted" || now.delivered === true) return;
       r = now;
       if (error instanceof Refused) {
-        r.why = `这台 station 拒绝了这份授权：${error.message}`;
+        r.why = tr(stationLang(), "station.rig.refused", { said: error.message });
         delete r.signed;
         delete r.chain;
         this.#settle(r, "denied");
@@ -325,7 +332,7 @@ export class RigRequests {
     if (r === null || r.ws !== workspace) return "no such request";
     if (r.owner !== sub) return "only the rig's owner takes a grant of it back";
     if (r.status === "pending") {
-      r.why = "所有者已拒绝";
+      r.why = tr(stationLang(), "station.rig.ownerDenied");
       this.#settle(r, "denied");
       return null;
     }
@@ -333,7 +340,7 @@ export class RigRequests {
     if (!wellFormed("revoke", signed)) return "not a rig's revoke";
     const s = signed as Signed<RevokeBody>;
     if (s.body.sub !== sub || s.body.ws !== r.ws || s.body.rig !== r.rig || s.body.request !== r.id) return "signed for something else than this grant";
-    this.#end(r, "所有者已收回", false, true, { signed: s, ...(Array.isArray(chain) ? { chain } : {}) });
+    this.#end(r, endedWhy("revoked"), false, true, { signed: s, ...(Array.isArray(chain) ? { chain } : {}) });
     return null;
   }
 
@@ -342,7 +349,7 @@ export class RigRequests {
   /// rig itself).
   release(session: string, rig: string | null, device: string | null | undefined = null): RigRequest[] {
     const ended = this.#bySession(session).filter((r) => (rig === null || r.rig === rig) && (device === null || (device === "*" ? r.device !== undefined : r.device === device)) && this.#live(r));
-    for (const r of ended) this.#end(r, "agent 已交还", true, false);
+    for (const r of ended) this.#end(r, endedWhy("released"), true, false);
     return ended;
   }
 

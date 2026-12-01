@@ -120,6 +120,19 @@ pub let FRONT_FRAME_END : Int64 = 4294967294L // 0xFFFFFFFE
 pub let FRONT_FRAME_FAILED : Int64 = 4294967293L // 0xFFFFFFFD
 pub let FRONT_FRAME_MOST : Int = 65536
 
+/// Sync `config_file.i18n` and the process-wide `station_ops` brand product from `cloud.state`.
+/// Mirrors Node `station/src/cloud/state.ts` (`setStationCloud` on startup, reload, and origin updates).
+pub fn sync_station_cloud_brand(
+  i18n : station_ops::I18nState,
+  state : Option[station_cloud::CloudState],
+) -> station_ops::Product {
+  let origin_opt : Option[String] = match state {
+    Some(s) if s.origin.length() > 0 => Some(s.origin)
+    _ => None
+  }
+  i18n.set_station_cloud(origin_opt)
+}
+
 pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) -> Int {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let home = station_sys::homedir()
@@ -272,6 +285,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     sep=sep,
     verify_fn=verify_fn,
   )
+  let _ = sync_station_cloud_brand(config_file.i18n, cloud.state)
   let rig_adds = make_cloud_rig_adds(
     cloud,
     fn() -> Int64 { host_shim::wall_ms() / 1000L },
@@ -444,6 +458,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     prev_proc: prev_proc,
     handover_done: prev_pid_opt is None,
     handover_failed: false,
+    carry_sent: false,
     fail_stop_exit_code: None,
     async_handover_pending: false,
     stopping: false,
@@ -634,7 +649,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       match outcome.carry_failed_msg {
         Some(msg) => {
           lp.log("handover start failed: " + msg)
-          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          if !lp.carry_sent {
+            lp.carry_sent = true
+            let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+          }
           let _ = control.failed("handover start failed: " + msg)
         }
         None => ()
@@ -646,7 +664,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
       }
     },
     carry_fn: fn(v : base_codec::Json) -> Unit {
-      let _ = control.carry(v)
+      if !lp.carry_sent {
+        lp.carry_sent = true
+        let _ = control.carry(v)
+      }
     },
     loopback_port_fn: fn() -> Int { lp.loopback_bound_port },
     shown_loopback_port_fn: fn() -> Int { lp.loopback_shown_port },
@@ -816,7 +837,10 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match outcome.carry_failed_msg {
       Some(msg) => {
         lp.log("handover start failed: " + msg)
-        let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        if !lp.carry_sent {
+          lp.carry_sent = true
+          let _ = control.carry(base_codec::json_obj([("handoverFailed", base_codec::json_str(msg))]))
+        }
         let _ = control.failed("handover start failed: " + msg)
       }
       None => ()

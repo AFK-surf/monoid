@@ -68,6 +68,9 @@ pub fn view_step(src : Source, r : ChatRef, tab : String, was : String) -> Strin
     Some(f) => {
       let mut found : String? = None
       for t in now.0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match @sfbase.view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)
@@ -90,7 +93,7 @@ pub fn view_step(src : Source, r : ChatRef, tab : String, was : String) -> Strin
   let params : Map[String, Json] = { "chat": Json::string(tabs_key(r)), "tab": Json::string(put), "was": Json::string(was) }
   (src.call)("chat.tabs.replace", Json::object(params), @sfbase.answer_unread)
   if full {
-    @sfbase.tab_full_open(r, put, lone~)
+    @sfbase.tab_full_open(r, put, lone~, drop_prev=false)
   }
   put
 }
@@ -166,6 +169,15 @@ fn side_tab_reads(r : ChatRef, tab : String) -> Array[(String, Map[String, Json]
 /// them, not by the wide frame's node for as long as it lives (Source::owned_by's raw read: the chat held after it left).
 fn side_change_from(src : Source, r : ChatRef, action : String, tab : String?, now : (Array[String], String)) -> Unit {
   let (tabs, front) = now
+  let ck = chat_key(r)
+  if action == "open" || action == "front" || action == "reopen" || action == "clear" {
+    if side_under_chat.val == ck {
+      side_under_chat.val = ""
+    }
+    if side_unseen.untracked() == ck {
+      side_unseen.set("")
+    }
+  }
   let any = match action {
     "open" | "front" | "closeOthers" | "closeRight" | "reopen" => true
     "close" => tabs.iter().any(fn(t) { Some(t) != tab })
@@ -274,6 +286,9 @@ pub fn view_beside(src : Source, r : ChatRef, tab : String, full? : Bool = false
     Some(f) => {
       let mut found : String? = None
       for t in side_now(src, r).0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match @sfbase.view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)
@@ -296,22 +311,39 @@ pub fn view_beside(src : Source, r : ChatRef, tab : String, full? : Bool = false
 }
 
 ///|
+/// Whether `tab` in chat `r` is not currently marked closing while its `chat.tabs.close` is in flight.
+fn tab_is_live(r : ChatRef, tab : String) -> Bool {
+  !@signals.untracked(fn() { tab_closing.contains(tab_hold_key(r, tab)) })
+}
+
+///|
 /// Tab `tab` of chat `r` opened in its panel (`action` open) or closed there (close) while over the whole window, put
 /// there only to go there (sfbase's tab_full.mbt, `lone`): the panel told nothing, so it is open or closed under it at
 /// once, sliding neither way as the whole window's layer comes or goes.
 pub fn side_under(src : Source, r : ChatRef, action : String, tab : String) -> Unit {
+  let ck = chat_key(r)
   match action {
     "open" => {
-      side_under_chat.val = chat_key(r)
-      // (nothing in the panel before: it stays closed under the whole window, the chat's column as wide as it was, till
-      // the tab is put beside to stay or closed with the layer: side_unseen)
-      if side_now(src, r).0.is_empty() {
-        side_unseen.set(chat_key(r))
+      side_under_chat.val = ck
+      // (nothing live in the panel before: it stays closed under the whole window, the chat's column as wide as it was,
+      // till the tab is put beside to stay or closed with the layer: side_unseen)
+      if side_now(src, r).0.iter().all(fn(t) { !tab_is_live(r, t) }) {
+        side_unseen.set(ck)
       }
       tab_kept(r, tab)
     }
     _ => {
-      side_under_chat.val = ""
+      let keep_under = @sfbase.tab_full_lone() &&
+        @sfbase.tab_full.untracked() is Some(cur) &&
+        chat_key(cur.chat) == ck
+      if !keep_under {
+        if side_under_chat.val == ck {
+          side_under_chat.val = ""
+        }
+        if side_unseen.untracked() == ck {
+          side_unseen.set("")
+        }
+      }
       tab_let_go(src, r, tab)
     }
   }

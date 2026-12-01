@@ -589,3 +589,101 @@ test "desk: closing a fullscreen service tab via side_change while chat.tabs.clo
   assert_eq(site_opens(), 2, msg="reopened site view")
   assert_true(service_pages.contains(svc_key), msg="reopened page live")
 }
+
+///|
+test "desk: replacing a lone fullscreen service with another tab closes the service without leaking it" {
+  new_run()
+  let src = fixture("chat-jobs-side")
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  open_chat(r)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.side_now(src, r), (["jobs"], "jobs"))
+  let svc_key = service_key("ws1/st1", "j-web")
+  let site_opens = fn() { t.views().filter(fn(s) { s.has_prefix("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { t.views().filter(fn(s) { s.has_prefix("close ") }).length() }
+  // Open service:j-web as a lone fullscreen tab from 任务.
+  let (x, y) = t.find_last("web").unwrap()
+  t.tap(x, y)
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(service_pages.contains(svc_key), msg="lone service page open")
+  assert_eq(site_opens(), 1, msg="one site view opened")
+  assert_eq(site_closes(), 0, msg="none closed yet")
+  // Reopening the same lone fullscreen tab with a ChatRef missing title/station_name keeps it open.
+  let bare : ChatRef = { station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
+  @sfbase.tab_full_open(bare, "service:j-web", lone=true)
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(service_pages.contains(svc_key), msg="same tab with different ChatRef metadata stays open")
+  assert_eq(site_closes(), 0, msg="same tab not closed on reopen")
+  // Replacing the lone fullscreen tab with another tab drops the lone service tab and closes its view.
+  @sfbase.tab_full_open(r, "jobs")
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(!service_pages.contains(svc_key), msg="replaced lone service page closed")
+  assert_eq(site_closes(), 1, msg="replaced lone service native view closed")
+  assert_eq(@sfdesk.side_now(src, r), (["jobs"], "jobs"), msg="replaced lone tab dropped from panel")
+  // Closing the non-lone fullscreen jobs tab returns it to the panel cleanly.
+  t.back()
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None, msg="fullscreen closed")
+  assert_eq(@sfdesk.side_now(src, r), (["jobs"], "jobs"), msg="jobs tab kept in panel")
+}
+
+///|
+test "desk: closing a lone fullscreen service opened from 任务 immediately never leaves a ghost view" {
+  new_run()
+  let base = fixture("chat-jobs-side")
+  let pending_closes : Array[() -> Unit] = []
+  let src : Source = {
+    ..base,
+    call: fn(name, params, done) {
+      if name == "chat.tabs.close" {
+        pending_closes.push(fn() { (base.call)(name, params, done) })
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  open_chat(r)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.run_for(@ui.move_most_ms)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.side_now(src, r), (["jobs"], "jobs"))
+  let (x, y) = t.find_last("web").unwrap()
+  t.tap(x, y)
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  let svc_key = service_key("ws1/st1", "j-web")
+  let site_opens = fn() { t.views().filter(fn(s) { s.has_prefix("open ") && s.contains(" 3 ") }).length() }
+  let site_closes = fn() { t.views().filter(fn(s) { s.has_prefix("close ") }).length() }
+  assert_true(@sfbase.tab_full.get() is Some(_), msg="opened fullscreen from jobs tab")
+  assert_eq(site_opens(), 1, msg="one site view opened")
+  assert_true(service_pages.contains(svc_key), msg="page open")
+  t.back()
+  t.frame()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.tab_full.get() is None, msg="fullscreen closed")
+  assert_eq(site_opens(), 1, msg="no ghost second site view")
+  assert_eq(site_closes(), 1, msg="site view closed")
+  assert_true(!service_pages.contains(svc_key), msg="service_pages cleaned up")
+  for run in pending_closes {
+    run()
+  }
+  pending_closes.clear()
+  t.frame()
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.side_now(src, r), (["jobs"], "jobs"), msg="back on jobs tab alone")
+  assert_eq(site_opens(), 1, msg="still one open")
+  assert_true(!service_pages.contains(svc_key), msg="still clean")
+}

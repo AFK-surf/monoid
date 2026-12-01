@@ -72,10 +72,7 @@ fn active_jobs_fit_at_open(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 }
 
 fn active_jobs_upgrade_pending(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  let has_tbl = match db.has_schema("table", "active_job_upgrade") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let has_tbl = db.has_schema("table", "active_job_upgrade")?
   if !has_tbl {
     return Ok(false)
   }
@@ -88,10 +85,7 @@ fn active_jobs_upgrade_pending(db : sql_db::Db) -> Result[Bool, sql_db::SqlError
 
 /// Install `active_watch_jobs` lookup table and triggers (`watch-jobs.ts`).
 pub fn install_active_watches(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let made = match db.has_schema("table", "active_watch_jobs") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let made = db.has_schema("table", "active_watch_jobs")?
   if made {
     return Ok(())
   }
@@ -120,10 +114,7 @@ pub fn install_active_watches(db : sql_db::Db) -> Result[Unit, sql_db::SqlError]
 
 /// Install `active_other_jobs` lookup table and triggers (`active-jobs.ts`).
 pub fn install_other_active_jobs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let made = match db.has_schema("table", "active_other_jobs") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let made = db.has_schema("table", "active_other_jobs")?
   if made {
     return Ok(())
   }
@@ -179,10 +170,7 @@ pub fn install_remote_queue_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlEr
 
 /// Install `remote_runs` trigger-maintained lookup tables (`remote-runs.ts`).
 pub fn install_remote_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let made = match db.has_schema("table", "remote_run_progress") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let made = db.has_schema("table", "remote_run_progress")?
   if made {
     return Ok(())
   }
@@ -210,10 +198,7 @@ pub fn install_remote_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 }
 
 fn job_ended_time_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-  let has_tbl = match db.has_schema("table", "job_ended_time_meta") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let has_tbl = db.has_schema("table", "job_ended_time_meta")?
   if !has_tbl {
     return Ok(false)
   }
@@ -234,18 +219,12 @@ fn job_ended_time_installed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 
 /// Install `job_ended_by_time` / `job_ended_time_by_id` WITHOUT ROWID lookup tables and O(log N) triggers (`job-ended-time.ts`).
 pub fn install_job_ended_time(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-  let made = match job_ended_time_installed(db) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let made = job_ended_time_installed(db)?
   if made {
     return Ok(())
   }
   with_write_tx(db, "st_install_job_ended_time", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let already = match job_ended_time_installed(t) {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
+    let already = job_ended_time_installed(t)?
     if already {
       return Ok(())
     }
@@ -287,10 +266,7 @@ pub fn backfill_job_ended_time_step(
   db : sql_db::Db,
   limit : Int = 64,
 ) -> Result[(Bool, Int), sql_db::SqlError] {
-  let has_tbl = match db.has_schema("table", "job_ended_time_meta") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let has_tbl = db.has_schema("table", "job_ended_time_meta")?
   if !has_tbl {
     return Ok((true, 0))
   }
@@ -319,32 +295,23 @@ pub fn backfill_job_ended_time_step(
     }
     let cur_opt = row_i64_opt(state, "cursor")
     let rows = match cur_opt {
-      None => match t.all(
+      None => t.all(
         "SELECT rowid AS rid, id, ended_at FROM jobs WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2",
         [sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
-      Some(c) => match t.all(
+      )?
+      Some(c) => t.all(
         "SELECT rowid AS rid, id, ended_at FROM jobs WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
         [sql_db::int64_to_json(c), sql_db::int64_to_json(end_id), base_codec::json_int(limit)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
     }
     for i in 0..<rows.length() {
       let r = rows[i]
       match (row_str_opt(r, "id"), row_i64_opt(r, "ended_at")) {
         (Some(jid), Some(ea)) => {
-          match t.run(
+          let _ = t.run(
             "INSERT INTO job_ended_time_by_id(id, ended_at) VALUES (?1, ?2) ON CONFLICT(id) DO UPDATE SET ended_at = excluded.ended_at",
             [base_codec::json_str(jid), sql_db::int64_to_json(ea)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         _ => ()
       }
@@ -496,13 +463,10 @@ pub fn update_job_state(
 }
 
 pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
-  let rows = match db.all(
+  let rows = db.all(
     "SELECT * FROM jobs INDEXED BY jobs_state WHERE state = 'running' ORDER BY started_at DESC, rowid DESC",
     [],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  )?
   let out : Array[JobRecord] = []
   for i in 0..<rows.length() {
     out.push(decode_job_row(rows[i]))
@@ -514,13 +478,10 @@ pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::Sq
 /// contract (`running` and `exited` web services with `port IS NOT NULL`, plus legacy `stopping`/`queued`).
 /// Uses explicit `INDEXED BY` on both `UNION ALL` legs to guarantee indexed reads.
 pub fn list_adoptable_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
-  let rows = match db.all(
+  let rows = db.all(
     "SELECT * FROM (SELECT *, rowid AS _rid FROM jobs INDEXED BY jobs_state WHERE state IN ('running', 'stopping', 'queued') UNION ALL SELECT *, rowid AS _rid FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port IS NOT NULL) ORDER BY started_at DESC, _rid DESC",
     [],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  )?
   let out : Array[JobRecord] = []
   for i in 0..<rows.length() {
     out.push(decode_job_row(rows[i]))
@@ -556,10 +517,7 @@ pub fn list_remote_queue_jobs(db : sql_db::Db) -> Result[Array[RemoteQueueJob], 
   } else {
     "SELECT id, session_key, started_at, queued, screen, small FROM jobs WHERE id >= 'remote_' AND id < 'remote`' AND state = 'running' ORDER BY started_at DESC, rowid"
   }
-  let rows = match db.all(sql, []) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  let rows = db.all(sql, [])?
   let out : Array[RemoteQueueJob] = []
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -624,10 +582,7 @@ pub fn list_process_jobs(db : sql_db::Db) -> Result[Array[ProcessJob], sql_db::S
       } else {
         "SELECT id, session_key, name, port, pgid FROM jobs INDEXED BY jobs_state WHERE state = 'running' AND pgid IS NOT NULL ORDER BY started_at DESC, port, rowid"
       }
-      let rows = match db.all(sql, []) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      let rows = db.all(sql, [])?
       let out : Array[ProcessJob] = []
       for i in 0..<rows.length() {
         let r = rows[i]
@@ -653,13 +608,10 @@ pub fn add_job_notice(
   text : String,
 ) -> Result[Unit, sql_db::SqlError] {
   with_write_tx(db, "st_install_active_watches", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run(
+    let _ = t.run(
       "INSERT INTO job_notices (job_id, at, text) VALUES (?1, ?2, ?3)",
       [base_codec::json_str(job_id), sql_db::int64_to_json(at_ms), base_codec::json_str(text)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    )?
     match t.run(
       "DELETE FROM job_notices WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id = ?1 ORDER BY at DESC, rowid DESC LIMIT ?2)",
       [base_codec::json_str(job_id), base_codec::json_int(JOB_NOTICES_KEEP)],
@@ -671,13 +623,10 @@ pub fn add_job_notice(
 }
 
 pub fn list_job_notices(db : sql_db::Db, job_id : String) -> Result[Array[JobNotice], sql_db::SqlError] {
-  let rows = match db.all(
+  let rows = db.all(
     "SELECT job_id, at, text FROM job_notices INDEXED BY job_notices_by_job WHERE job_id = ?1 ORDER BY at ASC, rowid ASC",
     [base_codec::json_str(job_id)],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  )?
   let out : Array[JobNotice] = []
   for i in 0..<rows.length() {
     let r = rows[i]
@@ -717,13 +666,10 @@ pub fn recover_orphaned_jobs(
   now_ms : Int64,
 ) -> Result[Array[String], sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
-    let rows = match t.all(
+    let rows = t.all(
       "SELECT id, pgid, queued FROM jobs INDEXED BY jobs_state WHERE state = 'running'",
       [],
-    ) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
+    )?
     let recovered : Array[String] = []
     for i in 0..<rows.length() {
       let r = rows[i]

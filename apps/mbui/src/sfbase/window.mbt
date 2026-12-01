@@ -290,6 +290,7 @@ pub fn open_window(p : Page) -> Bool {
           windows_here_show[wid] = p
           windows_here_owner[wid] = owner
           windows_here_told(p, wid)
+          windows_here_changed()
           (window_page_given.val)(p, wid, owner)
           return true
         } else if p is SideTab(f) {
@@ -317,6 +318,17 @@ let windows_open : Map[String, WindowOpened] = Map([])
 ///|
 /// The page each window of this run beside its first shows, by the window's id (open_window), while it is open.
 let windows_here_show : Map[Int, Page] = Map([])
+
+///|
+/// Bumped whenever `windows_here_show` changes so reactive views (such as the remote workbench) release popped-out
+/// screens and terminals immediately.
+// kept across runs: put back by pages.mbt's reset
+let windows_here_version : @signals.Signal[Int] = @signals.signal(0)
+
+///|
+fn windows_here_changed() -> Unit {
+  windows_here_version.set(windows_here_version.untracked() + 1)
+}
 
 ///|
 /// Creation account owner of each standalone window (by window id), so subject switches cannot alias windows.
@@ -410,6 +422,7 @@ pub fn window_gives_back(wid : Int) -> Unit {
     Some(key) if windows_open.get(key) is Some(Here(w)) && w == wid => windows_open.remove(key)
     _ => ()
   }
+  windows_here_changed()
   // (a chat's tab: what it plays goes on beside the chat as it was, not paused as the window's node goes)
   match p {
     SideTab(f) => tab_viewer_moves(f.chat.station + ":" + f.chat.session, f.tab)
@@ -468,6 +481,7 @@ pub fn window_has_screen(station : String, screen : String) -> Bool {
 ///|
 /// Whether a standalone window belonging to `owner` shows `screen` on `station` now.
 pub fn window_has_screen_for_owner(owner : String, station : String, screen : String) -> Bool {
+  windows_here_version.get() |> ignore
   for wid, p in windows_here_show {
     if p is Screen(at) && at.station == station && at.screen == screen && windows_here_owner.get(wid) == Some(owner) {
       return true
@@ -552,6 +566,7 @@ pub fn window_here_owner_matches(wid : Int, station : String, screen? : String =
 ///|
 /// Whether a window of this run beside its first shows `terminal` on `station` now.
 pub fn window_has_terminal(station : String, terminal : String) -> Bool {
+  windows_here_version.get() |> ignore
   windows_here_show.values().any(fn(p) { p is Page::Terminal(at) && at.station == station && at.terminal == terminal })
 }
 
@@ -581,6 +596,7 @@ pub fn lone_page_replace(next : Page) -> Unit {
     Some(key) => windows_open[key] = Here(wid)
     None => ()
   }
+  windows_here_changed()
 }
 
 ///|
@@ -599,6 +615,7 @@ fn window_here_gone(wid : Int) -> Unit {
     SideTab(f) => (window_tab_left.val)(f)
     _ => (window_page_left.val)(p, owner)
   }
+  windows_here_changed()
 }
 
 ///|

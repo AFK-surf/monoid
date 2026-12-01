@@ -1,0 +1,96 @@
+// Farview config resolution and honest `FarviewToolPort` wiring for the `browser` MCP tool.
+// Release manifest & SHA-256 verification live in `station_browser::farview_release`.
+// Until async tarball unpack and Farview host process management are wired, every mutating/launch
+// action fails honestly without blocking the event loop or returning fake success.
+
+import "base_codec"
+import "nodepath"
+import "station_browser"
+import "station_sys"
+
+fn farview_native_cache(sep : String) -> String {
+  let home = station_sys::homedir()
+  if station_sys::os_name() == "darwin" {
+    return nodepath::join(sep, [home, "Library", "Caches", "stillfail-native"])
+  }
+  let xdg = match station_sys::env_get("XDG_CACHE_HOME") {
+    Some(x) if x.trim().length() > 0 => x.trim()
+    _ => nodepath::join(sep, [home, ".cache"])
+  }
+  nodepath::join(sep, [xdg, "stillfail-native"])
+}
+
+fn farview_host_target() -> String {
+  let os = station_sys::os_name()
+  let arch_raw = station_sys::arch_name()
+  let arch = if arch_raw == "aarch64" || arch_raw == "arm64" {
+    "arm64"
+  } else if arch_raw == "x86_64" || arch_raw == "amd64" || arch_raw == "x64" {
+    "x64"
+  } else {
+    "other"
+  }
+  os + "-" + arch
+}
+
+fn farview_resolve_config(ctx : DaemonCtx) -> Option[station_browser::FarviewConfig] {
+  let raw = ctx.config_file.raw()
+  match base_codec::json_get(raw, "browser") {
+    Some(br) => match base_codec::json_get(br, "farview") {
+      Some(base_codec::Json::Bool(false)) => return None
+      Some(base_codec::Json::Str(dir)) if dir.trim().length() > 0 => {
+        let d = dir.trim()
+        return Some(station_browser::FarviewConfig::{
+          dir: d,
+          host: nodepath::join(ctx.sep, [d, "bin", "host.exe"]),
+          agent: nodepath::join(ctx.sep, [d, "bin", "agent.exe"]),
+          engine: station_browser::BrowserEngine::Chrome,
+          sessions: [],
+          release: None,
+        })
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let target = farview_host_target()
+  let rel = station_browser::farview_release_for(target)?
+  let cache = farview_native_cache(ctx.sep)
+  let dir = station_browser::farview_cache_dir(ctx.sep, cache, target, rel)
+  Some(station_browser::FarviewConfig::{
+    dir: dir,
+    host: nodepath::join(ctx.sep, [dir, "bin", "host.exe"]),
+    agent: nodepath::join(ctx.sep, [dir, "bin", "agent.exe"]),
+    engine: station_browser::BrowserEngine::Chrome,
+    sessions: [],
+    release: Some(rel),
+  })
+}
+
+let FARVIEW_UNWIRED_ERR : String = "Farview host download/unpack and process lifecycle are not yet wired on Pion station"
+
+/// Build the `FarviewToolPort` for `DeviceScreenBrowserRuntime` (zero fake success, zero blocking).
+pub fn make_farview_tool_port(ctx : DaemonCtx) -> station_browser::FarviewToolPort {
+  station_browser::FarviewToolPort::{
+    active: fn() -> Option[station_browser::FarviewConfig] { farview_resolve_config(ctx) },
+    active_for: fn(_sess : String) -> Bool { false },
+    choose: fn(_sess : String, eng : station_browser::BrowserEngine) -> Result[Unit, String] {
+      match eng {
+        station_browser::BrowserEngine::Chrome => Ok(())
+        station_browser::BrowserEngine::Farview => {
+          match farview_resolve_config(ctx) {
+            None => Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
+            Some(_) => Err(FARVIEW_UNWIRED_ERR)
+          }
+        }
+      }
+    },
+    endpoint: fn(_sess : String) -> Result[station_browser::BrowserStatus, String] { Err(FARVIEW_UNWIRED_ERR) },
+    tabs: fn(_sess : String) -> Array[station_browser::FarviewTab] { [] },
+    open: fn(_sess : String, _url : String) -> Result[station_browser::FarviewTab, String] { Err(FARVIEW_UNWIRED_ERR) },
+    close_tab: fn(_sess : String, _tab : String) -> Result[Unit, String] { Err(FARVIEW_UNWIRED_ERR) },
+    status: fn(_sess : String) -> station_browser::BrowserStatus { station_browser::BrowserStatus::stopped() },
+    stop: fn(_sess : String) -> Result[Unit, String] { Err(FARVIEW_UNWIRED_ERR) },
+    agent_port: fn(_sess : String, _tab : String) -> Option[Int] { None },
+  }
+}

@@ -1,0 +1,70 @@
+// Negative security tests for Copies restore SHA-256 verification (batch prefix, chat/transcript full hash, S3 streaming).
+
+import "crypto"
+import "station_replica"
+
+test "copies restore stream verification: batch fails on tamper, chat/transcript skip on tamper, valid passes" {
+  let batch_plain = "batch-ok\n".to_bytes()
+  let batch_sha = crypto::sha256_hex(batch_plain)
+  let batch_name = "0000000000-0000000005-" + batch_sha.slice(0, 8) + ".ndjson.zst"
+
+  // 1. Stream spec provides expected digest for Batch, ChatFile, and TranscriptFile
+  let file_plain = "hello-attachment".to_bytes()
+  let file_sha = crypto::sha256_hex(file_plain)
+  let tr_plain = "hello-transcript-chunk".to_bytes()
+  let tr_sha = crypto::sha256_hex(tr_plain)
+
+  match upd_restore_s3_item_stream_spec("/", "/stage", "g1-12345678", RestoreFetchItem::Batch(batch_name)) {
+    Some((_, _, Some(pfx))) => assert_true(pfx == batch_sha.slice(0, 8), "batch prefix")
+    _ => panic("Batch stream spec must bind 8-hex sha256 prefix")
+  }
+  match upd_restore_s3_item_stream_spec("/", "/stage", "g1-12345678", RestoreFetchItem::ChatFile(file_sha)) {
+    Some((_, _, Some(h))) => assert_true(h == file_sha, "chat hash")
+    _ => panic("ChatFile stream spec must bind full sha256")
+  }
+  match upd_restore_s3_item_stream_spec("/", "/stage", "g1-12345678", RestoreFetchItem::TranscriptFile(tr_sha)) {
+    Some((_, _, Some(h))) => assert_true(h == tr_sha, "transcript hash")
+    _ => panic("TranscriptFile stream spec must bind full sha256")
+  }
+
+  // 2. Valid batch passes; tampered batch fails hard (Err)
+  let hb_ok = crypto::Sha256::new()
+  hb_ok.update(batch_plain)
+  match upd_restore_verify_stream_item(RestoreFetchItem::Batch(batch_name), Some(hb_ok)) {
+    Ok(true) => ()
+    _ => panic("valid batch must pass")
+  }
+  let hb_bad = crypto::Sha256::new()
+  hb_bad.update("tampered-batch\n".to_bytes())
+  match upd_restore_verify_stream_item(RestoreFetchItem::Batch(batch_name), Some(hb_bad)) {
+    Err(msg) => assert_true(msg.contains("restored batch sha256 prefix mismatch"), "batch mismatch msg")
+    _ => panic("tampered batch must return Err")
+  }
+
+  // 3. Valid chat/transcript files pass; tampered ones return Ok(false) (atomic unlink + safe skip)
+  let hc_ok = crypto::Sha256::new()
+  hc_ok.update(file_plain)
+  match upd_restore_verify_stream_item(RestoreFetchItem::ChatFile(file_sha), Some(hc_ok)) {
+    Ok(true) => ()
+    _ => panic("valid chat file must pass")
+  }
+  let hc_bad = crypto::Sha256::new()
+  hc_bad.update("tampered-chat-file".to_bytes())
+  match upd_restore_verify_stream_item(RestoreFetchItem::ChatFile(file_sha), Some(hc_bad)) {
+    Ok(false) => ()
+    _ => panic("tampered chat file must return Ok(false) to skip without writing")
+  }
+
+  let ht_ok = crypto::Sha256::new()
+  ht_ok.update(tr_plain)
+  match upd_restore_verify_stream_item(RestoreFetchItem::TranscriptFile(tr_sha), Some(ht_ok)) {
+    Ok(true) => ()
+    _ => panic("valid transcript file must pass")
+  }
+  let ht_bad = crypto::Sha256::new()
+  ht_bad.update("tampered-transcript-chunk".to_bytes())
+  match upd_restore_verify_stream_item(RestoreFetchItem::TranscriptFile(tr_sha), Some(ht_bad)) {
+    Ok(false) => ()
+    _ => panic("tampered transcript chunk must return Ok(false) to skip without writing")
+  }
+}

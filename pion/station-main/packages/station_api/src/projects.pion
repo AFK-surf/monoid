@@ -202,17 +202,11 @@ fn merge_project_entries(a : ProjectInfoEntry, b : ProjectInfoEntry) -> ProjectI
         Some(bn) => {
           let a_at = match a.note_at {
             Some(v) => v
-            None => match a.updated_at {
-              Some(u) => u
-              None => -1L
-            }
+            None => a.updated_at.unwrap_or(-1L)
           }
           let b_at = match b.note_at {
             Some(v) => v
-            None => match b.updated_at {
-              Some(u) => u
-              None => -1L
-            }
+            None => b.updated_at.unwrap_or(-1L)
           }
           let b_wins = if b_at != a_at { b_at > a_at } else { bn > an }
           if b_wins {
@@ -248,18 +242,12 @@ fn merge_project_entries(a : ProjectInfoEntry, b : ProjectInfoEntry) -> ProjectI
   let add_refs = fn(e : ProjectInfoEntry) -> Unit {
     let fallback = match e.refs_at {
       Some(v) => v
-      None => match e.updated_at {
-        Some(u) => u
-        None => -1L
-      }
+      None => e.updated_at.unwrap_or(-1L)
     }
     let mut ri = 0
     while ri < e.refs.length() {
       let r = e.refs[ri]
-      let r_at = match lookup_ref_at(e.ref_ats, r) {
-        Some(v) => v
-        None => fallback
-      }
+      let r_at = lookup_ref_at(e.ref_ats, r).unwrap_or(fallback)
       let mut found = false
       let mut mi = 0
       while mi < ref_map.length() {
@@ -432,10 +420,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
     let applied_op_ids = dedup_op_ids(parse_string_array_field(parsed, "appliedOpIds"))
 
     if opt_bool_true(station_common::json_bool_field(parsed, "deleted")) {
-      let del_at = match updated_at {
-        Some(u) => u
-        None => 0L
-      }
+      let del_at = updated_at.unwrap_or(0L)
       update_max_watermark(tombstones, name, del_at)
       if applied_op_ids.length() > 0 {
         merge_named_op_ids(tombstone_op_ids, name, applied_op_ids)
@@ -523,10 +508,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
   let mut li = 0
   while li < parsed_live.length() {
     let item = parsed_live[li]
-    let u_at = match item.updated_at {
-      Some(u) => u
-      None => -1L
-    }
+    let u_at = item.updated_at.unwrap_or(-1L)
     match find_watermark(tombstones, item.name) {
       Some(max_del) => {
         if u_at <= max_del {
@@ -560,10 +542,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
     let refs_cut = max_opt_i64(find_watermark(max_refs_cleared, item.name), del_cut)
     let eff_note_at = match item.note_at {
       Some(v) => v
-      None => match item.updated_at {
-        Some(u) => u
-        None => -1L
-      }
+      None => item.updated_at.unwrap_or(-1L)
     }
     let kept_note = match item.note {
       Some(n) => {
@@ -583,10 +562,7 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
         Some(v) => v
         None => match item.refs_at {
           Some(v) => v
-          None => match item.updated_at {
-            Some(u) => u
-            None => -1L
-          }
+          None => item.updated_at.unwrap_or(-1L)
         }
       }
       let drop_ref = match refs_cut {
@@ -1139,14 +1115,8 @@ pub fn rename_project_info_doc(
   op_id : Option[String],
   keep_op_ids : Option[Array[String]],
 ) -> Result[RenameProjectInfoResult, String] {
-  let from = match normalize_project_name(from_raw) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let to = match normalize_project_name(to_raw) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let from = normalize_project_name(from_raw)?
+  let to = normalize_project_name(to_raw)?
   if from.length() == 0 {
     return Err("source project name is required")
   }
@@ -1240,10 +1210,7 @@ pub fn rename_project_info_doc(
 
   let src = parsed.entries[src_idx]
   let src_max = max_entry_ts(src)
-  let from_del = match max_opt_i64(max_opt_i64(Some(now), src_max), find_watermark(tombstones, from)) {
-    Some(v) => v
-    None => now
-  }
+  let from_del = max_opt_i64(max_opt_i64(Some(now), src_max), find_watermark(tombstones, from)).unwrap_or(now)
   update_max_watermark(tombstones, from, from_del)
 
   let next_entries : Array[ProjectInfoEntry] = []
@@ -1395,10 +1362,7 @@ pub fn ensure_project_registered_doc(
   now : Int64,
   keep_op_ids : Option[Array[String]],
 ) -> Result[(ParsedProjectsJsonl, Bool), String] {
-  let name = match normalize_project_name(name_raw) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let name = normalize_project_name(name_raw)?
   if name.length() == 0 {
     return Err("project name is required")
   }

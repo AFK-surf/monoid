@@ -3500,6 +3500,8 @@ test("R12 architecture convergence: decoupled TofuRecoveryKeep prevents forget/r
     const key = `${req.method} ${api}`;
     const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
     switch (key) {
+      case "POST /v1/me/personal-lock":
+        return { entries: body.entries ?? [] };
       case "GET /lock":
         return { head: null, entries: [], requests: [], serves: ["told", "forks", "device-keys"] };
       case "GET /lock/person":
@@ -3814,6 +3816,8 @@ test("R13 final invariants: revocation wins over missing recovery cert, ordinary
     const key = `${req.method} ${api}`;
     const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
     switch (key) {
+      case "POST /v1/me/personal-lock":
+        return { entries: body.entries ?? [] };
       case "GET /lock":
         return { head: null, entries: [], requests: [], serves: ["told", "forks", "device-keys"] };
       case "GET /lock/person":
@@ -4347,6 +4351,8 @@ test("TOFU R14 invariants: unauthorized BoxCert spoof rejected, concurrent recov
     const key = `${req.method} ${api}`;
     const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
     switch (key) {
+      case "POST /v1/me/personal-lock":
+        return { entries: body.entries ?? [] };
       case "GET /lock":
         return { head: null, entries: [], requests: [], serves: ["told", "forks", "device-keys"] };
       case "GET /lock/person":
@@ -4832,6 +4838,8 @@ test("TOFU R14 invariants: unauthorized BoxCert spoof rejected, concurrent recov
             return { uses: [] };
           case "GET /vault/plain":
             return { items: [], locked: false };
+          case "POST /v1/me/personal-lock":
+            return { entries: body.entries ?? [] };
           default:
             return status(404, { code: "not_found" });
         }
@@ -4927,6 +4935,8 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
     const key = `${req.method} ${api}`;
     const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : {};
     switch (key) {
+      case "POST /v1/me/personal-lock":
+        return { entries: body.entries ?? [] };
       case "GET /lock":
         return { head: null, entries: [], requests: [], serves: ["told", "forks", "device-keys"] };
       case "GET /lock/person":
@@ -5977,6 +5987,8 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
             return { uses: [] };
           case "GET /vault/plain":
             return { items: [], locked: false };
+          case "POST /v1/me/personal-lock":
+            return { entries: body.entries ?? [] };
           default:
             return status(404, { code: "not_found" });
         }
@@ -6162,6 +6174,8 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
             return { uses: [] };
           case "GET /vault/plain":
             return { items: [], locked: false };
+          case "POST /v1/me/personal-lock":
+            return { entries: body.entries ?? [] };
           default:
             return status(404, { code: "not_found" });
         }
@@ -6402,6 +6416,8 @@ test("TOFU R16 invariants: old-client rekey epoch mismatch detected & healed, la
                 return { uses: [] };
               case "GET /vault/plain":
                 return { items: [], locked: false };
+              case "POST /v1/me/personal-lock":
+                return { entries: body.entries ?? [] };
               default:
                 return status(404, { code: "not_found" });
             }

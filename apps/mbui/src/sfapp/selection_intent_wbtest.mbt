@@ -7,12 +7,17 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   new_run()
   let calls : Array[(String, Json)] = []
   let src = fixture("chat")
+  let reply = "## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"
   let orig_call = src.call
   let src : Source = {
     ..src,
     call: fn(name, params, cb) {
       calls.push((name, params))
-      orig_call(name, params, cb)
+      if name == "chat.selectionIntent" {
+        cb(Ok({ "reply": Json::string(reply) }))
+      } else {
+        orig_call(name, params, cb)
+      }
     },
   }
   open_fixture_over("chat", src)
@@ -58,9 +63,10 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   // 4. `chat.selectionIntent` was called and the panel shows the direct reply with Pin and Copy actions.
   let asked = calls.filter(fn(c) { c.0 == "chat.selectionIntent" })
   assert_eq(asked.length(), 1, msg="expected one chat.selectionIntent call")
-  assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="reply not shown")
+  assert_true(t.find("打包并上传") is Some(_), msg="reply not shown")
+  assert_true(t.find("## 步骤") is None, msg="the heading renders without its markers")
   let drawn = @ui.view_tree().unwrap().drawn()
-  guard drawn.iter().find_first(fn(d) { d.words.contains("轻量模型结合当前对话上下文") }) is Some(reply_d) else {
+  guard drawn.iter().find_first(fn(d) { d.words.contains("打包并上传") }) is Some(reply_d) else {
     fail("reply node not drawn")
   }
   guard drawn.iter().find_first(fn(d) { d.words == "戳一下" }) is Some(title_d) else {
@@ -76,10 +82,12 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   t.click(Button, label="固定")
   t.run_for(@ui.move_most_ms)
   assert_eq(@sfbase.pinned_intents_for("ws1/st1:s-c1").length(), 1)
-  assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="pinned card not visible in chat")
+  assert_true(t.find("打包并上传") is Some(_), msg="pinned card not visible in chat")
+  assert_eq(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].reply, reply)
   t.click(Button, label="收起")
   t.run_for(@ui.move_most_ms)
   assert_true(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].collapsed)
+  assert_true(t.find("## 步骤") is None, msg="the preview renders the first Markdown block")
   t.click(Button, label="展开")
   t.run_for(@ui.move_most_ms)
   assert_false(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].collapsed)

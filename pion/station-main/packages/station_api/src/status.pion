@@ -155,16 +155,10 @@ pub fn status_of(input : StatusInput) -> LocalStatus {
   let mut si = 1
   while si < sorted_running.length() {
     let cur = sorted_running[si]
-    let cur_since = match cur.since {
-      Some(v) => v
-      None => 0L
-    }
+    let cur_since = cur.since.unwrap_or(0L)
     let mut pos = si
     while pos > 0 {
-      let prev_since = match sorted_running[pos - 1].since {
-        Some(v) => v
-        None => 0L
-      }
+      let prev_since = sorted_running[pos - 1].since.unwrap_or(0L)
       if prev_since < cur_since {
         sorted_running[pos] = sorted_running[pos - 1]
         pos = pos - 1

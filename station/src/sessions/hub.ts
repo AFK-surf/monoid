@@ -755,12 +755,14 @@ export class Hub {
     return resolveMemberEmail(by, () => this.#knownStarterEmail(key));
   }
 
-  /// Refreshes live runtime sessions owned by `email` after their per-member Git commit identity changes.
-  refreshMemberGitIdentity(email: string): void {
+  /// Refreshes live runtime sessions owned by `email` (in `workspace` when given) after their Git commit identity changes.
+  refreshMemberGitIdentity(email: string, workspace?: string | null): void {
     const normalized = normalizeMemberEmail(email);
     if (normalized === null) return;
     for (const [key, actor] of [...this.actors.entries()]) {
-      if (this.memberEmailOf(key) === normalized) void actor.changed(true).catch(() => {});
+      if (this.memberEmailOf(key) !== normalized) continue;
+      if (workspace != null && this.wsOf(key) !== workspace) continue;
+      void actor.changed(true).catch(() => {});
     }
   }
 
@@ -3260,7 +3262,7 @@ export class Hub {
         this.#emailAsks.set(by, ask);
         return ask;
       },
-      gitIdentity: (person) => resolveSessionGitIdentity(this.config().dataDir, person),
+      gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;

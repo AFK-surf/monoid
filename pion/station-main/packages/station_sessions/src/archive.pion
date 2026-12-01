@@ -2,6 +2,7 @@
 
 import "js_json"
 import "station_common"
+import "station_ops"
 
 pub let MAX_ARCHIVE_OPTIONS : Int = 20
 pub let MAX_ARCHIVE_POLICY_LEN : Int = 4000
@@ -20,19 +21,33 @@ pub struct ArchivePolicy {
   pub options : Array[ArchiveOption]
 }
 
-/// Default archive policy in force until a person or agent customizes it (`archive-policy.ts` 1:1).
+/// Words of the archive policy (catalog `station.archive.*`) in `lang` (station language by default).
+fn archive_tr(
+  key : String,
+  args : Array[(String, String)] = [],
+  lang : station_ops::Lang = station_ops::station_lang(),
+) -> String {
+  station_ops::tr(lang, "station.archive." + key, args)
+}
+
+/// One default option: its words come from `station.archive.default.<key>` and `<key>Rubric`.
+fn default_option(id : String, key : String, archive : Bool) -> ArchiveOption {
+  ArchiveOption::{ id: id, name: archive_tr("default." + key), rubric: archive_tr("default." + key + "Rubric"), archive: archive }
+}
+
+/// Default archive policy in force until a person or agent customizes it (`archive-policy.ts` `defaultPolicy`), worded in the station's language.
 pub fn default_archive_policy() -> ArchivePolicy {
   ArchivePolicy::{
-    policy: "agent 说做完了以后，看这个 chat 里用户要的东西现在怎么样了。只按用户实际要的判断：不替用户加要求，用户没要求部署或验证的就不算欠着。agent 说做完了但消息对不上时，以消息为准。看不到的东西（文件、线上状态）不要猜，看不出来就选「看不出来」。",
+    policy: archive_tr("default.policy"),
     options: [
-      ArchiveOption::{ id: "answered", name: "已回答", rubric: "用户要的是答案、解释或建议，已经给了，没有要做的事", archive: true },
-      ArchiveOption::{ id: "landed", name: "已落地", rubric: "要做的改动已经合进 main、已上线或已发版；用户要验证的已经验证", archive: true },
-      ArchiveOption::{ id: "dropped", name: "不要了", rubric: "用户说不做了、不合了，或者改去别处做了", archive: true },
-      ArchiveOption::{ id: "agent_work", name: "agent 还有活", rubric: "还有 agent 自己能接着做的事，或者有任务还在跑", archive: false },
-      ArchiveOption::{ id: "awaiting_review", name: "等人看结果", rubric: "分支、截图、方案等做好了，在等人看或确认", archive: false },
-      ArchiveOption::{ id: "awaiting_answer", name: "等人回答", rubric: "有没回答的问题，或没做的决定", archive: false },
-      ArchiveOption::{ id: "awaiting_action", name: "等人去做", rubric: "要人去操作或提供东西，比如 key、权限、真机测试", archive: false },
-      ArchiveOption::{ id: "uncertain", name: "看不出来", rubric: "消息不够判断还有没有事", archive: false },
+      default_option("answered", "answered", true),
+      default_option("landed", "landed", true),
+      default_option("dropped", "dropped", true),
+      default_option("agent_work", "agentWork", false),
+      default_option("awaiting_review", "awaitingReview", false),
+      default_option("awaiting_answer", "awaitingAnswer", false),
+      default_option("awaiting_action", "awaitingAction", false),
+      default_option("uncertain", "uncertain", false),
     ],
   }
 }
@@ -61,16 +76,20 @@ fn char_count(s : String) -> Int {
 
 /// Validates and normalizes an archive policy (`archive-policy.ts` `checkedPolicy` 1:1).
 /// Assigns `option_N` when an option's `id` is empty.
-pub fn checked_policy(policy_raw : String, options_raw : Array[ArchiveOption]) -> Result[ArchivePolicy, String] {
+pub fn checked_policy(
+  policy_raw : String,
+  options_raw : Array[ArchiveOption],
+  lang : station_ops::Lang = station_ops::station_lang(),
+) -> Result[ArchivePolicy, String] {
   let policy = js_json::trim_js(policy_raw)
   if policy.length() == 0 {
-    return Err("策略不能是空的")
+    return Err(archive_tr("policyEmpty", lang=lang))
   }
   if char_count(policy) > MAX_ARCHIVE_POLICY_LEN {
-    return Err("策略最多 " + MAX_ARCHIVE_POLICY_LEN.to_string() + " 个字")
+    return Err(archive_tr("policyTooLong", [("max", MAX_ARCHIVE_POLICY_LEN.to_string())], lang=lang))
   }
   if options_raw.length() < 2 || options_raw.length() > MAX_ARCHIVE_OPTIONS {
-    return Err("选项要有 2 到 " + MAX_ARCHIVE_OPTIONS.to_string() + " 个")
+    return Err(archive_tr("optionCount", [("max", MAX_ARCHIVE_OPTIONS.to_string())], lang=lang))
   }
   let used_ids : Map[String, Bool] = Map::new()
   let used_names : Map[String, Bool] = Map::new()
@@ -82,18 +101,18 @@ pub fn checked_policy(policy_raw : String, options_raw : Array[ArchiveOption]) -
     let name = js_json::trim_js(o.name)
     let rubric = js_json::trim_js(o.rubric)
     if name.length() == 0 {
-      return Err("第 " + (i + 1).to_string() + " 个选项没有名字")
+      return Err(archive_tr("noName", [("n", (i + 1).to_string())], lang=lang))
     }
     if char_count(name) > MAX_ARCHIVE_OPTION_NAME_LEN {
-      return Err("选项「" + name + "」的名字最多 " + MAX_ARCHIVE_OPTION_NAME_LEN.to_string() + " 个字")
+      return Err(archive_tr("nameTooLong", [("name", name), ("max", MAX_ARCHIVE_OPTION_NAME_LEN.to_string())], lang=lang))
     }
     if char_count(rubric) > MAX_ARCHIVE_OPTION_RUBRIC_LEN {
-      return Err("选项「" + name + "」的说明最多 " + MAX_ARCHIVE_OPTION_RUBRIC_LEN.to_string() + " 个字")
+      return Err(archive_tr("rubricTooLong", [("name", name), ("max", MAX_ARCHIVE_OPTION_RUBRIC_LEN.to_string())], lang=lang))
     }
     let mut id = o.id
     if id.length() > 0 {
       if !is_valid_option_id(id) {
-        return Err("选项「" + name + "」的 id 只能用小写字母、数字和下划线")
+        return Err(archive_tr("badId", [("name", name)], lang=lang))
       }
     } else {
       let mut n = i + 1
@@ -105,10 +124,10 @@ pub fn checked_policy(policy_raw : String, options_raw : Array[ArchiveOption]) -
       id = cand
     }
     if used_ids.contains(id) {
-      return Err("选项 id「" + id + "」重复了")
+      return Err(archive_tr("dupId", [("id", id)], lang=lang))
     }
     if used_names.contains(name) {
-      return Err("选项的名字不能重复")
+      return Err(archive_tr("dupName", lang=lang))
     }
     used_ids.set(id, true)
     used_names.set(name, true)
@@ -120,19 +139,24 @@ pub fn checked_policy(policy_raw : String, options_raw : Array[ArchiveOption]) -
     out.push(ArchiveOption::{ id: id, name: name, rubric: rubric, archive: o.archive })
   }
   if !has_archive {
-    return Err("至少要有一个推荐归档的选项")
+    return Err(archive_tr("noArchive", lang=lang))
   }
   if !has_keep {
-    return Err("至少要有一个不推荐的选项")
+    return Err(archive_tr("noKeep", lang=lang))
   }
   Ok(ArchivePolicy::{ policy: policy, options: out })
+}
+
+/// A policy option's kind as a change line says it (`station.decisions.archive` / `keep`).
+fn archive_kind(archive : Bool) -> String {
+  station_ops::tr(station_ops::station_lang(), if archive { "station.decisions.archive" } else { "station.decisions.keep" })
 }
 
 /// Summarizes what changed between two archive policies (`archive-policy.ts` `changeSummary` 1:1).
 pub fn policy_change_summary(before : ArchivePolicy, after : ArchivePolicy) -> String {
   let said : Array[String] = []
   if js_json::trim_js(before.policy) != js_json::trim_js(after.policy) {
-    said.push("改了策略")
+    said.push(archive_tr("change.policy"))
   }
   let old_map : Map[String, ArchiveOption] = Map::new()
   for i in 0..<before.options.length() {
@@ -146,18 +170,16 @@ pub fn policy_change_summary(before : ArchivePolicy, after : ArchivePolicy) -> S
     let o = after.options[i]
     match old_map.get(o.id) {
       None => {
-        let kind_s = if o.archive { "推荐归档" } else { "不推荐" }
-        said.push("加了「" + o.name + "」（" + kind_s + "）")
+        said.push(archive_tr("change.added", [("name", o.name), ("kind", archive_kind(o.archive))]))
       }
       Some(was) => {
         if was.archive != o.archive {
-          let kind_s = if o.archive { "推荐归档" } else { "不推荐" }
-          said.push("「" + o.name + "」改成" + kind_s)
+          said.push(archive_tr("change.flipped", [("name", o.name), ("kind", archive_kind(o.archive))]))
         }
         if was.name != o.name {
-          said.push("「" + was.name + "」改名为「" + o.name + "」")
+          said.push(archive_tr("change.renamed", [("was", was.name), ("name", o.name)]))
         } else if was.rubric != o.rubric {
-          said.push("改了「" + o.name + "」的说明")
+          said.push(archive_tr("change.rubric", [("name", o.name)]))
         }
       }
     }
@@ -165,7 +187,7 @@ pub fn policy_change_summary(before : ArchivePolicy, after : ArchivePolicy) -> S
   for i in 0..<before.options.length() {
     let o = before.options[i]
     if !new_map.contains(o.id) {
-      said.push("删了「" + o.name + "」")
+      said.push(archive_tr("change.removed", [("name", o.name)]))
     }
   }
   if said.length() == 0 {
@@ -184,8 +206,8 @@ pub fn policy_change_summary(before : ArchivePolicy, after : ArchivePolicy) -> S
       }
     }
     if old_ord.to_string() != new_ord.to_string() {
-      said.push("调了选项的顺序")
+      said.push(archive_tr("change.order"))
     }
   }
-  station_common::join_strings(said, "，")
+  station_common::join_strings(said, archive_tr("change.join"))
 }

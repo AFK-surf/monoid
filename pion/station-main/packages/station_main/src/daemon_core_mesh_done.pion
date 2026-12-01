@@ -1373,6 +1373,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         let w_ms = host_shim::wall_ms()
         let w_s = w_ms / 1000L
         let res = presence.on_text_frame(txt, w_s)
+        let _ = sync_station_cloud_brand(ctx.config_file.i18n, ctx.cloud.state)
         if cloud.reached {
           self.lapse_due_ms = 0L
         }

@@ -1697,10 +1697,11 @@ fn composer_box_node(
       } else {
         @ui.field_backdrop(box, w.field, enabled=fn() { !locked() })
       }
+      let line_gap = 1.0
       line
       .row(Is(true))
       // (its parts a point apart, as the capsule's are: composer_box's)
-      .gap(Is(1.0))
+      .gap(Is(line_gap))
       .lies_along(Is(End))
       .lines_up(Is(Some(Middle)))
       .wraps(By(fn() { if multiline() { Some(@ui.Space::px(S2_5)) } else { None } }))
@@ -1833,11 +1834,12 @@ fn composer_box_node(
             .lines_up(Is(Some(Middle)))
             .grow(Is(1.0))
             .shrink(Is(1.0))
+            .basis(Is(Some(0.0)))
             .min_width(Is(Some(0.0)))
             .margin(
               By(fn() {
                 let d = stand.at(fn() { @sf.composer_round_in() }) - @sf.composer_pad
-                (d + @sf.theme().round.side + @ui.Space::px(S1), 0.0, 0.0, d)
+                (d + @sf.theme().round.side + @ui.Space::px(S1), 0.0, @ui.Space::px(S1) - line_gap, d)
               }),
             )
             |> ignore

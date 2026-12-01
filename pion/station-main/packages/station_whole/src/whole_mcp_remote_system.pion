@@ -981,10 +981,7 @@ pub fn resolve_session_local_file(
   } else {
     trimmed
   }
-  let resolved = match station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let resolved = station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download)?
   if is_download {
     match (fs.lstat)(resolved) {
       Some(_) => return Err("local file already exists: downloads never overwrite an existing local file")
@@ -1071,6 +1068,7 @@ fn format_station_peer_json(
     ("id", base_codec::json_str(p.id)),
     ("name", base_codec::json_str(p.name)),
     ("self", base_codec::json_bool(p.is_self)),
+    ("here", base_codec::json_bool(p.is_self)),
     ("mode", base_codec::json_str(p.mode)),
   ]
   jpush_opt_str(fields, "version", p.version)
@@ -1103,6 +1101,7 @@ fn format_station_peer_json(
     let owner_label = if p.owner_email.length() > 0 { p.owner_email } else { p.owner_name }
     fields.push(("owner", base_codec::json_str(owner_label)))
     fields.push(("access", base_codec::json_str(if p.rig_open { "open" } else { "approval" })))
+    fields.push(("hasAccess", rig_peer_has_access_json(port, p.id, caller_ws)))
     fields.push(("thisChat", base_codec::json_str(rig_this_chat_status(port, p, session, caller_ws))))
   }
   if detailed {
@@ -1328,7 +1327,11 @@ pub fn handle_remote_domain_tool(
     if sb_arr.length() > 0 {
       out_fields.push(("sandboxes", base_codec::json_arr(sb_arr)))
     }
-    return mcp_json_reply(base_codec::json_obj(out_fields))
+    let out_json = base_codec::json_obj(out_fields)
+    match maybe_defer_station_list_all(port, stations, caller_ws, session, out_json) {
+      Some(rep) => return rep
+      None => return mcp_json_reply(out_json)
+    }
   }
 
   if tool == "station_task" {
@@ -2238,10 +2241,7 @@ fn handle_login_tool(
         }
       }
     }
-    let view = match (logins_rt.get)(id_str) {
-      Some(v) => v
-      None => existing
-    }
+    let view = (logins_rt.get)(id_str).unwrap_or(existing)
     let screen = (logins_rt.screen)(id_str)
     let link = (port.login_link)(session, id_str)
     return station_tools::text_reply(station_devices::login_told(view, screen, link))

@@ -292,40 +292,6 @@ pub struct ActorDispatchPorts {
   pub on_tell : (String, Array[base_codec::Json]) -> Unit
 }
 
-pub fn ActorDispatchPorts::noop() -> ActorDispatchPorts {
-  ActorDispatchPorts::{
-    store_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    deps_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      _reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Bool {
-      false
-    },
-    node_call: fn(
-      _op : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    words_call: fn(
-      key : String,
-      _args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(Ok(base_codec::json_str(key)))
-    },
-    on_tell: fn(_op : String, _args : Array[base_codec::Json]) -> Unit { () },
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Timer Bridge (`after` / `cancel` / `due`) & Async `/mcp` StateWrite Records
 // ---------------------------------------------------------------------------

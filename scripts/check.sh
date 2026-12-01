@@ -500,6 +500,27 @@ if part ts; then
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
     step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
+  # The station speaks every language its people do: no Chinese string literal beyond scripts/station-words.allow (which only
+  # falls) in station/src; a person's words go through tr() and the catalog (scripts/station-words.ts).
+  if touches '^station/src/|^scripts/station-words\.(ts|allow)$'; then
+    case "$mode" in
+      commit) words_args="--base $against" ;;
+      push|full) words_args="$range" ;;
+      all)
+        if git rev-parse --verify origin/main >/dev/null 2>&1; then
+          words_args="origin/main..HEAD"
+        else
+          words_args=""
+        fi
+        ;;
+      *) words_args="" ;;
+    esac
+    # shellcheck disable=SC2086
+    step "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
+  fi
+  if touches '^scripts/station-words\.ts$|^test/station-words\.test\.ts$'; then
+    step "station words' own test" node --test test/station-words.test.ts
+  fi
   # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, and says
   # so on its line (127.0.0.1; the fd the launcher holds, a Unix socket's path); the mesh's endpoint is bound by
   # mesh/native.ts. No tunnel in the station or the cloud. (A `.listen(` given a function is an event's, not a socket's.)

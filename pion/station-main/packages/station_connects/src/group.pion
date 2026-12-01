@@ -225,14 +225,8 @@ pub fn group_canonical_json(j : base_codec::Json) -> String {
 }
 
 pub fn group_unsigned_of(ev : base_codec::Json) -> Option[base_codec::Json] {
-  let v = match station_common::json_int64_field(ev, "v") {
-    Some(x) => x
-    None => return None
-  }
-  let enc = match station_common::json_int64_field(ev, "enc") {
-    Some(x) => x
-    None => return None
-  }
+  let v = station_common::json_int64_field(ev, "v")?
+  let enc = station_common::json_int64_field(ev, "enc")?
   if v != GROUP_PROTOCOL_VERSION.to_int64() || enc != 0.to_int64() {
     return None
   }
@@ -262,34 +256,13 @@ pub fn group_unsigned_of(ev : base_codec::Json) -> Option[base_codec::Json] {
     }
     _ => return None
   }
-  let body = match base_codec::json_get(ev, "body") {
-    Some(b) => b
-    None => return None
-  }
-  let space = match base_codec::json_get(ev, "space") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let author = match base_codec::json_get(ev, "author") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let device = match base_codec::json_get(ev, "device") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let prev = match base_codec::json_get(ev, "prev") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let topic = match base_codec::json_get(ev, "topic") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let kind = match base_codec::json_get(ev, "kind") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
+  let body = base_codec::json_get(ev, "body")?
+  let space = station_common::json_str_field(ev, "space")?
+  let author = station_common::json_str_field(ev, "author")?
+  let device = station_common::json_str_field(ev, "device")?
+  let prev = station_common::json_str_field(ev, "prev")?
+  let topic = station_common::json_str_field(ev, "topic")?
+  let kind = station_common::json_str_field(ev, "kind")?
   Some(
     base_codec::json_obj([
       ("v", base_codec::json_int(GROUP_PROTOCOL_VERSION)),
@@ -399,14 +372,8 @@ pub struct VerifiedStamped {
 /// canonical unsigned JSON and verifies the Ed25519 signature. Returns `None`
 /// if `id` does not match or signature fails.
 pub fn group_stamped_of(j : base_codec::Json) -> Option[VerifiedStamped] {
-  let ev = match base_codec::json_get(j, "event") {
-    Some(e) => e
-    None => return None
-  }
-  let unsigned = match group_unsigned_of(ev) {
-    Some(u) => u
-    None => return None
-  }
+  let ev = base_codec::json_get(j, "event")?
+  let unsigned = group_unsigned_of(ev)?
   let computed_id = group_event_id(unsigned)
   let wire_id = json_str_or(j, "id")
   if wire_id != computed_id {
@@ -415,10 +382,7 @@ pub fn group_stamped_of(j : base_codec::Json) -> Option[VerifiedStamped] {
   if !group_verify_event_ed25519(ev) {
     return None
   }
-  let aseq = match station_common::json_int64_field(j, "aseq") {
-    Some(v) => v
-    None => 0.to_int64()
-  }
+  let aseq = station_common::json_int64_field(j, "aseq").unwrap_or(0.to_int64())
   Some(VerifiedStamped::{ id: computed_id, aseq: aseq, event: ev })
 }
 
@@ -702,10 +666,7 @@ pub fn GroupConnector::register_space(
 }
 
 pub fn GroupConnector::cursor(self : GroupConnector, space : String) -> Int64 {
-  match self.cursors.get(space) {
-    Some(c) => c
-    None => 0.to_int64()
-  }
+  self.cursors.get(space).unwrap_or(0.to_int64())
 }
 
 pub enum GroupStep {
@@ -915,10 +876,7 @@ pub fn GroupConnector::take_sse(
           let sha = json_str_or(f, "sha256")
           if station_common::is_lower_hex_len(sha, 64) {
             let fname = json_str_or(f, "name")
-            let fsize = match station_common::json_int64_field(f, "size") {
-              Some(v) => v
-              None => 0.to_int64()
-            }
+            let fsize = station_common::json_int64_field(f, "size").unwrap_or(0.to_int64())
             let (fw, fh) = match (station_common::json_int64_field(f, "width"), station_common::json_int64_field(f, "height")) {
               (Some(w), Some(h)) => if w > 0L && h > 0L { (Some(w), Some(h)) } else { (None, None) }
               _ => (None, None)
@@ -1010,10 +968,7 @@ pub fn GroupConnector::take_sse(
       }
       _ => {}
     }
-    let is_own_ask = match self.own_asks.get(target) {
-      Some(true) => true
-      _ => false
-    }
+    let is_own_ask = self.own_asks.get(target) is Some(true)
     let known_bot_ask = match self.by_id.get(target) {
       Some(m) => {
         // Someone else's decision: ignore.
@@ -1260,7 +1215,7 @@ pub fn GroupConnector::post_message(
     }
     let next_dseq = cur_dseq + 1.to_int64()
     let (hlc_ms, hlc_n) = self.hlc.next((transport.now_ms)())
-    let (ev_id, signed_ev) = match group_sign_event(
+    let (ev_id, signed_ev) = group_sign_event(
       self.seed_hex,
       space,
       self.bot_user_id,
@@ -1271,10 +1226,7 @@ pub fn GroupConnector::post_message(
       topic,
       "msg.post",
       body_obj,
-    ) {
-      Ok(pair) => pair
-      Err(e) => return Err(e)
-    }
+    )?
     self.device_state.set(space, SpaceDeviceState::{ dseq: next_dseq, prev: ev_id })
 
     let req_body = base_codec::json_stringify(

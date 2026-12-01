@@ -458,10 +458,7 @@ fn RemoteManager::reconcile_adopted_task_state(
   let mut jid_opt = job_id
   let mut ec = exit_code
   let mut ended = ended_at
-  let lookup_jid = match jid_opt {
-    Some(j) => j
-    None => default_jid
-  }
+  let lookup_jid = jid_opt.unwrap_or(default_jid)
   let mut has_live_job = false
   let mut resolved_terminal = false
   let mut db_err = false

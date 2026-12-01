@@ -1,0 +1,100 @@
+import "net"
+
+pub struct Stream {
+  pub fd : Int
+  queue : net::WriteQueue
+  mut paused : Bool
+  mut eof : Bool
+  mut finished : Bool
+}
+
+pub fn Stream::new(fd : Int) -> Stream {
+  Stream::{ fd: fd, queue: net::write_queue_new(), paused: false, eof: false, finished: false }
+}
+
+let high_water : Int = 65536
+let low_water : Int = 32768
+
+pub fn Stream::pending(self : Stream) -> Int { net::wq_pending(self.queue) }
+
+pub fn Stream::enqueue(self : Stream, data : String) -> Bool {
+  if self.paused || data.length() > high_water - self.pending() { return false }
+  net::wq_push(self.queue, data)
+  self.paused = self.pending() >= high_water
+  true
+}
+
+// Admit at most the free window. The producer keeps the suffix for the
+// next writable notification.
+pub fn Stream::enqueue_from(self : Stream, data : String, offset : Int) -> Int {
+  let room = high_water - self.pending()
+  let count = if data.length() - offset < room { data.length() - offset } else { room }
+  if count > 0 && self.enqueue(data.slice(offset, offset + count)) { count } else { 0 }
+}
+
+pub fn Stream::drain(self : Stream, w : World) -> Bool {
+  if net::wq_flush(w, self.fd, self.queue) < 0 { return false }
+  if self.pending() <= low_water { self.paused = false }
+  true
+}
+
+// Data read from the peer lives in this destination's write queue.
+fn receive(w : World, source : Stream, dest : Stream) -> Bool {
+  if source.eof || dest.paused { return true }
+  let buf = StringBuilder()
+  let n = tcp_read_nb(w, source.fd, buf, high_water - net::wq_pending(dest.queue))
+  if n == 0 { source.eof = true }
+  if n > 0 {
+    return dest.enqueue(buf.to_string())
+  }
+  n >= 0 || n == net::IO_AGAIN
+}
+
+fn flush(w : World, dest : Stream, source : Stream) -> Bool {
+  if !dest.drain(w) { return false }
+  let pending = dest.pending()
+  if source.eof && pending == 0 && !dest.finished {
+    if host_write_fin(dest.fd) < 0 { return false }
+    dest.finished = true
+  }
+  true
+}
+
+enum Side { Left; Right }
+
+// Borrow two connected nonblocking streams for the copy. The caller closes both.
+pub fn io_copy_duplex(w : World, token : CancelToken, left : Stream, right : Stream, timeout_ms : Int) -> Result[Unit, String] {
+  let reactor : Reactor[Side] = Reactor::open(w, token)?
+  let result = copy_loop(w, reactor, left, right, timeout_ms)
+  reactor.close(w)
+  result
+}
+
+fn copy_loop(w : World, reactor : Reactor[Side], left : Stream, right : Stream, timeout_ms : Int) -> Result[Unit, String] {
+  if !tcp_set_nonblock(w, left.fd, true) || !tcp_set_nonblock(w, right.fd, true) ||
+  !reactor.add(w, left.fd, Left, net::EV_READ) || !reactor.add(w, right.fd, Right, net::EV_READ) {
+    return Err("cannot watch streams")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while !left.finished || !right.finished {
+    let remaining = deadline - clock_monotonic_us()
+    if remaining <= 0L { return Err("copy timed out") }
+    let batch = reactor.wait(w, ((remaining + 999L) / 1000L).to_int())?
+    for ready in batch {
+      match ready {
+        Cancelled => return Err("copy cancelled")
+        Timeout => return Err("copy timed out")
+        Source(side, mask) => {
+          let (source, dest) = match side { Left => (left, right); Right => (right, left) }
+          if (mask & (net::EV_READ | net::EV_ERR)) != 0 && !receive(w, source, dest) { return Err("stream read failed") }
+          if !flush(w, source, dest) || !flush(w, dest, source) { return Err("stream write failed") }
+        }
+      }
+    }
+    if !reactor.interest(w, left.fd, !left.eof && !right.paused, net::wq_pending(left.queue) > 0) ||
+    !reactor.interest(w, right.fd, !right.eof && !left.paused, net::wq_pending(right.queue) > 0) {
+      return Err("cannot update stream interest")
+    }
+  }
+  Ok(())
+}

@@ -2763,9 +2763,9 @@ fn viewer_facts_node(f : @view.View, src : Source, vw : Viewer) -> Unit {
     }
     failed(fn() { if text(dl(), "state") == "failed" { Some(text(dl(), "statusText")) } else { None } })
     failed(fn() { vw.error.get().map(fn(e) { @sf.t("web-main.preview.loadFailed", args=[("error", e)]) }) })
-    // an APK: 安装 first, handed to the system's installer (strong); 下载 then the quieter. As it is read for one, that
-    // one at work, saying how much has come in its words; the other not pressed meanwhile
-    let apk = @sf.lower(vw.file.name).has_suffix(".apk")
+    // an APK on Android: 安装 first, handed to the system's installer (strong); 下载 then the quieter. As it is read for
+    // one, that one at work, saying how much has come in its words; the other not pressed meanwhile
+    let apk = @ui.platform() == 2 && @sf.lower(vw.file.name).has_suffix(".apk")
     // (what it is read for: 0 下载, 1 安装, 2 分享)
     let reading_for = fn(k : Int) {
       reading() &&

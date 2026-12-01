@@ -38,10 +38,7 @@ fn is_linux_help_reason(r : String) -> Bool {
 }
 
 pub fn access_shown(access : Option[ScreenAccess], lang : station_ops::Lang) -> Option[AccessShown] {
-  let a = match access {
-    Some(x) => x
-    None => return None
-  }
+  let a = access?
   if a.capture && a.control && a.unsupported is None && a.reason is None {
     return None
   }

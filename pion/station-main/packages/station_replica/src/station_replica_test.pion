@@ -1194,6 +1194,95 @@ test "head_to_bytes nothing_held and newer_progress" {
   assert(best.rev == 2 && best.minutes == 10)
 }
 
+test "copies restore sha256 verification rejects tampered batch, single file, transcript, and S3 stream" {
+  // 1. Valid batch prefix vs tampered batch payload
+  let batch_plain = "batch-line-1\n".to_bytes()
+  let batch_sha = crypto::sha256_hex(batch_plain)
+  let batch_name = "0000000000-0000000001-" + batch_sha.slice(0, 8) + ".ndjson.zst"
+  assert(batch_sha256_prefix(batch_name) == Some(batch_sha.slice(0, 8)))
+  assert(verify_restored_batch_prefix(batch_name, batch_sha).is_ok())
+
+  let tampered_batch_sha = crypto::sha256_hex("tampered-batch\n".to_bytes())
+  match verify_restored_batch_prefix(batch_name, tampered_batch_sha) {
+    Err(msg) => assert(msg.contains("restored batch sha256 prefix mismatch"))
+    Ok(_) => panic("tampered batch must be rejected")
+  }
+  match verify_restored_batch_prefix("../evil.ndjson.zst", batch_sha) {
+    Err(msg) => assert(msg.contains("unsafe restored batch name"))
+    Ok(_) => panic("unsafe batch name must be rejected")
+  }
+
+  // 2. Valid single file / transcript chunk vs tampered payload
+  let file_plain = "attachment-bytes-ok".to_bytes()
+  let file_sha = crypto::sha256_hex(file_plain)
+  assert(verify_restored_file_hash(file_sha, file_sha).is_ok())
+  let tampered_file_sha = crypto::sha256_hex("attachment-bytes-EVIL".to_bytes())
+  match verify_restored_file_hash(file_sha, tampered_file_sha) {
+    Err(msg) => assert(msg.contains("restored file sha256 mismatch"))
+    Ok(_) => panic("tampered single file must be rejected")
+  }
+  match verify_restored_file_hash("not-a-hash", file_sha) {
+    Err(msg) => assert(msg.contains("unsafe restored file hash"))
+    Ok(_) => panic("unsafe file hash must be rejected")
+  }
+
+  // 3. S3 SFB1 streaming: tampered ciphertext fails auth tag; swapped valid-key plaintext fails sha256
+  let key = Bytes::new(32)
+  let ctx = Sfb1Context::{ ws: "ws1", origin: test_station_a, logical_path: "files/" + file_sha }
+  let salt = Bytes::new(16)
+  let sealed = match sfb1_seal(key, ctx, file_plain, salt) {
+    Ok(b) => b
+    Err(e) => panic("seal failed: " + e)
+  }
+  // Tamper one ciphertext byte inside S3 stream
+  let bad_ct = Bytes::new(sealed.length())
+  for i in 0..<sealed.length() {
+    bad_ct[i] = sealed[i]
+  }
+  let flip_at = sealed.length() - 1
+  bad_ct[flip_at] = (bad_ct[flip_at].to_int() ^ 0xFF).to_byte()
+  let opener_bad = match Sfb1StreamOpener::new(key, ctx) {
+    Ok(o) => o
+    Err(e) => panic("opener init: " + e)
+  }
+  let mut sfb1_failed = false
+  match opener_bad.push(bad_ct) {
+    Err(_) => sfb1_failed = true
+    Ok(_) => match opener_bad.finish() {
+      Err(_) => sfb1_failed = true
+      Ok(_) => ()
+    }
+  }
+  assert(sfb1_failed)
+
+  // Valid SFB1 envelope with swapped plaintext must still be caught by streaming SHA-256 binding
+  let swapped_sealed = match sfb1_seal(key, ctx, "swapped-payload".to_bytes(), salt) {
+    Ok(b) => b
+    Err(e) => panic("seal swapped: " + e)
+  }
+  let opener_swap = match Sfb1StreamOpener::new(key, ctx) {
+    Ok(o) => o
+    Err(e) => panic("opener swap: " + e)
+  }
+  let hasher = crypto::Sha256::new()
+  match opener_swap.push(swapped_sealed) {
+    Ok(parts) => {
+      for i in 0..<parts.length() {
+        hasher.update(parts[i])
+      }
+    }
+    Err(e) => panic("push swapped: " + e)
+  }
+  match opener_swap.finish() {
+    Ok(_) => ()
+    Err(e) => panic("finish swapped: " + e)
+  }
+  match verify_restored_file_hash(file_sha, hasher.finalize_hex()) {
+    Err(msg) => assert(msg.contains("restored file sha256 mismatch"))
+    Ok(_) => panic("swapped S3 plaintext must fail sha256 binding")
+  }
+}
+
 fn md5_rotl(x : UInt, s : UInt) -> UInt {
   (x << s) | (x >> (32U - s))
 }

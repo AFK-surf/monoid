@@ -79,24 +79,18 @@ pub fn revoke_vault_db_for_archived_session_tx(
       base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(json_obj_set(j, "status", Some(base_codec::json_str("expired"))))
       _ => raw
     }
-    let updated = match txdb.run(
+    let updated = txdb.run(
       "UPDATE vault_requests SET status = 'expired', body = ?1 WHERE ws = ?2 AND id = ?3 AND status = 'pending'",
       [base_codec::json_str(next_raw), base_codec::json_str(ws), base_codec::json_str(id)],
-    ) {
-      Ok(n) => n
-      Err(e) => return Err(e)
-    }
+    )?
     if updated > 0 {
       dropped_ids.push(id)
       let tid_opt : Option[Int64] = sql_row_opt_i64(r, "thread")
       let cts_opt : Option[String] = sql_row_opt_str(r, "card_ts")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) => {
-          match station_store::install_card_outbox(txdb) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-          match station_store::enqueue_card_outcome(
+          let _ = station_store::install_card_outbox(txdb)?
+          let _ = station_store::enqueue_card_outcome(
             txdb,
             tid,
             cts,
@@ -105,10 +99,7 @@ pub fn revoke_vault_db_for_archived_session_tx(
             true,
             "{\"status\":\"expired\"}",
             dedup=true,
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         _ => ()
       }
@@ -171,10 +162,7 @@ pub fn drain_card_outbox_once(
   events_opt : Option[station_api::EventsHub],
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = whole_store.require_open()?
   let heads = match station_store::card_outcome_heads(st.db, "0", limit=64) {
     Ok(xs) => xs
     Err(e) => return Err(e.message)
@@ -194,22 +182,16 @@ pub fn drain_card_outbox_once(
     let mut appended_entry_opt : Option[base_codec::Json] = None
     let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
       // 1. Strict ownership & card check (1:1 Node `store.ts:4668,4682`)
-      let msg_row = match txdb.first(
+      let msg_row = txdb.first(
         "SELECT n, author_kind, author, text, attachments, quotes, card FROM entries" +
         " WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 AND card IS NOT NULL",
         [sql_db::int64_to_json(co.thread), base_codec::json_str(co.ts), base_codec::json_str(co.agent)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       let mr = match msg_row {
         Some(r) => r
         None => {
           // Missing or foreign post: discard outbox item cleanly without appending an edit.
-          let _ = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
+          let _ = station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts)?
           return Ok(false)
         }
       }
@@ -228,13 +210,10 @@ pub fn drain_card_outbox_once(
       // R5 P1-3 (1:1 Node `schema.ts:625`): when a latest edit row exists, preserve its NULL
       // semantics (`CASE WHEN e.n IS NULL THEN m.col ELSE e.col END`) — never fall back to the
       // original message's text/attachments/quotes if an edit explicitly cleared them to NULL!
-      let content_edit_row = match txdb.first(
+      let content_edit_row = txdb.first(
         "SELECT text, attachments, quotes FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       match content_edit_row {
         Some(er) => {
           latest_text = row_opt_json_val(er, "text")
@@ -245,13 +224,10 @@ pub fn drain_card_outbox_once(
       }
       // 2b. Separately read latest NON-NULL card edit (1:1 Node `store.ts:4696`) so a plain-text
       //     edit (`card IS NULL`) never wipes out an earlier card edit!
-      let card_edit_row = match txdb.first(
+      let card_edit_row = txdb.first(
         "SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 AND card IS NOT NULL ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       match card_edit_row {
         Some(cr) => {
           match cr.get("card") { Some(base_codec::Json::Str(s)) if s.length() > 0 => latest_card_raw = s, _ => () }
@@ -260,10 +236,7 @@ pub fn drain_card_outbox_once(
       }
 
       // 3. Complete outbox head atomically first; if stale/already completed, abort append
-      let completed = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let completed = station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts)?
       if !completed {
         return Ok(false)
       }
@@ -591,10 +564,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
         let until_opt = vd_safe_int64(h, "until")
         let eff_exp = match until_opt { Some(u) => u, None => grant_exp }
         let idle_sec : Int64 = match base_codec::json_get(grant_obj, "timeout") {
-          Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => match vd_safe_int64(t, "seconds") {
-            Some(v) => v
-            None => 0L
-          }
+          Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => vd_safe_int64(t, "seconds").unwrap_or(0L)
           _ => 0L
         }
         let uses = match vd_safe_int64(h, "uses") { Some(u) => u.to_int(), None => 0 }

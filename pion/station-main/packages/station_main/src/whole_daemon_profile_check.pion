@@ -44,10 +44,7 @@ fn live_start_claude_token_check(
 }
 
 fn live_save_check_and_answer(st : WholeRuntimeState, id : String, check_j : base_codec::Json, now_w : Int64) -> station_http::HttpResponse {
-  let merged = match station_whole::save_profile_check_sql(st.core.store, id, check_j, now_w) {
-    Ok(m) => m
-    Err(_) => check_j
-  }
+  let merged = station_whole::save_profile_check_sql(st.core.store, id, check_j, now_w).unwrap_or(check_j)
   st.core.api.events.overview_changed("profiles")
   station_api::json_ok(merged)
 }
@@ -116,8 +113,9 @@ pub fn plan_profile_check_non_claude(
     }
     let ep_opt = str_opt("endpoint")
     let proto_opt = str_opt("protocol")
-    if station_drivers::resolve_endpoints(src, ep_opt, proto_opt).is_none() {
-      return sync("failed", "station.profile.addressNeeded")
+    let endpoints = match station_drivers::resolve_endpoints(src, ep_opt, proto_opt) {
+      Some(at) => at
+      None => return sync("failed", "station.profile.addressNeeded")
     }
     if is_login && acc_key.length() == 0 { return sync("login", "station.profile.kimiSignedOut") }
     if src.id == "google-vertex" {
@@ -128,7 +126,20 @@ pub fn plan_profile_check_non_claude(
       }
     }
     if !src.key_optional && acc_key.length() == 0 { return sync("failed", "station.profile.keyRequired") }
-    match live_key_check_http_spec(acc_kind, Some(src.id), ep_opt, proto_opt, acc_key) {
+    let spec = if src.key_optional {
+      let headers : Array[(String, String)] = []
+      if acc_key.length() > 0 { headers.push(("authorization", "Bearer " + acc_key)) }
+      match (endpoints.chat, endpoints.responses, endpoints.anthropic) {
+        (Some(base), _, _) | (_, Some(base), _) => Some((base + "/models", headers))
+        (_, _, Some(base)) => {
+          headers.push(("x-api-key", acc_key))
+          headers.push(("anthropic-version", "2023-06-01"))
+          Some((base + "/v1/models", headers))
+        }
+        _ => None
+      }
+    } else { live_key_check_http_spec(acc_kind, Some(src.id), ep_opt, proto_opt, acc_key) }
+    match spec {
       Some((url, hdrs)) => {
         let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: src.name, is_login: is_login, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
         return ProfileCheckPlan::Http(url, hdrs, op)
@@ -228,7 +239,14 @@ fn live_complete_profile_check(
   }
   let cj = match fetch_res {
     Ok((status, body_b)) if status >= 200 && status < 300 => {
-      let raw_models = station_whole::parse_model_ids_json(body_b)
+      let ids = station_whole::parse_model_ids_json(body_b)
+      let raw_models = if op.acc_kind == "api-provider" {
+        let interactive : Array[String] = []
+        for id in ids {
+          if !station_common::str_has_suffix(id, ":batch") { interactive.push(id) }
+        }
+        interactive
+      } else { ids }
       let models = if op.acc_kind == "opencode-go" || op.acc_kind == "api-provider" { station_whole::sort_strings_ascii(raw_models) } else { raw_models }
       let detail = if op.acc_kind == "subscription" { station_ops::tr(ops_lang, "station.profile.signedIn") } else { station_ops::tr(ops_lang, "station.profile.works", [("n", models.length().to_string())]) }
       station_whole::make_profile_check_json("ok", detail, Some(models), now_w)
@@ -239,6 +257,8 @@ fn live_complete_profile_check(
     station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.quota.signInExpired"), None, now_w)
     Ok((status, _)) if op.acc_kind == "api-provider" && op.is_login =>
     station_whole::make_profile_check_json("login", station_ops::tr(ops_lang, "station.profile.kimiSignedOut"), None, now_w)
+    Ok((status, _)) if op.acc_kind == "api-provider" && status != 401 && status != 403 =>
+    station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w)
     Ok((status, _)) if op.acc_kind == "anthropic-api" || op.acc_kind == "openai-api" || op.acc_kind == "api-provider" =>
     station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w)
     Ok((status, _)) =>

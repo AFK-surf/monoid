@@ -509,10 +509,7 @@ pub fn sign_s3_request(
   let sh_sb = StringBuilder::new()
   for i in 0..<hkeys.length() {
     let k = hkeys[i]
-    let v = match lower_headers.get(k) {
-      Some(s) => s
-      None => ""
-    }
+    let v = lower_headers.get(k).unwrap_or("")
     ch_sb.write_string(k)
     ch_sb.write_byte(58.to_byte())
     ch_sb.write_string(v)

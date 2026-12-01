@@ -204,10 +204,7 @@ pub fn McpServer::new() -> McpServer {
 
 /// Number of authorized `tools/list` or `tools/call` requests received for `session`.
 pub fn McpServer::heard(self : McpServer, session : String) -> Int {
-  match self.heard_by.get(session) {
-    Some(n) => n
-    None => 0
-  }
+  self.heard_by.get(session).unwrap_or(0)
 }
 
 fn McpServer::bump_heard(self : McpServer, session : String) -> Unit {
@@ -328,10 +325,7 @@ pub fn McpServer::handle_or_defer(
   }
 
   if rpc_method == "initialize" {
-    let proto_ver = match base_codec::json_get(params, "protocolVersion") {
-      Some(base_codec::Json::Str(v)) => v
-      _ => "2025-06-18"
-    }
+    let proto_ver = station_common::json_str_field(params, "protocolVersion").unwrap_or("2025-06-18")
     return McpResolveResult::Immediate(
       rpc_result_reply(
         req_id,
@@ -380,10 +374,7 @@ pub fn McpServer::handle_or_defer(
     // Read only locally cached exposed tools for this session (never triggers peer network round-trips).
     let extra = (host.dynamic_tools)(session_key)
     let all_tools = merge_tools(base, extra)
-    let mut tool_name = match base_codec::json_get(params, "name") {
-      Some(base_codec::Json::Str(n)) => n
-      _ => ""
-    }
+    let mut tool_name = station_common::json_str_field(params, "name").unwrap_or("")
     let mut given = match base_codec::json_get(params, "arguments") {
       Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
       _ => base_codec::json_obj([])

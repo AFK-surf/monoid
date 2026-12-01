@@ -3579,3 +3579,34 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   assert_true(is_none(reqs.decide("pat", r2.id, ws, Some(g2), None)), "decide runs deliver")
   assert_true(request_status_eq(r2.status, RequestStatus::Denied), "rig refusal transitions to denied")
 }
+
+test "p0_6_device_refusal_detail_refuses_held_even_when_open_or_granted" {
+  let ws = "ws-held"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let g = RigGrants::new(GrantsDeps::{
+    read_text: fn() -> Option[String] { None },
+    write_text: fn(_t : String) -> Result[Unit, String] { Ok(()) },
+    now_ms: fn() -> Int64 { 1796000000000L },
+    self_for: fn(w : String) -> Option[RigWs] {
+      if w == ws { Some(RigWs::{ id: rig_id, workspace: w, owner: "pat", person: rig_id }) } else { None }
+    },
+    workspaces: fn() -> Array[RigWs] { [RigWs::{ id: rig_id, workspace: ws, owner: "pat", person: rig_id }] },
+    busy: fn(_w : String, _st : String, _s : String) -> Bool { false },
+    stop: fn(_w : String, _st : String, _s : String) -> Unit {},
+    running: fn() -> Array[RunningChat] { [] },
+    ended: fn(_e : Ended) -> Unit {},
+    cut: fn(_w : String, _d : String, _st : Option[String], _s : Option[String]) -> Unit {},
+    changed: fn(_w : String) -> Unit {},
+    held: true,
+    crypto: default_rig_crypto(),
+  })
+  assert_true(g.held(), "grants starts held")
+  match g.device_refusal_detail(ws, st_id, "s1", "0123456789abcdef", false) {
+    Some(r) => {
+      assert_true(refusal_code_str(r.code) == "held", "held refusal code")
+      assert_true(r.message == "the rig is stopping", "held refusal message")
+    }
+    None => panic("expected held refusal on device_refusal_detail")
+  }
+}

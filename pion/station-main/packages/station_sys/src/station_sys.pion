@@ -1794,18 +1794,6 @@ pub fn UdpSocket::close(self : UdpSocket) -> Bool {
   sts_udp_close(self.handle) != 0
 }
 
-pub fn udp_send_once(addr : String, port : Int, data : Bytes) -> Int {
-  let rc = sts_udp_send_once(
-    addr.as_cstr(),
-    port,
-    bytes_data_ptr(data),
-    data.length().to_int64(),
-  )
-  let _ = addr.length()
-  let _ = data.length()
-  rc
-}
-
 pub fn active_workers() -> Int {
   sts_active_workers()
 }
