@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [aa3bc81e4](https://github.com/AFK-surf/monoid/commit/aa3bc81e4b4ba65f2af3fff93dcbbf3650630373) refactor(pion): trim dead code in station_sessions | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ea3767d6f](https://github.com/AFK-surf/monoid/commit/ea3767d6fd8897e514f707af8e9cc25a6795c47f) fix(station-pion): keep remote task output that co | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
-| [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 3.02 | 4.14 | 17.62 | 40.05 | 62.66 | 35.18 | 71.91 | 116 | 151.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [aa3bc81e4](https://github.com/AFK-surf/monoid/commit/aa3bc81e4b4ba65f2af3fff93dcbbf3650630373) refactor(pion): trim dead code in station_sessions | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.02 |
 | [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
 | [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.74 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.77 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ea3767d6f](https://github.com/AFK-surf/monoid/commit/ea3767d6fd8897e514f707af8e9cc25a6795c47f) fix(station-pion): keep remote task output that co | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 58.93 |
 | [30d863cf4](https://github.com/AFK-surf/monoid/commit/30d863cf4549e1e3950cb8f77441799389aba164) fix(cloud): report own-relay metrics scrape errors | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.1 |
 | [873abe6c9](https://github.com/AFK-surf/monoid/commit/873abe6c94739164937f71fb6b79324a8760f358) fix(station): probe a profile's decision models on | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.08 |
-| [7eec3cb2a](https://github.com/AFK-surf/monoid/commit/7eec3cb2a4a97ce1e38e26170998454f1f5ecf70) test(station): wait for target peer C in memory-sy | 0.61 | 0.79 | 3.08 | 4.12 | 7.65 | 2.27 | 6.42 | 59.15 |
