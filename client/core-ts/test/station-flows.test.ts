@@ -2796,6 +2796,40 @@ test("a usage read again while its station prepares keeps what was read whole ti
   }
 });
 
+test("usage asked for while its station is away is read once its stream resumes", async () => {
+  // (the usage page reads every station's held usage, away or not: one asked while away is read when it is back,
+  // though its stream resumes rather than starting anew)
+  const { host, core, streams, end, gate } = await started();
+  const now = host.nowMs(), offset = host.utcOffsetMin(now), today = dayOf(now, offset);
+  const row = { day: today.day, session: "k", thread: 1, person: "a@x", profile: "cc", runtime: "claude", model: "m", calls: 2, input: 2, cacheRead: 0, cacheWrite: 0, output: 2, cost: null };
+  stationReplies(host, (req) => req.url.includes("/admin/api/usage?")
+    ? { from: today.from - 59 * 86_400_000, since: 0, reading: false, prices: { rows: [] }, threads: {}, people: {}, profiles: {}, remoteRuns: [], rows: [row], history: { days: [] } }
+    : undefined);
+  const usageReads = () => host.requests.flatMap(readsOf).filter((url) => url.includes("/admin/api/usage?")).length;
+  try {
+    Queue.offerUnsafe(streams.at(-1)!.queue, new TextEncoder().encode('id: 1f2e3d4c.9\nevent: overview\ndata: {}\n\n'));
+    await host.settle();
+    // (its stream ends and is not opened again for some ten minutes: offline)
+    gate.stream = "fail";
+    end();
+    await host.time.pass(OFFLINE_RETRY_MS + RECONNECT_MAX_MS, 1_000);
+    assert.equal(core.inner.stations.reachable(ST), false);
+    const ui = core.connect(), topic = { topic: "stationUsage", station: ST };
+    subscribe(core, ui, 1, topic);
+    await host.settle();
+    assert.equal(usageReads(), 0, "nothing is asked of a station that is away");
+    gate.stream = "open";
+    gate.resumes = true;
+    await host.time.pass(OFFLINE_RETRY_MS + RECONNECT_MAX_MS, 1_000);
+    await host.settle();
+    assert.equal(core.inner.stations.reachable(ST), true);
+    assert.equal(usageReads(), 1, "asked once its stream resumes");
+    assert.equal((core.inner.data.shared(topic) as J).rows[0].calls, 2);
+  } finally {
+    await core.close();
+  }
+});
+
 test("a dropped usage preparation retries, and a later refusal removes incomplete data", async () => {
   const feeds: { queue: Queue.Queue<Uint8Array | null>; closed: boolean }[] = [];
   class UsageStream extends HostWire {

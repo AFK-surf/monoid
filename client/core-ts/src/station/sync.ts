@@ -777,6 +777,8 @@ export class StationsSync {
       else if (topic.topic === "profilePace" && this.#core.store.inUse(topic)) this.paceShown(address);
       else if (topic.topic === "presets" && this.#core.store.inUse(topic)) this.presetsShown(address);
       else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
+      // (the usage page reads every station's held usage, away or not: one asked for while away is read now)
+      else if (topic.topic === "stationUsage" && this.#core.store.inUse(topic)) this.usageShown(address);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
       } else if (topic.topic === "chatPeek" && this.#core.store.inUse(topic) && typeof topic.session === "string") {

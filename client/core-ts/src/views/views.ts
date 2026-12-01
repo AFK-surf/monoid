@@ -2569,8 +2569,8 @@ export class Views implements Owner {
         const scope = view.scope as string;
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
-        // what they did over the last 7 days, as the usage page has it
-        const sources = this.#usageSources(stations);
+        // what they did over the last 7 days, of the stations online: the rest of the card (fleet.ts) counts those alone
+        const sources = stations.map((s) => ({ address: s.address, name: s.name, online: s.online, value: s.online ? this.value({ topic: "stationUsage", station: s.address }) : undefined }));
         const now = this.#core.host.nowMs();
         const usage = usageView(sources, 7, now, this.#core.host.utcOffsetMin(now), this.me(scope), arr(get(this.ok({ topic: "workspace", workspace: scope }), "members")));
         // A shareable poster must not present the stations that have answered as the whole workspace.
