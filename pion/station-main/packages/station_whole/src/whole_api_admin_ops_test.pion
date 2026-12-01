@@ -661,7 +661,7 @@ test "wave17c3b R3: accounts.profiles share.borrowed 409 & env merge/delete" {
   match (api.admin.host.call)("accounts.profiles.put", make_test_api_req_as("PUT", "/profiles/p-hostoff", owner), ["p-hostoff"], base_codec::json_obj([("enabled", base_codec::json_bool(true))])) {
     Ok(v) => {
       match base_codec::json_get(v, "profile") {
-        Some(p) => if json_field_bool(p, "enabled") != Some(false) { panic("hostOff borrowed profile must remain disabled") }
+        Some(p) => if station_common::json_bool_field(p, "enabled") != Some(false) { panic("hostOff borrowed profile must remain disabled") }
         None => panic("missing profile in response")
       }
     }
