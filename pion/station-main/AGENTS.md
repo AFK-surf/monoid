@@ -73,7 +73,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 ### Station domains
 
 - `packages/station_vault`: secret vault runtime: `vault`, `grants`, `proxy` (HTTP/CONNECT injector), `ssh_agent` (RFC-compliant Unix/named-pipe signer), `scrub` (output redactor).
-- `packages/station_rig`: rig grant and revocation policy (`grants`, `revoked`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`).
+- `packages/station_rig`: rig grant and revocation policy (`grants`, `revoked`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`), and `rig_carry` (`RigRetries`: what could not be brought to a rig, due again with a backoff, run by `whole_daemon_rigs.pion` `rig_carry_due` on the tick).
 - `packages/station_hooks_tui`: native replacements for the 3 station `.mjs` helpers: `mcp` stdio JSON-RPC bridge, `repo_rules_hook` AGENTS.md/CLAUDE.md injector, `subagent_hook` guard, `tui_session` interactive driver.
 - `packages/station_cli`: the 9 station CLI subcommands: `id`, `status`, `lock`, `channel`, `enroll`, `update` (Ed25519 `update_signed`, `SFDELTA1`), `heap`, `admin`, `worktree` (CoW `--detach`/`-b`/`-B`/checkout). Production wiring must supply:
   - a CSPRNG, verbatim-symlink `copy_dir`, and `run_git` (through `station_sys::proc_spawn`, stripping repo-pinning `GIT_*` env vars);

@@ -602,7 +602,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   }
   let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp))
   let rig_req_cards : Map[String, (Int64, String)] = Map::new()
-  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards)
+  let rig_retries = station_rig::RigRetries::new()
+  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards, rig_retries)
   let move_sched = build_daemon_move_scheduler(core)
   wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox, rig_reqs=Some(rig_reqs))
   let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
@@ -703,6 +704,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     rig_meet_tracker: RigMeetTracker::new(),
     rig_reqs: rig_reqs,
     rig_req_cards: rig_req_cards,
+    rig_retries: rig_retries,
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
