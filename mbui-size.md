@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [440a3a060](https://github.com/AFK-surf/monoid/commit/440a3a0608f07732931a2884526bd474fda3e162) perf(station): stream usageWorkload rows and push  | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.39 | 72.21 | 122.24 | 172.46 |
 | [206d6b884](https://github.com/AFK-surf/monoid/commit/206d6b8849a8f54d73202c04ed0a5ab4367269a9) docs(releases): 0.1.12319 stable notes (#9675) | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 | [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
 | [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 3.04 | 4.17 | 17.74 | 40.27 | 62.94 | 35.36 | 72.16 | 122.01 | 123.19 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.64 | 124.48 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 3.04 | 4.16 | 17.7 | 40.18 | 62.85 | 35.31 | 72.09 | 121.95 | 141.61 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
-| [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [440a3a060](https://github.com/AFK-surf/monoid/commit/440a3a0608f07732931a2884526bd474fda3e162) perf(station): stream usageWorkload rows and push  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.9 |
 | [206d6b884](https://github.com/AFK-surf/monoid/commit/206d6b8849a8f54d73202c04ed0a5ab4367269a9) docs(releases): 0.1.12319 stable notes (#9675) | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.18 |
 | [54cfe60b0](https://github.com/AFK-surf/monoid/commit/54cfe60b038ebb54b3e728824910830d8de7cbe3) ci(pion-station): decouple station-host job from M | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.02 |
 | [cfbe5f476](https://github.com/AFK-surf/monoid/commit/cfbe5f4768be2e49ef649e8ec602b8ed599a7e4f) fix(mbui): offer Edit and Clear for a set Git comm | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.51 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [bae16295d](https://github.com/AFK-surf/monoid/commit/bae16295dea164c2ab922d18aed201e4bd38b902) fix(pion-station): verify Copies restore SHA-256 a | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [0a51fe6bb](https://github.com/AFK-surf/monoid/commit/0a51fe6bb0a5e9edd7c11e7c5721dfd453c96843) feat(client): keep the runtime choice in the model | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.9 |
 | [609749c8a](https://github.com/AFK-surf/monoid/commit/609749c8a7b0508ca79a2e78caab208773565b16) refactor(pion-station): move test-only stubs out o | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.95 |
-| [b2ed5c9e0](https://github.com/AFK-surf/monoid/commit/b2ed5c9e0ce07523e03fe97901ce91bc35db82bb) perf(ui,mbui): eliminate hot-path allocations in N | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.03 |
