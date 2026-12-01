@@ -3,7 +3,22 @@
 
 import "base_codec"
 import "host_shim"
+import "station_common"
 import "station_sys"
+
+pub enum Pressure {
+  Normal
+  High
+  Critical
+}
+
+pub fn pressure_to_str(p : Pressure) -> String {
+  match p {
+    Pressure::Normal => "normal"
+    Pressure::High => "high"
+    Pressure::Critical => "critical"
+  }
+}
 
 pub let LOAD_OLDER : String = "unknown (older station)"
 let GIB_F : Double = 1073741824.0
@@ -154,19 +169,7 @@ pub fn live_sys_load_probe(
 }
 
 fn load_json_i64(j : base_codec::Json, key : String) -> Option[Int64] {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(n, repr)) => {
-      if repr.length() > 0 {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => Some(v)
-          None => Some(n.to_int64())
-        }
-      } else {
-        Some(n.to_int64())
-      }
-    }
-    _ => None
-  }
+  station_common::json_int64_field(j, key)
 }
 
 pub fn parse_machine_stats(json_str : String) -> ParsedMachineStats {
