@@ -2567,6 +2567,9 @@ pub fn resolve_authorized_profile(
       Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
     }
   }
+  if pshare_is_valid_share_id(req_id) || pshare_is_share_id_revoked(req_id, revoked_borrowed) {
+    return Err("unknown or revoked borrowed profile: " + req_id)
+  }
   Ok(station_drivers::Profile::default(safe_id, Some(runtime_kind), fallback_home))
 }
 

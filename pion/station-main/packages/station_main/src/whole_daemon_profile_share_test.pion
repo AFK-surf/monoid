@@ -363,6 +363,15 @@ test "F8 R4: host leaving workspace narrows borrowed selection/config, autoChats
       let s = base_codec::json_stringify(after_raw)
       assert_true(s.contains("\"adminNote\":\"keep-me\""), "concurrent disk change must be preserved")
       assert_true(!s.contains(sid), "target borrowed profile must be removed")
+      // Astra R5 P1: sole borrowed profile deleted leaving `profiles: []` — old session requesting `sh-...` MUST be refused
+      assert_true(
+        resolve_authorized_profile(after_raw, sid, station_drivers::RuntimeKind::Claude, "ws-a", "ws-home", "/data", "/").is_err(),
+        "empty profiles config must refuse explicit borrowed share ID (even without in-memory revoked map)",
+      )
+      assert_true(
+        resolve_authorized_profile(after_raw, "default", station_drivers::RuntimeKind::Claude, "ws-home", "ws-home", "/data", "/").is_ok(),
+        "empty profiles config keeps default compatibility fallback",
+      )
     }
     Err(e) => panic("gone ConfigFile.update failed: " + e)
   }
