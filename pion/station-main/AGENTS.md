@@ -17,6 +17,23 @@ Standalone sibling Pion workspace (`pion.toml`) for the full Pion station binary
 - Every listener stays local (`"127.0.0.1"`, `"::1"`, `"localhost"`, `unix_listen`, `tcp_listen_fd`, or `{ "fd": ... }`), and no tunnel names appear in station code. The one exemption: `pion/station-main/packages/station_whole/src/devices_os.pion` binds an ephemeral port-0 UDP socket (`udp_bind(..., "0.0.0.0", 0)`) for outbound LAN mDNS discovery and closes it on timeout.
 - The mesh base packages (`mesh_wire`, `mesh_door`, `mesh_accept`) import no station-domain packages and do not mention `still.fail` in code.
 
+### Anti-bloat rules
+
+The Pion station is being cut down to at most 200k lines; nothing may grow it back. `scripts/pion-station-hygiene.mjs` (run by `scripts/check.sh`) holds the production (non-`_test`) `.pion`/`.c`/`.h` files of `pion/station-main/` and `pion/station/` to `size-ratchet.json`:
+
+- No file over 1,200 lines. Files listed in `oversized` may only shrink; split by concern, never into `_part2`-style halves.
+- Each workspace's production `.pion` and native (`.c`, `.h`) line totals never rise, so moving code between them gains nothing.
+- No file named for a wave, patch or part (`w7_…`, `w17…`, `wave_…`, `…_patch`, `…_part2`, `…_extra.pion`): name it for what it does. Listed ones may only be deleted.
+- No `selftest`, `smoke_`, `in_memory` or `mem_*port` fn in production code; tests and fakes go in `*_test.pion`. Listed counts may only fall.
+- After shrinking, run `node scripts/pion-station-hygiene.mjs --update-ratchet`, which lowers numbers and refuses to raise them. `scripts/check.sh` also refuses a `size-ratchet.json` with any number raised or entry added against the commit the change starts from (`--base`).
+
+Review and PR rules:
+
+- Small byte, string and JSON helpers (`ascii_lower`, `trim_ascii`, `str_contains`, `json_str_field`, …) come from `packages/station_common` (at most 280 production lines). Never write a private copy; delete the copies you touch.
+- Keep native code minimal. Put new platform IO in `client/shell` (Rust) and reach it through the shell before writing a large C11 file.
+- During the cut-down, a refactor PR deletes more lines than it adds. Any other PR adds at most 1,000 net lines to one subsystem.
+- Review treats bloat, duplicated helpers, and old code left beside its replacement as P0 blockers. After 4 review rounds that still find new P0/P1s, stop and change the design rather than patch again.
+
 ## Packages
 
 ### `packages/station_sys`
