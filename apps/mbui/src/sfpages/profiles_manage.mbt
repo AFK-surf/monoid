@@ -740,7 +740,11 @@ pub fn profiles_manage_node(
     }
   }, at_start=false)
   let filtered_rows = fn() { filtered_rows_now.get() }
-  let group_by_provider = fn() { @settings.pref(core, "profileProviderGroups") != "off" }
+  let group_by_provider_now = @signals.computed(
+    fn(_) { @settings.pref(core, "profileProviderGroups") != "off" },
+    same=fn(a, b) { a == b },
+  )
+  let group_by_provider = fn() { group_by_provider_now.get() }
   let grouped_rows_now = @signals.computed(fn(_) { pm_grouped_rows(filtered_rows()) })
   let table_groups_now = @signals.computed(fn(_) {
     match sort_state.get() {

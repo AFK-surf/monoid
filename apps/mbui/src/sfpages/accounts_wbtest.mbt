@@ -3352,6 +3352,7 @@ test "批量管理 sorts within or across providers on wide and narrow screens" 
     { "station": "ws1/st2", "id": "st2", "name": "Maple", "online": true },
     { "station": "ws1/st3", "id": "st3", "name": "Birch", "online": true },
   ]
+  let extra_pref = @signals.signal(false)
   let over = fn(s : Source) -> Source {
     {
       ..s,
@@ -3360,12 +3361,22 @@ test "批量管理 sorts within or across providers on wide and narrow screens" 
         match name {
           "profiles" => { ..v, value: Some(profiles) }
           "stations" => { ..v, value: Some(stations) }
+          "prefs" =>
+            match v.value {
+              Some(Object(o)) if extra_pref.get() => {
+                let m = o.copy()
+                m["shareLook"] = str("card")
+                { ..v, value: Some(Json::object(m)) }
+              }
+              _ => v
+            }
           _ => v
         }
       },
     }
   }
   for mode in [(1100.0, 0), (390.0, 2)] {
+    extra_pref.set(false)
     let (w, platform) = mode
     let t = setting_tester(ProfilesManage(""), w, platform~, h=844.0, over~)
     t.run_for(@ui.move_most_ms)
@@ -3382,6 +3393,11 @@ test "批量管理 sorts within or across providers on wide and narrow screens" 
       columns.push(("状态", alpha, zeta, middle))
     }
     t.click(Button, label="按 账号 排序")
+    t.run_for(@ui.move_most_ms)
+    expect_order(zeta, alpha, middle)
+    assert_true(t.find("Google") is Some(_))
+    // An unrelated prefs update keeps grouping and current sort order intact.
+    extra_pref.set(true)
     t.run_for(@ui.move_most_ms)
     expect_order(zeta, alpha, middle)
     assert_true(t.find("Google") is Some(_))
@@ -3539,6 +3555,7 @@ test "批量管理 aligns quota chip columns across sibling rows (including miss
   let a1 = tn.get(Checkbox, label="alpha@example.com").rect.1
   let z1 = tn.get(Checkbox, label="zeta@example.com").rect.1
   assert_true(z1 < a1, msg="descending sort puts zeta before alpha (\{z1} vs \{a1})")
+  assert_eq(rules_between(tn, hdr_y, z1), 0, msg="no separator above new first row after sort")
   assert_eq(rules_between(tn, z1, a1), 1, msg="exactly one separator between flipped sibling rows after sort")
   assert_eq(tn.audit(), [], msg="narrow sort audit: " + tn.audit().join("; "))
 }
