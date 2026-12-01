@@ -748,9 +748,11 @@ function personalLockOf(inner: Inner, ws: string): Checked | CoreError {
 /// - Same genesis: applies the exact rules fork choice (`rules.person_chain_js` via `lock-keep.ts` `keep` +
 ///   `personRules`, one vote per device with `device.remove` semantics) so a revoked device's longer fork can NEVER
 ///   override the removal branch.
-/// - Different genesis (e.g. teammate reopened their personal lock): mirrors `station/src/cloud/vault-lock.ts`
-///   `chosen` (active vault owned by `sub` -> newest valid `BoxCert` -> tail `at` timestamp -> genesis hash).
-function mergeMemberChain(
+/// - Different genesis (e.g. teammate reopened their personal lock): the same rule as `station/src/cloud/vault-lock.ts`
+///   `chosen`, which `GET /vault/boxes` gives by: the one an active vault owned by `sub` is signed by (any of them,
+///   never the first by order), else the one the newest valid `BoxCert` that checks against one alone names, else the
+///   smaller genesis hash; never a time its signer wrote (issue #9639).
+export function mergeMemberChain(
   existing: readonly Entry[] | undefined,
   incoming: readonly Entry[],
   sub: string,
@@ -776,12 +778,10 @@ function mergeMemberChain(
     const incDevs = devicesOf(incOut);
     const matchesKey = (devs: { sign_key?: string; sign_keys?: string[] }[], key: string | undefined) =>
       typeof key === "string" && devs.some((d) => d.sign_key === key || (Array.isArray(d.sign_keys) && d.sign_keys.includes(key)));
-    for (const v of Object.values(vaults)) {
-      if (v.owner !== sub || v.deleted) continue;
-      const curHit = matchesKey(curDevs, v.sig?.key);
-      const incHit = matchesKey(incDevs, v.sig?.key);
-      if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
-    }
+    const owned = Object.values(vaults).filter((v) => v.owner === sub && !v.deleted);
+    const curSigned = owned.some((v) => matchesKey(curDevs, v.sig?.key));
+    const incSigned = owned.some((v) => matchesKey(incDevs, v.sig?.key));
+    if (curSigned !== incSigned) return incSigned ? [...incoming] : [...existing];
     const lockFor = (devs: { id: string; sign_key?: string; sign_keys?: string[] }[]): Checked => {
       const dMap = new Map<string, LockDevice>();
       const sMap = new Map<string, string[]>();
@@ -802,10 +802,7 @@ function mergeMemberChain(
       const incHit = incLock.devices.has(cert.device) && rules.cert_ok_js(incLock, cert, false, rulesCrypto) === null;
       if (curHit !== incHit) return incHit ? [...incoming] : [...existing];
     }
-    const curAt = typeof existing[existing.length - 1]?.at === "number" ? existing[existing.length - 1]!.at : 0;
-    const incAt = typeof incoming[incoming.length - 1]?.at === "number" ? incoming[incoming.length - 1]!.at : 0;
-    if (incAt !== curAt) return incAt > curAt ? [...incoming] : [...existing];
-    return incRoot > curRoot ? [...incoming] : [...existing];
+    return incRoot < curRoot ? [...incoming] : [...existing];
   } catch {
     return null;
   }

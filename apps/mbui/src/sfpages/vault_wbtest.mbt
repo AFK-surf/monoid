@@ -2825,3 +2825,51 @@ test "TOFU R5 UI flows: resume setup routes to vault.setup (not vault.create) an
   let f_t5 = t5.audit()
   assert_true(f_t5.is_empty(), msg="recoveryLost library audit: " + f_t5.join(" | "))
 }
+
+///|
+/// The same list of whom it asks, the core saying they are several geneses' devices its stations keep with none pinned
+/// here (`approversUnverifiedText`): said so under the list before it asks and while it looks, at 320px 1.3x.
+test "personal lock approval screen says the approvers are the stations' word alone before asking and while finding" {
+  let approvers : Json = Json::array([
+    obj([("id", str("d-phone")), ("showing", Json::boolean(false)), ("kind", str("phone")), ("nameText", str("Pixel 9 · youdid.wtf Android"))]),
+  ])
+  let states : Array[(String, Json?)] = [
+    ("initial", None),
+    ("finding", Some(obj([("state", str("finding")), ("devices", Json::number(0.0))]))),
+  ]
+  for entry in states {
+    let (label, pair) = entry
+    let personal_fields : Array[(String, Json)] = [
+      ("sub", str("s")),
+      ("email", str("lin@example.com")),
+      ("standing", str("outside")),
+      ("devices", Json::array([])),
+      ("approvers", approvers),
+      ("approversUnverifiedText", str(vault_unverified_words)),
+    ]
+    match pair {
+      Some(pv) => personal_fields.push(("pair", pv))
+      None => ()
+    }
+    let adb : Json = obj([("sharing", Json::boolean(false)), ("phase", str("off")), ("tunnels", Json::number(0.0)), ("personal", Json::array([obj(personal_fields)]))])
+    let t = setting_tester(Vault, 320.0, platform=2, mode="settings-vault-own-outside", h=640.0, over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          if name == "adbShare" {
+            { value: Some(adb), error: None, version: 1 }
+          } else {
+            (base.topic_read)(name, params)
+          }
+        },
+      }
+    })
+    t.set_font_scale(1.3)
+    t.frame()
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Pixel 9 · youdid.wtf Android") is Some(_), msg="\{label}: the approver")
+    assert_true(t.find(vault_unverified_words) is Some(_), msg="\{label}: said unverified")
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg="\{label} 320x640 @1.3: " + faults.join(" | "))
+  }
+}

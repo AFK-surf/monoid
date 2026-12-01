@@ -76,7 +76,7 @@ import { Devices } from "./devices.ts";
 import { Signer } from "./lock.ts";
 import { EarlyReads, PersonalLock } from "./personal-lock.ts";
 import { answersOf, asked, bindPerson, enrolled, inForceOf, keepToPerson, lockSeen, movedBySelf, movedHere, ownLockEnv, ownLockFor, personStations, personalStations, pinHash, refusedAgain, safeNow, signerKnown, signerOf, signsAs, takeOffBound, tellStations, tookOrRefused, withBound } from "./views/lock.ts";
-import { personalBegin, personalCancel, personalPairState, personalProve } from "./views/pair.ts";
+import { personalBegin, personalCancel, personalDialled, personalPairState, personalProve, personalUnverified } from "./views/pair.ts";
 import { envOf, Views } from "./views/views.ts";
 import * as xshare from "./views/xshare.ts";
 import * as memberships from "./views/memberships.ts";
@@ -598,6 +598,8 @@ export class Core {
           code: (typed) => personalProve(inner, typed),
           cancel: () => personalCancel(inner),
           state: (sub) => personalPairState(inner, sub),
+          dialled: (sub) => personalDialled(inner, sub),
+          unverified: (sub) => personalUnverified(inner, sub),
         },
       });
       handlers.adb = (_i, call) => inner.adb.run((call as Extract<Call, { kind: "adb" }>).call);

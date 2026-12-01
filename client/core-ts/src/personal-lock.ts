@@ -1053,13 +1053,15 @@ export class PersonalLock {
     return this.#unpinnedChains(sub) !== null;
   }
 
-  /// Whether a station of `sub`'s on the lists now said, as its latest word, that it keeps a chain of theirs
-  /// (`stations.words`): then the stations decide what this device goes by, never the cloud's copy.
-  #stationsKeep(sub: string): boolean {
+  /// The chains of `sub`'s that the stations on the lists now said they keep, as each one's latest word
+  /// (`stations.words`), of them those that hold by their signatures (`checkChain`) and none this device left behind:
+  /// where there is one, the stations decide what this device goes by, never the cloud's copy (`#surfaceCloudLock`).
+  /// A station saying only chains that do not hold says nothing.
+  #stationsKeep(sub: string): Entry[][] {
     const words = this.#env.stations?.words?.(sub);
-    if (words === undefined) return false;
+    if (words === undefined) return [];
     const listed = words.listed === undefined ? null : new Set(words.listed);
-    return [...words.said].some(([id, cs]) => (listed === null || listed.has(id)) && cs.some((c) => c.length > 0));
+    return [...words.said].filter(([id]) => listed === null || listed.has(id)).flatMap(([, cs]) => cs.filter((c) => c.length > 0 && !this.#isLeft(sub, c) && checkChain(c, sub) !== null));
   }
 
   /// The geneses `elsewhere` tells of now, by hash: what the vaults' card shows, and what 这不是我的 on it turns down.
@@ -2248,19 +2250,40 @@ export class PersonalLock {
   /// surfaces it via the existing `#seen` / `#candidates` state so the device enters `outside` (ready to join or
   /// restart) or updates its seen target on split-brain `restart`, instead of dead-looping on `personal_begun`.
   /// `restart`: refused on the person's own restart (`explicitRestart`), whose confirmation needs the root the cloud
-  /// keeps to `replace` it, whatever the stations said; else the stations decide where they keep a chain (`#stationsKeep`).
-  #surfaceCloudLock(sub: string, restart = false): Effect.Effect<void> {
-    return Effect.ignore(Effect.gen({ self: this }, function* () {
+  /// keeps to `replace` it, whatever the stations said; else the stations decide where they keep a chain that holds
+  /// (`#stationsKeep`): what they said is put in place at once, as a read of them puts it (who would approve this device
+  /// shown with no read more); keeping none that holds, the cloud's copy, if it holds, as before. Neither holding, the
+  /// refusal says so and what to do (`#unheld`). The refusal to give (`#refused`).
+  #surfaceCloudLock(sub: string, restart = false): Effect.Effect<CoreError> {
+    return Effect.orElseSucceed(Effect.map(this.#surfaced(sub, restart), (held) => (held ? this.#begunMeanwhile() : this.#unheld())), () => this.#begunMeanwhile());
+  }
+
+  /// `#surfaceCloudLock`'s work: false where neither the stations nor the cloud keep a chain of `sub`'s that holds.
+  #surfaced(sub: string, restart: boolean): Effect.Effect<boolean, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const kept = restart || (this.#pinned.get(sub)?.length ?? 0) > 0 ? [] : this.#stationsKeep(sub);
+      if (kept.length > 0) {
+        // (as `refresh` does with what the stations said, numbered as a read of them all, the latest)
+        const no = (this.#readNo.get(sub) ?? 0) + 1;
+        this.#readNo.set(sub, no);
+        this.#recordCandidates(sub, kept, false);
+        const { chain, more } = this.#best(sub, kept);
+        yield* this.#heard(sub, chain, more, { chains: kept, n: this.#nextHeard(sub), no });
+        this.#heardOf(sub, no, kept, this.#freshAnswered.get(sub) === true, this.#env.stations?.reachedAnswered?.(sub) ?? false, this.#othersIn(sub, kept));
+        this.#env.changed();
+        return true;
+      }
       const got = (yield* this.#env.cloud(sub, "GET", PATH, null)) as { entries?: Entry[] } | null | undefined;
       const entries = Array.isArray(got?.entries) ? got.entries : [];
       const verified = entries.length > 0 ? checkChain(entries, sub) : null;
-      if (verified === null) return;
+      // (nothing that holds: none kept, or one forged or broken; a lock pinned here holds by itself)
+      if (verified === null) return (this.#pinned.get(sub)?.length ?? 0) > 0 || entries.length === 0;
       const pinned = this.#pinned.get(sub) ?? [];
       if (pinned.length > 0 && rootOf(pinned) === rootOf(entries)) {
         this.#cloudSeen.delete(sub);
         this.#putSeen(sub, null);
         this.#env.changed();
-        return;
+        return true;
       }
       if (pinned.length === 0) {
         // If Cloud already holds a single-entry genesis signed by THIS device's own key (where this device is still a
@@ -2272,17 +2295,18 @@ export class PersonalLock {
           this.#cloudSeen.delete(sub);
           this.#putSeen(sub, null);
           this.#env.changed();
-          return;
+          return true;
         }
         this.#recordCandidates(sub, [entries], false);
       }
       // (the stations keep chains of theirs: what this device goes by is theirs to say, the cloud's copy a coordinator's
       // only, never put in their place)
-      if (!restart && this.#stationsKeep(sub)) return;
+      if (!restart && (this.#pinned.get(sub)?.length ?? 0) > 0 && this.#stationsKeep(sub).length > 0) return true;
       this.#cloudSeen.set(sub, entries);
       this.#putSeen(sub, entries);
       this.#env.changed();
-    }));
+      return true;
+    });
   }
 
   /// In the turn: one entry signed after the chain pinned now (a genesis: after none, `#beginHere`), brought, and what
@@ -2330,10 +2354,12 @@ export class PersonalLock {
       if (from !== null) this.#again.set(hashOf(e), from);
       const postCloud = (replace: string | null) =>
         Effect.suspend(() => this.#env.cloud(sub, "POST", PATH, { entries: [e], cas: true, ...(replace !== null ? { replace } : {}) }));
+      // (the genesis refused for good: nothing is begun here any more, so what the stations said is decided on at once,
+      // `#surfaceCloudLock`)
       const rejectGenesis = () =>
         Effect.andThen(
-          kind === "genesis" ? this.#clearPendingGenesis(sub) : Effect.void,
-          Effect.andThen(this.#surfaceCloudLock(sub, explicitRestart), Effect.fail(this.#begunMeanwhile())),
+          kind === "genesis" ? Effect.andThen(this.#clearPendingGenesis(sub), Effect.sync(() => void this.#beginning.delete(sub))) : Effect.void,
+          Effect.flatMap(this.#surfaceCloudLock(sub, explicitRestart), (e) => Effect.fail(e)),
         );
       const toCloud = postCloud(replaceTarget).pipe(
         Effect.catch((err) => {
@@ -2614,6 +2640,12 @@ export class PersonalLock {
   /// The refusal of a genesis whose lock was begun or pinned meanwhile (`#beginHere`): what to do, see how it stands.
   #begunMeanwhile(): CoreError {
     return new CoreError("personal_begun", t("core-misc.personal.begunMeanwhile"), 409);
+  }
+
+  /// The refusal of a genesis where the cloud keeps another lock and nothing the stations or the cloud keep of it holds
+  /// by its signatures (`#surfaceCloudLock`): this device goes by none of it; what to do.
+  #unheld(): CoreError {
+    return new CoreError("personal_unheld", t("core-misc.personal.unheld"), 409);
   }
 
   /// Like `begin`, also reading `extraKeys` in the same single biometric prompt (`#unsealWith`) when the personal
@@ -3322,7 +3354,9 @@ export class PersonalLock {
   /// a new device's never does. `within`: a call's wait.
   /// `by`: a join the person began of a lock kept elsewhere (`joined`'s `by`): the devices that ended after the code
   /// checked there, one of which is to be on the chain found. It is looked for in what this read heard kept elsewhere
-  /// too (`elsewhere`), as the one pinned is another lock. Null where `joined` did not pin it.
+  /// too (`elsewhere`), as the one pinned is another lock; with nothing pinned, in every genesis this read heard
+  /// (`#unpinnedChains`: the code typed decides which, never the order they were read in). Null where `joined` did not
+  /// pin it.
   recoverJoined(sub: string, trustedRoots: ReadonlySet<string>, within?: Asked, by?: ReadonlySet<string>): Effect.Effect<Entry[] | null, CoreError> {
     const env = this.#env;
     return Effect.gen({ self: this }, function* () {
@@ -3343,7 +3377,10 @@ export class PersonalLock {
       const read = yield* bounded(Effect.orElseSucceed(this.refresh(sub, undefined, within), () => null));
       let found = verified(this.#pinned.get(sub)) ?? verified(this.#seen.get(sub));
       // (the lock joined is one the stations keep beside the one pinned: what this read heard of it)
-      if (found === null && by !== undefined) found = (this.elsewhere(sub, read ?? undefined) ?? []).map((c) => verified(c)).find((c) => c !== null) ?? null;
+      // (nothing pinned: every genesis this read heard, several of them where it asked them all, views/pair.ts `Trying`'s
+      // `unverified`)
+      const heard = this.root(sub) === null ? ((read ?? this.#lastRead.get(sub))?.elsewhere ?? []).filter((c) => !this.#isLeft(sub, c)) : (this.elsewhere(sub, read ?? undefined) ?? []);
+      if (found === null && by !== undefined) found = heard.map((c) => verified(c)).find((c) => c !== null) ?? null;
       if (found === null) {
         const said = (yield* bounded(Effect.orElseSucceed(env.cloud(sub, "GET", PATH, null), () => null))) as { entries?: unknown } | null | undefined;
         found = verified(Array.isArray(said?.entries) ? (said.entries as Entry[]) : undefined);
@@ -4338,7 +4375,7 @@ export class PersonalLock {
           if (err.code === "lock_exists") {
             return Effect.andThen(
               this.clearTofuWal(sub),
-              Effect.andThen(this.#surfaceCloudLock(sub), Effect.fail(this.#begunMeanwhile())),
+              Effect.flatMap(this.#surfaceCloudLock(sub), (e) => Effect.fail(e)),
             );
           }
           return Effect.fail(err);

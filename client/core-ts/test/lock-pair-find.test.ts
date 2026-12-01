@@ -931,7 +931,12 @@ for (const theirs of [true, false]) {
     await Effect.runPromise(personalBegin(w.core.inner, ["s1"]));
     await w.host.time.pass(1_000);
     assert.equal(typeof personalPairState(w.core.inner, "s1").unverifiedText, "string", "the names the stations' word alone");
+    // (whom it dials the stations' word alone: told only whom it asks for, its key with the confirmation)
+    const hello = w.hellos.at(-1) as Record<string, unknown>;
+    assert.deepEqual([hello.label, hello.sign_key, hello.boxCerts, hello.personal], ["", null, undefined, { subs: ["s1"], later: true }]);
+    gives.confirms.length = 0;
     const out = await typeCode(w, Effect.runPromise(personalProve(w.core.inner, SHOWN[PHONE_APP]!)));
+    assert.equal((gives.confirms[0] as { later?: { personal?: { key?: string } } }).later?.personal?.key, myKey);
     if (theirs) {
       assert.deepEqual(Object.keys(out), ["ok"], JSON.stringify(out));
       assert.equal(personal.root("s1"), entryHash(gives.chain[0]!));

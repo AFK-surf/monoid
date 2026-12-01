@@ -372,6 +372,17 @@ pub fn personal_lock_node(
           col.show(fn() { !(state() is ("code" | "wrong" | "checking")) && approvers().length() > 0 }, fn(room) {
             personal_approvers_node(room, approvers)
           })
+          // (their names the stations' word alone, before it asks and while it looks, as the code step says it)
+          col.show(
+            fn() {
+              !(state() is ("code" | "wrong" | "checking")) && approvers().length() > 0 && text(p(), "approversUnverifiedText") != ""
+            },
+            fn(u) {
+              @sf.words_node(u, fn() { text(p(), "approversUnverifiedText") }, fn() { personal_note_centred })
+              .words_centered(Is(true))
+              |> ignore
+            },
+          )
         })
         |> ignore
       }
