@@ -4,6 +4,10 @@
 import "base_codec"
 import "station_common"
 
+fn str_slice(s : String, start : Int, end : Int) -> String {
+  station_common::slice_bytes_str(s.to_bytes(), start, end)
+}
+
 struct VirtualClock { mut now_ms : Int64 }
 fn VirtualClock::new(start_ms : Int64 = 0.to_int64()) -> VirtualClock { VirtualClock::{ now_ms: start_ms } }
 fn VirtualClock::now(self : VirtualClock) -> Int64 { self.now_ms }

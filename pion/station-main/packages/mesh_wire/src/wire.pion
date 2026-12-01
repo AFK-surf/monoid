@@ -249,10 +249,6 @@ pub fn LineStreamReader::mark_eof(self : LineStreamReader) -> Unit {
   self.eof = true
 }
 
-pub fn LineStreamReader::take_carry(self : LineStreamReader) -> Bytes {
-  self.q.consume(self.q.total_len)
-}
-
 /// Attempt to read the next `\n`-delimited JSON line.
 /// Returns:
 /// - `Ok(Some(json))` when a complete line was parsed, leaving trailing bytes in the queue.

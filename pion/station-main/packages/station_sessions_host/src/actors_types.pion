@@ -5,7 +5,7 @@
 // true async 30s `/mcp` pre-commit deadline + `StateWriteBusy` timed retry + zero closure leaks,
 // structured `RpcError` registry (`cause.id` lossless recovery), full dispatch tables
 // (27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 27 `node.words`, 7 `tell`),
-// `changes` SSE bridge, `after`/`cancel`/`due` timer bridge (with shell clock + `next_timer_deadline_ms`),
+// `changes` SSE bridge, `after`/`cancel`/`due` timer bridge (with shell clock),
 // `db` epoch switch, `quiet` detection, and exact-once teardown-then-exit(70) fail-stop.
 
 import "base_codec"
@@ -276,31 +276,6 @@ pub struct AgentSessionHandle {
   pub call_method : (String, Array[base_codec::Json], (Result[base_codec::Json, RpcError]) -> Unit) -> Unit
 }
 
-/// Lightweight sync adapter for in-memory tests.
-pub fn AgentSessionHandle::from_sync(
-  busy : () -> Bool,
-  background : () -> Array[base_codec::Json],
-  mcp_url : () -> Option[String],
-  can_compact : () -> Bool,
-  dispose : () -> Result[Unit, RpcError],
-  call_method : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError],
-) -> AgentSessionHandle {
-  AgentSessionHandle::{
-    busy: busy,
-    background: background,
-    mcp_url: mcp_url,
-    can_compact: can_compact,
-    dispose: fn(reply : (Result[Unit, RpcError]) -> Unit) -> Unit { reply(dispose()) },
-    call_method: fn(
-      m : String,
-      args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(call_method(m, args))
-    },
-  }
-}
-
 /// Async dispatch ports for a Session Actor covering ALL 27 `store.*`, 20 `deps.*`, 24 `node.*`+`"t"`,
 /// 27 `node.words`, and 7 `tell` ops. Every RPC handler receives a once-only `reply` callback so
 /// async I/O (`node.open`, `pendingAndFormat`, `notice`, `withChoices`, `profileId`, etc.) never blocks.
@@ -348,53 +323,6 @@ pub fn ActorDispatchPorts::noop() -> ActorDispatchPorts {
       reply(Ok(base_codec::json_str(key)))
     },
     on_tell: fn(_op : String, _args : Array[base_codec::Json]) -> Unit { () },
-  }
-}
-
-/// Lightweight synchronous adapter for pure in-memory unit tests.
-pub fn ActorDispatchPorts::from_sync(
-  store_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError],
-  deps_call : (String, Array[base_codec::Json]) -> Option[Result[base_codec::Json, RpcError]],
-  node_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError],
-  words_call : (String, Array[base_codec::Json]) -> Result[base_codec::Json, RpcError],
-  on_tell : (String, Array[base_codec::Json]) -> Unit,
-) -> ActorDispatchPorts {
-  ActorDispatchPorts::{
-    store_call: fn(
-      op : String,
-      args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(store_call(op, args))
-    },
-    deps_call: fn(
-      op : String,
-      args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Bool {
-      match deps_call(op, args) {
-        Some(r) => {
-          reply(r)
-          true
-        }
-        None => false
-      }
-    },
-    node_call: fn(
-      op : String,
-      args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(node_call(op, args))
-    },
-    words_call: fn(
-      key : String,
-      args : Array[base_codec::Json],
-      reply : (Result[base_codec::Json, RpcError]) -> Unit,
-    ) -> Unit {
-      reply(words_call(key, args))
-    },
-    on_tell: on_tell,
   }
 }
 
