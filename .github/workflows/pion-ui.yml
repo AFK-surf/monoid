@@ -1167,10 +1167,12 @@ jobs:
       - name: Detect fast linker (lld/gold)
         run: |
           for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o /dev/null 2>/dev/null; then
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
               printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
               chmod +x "$RUNNER_TEMP/cc-fast"
               echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              echo "Using fast linker: $ld_name"
               break
             fi
           done
@@ -1180,6 +1182,9 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -euo pipefail
+          sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 15
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
@@ -1263,12 +1268,16 @@ jobs:
       - name: Build Linux sffilm executable & stillfail_host staticlib (Pion + C host codegen gate)
         run: |
           set -euo pipefail
-          "$PIONC" fetch pion/app >/dev/null
+          TF0="$(date +%s)"
+          timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
+          echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
           "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
+          TS1="$(date +%s)"
+          echo "Phase sffilm Linux build: $((TS1 - T0))s"
           "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
           T1="$(date +%s)"
-          echo "Phase sffilm + stillfail_host Linux build: $((T1 - T0))s"
+          echo "Phase stillfail_host staticlib build: $((T1 - TS1))s (total $((T1 - T0))s)"
           ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
           # Verify key zero-Hermes host + core_runtime symbols are compiled into libstillfail_host_linux.a
           nm -g --defined-only "$RUNNER_TEMP/libstillfail_host_linux.a" > "$RUNNER_TEMP/host_syms.txt"
