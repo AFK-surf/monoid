@@ -26,6 +26,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+  actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
   BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
@@ -539,6 +540,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write
     strategy:
       fail-fast: false
@@ -660,6 +662,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read
       id-token: write
     env:
       PARTS: ${{ needs.plan.outputs.missing_win_list }}
@@ -693,6 +696,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write
     env:
       PARTS: ${{ needs.plan.outputs.missing_harness_list }}
@@ -990,6 +994,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write # the release native-artifacts' assets, on main only
+      actions: read
       id-token: write # the branch job can stage its native archives in R2
     steps:
       - run: |

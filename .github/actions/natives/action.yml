@@ -17,7 +17,7 @@ inputs:
     required: false
     default: ''
   pattern:
-    description: Artifact name pattern for actions/download-artifact
+    description: Artifact name pattern for branch native receipt download
     required: false
     default: ''
 runs:
@@ -26,12 +26,80 @@ runs:
     - shell: bash
       run: echo "STILLFAIL_NATIVE_INBOX=$RUNNER_TEMP/natives" >> "$GITHUB_ENV"
     - if: github.ref != 'refs/heads/main'
-      uses: actions/download-artifact@v4
-      continue-on-error: true # none when the release had every part already
-      with:
-        pattern: ${{ inputs.pattern || format('natives*-{0}', github.sha) }}
-        merge-multiple: true
-        path: ${{ runner.temp }}/natives
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TARGETS: ${{ inputs.targets }}
+        HARNESS: ${{ inputs.harness }}
+        PATTERN: ${{ inputs.pattern }}
+      run: |
+        set -euo pipefail
+        patterns=()
+        if [ -n "${PATTERN:-}" ]; then
+          patterns=("$PATTERN")
+        else
+          use_all=
+          resolved=()
+          if [ -z "${TARGETS:-}" ]; then
+            use_all=1
+          else
+            IFS=',' read -ra raw_targets <<< "$TARGETS"
+            for raw in "${raw_targets[@]}"; do
+              item=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+              [ -n "$item" ] || continue
+              if [ "$item" = all ]; then
+                use_all=1
+                break
+              elif [ "$item" = host ]; then
+                resolved+=(wasm32)
+                case "${RUNNER_OS:-}:${RUNNER_ARCH:-}" in
+                  Linux:X64) resolved+=(linux-x64) ;;
+                  Linux:ARM64) resolved+=(linux-arm64) ;;
+                  macOS:*) resolved+=(darwin-arm64) ;;
+                  Windows:X64) resolved+=(win32-x64) ;;
+                  *) use_all=1; break ;;
+                esac
+              else
+                resolved+=("$item")
+              fi
+            done
+          fi
+          if [ -n "$use_all" ] || [ "${#resolved[@]}" -eq 0 ]; then
+            patterns=("natives*-$GITHUB_SHA")
+          else
+            patterns=("natives-$GITHUB_SHA")
+            for target in "${resolved[@]}"; do
+              case "$target" in
+                linux-x64)
+                  patterns+=("natives-linux-x64-$GITHUB_SHA" "natives-linux-x64-*-$GITHUB_SHA")
+                  if [ "${HARNESS:-false}" = true ]; then
+                    patterns+=("natives-harness-$GITHUB_SHA")
+                  fi
+                  ;;
+                linux-arm64)
+                  patterns+=("natives-linux-arm64-$GITHUB_SHA" "natives-linux-arm64-*-$GITHUB_SHA")
+                  ;;
+                win32-x64)
+                  patterns+=("natives-win32-x64-$GITHUB_SHA" "natives-win32-x64-*-$GITHUB_SHA" "natives-win-reader-$GITHUB_SHA")
+                  ;;
+                darwin-*|ios-*)
+                  patterns+=("natives-mac-$GITHUB_SHA" "natives-mac-*-$GITHUB_SHA")
+                  ;;
+                android-arm64)
+                  patterns+=("natives-android-arm64-$GITHUB_SHA" "natives-android-arm64-*-$GITHUB_SHA")
+                  ;;
+                wasm32)
+                  patterns+=("natives-wasm32-$GITHUB_SHA" "natives-wasm32-*-$GITHUB_SHA")
+                  ;;
+                *)
+                  patterns=("natives*-$GITHUB_SHA")
+                  break
+                  ;;
+              esac
+            done
+          fi
+        fi
+        bash scripts/download-artifact.sh --merge --allow-empty "$GITHUB_RUN_ID" "$RUNNER_TEMP/natives" "${patterns[@]}"
     - if: github.ref != 'refs/heads/main'
       shell: bash
       env:
