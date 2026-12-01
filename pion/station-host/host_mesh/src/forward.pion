@@ -26,26 +26,20 @@ pub struct DialRequest {
 }
 
 // Respond to a DialRequest under the shared slot lock. If the caller already cancelled
-// or timed out, closes any newly opened fd and closes `reply_fd` as the sole last owner.
+// or timed out (`s[0] != 0 || s[2] < 0`), closes any newly opened fd and never touches `reply_fd`.
 pub fn DialRequest::respond(self : DialRequest, w : World, res : Result[Int, (Int, String)]) -> Unit {
   let s = self.slot.lock()
   s[1] = 1
-  if s[0] != 0 {
+  if s[0] != 0 || s[2] < 0 {
     match res {
       Ok(fd) => if fd >= 0 { tcp_close(w, fd) }
       Err(_) => ()
-    }
-    if s[2] >= 0 {
-      tcp_close(w, s[2])
-      s[2] = -1
     }
     self.slot.unlock()
     return
   }
   let _ = self.reply.send(res)
-  if s[2] >= 0 {
-    mesh_wake_signal(s[2])
-  }
+  mesh_wake_signal(s[2])
   self.slot.unlock()
 }
 
@@ -55,9 +49,11 @@ pub struct PeerDialer {
   max_queue : Int
 }
 
-pub fn PeerDialer::new(req_ch : Channel[DialRequest], max_queue : Int) -> PeerDialer {
+// Internally allocates its bounded channel with the exact `max_queue` capacity so
+// enqueueing can never block past `max_queue`.
+pub fn PeerDialer::new(max_queue : Int) -> PeerDialer {
   let cap = if max_queue < 1 { 1 } else { max_queue }
-  PeerDialer::{ req_ch: req_ch, in_flight: AtomicInt::new(0), max_queue: cap }
+  PeerDialer::{ req_ch: Channel::new(cap), in_flight: AtomicInt::new(0), max_queue: cap }
 }
 
 // Dequeue the next pending DialRequest on the dialer actor side, releasing one queue slot.
@@ -71,6 +67,8 @@ pub fn PeerDialer::recv_request(self : PeerDialer) -> Option[DialRequest] {
   }
 }
 
+// Caller is always the sole closer of `reply_fd` under `slot.lock()`, preventing any
+// eventfd leak even if a dialer never responds.
 fn abandon_dial_slot(
   w : World,
   slot : Mutex[Array[Int]],
@@ -78,14 +76,14 @@ fn abandon_dial_slot(
 ) -> Unit {
   let s = slot.lock()
   s[0] = 1
+  if s[2] >= 0 {
+    tcp_close(w, s[2])
+    s[2] = -1
+  }
   if s[1] != 0 {
     match reply.recv() {
       Some(Ok(fd)) => if fd >= 0 { tcp_close(w, fd) }
       _ => ()
-    }
-    if s[2] >= 0 {
-      tcp_close(w, s[2])
-      s[2] = -1
     }
   }
   slot.unlock()

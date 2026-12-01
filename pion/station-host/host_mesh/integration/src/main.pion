@@ -5,6 +5,7 @@ import "host_runtime"
 extern "C" fn mesh_write_fin(fd : Int) -> Int
 extern "C" fn mesh_set_small_buf(fd : Int, bytes : Int) -> Int
 extern "C" fn mesh_symlink_test(target : Ptr, linkpath : Ptr) -> Int
+extern "C" fn mesh_open_fds() -> Int
 extern "C" fn getpid() -> Int
 
 fn hex64(ch : String) -> String {
@@ -247,8 +248,7 @@ fn test_peer_forward_dialer_and_receiver_rig(w : World) -> Unit {
     sb.write_string("0123456789abcdef")
   }
   let payload = sb.to_string()
-  let dial_ch : Channel[host_mesh::DialRequest] = Channel::new(8)
-  let dialer = host_mesh::PeerDialer::new(dial_ch, 8)
+  let dialer = host_mesh::PeerDialer::new(8)
   let fwd_port_ch : Channel[Int] = Channel::new(1)
   let remote_ok : Channel[Bool] = Channel::new(1)
 
@@ -401,8 +401,7 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
     body_sb.write_string("LARGE_STREAM_OK!")
   }
   let big_body = body_sb.to_string()
-  let dial_ch : Channel[host_mesh::DialRequest] = Channel::new(8)
-  let dialer = host_mesh::PeerDialer::new(dial_ch, 8)
+  let dialer = host_mesh::PeerDialer::new(8)
   let remote_ok : Channel[Bool] = Channel::new(1)
 
   scope(w, fn(s : Scope) -> Unit {
@@ -460,11 +459,27 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
     debug_assert(read_all(w, c_bad_host, 512).starts_with("HTTP/1.1 403"), "bad Host 403")
     tcp_close(w, c_bad_host)
 
-    // 2) Hung PeerDialer: receives DialRequest and never replies -> CancelToken exits immediately!
-    let hung_ch : Channel[host_mesh::DialRequest] = Channel::new(4)
-    let hung_dialer = host_mesh::PeerDialer::new(hung_ch, 4)
+    // 2) Hung PeerDialer: receives DialRequest and NEVER responds -> CancelToken exits immediately
+    //    AND open fd count returns to exact baseline (zero leaked eventfd!).
+    let hung_dialer = host_mesh::PeerDialer::new(4)
     let hung_port_ch : Channel[Int] = Channel::new(1)
     let dial_seen : Channel[Bool] = Channel::new(1)
+    let fds_before = mesh_open_fds()
+    let never_tok = host_runtime::CancelToken::new()
+    let never_done : Channel[Bool] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let r = hung_dialer.dial_cancellable(w, never_tok, "ws-main", hex64("1"), 8080, 15000)
+      let _ = never_done.send(r.is_err())
+    })
+    while hung_dialer.in_flight_count() < 1 {}
+    host_runtime::cancel(never_tok)
+    debug_assert(never_done.recv() == Some(true), "never-responded dial cancelled immediately")
+    let fds_after = mesh_open_fds()
+    debug_assert(fds_after == fds_before, "zero eventfd leak on never-responded cancel")
+    // Drain the abandoned request without responding.
+    let _ = hung_dialer.recv_request()
+
+    // Also verify proxy cancellation + late respond under single-mutex ownership.
     spawn(s, fn() -> Unit {
       let _ = host_mesh::serve_peer_proxy(w, mesh, hung_dialer, hang_tok, Some("ws-main"), 15000, 15000, hung_port_ch)
     })
@@ -472,7 +487,6 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
       match hung_dialer.recv_request() {
         Some(req) => {
           let _ = dial_seen.send(true)
-          // Respond AFTER cancel to exercise single-ownership close under concurrent cancel+respond.
           req.respond(w, Err((502, "late reply")))
         }
         None => ()
@@ -488,8 +502,7 @@ fn test_peer_http_proxy_and_cancel_guarantees(w : World) -> Unit {
     hung_dialer.close()
 
     // 3) Bounded queue backpressure (max_queue=1): full queue immediately returns 503 without blocking!
-    let full_ch : Channel[host_mesh::DialRequest] = Channel::new(1)
-    let full_dialer = host_mesh::PeerDialer::new(full_ch, 1)
+    let full_dialer = host_mesh::PeerDialer::new(1)
     let q_tok1 = host_runtime::CancelToken::new()
     let q_tok2 = host_runtime::CancelToken::new()
     let q_done : Channel[Bool] = Channel::new(1)

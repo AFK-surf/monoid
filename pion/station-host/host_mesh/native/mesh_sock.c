@@ -1,5 +1,6 @@
 // Linux socket, eventfd wake, and no-symlink streaming file helpers for host_mesh.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -159,4 +160,17 @@ int mesh_unlink_rel_nofollow(const char *base_dir, const char *rel) {
 
 int mesh_symlink_test(const char *target, const char *linkpath) {
   return symlink(target, linkpath) == 0 ? 0 : -1;
+}
+
+int mesh_open_fds(void) {
+  DIR *d = opendir("/proc/self/fd");
+  if (!d) return -1;
+  int count = 0;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] != '.') count++;
+  }
+  closedir(d);
+  // Subtract 1 for the DIR fd opened by opendir itself.
+  return count > 0 ? count - 1 : 0;
 }
