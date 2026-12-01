@@ -1,7 +1,7 @@
 // What each station last said of a person's own lock (views/lock.ts `personalStations` `words`, which decides
 // `replaced` in personal-lock.ts `#seenBeside`) is its latest word by when it was asked: an answer to a read begun
-// before another of the same station's, landing after it, never overwrites the newer one, nor does a refusal of a
-// request begun before it.
+// before another of the same station's, landing after it, never overwrites the newer one. A refusal is its word as it
+// lands, and a station of two workspaces says one word, its latest at either address.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Deferred, Effect } from "effect";
@@ -42,8 +42,8 @@ function pinned(host: FakeHost): void {
   host.secure.set("personal-signer", { value: seedOf(MINE), user: true });
 }
 
-/// The person's stations st and st2, both seen lately: each read of the person's own lock answered by `answer` (by the
-/// station and how many reads of it came before), each brought chain taken.
+/// The person's stations st (of ws) and st2 (of ws and w2), seen lately: each read of the person's own lock answered by
+/// `answer` (by the station and how many reads of it at that address came before), each brought chain taken.
 function stationsOf(core: Core, answer: (id: string, nth: number) => Effect.Effect<Entry[][], CoreError>): void {
   const inner = core.inner;
   inner.mesh = () => withoutMesh(ME);
@@ -53,8 +53,8 @@ function stationsOf(core: Core, answer: (id: string, nth: number) => Effect.Effe
     const id = addr.toString().split("/")[1]!;
     if (path === "/lock/person") {
       if (method !== "GET") return Effect.succeed({ genesis: null, length: (body as { chain?: Entry[] }).chain?.length ?? 0 });
-      const nth = reads.get(id) ?? 0;
-      reads.set(id, nth + 1);
+      const nth = reads.get(addr.toString()) ?? 0;
+      reads.set(addr.toString(), nth + 1);
       return Effect.map(answer(id, nth), (chains) => ({ chains: chains.map((c) => ({ genesis: null, entries: c })) }));
     }
     return (original as (...x: unknown[]) => unknown)(addr, method, path, body, ...rest);
@@ -65,6 +65,7 @@ test("a station's older answer landing after its newer one leaves the newer its 
   const s = await started(base(), 0, undefined, (x) => {
     const at = Math.floor(x.host.nowMs() / 1000);
     x.cloud.also = { name: "Acme", stations: [{ id: "st", name: "studio", online: true, last_seen: at }, { id: "st2", name: "lab", online: true, last_seen: at }] };
+    x.cloud.more = [{ id: "w2", name: "Beta", stations: [{ id: "st2", name: "lab", online: true, last_seen: at }] }];
     pinned(x.host);
   });
   try {
@@ -93,13 +94,14 @@ test("a station's older answer landing after its newer one leaves the newer its 
     inner.runner.fork(Effect.ensuring(Effect.ignore(personal.refresh(SUB, "ws/st")), Effect.sync(() => void (done = true))));
     await s.host.time.passUntil(5_000, () => done);
     assert.equal(personal.standing(SUB), "member", "st2's latest word keeps the pinned lock");
-    // A refusal of a request begun before that read, telling C, lands now: not st2's word either.
-    // (numbers as `lockAsked` gives them as a request begins: 1, before any read here; one past any, after them all)
-    hooks.lockRefused?.(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] }, 1);
-    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(B[0]!)], "an older refusal puts nothing");
-    // One begun after it is: st2 now keeps only C (reset), as does st.
-    hooks.lockRefused?.(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] }, Number.MAX_SAFE_INTEGER);
-    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!)], "a newer refusal is st2's word");
+    // A refusal landing now, telling C: st2's word as of now (it refuses as its link opens), newer than every read.
+    hooks.lockRefused!(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] });
+    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!)], "a refusal landing now is st2's word");
+    // st2 is of two workspaces: its word is the latest at either address, not both together.
+    hooks.lockRefused!(inner, "w2", "st2", null, { person: [{ genesis: null, entries: B }] });
+    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(B[0]!)], "the latest, at w2: B alone");
+    hooks.lockRefused!(inner, "ws", "st2", null, { person: [{ genesis: null, entries: C }] });
+    assert.deepEqual(roots(stations.words!(SUB).said.get("st2")), [entryHash(C[0]!)], "the latest, at ws: C alone");
   } finally {
     s.core.close();
   }
