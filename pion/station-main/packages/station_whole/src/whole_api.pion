@@ -832,14 +832,32 @@ pub fn PeerAuthPolicy::set_home_workspace(self : PeerAuthPolicy, ws : String) ->
   self.add_workspace(ws)
 }
 
-fn ws_allowed(allowed : Array[String], ws : String) -> Bool { ws.length() > 0 && allowed.contains(ws) }
+fn ws_allowed(allowed : Array[String], ws : String) -> Bool {
+  ws.length() > 0 && allowed.contains(ws)
+}
 
+/// Strip optional `/admin/api` or `/api` prefix so `/admin/api/status`, `/admin/api/chats`,
+/// `/admin/api/threads/:id/entries`, `/admin/api/changed/*`, `/admin/api/drive/*`, `/api/*`
+/// route identically to their unprefixed forms (aligned with `station_api::normalize_api_path`).
 pub fn normalize_api_path(raw_path : String) -> String {
-  if raw_path == "/admin/api" || raw_path == "/api" { return "/" }
-  if raw_path.starts_with("/admin/api/") { return raw_path.slice(10, raw_path.length()) }
-  if raw_path.starts_with("/admin/api?") { return "/" + raw_path.slice(10, raw_path.length()) }
-  if raw_path.starts_with("/api/") { return raw_path.slice(4, raw_path.length()) }
-  if raw_path.starts_with("/api?") { return "/" + raw_path.slice(4, raw_path.length()) }
+  if raw_path == "/admin/api" {
+    return "/"
+  }
+  if raw_path.starts_with("/admin/api/") {
+    return raw_path.slice(10, raw_path.length())
+  }
+  if raw_path.starts_with("/admin/api?") {
+    return "/" + raw_path.slice(10, raw_path.length())
+  }
+  if raw_path == "/api" {
+    return "/"
+  }
+  if raw_path.starts_with("/api/") {
+    return raw_path.slice(4, raw_path.length())
+  }
+  if raw_path.starts_with("/api?") {
+    return "/" + raw_path.slice(4, raw_path.length())
+  }
   raw_path
 }
 
@@ -962,20 +980,46 @@ fn json_str_arr_has(arr : Array[base_codec::Json], target : String) -> Bool {
 /// - Borrowed profiles (`share.borrowed === true` with `share.workspaces` array) are allowed ONLY in `share.workspaces`.
 /// - All other profiles are allowed in EVERY workspace by default, except those explicitly listed in `withheld`.
 fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws : Option[String]) -> Bool {
-  let eff_ws = match ws { Some(w) if w.length() > 0 => Some(w), _ => home_ws }
-  match base_codec::json_get(prof, "share") {
-    Some(share) if station_common::json_bool_field(share, "borrowed") == Some(true) => match (base_codec::json_get(share, "workspaces"), eff_ws) {
-      (Some(base_codec::Json::Arr(only)), Some(at)) if !json_str_arr_has(only, at) => return false
-      _ => ()
-    }
-    _ => ()
+  let eff_ws : Option[String] = match ws {
+    Some(w) => if w.length() > 0 { Some(w) } else { home_ws }
+    None => home_ws
   }
-  match (ws, home_ws) {
-    (Some(w), Some(h)) if w.length() > 0 && w != h => match base_codec::json_get(prof, "withheld") {
-      Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w)
-      _ => true
+  match base_codec::json_get(prof, "share") {
+    Some(share) => {
+      let is_borrowed = match station_common::json_bool_field(share, "borrowed") {
+        Some(true) => true
+        _ => false
+      }
+      if is_borrowed {
+        match base_codec::json_get(share, "workspaces") {
+          Some(base_codec::Json::Arr(only)) => {
+            match eff_ws {
+              Some(at) => if !json_str_arr_has(only, at) { return false }
+              None => ()
+            }
+          }
+          _ => ()
+        }
+      }
     }
-    _ => true
+    None => ()
+  }
+  let ws_str = match ws {
+    Some(w) => if w.length() > 0 { Some(w) } else { None }
+    None => None
+  }
+  match (ws_str, home_ws) {
+    (None, _) => true
+    (_, None) => true
+    (Some(w), Some(h)) => {
+      if w == h {
+        return true
+      }
+      match base_codec::json_get(prof, "withheld") {
+        Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w)
+        _ => true
+      }
+    }
   }
 }
 
@@ -2069,7 +2113,7 @@ pub fn WholeApi::new(
           match base_codec::json_get(j, "thread") {
             Some(base_codec::Json::Num(tid_n, _)) => match (runtime_port.readops.read_thread)(req, tid_n.to_int64().to_string()) {
               Ok(tv) => return Ok(base_codec::json_obj([("key", base_codec::json_str(skey)), ("thread", tv)]))
-              Err(_) => ()
+              Err(e) => return Err(e)
             }
             _ => ()
           }
@@ -2085,26 +2129,10 @@ pub fn WholeApi::new(
             Ok(s) => s
             Err(e) => return Err(api_unavail(e))
           }
-          let srow = match st.get_session(skey) {
-            Ok(Some(r)) => r
-            Ok(None) => return Err(api_not_found("unknown session " + skey))
-            Err(e) => return Err(api_internal(e.message))
+          match ensure_conversation_chat_thread(st, skey, req.viewer, station_common::json_str_field(body, "title"), now_ms) {
+            Ok(tid) => return (runtime_port.readops.read_thread)(req, tid.to_string())
+            Err(e) => return Err(e)
           }
-          if !station_api::sees_workspace(req.viewer, srow.ws) {
-            return Err(api_not_found("unknown session " + skey))
-          }
-          let tid_opt = match st.db.first("SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND home = ?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(skey)]) {
-            Ok(Some(r)) => match r.get("id") { Some(base_codec::Json::Num(n, _)) => Some(n.to_int64()), _ => None }
-            _ => None
-          }
-          let tid = match tid_opt {
-            Some(id) => id
-            None => match st.db.first("SELECT thread AS id FROM thread_sessions WHERE session = ?1 AND left_at IS NULL ORDER BY rowid ASC LIMIT 1", [base_codec::json_str(skey)]) {
-              Ok(Some(r)) => match r.get("id") { Some(base_codec::Json::Num(n, _)) => n.to_int64(), _ => return Err(api_not_found("no thread for session " + skey)) }
-              _ => return Err(api_not_found("no thread for session " + skey))
-            }
-          }
-          return (runtime_port.readops.read_thread)(req, tid.to_string())
         }
         _ => ()
       }

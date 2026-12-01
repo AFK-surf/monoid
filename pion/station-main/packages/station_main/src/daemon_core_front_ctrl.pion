@@ -2,6 +2,7 @@
 // connections, streams, outbound dials and front-side `PEER_HTTP_ALPN` traffic.
 
 import "base_codec"
+import "station_common"
 import "builders_core"
 import "front_wire"
 import "host_shim"
@@ -73,26 +74,14 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                 }
                 let _ = self.front_send_ask(front_wire::accept_ask(), "accept", 0L)
               } else if k == "accept" {
-                let is_end = match base_codec::json_get(ok_val, "en" + "d") {
-                  Some(base_codec::Json::Bool(true)) => true
-                  _ => false
-                }
+                let is_end = station_common::json_bool_field(ok_val, "en" + "d").unwrap_or(false)
                 if !is_end {
                   if !self.stopping {
                     let _ = self.front_send_ask(front_wire::accept_ask(), "accept", 0L)
                   }
-                  let fconn = match base_codec::json_get(ok_val, "conn") {
-                    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                    _ => -1L
-                  }
-                  let remote_id = match base_codec::json_get(ok_val, "remote") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
-                  let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
-                    Some(base_codec::Json::Str(s)) => s
-                    _ => ""
-                  }
+                  let fconn = station_common::json_int64_field(ok_val, "conn").unwrap_or(-1L)
+                  let remote_id = station_common::json_str_field(ok_val, "remote").unwrap_or("")
+                  let alpn_hex = station_common::json_str_field(ok_val, "alpn").unwrap_or("")
                   let alpn = match base_codec::hex_decode(alpn_hex) {
                     Some(b) => bytes_to_str_local(b, b.length())
                     None => alpn_hex
@@ -307,14 +296,8 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                 let _ = peer_out_pool.evict_conn_by_id(oid)
               } else if k == "out_connect" && oid > 0L {
                 let dial_id = oid
-                let fconn = match base_codec::json_get(ok_val, "conn") {
-                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                  _ => -1L
-                }
-                let alpn_hex = match base_codec::json_get(ok_val, "alpn") {
-                  Some(base_codec::Json::Str(s)) => s
-                  _ => ""
-                }
+                let fconn = station_common::json_int64_field(ok_val, "conn").unwrap_or(-1L)
+                let alpn_hex = station_common::json_str_field(ok_val, "alpn").unwrap_or("")
                 let alpn = decode_alpn_hex(alpn_hex, station_mesh::PEER_ALPN)
                 if fconn >= 0L {
                   match peer_out_pool.on_dial_succeeded(
@@ -393,10 +376,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                       base_codec::Json::Num(n, _) => n.to_int64()
                       _ => match base_codec::json_get(ok_val, "stream") {
                         Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                        _ => match base_codec::json_get(ok_val, "id") {
-                          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                          _ => -1L
-                        }
+                        _ => station_common::json_int64_field(ok_val, "id").unwrap_or(-1L)
                       }
                     }
                     if fsid >= 0L {
@@ -424,10 +404,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                   None => ()
                 }
               } else if k == "v2b_connect" && oid > 0L {
-                let fconn = match base_codec::json_get(ok_val, "conn") {
-                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                  _ => -1L
-                }
+                let fconn = station_common::json_int64_field(ok_val, "conn").unwrap_or(-1L)
                 match v2_bytes_uploads.get(oid) {
                   Some(u) => {
                     if fconn >= 0L {
@@ -450,10 +427,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
               } else if k == "v2b_open" && oid > 0L {
                 let fsid = match ok_val {
                   base_codec::Json::Num(n, _) => n.to_int64()
-                  _ => match base_codec::json_get(ok_val, "stream") {
-                    Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                    _ => -1L
-                  }
+                  _ => station_common::json_int64_field(ok_val, "stream").unwrap_or(-1L)
                 }
                 match v2_bytes_uploads.get(oid) {
                   Some(u) => {
@@ -475,10 +449,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                   None => ()
                 }
               } else if k == "rescue_connect" && oid > 0L {
-                let fconn = match base_codec::json_get(ok_val, "conn") {
-                  Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                  _ => -1L
-                }
+                let fconn = station_common::json_int64_field(ok_val, "conn").unwrap_or(-1L)
                 match rescue_dials.get(oid) {
                   Some(rd) => {
                     rd.front_connect_req_id = 0L
@@ -520,10 +491,7 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                   base_codec::Json::Num(n, _) => n.to_int64()
                   _ => match base_codec::json_get(ok_val, "stream") {
                     Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                    _ => match base_codec::json_get(ok_val, "id") {
-                      Some(base_codec::Json::Num(n, _)) => n.to_int64()
-                      _ => -1L
-                    }
+                    _ => station_common::json_int64_field(ok_val, "id").unwrap_or(-1L)
                   }
                 }
                 match rescue_dials.get(oid) {

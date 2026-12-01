@@ -2,6 +2,7 @@
 // (`whole_daemon.pion`).
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "sql_db"
 import "station_cloud"
@@ -16,26 +17,11 @@ pub fn parse_network_interfaces_for_mesh(raw_json : String) -> Array[station_mes
     base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
       for i in 0..<items.length() {
         let it = items[i]
-        let name = match base_codec::json_get(it, "name") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let family = match base_codec::json_get(it, "family") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let address = match base_codec::json_get(it, "address") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let netmask = match base_codec::json_get(it, "netmask") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let internal = match base_codec::json_get(it, "internal") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let name = station_common::json_str_field(it, "name").unwrap_or("")
+        let family = station_common::json_str_field(it, "family").unwrap_or("")
+        let address = station_common::json_str_field(it, "address").unwrap_or("")
+        let netmask = station_common::json_str_field(it, "netmask").unwrap_or("")
+        let internal = station_common::json_bool_field(it, "internal").unwrap_or(false)
         if name.length() > 0 && address.length() > 0 {
           out.push(station_mesh::NetIfaceAddr::{
             name: name,

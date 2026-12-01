@@ -1233,6 +1233,7 @@ fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String,
         }
         if pi_bool(args, "cancel") {
           let _ = st.logins.cancel_login(login_id, None, now_ms)
+          flush_ended_logins(ctx, st)
         } else {
           match base_codec::json_get(args, "paste") {
             Some(base_codec::Json::Bool(on)) => {
@@ -1269,6 +1270,7 @@ fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String,
             }
           }
         }
+        st.logins.sync_opened(login_id)
         match st.logins.manager.get(login_id) {
           Some(view) => {
             let link = match ctx.cloud.state {

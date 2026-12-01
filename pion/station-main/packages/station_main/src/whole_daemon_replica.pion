@@ -1031,10 +1031,7 @@ pub fn ReplicaBulkWorker::run_with(
     Some(base_codec::Json::Str(s)) => s
     _ => return station_pool::Done::failed(job.id, "missing targetKey in replica plan args")
   }
-  let include_transcripts = match base_codec::json_get(req_j, "includeTranscripts") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => true
-  }
+  let include_transcripts = station_common::json_bool_field(req_j, "includeTranscripts").unwrap_or(true)
   let head = match base_codec::json_get(req_j, "head") {
     Some(hj) => match station_replica::as_head(hj) {
       Some(h) => h
@@ -1042,10 +1039,7 @@ pub fn ReplicaBulkWorker::run_with(
     }
     None => return station_pool::Done::failed(job.id, "missing head in replica plan args")
   }
-  let uploaded_reset = match base_codec::json_get(req_j, "uploadedReset") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let uploaded_reset = station_common::json_bool_field(req_j, "uploadedReset").unwrap_or(false)
   let full_k = ws + "\u{0000}" + target_key
   let uploaded = match self.target_uploaded.get(full_k) {
     Some(m) => {
@@ -2378,10 +2372,7 @@ pub fn replica_daemon_on_stream_start(
   sid : Int64,
   auth : PeerAuthInfo,
 ) -> Option[StreamStartAction] {
-  let method = match base_codec::json_get(auth.env.request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(auth.env.request, "method").unwrap_or("")
   if method != "replica.put" && method != "retire.put" {
     return None
   }
@@ -3961,10 +3952,7 @@ pub fn replica_daemon_handle_sys_event(
           }
           match base_codec::json_parse(line) {
             base_codec::JsonParseResult::Ok(j) => {
-              let resp_id = match base_codec::json_get(j, "id") {
-                Some(base_codec::Json::Num(n, _)) => n.to_int()
-                _ => 0
-              }
+              let resp_id = station_common::json_int_field(j, "id").unwrap_or(0)
               if resp_id != 0 && resp_id == st.replica_runner.sources_in_flight_id {
                 let found : Map[String, String] = Map::new()
                 match base_codec::json_get(j, "answer") {
@@ -3988,10 +3976,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                   _ => match base_codec::json_get(j, "answer") {
                     Some(ans) => {
-                      let more = match base_codec::json_get(ans, "more") {
-                        Some(base_codec::Json::Bool(true)) => true
-                        _ => false
-                      }
+                      let more = station_common::json_bool_field(ans, "more").unwrap_or(false)
                       let parsed_heads : Array[station_replica::Head] = []
                       match base_codec::json_get(ans, "heads") {
                         Some(base_codec::Json::Obj(hfields)) => {
@@ -4079,10 +4064,7 @@ pub fn replica_daemon_handle_sys_event(
                   }
                 }
                 None => {
-                  let emsg = match base_codec::json_get(j, "error") {
-                    Some(base_codec::Json::Str(e)) => e
-                    _ => "chat read failed"
-                  }
+                  let emsg = station_common::json_str_field(j, "error").unwrap_or("chat read failed")
                   let err_b = station_mesh::encode_peer_answer_err(emsg, job.v2_bytes)
                   ctx.reply_peer_rpc(job.sid, err_b, None, job.v2_bytes, job.is_front)
                 }
@@ -4131,10 +4113,7 @@ pub fn replica_daemon_handle_role_done(
       return true
     }
     let sock_id = match base_codec::json_parse(d.json) {
-      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => 0L
-      }
+      base_codec::JsonParseResult::Ok(j) => station_common::json_int64_field(j, "id").unwrap_or(0L)
       _ => 0L
     }
     if sock_id <= 0L {
@@ -4192,10 +4171,7 @@ pub fn replica_daemon_handle_role_done(
       None => {
         let end_key = "en" + "d"
         let is_end = match base_codec::json_parse(d.json) {
-          base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, end_key) {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
+          base_codec::JsonParseResult::Ok(j) => station_common::json_bool_field(j, end_key).unwrap_or(false)
           _ => false
         }
         if is_end || chunk.length() == 0 || job.resp_buf.length() >= 8192 {
@@ -4271,10 +4247,7 @@ pub fn replica_daemon_record_sse_event(
   } else if ev == "thread" || ev == "message" || ev == "edit" {
     let tid_opt = match base_codec::json_get(data, "thread") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-      _ => match base_codec::json_get(data, "id") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
+      _ => station_common::json_int_field(data, "id")
     }
     match tid_opt {
       Some(tid) if tid > 0 => runner.record_thread(tid, now_ms)
@@ -4283,10 +4256,7 @@ pub fn replica_daemon_record_sse_event(
   } else if ev == "threadRemoved" {
     let tid_opt = match base_codec::json_get(data, "thread") {
       Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-      _ => match base_codec::json_get(data, "id") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
+      _ => station_common::json_int_field(data, "id")
     }
     match tid_opt {
       Some(tid) if tid > 0 => runner.record_thread_removed(tid, ws_opt, now_ms)
@@ -4297,10 +4267,7 @@ pub fn replica_daemon_record_sse_event(
       Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
       _ => None
     }
-    let tid_opt = match base_codec::json_get(data, "thread") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
-    }
+    let tid_opt = station_common::json_int64_field(data, "thread")
     let table = if ev == "read" {
       "reads"
     } else if ev == "hidden" {
@@ -4340,14 +4307,8 @@ pub fn replica_daemon_record_sse_event(
       Some(base_codec::Json::Str(v)) if v.length() > 0 => Some(v)
       _ => None
     }
-    let tid_opt = match base_codec::json_get(data, "thread") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
-    }
-    let n_opt = match base_codec::json_get(data, "n") {
-      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
-      _ => None
-    }
+    let tid_opt = station_common::json_int64_field(data, "thread")
+    let n_opt = station_common::json_int64_field(data, "n")
     match (viewer_opt, tid_opt, n_opt) {
       (Some(v), Some(tid), Some(n)) if tid > 0L && n >= 1L => runner.record_mark(
         "dismissed",

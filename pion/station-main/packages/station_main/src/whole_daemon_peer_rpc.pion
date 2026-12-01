@@ -1,6 +1,7 @@
 // `WholeDaemonRuntime` station-to-station peer RPCs and peer RPC streams (`whole_daemon_runtime.pion`).
 
 import "base_codec"
+import "station_common"
 import "host_shim"
 import "nodepath"
 import "station_cloud"
@@ -16,10 +17,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
   match self.state_opt {
     Some(st) => {
       let req = auth.env.request
-      let method = match base_codec::json_get(req, "method") {
-        Some(base_codec::Json::Str(m)) => m
-        _ => ""
-      }
+      let method = station_common::json_str_field(req, "method").unwrap_or("")
       let ws = auth.env.workspace
       let is_outside = match auth.route {
         station_mesh::PeerRouteTarget::BusOutside(_) => true
@@ -199,14 +197,8 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
       // Roster station HTTP-over-RPC: strictly read-only `AuthenticatedStation` (`role: "viewer"`).
       // NEVER trusts self-asserted email/role headers; write routes (e.g. `POST /sessions`) MUST return `403`.
       if method == "http" {
-        let http_method = match base_codec::json_get(req, "httpMethod") {
-          Some(base_codec::Json::Str(m)) => m
-          _ => "GET"
-        }
-        let path = match base_codec::json_get(req, "path") {
-          Some(base_codec::Json::Str(p)) => p
-          _ => "/status"
-        }
+        let http_method = station_common::json_str_field(req, "httpMethod").unwrap_or("GET")
+        let path = station_common::json_str_field(req, "path").unwrap_or("/status")
         let hdrs = parse_admin_headers(base_codec::json_get(req, "headers"))
         let body_bytes = match bin_opt {
           Some(b) => b
@@ -304,10 +296,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             return
           }
         }
-        let offset = match base_codec::json_get(req, "offset") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
+        let offset = station_common::json_int64_field(req, "offset").unwrap_or(0L)
         let length = match base_codec::json_get(req, "length") {
           Some(base_codec::Json::Num(n, _)) => n.to_int()
           _ => WHOLE_DRIVE_READ_CHUNK
@@ -525,22 +514,10 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             return
           }
         }
-        let tid = match base_codec::json_get(rf, "thread") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
-        let seq = match base_codec::json_get(rf, "seq") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
-        let fname = match base_codec::json_get(rf, "file") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let offset = match base_codec::json_get(rf, "offset") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
+        let tid = station_common::json_int64_field(rf, "thread").unwrap_or(0L)
+        let seq = station_common::json_int64_field(rf, "seq").unwrap_or(0L)
+        let fname = station_common::json_str_field(rf, "file").unwrap_or("")
+        let offset = station_common::json_int64_field(rf, "offset").unwrap_or(0L)
         match router_read_file_local(st.core, ws, tid, seq, fname, offset) {
           Ok(res_j) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes), None, v2_bytes, is_front)
           Err(msg) => ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(msg, v2_bytes), None, v2_bytes, is_front)
@@ -645,10 +622,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         return StreamStartAction::Reject("station handover in progress")
       }
       let req = auth.env.request
-      let method = match base_codec::json_get(req, "method") {
-        Some(base_codec::Json::Str(m)) => m
-        _ => ""
-      }
+      let method = station_common::json_str_field(req, "method").unwrap_or("")
       if method == "drive.upload" {
         let root = match resolve_drive_root_for_ws(
           st.core,
@@ -666,18 +640,12 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
           Some(base_codec::Json::Str(u)) => if u.length() > 0 { u } else { return StreamStartAction::Reject("id is required") }
           _ => return StreamStartAction::Reject("id is required")
         }
-        let offset = match base_codec::json_get(req, "offset") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => 0L
-        }
+        let offset = station_common::json_int64_field(req, "offset").unwrap_or(0L)
         let total = match base_codec::json_get(req, "total") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => return StreamStartAction::Reject("total is required")
         }
-        let replace = match base_codec::json_get(req, "replace") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let replace = station_common::json_bool_field(req, "replace").unwrap_or(false)
         st.drive_rpc_puts.set(
           sid,
           WholeDriveRpcPutState::{

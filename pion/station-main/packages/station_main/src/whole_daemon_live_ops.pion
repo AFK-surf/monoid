@@ -10,6 +10,7 @@
 //   honest 501 until their dedicated Wave 17E runtimes land.
 
 import "base_codec"
+import "station_common"
 import "builders_core"
 import "host_shim"
 import "http1"
@@ -153,17 +154,11 @@ pub fn live_version_newer(current : String, latest : String) -> Bool {
 }
 
 fn live_json_str_f(obj : base_codec::Json, key : String) -> Option[String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  station_common::json_str_field(obj, key)
 }
 
 fn live_json_bool_f(obj : base_codec::Json, key : String) -> Option[Bool] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Bool(b)) => Some(b)
-    _ => None
-  }
+  station_common::json_bool_field(obj, key)
 }
 
 fn live_concat_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
@@ -2932,10 +2927,7 @@ fn complete_async_admin_op(
         let prev_stands = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
           Some(prev) => {
             let is_ok = live_json_str_f(prev, "state") == Some("ok")
-            let prev_at = match base_codec::json_get(prev, "checkedAt") {
-              Some(base_codec::Json::Num(d, _)) => d.to_int64()
-              _ => 0L
-            }
+            let prev_at = station_common::json_int64_field(prev, "checkedAt").unwrap_or(0L)
             is_ok && prev_at > 0L && (now_w - prev_at) < station_whole::ACCOUNTS_QUOTA_STANDS_MS
           }
           None => false
@@ -3269,10 +3261,7 @@ fn complete_async_admin_op(
         let has_win = fn(sc : Option[String], mins : Option[Int]) -> Bool {
           for wi in 0..<windows.length() {
             let wsc = live_json_str_f(windows[wi], "scope")
-            let wmins = match base_codec::json_get(windows[wi], "minutes") {
-              Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-              _ => None
-            }
+            let wmins = station_common::json_int_field(windows[wi], "minutes")
             if wsc == sc && wmins == mins {
               return true
             }
@@ -3281,10 +3270,7 @@ fn complete_async_admin_op(
         }
         for ei in 0..<extra.length() {
           let sc = live_json_str_f(extra[ei], "scope")
-          let mins = match base_codec::json_get(extra[ei], "minutes") {
-            Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-            _ => None
-          }
+          let mins = station_common::json_int_field(extra[ei], "minutes")
           if sc == Some("gemini") && !has_win(sc, mins) {
             merged.push(extra[ei])
           }
@@ -3294,10 +3280,7 @@ fn complete_async_admin_op(
         }
         for ei in 0..<extra.length() {
           let sc = live_json_str_f(extra[ei], "scope")
-          let mins = match base_codec::json_get(extra[ei], "minutes") {
-            Some(base_codec::Json::Num(d, _)) => Some(d.to_int())
-            _ => None
-          }
+          let mins = station_common::json_int_field(extra[ei], "minutes")
           if sc != Some("gemini") && !has_win(sc, mins) {
             merged.push(extra[ei])
           }

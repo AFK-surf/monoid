@@ -8,6 +8,7 @@
 
 import "base64"
 import "base_codec"
+import "station_common"
 import "crypto"
 import "host_shim"
 import "station_cli"
@@ -36,17 +37,31 @@ fn dm_bytes_to_hex(b : Bytes) -> String {
 fn dm_json_str(j : base_codec::Json, key : String) -> String { station_common::json_str_field(j, key).unwrap_or("").trim() }
 fn dm_json_int(j : base_codec::Json, key : String) -> Option[Int] { station_common::json_int_field(j, key) }
 fn dm_json_i64(j : base_codec::Json, key : String) -> Option[Int64] { station_common::json_int64_field(j, key) }
+/// Strictly parse a non-negative integer JSON number (rejects floats, scientific notation, negatives, and > 2^53-1).
 pub fn dm_json_nonneg_i64(j : base_codec::Json, key : String) -> Option[Int64] {
   match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Num(d, raw)) if !raw.contains(".") && !raw.contains("e") && !raw.contains("E") && !raw.starts_with("-") && d >= 0.0 && d <= 9007199254740991.0 => {
+    Some(base_codec::Json::Num(d, raw)) => {
+      if raw.contains(".") || raw.contains("e") || raw.contains("E") || raw.starts_with("-") {
+        return None
+      }
+      if d < 0.0 || d > 9007199254740991.0 {
+        return None
+      }
       let n = d.to_int64()
-      if n >= 0L && n.to_double() == d { Some(n) } else { None }
+      if n < 0L || n.to_double() != d {
+        return None
+      }
+      Some(n)
     }
     _ => None
   }
 }
+
 fn dm_json_num(j : base_codec::Json, key : String) -> Option[Double] {
-  match base_codec::json_get(j, key) { Some(base_codec::Json::Num(d, _)) => Some(d), _ => None }
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => None
+  }
 }
 
 /// Extract JSON-RPC `"id"` from a raw HTTP `/mcp` body; returns `None` for notifications (no `"id"`).
@@ -729,14 +744,8 @@ fn dispatch_local_remote_task(
     let name = dm_json_str(args, "name")
     let dir_s = dm_json_str(args, "dir")
     let dir_opt = if dir_s.length() > 0 { Some(dir_s) } else { None }
-    let screen = match base_codec::json_get(args, "screen") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
-    let small = match base_codec::json_get(args, "small") {
-      Some(base_codec::Json::Bool(true)) => true
-      _ => false
-    }
+    let screen = station_common::json_bool_field(args, "screen").unwrap_or(false)
+    let small = station_common::json_bool_field(args, "small").unwrap_or(false)
     let back : Array[String] = []
     match base_codec::json_get(args, "back") {
       Some(base_codec::Json::Arr(xs)) => {
@@ -982,10 +991,7 @@ pub fn settle_session_close_reply(
 ) -> Bool {
   match res {
     Ok(v) => {
-      let closed_ok = match base_codec::json_get(v, "closed") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let closed_ok = station_common::json_bool_field(v, "closed").unwrap_or(false)
       if closed_ok {
         remote_outbox.mark_session_close_done(session, ws, peer_id)
         return true
@@ -1991,14 +1997,8 @@ fn pump_async_file_download_stream(
             }
             None => chunk_size
           }
-          let b64_opt = match base_codec::json_get(v, "data") {
-            Some(base_codec::Json::Str(s)) => Some(s)
-            _ => None
-          }
-          let is_eof = match base_codec::json_get(v, "eof") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
+          let b64_opt = station_common::json_str_field(v, "data")
+          let is_eof = station_common::json_bool_field(v, "eof").unwrap_or(false)
           let decoded = match b64_opt {
             None => {
               complete_deferred_mcp(

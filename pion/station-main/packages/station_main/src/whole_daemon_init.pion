@@ -68,7 +68,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     Err(e) => return Err("failed to open ReplicaOsRuntime: " + e)
   }
   let devices = station_whole::DevicesOsRuntime::new()
-  let logins = station_whole::LoginsOsRuntime::new(None)
+  let logins = station_whole::LoginsOsRuntime::new(None, data_dir=ctx.data)
   let hold_hub = station_browser::AgentHoldHubPort::{
     people_views: fn(_sid : String) -> Array[station_browser::ScreenWatcherView] { [] },
     has_taken_view: fn(_sid : String) -> Bool { false },

@@ -2,6 +2,7 @@
 // `MESH_TOK_*`, v2 bytes, rescue and presence WebSocket `ShellMux` completions.
 
 import "base_codec"
+import "station_common"
 import "builders_core"
 import "host_shim"
 import "mesh_door"
@@ -204,10 +205,7 @@ fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int
   let ctx = self.ctx()
   match builders_core::decode_shell_done(d) {
     Ok((Some(v), _)) => {
-      let is_end = match base_codec::json_get(v, "en" + "d") {
-        Some(base_codec::Json::Bool(true)) => true
-        _ => false
-      }
+      let is_end = station_common::json_bool_field(v, "en" + "d").unwrap_or(false)
       if is_end {
         return
       }
@@ -219,14 +217,8 @@ fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int
         }
         None => ()
       }
-      let cid = match base_codec::json_get(v, "id") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => -1L
-      }
-      let alpn_hex = match base_codec::json_get(v, "alpn") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let cid = station_common::json_int64_field(v, "id").unwrap_or(-1L)
+      let alpn_hex = station_common::json_str_field(v, "alpn").unwrap_or("")
       let alpn = match base_codec::hex_decode(alpn_hex) {
         Some(b) => bytes_to_str_local(b, b.length())
         None => alpn_hex
@@ -298,10 +290,7 @@ fn DaemonLoop::on_mesh_accept_bi_done(self : DaemonLoop, owner_id : Int, kind : 
     Some(conn) => {
       match builders_core::decode_shell_done(d) {
         Ok((Some(v), _)) => {
-          let is_end = match base_codec::json_get(v, "en" + "d") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
+          let is_end = station_common::json_bool_field(v, "en" + "d").unwrap_or(false)
           if is_end {
             if conn.alpn == station_mesh::ALPN {
               (hooks.on_admin_conn_close)(ctx, cid)
@@ -314,10 +303,7 @@ fn DaemonLoop::on_mesh_accept_bi_done(self : DaemonLoop, owner_id : Int, kind : 
           }
           let sid = match v {
             base_codec::Json::Num(n, _) => n.to_int64()
-            _ => match base_codec::json_get(v, "id") {
-              Some(base_codec::Json::Num(n, _)) => n.to_int64()
-              _ => -1L
-            }
+            _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
           }
           if sid >= 0L {
             if conn.alpn == station_mesh::PEER_HTTP_ALPN || conn.alpn == station_mesh::ALPN {
@@ -651,10 +637,7 @@ fn DaemonLoop::on_mesh_out_connect_done(self : DaemonLoop, owner_id : Int, kind 
     Ok((Some(v), _)) => {
       dial_ok_cid = match v {
         base_codec::Json::Num(n, _) => n.to_int64()
-        _ => match base_codec::json_get(v, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
+        _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
       }
     }
     _ => ()
@@ -733,10 +716,7 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
         Ok((Some(v), _)) => {
           let sid = match v {
             base_codec::Json::Num(n, _) => n.to_int64()
-            _ => match base_codec::json_get(v, "id") {
-              Some(base_codec::Json::Num(n, _)) => n.to_int64()
-              _ => -1L
-            }
+            _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
           }
           if sid >= 0L {
             if ob.cancelled {
@@ -790,10 +770,7 @@ fn DaemonLoop::on_mesh_out_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
         Ok((Some(v), _)) => {
           let sid = match v {
             base_codec::Json::Num(n, _) => n.to_int64()
-            _ => match base_codec::json_get(v, "id") {
-              Some(base_codec::Json::Num(n, _)) => n.to_int64()
-              _ => -1L
-            }
+            _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
           }
           if sid >= 0L {
             call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
@@ -966,10 +943,7 @@ fn DaemonLoop::on_v2_bytes_connect_done(self : DaemonLoop, owner_id : Int, kind 
     Ok((Some(v), _)) => {
       dial_cid = match v {
         base_codec::Json::Num(n, _) => n.to_int64()
-        _ => match base_codec::json_get(v, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
+        _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
       }
     }
     Err(e) => err_str = "v2 bytes connect failed: " + e.message
@@ -1000,10 +974,7 @@ fn DaemonLoop::on_v2_bytes_open_bi_done(self : DaemonLoop, owner_id : Int, kind 
     Ok((Some(v), _)) => {
       sid = match v {
         base_codec::Json::Num(n, _) => n.to_int64()
-        _ => match base_codec::json_get(v, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
+        _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
       }
     }
     Err(e) => err_str = "v2 bytes openBi failed: " + e.message
@@ -1096,10 +1067,7 @@ fn DaemonLoop::on_rescue_connect_done(self : DaemonLoop, owner_id : Int, kind : 
     Ok((Some(v), _)) => {
       dial_cid = match v {
         base_codec::Json::Num(n, _) => n.to_int64()
-        _ => match base_codec::json_get(v, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
+        _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
       }
     }
     Err(e) => err_str = "rescue connect failed: " + e.message
@@ -1154,10 +1122,7 @@ fn DaemonLoop::on_rescue_open_bi_done(self : DaemonLoop, owner_id : Int, kind : 
     Ok((Some(v), _)) => {
       sid = match v {
         base_codec::Json::Num(n, _) => n.to_int64()
-        _ => match base_codec::json_get(v, "id") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
+        _ => station_common::json_int64_field(v, "id").unwrap_or(-1L)
       }
     }
     Err(e) => err_str = "rescue openBi failed: " + e.message

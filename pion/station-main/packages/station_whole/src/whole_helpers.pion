@@ -137,3 +137,94 @@ fn new_message(
     at: at,
   }
 }
+
+/// 1:1 with Node `ensureConversationChat` (`station/src/sessions/lifecycle.ts:119`):
+/// look up the session's own still.fail chat by `home = COALESCE(conv, key)` (never
+/// falling back to arbitrary Slack/Feishu threads in `thread_sessions`), creating it if absent.
+pub fn ensure_conversation_chat_thread(
+  st : station_store::Store,
+  skey : String,
+  viewer : station_api::Viewer,
+  title_opt : Option[String],
+  now_ms : Int64,
+) -> Result[Int64, station_api::ApiError] {
+  let srow = match st.get_session(skey) {
+    Ok(Some(r)) => r
+    Ok(None) => return Err(api_not_found("unknown session " + skey))
+    Err(e) => return Err(api_internal(e.message))
+  }
+  if !station_api::sees_workspace(viewer, srow.ws) {
+    return Err(api_not_found("unknown session " + skey))
+  }
+  let anchor = match sql_db::conversation_of(st.db, skey) {
+    Ok(a) if a.length() > 0 => a
+    _ => skey
+  }
+  let existing = match st.db.first(
+    "SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND (home = ?1 OR home = ?2) ORDER BY id ASC LIMIT 1",
+    [base_codec::json_str(anchor), base_codec::json_str(skey)],
+  ) {
+    Ok(Some(r)) => match r.get("id") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+      _ => None
+    }
+    _ => None
+  }
+  match existing {
+    Some(id) => return Ok(id)
+    None => ()
+  }
+  let req_title = match title_opt {
+    Some(t) if t.trim().length() > 0 => Some(station_common::truncate_utf16(t.trim(), 80))
+    _ => match st.get_session(anchor) {
+      Ok(Some(ar)) => ar.title
+      _ => srow.title
+    }
+  }
+  let ts = station_store::format_message_ts(now_ms, 1L)
+  match st.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
+    match t.run(
+      "INSERT INTO threads (surface, channel, thread_ts, title, created_by, created_at, home) VALUES ('chat', 'CHAT', ?1, ?2, ?3, ?4, ?5)",
+      [base_codec::json_str(ts), jopt_str(req_title), base_codec::json_str(viewer.email), sql_db::int64_to_json(now_ms), base_codec::json_str(anchor)],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    let new_tid = match t.first("SELECT id FROM threads WHERE surface = 'chat' AND channel = 'CHAT' AND thread_ts = ?1 ORDER BY id DESC LIMIT 1", [base_codec::json_str(ts)]) {
+      Ok(Some(r)) => match r.get("id") {
+        Some(base_codec::Json::Num(n, _)) => n.to_int64()
+        _ => return Err(sql_db::sql_error(1, "missing thread id after insert"))
+      }
+      Ok(None) => return Err(sql_db::sql_error(1, "thread not found after insert"))
+      Err(e) => return Err(e)
+    }
+    let members : Array[String] = []
+    match t.all("SELECT key FROM sessions WHERE (key = ?1 OR conv = ?1) AND archived_at IS NULL ORDER BY created_at ASC", [base_codec::json_str(anchor)]) {
+      Ok(mrows) => {
+        for mi in 0..<mrows.length() {
+          match mrows[mi].get("key") {
+            Some(base_codec::Json::Str(mk)) if mk.length() > 0 => members.push(mk)
+            _ => ()
+          }
+        }
+      }
+      Err(e) => return Err(e)
+    }
+    if members.length() == 0 {
+      members.push(skey)
+    }
+    for mi in 0..<members.length() {
+      match t.run(
+        "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (?1, ?2, 'chat', ?3) ON CONFLICT (thread, session) DO UPDATE SET left_at = NULL",
+        [sql_db::int64_to_json(new_tid), base_codec::json_str(members[mi]), sql_db::int64_to_json(now_ms)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    Ok(new_tid)
+  }) {
+    Ok(new_tid) => Ok(new_tid)
+    Err(e) => Err(api_internal(e.message))
+  }
+}

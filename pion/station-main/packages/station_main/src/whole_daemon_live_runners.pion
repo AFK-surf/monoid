@@ -1,6 +1,7 @@
 // Live runner discovery and probing for handover adoption in `run_whole_daemon` (`whole_daemon.pion`).
 
 import "base_codec"
+import "station_common"
 import "nodepath"
 import "station_drivers"
 import "station_ops"
@@ -112,10 +113,7 @@ pub fn probe_runner_metadata_file_with(
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => match base_codec::json_get(j, "runnerPid") {
       Some(base_codec::Json::Num(n, _)) => n.to_int()
-      _ => match base_codec::json_get(j, "runner_pid") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int()
-        _ => 0
-      }
+      _ => station_common::json_int_field(j, "runner_pid").unwrap_or(0)
     }
   }
   if rpid <= 1 {
@@ -143,10 +141,7 @@ pub fn probe_runner_metadata_file_with(
       _ => return RunnerFileProbe::Uncertain("missing or invalid startedAt in " + fpath, None)
     }
   }
-  let program = match base_codec::json_get(j, "program") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let program = station_common::json_str_field(j, "program").unwrap_or("")
   let args : Array[String] = []
   match base_codec::json_get(j, "args") {
     Some(base_codec::Json::Arr(arr)) => {
@@ -159,18 +154,9 @@ pub fn probe_runner_metadata_file_with(
     }
     _ => ()
   }
-  let socket = match base_codec::json_get(j, "socket") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let keeps = match base_codec::json_get(j, "keeps") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let pty = match base_codec::json_get(j, "pty") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  let socket = station_common::json_str_field(j, "socket").unwrap_or("")
+  let keeps = station_common::json_bool_field(j, "keeps").unwrap_or(false)
+  let pty = station_common::json_bool_field(j, "pty").unwrap_or(false)
   let cwd_opt = match base_codec::json_get(j, "cwd") {
     Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
     _ => if pid > 1 && pid != rpid {
