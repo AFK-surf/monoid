@@ -796,6 +796,30 @@ test "told again after 这不是我的 (a station saying a new genesis each time
 }
 
 ///|
+/// Told again after 这不是我的 (settings-vault-own-told-again), at Small and Large: the note under it on the card it is
+/// of, above its buttons, and 开启's card a card's gap below that card, never set against the note; nothing the audit
+/// finds but the `apart` faults main has of edge_node.mbt:37.
+test "told again after 这不是我的: the note on its own card, 开启's card a card's gap under it" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = size
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-own-told-again", h~)
+    t.run_for(@ui.move_most_ms)
+    t.click(Button, label="这不是我的")
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w}x\{h}"
+    let line = fn(prefix : String) { t.words().filter(fn(x) { x.0.has_prefix(prefix) }).get(0).unwrap() }
+    let note = line("如果选错了")
+    let off = line("密钥库未开启")
+    let (_, by, _, bh) = t.query(Button, label="这不是我的").unwrap().rect
+    assert_true(note.2 + note.4 <= by, msg="\{at}: the note above its card's buttons, \{note.2 + note.4} over \{by}")
+    let gap = off.2 - (by + bh)
+    assert_true(gap >= 32.0, msg="\{at}: 开启's card a card's gap below the told card's foot, \{gap}")
+    let faults = t.audit().filter(fn(f) { !f.contains("edge_node.mbt:37") })
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+  }
+}
+
+///|
 fn vault_open_ok(value : String) -> Result[Json, Json] {
   Ok(
     obj([

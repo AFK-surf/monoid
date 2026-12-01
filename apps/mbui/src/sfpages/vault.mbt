@@ -1552,7 +1552,14 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
   let words = @signals.computed(fn(_) { text(view().value, "elsewhereText") })
   let note = @signals.computed(fn(_) { text(view().value, "elsewhereNoteText") })
   @sf.page_card_node(b, footed=true, fn(k) {
-    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() })
+    // (under its words, what to do where 这不是我的 was a mistake: on the card it is of, while its buttons show)
+    @sf.card_lines_node(k, fn() { "" }, words=fn() { words.get() }, note=fn() {
+      if state() is ("" | "none" | "failed" | "done") {
+        note.get()
+      } else {
+        ""
+      }
+    })
     @sf.card_foot_node(k, fn(f) {
       f.show(fn() { state() is ("" | "none" | "failed" | "done") }, fn(s) {
         @sf.button_node(
@@ -1586,8 +1593,6 @@ fn vault_elsewhere_node(b : @view.View, core : Core, here : () -> Here, view : (
       })
     })
   })
-  // (under 这不是我的, what to do where that was a mistake: the core's words)
-  b.show(fn() { state() is ("" | "none" | "failed" | "done") && note.get() != "" }, fn(n) { @sf.page_note_node(n, fn() { note.get() }) })
   // (asked: the code one of those devices shows, typed in here, as far as it got; under the card at the page's width,
   // as the page that waits for approval has it, so its six boxes stand as there)
   b.show(fn() { state() != "" && state() != "done" }, fn(j) {
