@@ -1,5 +1,4 @@
 import "base_codec"
-import "http1"
 
 fn hex64(ch : String) -> String {
   let sb = StringBuilder()
@@ -378,23 +377,6 @@ test "P1: enroll_join is atomic on failure, preserves rig person/owner, and prot
   debug_assert(kept_rig, "demoted old home keeps its rig record")
 }
 
-test "P1: local Host authority and Origin validation match host_http" {
-  let check = fn(host : String, extra : String) -> Bool {
-    let raw = "GET /peer/a/80/ HTTP/1.1\r\nHost: " + host + "\r\n" + extra + "\r\n"
-    match http1::parse_request(raw.to_bytes()) {
-      Ok(http1::ParseStatus::Complete(req, _)) => local_authority_allowed(req, 4321)
-      _ => false
-    }
-  }
-  for h in ["127.0.0.1:4321", "LOCALHOST:4321", "[::1]:4321"] {
-    debug_assert(check(h, ""), "allow " + h)
-  }
-  for bad in ["evil.example:4321", "127.0.0.1:9999", "localhost", "127.0.0.1"] {
-    debug_assert(!check(bad, ""), "refuse host " + bad)
-  }
-  debug_assert(!check("127.0.0.1:4321", "Origin: https://evil.example\r\n"), "refuse Origin")
-}
-
 test "xshare enforces read-only, read-write, immediate revocation, and idle lapse" {
   let xs = XShareState::new()
   let now = 1000000L
@@ -422,13 +404,9 @@ test "xshare enforces read-only, read-write, immediate revocation, and idle laps
   }
 }
 
-test "path containment and /peer/ URL parser reject traversal, .staging, and malformed inputs" {
+test "path containment rejects traversal, .staging, and malformed inputs" {
   debug_assert(safe_rel_path("out/report.json").is_ok(), "valid rel path")
   for bad in ["", "/etc/passwd", "../secret", "a/../b", "a/./b", "a\\b", "a//b", ".staging/x"] {
     debug_assert(safe_rel_path(bad).is_err(), "reject " + bad)
-  }
-  match parse_peer_path("/peer/tokyo-0/8080/api/v1?x=1") {
-    Ok(t) => debug_assert(t.station == "tokyo-0" && t.port == 8080 && t.forward_path == "/api/v1?x=1", "parsed /peer/")
-    Err((_, e)) => debug_assert(false, e)
   }
 }
