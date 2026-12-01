@@ -702,6 +702,7 @@ fn dispatch_accounts_op(
       return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
     }
     let id = params[0]
+    let mut gone_kiro_shim : Option[String] = None
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
@@ -710,6 +711,12 @@ fn dispatch_accounts_op(
       }
       if is_borrowed_profile(cur[idx]) {
         return Err(station_api::ApiError::new(409, "cannot delete a shared profile owned by another station"))
+      }
+      if station_common::json_str_field(cur[idx], "runtime") == Some("kiro") {
+        let sep = agents.jobs.fs.sep
+        let raw_h = station_common::json_str_field(cur[idx], "home").unwrap_or("homes/" + id)
+        let abs_h = if nodepath::is_absolute(sep, raw_h) { raw_h } else { nodepath::join(sep, [agents.config.data_dir, raw_h]) }
+        gone_kiro_shim = Some(station_drivers::kiro_mac_session_home(agents.config.data_dir, abs_h, sep))
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -720,6 +727,7 @@ fn dispatch_accounts_op(
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
     }) {
       Ok(_) => {
+        match gone_kiro_shim { Some(shim) => { let _ = station_jobs::remove_tree_bounded(agents.jobs.fs, shim) }, None => () }
         hooks.pace_cache.forget_profile(id)
         hooks_notify_overview(hooks, "profiles")
         return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
@@ -1680,44 +1688,30 @@ fn dispatch_connects_and_workspaces_op(
     let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("feishu")))
     return Some(upsert_connect_in_config(req, id, body_with_kind, "feishu", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks))
   }
+  if op == "comma.connects.create" {
+    return Some(
+      handle_comma_connects_create(
+        req,
+        body,
+        auth_policy.home_workspace,
+        cfg_opt,
+        cfg_open_err,
+        hooks,
+      ),
+    )
+  }
   if op == "feishu.connects.secret.put" && params.length() >= 1 {
-    if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can update Feishu secrets")))
-    }
-    let id = params[0]
-    let secret = jstr_trim(body, "appSecret")
-    if secret.length() == 0 {
-      return Some(Err(api_bad("appSecret is required")))
-    }
-    match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
-      let connects = jarr_field(raw, "connects")
-      let next : Array[base_codec::Json] = []
-      let mut found = false
-      for i in 0..<connects.length() {
-        let c = connects[i]
-        if station_common::json_str_field(c, "id") == Some(id) {
-          if !connect_belongs_to_viewer(c, req.viewer, auth_policy.home_workspace) || station_common::json_str_field(c, "kind") != Some("feishu") {
-            return Err(api_not_found("unknown connect " + id))
-          }
-          let cur_f = match base_codec::json_get(c, "feishu") { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
-          let next_f = json_obj_set(cur_f, "appSecret", Some(base_codec::json_str(secret)))
-          next.push(json_obj_set(c, "feishu", Some(next_f)))
-          found = true
-        } else {
-          next.push(c)
-        }
-      }
-      if !found {
-        return Err(api_not_found("unknown connect " + id))
-      }
-      Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
-    }) {
-      Ok(_) => {
-        hooks_notify_overview(hooks, "connects")
-        return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
-      }
-      Err(e) => return Some(Err(e))
-    }
+    return Some(
+      handle_feishu_connects_secret_put(
+        req,
+        params[0],
+        body,
+        auth_policy.home_workspace,
+        cfg_opt,
+        cfg_open_err,
+        hooks,
+      ),
+    )
   }
   if op == "workspaces.join" {
     if !req.viewer.manages_station() {

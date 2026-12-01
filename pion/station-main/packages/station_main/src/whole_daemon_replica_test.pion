@@ -1610,3 +1610,103 @@ test "whole_daemon_replica: W3-E R2 a whole relisting replaces Known, a capped o
   wdr_assert(replica_s3_list_next(false, Err("x")) is ReplicaS3ListNext::Failed(_), "failed")
   wdr_assert(!replica_s3_level_may_start(true) && replica_s3_level_may_start(false), "no level starts in a handover")
 }
+
+// Test-only replica helpers moved out of `whole_daemon_replica.pion`.
+
+fn replica_plan_upload_items(
+  head : station_replica::Head,
+  uploaded_objects : Map[String, Bool],
+  include_transcripts : Bool,
+) -> Array[ReplicaUploadItem] {
+  match replica_plan_upload_items_with_manifest(head, uploaded_objects, include_transcripts) {
+    Ok((items, _)) => items
+    Err(_) => []
+  }
+}
+
+fn replica_seal_s3_object(
+  enc_key : Bytes,
+  ws : String,
+  origin : String,
+  item : ReplicaUploadItem,
+  plain : Bytes,
+  salt : Bytes,
+) -> Result[(String, Bytes), String] {
+  let (rel_key, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
+  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
+  match station_replica::sfb1_seal(enc_key, ctx, plain, salt) {
+    Ok(cipher) => Ok((rel_key, cipher))
+    Err(e) => Err(e)
+  }
+}
+
+fn replica_open_s3_object(
+  enc_key : Bytes,
+  ws : String,
+  origin : String,
+  item : ReplicaUploadItem,
+  cipher : Bytes,
+) -> Result[Bytes, String] {
+  let (_, logical_path, aad_origin) = replica_s3_key_and_aad(enc_key, ws, origin, item)
+  let ctx = station_replica::Sfb1Context::{ ws: ws, origin: aad_origin, logical_path: logical_path }
+  station_replica::sfb1_open(enc_key, ctx, cipher)
+}
+
+fn replica_drain_byte_lines(buf : Bytes, max_line_bytes : Int) -> (Array[String], Bytes, Bool) {
+  let lines : Array[String] = []
+  let n = buf.length()
+  let mut start = 0
+  let mut overflow = false
+  for i in 0..<n {
+    if (buf[i].to_int() & 0xFF) == 10 {
+      let line_len = i - start
+      if line_len > max_line_bytes {
+        overflow = true
+        return (lines, Bytes::new(0), true)
+      }
+      if line_len > 0 {
+        let mut end = i
+        if (buf[end - 1].to_int() & 0xFF) == 13 {
+          end = end - 1
+        }
+        if end > start {
+          lines.push(slice_bytes_local(buf, start, end).to_string())
+        }
+      }
+      start = i + 1
+    }
+  }
+  let rem_len = n - start
+  if rem_len > max_line_bytes {
+    return (lines, Bytes::new(0), true)
+  }
+  let rest = if start == 0 { buf } else if start >= n { Bytes::new(0) } else { slice_bytes_local(buf, start, n) }
+  (lines, rest, overflow)
+}
+
+fn resolve_local_replica_item_path_with(
+  data_dir : String,
+  sep : String,
+  ws : String,
+  resolved_sources : Map[String, String],
+  item : ReplicaUploadItem,
+  file_exists : (String) -> Bool,
+) -> Option[String] {
+  match item {
+    ReplicaUploadItem::BatchObj(g, b) => Some(nodepath::join(sep, [data_dir, "replica", "own", ws, g, "log", b]))
+    ReplicaUploadItem::FileObj(h) => match resolved_sources.get(h) {
+      Some(p) => Some(p)
+      None => {
+        let chunk_p = nodepath::join(sep, [data_dir, "replica", "chunks", h])
+        if file_exists(chunk_p) {
+          Some(chunk_p)
+        } else {
+          let man_p = nodepath::join(sep, [data_dir, "replica", "manifests", h])
+          if file_exists(man_p) { Some(man_p) } else { None }
+        }
+      }
+    }
+    ReplicaUploadItem::PartialHeadObj(_) => None
+    ReplicaUploadItem::HeadObj(_) => None
+  }
+}

@@ -22,18 +22,6 @@ pub struct ScreenAccess {
   pub asking : Bool
 }
 
-pub fn ScreenAccess::ok() -> ScreenAccess {
-  ScreenAccess::{
-    capture: true,
-    control: true,
-    unsupported: None,
-    reason: None,
-    app: None,
-    path: None,
-    asking: false,
-  }
-}
-
 pub enum ScreenKind {
   Desktop
   Browser

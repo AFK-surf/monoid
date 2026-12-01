@@ -55,11 +55,7 @@ fn seen_slice_label(s : String) -> String {
 }
 
 fn seen_opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(x), Some(y)) => x == y
-    _ => false
-  }
+  station_common::opt_str_eq(a, b)
 }
 
 pub fn seen_device_to_json(d : SeenDevice) -> base_codec::Json {
@@ -149,19 +145,6 @@ fn seen_device_from_json(j : base_codec::Json) -> Option[SeenDevice] {
     first_seen: first_seen,
     last_seen: last_seen,
   })
-}
-
-pub fn SeenDevices::new() -> SeenDevices {
-  SeenDevices::{
-    rows: Map::new(),
-    order: [],
-    path: None,
-    ops_fs: None,
-    sep: "/",
-    pid: 0,
-    write_seq: 0,
-    dirty: false,
-  }
 }
 
 pub fn SeenDevices::open(

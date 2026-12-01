@@ -621,7 +621,7 @@ test "w17g2: /admin/api routes through WholeApi with read-only changed/* and cro
     },
   }
   let host = station_api::ApiHost::{
-    ..station_api::ApiHost::stub(),
+    ..test_api_host_stub(),
     read_op: fn(op : String, req : station_api::ApiRequest, args : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       if op == "chats" { return (ro.read_chats)(req) }
       if op == "thread.entries" {

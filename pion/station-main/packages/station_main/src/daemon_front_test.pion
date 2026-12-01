@@ -89,14 +89,14 @@ fn df_json_field(obj : base_codec::Json, key : String) -> base_codec::Json {
 
 // ── EventDomain static interval & round-trip tests ──
 
-test "event_domain: all 27 domains are pairwise strictly disjoint and match live subsystem constants" {
+test "event_domain: all 28 domains are pairwise strictly disjoint and match live subsystem constants" {
   match verify_event_domains_disjoint() {
     Ok(_) => ()
     Err(e) => panic("verify_event_domains_disjoint failed: " + e)
   }
 
   let domains = all_event_domains()
-  df_assert(domains.length() == 27, "expected 27 registered EventDomain variants")
+  df_assert(domains.length() == 28, "expected 28 registered EventDomain variants")
 
   // Verify strict ascending contiguous slots 0..22 with exact width 1<<32 and pairwise non-overlap.
   for i in 0..<domains.length() {
@@ -269,9 +269,9 @@ test "event_domain: full-range round-trip encode/decode and strict overflow/unde
     Err(_) => ()
     Ok(_) => panic("negative event_id must fail decode_event_id")
   }
-  match decode_event_id(27L << 32) {
+  match decode_event_id(28L << 32) {
     Err(_) => ()
-    Ok(_) => panic("unregistered slot 27 must fail decode_event_id")
+    Ok(_) => panic("unregistered slot 28 must fail decode_event_id")
   }
   match decode_event_id(99L << 32) {
     Err(_) => ()
@@ -719,4 +719,65 @@ test "daemon_front: TypedFrontClient error propagation, meshScopes cap, disconne
     "{\"id\":2,\"op\":\"setRelayEntries\",\"args\":{\"entries\":[{\"entry\":\"https://entry-a.still.fail\",\"relay\":\"https://relay-a.still.fail\"}]}}\n",
     "setRelayEntries wire format",
   )
+}
+
+// Test-only EventDomain disjointness verifier moved out of `event_domain.pion`.
+
+fn all_event_domains() -> Array[EventDomain] {
+  [
+    EventDomain::CoreControl,
+    EventDomain::Jobs,
+    EventDomain::Browser,
+    EventDomain::Terminals,
+    EventDomain::Logins,
+    EventDomain::Adb,
+    EventDomain::ReplicaRestore,
+    EventDomain::DnsResolve,
+    EventDomain::LiveRunner,
+    EventDomain::Upkeep,
+    EventDomain::Mdns,
+    EventDomain::SecretRun,
+    EventDomain::McpFsync,
+    EventDomain::ProjectsWs,
+    EventDomain::AccountsLive,
+    EventDomain::UpdatesRestore,
+    EventDomain::ManagedMcp,
+    EventDomain::ReplicaRunner,
+    EventDomain::PeerVault,
+    EventDomain::MemoryWatch,
+    EventDomain::Pool,
+    EventDomain::DirsyncGit,
+    EventDomain::DirsyncFsync,
+    EventDomain::ClaudeProbe,
+    EventDomain::SessionsWorker,
+    EventDomain::SessionsLiveWatch,
+    EventDomain::SessionsJobs,
+    EventDomain::DeviceTools,
+  ]
+}
+
+fn verify_event_domains_disjoint() -> Result[Unit, String] {
+  let domains = all_event_domains()
+  for i in 0..<domains.length() {
+    let di = domains[i]
+    let bi = event_domain_base(di)
+    let ei = event_domain_end(di)
+    if bi < 0L || ei <= bi || ei - bi != EVENT_DOMAIN_STRIDE {
+      return Err("invalid event domain interval for " + event_domain_name(di))
+    }
+    for j in (i + 1)..<domains.length() {
+      let dj = domains[j]
+      let bj = event_domain_base(dj)
+      let ej = event_domain_end(dj)
+      if !(ei <= bj || ej <= bi) {
+        return Err(
+          "overlapping event domains: " +
+          event_domain_name(di) +
+          " and " +
+          event_domain_name(dj),
+        )
+      }
+    }
+  }
+  Ok(())
 }

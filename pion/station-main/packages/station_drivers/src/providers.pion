@@ -1,3 +1,4 @@
+import "station_common"
 // API providers, endpoint resolution, profile environment construction,
 // Codex TOML overrides, DSH/Pi routes, and runtime capability mapping —
 // 1:1 aligned with `station/src/agents/providers.ts` and `station/src/agents/profiles.ts`.
@@ -119,27 +120,14 @@ pub fn find_source(id : String) -> Option[Source] {
   None
 }
 
-pub fn group_of_provider(id : String) -> String {
-  if arr_contains_str(["openrouter", "vercel-ai-gateway", "opencode", "opencode-go", "command-code", "open-design", "cloudflare-ai-gateway"], id) {
-    return "gateways"
-  }
-  if arr_contains_str(["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "cloudflare-workers-ai"], id) {
-    return "hosted"
-  }
-  if id == "ollama" || id == "custom" {
-    return "local"
-  }
-  "labs"
-}
-
 pub fn clean_endpoint(text : String) -> Option[String] {
-  let mut trimmed = str_trim(text)
-  while str_ends_with(trimmed, "/") {
+  let mut trimmed = station_common::trim_ascii(text)
+  while station_common::str_has_suffix(trimmed, "/") {
     trimmed = str_slice_bytes(trimmed, 0, trimmed.to_bytes().length() - 1)
   }
-  let rest = if str_starts_with(trimmed, "https://") {
+  let rest = if station_common::str_has_prefix(trimmed, "https://") {
     str_slice_bytes(trimmed, 8, trimmed.to_bytes().length())
-  } else if str_starts_with(trimmed, "http://") {
+  } else if station_common::str_has_prefix(trimmed, "http://") {
     str_slice_bytes(trimmed, 7, trimmed.to_bytes().length())
   } else {
     return None
@@ -157,7 +145,7 @@ pub fn clean_endpoint(text : String) -> Option[String] {
 }
 
 pub fn anthropic_root(base : String) -> String {
-  if str_ends_with(base, "/v1") {
+  if station_common::str_has_suffix(base, "/v1") {
     str_slice_bytes(base, 0, base.to_bytes().length() - 3)
   } else {
     base
@@ -199,11 +187,11 @@ pub fn resolve_endpoints(source : Source, endpoint : Option[String], protocol : 
     None => ()
   }
   if source.id == "cloudflare-ai-gateway" {
-    let root = if str_ends_with(base, "/compat") {
+    let root = if station_common::str_has_suffix(base, "/compat") {
       str_slice_bytes(base, 0, base.to_bytes().length() - 7)
-    } else if str_ends_with(base, "/openai") {
+    } else if station_common::str_has_suffix(base, "/openai") {
       str_slice_bytes(base, 0, base.to_bytes().length() - 7)
-    } else if str_ends_with(base, "/anthropic") {
+    } else if station_common::str_has_suffix(base, "/anthropic") {
       str_slice_bytes(base, 0, base.to_bytes().length() - 10)
     } else {
       base
@@ -239,7 +227,7 @@ pub fn resolve_endpoints(source : Source, endpoint : Option[String], protocol : 
     Some(Protocol::Responses) => Some(Endpoints::{ chat: None, responses: Some(base), anthropic: None, decision: None })
     Some(Protocol::Anthropic) => Some(Endpoints::{ chat: None, responses: None, anthropic: Some(anthropic_root(base)), decision: None })
     None => {
-      let anth = if str_ends_with(base, "/v1") { Some(anthropic_root(base)) } else { None }
+      let anth = if station_common::str_has_suffix(base, "/v1") { Some(anthropic_root(base)) } else { None }
       Some(Endpoints::{ chat: Some(base), responses: Some(base), anthropic: anth, decision: None })
     }
   }
@@ -292,23 +280,23 @@ pub fn vertex_account_project(key : String) -> Option[String] {
     Some(v) => v
     None => return None
   }
-  let t = match json_get_str(parsed, "type") {
+  let t = match station_common::json_str_field(parsed, "type") {
     Some(s) => s
     None => return None
   }
   if t != "service_account" {
     return None
   }
-  let proj = match json_get_str(parsed, "project_id") {
-    Some(s) => str_trim(s)
+  let proj = match station_common::json_str_field(parsed, "project_id") {
+    Some(s) => station_common::trim_ascii(s)
     None => return None
   }
-  let email = match json_get_str(parsed, "client_email") {
-    Some(s) => str_trim(s)
+  let email = match station_common::json_str_field(parsed, "client_email") {
+    Some(s) => station_common::trim_ascii(s)
     None => return None
   }
-  let pkey = match json_get_str(parsed, "private_key") {
-    Some(s) => str_trim(s)
+  let pkey = match station_common::json_str_field(parsed, "private_key") {
+    Some(s) => station_common::trim_ascii(s)
     None => return None
   }
   if proj == "" || email == "" || pkey == "" {
@@ -326,13 +314,6 @@ pub fn takes_fast(p : Profile) -> Bool {
       access_kind_eq(p.access_kind, AccessKind::Subscription) ||
       (access_kind_eq(p.access_kind, AccessKind::ApiProvider) && opt_str_eq(p.access_provider, Some("openrouter")))
     }
-    _ => false
-  }
-}
-
-pub fn fast_needs_credits(p : Profile) -> Bool {
-  match p.runtime {
-    Some(RuntimeKind::Claude) => access_kind_eq(p.access_kind, AccessKind::Subscription)
     _ => false
   }
 }
@@ -473,7 +454,7 @@ pub fn profile_supports_runtime(p : Profile, rt : RuntimeKind) -> Bool {
 }
 
 pub fn machine_proxy(name : String) -> Bool {
-  let l = ascii_lower(name)
+  let l = station_common::ascii_lower(name)
   l == "http_proxy" || l == "https_proxy" || l == "all_proxy" || l == "no_proxy"
 }
 
@@ -674,7 +655,7 @@ pub fn profile_env(p : Profile, runtime : RuntimeKind, sep : String) -> Array[(S
   if !profile_supports_runtime(p, runtime) {
     return []
   }
-  let key = str_trim(p.access_key)
+  let key = station_common::trim_ascii(p.access_key)
   let via = profile_via(p)
   let mut env = access_env(runtime, p.access_kind, key, p.model, via)
   if runtime_kind_eq(runtime, RuntimeKind::Agy) &&

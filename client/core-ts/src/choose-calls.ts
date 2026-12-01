@@ -9,6 +9,7 @@ import * as ops from "./ops.ts";
 import { Priority } from "./sync/scheduler.ts";
 import { asCoreError } from "./error.ts";
 import { carryAll, whoIn } from "./views/presets.ts";
+import { stationsGuard } from "./views/lock.ts";
 import { arr as arrU, get as getU } from "./util.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -25,6 +26,7 @@ export function installChoose(inner: Inner): Choose {
     who: (scope) => whoIn(inner, scope),
     othersFound: (scope, id) => inner.presets?.othersFound(scope, id),
     starsChanged: (scope) => carryAll(inner, scope, "stars"),
+    guard: (scope) => stationsGuard(inner, scope),
   });
   inner.router.owners.push(choose);
   // A profile its station has not checked since it started is checked, once a run.

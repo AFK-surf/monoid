@@ -283,17 +283,6 @@ pub fn SessionActor::is_active(self : SessionActor) -> Bool {
   }
 }
 
-/// Returns true if the actor is currently busy (starting, running, stopping, or has queued work).
-pub fn SessionActor::is_busy(self : SessionActor) -> Bool {
-  if self.is_active() {
-    return true
-  }
-  match self.phase {
-    ActorPhase::Idle => self.queue.length() > 0
-    _ => false
-  }
-}
-
 /// Advances and returns the next generation counter (used during adopt/open).
 pub fn SessionActor::next_generation(self : SessionActor) -> Int {
   self.generation = self.generation + 1

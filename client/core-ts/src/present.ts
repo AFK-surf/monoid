@@ -363,6 +363,8 @@ export function sessionStatus(s: J): string {
   if (e === "all_done") return "final";
   if (e === "need_help") return "block";
   const outcome = str(turn.outcome);
+  // A capacity pause ends the attempt while the station keeps the session in its queue.
+  if (outcome === "failed" && turn.detail === "other: session_cap") return "queued";
   return outcome === "failed" ? "failed" : outcome === "aborted" ? "aborted" : "unexpected";
 }
 

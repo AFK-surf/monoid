@@ -1,3 +1,4 @@
+import "station_common"
 // Process stop-grace & ACP silent-turn stall guards (`4c40d123d8` #9057) and
 // Antigravity CLI background-work eviction guard + `stateDir` removal race barrier
 // (`073a8026e8` #9058, `0ef14d1188` #9120).
@@ -206,24 +207,11 @@ pub fn AcpTurnGuard::on_prompt(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   self.arm_stall(now_ms)
 }
 
-pub fn AcpTurnGuard::on_turn_started(self : AcpTurnGuard) -> Unit {
-  self.stop.busy = true
-  self.stalled = false
-  acp_clear_calls(self.open_calls)
-  self.background_count = 0
-}
-
 pub fn AcpTurnGuard::on_turn_ended(self : AcpTurnGuard) -> Unit {
   acp_clear_calls(self.open_calls)
   self.background_count = 0
   self.stop_stall()
   self.stop.on_turn_ended()
-}
-
-pub fn AcpTurnGuard::on_live_tool_start(self : AcpTurnGuard, id : String) -> Unit {
-  if id != "" && !arr_contains_str(self.open_calls, id) {
-    self.open_calls.push(id)
-  }
 }
 
 pub fn AcpTurnGuard::on_live_tool_end(self : AcpTurnGuard, id : String) -> Unit {
@@ -244,13 +232,13 @@ pub fn AcpTurnGuard::on_output_heard(self : AcpTurnGuard, now_ms : Int64) -> Opt
 pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Json) -> Unit {
   acp_clear_calls(self.open_calls)
   self.background_count = 0
-  match json_get_field(state, "live") {
+  match base_codec::json_get(state, "live") {
     Some(live) => match json_get_arr(live, "open") {
       Some(arr) => {
         for i in 0..<arr.length() {
           match arr[i] {
             base_codec::Json::Str(id) => {
-              if str_starts_with(id, "call:") && !arr_contains_str(self.open_calls, id) {
+              if station_common::str_has_prefix(id, "call:") && !station_common::str_array_contains(self.open_calls, id) {
                 self.open_calls.push(id)
               }
             }
@@ -270,15 +258,15 @@ pub fn AcpTurnGuard::seed_from_state(self : AcpTurnGuard, state : base_codec::Js
             if pair.length() >= 2 {
               match pair[0] {
                 base_codec::Json::Str(child_id) => {
-                  match json_get_field(pair[1], "live") {
+                  match base_codec::json_get(pair[1], "live") {
                     Some(clive) => match json_get_arr(clive, "open") {
                       Some(carr) => {
                         for j in 0..<carr.length() {
                           match carr[j] {
                             base_codec::Json::Str(cid) => {
-                              if str_starts_with(cid, "call:") {
+                              if station_common::str_has_prefix(cid, "call:") {
                                 let full = "sub:" + child_id + ":" + cid
-                                if !arr_contains_str(self.open_calls, full) {
+                                if !station_common::str_array_contains(self.open_calls, full) {
                                   self.open_calls.push(full)
                                 }
                               }
@@ -414,14 +402,14 @@ pub fn parse_agy_stop_hook_payload(raw : String) -> Option[(String, Bool)] {
     Some(j) => j
     None => return None
   }
-  if !opt_str_eq(json_get_str(v, "hookEventName"), Some("Stop")) {
+  if !opt_str_eq(station_common::json_str_field(v, "hookEventName"), Some("Stop")) {
     return None
   }
-  let conv_id = match json_get_str(v, "conversationId") {
+  let conv_id = match station_common::json_str_field(v, "conversationId") {
     Some(id) => if is_valid_agy_session_id(id) { id } else { return None }
     None => return None
   }
-  let fully_idle = match json_get_bool(v, "fullyIdle") {
+  let fully_idle = match station_common::json_bool_field(v, "fullyIdle") {
     Some(b) => b
     None => return None
   }
@@ -434,7 +422,7 @@ pub fn parse_agy_state_file(raw : String) -> Option[AgyStopState] {
     Some(j) => j
     None => return None
   }
-  let fully_idle = match json_get_bool(v, "fullyIdle") {
+  let fully_idle = match station_common::json_bool_field(v, "fullyIdle") {
     Some(b) => b
     None => return None
   }
@@ -694,26 +682,26 @@ pub fn AgyStateTracker::on_dispose(self : AgyStateTracker) -> Option[(Int, Strin
 pub fn AgyStateTracker::snapshot_json(self : AgyStateTracker) -> base_codec::Json {
   let entries : Array[(String, base_codec::Json)] = []
   match self.state_dir {
-    Some(d) => if d != "" { entries.push(("stateDir", json_str(d))) }
+    Some(d) => if d != "" { entries.push(("stateDir", base_codec::json_str(d))) }
     None => ()
   }
   if self.holding {
-    entries.push(("holding", json_bool(true)))
+    entries.push(("holding", base_codec::json_bool(true)))
     match self.holding_since {
-      Some(ts) => entries.push(("holdingSince", json_int64(ts)))
+      Some(ts) => entries.push(("holdingSince", base_codec::json_int64(ts)))
       None => ()
     }
   }
-  json_obj(entries)
+  base_codec::json_obj(entries)
 }
 
 /// Restore `stateDir`, `holding`, and `holdingSince` from a handover snapshot (`AgySession.taken`).
 pub fn AgyStateTracker::restore_from_snapshot(self : AgyStateTracker, snap : base_codec::Json) -> Unit {
-  self.state_dir = match json_get_str(snap, "stateDir") {
+  self.state_dir = match station_common::json_str_field(snap, "stateDir") {
     Some(d) => if d != "" { Some(d) } else { None }
     None => None
   }
-  self.holding = opt_bool_eq(json_get_bool(snap, "holding"), Some(true))
+  self.holding = opt_bool_eq(station_common::json_bool_field(snap, "holding"), Some(true))
   self.holding_since = if self.holding {
     match json_get_num(snap, "holdingSince") {
       Some(n) => Some(n.to_int64())

@@ -181,12 +181,26 @@ pub fn unframe_agent_messages(buf : Bytes) -> Result[(Array[Bytes], Bytes), Stri
   Ok((msgs, rem))
 }
 
-/// An Ed25519 SSH key held in memory by the per-command agent.
+/// An Ed25519 or RSA SSH key held in memory by the per-command agent.
+/// Note: `crypto-v0.4.1`'s `RsaPrivateKey` holds opaque private `BigUint` limbs that cannot be
+/// overwritten byte-by-byte from `station_vault`; `scrub()` drops the reference and zeroes every
+/// byte buffer owned by `station_vault` (`seed`, `blob`, and transient DER buffers during parsing).
 pub struct SshEd25519Key {
   pub mut seed : Bytes
   pub pub_key : Bytes
   pub mut blob : Bytes
   pub comment : String
+  pub mut rsa : Option[crypto::RsaPrivateKey]
+}
+
+/// Immediately zero and release all key material owned by `station_vault`.
+pub fn SshEd25519Key::scrub(self : SshEd25519Key) -> Unit {
+  for i in 0..<self.seed.length() {
+    self.seed[i] = 0 as Byte
+  }
+  self.seed = Bytes::new(0)
+  self.blob = Bytes::new(0)
+  self.rsa = None
 }
 
 /// Build an `SshEd25519Key` directly from a 32-byte Ed25519 seed.
@@ -206,6 +220,7 @@ pub fn SshEd25519Key::from_seed(seed : Bytes, comment : String) -> Result[SshEd2
     pub_key: pub_key,
     blob: blob_buf.to_bytes(),
     comment: comment,
+    rsa: None,
   })
 }
 
@@ -246,6 +261,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Ok(b) => b
     Err(_) => return Err("not an OpenSSH private key")
   }
+  let res = parse_openssh_ed25519_raw(raw)
+  zero_bytes(raw)
+  res
+}
+
+fn parse_openssh_ed25519_raw(raw : Bytes) -> Result[SshEd25519Key, String] {
   let magic = "openssh-key-v1".to_bytes()
   if raw.length() < magic.length() + 1 {
     return Err("not an OpenSSH private key")
@@ -262,6 +283,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
   for i in 0..<rest.length() {
     rest[i] = raw[magic.length() + 1 + i]
   }
+  let res = parse_openssh_ed25519_rest(rest)
+  zero_bytes(rest)
+  res
+}
+
+fn parse_openssh_ed25519_rest(rest : Bytes) -> Result[SshEd25519Key, String] {
   let r = SshReader::new(rest)
   let cipher = match r.read_string() {
     Ok(s) => s
@@ -293,6 +320,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Ok(b) => b
     Err(_) => return Err("damaged OpenSSH key")
   }
+  let res = parse_openssh_ed25519_priv(priv_bytes)
+  zero_bytes(priv_bytes)
+  res
+}
+
+fn parse_openssh_ed25519_priv(priv_bytes : Bytes) -> Result[SshEd25519Key, String] {
   let p = SshReader::new(priv_bytes)
   let c1 = match p.read_u32_be() {
     Ok(v) => v
@@ -321,17 +354,242 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Err(_) => return Err("the SSH key is damaged")
   }
   if secret.length() < 32 {
+    zero_bytes(secret)
     return Err("the SSH key is damaged")
   }
   let comment = match p.read_string() {
     Ok(s) => s
-    Err(_) => return Err("the SSH key is damaged")
+    Err(_) => {
+      zero_bytes(secret)
+      return Err("the SSH key is damaged")
+    }
   }
   let seed = Bytes::new(32)
   for i in 0..<32 {
     seed[i] = secret[i]
   }
+  zero_bytes(secret)
   SshEd25519Key::from_seed(seed, comment)
+}
+
+fn zero_bytes(b : Bytes) -> Unit {
+  for i in 0..<b.length() {
+    b[i] = 0 as Byte
+  }
+}
+
+fn der_read_tlv_exact(b : Bytes, pos : Int, want_tag : Int) -> Result[(Bytes, Int), String] {
+  if pos < 0 || b.length() - pos < 2 || (b[pos].to_int() & 0xFF) != want_tag {
+    return Err("unexpected DER tag")
+  }
+  let l0 = b[pos + 1].to_int() & 0xFF
+  let mut at = pos + 2
+  let mut n = l0
+  if (l0 & 0x80) != 0 {
+    let k = l0 & 0x7F
+    if k == 0 || k > 4 || b.length() - at < k {
+      return Err("invalid DER length")
+    }
+    let first = b[at].to_int() & 0xFF
+    if first == 0 {
+      return Err("non-canonical DER length")
+    }
+    if k == 4 && (first & 0x80) != 0 {
+      return Err("DER length overflow")
+    }
+    n = 0
+    for i in 0..<k {
+      n = (n << 8) | (b[at + i].to_int() & 0xFF)
+    }
+    if n < 128 {
+      return Err("non-canonical DER length")
+    }
+    at = at + k
+  }
+  let rem = b.length() - at
+  if n < 0 || n > rem {
+    return Err("truncated DER value")
+  }
+  let v = Bytes::new(n)
+  for i in 0..<n {
+    v[i] = b[at + i]
+  }
+  Ok((v, at + n))
+}
+
+fn ssh_write_mpint(buf : SshBuf, raw : Bytes) -> Unit {
+  let mut i = 0
+  while i < raw.length() && (raw[i].to_int() & 0xFF) == 0 {
+    i = i + 1
+  }
+  let rem = raw.length() - i
+  let need_zero = rem > 0 && ((raw[i].to_int() & 0x80) != 0)
+  buf.write_u32_be(rem + (if need_zero { 1 } else { 0 }))
+  if need_zero {
+    buf.write_byte(0)
+  }
+  for j in i..<raw.length() {
+    buf.write_byte(raw[j].to_int() & 0xFF)
+  }
+}
+
+fn der_bytes_eq(a : Bytes, want : Array[Int]) -> Bool {
+  if a.length() != want.length() {
+    return false
+  }
+  for i in 0..<want.length() {
+    if (a[i].to_int() & 0xFF) != want[i] {
+      return false
+    }
+  }
+  true
+}
+
+/// Parse an unencrypted OpenSSH Ed25519 or PKCS#8 PEM private key (Ed25519 or RSA).
+/// OpenSSH-format RSA keys are explicitly refused at parse time because `crypto-v0.4.1` only
+/// exposes PKCS#8 DER/PEM constructors and `rsa_sign_rs256` (no public `BigUint` / RS512 / SHA-1).
+pub fn parse_ssh_private_key(text : String) -> Result[SshEd25519Key, String] {
+  if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+    match parse_openssh_ed25519_key(text) {
+      Ok(k) => return Ok(k)
+      Err(e) => {
+        if e.contains("ssh-rsa") {
+          return Err("OpenSSH-format RSA private keys are not supported yet (store PKCS#8 PEM or Ed25519)")
+        }
+        return Err(e)
+      }
+    }
+  }
+  let der = match pem_decode(text, "PRIVATE KEY") {
+    Ok(b) => b
+    Err(_) => return Err("unsupported SSH private key format (expected OpenSSH Ed25519 or PKCS#8 PEM)")
+  }
+  let res = parse_pkcs8_ssh_der(der)
+  zero_bytes(der)
+  res
+}
+
+fn parse_pkcs8_ssh_der(der : Bytes) -> Result[SshEd25519Key, String] {
+  let (seq, end_seq) = match der_read_tlv_exact(der, 0, 0x30) {
+    Ok(v) => v
+    Err(e) => return Err("invalid PKCS#8 DER: " + e)
+  }
+  if end_seq != der.length() {
+    zero_bytes(seq)
+    return Err("invalid PKCS#8 DER: trailing bytes")
+  }
+  let (ver, p1) = match der_read_tlv_exact(seq, 0, 0x02) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 version: " + e)
+    }
+  }
+  if !der_bytes_eq(ver, [0]) {
+    zero_bytes(seq)
+    return Err("unsupported PKCS#8 version")
+  }
+  let (alg_seq, p2) = match der_read_tlv_exact(seq, p1, 0x30) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 algorithm identifier: " + e)
+    }
+  }
+  let (oid, alg_next) = match der_read_tlv_exact(alg_seq, 0, 0x06) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 OID: " + e)
+    }
+  }
+  let seq_len = seq.length()
+  let (priv_oct, p3) = match der_read_tlv_exact(seq, p2, 0x04) {
+    Ok(v) => v
+    Err(e) => {
+      zero_bytes(seq)
+      return Err("invalid PKCS#8 privateKey: " + e)
+    }
+  }
+  zero_bytes(seq)
+  // OID 1.3.101.112 (Ed25519): exact 3-byte OID with no algorithm parameters and no trailing
+  // fields in the outer PKCS#8 PrivateKeyInfo SEQUENCE.
+  if der_bytes_eq(oid, [0x2B, 0x65, 0x70]) {
+    if alg_next != alg_seq.length() || p3 != seq_len {
+      zero_bytes(priv_oct)
+      return Err("invalid PKCS#8 Ed25519 structure")
+    }
+    let (seed, seed_end) = match der_read_tlv_exact(priv_oct, 0, 0x04) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#8 Ed25519 inner key: " + e)
+      }
+    }
+    let ok_len = seed_end == priv_oct.length() && seed.length() == 32
+    zero_bytes(priv_oct)
+    if !ok_len {
+      zero_bytes(seed)
+      return Err("invalid PKCS#8 Ed25519 seed length")
+    }
+    return SshEd25519Key::from_seed(seed, "")
+  }
+  // OID 1.2.840.113549.1.1.1 (rsaEncryption): parse once via `from_pkcs8_der(der)` and extract
+  // public `(n, e)` from the inner PKCS#1 `RSAPrivateKey` SEQUENCE because `crypto-v0.4.1`'s
+  // `RsaPublicKey.n` and `RsaPublicKey.e` fields are private.
+  if der_bytes_eq(oid, [0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) {
+    let rsa = match crypto::RsaPrivateKey::from_pkcs8_der(der) {
+      Ok(k) => k
+      Err(_) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#8 RSA private key")
+      }
+    }
+    let (rseq, _) = match der_read_tlv_exact(priv_oct, 0, 0x30) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(priv_oct)
+        return Err("invalid PKCS#1 RSAPrivateKey: " + e)
+      }
+    }
+    zero_bytes(priv_oct)
+    let (_, rp1) = match der_read_tlv_exact(rseq, 0, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    let (n_b, rp2) = match der_read_tlv_exact(rseq, rp1, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    let (e_b, _) = match der_read_tlv_exact(rseq, rp2, 0x02) {
+      Ok(v) => v
+      Err(e) => {
+        zero_bytes(rseq)
+        return Err(e)
+      }
+    }
+    zero_bytes(rseq)
+    let blob = SshBuf::new()
+    blob.write_string("ssh-rsa")
+    ssh_write_mpint(blob, e_b)
+    ssh_write_mpint(blob, n_b)
+    return Ok(SshEd25519Key::{
+      seed: Bytes::new(0),
+      pub_key: Bytes::new(0),
+      blob: blob.to_bytes(),
+      comment: "",
+      rsa: Some(rsa),
+    })
+  }
+  zero_bytes(priv_oct)
+  let _ = p3
+  Err("only Ed25519 and RSA SSH keys are supported")
 }
 
 /// Sign `data` with `key` and return the SSH wire signature blob (`string("ssh-ed25519") || string(sig)`).
@@ -348,6 +606,9 @@ pub fn ssh_sign_ed25519(key : SshEd25519Key, data : Bytes) -> Result[Bytes, Stri
 
 /// Process a single unframed ssh-agent message (type byte + payload).
 /// Returns `(reply_payload, did_sign)`.
+/// For RSA keys, `crypto-v0.4.1` currently exposes `rsa_sign_rs256` (SHA-256) only; requests with
+/// `SSH_AGENT_RSA_SHA2_256` (`flags & 2 != 0` and `flags & 4 == 0`) succeed, while `rsa-sha2-512`
+/// (`flags & 4`) and legacy SHA-1 `ssh-rsa` (`flags == 0`) fail closed with `SSH_AGENT_FAILURE`.
 pub fn handle_agent_message(
   key : SshEd25519Key,
   message : Bytes,
@@ -381,14 +642,32 @@ pub fn handle_agent_message(
       Ok(b) => b
       Err(_) => return (fail, false)
     }
-    let _flags = match r.read_u32_be() {
+    let flags = match r.read_u32_be() {
       Ok(f) => f
       Err(_) => return (fail, false)
     }
     if !allowed || !crypto::constant_time_eq(blob, key.blob) {
       return (fail, false)
     }
-    match ssh_sign_ed25519(key, data) {
+    let sig_res = match key.rsa {
+      Some(rk) => {
+        if (flags & 4) != 0 || (flags & 2) == 0 {
+          Err("RSA ssh-agent signing supports rsa-sha2-256 (flags=2) only under crypto-v0.4.1")
+        } else {
+          match crypto::rsa_sign_rs256(rk, data) {
+            Ok(s) => {
+              let sb = SshBuf::new()
+              sb.write_string("rsa-sha2-256")
+              sb.write_bytes(s)
+              Ok(sb.to_bytes())
+            }
+            Err(_) => Err("RSA signing failed")
+          }
+        }
+      }
+      None => ssh_sign_ed25519(key, data)
+    }
+    match sig_res {
       Ok(sig_blob) => {
         let out = SshBuf::new()
         out.write_byte(SSH_AGENT_SIGN_RESPONSE)
@@ -553,11 +832,7 @@ pub fn SshAgentServer::close(self : SshAgentServer, mux : builders_core::ShellMu
   }
   self.closed = true
   // Scrub private key material immediately on close so closed tombstones NEVER retain keys in memory.
-  for i in 0..<self.key.seed.length() {
-    self.key.seed[i] = 0 as Byte
-  }
-  self.key.seed = Bytes::new(0)
-  self.key.blob = Bytes::new(0)
+  self.key.scrub()
   if self.listener_id >= 0 {
     let lid = self.listener_id
     self.listener_id = -1

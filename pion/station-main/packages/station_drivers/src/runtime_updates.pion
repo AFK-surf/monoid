@@ -1,3 +1,4 @@
+import "station_common"
 // Runtime uninstall planning & updates state machine (`09aa2b9d5e` #8861) and
 // station-level `disabledRuntimes` policy (`56d3d84e5b` #8793), 1:1 aligned with
 // `station/src/updates/runtimes.ts`, `station/src/updates/updates.ts`,
@@ -120,9 +121,9 @@ fn is_brew_tag_byte(b : Int) -> Bool {
 }
 
 fn is_valid_brew_pkg(name : String) -> Bool {
-  let rest = if str_starts_with(name, "claude-code") {
+  let rest = if station_common::str_has_prefix(name, "claude-code") {
     str_slice_bytes(name, 11, name.to_bytes().length())
-  } else if str_starts_with(name, "codex") {
+  } else if station_common::str_has_prefix(name, "codex") {
     str_slice_bytes(name, 5, name.to_bytes().length())
   } else {
     return false
@@ -130,7 +131,7 @@ fn is_valid_brew_pkg(name : String) -> Bool {
   if rest == "" {
     return true
   }
-  if !str_starts_with(rest, "@") || rest.to_bytes().length() < 2 {
+  if !station_common::str_has_prefix(rest, "@") || rest.to_bytes().length() < 2 {
     return false
   }
   let raw = rest.to_bytes()
@@ -158,7 +159,7 @@ pub fn brew_package_in(real_path : String, marker : String, fallback : String) -
 /// Extract a winget package ID from a Windows winget installation realpath
 /// (`.../Microsoft/WinGet/Packages/<PackageId>_.../...`).
 pub fn winget_package_in(real_path : String) -> Option[String] {
-  let lower = ascii_lower(real_path)
+  let lower = station_common::ascii_lower(real_path)
   let marker = "/microsoft/winget/packages/"
   let at = str_index_of(lower, marker, 0)
   if at < 0 {
@@ -207,7 +208,7 @@ pub fn shim_uninstall(found : FoundCommand, pkg : String, host : UninstallHost) 
       node_bin: None,
     })
   }
-  if str_ends_with(ascii_lower(found.on_path), ".cmd") {
+  if station_common::str_has_suffix(station_common::ascii_lower(found.on_path), ".cmd") {
     let pkg_parts = pkg.split("/")
     let mod_parts : Array[String] = [dir, "node_modules"]
     for i in 0..<pkg_parts.length() {
@@ -248,7 +249,7 @@ pub fn claude_native_uninstall(found : FoundCommand, real_path : String, host : 
     Some(h) => {
       if h != "" {
         let local_bin = nodepath::join(host.sep, [h, ".local", "bin", exe_name(host.os_name, "claude")])
-        if !arr_contains_str(places, local_bin) {
+        if !station_common::str_array_contains(places, local_bin) {
           places.push(local_bin)
         }
       }
@@ -262,7 +263,7 @@ pub fn claude_native_uninstall(found : FoundCommand, real_path : String, host : 
     if (host.is_symlink)(p) {
       match (host.realpath)(p) {
         Some(rp) => {
-          if str_starts_with(normalize_slashes(rp, host.sep), prefix_norm) {
+          if station_common::str_has_prefix(normalize_slashes(rp, host.sep), prefix_norm) {
             args.push(p)
           }
         }
@@ -297,7 +298,7 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
     })
   }
   if runtime_kind_eq(kind, RuntimeKind::Devin) {
-    if str_contains(real_path, "/devin/cli/_versions/") {
+    if station_common::str_contains(real_path, "/devin/cli/_versions/") {
       return UninstallPlan::How(UninstallHow::{
         program: found.on_path,
         args: ["uninstall", "--force"],
@@ -306,7 +307,7 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
     }
     return elsewhere
   }
-  if runtime_kind_eq(kind, RuntimeKind::Pi) && !str_contains(real_path, "/lib/node_modules/") {
+  if runtime_kind_eq(kind, RuntimeKind::Pi) && !station_common::str_contains(real_path, "/lib/node_modules/") {
     return UninstallPlan::Unable(UninstallUnable::{
       key: "station.updates.uninstallPi",
       args: [("path", real_path)],
@@ -353,7 +354,7 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
   runtime_kind_eq(kind, RuntimeKind::Grok) ||
   runtime_kind_eq(kind, RuntimeKind::Pi)
   let formula = if runtime_kind_eq(kind, RuntimeKind::Claude) { "claude-code" } else { "codex" }
-  if !npm_only && str_contains(real_path, "/Caskroom/") {
+  if !npm_only && station_common::str_contains(real_path, "/Caskroom/") {
     return match brew_of(host, name) {
       Ok(b) => UninstallPlan::How(UninstallHow::{
         program: b,
@@ -363,7 +364,7 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
       Err(u) => UninstallPlan::Unable(u)
     }
   }
-  if !npm_only && str_contains(real_path, "/Cellar/") {
+  if !npm_only && station_common::str_contains(real_path, "/Cellar/") {
     return match brew_of(host, name) {
       Ok(b) => UninstallPlan::How(UninstallHow::{
         program: b,
@@ -373,7 +374,7 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
       Err(u) => UninstallPlan::Unable(u)
     }
   }
-  if str_contains(real_path, "/node_modules/") {
+  if station_common::str_contains(real_path, "/node_modules/") {
     let prefix = match npm_prefix_of(found, real_path) {
       Some(p) => p
       None => {
@@ -392,10 +393,10 @@ pub fn how_to_uninstall(kind : RuntimeKind, found : FoundCommand, host : Uninsta
       Err(u) => UninstallPlan::Unable(u)
     }
   }
-  if runtime_kind_eq(kind, RuntimeKind::Claude) && str_contains(real_path, CLAUDE_VERSIONS_MARKER) {
+  if runtime_kind_eq(kind, RuntimeKind::Claude) && station_common::str_contains(real_path, CLAUDE_VERSIONS_MARKER) {
     return UninstallPlan::How(claude_native_uninstall(found, real_path, host))
   }
-  if runtime_kind_eq(kind, RuntimeKind::Codex) && str_contains(real_path, "/packages/standalone/releases/") {
+  if runtime_kind_eq(kind, RuntimeKind::Codex) && station_common::str_contains(real_path, "/packages/standalone/releases/") {
     return UninstallPlan::Unable(UninstallUnable::{
       key: "station.updates.uninstallCodexStandalone",
       args: [("path", real_path)],
@@ -623,7 +624,7 @@ pub fn normalize_disabled_runtimes(raw : Array[String]) -> Array[RuntimeKind] {
   for i in 0..<all.length() {
     let k = all[i]
     let ks = runtime_kind_to_str(k)
-    if arr_contains_str(raw, ks) {
+    if station_common::str_array_contains(raw, ks) {
       out.push(k)
     }
   }
@@ -663,7 +664,7 @@ pub fn apply_disabled_runtime_toggle(
 }
 
 pub fn is_runtime_disabled(runtime : RuntimeKind, disabled : Array[String]) -> Bool {
-  arr_contains_str(disabled, runtime_kind_to_str(runtime))
+  station_common::str_array_contains(disabled, runtime_kind_to_str(runtime))
 }
 
 /// Refuse if `runtime` is disabled on this station (`station.runtime.disabled`).

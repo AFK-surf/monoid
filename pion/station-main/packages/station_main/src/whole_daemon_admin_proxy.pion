@@ -218,10 +218,6 @@ pub fn AdminEarlyQueue::new(
   }
 }
 
-pub fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
-  self.early_req_sids.length() + self.detecting_sids.length()
-}
-
 pub fn AdminEarlyQueue::enqueue_early_request(
   self : AdminEarlyQueue,
   sid : Int64,
@@ -452,6 +448,7 @@ struct AdminConnState {
   mut effective_role : String
   mut lock_base : Option[String]
   mut lock_proof : Option[String]
+  mut member_name : String
 }
 
 struct AdminStreamState {

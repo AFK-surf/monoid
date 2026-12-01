@@ -1,3 +1,4 @@
+import "station_common"
 // Agent instructions, four-layer memory injection (`read_memory`), UTF-8 safe
 // truncation, `overgrown` calculation, station/person tag sanitization, and
 // thread address formatting — 1:1 aligned with `station/src/agents/instructions.ts`.
@@ -155,7 +156,7 @@ pub fn read_bounded_memory(entry : MemoryFileEntry, cap : Int) -> Option[(String
   for i in 0..<valid_end {
     sb.write_byte(slice[i])
   }
-  let text = str_trim(sb.to_string())
+  let text = station_common::trim_ascii(sb.to_string())
   if text == "" {
     return None
   }
@@ -196,7 +197,7 @@ pub fn escape_xml_attr(value : String) -> String {
 }
 
 fn is_windows_reserved_stem(s : String) -> Bool {
-  let l = ascii_lower(s)
+  let l = station_common::ascii_lower(s)
   if l == "con" || l == "prn" || l == "aux" || l == "nul" {
     return true
   }
@@ -364,7 +365,7 @@ let PERSON_TAG_MOST : Int = 80
 /// Uses V8 Unicode `jscase::lower` and `jscase::trim`/`jscase::is_space` to match TS 1:1.
 pub fn person_tag(person : String) -> String {
   let email = jscase::lower(jscase::trim(person))
-  if email == "" || email == "local" || str_starts_with(email, "slack:") {
+  if email == "" || email == "local" || station_common::str_has_prefix(email, "slack:") {
     return ""
   }
   let at = str_index_of(email, "@", 0)
@@ -390,7 +391,7 @@ pub fn person_tag(person : String) -> String {
   let first = raw[0].to_int() & 0xFF
   let last = raw[raw.length() - 1].to_int() & 0xFF
   let bad_edge = first == 46 || first == 95 || first == 45 || last == 46 || last == 45
-  let has_dotdot = str_contains(email, "..")
+  let has_dotdot = station_common::str_contains(email, "..")
   if plain_chars && !bad_edge && !has_dotdot && !is_portable_reserved(email) && raw.length() <= PERSON_TAG_MOST {
     return email
   }
@@ -409,7 +410,7 @@ pub fn person_tag(person : String) -> String {
     }
   }
   let mut kept = sb.to_string()
-  while str_contains(kept, "..") {
+  while station_common::str_contains(kept, "..") {
     kept = str_replace_all(kept, "..", ".")
   }
   let kr = kept.to_bytes()
@@ -470,14 +471,14 @@ pub fn overgrown(files : Array[(String, String)]) -> String {
       why.push(long_count.to_string() + " line" + plural + " past " + LINE_MOST.to_string() + " bytes")
     }
     if why.length() > 0 {
-      said.push("- " + rel + ": " + join_strings(why, "; "))
+      said.push("- " + rel + ": " + station_common::join_strings(why, "; "))
     }
   }
   if said.length() == 0 {
     return ""
   }
   "[still.fail: this memory has grown past what an agent can use: condense a file you touch before you add to it]\n" +
-  join_strings(said, "\n") +
+  station_common::join_strings(said, "\n") +
   "\nKeep the lasting rules and facts, one line each; drop progress, status and handover notes (they belong in a chat's own workspace); keep one of what is said twice and the newest of what contradicts."
 }
 
@@ -496,7 +497,7 @@ pub fn read_memory(
   person_entry : Option[MemoryFileEntry],
   sep : String,
 ) -> String {
-  let raw_memory = str_trim(raw_memory_in)
+  let raw_memory = station_common::trim_ascii(raw_memory_in)
   let check_files : Array[(String, String)] = [("MEMORY.md", raw_memory)]
   for i in 0..<skills.length() {
     check_files.push(skills[i])
@@ -517,7 +518,7 @@ pub fn read_memory(
   }
   let base_dir = nodepath::dirname(sep, memory_path)
   let mut station_block = ""
-  if str_trim(station) != "" {
+  if station_common::trim_ascii(station) != "" {
     match station_entry {
       Some(entry) => {
         let station_path = nodepath::join(sep, [base_dir, "skills", "machines", station_tag(station) + ".md"])
@@ -572,11 +573,11 @@ pub fn read_memory(
   if grown != "" {
     parts.push(grown)
   }
-  join_strings(parts, "\n\n")
+  station_common::join_strings(parts, "\n\n")
 }
 
 pub fn read_site_instructions(raw : String) -> String {
-  let trimmed = str_trim(raw)
+  let trimmed = station_common::trim_ascii(raw)
   if trimmed.to_bytes().length() > SITE_INSTRUCTIONS_MAX {
     truncate_utf8(trimmed, SITE_INSTRUCTIONS_MAX)
   } else {
@@ -691,7 +692,7 @@ pub fn session_instructions(
   }
   match comma_memory {
     Some(cm) => {
-      let trimmed = str_trim(cm)
+      let trimmed = station_common::trim_ascii(cm)
       if trimmed == "" {
         with_host
       } else {
@@ -700,71 +701,4 @@ pub fn session_instructions(
     }
     None => with_host
   }
-}
-
-pub fn thread_address(channel : String, thread_ts : String) -> String {
-  channel + "/" + thread_ts
-}
-
-pub fn parse_thread_address(value : String) -> Option[(String, String)] {
-  let v = str_trim(value)
-  let at = str_index_of(v, "/", 0)
-  if at <= 0 {
-    return None
-  }
-  let channel = str_slice_bytes(v, 0, at)
-  let ts = str_slice_bytes(v, at + 1, v.to_bytes().length())
-  if channel == "" || ts == "" {
-    return None
-  }
-  // Feishu: oc_<alnum> / om[t]_<alnum>
-  if str_starts_with(channel, "oc_") && (str_starts_with(ts, "om_") || str_starts_with(ts, "omt_")) {
-    return Some((channel, ts))
-  }
-  // Group: d_<24hex> or s_<24hex>
-  if (str_starts_with(channel, "d_") || str_starts_with(channel, "s_")) && channel.to_bytes().length() == 26 {
-    if ts == channel || (str_starts_with(ts, "t_") && ts.to_bytes().length() == 18) {
-      return Some((channel, ts))
-    }
-  }
-  // Slack / still.fail chat: [A-Z0-9]+ / <digits>.<digits>
-  let dot = str_index_of(ts, ".", 0)
-  if dot <= 0 {
-    return None
-  }
-  let secs = str_slice_bytes(ts, 0, dot)
-  let micros = str_slice_bytes(ts, dot + 1, ts.to_bytes().length())
-  if is_upper_alnum(channel) && is_digits(secs) && is_digits(micros) {
-    Some((channel, ts))
-  } else {
-    None
-  }
-}
-
-fn is_upper_alnum(s : String) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() == 0 {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if !((b >= 65 && b <= 90) || (b >= 48 && b <= 57)) {
-      return false
-    }
-  }
-  true
-}
-
-fn is_digits(s : String) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() == 0 {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if !(b >= 48 && b <= 57) {
-      return false
-    }
-  }
-  true
 }
