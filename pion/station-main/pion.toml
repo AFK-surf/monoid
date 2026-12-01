@@ -29,6 +29,7 @@ members = [
   "packages/station_sessions_host",
   "packages/station_whole",
   "packages/station_main",
+  "packages/station_common",
 ]
 
 [workspace.dependencies]
@@ -60,6 +61,7 @@ station_screens = { path = "packages/station_screens" }
 station_pool = { path = "packages/station_pool" }
 station_sessions_host = { path = "packages/station_sessions_host" }
 station_whole = { path = "packages/station_whole" }
+station_common = { path = "packages/station_common" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 effect = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "effect-v0.1.0", subdir = "packages/effect" }

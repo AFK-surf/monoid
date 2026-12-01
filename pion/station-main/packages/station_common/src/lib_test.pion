@@ -1,0 +1,96 @@
+import "base_codec"
+
+fn check(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("station_common: " + what)
+  }
+}
+
+fn obj(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad test JSON: " + e)
+  }
+}
+
+test "ascii classes and hex digits at their edges" {
+  check(is_ascii_digit(0x30) && is_ascii_digit(0x39), "digit edges")
+  check(!is_ascii_digit(0x2F) && !is_ascii_digit(0x3A), "around digits")
+  check(is_ascii_alnum(0x41) && is_ascii_alnum(0x5A) && is_ascii_alnum(0x61) && is_ascii_alnum(0x7A), "alpha edges")
+  check(!is_ascii_alnum(0x40) && !is_ascii_alnum(0x5B) && !is_ascii_alnum(0x60) && !is_ascii_alnum(0x7B), "around alpha")
+  check(!is_ascii_alnum(0xC3) && !is_ascii_alnum(-1), "non-ascii")
+  check(hex_val(0x30) == 0 && hex_val(0x39) == 9, "hex digits")
+  check(hex_val(0x41) == 10 && hex_val(0x46) == 15 && hex_val(0x61) == 10 && hex_val(0x66) == 15, "hex letters")
+  check(hex_val(0x47) == -1 && hex_val(0x67) == -1 && hex_val(0x2F) == -1 && hex_val(0x40) == -1, "not hex")
+}
+
+test "byte slices clamp instead of trapping" {
+  let b = "hello".to_bytes()
+  check(bytes_slice(b, 1, 3).to_string() == "el", "inner")
+  check(bytes_slice(b, -5, 2).to_string() == "he", "negative start")
+  check(bytes_slice(b, 3, 99).to_string() == "lo", "end past length")
+  check(bytes_slice(b, 4, 2).length() == 0, "reversed")
+  check(bytes_slice(b, 9, 12).length() == 0, "start past length")
+  check(bytes_slice(Bytes::new(0), 0, 1).length() == 0, "empty")
+  check(slice_bytes_str(b, 0, 5) == "hello", "whole")
+  check(slice_bytes_str("é!".to_bytes(), 0, 2) == "é", "utf-8 kept")
+  check(slice_bytes_str(b, 2, 2) == "", "empty range")
+}
+
+test "ascii_lower folds only A-Z" {
+  check(ascii_lower("Content-TYPE @[`{") == "content-type @[`{", "ascii")
+  check(ascii_lower("ÀÉ Straße") == "ÀÉ straße", "non-ascii untouched")
+  check(ascii_lower("") == "", "empty")
+}
+
+test "trim_ascii trims the six ASCII spaces and nothing else" {
+  check(trim_ascii(" \t\n\r\x0B\x0Cx y\x0C ") == "x y", "all six")
+  check(trim_ascii("   ") == "", "only spaces")
+  check(trim_ascii("") == "", "empty")
+  check(trim_ascii("abc") == "abc", "nothing to trim")
+  check(trim_ascii("\u{00A0}a\u{00A0}") == "\u{00A0}a\u{00A0}", "NBSP is not ascii")
+}
+
+test "contains, prefix and suffix, empty needles included" {
+  check(str_contains("abcabc", "cab") && !str_contains("abc", "abcd"), "contains")
+  check(str_contains("", "") && str_contains("x", "") && !str_contains("", "x"), "empty contains")
+  check(str_has_prefix("prefix", "pre") && !str_has_prefix("pre", "prefix") && str_has_prefix("", ""), "prefix")
+  check(str_has_suffix("suffix", "fix") && !str_has_suffix("fix", "suffix") && str_has_suffix("a", ""), "suffix")
+  check(!str_has_prefix("abc", "b") && !str_has_suffix("abc", "b"), "middle is neither")
+}
+
+test "optional string equality" {
+  check(opt_str_eq(None, None), "none none")
+  check(opt_str_eq(Some("a"), Some("a")) && !opt_str_eq(Some("a"), Some("b")), "some some")
+  check(!opt_str_eq(Some(""), None) && !opt_str_eq(None, Some("")), "empty is not none")
+  check(opt_str_is(Some("a"), "a") && !opt_str_is(Some("a"), "b") && !opt_str_is(None, ""), "is")
+}
+
+test "join_strings" {
+  check(join_strings([], ",") == "", "none")
+  check(join_strings(["a"], ",") == "a", "one")
+  check(join_strings(["a", "", "c"], ", ") == "a, , c", "empty part kept")
+  check(join_strings(["x", "y"], "") == "xy", "empty separator")
+}
+
+test "encode_uri_component matches ECMA-262" {
+  check(encode_uri_component("AZaz09-_.!~*'()") == "AZaz09-_.!~*'()", "kept")
+  check(encode_uri_component(" /?#&=+:;,@$%") == "%20%2F%3F%23%26%3D%2B%3A%3B%2C%40%24%25", "reserved")
+  check(encode_uri_component("é中😀") == "%C3%A9%E4%B8%AD%F0%9F%98%80", "utf-8, upper-case hex")
+  check(encode_uri_component("") == "", "empty")
+}
+
+test "JSON fields read only their own type" {
+  let j = obj("{\"s\":\"v\",\"b\":true,\"f\":false,\"n\":42,\"neg\":-7,\"big\":9007199254740993,\"frac\":2.75,\"null\":null}")
+  check(opt_str_is(json_str_field(j, "s"), "v"), "str")
+  check(json_str_field(j, "n") is None && json_str_field(j, "missing") is None, "str wrong type or missing")
+  check(json_bool_field(j, "b") == Some(true) && json_bool_field(j, "f") == Some(false), "bool")
+  check(json_bool_field(j, "s") is None && json_bool_field(j, "null") is None, "bool wrong type")
+  check(json_int_field(j, "n") == Some(42) && json_int_field(j, "neg") == Some(-7), "int")
+  check(json_int_field(j, "frac") == Some(2), "int truncates a fraction")
+  check(json_int_field(j, "big") is None, "int out of range")
+  check(json_int_field(j, "s") is None && json_int_field(j, "missing") is None, "int wrong type")
+  check(json_int64_field(j, "big") == Some(9007199254740993L), "int64 exact beyond 2^53")
+  check(json_int64_field(j, "neg") == Some(-7L) && json_int64_field(j, "b") is None, "int64")
+  check(json_str_field(obj("[1]"), "s") is None && json_int_field(obj("3"), "n") is None, "not an object")
+}
