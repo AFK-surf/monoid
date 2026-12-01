@@ -86,7 +86,7 @@ pub fn replica_peer_in_workspace(
   false
 }
 
-fn replica_resolve_self_exe(sep : String) -> String {
+fn station_self_executable(sep : String) -> String {
   let argv = host_shim::args()
   let argv0 = if argv.length() > 0 { argv[0] } else { "" }
   let cwd = match station_sys::getcwd() {
@@ -2407,7 +2407,7 @@ fn pump_replica_chat_reads(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   for i in 0..<rest.length() {
     st.replica_runner.chat_reads_queued.push(rest[i])
   }
-  let exe = replica_resolve_self_exe(ctx.sep)
+  let exe = station_self_executable(ctx.sep)
   let scratch_hex = match station_sys::random_hex(6) {
     Ok(h) => h
     Err(_) => job.ev_id.to_string()
@@ -2478,7 +2478,7 @@ fn ensure_replica_export_worker(ctx : DaemonCtx, st : WholeRuntimeState) -> Resu
     Some(p) => return Ok(p)
     None => ()
   }
-  let exe = replica_resolve_self_exe(ctx.sep)
+  let exe = station_self_executable(ctx.sep)
   let ev_id = st.replica_runner.alloc_ev_id()
   let db_path = nodepath::join(ctx.sep, [ctx.data, "stillfail.db"])
   let replica_dir = nodepath::join(ctx.sep, [ctx.data, "replica"])

@@ -1,0 +1,81 @@
+// Change the stored runner options atomically before asking the current actor to pick them up.
+fn apply_runner_settings(
+  agents : WholeAgents, st : station_store::Store, key : String, body : base_codec::Json,
+  repick : Bool = false, peer_profile : Bool = false,
+) -> Result[Bool, sql_db::SqlError] {
+  let sets : Array[String] = []
+  let args : Array[base_codec::Json] = []
+  let runtime = jstr_nonempty(body, "runtime")
+  match runtime {
+    Some(rt) => {
+      sets.push("runtime = ?")
+      args.push(base_codec::json_str(rt))
+    }
+    None => ()
+  }
+  let texts = ["model", "effort"]
+  for i in 0..<texts.length() {
+    let col = texts[i]
+    match base_codec::json_get(body, col) {
+      Some(base_codec::Json::Str(s)) => {
+        sets.push(col + " = ?")
+        args.push(if s.trim().length() > 0 { base_codec::json_str(s.trim()) } else { base_codec::json_null() })
+      }
+      Some(base_codec::Json::Null) => sets.push(col + " = NULL")
+      _ => ()
+    }
+  }
+  match base_codec::json_get(body, "speed") {
+    Some(base_codec::Json::Str(speed)) if speed == "standard" || speed == "fast" || speed == "ultrafast" => {
+      sets.push("speed = ?, fast = ?")
+      args.push(base_codec::json_str(speed))
+      args.push(base_codec::json_int(if speed == "standard" { 0 } else { 1 }))
+    }
+    Some(base_codec::Json::Null) => sets.push("speed = NULL, fast = NULL")
+    _ => match base_codec::json_get(body, "fast") {
+      Some(base_codec::Json::Bool(fast)) => {
+        sets.push("fast = ?, speed = NULL")
+        args.push(base_codec::json_int(if fast { 1 } else { 0 }))
+      }
+      Some(base_codec::Json::Null) => sets.push("fast = NULL, speed = NULL")
+      _ => ()
+    }
+  }
+  match base_codec::json_get(body, "context") {
+    Some(base_codec::Json::Num(v, _)) => {
+      sets.push("context = ?")
+      args.push(if v.to_int64() > 0L { sql_db::int64_to_json(v.to_int64()) } else { base_codec::json_null() })
+    }
+    Some(base_codec::Json::Null) => sets.push("context = NULL")
+    _ => ()
+  }
+  if repick { sets.push("profile_pinned = 0") }
+  if peer_profile {
+    match base_codec::json_get(body, "profile") {
+      Some(base_codec::Json::Str(id)) if id.length() > 0 => {
+        sets.push("profile = ?, profile_pinned = 1")
+        args.push(base_codec::json_str(id))
+      }
+      Some(base_codec::Json::Null) => sets.push("profile_pinned = 0")
+      _ => ()
+    }
+  }
+  if sets.length() == 0 { return Ok(false) }
+  args.push(base_codec::json_str(key))
+  match st.tx(fn(db) { db.run("UPDATE sessions SET " + sets.join(", ") + " WHERE key = ?", args) }) {
+    Err(e) => return Err(e)
+    Ok(_) => ()
+  }
+  match runtime {
+    Some(rt) => {
+      agents.session_runtimes.set(key, rt)
+      agents.hub.set_actor_runtime(key, rt)
+    }
+    None => ()
+  }
+  match agents.on_runner_settings {
+    Some(notify) => notify(key, runtime.is_some() || base_codec::json_get(body, "context").is_some())
+    None => ()
+  }
+  Ok(true)
+}

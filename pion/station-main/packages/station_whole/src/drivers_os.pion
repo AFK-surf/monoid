@@ -306,6 +306,9 @@ pub fn WholeAgents::build_driver_launch_spec(
   external_token : Option[String] = None,
   fast : Option[Bool] = None,
   speed : Option[String] = None,
+  tui : Bool = false,
+  tui_executable : Option[String] = None,
+  runner_bin : Option[String] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let mut sdk : Option[String] = None
@@ -378,7 +381,8 @@ pub fn WholeAgents::build_driver_launch_spec(
     token,
     self.config.data_dir,
     driver_assets_dir,
-    self.config.runner_bin,
+    runner_bin.unwrap_or(self.config.runner_bin),
+    node_exec_override=tui_executable,
     sdk_dir=sdk,
     external_token=external_token,
     fast=fast,
@@ -393,5 +397,5 @@ pub fn WholeAgents::build_driver_launch_spec(
     model=model,
     effort=effort,
   )
-  build_os_driver_launch(runtime, opts)
+  build_os_driver_launch(runtime, station_drivers::OpenOptions::{ ..opts, tui: tui })
 }

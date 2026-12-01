@@ -317,12 +317,13 @@ fn handle_actor_node_open(
     }
     _ => ()
   }
-  let (fast, speed) = match sdb.db.first("SELECT fast, speed FROM sessions WHERE key = ?1", [base_codec::json_str(actor_key)]) {
+  let (fast, speed, tui) = match sdb.db.first("SELECT fast, speed, tui FROM sessions WHERE key = ?1", [base_codec::json_str(actor_key)]) {
     Ok(Some(settings)) => (
       match settings.get("fast") { Some(base_codec::Json::Num(n, _)) => Some(n != 0.0), _ => None },
       match settings.get("speed") { Some(base_codec::Json::Str(s)) => Some(s), _ => None },
+      match settings.get("tui") { Some(base_codec::Json::Num(n, _)) => n != 0.0, _ => false },
     )
-    Ok(None) => (None, None)
+    Ok(None) => (None, None, false)
     Err(e) => {
       reply(Err(station_sessions_host::RpcError::simple(e.message)))
       return
@@ -349,6 +350,9 @@ fn handle_actor_node_open(
       external_token=claude_token,
       fast=fast,
       speed=speed,
+      tui=tui,
+      tui_executable=if tui { Some(station_self_executable(bridge.sep)) } else { None },
+      runner_bin=Some(runner_bin),
     ) {
       Ok(s) => s
       Err(e) => {

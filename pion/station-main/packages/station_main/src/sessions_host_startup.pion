@@ -215,6 +215,16 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
     None => return
   }
   st.core.agents.on_session_message = Some(fn(key, runtime) { self.notify_session_message(ctx, st, key, runtime) })
+  st.core.agents.on_runner_settings = Some(fn(key, restart) {
+    match self.actors_by_key.get(key) {
+      Some(actor) => {
+        let _ = b.actors.call_actor(actor, "changed", [base_codec::json_bool(restart)], fn(res) {
+          match res { Err(e) => ctx.log("[sessions-host] " + key + " could not apply settings: " + e), Ok(_) => () }
+        })
+      }
+      None => ()
+    }
+  })
   st.core.agents.capture_post_turn = Some(fn(key) { self.capture_post_turn(st, key) })
   st.core.agents.on_job_notice = Some(fn(key, msg) { self.notify_session(ctx, st, key, msg, fn(_) { () }) })
   self.worker_ready = true

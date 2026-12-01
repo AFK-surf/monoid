@@ -1536,22 +1536,17 @@ pub fn dispatch_extra_call_op(
     if !station_api::session_seen(seen_store, req.viewer, key) {
       return Some(Err(api_not_found("unknown session " + key)))
     }
-    match station_common::json_str_field(body, "model") {
-      Some(m) => match (port.update_session_field)(key, "model", m) {
-        Ok(_) => ()
-        Err(e) => return Some(Err(e))
-      }
-      None => ()
-    }
-    match station_common::json_str_field(body, "runtime") {
+    match jstr_nonempty(body, "runtime") {
       Some(rt) => match agents.check_runtime_enabled_tr(rt, lang=api_lang_to_ops(req.lang)) {
-        Ok(_) => match (port.update_session_field)(key, "runtime", rt) {
-          Ok(_) => ()
-          Err(e) => return Some(Err(e))
-        }
+        Ok(_) => ()
         Err(msg) => return Some(Err(api_bad(msg)))
       }
       None => ()
+    }
+    let st = match whole_store.require_open() { Ok(s) => s, Err(e) => return Some(Err(api_unavail(e))) }
+    match apply_runner_settings(agents, st, key, body) {
+      Ok(_) => ()
+      Err(e) => return Some(Err(api_internal(e.message)))
     }
     hooks_notify_session(hooks, key)
     return Some(Ok(base_codec::json_obj([

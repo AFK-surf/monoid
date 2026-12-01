@@ -214,6 +214,7 @@ pub struct WholeAgents {
   pub mut on_letter : Option[(String, String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_session_message : Option[(String, String) -> Unit]
   pub mut on_job_notice : Option[(String, String) -> Unit]
+  pub mut on_runner_settings : Option[(String, Bool) -> Unit]
   pub mut capture_post_turn : Option[(String) -> CapturedPostTurn]
   pub mut on_thread_entry : Option[(String, Int64, base_codec::Json, Int64) -> Unit]
   pub mut on_thread_change : Option[(String, Int64, Option[Int64], Int64) -> Unit]
@@ -308,6 +309,7 @@ pub fn WholeAgents::new_with_deps(
     wired_extra_tool_names: [],
     on_session_archived_dsb: None,
     capture_post_turn: None,
+    on_runner_settings: None,
     on_job_notice: None,
     on_session_message: None,
     on_letter: None,
@@ -486,6 +488,7 @@ pub fn WholeAgents::revoke_all_tokens(self : WholeAgents) -> Unit {
 /// `WholeCore::active_object_count() == 0`.
 pub fn WholeAgents::clear_runtime_state_on_shutdown(self : WholeAgents) -> Unit {
   self.capture_post_turn = None
+  self.on_runner_settings = None
   self.on_session_message = None
   self.on_letter = None
   self.on_job_notice = None
@@ -3175,30 +3178,10 @@ pub fn WholeAgents::build_domain_handlers(
         Some(r) => return r
         None => ()
       }
-      let q = station_common::json_str_field(args, "query").unwrap_or("")
-      let limit = jint_or(args, "limit", 20)
-      let filter = station_store::ChatListFilter::{
-        model: station_common::json_str_field(args, "model"),
-        created_by: station_common::json_str_field(args, "created_by"),
-        archived: station_common::json_bool_field(args, "archived"),
-        project: station_common::json_str_field(args, "project"),
-        offset: jint_or(args, "offset", 0),
-      }
-      // Strictly scoped to `caller_ws` (NEVER `None`).
-      match st.search_chat_threads(Some(caller_ws), Some(home_ws), q, filter, limit) {
-        Ok((threads, total)) => {
-          let items : Array[base_codec::Json] = []
-          for i in 0..<threads.length() {
-            items.push(thread_row_to_json(threads[i]))
-          }
-          return mcp_json_reply(
-            base_codec::json_obj([
-              ("total", base_codec::json_int(total)),
-              ("chats", base_codec::json_arr(items)),
-            ]),
-          )
-        }
-        Err(e) => return station_tools::error_reply("chat_list failed: " + e.message)
+      // The local search uses the same workspace, filters and "me" resolution as a peer search.
+      return match cs_format_local_chat_list_text(self, st, session, caller_ws, home_ws, args) {
+        Ok(text) => station_tools::text_reply(text)
+        Err(e) => station_tools::error_reply(e)
       }
     }
     if tool == "chat_history" || tool == "chat_read" {
