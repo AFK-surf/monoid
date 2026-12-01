@@ -377,7 +377,7 @@ pub fn EventsHub::export_handover_json(
   self_pid : Int,
   now : Int64,
 ) -> Option[String] {
-  self.refresh_shared(now=now)
+  if self.shared_rows.is_some() { self.refresh_shared(now=now) }
   self.handed = true
   if self.clients.length() == 0 && self.log.seq == 0L && self.log.kept.length() == 0 {
     return None

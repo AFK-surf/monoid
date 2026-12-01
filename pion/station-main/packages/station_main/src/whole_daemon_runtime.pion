@@ -1182,10 +1182,9 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       upd_restore_shutdown(ctx, st)
       replica_daemon_shutdown(ctx, st)
       st.core.agents.jobs.detach_all_for_handover()
-      match st.core.config_file {
-        Some(cfg_file) => cfg_file.unwatch()
-        None => ()
-      }
+      st.core.api.events.shared_read = None
+      st.core.api.hooks.machine_logins = None
+      st.core.api.hooks.rigs_for = None
       st.core.shutdown()
     }
     None => ()

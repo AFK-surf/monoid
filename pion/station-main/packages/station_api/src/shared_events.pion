@@ -77,6 +77,13 @@ fn EventsHub::refresh_shared(self : EventsHub, now~ : Int64) -> Unit {
       return
     }
   }
+  // Without the old snapshot, a cursor from before this read can omit changes.
+  if !self.shared_initialized {
+    let next = EventLog::new(self.log.run, self.log.keeps)
+    next.seq = self.log.next_seq()
+    next.forgotten = next.seq
+    self.log = next
+  }
   let previous = self.shared_rows
   let next : Map[String, String] = Map::new()
   for row in rows {
