@@ -2475,7 +2475,7 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
     assert_true(app.nav.top() == Setting(Security), msg="non-signing owner toSecurity navigates to Security: \{w}")
   }
 
-  // 3. Plain member sees leadMember + 前往设置 › 安全 (no 加入安全模式, no ⋯)
+  // 3. Plain member sees leadMember only (no 加入安全模式, no 前往设置 › 安全, no ⋯)
   for (w, platform) in [(1280.0, 0), (390.0, 2)] {
     let t = setting_tester(
       Station("ws1/st1"),
@@ -2516,12 +2516,66 @@ test "unprotected blocked station shows full-screen security-mode guidance, adap
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("请联系 workspace 的 owner") is Some(_), msg="leadMember shown: \{w}")
     assert_true(t.query(Button, label=@sf.t("web-pages.security.joinShort")) is None, msg="member sees no join button: \{w}")
-    assert_true(t.find(@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_), msg="member sees toSecurity: \{w}")
+    assert_true(t.query(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity")) is None, msg="member sees no toSecurity button: \{w}")
     assert_true(t.query(Button, label=@sf.t("common.more")) is None, msg="member sees no ⋯: \{w}")
     assert_eq(t.audit(), [], msg="member audit: \{w} " + t.audit().join("; "))
-    t.click(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity"))
+  }
+
+  // 3b. Blocked tooOld station renders existing title (never a raw key), tooOld copy, and owner-only toSecurity
+  for (role, expect_body, expect_security) in [
+    ("owner", @sf.t("web-pages.stations.unprotected.bannerBodyTooOld"), true),
+    ("member", @sf.t("web-pages.stations.unprotected.bannerBodyTooOldMember"), false),
+  ] {
+    let t = setting_tester(
+      Station("ws1/st1"),
+      1280.0,
+      mode="settings-station-unprotected-blocked",
+      h=900.0,
+      over=fn(s) {
+        {
+          ..s,
+          topic_read: fn(name, params) {
+            let r = (s.topic_read)(name, params)
+            if name == "station" {
+              match r.value {
+                Some(Object(m)) => {
+                  let copy = m.copy()
+                  copy["protect"] = Json::boolean(false)
+                  copy["safeModeBlock"] = Json::object({
+                    "reason": Json::string("tooOld"),
+                    "canManage": Json::boolean(role == "owner"),
+                  })
+                  { ..r, value: Some(Json::object(copy)) }
+                }
+                _ => r
+              }
+            } else if name == "workspace" {
+              match r.value {
+                Some(Object(m)) => {
+                  let copy = m.copy()
+                  copy["role"] = Json::string(role)
+                  { ..r, value: Some(Json::object(copy)) }
+                }
+                _ => r
+              }
+            } else {
+              r
+            }
+          },
+        }
+      },
+    )
     t.run_for(@ui.move_most_ms)
-    assert_true(app.nav.top() == Setting(Security), msg="member toSecurity navigates to Security: \{w}")
+    assert_true(t.find(@sf.t("web-pages.stations.unprotected.title")) is Some(_), msg="tooOld blocked uses existing title: \{role}")
+    assert_true(t.find("bannerTitleTooOld") is None, msg="no raw deleted key: \{role}")
+    assert_true(t.find(expect_body) is Some(_), msg="tooOld body shown: \{role}")
+    assert_true(t.query(Button, label=@sf.t("web-pages.security.joinShort")) is None, msg="tooOld has no join button: \{role}")
+    assert_eq(
+      t.query(Button, label=@sf.t("web-pages.stations.unprotected.toSecurity")) is Some(_),
+      expect_security,
+      msg="tooOld toSecurity visibility: \{role}",
+    )
+    assert_eq(t.audit(), [], msg="tooOld blocked audit: \{role} " + t.audit().join("; "))
   }
 
   // 4. Reactive transition: unprotected + offline -> protected + online seamlessly restores normal station page

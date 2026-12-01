@@ -135,18 +135,23 @@ fn station_unprotected_node(
       @sf.waiting_page_node(
         b,
         "shield-check",
-        fn() {
-          if too_old() {
-            @sf.t("web-pages.stations.unprotected.bannerTitleTooOld")
-          } else {
-            @sf.t("web-pages.stations.unprotected.title")
-          }
-        },
+        fn() { @sf.t("web-pages.stations.unprotected.title") },
         lead,
         fn(col) {
-        col.pick(fn() { flag(s(), "protect") && !too_old() }, fn(a, can_protect) {
+        col.pick(fn() {
+          if flag(s(), "protect") && !too_old() {
+            2
+          } else if role_of(core, here()) == "owner" {
+            1
+          } else {
+            0
+          }
+        }, fn(a, mode) {
+          if mode == 0 {
+            return
+          }
           @sf.style_node(a, fn() { st_unprotected_actions })
-          if can_protect {
+          if mode == 2 {
             let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here().workspace), ("station", id())]) }
             @sf.button_node(a, fn() { @sf.t("web-pages.security.joinShort") }, fn() {
               let now = @signals.untracked(s)

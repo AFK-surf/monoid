@@ -4485,9 +4485,9 @@ export class Views implements Owner {
       const canUpdate =
         isTooOld &&
         s.online &&
-        arr(get(row ? this.ok({ topic: "overview", station: s.address }) : overview, "updates")).some(
-          (u) => get(u, "id") === "station" && get(u, "updatable") === true,
-        );
+        (row
+          ? get(this.#core.data.overviewSoftware(s.address), "updatable") === true
+          : arr(get(overview, "updates")).some((u) => get(u, "id") === "station" && get(u, "updatable") === true));
       const safeModeBlock = unprotected ? safeModeBlockFor(guard, String(s.id), s.version, linkOld, canUpdate) : null;
       // 7-day compat shim for stations before the waiting-lock fix (e.g. 0.1.11853) that return `credential_refused`
       // with "unknown credential key" while waiting on a moved lock; drop once older stations roll off (OLDEST_STATION).

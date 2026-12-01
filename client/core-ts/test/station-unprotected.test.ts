@@ -663,3 +663,87 @@ test("workspaceProfiles marks unprotected target stations in ShareStation and Pr
   const protPlace = hostUnprotListed.items[0].places.find((p: { stationId: string }) => p.stationId === S_PROTECTED);
   assert.deepEqual(protPlace.state, { text: t("core-views.profiles.hostUnprotected", { station: "OldBox" }), tone: "amber" });
 });
+
+test("stations row reads canUpdate from overviewSoftware without subscribing to full overview", async () => {
+  let tooOldCalls = 0;
+  const r = setup({
+    all: true,
+    env: () => ({
+      guard: (scope) =>
+        scope === WS
+          ? {
+              protects: (id) => id === S_PROTECTED,
+              can: () => true,
+              manages: () => true,
+              tooOld: (id) => {
+                tooOldCalls++;
+                return id === S_UNPROTECTED;
+              },
+            }
+          : null,
+    }),
+  });
+  const addr = `${WS}/${S_UNPROTECTED}`;
+  r.set({ topic: "workspace", workspace: WS }, {
+    id: WS,
+    name: "Team",
+    role: "owner",
+    stations: [
+      { id: S_PROTECTED, name: "Willow", online: true, last_seen: 1000, version: "0.1.12353" },
+      { id: S_UNPROTECTED, name: "OldBox", online: true, last_seen: 1000, version: "0.1.11000" },
+    ],
+  });
+  r.set({ topic: "link", station: addr }, { state: "online" });
+  const baseOv = {
+    viewer: { via: "local" },
+    connects: [],
+    profiles: [],
+    processes: [],
+    counts: { sessions: 0, running: 0, warm: 0 },
+    mesh: null,
+    slackUsers: [],
+    slackTeams: [],
+    slackApps: [],
+    disk: null,
+    logins: [],
+    updates: [{ id: "station", name: "still.fail", installed: true, version: "0.1.11000", latest: "0.1.12353", newer: true, channel: "stable", auto: false, updatable: true, state: "idle" }],
+  };
+  r.set({ topic: "overview", station: addr }, baseOv);
+
+  const list = ui();
+  r.subscribe(1, { topic: "stations", scope: WS });
+  await r.read(list, 1);
+
+  const row = list.value.find((s: { id: string }) => s.id === S_UNPROTECTED);
+  assert.equal(row.protect, undefined, "tooOld row must not emit protect");
+  assert.deepEqual(row.safeModeBlock, { reason: "tooOld", canManage: true, canUpdate: true });
+
+  // Changing profiles/quota in overview must not re-run #stationsOf (no full overview subscription)
+  assert.equal(r.data.overviewFit(addr), true);
+  const callsBefore = tooOldCalls;
+  const messagesBefore = list.messages;
+  r.set({ topic: "overview", station: addr }, {
+    ...baseOv,
+    profiles: [{
+      id: "p1", name: "Claude", runtime: "claude", runtimes: ["claude"],
+      access: { kind: "subscription", key: "" }, home: "/h", homeExists: true,
+      model: null, models: ["claude-opus-5-5"], env: [], usedBy: [], loginCommand: "",
+      check: { state: "ok", detail: "", checkedAt: 1 },
+      quota: { state: "ok", windows: [], detail: null, checkedAt: 1 },
+    }],
+  });
+  await r.read(list, 1);
+  assert.equal(r.data.overviewFit(addr), true);
+  assert.equal(tooOldCalls, callsBefore, "stations row should not re-run on profiles churn in overview");
+  assert.equal(list.messages, messagesBefore, "stations row should emit no update on profiles churn");
+
+  // Changing software.updatable DOES update the row reactively
+  r.set({ topic: "overview", station: addr }, {
+    ...baseOv,
+    updates: [{ id: "station", name: "still.fail", installed: true, version: "0.1.11000", latest: "0.1.12353", newer: true, channel: "stable", auto: false, updatable: false, state: "idle" }],
+  });
+  await r.read(list, 1);
+  assert.ok(tooOldCalls > callsBefore, "stations row should react to software.updatable change");
+  const updatedRow = list.value.find((s: { id: string }) => s.id === S_UNPROTECTED);
+  assert.deepEqual(updatedRow.safeModeBlock, { reason: "tooOld", canManage: true });
+});
