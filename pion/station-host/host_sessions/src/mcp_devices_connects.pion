@@ -58,7 +58,7 @@ fn call_devices_or_connects_tool(
   args : base_codec::Json,
   devices : Option[host_devices::DevicesService],
   connects : Option[host_connects::ConnectsHandle],
-  done : Channel[host_http::Reply],
+  done : host_http::Pending,
 ) -> Option[Option[base_codec::Json]] {
   if is_devices_tool(name) {
     let svc = match devices {
