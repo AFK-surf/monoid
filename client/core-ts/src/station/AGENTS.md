@@ -17,7 +17,7 @@
 
 - A chat handed to another workspace station (`station/src/replica/handover.ts`) appears once at its current station and continues seamlessly (`client/core-ts/src/views/moved.ts`).
 - Record moves by origin station and session (`account.ts` `putMoved`, table `moved`) and resolve via `Data.chatNow`. Never write a row from a station that moved the chat away (`#movedAway`) or a row whose target session names `from` (`#came`, `#summaryCame` handles either arrival order), so `chat` queries see one row per chat without filtering. The same session key on two stations with no move recorded remains two separate chats.
-- Route calls, links, open page topics, and drafts through `chatNow` where read (`client/core-ts/src/core/routing.ts` `#movedTo`) instead of rewriting UI state. Never ask the old station for log catch-up (it returns 404). When notified a chat lives on a station (`409 moved`, move notice, or return), clear cached not-there state and re-read open topics (`client/core-ts/src/station/sync.ts` `chatHere`).
+- Route calls, links, open page topics, drafts, and a leader's sub-chats through `chatNow` where read (`client/core-ts/src/core/routing.ts` `#movedTo`, `client/core-ts/src/views/views.ts` `#openedAt`: the leader's station keeps naming a sub-chat it handed away as its own) instead of rewriting UI state. Never ask the old station for log catch-up (it returns 404). When notified a chat lives on a station (`409 moved`, move notice, or return), clear cached not-there state and re-read open topics (`client/core-ts/src/station/sync.ts` `chatHere`).
 
 ## The base stands apart
 
