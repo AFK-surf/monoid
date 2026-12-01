@@ -27,7 +27,9 @@ Pure-Pion application workspace connecting `pion/client-core` (`sync::ClientCore
 - Keep `packages/app_state` strictly headless and visual-skin agnostic (no `lg` or custom visual chrome).
 - Never call `paint::Glass::liquid` directly in `pion/app/packages/`.
 - Never add `pion_mbc_test_*` test hooks to production `packages/core/native/pion_core_bridge.c`.
+- Never use `debug_assert(` in `pion/app/` or `pion/ui/` (CI runs `pionc test --release` which strips `debug_assert`; enforced by `pion/tools/mbt2pion-monoid/check_hygiene.sh`. Upstream `invar` dev-mode `debug_assert` checks are exercised by `AFK-surf/invar`'s own CI).
 - Verify with:
+  - `sh pion/tools/mbt2pion-monoid/check_hygiene.sh`
   - `pionc fmt --check pion/app`
   - `pionc check --json pion/app`
-  - `pionc test --json pion/app`
+  - `pionc test --release --json pion/app`

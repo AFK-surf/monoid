@@ -597,4 +597,42 @@ EOF
 done
 echo "[neg-gate] PASS (e): check_single_invar_pin.sh rejected all 4 invar URL variants (no .git, lowercase, ssh://, git@)"
 
-echo "=== ALL 5 NEGATIVE MUTATION CI GATES + 2 POSITIVE CONTROLS PASSED ==="
+# =============================================================================
+# (f) Static hygiene gate positive control + debug_assert / Glass::liquid /
+#     pion_mbc_test_ / platform_wasm extern "C" negative mutation gates
+# =============================================================================
+sh "$SCRIPT_DIR/check_hygiene.sh" "$REPO_ROOT" >"$WORK/pos_hygiene.log" 2>&1 || {
+  echo "FAIL (hygiene positive): clean repo failed check_hygiene.sh!" >&2
+  cat "$WORK/pos_hygiene.log" >&2
+  exit 1
+}
+
+HYG_BASE="$WORK/hygiene_base"
+mkdir -p "$HYG_BASE/pion/app/packages/core" "$HYG_BASE/pion/app/packages/sfreplay/src" "$HYG_BASE/pion/ui/packages/sf/src"
+printf '[targets]\n"src/platform_native.pion" = ["native"]\n' > "$HYG_BASE/pion/app/packages/sfreplay/pion.toml"
+printf 'pub fn stub() -> Unit { () }\n' > "$HYG_BASE/pion/app/packages/sfreplay/src/platform_wasm.pion"
+printf 'pub fn ok() -> Unit { () }\n' > "$HYG_BASE/pion/app/packages/core/ok.pion"
+printf 'pub fn ok() -> Unit { () }\n' > "$HYG_BASE/pion/ui/packages/sf/src/ok.pion"
+
+for hyg_case in \
+  "debug_assert_app|pion/app/packages/core/ok.pion|pub fn ok() -> Unit { debug_assert(false) }" \
+  "debug_assert_ui|pion/ui/packages/sf/src/ok.pion|pub fn ok() -> Unit { debug_assert(1 == 2) }" \
+  "glass_liquid|pion/app/packages/core/ok.pion|pub fn ok() -> Unit { let _ = paint::Glass::liquid }" \
+  "mbc_test_hook|pion/app/packages/core/ok.pion|extern \"C\" fn pion_mbc_test_hook() -> Int" \
+  "wasm_extern_c|pion/app/packages/sfreplay/src/platform_wasm.pion|extern \"C\" fn bad() -> Int"; do
+  H_ID="${hyg_case%%|*}"
+  H_REST="${hyg_case#*|}"
+  H_FILE="${H_REST%%|*}"
+  H_LINE="${H_REST#*|}"
+  H_TMP="$WORK/hyg_$H_ID"
+  cp -R "$HYG_BASE" "$H_TMP"
+  printf '%s\n' "$H_LINE" > "$H_TMP/$H_FILE"
+  if sh "$SCRIPT_DIR/check_hygiene.sh" "$H_TMP" >"$WORK/neg_hyg_${H_ID}.log" 2>&1; then
+    echo "FAIL (hygiene:$H_ID): mutated '$H_FILE' bypassed check_hygiene.sh!" >&2
+    cat "$WORK/neg_hyg_${H_ID}.log" >&2
+    exit 1
+  fi
+done
+echo "[neg-gate] PASS (f): check_hygiene.sh passed clean repo and rejected all 5 planted hygiene violations (incl. debug_assert)"
+
+echo "=== ALL 6 NEGATIVE MUTATION CI GATES + 3 POSITIVE CONTROLS PASSED ==="

@@ -1,9 +1,16 @@
 #!/bin/sh
 # Fast CI builder for a pinned `AFK-surf/pion` release toolchain.
-# Parallelizes QBE + libpionrt.a + libpionrt_cli.a compilation and builds
-# seed -> stage 1 -> stage 2 (`pionc --release`) without repeating the Stage-2b
-# fixed-point self-rebuild that AFK-surf/pion's own CI already verifies on every
-# commit. Installs the exact relocatable layout expected by `pionc`.
+# Parallelizes QBE + libpionrt.a + libpionrt_cli.a compilation (and seed gzip
+# decompression) and builds seed -> stage 1 -> stage 2 (`pionc --release`)
+# without repeating the Stage-2b fixed-point self-rebuild that AFK-surf/pion's
+# own CI already verifies on every commit. Installs the exact relocatable
+# layout expected by `pionc`.
+#
+# Invariant for `--use-seed`: caller must only pass `--use-seed` when
+# `manifest.toml`'s `mbt2pion_commit == mbt2pion_seed_commit`, i.e., the pinned
+# `AFK-surf/pion` commit is itself a seed-refresh commit whose checked-in
+# `bootstrap/pionc-seed.ssa.gz` is the verified Stage-2 == Stage-3 fixed point
+# of that exact commit's compiler sources.
 #
 # Usage:
 #   sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh <pion-src> <prefix> [--with-mbt2pion] [--use-seed]
@@ -74,7 +81,7 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
   RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
   RELEASE_BIN="$OUT_DIR/pionc_release"
 
-  # 1. Build QBE, pion_rt.o, and pion_cli.o in parallel
+  # 1. Build QBE, pion_rt.o, pion_cli.o, and decompress seed.ssa in parallel
   CC="$CC" sh "$PION_SRC/scripts/build-qbe.sh" "$QBE" >"$TMP_DIR/qbe.log" 2>&1 &
   PID_QBE=$!
   (
@@ -95,21 +102,23 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
   # shellcheck disable=SC2086
   "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o" >"$TMP_DIR/cli.log" 2>&1 &
   PID_CLI=$!
+  gzip -dc "$PION_SRC/bootstrap/pionc-seed.ssa.gz" > "$TMP_DIR/seed.ssa" 2>"$TMP_DIR/gzip.log" &
+  PID_GZIP=$!
 
-  RC_QBE=0; RC_RT=0; RC_CLI=0
+  RC_QBE=0; RC_RT=0; RC_CLI=0; RC_GZIP=0
   wait "$PID_QBE" || RC_QBE=$?
   wait "$PID_RT" || RC_RT=$?
   wait "$PID_CLI" || RC_CLI=$?
-  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/cli.log"
-  if [ "$RC_QBE" -ne 0 ] || [ "$RC_RT" -ne 0 ] || [ "$RC_CLI" -ne 0 ]; then
-    echo "FAIL: parallel QBE/runtime build failed (qbe=$RC_QBE rt=$RC_RT cli=$RC_CLI)" >&2
+  wait "$PID_GZIP" || RC_GZIP=$?
+  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/cli.log" "$TMP_DIR/gzip.log"
+  if [ "$RC_QBE" -ne 0 ] || [ "$RC_RT" -ne 0 ] || [ "$RC_CLI" -ne 0 ] || [ "$RC_GZIP" -ne 0 ]; then
+    echo "FAIL: parallel QBE/runtime/seed build failed (qbe=$RC_QBE rt=$RC_RT cli=$RC_CLI gzip=$RC_GZIP)" >&2
     exit 1
   fi
   rm -f "$RT_CLI_LIB"
   ar rcs "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
 
   # 2. Seed -> pionc_seed
-  gzip -dc "$PION_SRC/bootstrap/pionc-seed.ssa.gz" > "$TMP_DIR/seed.ssa"
   SEED_BIN="$TMP_DIR/pionc_seed"
   if [ "$SEED_OBJ" -eq 1 ]; then
     "$QBE" -t "$QBE_TARGET" --obj -o "$TMP_DIR/seed.o" "$TMP_DIR/seed.ssa"

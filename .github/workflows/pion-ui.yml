@@ -60,6 +60,8 @@ jobs:
   pion-ui-check:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "256"
     steps:
       - name: Record job start time
         run: |
@@ -71,7 +73,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            pion
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
             libs/ui/src
             apps/mbui/src
             apps/mbui/e2e/traces
@@ -94,7 +101,20 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v7-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Detect fast linker (lld/gold)
+        run: |
+          for ld_name in lld gold; do
+            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
+              rm -f "$RUNNER_TEMP/ld_probe"
+              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
+              chmod +x "$RUNNER_TEMP/cc-fast"
+              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
+              echo "Using fast linker: $ld_name"
+              break
+            fi
+          done
 
       - name: Static gates, repo access & build pinned pionc (--release, cache miss only)
         env:
@@ -107,16 +127,12 @@ jobs:
           fi
           (
             set -euo pipefail
+            # Uses runner Node intentionally: gen_assets.mjs / gen_app_assets.mjs only use stdlib
+            # fs/crypto/zlib, avoiding extra Node setup/cache latency on the 3-minute job budget.
             node -v
-            sh pion/tools/mbt2pion-monoid/check_single_invar_pin.sh
-            node pion/tools/mbt2pion-monoid/gen_assets.mjs --check
-            node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
             sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
-            ! grep -rn "Glass::liquid" pion/app/packages/
-            ! grep -rn "pion_mbc_test_" pion/app/packages/core/
-            ! grep -rn "debug_assert(" pion/app/ pion/ui/
-            grep -q '"src/platform_native.pion" = \["native"\]' pion/app/packages/sfreplay/pion.toml
-            ! grep -rn 'extern "C"' pion/app/packages/sfreplay/src/platform_wasm.pion
+            node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
+            sh pion/tools/mbt2pion-monoid/check_hygiene.sh
             printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
             printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
@@ -174,61 +190,64 @@ jobs:
       - name: Save pinned Pion toolchain (main only)
         if: github.ref == 'refs/heads/main' && steps.toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
+        timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-linux-x64-v7-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
-      - name: Configure Pion toolchain PATH & fast linker
+      - name: Configure Pion toolchain PATH
         run: |
           PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
           "$PREFIX/bin/pionc" --version
-          for ld_name in lld gold; do
-            if printf 'int main(void){return 0;}\n' | cc -x c - -fuse-ld="$ld_name" -o "$RUNNER_TEMP/ld_probe" 2>/dev/null; then
-              rm -f "$RUNNER_TEMP/ld_probe"
-              printf '#!/bin/sh\nexec cc -fuse-ld=%s "$@"\n' "$ld_name" > "$RUNNER_TEMP/cc-fast"
-              chmod +x "$RUNNER_TEMP/cc-fast"
-              echo "CC=$RUNNER_TEMP/cc-fast" >> "$GITHUB_ENV"
-              echo "Using fast linker: $ld_name"
-              break
-            fi
-          done
 
       - name: Restore Pion git checkouts
         id: git-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v5-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-git-v5-
+            pion-ui-git-v6-
 
-      - name: Fetch Pion git dependencies
+      - name: Fetch Pion git dependencies & check formatting
         run: |
-          set -eu
-          "$PIONC" fetch pion/app >/dev/null
-          "$PIONC" fetch pion/ui >/dev/null
+          set -euo pipefail
+          "$PIONC" fmt --check pion/ui pion/app &
+          PID_FMT=$!
+          (
+            set -eu
+            "$PIONC" fetch pion/app >/dev/null
+            "$PIONC" fetch pion/ui >/dev/null
+          ) &
+          PID_FETCH=$!
+          RC_FMT=0; RC_FETCH=0
+          wait "$PID_FMT" || RC_FMT=$?
+          wait "$PID_FETCH" || RC_FETCH=$?
+          test "$RC_FMT" -eq 0 && test "$RC_FETCH" -eq 0
 
       - name: Restore Pion CAS
         id: cas-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Pion fmt, check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
+      - name: Pion check, unit tests, wasm32 build & 4-FPS app_state/sf_smoke
         run: |
           set -euo pipefail
+          T0="$(date +%s)"
           "$PIONC" test --release --json pion/app
+          T1="$(date +%s)"
+          echo "Phase pionc test pion/app: $((T1 - T0))s"
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           (
             set -euo pipefail
-            "$PIONC" fmt --check pion/ui pion/app
             "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
             "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
             "$PIONC" test --release --json pion/ui > "$RUNNER_TEMP/test_ui.json"
@@ -238,6 +257,8 @@ jobs:
           RC_WASM_UI=0; RC_FOLLOW=0
           wait "$PID_WASM_UI" || RC_WASM_UI=$?
           wait "$PID_FOLLOW" || RC_FOLLOW=$?
+          T2="$(date +%s)"
+          echo "Phase parallel check+test_ui+wasm32: $((T2 - T1))s (step total: $((T2 - T0))s)"
           [ -f "$RUNNER_TEMP/check_ui.json" ] && cat "$RUNNER_TEMP/check_ui.json"
           [ -f "$RUNNER_TEMP/check_app.json" ] && cat "$RUNNER_TEMP/check_app.json"
           [ -f "$RUNNER_TEMP/test_ui.json" ] && cat "$RUNNER_TEMP/test_ui.json"
@@ -250,29 +271,32 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+          if [ "$left" -ge 12 ]; then
+            # Prune ephemeral/test-binary entries (testbin is ~50% of CAS) so obj/sig/ssa upload completes in ~4s
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS/git cache save (${left}s before JOB_END, 25s reserve required)"
+            echo "Skipping CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save Pion git checkouts (main only)
         if: github.ref == 'refs/heads/main' && steps.git-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
+        timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v5-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Save Pion CAS (main only)
         if: github.ref == 'refs/heads/main' && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
+        timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -286,6 +310,8 @@ jobs:
   mbt2pion-pilot-gates:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
+    env:
+      PION_CACHE_MAX_MB: "256"
     steps:
       - name: Record job start time
         run: |
@@ -297,7 +323,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            pion
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
             libs/ui/src
             apps/mbui/src
             apps/mbui/e2e/traces
@@ -349,9 +380,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-pilot-linux-x64-v7-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-pilot-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
           restore-keys: |
-            pion-ui-toolchain-linux-x64-v7-${{ steps.pin.outputs.pion_sha }}
+            pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
       - name: Build pinned pionc & mbt2pion (--release, cache miss only)
         if: steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
@@ -376,30 +407,31 @@ jobs:
       - name: Save pinned Pion toolchain & mbt2pion binary (main only)
         if: github.ref == 'refs/heads/main' && steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
+        timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-pilot-linux-x64-v7-${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-pilot-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
 
       - name: Restore Pion git checkouts
         id: pilot-git-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v5-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-git-v5-
+            pion-ui-git-v6-
 
       - name: Restore Pion CAS
         id: pilot-cas-cache
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pilot-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
-            pion-ui-cas-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-pilot-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+            pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
       - name: Configure toolchain & resolve pinned invar checkout
         run: |
@@ -415,7 +447,7 @@ jobs:
           echo "INVAR_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV" >> "$GITHUB_ENV"
           echo "MBT_COMPAT_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV/packages/mbt_compat" >> "$GITHUB_ENV"
 
-      - name: Run 5 negative mutation CI gates & 19-case 3-engine vertical pilot
+      - name: Run 6 negative mutation CI gates & 19-case 3-engine vertical pilot
         run: |
           MOON_BUILT_DIR="$RUNNER_TEMP/moon_pilot_built"
           python3 - pion/tools/mbt2pion-monoid/pilot/moon_pilot libs/ui/src "$MOON_BUILT_DIR" \
@@ -443,21 +475,22 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: |
           left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
+          if [ "$left" -ge 12 ]; then
+            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
             echo "ok=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping pilot CAS/git cache save (${left}s before JOB_END, 25s reserve required)"
+            echo "Skipping pilot CAS/git cache save (${left}s before JOB_END, 12s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save Pion CAS (main only)
         if: github.ref == 'refs/heads/main' && steps.pilot-cas-cache.outputs.cache-hit != 'true' && steps.pilot-save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
+        timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-pilot-linux-x64-v9-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
