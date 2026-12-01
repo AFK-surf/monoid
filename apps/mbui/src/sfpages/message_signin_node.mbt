@@ -53,7 +53,7 @@ fn signin_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core
     v,
     fn() { signin_over(ask()) },
     ask,
-    fn(_) { @sf.ask_card_room.then(ask_card_under_head) },
+    fn(_) { @sf.ask_card_room_most.then(ask_card_under_head) },
     fn(r, open_ask) { signin_card_node(r, here, core, open_ask, fn() { m().card }) },
     fn(p) {
       @settings.ask_outcome_node(
