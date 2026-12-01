@@ -138,6 +138,7 @@ priv struct SettingsFixture {
   /// prompt closed
   mut pairing : Bool
   mut pairing_personal : Bool
+  mut pairing_code : String
   /// asked into one more workspace meanwhile (开源, its mark an emoji): fixture_prompts_now
   mut pairing_more : Bool
   /// pairing prompt with deviceCode, build, willSign, and handoverVaults (settings-pair-prompt)
@@ -312,6 +313,7 @@ let fx : SettingsFixture = {
   copy_enabled: true,
   pairing: false,
   pairing_personal: false,
+  pairing_code: "482915",
   pairing_more: false,
   pairing_clarity: false,
   protecting: false,
@@ -786,6 +788,7 @@ fn fixture_reset() -> Unit {
   fx.vault_discover = ""
   fx.pairing = false
   fx.pairing_personal = false
+  fx.pairing_code = "482915"
   fx.pairing_more = false
   fx.pairing_clarity = false
   fx.protecting = false
@@ -980,6 +983,7 @@ pub fn fixture_key_ask_hidden_at() -> Double {
 pub fn fixture_prompts_now(
   pairing~ : Bool,
   more? : Bool = false,
+  pairing_code? : String = "482915",
   key_ask~ : Bool,
   giving? : Bool = false,
   safe_mode? : Bool = true,
@@ -989,6 +993,7 @@ pub fn fixture_prompts_now(
 ) -> Unit {
   fx.pairing = pairing
   fx.pairing_more = more
+  fx.pairing_code = pairing_code
   fx.key_ask = key_ask
   fx.key_giving = giving
   fx.key_ask_safe_mode = safe_mode
@@ -4611,7 +4616,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                   ("email", str(if mode == "settings-pair-prompt" { "mei@example.com" } else { "lin@example.com" })),
                   ("kind", str("android")),
                   ("label", str("Pixel 9")),
-                  ("code", str("482915")),
+                  ("code", str(fx.pairing_code)),
                   ("deviceText", str("Pixel 9")),
                   ("created_at", Json::number(0.0)),
                   ("untilText", str("14:05 前有效")),

@@ -19,7 +19,7 @@ pub fn hex_val(b : Int) -> Int {
   else { -1 }
 }
 
-fn is_ascii_space(b : Int) -> Bool {
+pub fn is_ascii_space(b : Int) -> Bool {
   b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D || b == 0x0B || b == 0x0C
 }
 

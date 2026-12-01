@@ -372,9 +372,11 @@ const PROFILE_ROW_FIELDS = [
   "id", "name", "email", "runtime", "access", "enabled", "share", "trouble", "checkText", "checkTone", "usedBy", "serves", "workspaces", "machine",
   "providerMark", "usesText", "kindText", "planText", "priority", "quota", "shareable",
 ] as const;
-/// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read).
+/// Of an allowance, what a row draws (RowQuota), its windows' `resetsAt` beside (what its refills are said of at read),
+/// and their `minutes` and `kind` as the station said them (what the overview's pools tell a week from a few hours by,
+/// whatever language the label is in: profiles-overview.ts `winOf`). None of the three goes out (windowShown).
 const ROW_QUOTA_FIELDS = ["state", "detail", "creditsText", "windows"] as const;
-const ROW_WINDOW_FIELDS = ["label", "scope", "mark", "left", "level", "resetsAt"] as const;
+const ROW_WINDOW_FIELDS = ["label", "scope", "mark", "left", "level", "resetsAt", "minutes", "kind"] as const;
 
 const picked = (v: J, keys: readonly string[]): J => {
   const out: J = {};
@@ -383,15 +385,33 @@ const picked = (v: J, keys: readonly string[]): J => {
 };
 
 /// A station's accounts' rows of its decorated part (`shown`, the overview's shape): its profiles each as kept, what
-/// its sharing and its reach say (what the merge reads of the part), no time in words and no window's refills.
-function profileRowsOf(shown: J): J {
-  const profiles = arr(get(shown, "profiles")).map((p) => {
+/// its sharing and its reach say (what the merge reads of the part), no time in words and no window's refills. Of each
+/// window, its `minutes` and `kind` as the part decorated before it was shaped (`decorated`) has them, the shape not
+/// carrying them: matched by profile id and window label (with positional and scope preference).
+function profileRowsOf(shown: J, decorated?: J): J {
+  const told = arr(get(decorated, "profiles"));
+  const toldById = new Map<string, J>();
+  for (const tp of told) {
+    const id = str(get(tp, "id"));
+    if (id !== null && id !== "" && !toldById.has(id)) toldById.set(id, tp);
+  }
+  const profiles = arr(get(shown, "profiles")).map((p, pi) => {
     const row = picked(p, PROFILE_ROW_FIELDS);
     if (Array.isArray(row.workspaces) && row.workspaces.length === 0) delete row.workspaces;
     if (isObject(row.trouble)) row.trouble = picked(row.trouble, ["title", "action"]);
     if (isObject(row.quota)) {
       const q = picked(row.quota, ROW_QUOTA_FIELDS);
-      if (Array.isArray(q.windows)) q.windows = q.windows.map((w: J) => picked(w, ROW_WINDOW_FIELDS));
+      const rid = str(row.id);
+      const at = told[pi];
+      const tp = row.id !== undefined && get(at, "id") === row.id ? at : rid !== null && rid !== "" ? toldById.get(rid) : undefined;
+      const was = row.id !== undefined && get(tp, "id") === row.id ? arr(get(get(tp, "quota"), "windows")) : [];
+      if (Array.isArray(q.windows)) {
+        const used = new Set<number>();
+        q.windows = q.windows.map((w: J, wi: number) => {
+          const pickedW = picked(w, ROW_WINDOW_FIELDS);
+          return windowTold(pickedW, matchToldWindow(pickedW, was, wi, used));
+        });
+      }
       row.quota = q;
     }
     return row;
@@ -406,10 +426,37 @@ function profileRowsOf(shown: J): J {
   };
 }
 
+function sameWindowScope(a: J, b: J): boolean {
+  return (str(a?.scope) ?? "") === (str(b?.scope) ?? "");
+}
+
+function matchToldWindow(w: J, was: J[], wi: number, used: Set<number>): J {
+  if (wi < was.length && !used.has(wi) && isObject(was[wi]) && was[wi].label === w.label && sameWindowScope(was[wi], w)) {
+    used.add(wi);
+    return was[wi];
+  }
+  for (let j = 0; j < was.length; j++) {
+    if (!used.has(j) && isObject(was[j]) && was[j].label === w.label && sameWindowScope(was[j], w)) {
+      used.add(j);
+      return was[j];
+    }
+  }
+  return undefined;
+}
+
+/// A row's window (`w`) with the `minutes` and `kind` its station said of it (`was`, the same window decorated), where
+/// they are a length and a name.
+function windowTold(w: J, was: J): J {
+  if (!isObject(was) || was.label !== w.label) return w;
+  const minutes = typeof was.minutes === "number" && Number.isFinite(was.minutes) ? { minutes: was.minutes } : {};
+  const kind = typeof was.kind === "string" && was.kind !== "" ? { kind: was.kind } : {};
+  return { ...w, ...minutes, ...kind };
+}
+
 /// What a window of a kept row says as it goes out: its refills in words, made of its `resetsAt` and now alone (present.ts
-/// refillsOf), nothing else of it walked.
+/// refillsOf), nothing else of it walked, and nothing the row keeps for the core alone (`minutes`, `kind`).
 function windowShown(w: J, c: present.Clock): J {
-  const { resetsAt, ...rest } = w;
+  const { resetsAt, minutes: _minutes, kind: _kind, ...rest } = w;
   return { ...rest, ...present.rowRefillsOf(resetsAt, w.left, c.now) };
 }
 
@@ -4445,7 +4492,7 @@ export class Views implements Owner {
     const shown = present.decorate({ topic: "overview", station }, structuredClone(profiled), this.#clock());
     const shaped = asShaped("Overview", isObject(shown) ? { ...overviewDefaults(), ...shown } : shown);
     if (shaped === null) return null;
-    const rows = { ...profileRowsOf(shaped), machineLogins: get(profiled, "machineLogins") ?? null };
+    const rows = { ...profileRowsOf(shaped, shown), machineLogins: get(profiled, "machineLogins") ?? null };
     deepFreeze(rows);
     return rows;
   }

@@ -536,6 +536,42 @@ pub fn DevicesStore::load_live_phone_grants(
   Ok(out)
 }
 
+pub fn DevicesStore::load_live_phone_grants_for_session(
+  self : DevicesStore,
+  session : String,
+  now_ms : Int64,
+) -> Result[Array[grant_proto::PhoneRequestRecord], String] {
+  let stmt = match self.db.prepare("SELECT id, body FROM adb_requests WHERE session = ?1 AND status = 'granted'") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, session)
+  let out : Array[grant_proto::PhoneRequestRecord] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let msg = self.db.errmsg()
+      let _ = stmt.finalize()
+      return Err("load_live_phone_grants_for_session step failed: " + msg)
+    }
+    let rid = stmt.column_text(0)
+    let raw = stmt.column_text(1)
+    let rec = match grant_proto::PhoneRequestRecord::from_json(raw) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = stmt.finalize()
+        return Err("corrupt adb_requests grant " + rid + ": " + e)
+      }
+    }
+    if is_phone_grant_live(rec, now_ms) {
+      out.push(rec)
+    }
+  }
+  let _ = stmt.finalize()
+  Ok(out)
+}
+
 pub fn DevicesStore::is_card_closed(self : DevicesStore, thread : Int64, n : Int64) -> Result[Bool, String] {
   let stmt = match self.db.prepare("SELECT 1 FROM closed_cards WHERE thread = ?1 AND n = ?2") {
     Ok(s) => s

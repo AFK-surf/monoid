@@ -1,6 +1,5 @@
 // A new device showing this one's code (settings/lock_prompts.mbt): put up over the page open,
-// whose and what it is, where it asks to be let in, the code; turned away (拒绝), or the panel closed by hand (the code
-// still good: lockPrompt.hide), not put up again.
+// whose and what it is, where it asks to be let in, the code after 接受; turned away (拒绝), or the panel closed after acceptance (the code stays valid), not put up again.
 
 ///|
 test "a new device waiting on this one's code: its panel over the page, where it asks in, the code; 拒绝 turns it away" {
@@ -15,7 +14,10 @@ test "a new device waiting on this one's code: its panel over the page, where it
   assert_true(t.find("申请访问") is Some(_))
   assert_true(t.find("星火工作室") is Some(_))
   assert_true(t.find("个人") is Some(_))
-  assert_true(t.find("安全码只显示在此设备上") is Some(_))
+  assert_true(t.find("482") is None)
+  assert_true(t.find("915") is None)
+  assert_true(t.find("安全码只显示在此设备上") is None)
+  assert_true(t.find("接受") is Some(_))
   // (the button: the last words with 拒绝 in them, the lead says it too)
   let (x, y) = t.find_last("拒绝").unwrap()
   t.tap(x, y)
@@ -33,6 +35,8 @@ test "the panel closed by hand once the code is read: put away, not turned away 
   t.run_for(@ui.move_most_ms)
   assert_true(@sf.presenting())
   assert_true(t.awake())
+  pair_accept(t)
+  assert_true(t.find("安全码只显示在此设备上") is Some(_))
   // a tap on the page beside it
   t.tap(195.0, 60.0)
   t.run_for(@ui.move_most_ms)
@@ -63,10 +67,17 @@ fn pair_asked(platform? : Int = 2, wide? : Bool = false, rest? : Bool = true) ->
 /// Where the words `words` are drawn under `under` (the panel's, where the page shows them too, higher up): their left,
 /// top, width and height.
 fn pair_word(t : @ui.Tester, words : String, under? : Double = -1.0) -> (Double, Double, Double, Double) {
-  match t.words().iter().find_first(fn(w) { w.0 == words && w.2 > under }) {
+  match t.words_said().iter().find_first(fn(w) { w.0 == words && w.2 > under }) {
     Some(w) => (w.1, w.2, w.3, w.4)
     None => @halt.saying("\{words} is not drawn under \{under}")
   }
+}
+
+///|
+fn pair_accept(t : @ui.Tester) -> Unit {
+  let (x, y, w, h) = t.get(Button, label="接受").rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(@ui.move_most_ms)
 }
 
 ///|
@@ -90,6 +101,7 @@ test "on a narrow phone, its words as set and 1.3 times as large: the code's two
     let about = "\{w}x\{h} at \{scale}"
     let t = screen_in("settings-lock-prompt", ("narrow", w, h, 2, ""), "zh", font_scale=scale)
     assert_true(@sf.presenting(), msg=about)
+    pair_accept(t)
     let code = pair_code(t)
     assert_true(code.0 >= 0.0 && code.0 + code.2 <= w, msg="\{about}: the code within the window: \{Repr(code)}")
     let faults = if scale == 1.0 {
@@ -120,6 +132,7 @@ test "done or turned away on another device: its panel goes by itself, nothing a
 ///|
 test "asked into one more workspace meanwhile: named too, its mark before it; the same panel" {
   let t = pair_asked()
+  pair_accept(t)
   assert_true(t.find("开源") is None)
   @settings.fixture_prompts_now(pairing=true, more=true, key_ask=false)
   t.draw()
@@ -135,6 +148,28 @@ test "asked into one more workspace meanwhile: named too, its mark before it; th
   // (the code still under them all)
   let code = pair_code(t)
   assert_true(code.1 > open.1 + open.3, msg="the code \{Repr(code)}, 开源 \{Repr(open)}")
+}
+
+///|
+test "a replacement request from the same device needs a new acceptance" {
+  let t = pair_asked()
+  pair_accept(t)
+  assert_true(t.find("482") is Some(_))
+  assert_eq(@settings.fixture_pair_ended(), "")
+  @settings.fixture_prompts_now(pairing=true, pairing_code="731026", key_ask=false)
+  t.draw()
+  t.run_for(@ui.move_most_ms * 2)
+  assert_true(@sf.presenting())
+  assert_true(t.find("482") is None)
+  assert_true(t.find("731") is None)
+  assert_eq(@settings.fixture_pair_ended(), "")
+  pair_accept(t)
+  assert_true(t.find("731") is Some(_))
+  assert_true(t.find("026") is Some(_))
+  let (x, y) = t.find_last("拒绝").unwrap()
+  t.tap(x, y)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@settings.fixture_pair_ended(), "deny")
 }
 
 ///|
@@ -182,19 +217,19 @@ test "with keyboard and mouse on a small window, and on a wide one (a dialog in 
 }
 
 ///|
-test "on a wide window: Escape and a press outside put it away, the code still good" {
+test "on a wide window: Escape and a press outside deny an unaccepted request" {
   let t = pair_asked(platform=0, wide=true)
   t.key(@ui.key_escape)
   t.draw()
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.presenting())
-  assert_eq(@settings.fixture_pair_ended(), "hide")
+  assert_eq(@settings.fixture_pair_ended(), "deny")
   let t = pair_asked(platform=0, wide=true)
   t.tap(20.0, 780.0)
   t.draw()
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.presenting())
-  assert_eq(@settings.fixture_pair_ended(), "hide")
+  assert_eq(@settings.fixture_pair_ended(), "deny")
 }
 
 
@@ -204,7 +239,17 @@ test "where its words stand on each screen: whose and what, where it asks in, th
   for screen in [(2, false), (0, false), (0, true)] {
     let t = pair_asked(platform=screen.0, wide=screen.1)
     let about = "platform \{screen.0}, wide \{screen.1}"
-    let body = pair_word(t, "核对申请人与设备后，在新设备输入下方安全码；不确定请拒绝。")
+    let (deny_x, _, deny_width, _) = t.get(Button, label="拒绝").rect
+    let (accept_x, _, accept_width, _) = t.get(Button, label="接受").rect
+    assert_true(deny_x < accept_x, msg=about)
+    if !screen.1 {
+      assert_true((deny_width - accept_width).abs() <= 1.0, msg=about)
+    }
+    assert_true(t.find("482") is None, msg=about)
+    assert_eq(t.audit(), [])
+    pair_accept(t)
+    assert_true(t.find("接受") is None, msg=about)
+    let body = pair_word(t, "在新设备上输入下方安全码。")
     let head = pair_word(t, "申请访问")
     let (star, mine) = (pair_word(t, "星火工作室", under=head.1), pair_word(t, "个人", under=head.1))
     let code = pair_code(t)

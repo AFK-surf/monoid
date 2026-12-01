@@ -167,6 +167,7 @@ pub fn project_prefs(
     ("onlyWatching", base_codec::json_bool(false)),
     ("boardViews", base_codec::json_obj([])),
     ("boardGroups", base_codec::json_obj([])),
+    ("hiddenWorkspaces", base_codec::json_obj([])),
     ("boardShowEmpty", base_codec::json_obj([])),
     ("boardDrafts", base_codec::json_obj([])),
     ("listFilter", base_codec::json_obj([])),

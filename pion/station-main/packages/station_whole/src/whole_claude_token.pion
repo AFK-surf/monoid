@@ -284,22 +284,22 @@ pub fn give_claude_token(
 }
 
 /// The windows `/api/oauth/usage` and `claude -p`'s `rate_limit_event` name, as the pages show them, in their order:
-/// `(name, label, minutes)`.
-fn claude_rate_windows() -> Array[(String, String, Int)] {
+/// `(name, label, minutes, kind, group)` (Opus's and Sonnet's weeks the account's, of a group, with no scope).
+fn claude_rate_windows() -> Array[(String, String, Int, String, Option[String])] {
   [
-    ("five_hour", "5 小时", 300),
-    ("seven_day", "每周", ACCOUNTS_WEEK_MINUTES),
-    ("seven_day_opus", "每周 · Opus", ACCOUNTS_WEEK_MINUTES),
-    ("seven_day_sonnet", "每周 · Sonnet", ACCOUNTS_WEEK_MINUTES),
+    ("five_hour", "5 小时", 300, "rolling", None),
+    ("seven_day", "每周", ACCOUNTS_WEEK_MINUTES, "weekly", None),
+    ("seven_day_opus", "每周 · Opus", ACCOUNTS_WEEK_MINUTES, "weekly", Some("Opus")),
+    ("seven_day_sonnet", "每周 · Sonnet", ACCOUNTS_WEEK_MINUTES, "weekly", Some("Sonnet")),
   ]
 }
 
-fn claude_rate_window(kind : String) -> Option[(String, Int)] {
+fn claude_rate_window(kind : String) -> Option[(String, Int, String, Option[String])] {
   let ws = claude_rate_windows()
   for i in 0..<ws.length() {
-    let (k, label, minutes) = ws[i]
+    let (k, label, minutes, wkind, group) = ws[i]
     if k == kind {
-      return Some((label, minutes))
+      return Some((label, minutes, wkind, group))
     }
   }
   None
@@ -309,7 +309,7 @@ fn claude_rate_window(kind : String) -> Option[(String, Int)] {
 fn claude_rate_rank(label : String) -> Int {
   let ws = claude_rate_windows()
   for i in 0..<ws.length() {
-    let (_, l, _) = ws[i]
+    let (_, l, _, _, _) = ws[i]
     if l == label {
       return i
     }
@@ -371,7 +371,7 @@ pub fn claude_rate_limit_quota(
     told.push((label, w))
   }
   let window_of = fn(kind : String, w : base_codec::Json) -> Unit {
-    let (label, minutes) = match claude_rate_window(kind) { Some(v) => v, None => return }
+    let (label, minutes, wkind, group) = match claude_rate_window(kind) { Some(v) => v, None => return }
     match w { base_codec::Json::Obj(_) => (), _ => return }
     let rejected = claude_rate_str_is(base_codec::json_get(w, "status"), "rejected")
     let fraction = claude_rate_finite(base_codec::json_get(w, "utilization"))
@@ -387,7 +387,7 @@ pub fn claude_rate_limit_quota(
     } else {
       accounts_clamp_percent(base_codec::json_num(match fraction { Some(f) => f, None => 0.0 } * 100.0))
     }
-    put(label, make_quota_window_json(label, used, resets, Some(minutes), None))
+    put(label, make_quota_window_json_structured(label, Some(wkind), group, used, resets, Some(minutes), None))
   }
   match base_codec::json_get(info, "unifiedWindows") {
     Some(base_codec::Json::Obj(fields)) => {
@@ -400,7 +400,7 @@ pub fn claude_rate_limit_quota(
   // (a Claude Code from before `unifiedWindows` says one window, the one it names)
   let named : Option[(String, String)] = match base_codec::json_get(info, "rateLimitType") {
     Some(base_codec::Json::Str(t)) => match claude_rate_window(t) {
-      Some((label, _)) => Some((t, label))
+      Some((label, _, _, _)) => Some((t, label))
       None => None
     }
     _ => None

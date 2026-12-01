@@ -101,6 +101,52 @@ int hd_poll_write_broken(int fd) {
   return 0;
 }
 
+// Initiates a non-blocking TCP connect to an IPv4/IPv6 literal (or "localhost").
+// Returns socket fd (>= 0) on immediate connect or EINPROGRESS, or -1 on error.
+int hd_tcp_connect_nb(const char *host, int port) {
+  if (!host || port <= 0 || port > 65535) return -1;
+  const char *addr_str = (strcmp(host, "localhost") == 0) ? "127.0.0.1" : host;
+  struct sockaddr_storage ss;
+  socklen_t slen = 0;
+  int family = -1;
+  memset(&ss, 0, sizeof(ss));
+  struct in_addr v4;
+  struct in6_addr v6;
+  if (inet_pton(AF_INET, addr_str, &v4) == 1) {
+    struct sockaddr_in *in = (struct sockaddr_in *)&ss;
+    in->sin_family = AF_INET;
+    in->sin_port = htons((uint16_t)port);
+    in->sin_addr = v4;
+    family = AF_INET;
+    slen = sizeof(struct sockaddr_in);
+  } else if (inet_pton(AF_INET6, addr_str, &v6) == 1) {
+    struct sockaddr_in6 *in6 = (struct sockaddr_in6 *)&ss;
+    in6->sin6_family = AF_INET6;
+    in6->sin6_port = htons((uint16_t)port);
+    in6->sin6_addr = v6;
+    family = AF_INET6;
+    slen = sizeof(struct sockaddr_in6);
+  } else {
+    return -1;
+  }
+  int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+  if (fd < 0) return -1;
+  int rc = connect(fd, (struct sockaddr *)&ss, slen);
+  if (rc == 0 || (rc < 0 && errno == EINPROGRESS)) return fd;
+  close(fd);
+  return -1;
+}
+
+// Completes a non-blocking connect once writable by checking SO_ERROR.
+// Returns 0 on success, -1 on connect failure.
+int hd_tcp_connect_finish(int fd) {
+  if (fd < 0) return -1;
+  int err = 0;
+  socklen_t len = sizeof(err);
+  if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) != 0 || err != 0) return -1;
+  return 0;
+}
+
 int hd_open_ro(const char *path) {
   if (!path) return -1;
   int fd;

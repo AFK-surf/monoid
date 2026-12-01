@@ -536,7 +536,7 @@ pub let share_over : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b
 ///|
 /// The workspace in view (the one switched to here, else the one last open, else the first once every account has
 /// answered; None while none is known yet: the prefs, which say the one last open, not read yet among them), every
-/// workspace, whether every account has answered, whether invitations wait.
+/// workspace visible in navigation, whether every account has answered, whether invitations wait.
 pub fn workspace_in_view(src : Source) -> (Workspace?, Array[Workspace], Bool, Bool) {
   let ws = src.topic("workspaces", {}).get().snapshot()
   let prefs = src.topic("prefs", {}).get().snapshot()
@@ -557,16 +557,23 @@ pub fn workspace_in_view(src : Source) -> (Workspace?, Array[Workspace], Bool, B
       break
     }
   }
+  let hidden = field(prefs.value, "hiddenWorkspaces")
+  let visible = match hidden {
+    Some(Object(m)) if !m.is_empty() => all.filter(fn(w) { w.id == kept || !flag(hidden, w.id) })
+    _ => all
+  }
+  // If the last visible membership disappeared, keep one workspace reachable.
+  let visible = if visible.is_empty() && !all.is_empty() { [all[0]] } else { visible }
   let current = match found_kept {
     Some(w) => Some(w)
     None =>
-      if all.length() > 0 && (kept == "" || answered) {
-        Some(all[0])
+      if visible.length() > 0 && (kept == "" || answered) {
+        Some(visible[0])
       } else {
         None
       }
   }
-  (current, all, answered, invited)
+  (current, visible, answered, invited)
 }
 
 ///|

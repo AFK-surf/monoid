@@ -1090,16 +1090,17 @@ fn tell_set(node : ReactiveNode, loc : SourceLoc) -> Unit {
 fn track(dep : ReactiveNode) -> Unit {
   match run.active_sub {
     Some(sub) => {
-      if sub.deps_tail is Some(p) && physical_equal(p.dep, dep) {
-        return
-      }
       match sub.deps_tail {
-        Some(p) =>
+        Some(p) => {
+          if physical_equal(p.dep, dep) {
+            return
+          }
           if p.next_dep is Some(n) && physical_equal(n.dep, dep) {
             n.version = run.cycle
             sub.deps_tail = p.next_dep
             return
           }
+        }
         None =>
           if sub.deps is Some(n) && physical_equal(n.dep, dep) {
             n.version = run.cycle

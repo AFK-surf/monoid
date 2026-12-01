@@ -150,33 +150,49 @@ fn Tree::transitions_only_at(self : Tree, at : Int) -> Bool {
 }
 
 ///|
+fn Tree::transition_within(self : Tree, at : Int, s : Int) -> Bool {
+  if s < 0 {
+    return true
+  }
+  let nodes = self.nodes
+  let len = nodes.length()
+  let mut i = at
+  let mut steps = 0
+  while i >= 0 && i < len && steps < 256 {
+    if i == s {
+      return true
+    }
+    let n = nodes.unsafe_get(i)
+    if n.transitions_only {
+      return false
+    }
+    i = n.parent
+    steps = steps + 1
+  }
+  false
+}
+
+///|
 /// Whether node `at` is within a transition being told now (one said within it or a node holding it, or within none).
 fn Tree::transition_holds(self : Tree, at : Int) -> Bool {
   // (a part said to move only for a cause is its own: a transition said within a node holding it reaches no further
   // in than that part's root (a chat's list's live cause does not move its composer, a part of its own in the list's
   // foot); one said within it or in it, or within none, does)
-  let within = fn(s : Int) {
-    if s < 0 {
-      return true
-    }
-    let mut i = at
-    let mut steps = 0
-    while i >= 0 && i < self.nodes.length() && steps < 256 {
-      if i == s {
+  if transition_depth.val > 0 {
+    let scopes = transition_scopes
+    for i = 0; i < scopes.length(); i = i + 1 {
+      if self.transition_within(at, scopes.unsafe_get(i)) {
         return true
       }
-      if self.nodes[i].transitions_only {
-        return false
-      }
-      i = self.nodes[i].parent
-      steps = steps + 1
     }
-    false
   }
-  if transition_depth.val > 0 && transition_scopes.iter().any(within) {
-    return true
+  let held = transition_held.val
+  for i = 0; i < held.length(); i = i + 1 {
+    if self.transition_within(at, held.unsafe_get(i)) {
+      return true
+    }
   }
-  transition_held.val.iter().any(within)
+  false
 }
 
 ///|

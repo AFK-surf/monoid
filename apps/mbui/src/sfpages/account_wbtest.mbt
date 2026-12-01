@@ -231,9 +231,9 @@ test "账号's devices, narrow: this one's 当前 whole on its line beside a nam
         },
       }
     })
-    scrolled_to(t, 360.0, "当前")
+    scrolled_to(t, 360.0, "Chrome · macOS")
     // (one line of it, as high as one line of the rows' own small words: wrapped, 当 over 前, it was 36)
-    let (_, _, _, pill_h) = t.rect_of("当前").unwrap()
+    let pill_h = t.words().iter().find_first(fn(w) { w.0 == "当前" }).unwrap().4
     let (_, _, _, note_h) = t.rect_of("Chrome · macOS").unwrap()
     assert_true(pill_h <= note_h, msg="\{at}: 当前 \{pill_h} high")
   }
@@ -247,5 +247,22 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
     let at = "\{w} platform \{platform}"
     assert_eq(t.corner_faults(), [], msg=at)
     assert_eq(t.lit_all_faults().filter(fn(f) { f.contains("退出登录") }), [], msg=at)
+  }
+}
+
+///|
+test "the account page shows workspaces and can hide or restore another one" {
+  for (width, platform) in [(390.0, 2), (1200.0, 0)] {
+    let t = setting_tester(Me, width, platform~, h=1500.0)
+    assert_true(t.get(Switch, label="星火工作室").disabled)
+    assert_eq(t.get(Switch, label="星火工作室").check, Some(On))
+    assert_eq(t.get(Switch, label="个人").check, Some(On))
+    t.click(Switch, label="个人")
+    t.frame()
+    assert_eq(t.get(Switch, label="个人").check, Some(Off))
+    t.click(Switch, label="个人")
+    t.frame()
+    assert_eq(t.get(Switch, label="个人").check, Some(On))
+    assert_true(t.find("隐藏的 workspace 仍会发送通知") is Some(_))
   }
 }
