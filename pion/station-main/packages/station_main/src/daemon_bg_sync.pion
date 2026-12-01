@@ -707,6 +707,17 @@ pub fn BgSyncState::on_release_fetch_done(
 }
 
 fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> Unit {
+  if station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) {
+    match self.presence.ws_handle {
+      Some(wid) => {
+        let asks = station_cloud::person_lock_asks_all(self.cloud, (host_shim::wall_ms() / 1000L).to_double())
+        for i in 0..<asks.length() {
+          let _ = self.ws_client.send_text_async(wid, base_codec::json_stringify(asks[i]))
+        }
+      }
+      None => ()
+    }
+  }
   if !self.bg_sync.initial_started {
     self.bg_sync.initial_started = true
     self.bg_sync.start_release_fetch(
@@ -754,6 +765,12 @@ fn DaemonLoop::on_presence_frame_extra(
       let _ = self.ws_client.send_text_async(owner_id, base_codec::json_stringify(frame))
     }
     None => ()
+  }
+  if res.person_changed.length() > 0 {
+    match ctx.on_person_lock_changed {
+      Some(on_pc) => on_pc(ctx, res.person_changed, host_shim::wall_ms())
+      None => ()
+    }
   }
 }
 

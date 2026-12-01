@@ -791,6 +791,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     bg_sync: lp.bg_sync,
     on_bg_release_feed: None,
     on_bg_model_catalog: None,
+    on_person_lock_changed: None,
   }
   lp.ctx_opt = Some(ctx)
 

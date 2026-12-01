@@ -1,0 +1,316 @@
+// Unit tests for `person_sync.pion`: presence `person_lock` wakeup -> `person_lock.get`, reconnect catch-up,
+// retired-root revocation sync, workspace-bound log authorization, lone-surrogate WTF-8 preservation,
+// and malicious-cloud adversarial defenses (unpinned genesis, forgery, rollback, fork/aside, vault takeover).
+
+import "base_codec"
+import "form"
+import "station_rules_bridge"
+
+let ps_dev1_seed : String = "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30"
+let ps_dev1_pub : String = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+let ps_dev2_seed : String = "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+let ps_dev2_pub : String = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+let ps_dev3_seed : String = "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90"
+
+fn ps_pub_of(seed_hex : String) -> String {
+  match StationKey::from_seed(must_hex(seed_hex)) {
+    Ok(k) => k.id
+    Err(_) => ""
+  }
+}
+
+fn ps_make_genesis(sub : String, seed_hex : String, at : Double, label : String) -> form::Json {
+  let pub_hex = ps_pub_of(seed_hex)
+  make_signed_entry(seed_hex, pub_hex, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str(sub)),
+      ("device", form::Json::Obj([
+        ("key", form::Json::Str("ed25519:" + pub_hex)),
+        ("id", form::Json::Str(pub_hex)),
+        ("label", form::Json::Str(label)),
+        ("sign_key", form::Json::Str("ed25519:" + pub_hex)),
+      ])),
+    ])),
+  ])
+}
+
+fn ps_make_add_device(
+  sub : String,
+  signer_seed : String,
+  seq : Double,
+  prev : String,
+  at : Double,
+  new_pub : String,
+  label : String,
+) -> form::Json {
+  let signer_pub = ps_pub_of(signer_seed)
+  make_signed_entry(signer_seed, signer_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq)),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + new_pub)),
+      ("id", form::Json::Str(new_pub)),
+      ("label", form::Json::Str(label)),
+    ])),
+  ])
+}
+
+fn ps_make_remove_device(
+  sub : String,
+  signer_seed : String,
+  seq : Double,
+  prev : String,
+  at : Double,
+  rm_pub : String,
+) -> form::Json {
+  let signer_pub = ps_pub_of(signer_seed)
+  make_signed_entry(signer_seed, signer_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("person:" + sub)),
+    ("seq", form::Json::Num(seq)),
+    ("prev", form::Json::Str(prev)),
+    ("at", form::Json::Num(at)),
+    ("kind", form::Json::Str("device.remove")),
+    ("body", form::Json::Obj([
+      ("key", form::Json::Str("ed25519:" + rm_pub)),
+    ])),
+  ])
+}
+
+test "person_sync: wakeup -> person_lock.get, delta & full apply, reconnect catch-up, and lone surrogate WTF-8 preservation" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_ps"), fs)
+  let store = CloudStore::open("/d", fs)
+
+  let g0_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let g0_h = hash_of_entry(g0_e0)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000010.0, dev2_pub, "dev-2")
+  let g0_h1 = hash_of_entry(g0_e1)
+
+  // Retired root G1 also kept for alice
+  let g1_e0 = ps_make_genesis("alice", ps_dev3_seed, 1699000000.0, "old-dev")
+  let g1_h = hash_of_entry(g1_e0)
+
+  store.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0])])
+  let _ = store.save_person_chains()
+
+  // Reconnect catch-up asks for both kept roots with exact (root, genesis, after).
+  let all_asks = person_lock_asks_all(store, 1700000050.0)
+  assert_true(all_asks.length() == 2)
+
+  // Stateless wakeup `{ type: "person_lock", sub: "alice" }` produces person_lock.get for both roots.
+  let wake = apply_text_frame(store, "{\"type\":\"person_lock\",\"sub\":\"alice\"}", 1700000050L)
+  assert_true(wake.outbound.length() == 2)
+  assert_true(wake.person_changed.length() == 0)
+
+  // Delta revocation on G0 applied & persisted + emits person_changed.
+  let g0_e2 = ps_make_remove_device("alice", ps_dev1_seed, 2.0, g0_h1, 1700000020.0, dev2_pub)
+  let g0_h2 = hash_of_entry(g0_e2)
+  let reply_g0 = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([
+      ("seq", form::Json::Num(2.0)),
+      ("hash", form::Json::Str(g0_h2)),
+      ("genesis", form::Json::Str(g0_h)),
+    ])),
+    ("entries", form::Json::Arr([g0_e2])),
+  ]))
+  let r_rev = apply_text_frame(store, reply_g0, 1700000055L)
+  assert_true(r_rev.person_changed.length() == 1)
+  assert_true(r_rev.person_changed[0].0 == "alice")
+  assert_true(r_rev.person_changed[0].1 == g0_h)
+  assert_true(r_rev.person_changed[0].2 == 3)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(ch) => assert_true(ch.length() == 3)
+    None => assert_true(false)
+  }
+
+  // Lone surrogate (\ud800) inside a device label in `person_lock` reply preserves exact hash losslessly.
+  let sur_label = match form::parse_json("\"mac-\\ud800-x\"") {
+    Ok(form::Json::Str(s)) => s
+    _ => ""
+  }
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let g0_e3 = ps_make_add_device("alice", ps_dev1_seed, 3.0, g0_h2, 1700000030.0, dev3_pub, sur_label)
+  let expected_h3 = hash_of_entry(g0_e3)
+  let reply_sur = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([
+      ("seq", form::Json::Num(3.0)),
+      ("hash", form::Json::Str(expected_h3)),
+      ("genesis", form::Json::Str(g0_h)),
+    ])),
+    ("entries", form::Json::Arr([g0_e3])),
+  ]))
+  let r_sur = apply_text_frame(store, reply_sur, 1700000060L)
+  assert_true(r_sur.person_changed.length() == 1)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(ch) => {
+      assert_true(ch.length() == 4)
+      assert_true(hash_of_entry(ch[3]) == expected_h3)
+    }
+    None => assert_true(false)
+  }
+}
+
+test "person_sync: malicious cloud refused on unpinned genesis, forgery, rollback, fork/aside, and vault takeover" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_adv"), fs)
+  let store = CloudStore::open("/d", fs)
+
+  let g0_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev-1")
+  let g0_h = hash_of_entry(g0_e0)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000010.0, dev2_pub, "dev-2")
+  let g0_h1 = hash_of_entry(g0_e1)
+  store.set_person_chains([(g0_h, [g0_e0, g0_e1])])
+
+  // 1. Unpinned self-signed genesis with future timestamp for alice (vault takeover / CHAINS_A_PERSON flood attempt) -> REFUSED.
+  let evil_e0 = ps_make_genesis("alice", ps_dev3_seed, 2000000000.0, "evil-root")
+  let evil_h = hash_of_entry(evil_e0)
+  let evil_frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(0.0)), ("hash", form::Json::Str(evil_h)), ("genesis", form::Json::Str(evil_h))])),
+    ("entries", form::Json::Arr([evil_e0])),
+  ]))
+  let r_evil = apply_text_frame(store, evil_frame, 1700000100L)
+  assert_true(r_evil.person_changed.length() == 0)
+  assert_true(store.person_chains.length() == 1)
+  assert_true(store.person_chain_by_genesis(evil_h) is None)
+
+  // Verify personal_vault_lock stays pinned to legitimate G0.
+  let members : Map[String, String] = Map::new()
+  members.set("alice", "a@example.com")
+  let vl = personal_vault_lock("ws_adv", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: store.person_chains, member_emails: members })
+  assert_opt_str(vl.persons.get("alice"), Some(g0_h))
+
+  // 2. Forged entry signed by unauthorized key extending G0 -> REFUSED.
+  let dev3_pub = ps_pub_of(ps_dev3_seed)
+  let forged = ps_make_add_device("alice", ps_dev3_seed, 2.0, g0_h1, 1700000050.0, dev3_pub, "forged")
+  let forged_frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(forged))), ("genesis", form::Json::Str(g0_h))])),
+    ("entries", form::Json::Arr([forged])),
+  ]))
+  let r_forged = apply_text_frame(store, forged_frame, 1700000101L)
+  assert_true(r_forged.person_changed.length() == 0)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(ch) => assert_true(ch.length() == 2)
+    None => assert_true(false)
+  }
+
+  // 3. Rollback to `[g0_e0]` -> REFUSED.
+  let rb_frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(0.0)), ("hash", form::Json::Str(g0_h)), ("genesis", form::Json::Str(g0_h))])),
+    ("entries", form::Json::Arr([g0_e0])),
+  ]))
+  let r_rb = apply_text_frame(store, rb_frame, 1700000102L)
+  assert_true(r_rb.person_changed.length() == 0)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(ch) => assert_true(ch.length() == 2)
+    None => assert_true(false)
+  }
+
+  // 4. Fork / aside injection at seq=1 signed by dev1 -> REFUSED (head unchanged, zero aside).
+  let fork_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000099.0, dev3_pub, "forked")
+  let fork_frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(1.0)), ("hash", form::Json::Str(hash_of_entry(fork_e1))), ("genesis", form::Json::Str(g0_h))])),
+    ("entries", form::Json::Arr([g0_e0, fork_e1])),
+  ]))
+  let r_fork = apply_text_frame(store, fork_frame, 1700000103L)
+  assert_true(r_fork.person_changed.length() == 0)
+  match store.person_chain_by_genesis(g0_h) {
+    Some(kept) => assert_true(kept.length() == 2 && hash_of_entry(kept[1]) == g0_h1)
+    None => assert_true(false)
+  }
+  assert_true(store.person_chains_aside is None)
+}
+
+test "person_sync: pinned workspace lock binding authorizes fetching missing personal log from cloud" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/d", sample_cloud_state("ws_bind"), fs)
+  let store = CloudStore::open("/d", fs)
+
+  let carol_e0 = ps_make_genesis("carol", ps_dev1_seed, 1700000100.0, "c-1")
+  let carol_g = hash_of_entry(carol_e0)
+  let carol_pub = ps_pub_of(ps_dev1_seed)
+  let dev2_pub = ps_pub_of(ps_dev2_seed)
+  let carol_e1 = ps_make_add_device("carol", ps_dev1_seed, 1.0, carol_g, 1700000110.0, dev2_pub, "c-2")
+
+  let ws_gen = make_signed_entry(test_owner_seed, test_owner_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws_bind")),
+    ("seq", form::Json::Num(0.0)),
+    ("prev", form::Json::Null),
+    ("at", form::Json::Num(1700000000.0)),
+    ("kind", form::Json::Str("genesis")),
+    ("body", form::Json::Obj([
+      ("owner", form::Json::Str("owner")),
+      ("origins", form::Json::Arr([form::Json::Str("https://app.still.fail")])),
+      ("rp_id", form::Json::Str("app.still.fail")),
+      ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+      ("members", form::Json::Arr([
+        form::Json::Obj([("sub", form::Json::Str("owner")), ("email", form::Json::Str("o@example.com")), ("role", form::Json::Str("owner"))]),
+        form::Json::Obj([("sub", form::Json::Str("carol")), ("email", form::Json::Str("c@example.com")), ("role", form::Json::Str("member"))]),
+      ])),
+      ("devices", form::Json::Arr([
+        form::Json::Obj([("id", form::Json::Str(test_owner_pub)), ("sub", form::Json::Str("owner")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("o")), ("sign_key", form::Json::Str("ed25519:" + test_owner_pub))]),
+        form::Json::Obj([("id", form::Json::Str(carol_pub)), ("sub", form::Json::Str("carol")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("c")), ("sign_key", form::Json::Str("ed25519:" + carol_pub))]),
+      ])),
+      ("passkeys", form::Json::Arr([])),
+      ("stations", form::Json::Arr([form::Json::Obj([("key", form::Json::Str(test_station_pub)), ("name", form::Json::Str("st"))])])),
+      ("gateways", form::Json::Arr([])),
+    ])),
+  ])
+  let ws_bind = make_signed_entry(ps_dev1_seed, carol_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str("ws_bind")),
+    ("seq", form::Json::Num(1.0)),
+    ("prev", form::Json::Str(hash_of_entry(ws_gen))),
+    ("at", form::Json::Num(1700000010.0)),
+    ("kind", form::Json::Str("person")),
+    ("body", form::Json::Obj([
+      ("sub", form::Json::Str("carol")),
+      ("person", form::Json::Str(carol_g)),
+    ])),
+  ])
+  assert_true(store.take_lock([ws_gen, ws_bind], Some(1700000020.0)) is Ok(_))
+
+  let wake = apply_text_frame(store, "{\"type\":\"person_lock\",\"sub\":\"carol\"}", 1700000120L)
+  assert_true(wake.outbound.length() == 1)
+
+  let reply = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("carol")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(1.0)), ("hash", form::Json::Str(hash_of_entry(carol_e1))), ("genesis", form::Json::Str(carol_g))])),
+    ("entries", form::Json::Arr([carol_e0, carol_e1])),
+  ]))
+  let r = apply_text_frame(store, reply, 1700000125L)
+  assert_true(r.person_changed.length() == 1)
+  match store.person_chain_by_genesis(carol_g) {
+    Some(ch) => assert_true(ch.length() == 2)
+    None => assert_true(false)
+  }
+}
