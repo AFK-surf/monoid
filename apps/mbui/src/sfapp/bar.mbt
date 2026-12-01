@@ -1354,7 +1354,7 @@ fn BarModel::grown_at(self : BarModel, t : Double) -> Double {
 fn BarModel::zoom_at(self : BarModel, l : BarLaid, i : Int, t : Double) -> Double {
   let menu = bar_menu
   if menu.busy_at(t) {
-    let held = if i < menu.held_zoom.length() { menu.held_zoom[i] } else { 1.0 }
+    let held = if i >= 0 && i < menu.held_zoom.length() { menu.held_zoom[i] } else { 1.0 }
     return 1.0 + (held - 1.0) * menu.zoom_share_at(t)
   }
   let lift = self.lift_at(t)
