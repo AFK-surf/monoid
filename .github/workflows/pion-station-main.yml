@@ -99,7 +99,8 @@ jobs:
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/acquire-shell-station.sh linux-x64 45
+        # Leave >= 70 s for R2 restore (~6 s), ensure (~8 s), host check/test/build (24–53 s), and CLI tests (~7 s).
+        run: bash scripts/acquire-shell-station.sh linux-x64 70
       - name: Install the native station shell for SessionsApp
         env:
           GH_TOKEN: ${{ github.token }}
@@ -583,6 +584,7 @@ jobs:
       - name: Acquire shell-station:linux-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
+        # Leave >= 55 s for R2 restore (~6 s), build.sh + smoke (~26 s, capped at JOB_END-15), and cache save (~2 s).
         run: bash scripts/acquire-shell-station.sh linux-x64 55
 
       - id: build
@@ -784,6 +786,7 @@ jobs:
       - name: Acquire shell-station:linux-arm64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
+        # Leave >= 75 s for R2 restore (~6 s), build.sh cross-build (~45 s, capped at JOB_END-15), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh linux-arm64 75
 
       - id: build
@@ -893,6 +896,7 @@ jobs:
       - name: Acquire shell-station:win32-x64 (wait for same-SHA pipeline natives when missing)
         env:
           GH_TOKEN: ${{ github.token }}
+        # Leave >= 55 s for R2 restore (~6 s), build.sh cross-build (~26 s, capped at JOB_END-15), and cache save (~7 s).
         run: bash scripts/acquire-shell-station.sh win32-x64 55
 
       - id: build
