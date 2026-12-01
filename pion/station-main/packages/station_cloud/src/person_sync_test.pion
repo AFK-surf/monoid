@@ -673,4 +673,37 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let r_alice = apply_text_frame(store, alice_reply, 1700000050L)
   assert_true(r_alice.person_changed.length() == 1)
   assert_true(r_alice.moved_ws_changed.length() == 1 && r_alice.moved_ws_changed[0] == "ws_m1")
+
+  // 4. Regaining shared workspace on the same open socket: initial ask was already marked synced while unshared
+  //    (no reply), yet a later `{ type: "person_lock", sub }` wakeup re-asks and applies the revocation durably.
+  let mem_rg = MemCloudFs::new()
+  let fs_rg = mem_rg.as_fs()
+  let _ = write_state("/drg", sample_cloud_state("ws_rg"), fs_rg)
+  let srg = CloudStore::open("/drg", fs_rg)
+  let rg_e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "dev1")
+  let rg_h = hash_of_entry(rg_e0)
+  let rg_dev2 = ps_pub_of(ps_dev2_seed)
+  let rg_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, rg_h, 1700000010.0, rg_dev2, "old-dev")
+  srg.set_person_chains([(rg_h, [rg_e0, rg_e1])])
+  assert_true(srg.save_person_chains() is Ok(_))
+  // Simulate initial reconnect catch-up marking `rg_h` synced on this open socket (unanswered while unshared).
+  let rg_synced : Map[String, Bool] = Map::new()
+  let init_asks = person_lock_asks_for_new_kept(srg, rg_synced, 1700000015.0)
+  assert_true(init_asks.length() == 1)
+  assert_true(rg_synced.contains(rg_h))
+  // Membership regained -> stateless `{ type: "person_lock", sub: "alice" }` wakeup arrives on the SAME socket!
+  let wakeup_res = apply_text_frame(srg, form::json_stringify(form::Json::Obj([("type", form::Json::Str("person_lock")), ("sub", form::Json::Str("alice"))])), 1700000025L)
+  assert_true(wakeup_res.outbound.length() == 1)
+  let rg_rev = ps_make_remove_device("alice", ps_dev1_seed, 2.0, hash_of_entry(rg_e1), 1700000020.0, rg_dev2)
+  let rg_reply = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(rg_rev))), ("genesis", form::Json::Str(rg_h))])),
+    ("entries", form::Json::Arr([rg_rev])),
+  ]))
+  assert_true(apply_text_frame(srg, rg_reply, 1700000030L).person_changed.length() == 1)
+  let rg_members : Map[String, String] = Map::new()
+  rg_members.set("alice", "alice@example.com")
+  let rg_lock = personal_vault_lock("ws_rg", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: srg.person_chains, member_emails: rg_members })
+  assert_true(!rg_lock.devices.contains(rg_dev2))
 }

@@ -675,3 +675,38 @@ test("malicious cloud cannot inject unpinned genesis, exhaust CHAINS_A_PERSON, f
   assert.equal(entryHash(chains.kept(g0.genesis)![1] as Entry), entryHash(g0.chain[1]!), "head unchanged");
   assert.equal(chains.of("charlie").length, 0, "cross-person frame refused");
 });
+
+test("regaining shared workspace on the same open presence socket catches up a previously unanswered kept root and revokes old device", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const ws = s.state.home()!;
+  const chains = personChainsOf(s.state);
+  const alice = personal("alice", 1700000000);
+  const oldDev = { key: ed(), base: ed() };
+  alice.add("device", { key: oldDev.key.id, id: oldDev.base.hex, label: "old-phone" }, alice.first.key, 1700000010);
+  chains.take(alice.genesis, "alice", alice.chain, ws);
+  await chains.written();
+  seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "member");
+
+  s.start();
+  await s.barrier(1);
+  // Initial reconnect ask was sent while station did not share a workspace with alice -> Directory ignored it (no reply).
+  assert.equal(s.personGets().filter((a) => a.sub === "alice" && a.root === alice.genesis).length, 1);
+  assert.equal(s.state.vaultLock(ws)?.devices.has(oldDev.base.hex), true, "old device still present before visibility regain");
+
+  // On the SAME open socket (no reconnect!), alice regains membership -> Cloud pushes stateless `{ type: "person_lock", sub: "alice" }`.
+  const rev = alice.add("device.remove", { key: oldDev.key.id }, alice.first.key, 1700000020);
+  s.fake.sockets[0]!.send(JSON.stringify({ type: "person_lock", sub: "alice" }));
+  await s.fake.when(() => s.personGets().filter((a) => a.sub === "alice" && a.root === alice.genesis).length >= 2);
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock",
+    sub: "alice",
+    head: { seq: 2, hash: entryHash(rev), genesis: alice.genesis },
+    entries: [rev],
+  }));
+  await s.barrier(1);
+  await chains.durableWritten();
+
+  assert.equal(chains.kept(alice.genesis)?.length, 3, "revocation persisted durably on same open socket");
+  assert.equal(s.state.vaultLock(ws)?.devices.has(oldDev.base.hex), false, "revoked device immediately refused");
+  assert.equal(s.fake.sockets.length, 1, "completed without reconnecting");
+});

@@ -6,7 +6,7 @@ import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
@@ -273,6 +273,69 @@ export class DirectorySockets {
     for (const r of this.#db.rows("SELECT key FROM live WHERE kind = 'station'")) this.deliver("station", r.key as string, { frames: [frame] });
   }
 
+  /** Sends stateless `person_lock` wakeup hints to live `stations` for `subs` (both Station DO and primary sockets). */
+  wakePersonLocks(stations: Iterable<string>, subs: Iterable<string>): void {
+    const frames = [...new Set(subs)].map((sub) => JSON.stringify({ type: "person_lock", sub }));
+    if (frames.length === 0) return;
+    for (const station of new Set(stations)) {
+      this.deliver("station", station, { frames });
+      for (const ws of this.presence(station)) {
+        for (const frame of frames) {
+          try {
+            ws.send(frame);
+          } catch {
+            // Closing already; station syncs on reconnect.
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Parses and authorizes a station's `person_lock.get` frame synchronously against current workspace memberships,
+   * returning deduplicated asks (capped at 64) for either `Station` DO fan-out or direct `Directory` WebSockets.
+   */
+  authorizePersonLockAsks(station: string, raw: string): PersonLockAsk[] {
+    let body: { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
+    try {
+      body = JSON.parse(raw) as typeof body;
+    } catch {
+      return [];
+    }
+    if (body.type !== "person_lock.get") return [];
+    const all = this.#db.memberships(station);
+    if (all.length === 0) return [];
+    const named = typeof body.workspace === "string" ? body.workspace : null;
+    if (named !== null && !all.includes(named)) return [];
+    const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
+      ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
+      : [body as Record<string, unknown>];
+    const sees = new Map<string, boolean>();
+    const seen = new Set<string>();
+    const valid: PersonLockAsk[] = [];
+    for (const item of rawAsks) {
+      const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
+      if (targetSub === null) continue;
+      const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
+      if (itemNamed !== null && !all.includes(itemNamed)) continue;
+      const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
+      let allowed = sees.get(seeKey);
+      if (allowed === undefined) {
+        allowed = this.#host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
+        sees.set(seeKey, allowed);
+      }
+      if (!allowed) continue;
+      const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
+      const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
+      const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
+      const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
+    }
+    return valid;
+  }
+
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
   sendPrimaryAccount(sub: string, event: AccountEvent): void {
     const frame = JSON.stringify(event);
@@ -479,45 +542,17 @@ export class DirectorySockets {
       // the fork choice (a station from before says none, and is answered as before).
       await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch(() => this.sendState(station));
     } else if (body.type === "person_lock.get") {
-      const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
-        ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
-        : [body as Record<string, unknown>];
-      const sees = new Map<string, boolean>();
-      const seen = new Set<string>();
-      const valid: { sub: string; root?: string; genesis?: string; after: number; named: string | null }[] = [];
-      for (const item of rawAsks) {
-        const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
-        if (targetSub === null) continue;
-        const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
-        if (itemNamed !== null && !all.includes(itemNamed)) continue;
-        const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
-        let allowed = sees.get(seeKey);
-        if (allowed === undefined) {
-          allowed = this.#host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
-          sees.set(seeKey, allowed);
-        }
-        if (!allowed) continue;
-        const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
-        const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
-        const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
-        const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
-        if (seen.has(dedupKey)) continue;
-        seen.add(dedupKey);
-        valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
-      }
+      const valid = this.authorizePersonLockAsks(station, message);
       if (valid.length === 0) return;
-      const results = await Promise.all(
-        valid.map(async (q) => ({
-          q,
-          state: (await this.#db.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
+      await Promise.allSettled(
+        valid.map(async (q) => {
+          const state = (await this.#db.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
             head: ReturnType<typeof personalHead>;
             entries: PersonalEntry[];
-          },
-        })),
+          };
+          send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
+        }),
       );
-      for (const { q, state } of results) {
-        send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
-      }
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

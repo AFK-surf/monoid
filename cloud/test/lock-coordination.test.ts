@@ -491,3 +491,142 @@ test("real Cloud DOs: live wakeup delta (after pushed into Account DO), offline 
     await h.close();
   }
 });
+
+test("real Cloud DOs: regaining shared workspace wakes open station socket for personal locks; Station DO fans out batched person_lock.get independently across Account DOs", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const bobTok = await h.login("bob");
+    const carolTok = await h.login("carol");
+    const alice = h.as(aliceTok);
+    const bob = h.as(bobTok);
+    const carol = h.as(carolTok);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Regain-1" })).json()) as any).id as string;
+    const ws2 = ((await (await carol("POST", "/v1/workspaces", { name: "WS-Regain-2" })).json()) as any).id as string;
+
+    // Alice, Bob, and Carol each create a personal lock with 2 devices, then Bob & Carol revoke their 2nd device.
+    const mkRevoked = async (who: ReturnType<Harness["as"]>, sub: string, tag: string) => {
+      const k1 = edKey();
+      const k2 = edKey();
+      const g = pEntry(sub, k1, 0, null, "genesis", { sub, device: pDevice(k1, `${tag}1`.repeat(32).slice(0, 64)) }, 1700000000);
+      const gh = pHash(g);
+      const add = pEntry(sub, k1, 1, gh, "device", pDevice(k2, `${tag}2`.repeat(32).slice(0, 64)), 1700000010);
+      const rev = pEntry(sub, k1, 2, pHash(add), "device.remove", { key: k2.id }, 1700000020);
+      assert.equal((await who("POST", "/v1/me/personal-lock", { entries: [g, add, rev], cas: true })).status, 200);
+      return { gh, rev };
+    };
+    const aLock = await mkRevoked(alice, aliceTok.subject, "a");
+    const bLock = await mkRevoked(bob, bobTok.subject, "b");
+    const cLock = await mkRevoked(carol, carolTok.subject, "c");
+
+    // Station connects while enrolled ONLY in ws1 (shares workspace with alice, NOT bob or carol).
+    const stKey = await stationKey();
+    const enr1 = (await (await alice("POST", `/v1/workspaces/${ws1}/enrollments`, { name: "SharedSt" })).json()) as { token: string };
+    assert.equal(
+      (await h.fetch("/v1/stations/enroll", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token: enr1.token,
+          station: stKey.id,
+          signature: await stKey.sign(`stillfail-station-enroll-v1:${h.origin}:${enr1.token}:${stKey.id}`),
+          version: "0.1.0",
+        }),
+      })).status,
+      200,
+    );
+    const ts = h.now();
+    const connRes = await h.fetch("/v1/stations/connect", {
+      headers: {
+        upgrade: "websocket",
+        "x-stillfail-station": stKey.id,
+        "x-stillfail-ts": String(ts),
+        "x-stillfail-signature": await stKey.sign(`stillfail-station-connect-v1:${h.origin}:${stKey.id}:${ts}`),
+      },
+    });
+    assert.equal(connRes.status, 101);
+    const socket = connRes.webSocket!;
+    const frames: any[] = [];
+    socket.addEventListener("message", (event) => {
+      if (event.data !== "pong") frames.push(JSON.parse(event.data as string));
+    });
+    socket.accept();
+    const drain = async () => {
+      await h.heard(socket);
+      await h.settled();
+      await h.heard(socket);
+      return frames.splice(0);
+    };
+    await drain();
+
+    // Initially, station asking for bob/carol gets nothing (no shared workspace).
+    socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
+      ],
+    }));
+    assert.deepEqual(await drain(), [], "unshared bob and carol ignored before visibility regain");
+
+    // 1. Person (bob) joins ws1 while station stays on the SAME open socket -> Cloud wakes station for bob!
+    const addBobRes = await alice("POST", `/v1/workspaces/${ws1}/members`, { emails: [bobTok.email], role: "member" });
+    assert.equal(addBobRes.status, 200);
+    const afterBobJoin = await drain();
+    assert.equal(
+      afterBobJoin.some((f) => f.type === "person_lock" && f.sub === bobTok.subject && !Array.isArray(f.entries)),
+      true,
+      "adding bob to ws1 sends stateless person_lock wakeup to live station on same open socket",
+    );
+
+    // 2. Station joins ws2 (where carol is already a member) while staying on the SAME open socket -> Cloud wakes station for carol!
+    const enr2 = (await (await carol("POST", `/v1/workspaces/${ws2}/enrollments`, { name: "SharedSt-2" })).json()) as { token: string };
+    assert.equal(
+      (await h.fetch("/v1/stations/join", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token: enr2.token,
+          station: stKey.id,
+          signature: await stKey.sign(`stillfail-station-enroll-v1:${h.origin}:${enr2.token}:${stKey.id}`),
+          version: "0.1.0",
+        }),
+      })).status,
+      200,
+    );
+    const afterStationJoin = await drain();
+    assert.equal(
+      afterStationJoin.some((f) => f.type === "person_lock" && f.sub === carolTok.subject && !Array.isArray(f.entries)),
+      true,
+      "station joining ws2 sends stateless person_lock wakeup for ws2's existing member carol on same open socket",
+    );
+
+    // 3. Batched person_lock.get through Station DO when bob's Account DO fails once -> alice and carol STILL arrive independently!
+    await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(1);
+    socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: aliceTok.subject, root: aLock.gh, genesis: aLock.gh, after: 1 },
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
+      ],
+    }));
+    const batchReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const replySubs = new Set(batchReplies.map((f) => f.sub));
+    assert.equal(replySubs.has(aliceTok.subject), true, "alice succeeds despite bob Account DO failure");
+    assert.equal(replySubs.has(carolTok.subject), true, "carol succeeds despite bob Account DO failure");
+    assert.equal(replySubs.has(bobTok.subject), false, "failed bob Account DO omitted rather than aborting batch");
+    assert.equal(batchReplies.find((f) => f.sub === aliceTok.subject)?.entries[0]?.kind, "device.remove");
+    assert.equal(batchReplies.find((f) => f.sub === carolTok.subject)?.entries[0]?.kind, "device.remove");
+
+    // Retrying bob succeeds immediately on the same open socket.
+    socket.send(JSON.stringify({ type: "person_lock.get", sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 }));
+    const bobRetry = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.equal(bobRetry.length, 1);
+    assert.equal(bobRetry[0].sub, bobTok.subject);
+    assert.equal(bobRetry[0].entries[0]?.kind, "device.remove");
+    socket.close();
+  } finally {
+    await h.close();
+  }
+});
