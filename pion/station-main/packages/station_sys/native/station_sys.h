@@ -79,13 +79,13 @@ extern "C" {
 #define STS_EV_UDP_RECV   50u
 #define STS_EV_UDP_CLOSED 51u
 
-// Async DNS resolution events (pushed via sth_push_sys):
-//   STS_EV_DNS_RESOLVED: [60][rc:i32 le][ip_utf8...]                             (control)
+// Async DNS / fsync+close / native CoW extent dedup events (pushed via sth_push_sys, control):
+//   STS_EV_DNS_RESOLVED: [60][rc:i32 le][ip_utf8...]
+//   STS_EV_FSYNC_DONE:   [61][rc:i32 le]
+//   STS_EV_DEDUP_DONE:   [62][report_json_utf8...]
 #define STS_EV_DNS_RESOLVED 60u
-
-// Async file fsync+close events (pushed via sth_push_sys):
-//   STS_EV_FSYNC_DONE:   [61][rc:i32 le]                                        (control)
 #define STS_EV_FSYNC_DONE   61u
+#define STS_EV_DEDUP_DONE   62u
 
 // Spawn flags for `sts_proc_spawn` and `sts_pty_spawn`.
 #define STS_PROC_NEW_PGID        (1u << 0)
@@ -429,10 +429,7 @@ void sts_fs_register_sys_hooks(const void *hooks);
 // - Windows: `CreateProcessW` with `bInheritHandles=TRUE` inside a `KILL_ON_JOB_CLOSE | SILENT_BREAKAWAY_OK`
 //   Job Object, waiting for exit and returning the child's exit code.
 // Returns 127 on failure (never returns on successful POSIX `execv`).
-int32_t sts_exec_replace(
-    const char *program,
-    const uint8_t *argv_nul,
-    int64_t argv_len);
+int32_t sts_exec_replace(const char *program, const uint8_t *argv_nul, int64_t argv_len);
 
 // Copy-on-write (reflink / APFS clonefile) filesystem primitives:
 // - `sts_clones_at`: 1 = CoW supported, 0 = unsupported, -1 = transient error.
@@ -448,6 +445,11 @@ int32_t sts_clone_file(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_file_only(const char *src, const char *dst, int32_t excl);
 int32_t sts_clone_tree(const char *src_dir, const char *dst_dir);
 
+// Native CoW extent deduplication (Linux FIDEDUPERANGE; returns supported:false on APFS/Windows):
+void *sts_dedup_run(const char *req_json, int64_t *out_len);
+int32_t sts_dedup_run_async(uint64_t event_id, const char *req_json);
+int32_t sts_dedup_cancel(const char *session_key);
+
 // Connect to a local `stillfail-runner` Unix socket / Windows named pipe, verify the connected
 // peer's OS kernel PID (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS, `GetNamedPipeServerProcessId`
 // on Windows) equals `expected_pid`, and ONLY if equal write all `len` bytes within `timeout_ms`.
@@ -456,12 +458,7 @@ int32_t sts_clone_tree(const char *src_dir, const char *dst_dir);
 //  -1  definitely not submitted (0 bytes written; safe to retry),
 //  -2  peer identity mismatch or unverifiable (0 bytes written!),
 //  -3  submission in flight or partial write (outcome unknown; MUST NOT retry in parallel).
-int32_t sts_runner_sock_send_verified(
-    const char *sock_path,
-    int32_t expected_pid,
-    const uint8_t *data,
-    int64_t len,
-    int32_t timeout_ms);
+int32_t sts_runner_sock_send_verified(const char *sock_path, int32_t expected_pid, const uint8_t *data, int64_t len, int32_t timeout_ms);
 
 // Deterministic self-test exercising the production lock-free `sts_vs_*` verified-send
 // cancel/submit state machine across all 4 interleavings. Returns 0 on pass, non-zero error code on failure.

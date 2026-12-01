@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_upkeep"
 import "base_codec"
 import "host_http"
+import "host_vault"
 import "sql_db"
 import "station_tools"
 
@@ -18,7 +19,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -50,7 +51,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
           tools.push(station_tools::declared_json(station_tools::ToolDecl::{..decl,description:"Search this workspace on this station for chats, messages, agent history, jobs, skills, memory and profiles."},None))
           continue
         }
-        if (decl.name == "station_list" && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+        if ((decl.name == "secret_run" || decl.name == "secret_list") && vault.is_some()) || decl.name == "skill_read" || (decl.name == "workspace_limit" && upkeep.is_some()) || (decl.name == "station_list" && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
       }
       base_codec::json_obj([("tools",base_codec::json_arr(tools))])
     }
@@ -71,6 +72,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               }
               match result { Ok(s) => text_result(s,false); Err(e) => text_result(e.message,true) }
             }
+            "job_start" if owner.rooms.held(session) => text_result("workspace maintenance in progress",true)
             "job_start" | "job_list" | "job_log" | "job_stop" => job_tool(w,db,jobs,session,c.name,c.arguments.unwrap_or(base_codec::json_null()))
             "search" => {
               let service=match upkeep { Some(h) => h; None => return Some(failure(id,-32601,"search unavailable")) }
@@ -97,6 +99,16 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
                   return None
                 }
               }
+            }
+            "secret_list" | "secret_run" => {
+              let door = match vault { Some(v) => v; None => return Some(failure(id,-32601,"vault unavailable")) }
+              let args = c.arguments.unwrap_or(base_codec::json_null())
+              let result = vault_command(w,workers,door,owner.rooms,c.name,db,owner.data,session,token,workspace,args,id,done)
+              match result { Ok(_) => return None; Err(e) => text_result(e,true) }
+            }
+            "workspace_limit" | "skill_read" => {
+              workspace_tool(w,workers,c.name,owner.data,owner.assets,session,workspace,plane,upkeep,id,c.arguments.unwrap_or(base_codec::json_null()),done)
+              return None
             }
             "station_list" => match plane {
               None => text_result("station directory unavailable",true)

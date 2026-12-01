@@ -1,5 +1,29 @@
 // Pure-Pion native FFI bindings for `pion/app/packages/core` (`native/pion_core_bridge.c`).
 
+import "hostapi"
+
+extern "C" fn c_mbc_process_env_enabled() -> Int64 = "pion_mbc_process_env_enabled"
+
+extern "C" fn c_mbc_getenv(name : Ptr, name_len : Int64) -> Ptr = "pion_mbc_getenv"
+
+fn ffi_getenv(name : String) -> String {
+  let p = c_mbc_getenv(str_data_ptr(name), name.length().to_int64())
+  let s = cstr_to_str(p)
+  ptr_free(p)
+  s
+}
+
+// When linked inside `stillfail_host`, its C constructor enables process-env access before `main()`.
+// Wiring `hostapi::host().env` here (during `core` package init, which always precedes `stillfail`
+// package init) ensures `MBUI_READONLY`, `MBUI_CALL_LOG`, and `MBUI_CORE_DUMP` are read accurately
+// even before `host::install()` runs. Headless tests keep `c_mbc_process_env_enabled() == 0`.
+let _early_env_hook : Unit = if c_mbc_process_env_enabled() != 0L {
+  let h = hostapi::host()
+  h.env = fn(name : String) -> String { ffi_getenv(name) }
+} else {
+  ()
+}
+
 extern "C" fn c_mbc_start(
   dir : Ptr,
   dir_len : Int64,
