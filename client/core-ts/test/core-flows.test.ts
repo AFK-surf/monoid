@@ -3913,15 +3913,18 @@ test("speed_summary_only_shows_effective_fast_and_ignores_unsaved_drafts", async
       const { host, core } = await choosing(true, profileFast, sessionFast);
       const ui = core.connect();
       subscribe(core, ui, 1, { topic: "pick", station: "ws/st", of: "session:k1" });
+      subscribe(core, ui, 8, { topic: "chat", station: "ws/st", thread: 7 });
       await host.settle();
       const values = new Map();
       apply(host, values);
       const expected = (sessionFast ?? profileFast) ? "Fast" : undefined;
       assert.equal(v(values, 1).fastText, expected, `${profileFast} ${sessionFast}`);
+      assert.equal(v(values, 8).agents[0].fastText, expected, "the composer and model picker show the same speed");
       assert.equal(v(values, 1).fastAvailable, true);
       await ask(host, core, ui, 2, "pick.set", { station: "ws/st", of: "session:k1", fast: !(sessionFast ?? profileFast) });
       apply(host, values);
       assert.equal(v(values, 1).fastText, expected, "drafts do not change the summary");
+      assert.equal(v(values, 8).agents[0].fastText, expected, "drafts do not change the composer");
       subscribe(core, ui, 9, { topic: "newChat", scope: "ws" });
       subscribe(core, ui, 3, { topic: "pick", station: "ws/st", of: "new" });
       await host.settle();
@@ -4295,6 +4298,22 @@ test("an unavailable remembered speed works on an older station and its aliased 
   assert.equal(sent.speed, undefined, "the old station receives its Fast switch");
   await ask(host, core, ui, 3, "pick.forget", { ...at, ...combo });
   assert.deepEqual(core.inner.data.record("choice", "ws:ws:frequent"), []);
+  core.close();
+});
+
+test("the chat shows the saved Ultrafast speed with the legacy Fast flag off", async () => {
+  const saved = { ...session("k1"), runtime: "codex", model: "gpt-6-astra", speed: "ultrafast", fast: false };
+  const { host, core } = await started({
+    ...base(),
+    "GET /sessions": [saved],
+    "GET /sessions/k1": { session: saved, threads: [], turns: [], jobs: [] },
+  });
+  const ui = core.connect();
+  subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+  await host.settle();
+  const values = new Map();
+  apply(host, values);
+  assert.equal(v(values, 1).agents[0].fastText, "Ultrafast");
   core.close();
 });
 

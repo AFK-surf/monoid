@@ -984,6 +984,7 @@ fn wide_agent_inline(
     a.effort,
     a.who,
     fn() { wide_subchats_words },
+    fast_text=a.fast_text,
     ink~,
     drop_short=1,
     drop_effort=2,
@@ -1273,7 +1274,7 @@ fn wide_composer_bar_node(
     fn(item) {
       match item.0 {
         Some(g) => {
-          let ags = g.agents.map(fn(a) { "\{a.key}\u{1}\{a.maker}\u{1}\{a.runtime}\u{1}\{a.who}\u{1}\{a.model_name}\u{1}\{a.model_short}\u{1}\{a.effort}" }).join("\u{2}")
+          let ags = g.agents.map(fn(a) { "\{a.key}\u{1}\{a.maker}\u{1}\{a.runtime}\u{1}\{a.who}\u{1}\{a.model_name}\u{1}\{a.model_short}\u{1}\{a.effort}\u{1}\{a.fast_text}" }).join("\u{2}")
           "g\u{1}\{g.station}\u{1}\{ags}"
         }
         None => "s\u{1}\{item.1}"

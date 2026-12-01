@@ -119,8 +119,7 @@ pub fn model_name_segments_node(
 }
 
 ///|
-/// Static segmented agent label (`model_name` + optional `· effort`) inside a `fits` row:
-/// degrades in order `full · effort` -> `short · effort` (`drop_short`) -> `short` (`drop_effort`) -> hidden (`drop_hide`).
+/// Model name, effort and speed inside a `fits` row. Shortens the name and drops effort before speed.
 /// Falls back to `fallback_who` when `model_name == ""` (legacy fixtures/replays).
 pub fn model_agent_segments_static(
   parent : @view.View,
@@ -129,6 +128,7 @@ pub fn model_agent_segments_static(
   effort : String,
   fallback_who : String,
   look : () -> @ui.TextStyle,
+  fast_text? : String = "",
   ink? : (() -> Int64)? = None,
   drop_short? : Int = 1,
   drop_effort? : Int = 2,
@@ -180,6 +180,32 @@ pub fn model_agent_segments_static(
       }
     })
     |> ignore
+  }
+  let icon = model_speed_icon(fast_text)
+  if icon != "" {
+    parent.box(fn(speed) {
+      speed
+      .row(Is(true))
+      .gap(Is(4.0))
+      .lines_up(Is(Some(Middle)))
+      .lies_along(Is(Middle))
+      .shrink(Is(0.0))
+      .drops(Is(if drop_hide > 0 { drop_hide } else { drop_effort + 1 }))
+      .says(Is(Some(@view.said(Group, label=fast_text))))
+      |> ignore
+      @sf.words_node(speed, fn() { "·" }, look).ink(By(text_ink)) |> ignore
+      @sf.icon_node(speed, icon, 14.0, By(text_ink)) |> ignore
+    })
+    |> ignore
+  }
+}
+
+///|
+fn model_speed_icon(speed : String) -> String {
+  match speed {
+    "Fast" => "zap-fast"
+    "Ultrafast" => "zap-ultrafast"
+    _ => ""
   }
 }
 

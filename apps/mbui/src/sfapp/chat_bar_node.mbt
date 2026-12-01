@@ -1093,7 +1093,7 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
     fn(p) {
       match p.0 {
         Some(g) => {
-          let ags = g.agents.map(fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}" }).join("\u{2}")
+          let ags = g.agents.map(fn(ag) { "\{ag.key}\u{1}\{ag.maker}\u{1}\{ag.runtime}\u{1}\{ag.who}\u{1}\{ag.model_name}\u{1}\{ag.model_short}\u{1}\{ag.effort}\u{1}\{ag.fast_text}" }).join("\u{2}")
           "g\u{1}\{g.station}\u{1}\{ags}\u{1}\{p.1}"
         }
         None => "s\u{1}\{p.1}"
@@ -1185,6 +1185,7 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
                   ag.effort,
                   ag.who,
                   fn() { small_composer_pill_words },
+                  fast_text=ag.fast_text,
                   drop_short=1,
                   drop_effort=2,
                   drop_hide=3,

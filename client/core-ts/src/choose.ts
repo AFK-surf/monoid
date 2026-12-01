@@ -76,6 +76,12 @@ const normProfiles = (v: unknown): string[] | null => {
   return ids.length > 0 ? ids : null;
 };
 
+function sessionPickAccounts(session: J): { profile: string | null; profiles?: string[] } {
+  const ids = normProfiles(get(session, "profiles"));
+  const profile = get(session, "profilePinned") === true ? text(get(session, "profile")) : ids?.length === 1 ? ids[0]! : null;
+  return { profile, ...(profile === null && ids !== null && ids.length > 1 ? { profiles: ids } : {}) };
+}
+
 /// The most context picked (views/models.ts `contextSteps`), as a client says it: tokens, as a number or its digits;
 /// anything else (null, "") the model's whole window.
 const contextOf = (v: J): number | null => {
@@ -421,14 +427,24 @@ function named(value: J, option: J, current: J, quiet: boolean): { kept: string 
 
 /// Whether what a new chat or a chat runs on now (`value`) runs Fast: as it is set, else as its account does (the one
 /// kept to, else the one it is on, `current`), as the station's overview says.
-function runsFast(overview: J, value: J, current: J): boolean {
+function runsFast(value: J, current: J, profileIsFast: (id: string) => boolean): boolean {
   if (!fastRuntime(value.runtime)) return false;
   const speed = chosenSpeed(value);
   if (speed !== null) return speed !== "standard";
   const vProfiles = normProfiles(get(value, "profiles"));
   const vCurrent = typeof get(current, "id") === "string" && (vProfiles === null || vProfiles.includes(current.id)) ? current.id : null;
   const id = text(get(value, "profile")) ?? vCurrent ?? (vProfiles !== null ? (vProfiles[0] ?? null) : null);
-  return arr(get(overview, "profiles")).some((p) => id !== null && p.id === id && p.fast === true);
+  return id !== null && profileIsFast(id);
+}
+
+function speedMarkText(speed: unknown, fast: boolean): "Fast" | "Ultrafast" | null {
+  return speed === "ultrafast" ? "Ultrafast" : fast ? "Fast" : null;
+}
+
+/// The saved speed shown by the composer, with the same account default as the model picker.
+export function sessionSpeedMarkText(session: J, current: J, profileIsFast: (id: string) => boolean): "Fast" | "Ultrafast" | null {
+  const value = { runtime: session.runtime, model: session.model, speed: session.speed, fast: session.fast, ...sessionPickAccounts(session) };
+  return speedMarkText(value.speed, text(value.model) !== null && runsFast(value, current, profileIsFast));
 }
 
 const comboFast = (v: J): boolean | null => fastRuntime(get(v, "runtime")) && chosenSpeed(v) !== null ? chosenSpeed(v) !== "standard" : null;
@@ -998,7 +1014,7 @@ export class Choose implements Owner {
       valueOption: r.entry,
       efforts: r.efforts,
       account: named(value, r.entry, null, true).account,
-      fastText: value.speed === "ultrafast" ? "Ultrafast" : runsFast(overview, value, null) ? "Fast" : null,
+      fastText: speedMarkText(value.speed, runsFast(value, null, (id) => arr(get(overview, "profiles")).some((p) => p.id === id && p.fast === true))),
       ...(multiRuntime ? { showRuntime: true } : {}),
     };
   }
@@ -1490,10 +1506,6 @@ export class Choose implements Owner {
         const agent = this.#env.agent(station, o.key);
         if (agent === null || agent === undefined) return undefined;
         const s = agent.session;
-        const sProfiles = normProfiles(get(s, "profiles"));
-        const pinned = get(s, "profilePinned") === true;
-        const sProfile = pinned ? text(get(s, "profile")) : sProfiles !== null && sProfiles.length === 1 ? sProfiles[0]! : null;
-        const sMulti = sProfile === null && sProfiles !== null && sProfiles.length > 1 ? sProfiles : null;
         const value: J = {
           model: text(get(s, "model")),
           runtime: get(s, "runtime") ?? null,
@@ -1501,8 +1513,7 @@ export class Choose implements Owner {
           fast: get(s, "fast") ?? null,
           ...speedFields(s), ...tuiFields(s),
           context: contextOf(get(s, "context")),
-          profile: sProfile,
-          ...(sMulti !== null ? { profiles: sMulti } : {}),
+          ...sessionPickAccounts(s),
         };
         const current = isObject(agent.account) ? agent.account : null;
         const ov = overview();
@@ -1656,7 +1667,7 @@ export class Choose implements Owner {
     const next = { model: nextModel, runtime: on ?? null, effort, profile, ...(profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), context };
     const changed = !nonePicked && FIELDS.some((f) => !equal((next as J)[f] ?? null, value[f] ?? null));
     const { kept, keptProfiles, low, account: accountView } = named(value, valueOption, current, quiet);
-    const effectiveFast = (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) && value.model !== null && runsFast(overview, value, current);
+    const effectiveFast = (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) && value.model !== null && runsFast(value, current, (id) => arr(get(overview, "profiles")).some((p) => p.id === id && p.fast === true));
     const drafted = account(profile);
     const who = nonePicked
       ? t("core-logic.choose.account.none")
@@ -2025,7 +2036,7 @@ export class Choose implements Owner {
           return level !== null && efforts.some((x) => x === level) ? level : null;
         })(),
         fastPlan,
-        fastText: value.speed === "ultrafast" ? "Ultrafast" : effectiveFast ? "Fast" : null,
+        fastText: speedMarkText(value.speed, effectiveFast),
         options: annotated,
         ...(options.some((opt: J) => opt.availability === "borrowable") ? { otherStations } : {}),
         // The borrow call needs the drafted option even after the list is filtered back to this station. Internal
