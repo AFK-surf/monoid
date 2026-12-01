@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7f56b44b2](https://github.com/AFK-surf/monoid/commit/7f56b44b2af2fdd14e19cc2d202b32aed3676e19) fix(station): evict idle remote mirrors and rooms  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.26 | 140.55 |
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.36 | 136.47 |
 | [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 3.04 | 4.16 | 17.72 | 40.23 | 62.87 | 35.36 | 72.16 | 122.28 | 136.68 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
 | [7e06550ad](https://github.com/AFK-surf/monoid/commit/7e06550ad07ed8359760ac794140d22b06494357) fix(station-pion): wire jobs preview/notices, conn | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
-| [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [1d19370ae](https://github.com/AFK-surf/monoid/commit/1d19370ae8ea2f4dbbb0f20ab864881f75f4c8b9) fix(ui): decode non-PNG images when copying to Win | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.03 |
 | [7f56b44b2](https://github.com/AFK-surf/monoid/commit/7f56b44b2af2fdd14e19cc2d202b32aed3676e19) fix(station): evict idle remote mirrors and rooms  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
 | [2360f495d](https://github.com/AFK-surf/monoid/commit/2360f495db0e2adfc085462ed52185331f03c7fb) fix(mbui): show Fast and Ultrafast beside the chat | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.87 |
 | [379539ba3](https://github.com/AFK-surf/monoid/commit/379539ba30aec6baad476b6dbf0554306cbd92b8) feat(station): add a threaded Pion host for local  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [7e06550ad](https://github.com/AFK-surf/monoid/commit/7e06550ad07ed8359760ac794140d22b06494357) fix(station-pion): wire jobs preview/notices, conn | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
-| [b6b6c7556](https://github.com/AFK-surf/monoid/commit/b6b6c755614f294a229d45116726d109db60cca2) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.79 |
