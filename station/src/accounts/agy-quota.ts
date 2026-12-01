@@ -11,8 +11,8 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { RenewRefused } from "./console.ts";
-import type { ProfileQuota, QuotaWindow, Urls } from "./profiles.ts";
-import { at, okOrUnavailable, percent, windowLabel } from "./quota.ts";
+import type { ProfileQuota, QuotaWindow, QuotaWindowKind, Urls } from "./profiles.ts";
+import { at, okOrUnavailable, percent, windowKind, windowLabel } from "./quota.ts";
 
 type Json = any;
 
@@ -66,18 +66,19 @@ function groupMeta(groupName: string, bucketId: string): { suffix: string; scope
   return own !== "" ? { suffix: own, scope: own, modelScoped: true } : { suffix: groupName.trim() };
 }
 
-function windowDuration(rawWindow: string, bucketId: string): [number | null, string] {
+/// A bucket's window: its length, its label, and what it is (none for one the provider names in its own words).
+function windowDuration(rawWindow: string, bucketId: string): [number | null, string, QuotaWindowKind | undefined] {
   const w = rawWindow.trim().toLowerCase();
   const id = bucketId.trim().toLowerCase();
   const hours = /^(\d+)\s*h$/.exec(w) ?? /-(\d+)h$/.exec(id);
   if (hours) {
     const mins = Number(hours[1]) * 60;
-    return [mins, windowLabel(mins, `${hours[1]} 小时`)];
+    return [mins, windowLabel(mins, `${hours[1]} 小时`), windowKind(mins, "rolling")];
   }
-  if (w === "weekly" || id.endsWith("-weekly")) return [WEEK_MINUTES, "每周"];
-  if (w === "monthly" || id.endsWith("-monthly")) return [30 * DAY_MINUTES, "每月"];
-  if (w === "daily" || id.endsWith("-daily")) return [DAY_MINUTES, "1 天"];
-  return [null, rawWindow.trim() || "限额"];
+  if (w === "weekly" || id.endsWith("-weekly")) return [WEEK_MINUTES, "每周", "weekly"];
+  if (w === "monthly" || id.endsWith("-monthly")) return [30 * DAY_MINUTES, "每月", "monthly"];
+  if (w === "daily" || id.endsWith("-daily")) return [DAY_MINUTES, "1 天", "rolling"];
+  return rawWindow.trim() !== "" ? [null, rawWindow.trim(), undefined] : [null, "限额", "limit"];
 }
 
 export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: QuotaWindow[] } {
@@ -101,11 +102,20 @@ export function agyAllowance(body: Json): { windows: QuotaWindow[]; scoped: Quot
       const used = b.disabled === true ? 100 : percent((1 - frac!) * 100);
       const bucketId = typeof b.bucketId === "string" ? b.bucketId : typeof b.id === "string" ? b.id : "";
       const rawWin = typeof b.refreshWindowLabel === "string" ? b.refreshWindowLabel : typeof b.window === "string" ? b.window : "";
-      const [minutes, base] = windowDuration(rawWin, bucketId);
+      const [minutes, base, kind] = windowDuration(rawWin, bucketId);
       const { suffix, scope, modelScoped } = groupMeta(groupName, bucketId);
-      const label = (multiGroup || scope !== undefined) && suffix !== "" ? `${base} · ${suffix}` : base;
+      const hasGroup = (multiGroup || scope !== undefined) && suffix !== "";
+      const label = hasGroup ? `${base} · ${suffix}` : base;
       const resetsAt = at(b.resetTime ?? b.reset_time);
-      const win: QuotaWindow = { label, usedPercent: used, resetsAt, minutes, ...(scope !== undefined ? { scope } : {}) };
+      const win: QuotaWindow = {
+        label,
+        ...(kind !== undefined ? { kind } : {}),
+        ...(hasGroup ? { group: suffix } : {}),
+        usedPercent: used,
+        resetsAt,
+        minutes,
+        ...(scope !== undefined ? { scope } : {}),
+      };
       if (modelScoped) scoped.push(win);
       else windows.push(win);
     }
@@ -203,6 +213,8 @@ export function agyModelWindows(body: Json): QuotaWindow[] {
     if (p === null) continue;
     out.push({
       label: `${windowLabel(300, "5 小时")} · ${suffix}`,
+      kind: "rolling",
+      group: suffix,
       usedPercent: percent((1 - p.frac) * 100),
       resetsAt: p.resetsAt,
       minutes: 300,

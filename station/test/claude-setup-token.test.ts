@@ -307,8 +307,8 @@ describe("a Claude subscription on a setup token", { concurrency: true }, () => 
     assert.deepEqual(told, {
       state: "ok",
       windows: [
-        { label: "5 小时", usedPercent: 8, resetsAt: 1795960200_000, minutes: 300 },
-        { label: "每周", usedPercent: 17, resetsAt: 1796313600_000, minutes: 10080 },
+        { label: "5 小时", kind: "rolling", usedPercent: 8, resetsAt: 1795960200_000, minutes: 300 },
+        { label: "每周", kind: "weekly", usedPercent: 17, resetsAt: 1796313600_000, minutes: 10080 },
       ],
       detail: null,
       checkedAt: 0,
@@ -327,11 +327,16 @@ describe("a Claude subscription on a setup token", { concurrency: true }, () => 
     assert.deepEqual([over.windows.map((w) => [w.label, w.usedPercent]), over.scoped, over.extraUsage, over.seenAt], [[["5 小时", 20], ["每周", 17], ["每周 · Opus", 40]], undefined, true, undefined]);
     // A Claude Code from before `unifiedWindows`: the window it names, as it says it.
     const old = claudeRateLimitQuota({ status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.915, resetsAt: 1796313600 }, null)!;
-    assert.deepEqual(old.windows, [{ label: "每周", usedPercent: 92, resetsAt: 1796313600_000, minutes: 10080 }]);
+    assert.deepEqual(old.windows, [{ label: "每周", kind: "weekly", usedPercent: 92, resetsAt: 1796313600_000, minutes: 10080 }]);
     assert.equal("extraUsage" in old, false, "nothing said of extra usage: none made up");
     // Refused: the window it names used up, though its fraction said less; one with no fraction refused is used up too.
     assert.deepEqual(claudeRateLimitQuota({ ...RATE_LIMIT, status: "rejected" }, null)!.windows.map((w: QuotaWindow) => w.usedPercent), [100, 17]);
-    assert.deepEqual(claudeRateLimitQuota({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1795960200 }, null)!.windows, [{ label: "5 小时", usedPercent: 100, resetsAt: 1795960200_000, minutes: 300 }]);
+    assert.deepEqual(claudeRateLimitQuota({ status: "rejected", rateLimitType: "five_hour", resetsAt: 1795960200 }, null)!.windows, [{ label: "5 小时", kind: "rolling", usedPercent: 100, resetsAt: 1795960200_000, minutes: 300 }]);
+    // Opus's and Sonnet's weeks: the account's, of a group, with no scope.
+    assert.deepEqual(claudeRateLimitQuota({ unifiedWindows: { seven_day_sonnet: { utilization: 0.3 }, seven_day_opus: { utilization: 0.1 } } }, null)!.windows, [
+      { label: "每周 · Opus", kind: "weekly", group: "Opus", usedPercent: 10, resetsAt: null, minutes: 10080 },
+      { label: "每周 · Sonnet", kind: "weekly", group: "Sonnet", usedPercent: 30, resetsAt: null, minutes: 10080 },
+    ]);
     // Nothing it can be read for: no allowance made of it.
     for (const info of [null, "x", [], {}, { status: "allowed" }, { unifiedWindows: { five_hour: { resetsAt: 1 } } }, { unifiedWindows: { constructor: { utilization: 0.5 }, toString: { utilization: 0.5 } } }, { rateLimitType: "overage", utilization: 0.5 }]) {
       assert.equal(claudeRateLimitQuota(info, told), null, JSON.stringify(info));

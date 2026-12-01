@@ -500,9 +500,10 @@ if part ts; then
     added 'station/src/*.ts' | grep -nE 'exec\(["`](BEGIN( DEFERRED)?["`;]|SAVEPOINT )' | grep -v 'deferred:' >> "$tmp/sqlite" || true
     step "a starting process waits its turn for the database (in what this adds)" sh -c "! grep . '$tmp/sqlite'"
   fi
-  # The station speaks every language its people do: no Chinese string literal beyond scripts/station-words.allow (which only
-  # falls) in station/src; a person's words go through tr() and the catalog (scripts/station-words.ts).
-  if touches '^station/src/|^scripts/station-words\.(ts|allow)$'; then
+  # Every part speaks every language its people do: no Chinese string literal in station/src, client/core-ts/src or
+  # web/src beyond its list (scripts/{station,core,web}-words.allow), which only falls; a person's words go through the
+  # catalog (scripts/i18n-words.ts). The web's .tsx are read by TypeScript's parser, so after the root's packages.
+  if touches '^station/src/|^client/core-ts/src/|^web/src/|^scripts/(station|core|web|i18n)-words\.(ts|allow)$'; then
     case "$mode" in
       commit) words_args="--base $against" ;;
       push|full) words_args="$range" ;;
@@ -515,11 +516,23 @@ if part ts; then
         ;;
       *) words_args="" ;;
     esac
+  fi
+  if touches '^station/src/|^scripts/(station|i18n)-words\.ts$|^scripts/station-words\.allow$'; then
     # shellcheck disable=SC2086
     step "station words: no Chinese literal in station/src beyond the list that only falls" node scripts/station-words.ts $words_args
   fi
-  if touches '^scripts/station-words\.ts$|^test/station-words\.test\.ts$'; then
-    step "station words' own test" node --test test/station-words.test.ts
+  if touches '^client/core-ts/src/|^scripts/i18n-words\.ts$|^scripts/core-words\.allow$'; then
+    # shellcheck disable=SC2086
+    step "core words: no Chinese literal in client/core-ts/src beyond the list that only falls" node scripts/i18n-words.ts --target core $words_args
+  fi
+  if touches '^web/src/|^scripts/i18n-words\.ts$|^scripts/web-words\.allow$'; then
+    prep root deps .
+    # shellcheck disable=SC2086
+    step "web words: no Chinese literal or JSX text in web/src beyond the list that only falls" after root node scripts/i18n-words.ts --target web $words_args
+  fi
+  if touches '^scripts/(station|i18n)-words\.ts$|^test/(station|i18n)-words\.test\.ts$'; then
+    prep root deps .
+    step "words checks' own tests" after root node --test test/station-words.test.ts test/i18n-words.test.ts
   fi
   # No way into a station from outside (AGENTS.md): every socket a station listens on is this machine's own, and says
   # so on its line (127.0.0.1; the fd the launcher holds, a Unix socket's path); the mesh's endpoint is bound by

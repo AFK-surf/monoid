@@ -322,6 +322,36 @@ test("a_quota_in_a_line_names_only_the_window_running_low", () => {
   assert.equal(quotaLine(null), null);
 });
 
+test("a_quota_in_a_line_names_its_windows_by_what_their_station_says_each_is_in_the_viewers_language", () => {
+  const q = (windows: J) => quotaLine({ state: "ok", windows });
+  const said = (weekUsed: number, hoursUsed: number) => [
+    { label: "每周", kind: "weekly", minutes: 10_080, usedPercent: weekUsed },
+    { label: "5 小时", kind: "rolling", minutes: 300, usedPercent: hoursUsed },
+  ];
+  for (const [lang, line, low] of [
+    ["ja", "5 時間 60% · 毎週 90%", "毎週 残り 5%"],
+    ["ko", "5시간 60% · 매주 90%", "매주: 5% 남음"],
+    ["zh-TW", "5 小時 60% · 每週 90%", "每週剩餘 5%"],
+    ["en", "5 hours 60% · Weekly 90%", "Weekly: 5% left"],
+  ] as const) {
+    setLang(lang);
+    try {
+      assert.deepEqual(q(said(10, 40)), { text: line }, lang);
+      assert.deepEqual(q(said(95, 75)), { text: low, level: "red" }, lang);
+    } finally {
+      setLang("zh");
+    }
+  }
+  // Copilot's premium requests and a plain limit: named in the viewer's language whatever the station's label says.
+  setLang("ko");
+  try {
+    assert.deepEqual(q([{ label: "Premium requests", kind: "premium", usedPercent: 92 }]), { text: "프리미엄 요청: 8% 남음", level: "red" });
+    assert.deepEqual(q([{ label: "限额", kind: "limit", minutes: null, usedPercent: 20 }]), { text: "한도 80%" });
+  } finally {
+    setLang("zh");
+  }
+});
+
 test("a_model_can_be_kept_to_the_steps_under_its_window_on_a_runtime_that_takes_one", () => {
   const overview = {
     profiles: [
