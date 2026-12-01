@@ -1288,8 +1288,11 @@ pub fn View::in_margin(
   gap~ : Double,
   anchor : () -> (View, (Double, Double) -> (Double, Double, Double, Double)?)?,
 ) -> View {
+  guard self.alive() && group.alive() && physical_equal(self.tree, group.tree) else { return self }
   let id = self.id()
   self.tree.margin_items[id] = { group: group.id(), gap, anchor }
+  let place = fn() { self.tree.place_marked_at(self.at) }
+  self.on_leaving(place).on_back(place) |> ignore
   self.owns(fn() { self.tree.margin_items.remove(id) })
 }
 
@@ -1298,14 +1301,17 @@ pub fn View::in_margin(
 fn Tree::margins_placed(self : Tree) -> Unit {
   let groups : Map[NodeId, Array[(Double, Double, View, Double)]] = Map([])
   for id, item in self.margin_items {
-    guard self.view_of(id) is Some(cell) && self.held_from_root(id.at) &&
+    guard self.view_of(id) is Some(cell) && self.alive_id(item.group) && self.held_from_root(id.at) &&
+      !self.leaving_at(id.at) &&
       !self.laid_out_nowhere(id) && self.window_place(id.at) is Some((cx, cy, cs)) && cs > 0.0 else { continue }
-    let (x, y) = match (item.anchor)() {
-      Some((words, piece)) if words.live() is Some(n) &&
-        self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
-        (wx + ws * rect.0, wy + ws * rect.1)
-      _ => (cx, cy - cs * self.nodes[id.at].look.dy)
-    }
+    let (x, y) = @signals.untracked(fn() {
+      match (item.anchor)() {
+        Some((words, piece)) if physical_equal(self, words.tree) && words.live() is Some(n) &&
+          self.window_place(words.at) is Some((wx, wy, ws)) && piece(n.lw, n.lh) is Some(rect) =>
+          (wx + ws * rect.0, wy + ws * rect.1)
+        _ => (cx, cy - cs * self.nodes[id.at].look.dy)
+      }
+    })
     let group = groups.get_or_init(item.group, fn() { [] })
     group.push((y, x, cell, item.gap))
   }

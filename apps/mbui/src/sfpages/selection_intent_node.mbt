@@ -384,8 +384,8 @@ fn intent_note_anchor(p : @ui.WordsPicked) -> (Int, Array[Int], Int) {
 
 ///|
 /// Find the first character again after opening the gutter rebuilds the row.
-fn intent_note_piece(row : @view.View, note : @sfbase.IntentNote) -> (@view.View, (Double, Double) -> (Double, Double, Double, Double)?)? {
-  let (_, path, at) = note.anchor
+fn intent_note_piece(row : @view.View, anchor : (Int, Array[Int], Int)) -> (@view.View, (Double, Double) -> (Double, Double, Double, Double)?)? {
+  let (_, path, at) = anchor
   guard !path.is_empty() else { return None }
   let mut words = row
   for i in path {
@@ -412,7 +412,8 @@ fn intent_notes_node(
     @sf.style_node(o, fn() { intent_notes_column })
     guard p.lent(intent_note_margin) is Some(margin) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
-      cell.in_margin(margin, gap=@ui.Space::S2.px(), fn() { intent_note_piece(p, n.get()) }) |> ignore
+      let anchor = n.untracked().anchor
+      cell.in_margin(margin, gap=@ui.Space::S2.px(), fn() { intent_note_piece(p, anchor) }) |> ignore
       intent_note_card(cell, src, here, origin, fn() { n.get() })
     })
   })
