@@ -1,14 +1,5 @@
 // Background job lifecycle manager (`station/src/jobs/jobs.ts` & `station/src/jobs/preview.ts`)
 // built directly over `station_sys::ChildProcess`, `station_sys::random_hex`, and `admit`.
-//
-// Persistent process model (`startLasting` default, `pipe_stdio = false`):
-// - Jobs run in their own process group (`new_pgid = true`) with `stdio: ignore` via `JOB_WRAPPER`
-//   (`exec >>"$log" 2>&1; /bin/sh -c "$1"; code=$?; printf '%s' "$code" > "$2.tmp" && mv -f "$2.tmp" "$2"; exit "$code"`),
-//   so station restarts/handovers never break pipes or send SIGPIPE to jobs.
-// - Job metadata persists atomically (`0600`) to `<data>/jobs/state/<id>.json` so `relaunch()`
-//   adopts live jobs, reads `.exit` files for jobs that exited during restart, and relaunches gone ones.
-// - Optional piped mode (`pipe_stdio = true`) waits for `ProcExit` + `ProcStdoutEof` + `ProcStderrEof`
-//   before closing the child handle so trailing output is never dropped.
 
 import "admit"
 import "base_codec"
@@ -126,11 +117,6 @@ pub fn job_state_is_up(s : JobState) -> Bool {
   }
 }
 
-/// Maps Pion's rich in-memory `JobState` onto the shared SQLite `jobs.state` contract
-/// (`station/src/store/rows.ts:841` `JOBS_UP`):
-/// - `Stopping` persists as `"running"` (process is still live until confirmed stopped).
-/// - `Queued` with a `port` persists as `"exited"` (Node's service restart backoff state),
-///   and `"running"` without a `port`.
 pub fn job_state_to_store_str(s : JobState, has_port : Bool) -> String {
   match s {
     JobState::Stopping => "running"
@@ -229,7 +215,6 @@ pub struct EndpointReply {
   pub body : base_codec::Json
 }
 
-/// Process backend abstraction over `station_sys::ChildProcess`, env inheritance, and CSPRNG tokens.
 pub struct ProcBackend {
   pub spawn_proc : (Int64, station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String]
   pub kill_handle : (station_sys::ChildProcess, Int, Bool) -> Int
@@ -240,7 +225,6 @@ pub struct ProcBackend {
   pub random_token : () -> Result[String, String]
 }
 
-/// Production backend backed directly by `station_sys` (inherits full host env + 24-byte CSPRNG token).
 pub fn real_proc_backend() -> ProcBackend {
   ProcBackend::{
     spawn_proc: fn(event_id : Int64, opts : station_sys::SpawnOptions) -> Result[station_sys::ChildProcess, String] {
@@ -263,8 +247,6 @@ pub fn real_proc_backend() -> ProcBackend {
       let out : Array[String] = []
       for i in 0..<raw.length() {
         let entry = raw[i]
-        // Strip internal launcher front socket var so child jobs never steal the station's mesh endpoint
-        // (`station/src/ops/agent-env.ts:98`).
         if !station_common::str_has_prefix(entry, "STILLFAIL_MESH_FRONT=") {
           out.push(entry)
         }
@@ -288,8 +270,6 @@ pub struct JobStartRequest {
   pub queued : Bool
   pub screen : Bool
   pub small : Bool
-  /// Default `false` (`startLasting` persistent wrapper with `stdio: ignore` + `.exit` file).
-  /// Set `true` only when the caller explicitly wants stdout/stderr piped through `host_shim`.
   pub pipe_stdio : Bool
 }
 
@@ -329,11 +309,8 @@ pub struct JobManager {
   pub token_to_job : Map[String, String]
   active_by_job : Map[String, ActiveJobProc]
   event_to_job : Map[Int64, String]
-  /// Jobs adopted across station restart (not direct children of this process).
   followed_jobs : Map[String, Int]
-  /// Stopping jobs that have already been sent `SIG_KILL` and are awaiting final zombie-reap grace.
   kill_sent_jobs : Map[String, Bool]
-  /// Lingering process groups after leader exit awaiting grace-period SIGKILL (`endGroup`).
   ending_groups : Map[Int, Int64]
   mut ending_group_pgids : Array[Int]
   pub mut screen_claims : Array[admit::Claim]
@@ -354,7 +331,6 @@ pub fn JobManager::new(
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "bin"]))
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "exit"]))
   let _ = (fs.mkdir_p)(nodepath::join(fs.sep, [jobs_dir, "state"]))
-  // Install `stillfail-job` helper script with 0755 so running jobs can invoke `notify`/`screen`/`show`.
   let script_path = nodepath::join(fs.sep, [jobs_dir, "bin", JOB_COMMAND_NAME])
   let _ = (fs.write_file_mode)(script_path, JOB_COMMAND_SCRIPT.to_bytes(), 493, false)
   let _ = (fs.chmod)(script_path, 493)
@@ -417,8 +393,6 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
   }
 }
 
-/// Builds the full child environment by inheriting `backend.base_env()`, prepending `<data>/jobs/bin`
-/// to `PATH`, and overlaying `STILLFAIL_JOB_*` / `STILLFAIL_PEER_HTTP` / `PORT`.
 pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
   let path_sep = if self.fs.sep == "\\" { ";" } else { ":" }
@@ -484,16 +458,10 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String
   env
 }
 
-/// `/bin/sh` arguments of a lasting job (`station/src/jobs/jobs.ts` `spawn`): the shell appends the
-/// command's stdout and stderr to `log_path` itself and writes its exit code atomically to `exit_path`,
-/// so every byte the command wrote is in the log before its leader's exit is reported, and the job
-/// outlives the station (no pipe to break on a restart or handover).
 pub fn lasting_job_args(command : String, exit_path : String, log_path : String) -> Array[String] {
   ["-c", "exec >>\"$3\" 2>&1; " + JOB_WRAPPER, JOB_COMMAND_NAME, command, exit_path, log_path]
 }
 
-/// Readies a job's files before a (re)spawn (`station/src/jobs/jobs.ts` `spawn`): its log exists
-/// (`0600`) and a previous run's exit, `.tmp` and `.lost` files are gone. Returns its exit file.
 pub fn JobManager::prepare_job_files(self : JobManager, job : JobRecord) -> String {
   let _ = (self.fs.mkdir_p)(nodepath::dirname(self.fs.sep, job.log_path))
   if !(self.fs.exists)(job.log_path) {
@@ -551,8 +519,6 @@ fn JobManager::spawn_job_record(
         None => Some(now_ms)
       }
       job.started_at = now_ms
-      // Always refresh `ran_at` on every spawn/respawn so handover `still_ours` compares against the
-      // current process start time even when `restarts == 0`.
       job.ran_at = Some(now_ms)
       job.ended_at = None
       job.exit_code = None
@@ -578,7 +544,6 @@ fn JobManager::spawn_job_record(
   }
 }
 
-/// Starts a new background job (or web service when `req.port` is `Some`).
 pub fn JobManager::start(
   self : JobManager,
   req : JobStartRequest,
@@ -657,7 +622,6 @@ pub fn JobManager::start(
   self.jobs.set(job_id, job)
   self.job_ids.push(job_id)
   self.token_to_job.set(token, job_id)
-  // Do not fire `on_job_changed` UPDATE before the caller executes SQLite INSERT (`persist_job`).
   match self.spawn_job_record(job, now_ms, req.pipe_stdio, notify_changed=false) {
     Ok(_) => Ok(job)
     Err(e) => Err(e)
@@ -672,7 +636,6 @@ fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Un
   }
 }
 
-/// The exit code a job's shell wrote when it ended, if it did (`station/src/jobs/jobs.ts` `readExitFile`).
 pub fn JobManager::read_exit_file(self : JobManager, id : String) -> Option[Int] {
   match (self.fs.read_file)(self.exit_file(id)) {
     Some(text) => {
@@ -704,7 +667,6 @@ fn JobManager::finalize_job_exit(
   job.ended_at = Some(now_ms)
   job.stop_deadline_at = None
   self.kill_sent_jobs.remove(job.id)
-  // Clean up any lingering process-group members after leader exited (`endGroup`: SIGTERM + grace -> SIGKILL).
   match job.pgid {
     Some(pgid) => {
       if pgid > 0 && (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) == 0 {
@@ -764,7 +726,6 @@ fn JobManager::maybe_complete_active(
     Some(st) => st
     None => return
   }
-  // In piped mode, wait until stdout EOF and stderr EOF both arrive before closing handle.
   if active.pipe_stdio && (!active.stdout_eof || !active.stderr_eof) {
     return
   }
@@ -775,8 +736,6 @@ fn JobManager::maybe_complete_active(
   self.finalize_job_exit(job, Some(status.code), was_stopping, now_ms)
 }
 
-/// Processes a `station_sys::SysEvent` delivered by the host event loop for `event_id`.
-/// Returns `true` if the event belonged to a tracked job.
 pub fn JobManager::handle_sys_event(
   self : JobManager,
   event_id : Int64,
@@ -827,9 +786,6 @@ pub fn JobManager::handle_sys_event(
   }
 }
 
-/// Checks whether a persisted `pgid` still belongs to `job` (`station/src/ops/group.ts` `stillOurs`):
-/// verifies the process start time matches within `STILL_OURS_TOLERANCE_MS` (5 seconds) so a reused
-/// PID is never adopted or signalled.
 pub fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) -> Bool {
   if pgid <= 0 {
     return false
@@ -844,13 +800,11 @@ pub fn JobManager::still_ours(self : JobManager, job : JobRecord, pgid : Int) ->
       diff < STILL_OURS_TOLERANCE_MS && (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) == 0
     }
     None => {
-      // Leader exited; on Unix a pgid cannot be reused while any member remains.
       (self.backend.kill_pid)(pgid, station_sys::SIG_PROBE, true) == 0
     }
   }
 }
 
-/// Lists jobs (newest first), optionally filtered by session key.
 pub fn JobManager::list(self : JobManager, session_opt : Option[String] = None) -> Array[JobRecord] {
   let out : Array[JobRecord] = []
   let mut i = self.job_ids.length() - 1

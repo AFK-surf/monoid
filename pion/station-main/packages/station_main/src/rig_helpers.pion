@@ -33,9 +33,6 @@ fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   }
 }
 
-/// 1:1 parity with `station/native/launcher/src/data.rs::is_rig` and TS `isRig`:
-/// enrolled (`workspace` non-empty string), `removed_at` key absent (even `null` disqualifies),
-/// home `rig` is valid `RigSelf`, and every `joined` item with a non-empty `workspace` has valid `RigSelf`.
 pub fn is_rig_raw_cloud_json(raw : String) -> Bool {
   match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
@@ -84,12 +81,10 @@ pub fn is_rig_raw_cloud_json(raw : String) -> Bool {
   }
 }
 
-/// `remote:<workspace>:<station>:<session>` job owner key (`station/src/rig/main.ts:44`).
 pub fn owner_of(workspace : String, station : String, session : String) -> String {
   "remote:" + workspace + ":" + station + ":" + session
 }
 
-/// Parse `remote:<workspace>:<station>:<session>` back into `RunningChat`, preserving colons in `<session>`.
 pub fn parse_owner(session_key : String) -> Option[station_rig::RunningChat] {
   if !session_key.starts_with("remote:") {
     return None
@@ -167,7 +162,6 @@ pub fn read_hub_pid(text : String) -> Option[Int] {
   }
 }
 
-/// Build `LoopbackPlace` from `CloudStore` for `/healthz` and `/admin*` redirects.
 pub fn build_loopback_place(cloud : station_cloud::CloudStore) -> Option[station_ops::LoopbackPlace] {
   match cloud.state {
     Some(s) => {
@@ -264,7 +258,6 @@ fn is_safe_under(under : String) -> Bool {
   true
 }
 
-/// Build a live `station_rig::RigAdds` wired directly to `cloud` (zero RC cycles: `RigAdds -> CloudStore`).
 pub fn make_cloud_rig_adds(
   cloud : station_cloud::CloudStore,
   now_secs_fn : () -> Int64,
@@ -293,12 +286,6 @@ pub fn make_cloud_rig_adds(
   })
 }
 
-/// Convert `station_cloud::CloudStore` into the decoupled `station_mesh::CloudRoster` view
-/// (1:1 with Node `station/src/cloud/state.ts` `unprotected`, `rigs`, and `rigsNamed`):
-/// - `unprotected`: control-plane listed peers excluded by the active lock (excluding self);
-/// - `rigs_named`: control-plane listed rigs (excluding self; empty when this station is a rig in the workspace);
-/// - `rigs`: in non-security mode identical to `rigs_named`; in security mode (active lock) fail-closed to
-///   only rigs vouched via `RigAdds::holds`.
 pub fn build_cloud_roster(
   cloud : station_cloud::CloudStore,
   now_secs : Double,
@@ -386,7 +373,6 @@ pub fn build_cloud_roster(
     Some(rs) => rs
     None => st.relay_urls
   }
-  // Populate `moved_offered` per-workspace control-plane peer allowlist (`peer.ts:448-449`).
   let moved_offered : Map[String, Array[String]] = Map::new()
   let mo_keys = cloud.moved_offered.keys()
   for mi in 0..<mo_keys.length() {
@@ -416,9 +402,6 @@ pub fn build_cloud_roster(
   }
 }
 
-/// Synthesizes a Node/MB wire-compatible `job` JSON object for a `RemoteTaskRecord` when no
-/// live `JobRecord` is in `remote.jobs` (e.g. a task waiting in `Queued`, stopped/failed before
-/// spawn, or an adopted terminal task after handover).
 fn synthetic_remote_task_job_json(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
@@ -480,8 +463,6 @@ fn synthetic_remote_task_job_json(
   base_codec::json_obj(fields)
 }
 
-/// Convert a `station_jobs::RemoteTaskRecord` + its backing `JobRecord` into the Node/MB wire `job` JSON.
-/// Returns `null` ONLY when the task has not yet entered the queue (`Prepared` / `Syncing` with `job_id == None`).
 pub fn remote_task_job_json(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
@@ -501,7 +482,6 @@ pub fn remote_task_job_json(
   }
 }
 
-/// Builds the Node-compatible `"queue"` JSON payload for a `Queued` remote task, or `None` when not queued.
 pub fn remote_task_queue_json(
   remote : station_jobs::RemoteManager,
   t : station_jobs::RemoteTaskRecord,
@@ -569,7 +549,6 @@ fn task_notices_json(
   base_codec::json_arr(out)
 }
 
-/// Mirror a `station_jobs::JobRecord` into `station_store::Store` (`stillfail.db`).
 pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRecord) -> Unit {
   let port_opt : Option[Int64] = match job.port {
     Some(p) => Some(p.to_int64())
@@ -627,7 +606,6 @@ pub fn sync_job_to_store(store : station_store::Store, job : station_jobs::JobRe
   }
 }
 
-/// Hydrate a `station_store::JobRecord` (e.g. written by Node `RigLive`) into a `station_jobs::JobRecord`.
 pub fn store_job_to_job_record(rec : station_store::JobRecord) -> station_jobs::JobRecord {
   let port_opt : Option[Int] = match rec.port {
     Some(p) => Some(p.to_int())
@@ -668,7 +646,6 @@ pub fn store_job_to_job_record(rec : station_store::JobRecord) -> station_jobs::
   }
 }
 
-/// Request handed off to the daemon's real process runner for `vault.run` / `vault.capture`.
 pub struct VaultExecRequest {
   pub id : String
   pub workspace : String
@@ -684,7 +661,6 @@ pub struct VaultExecRequest {
   pub capture : Bool
 }
 
-/// Streaming file response plan for `file.get` (`whole: true`), streamed in chunks to EOF without truncation.
 pub struct StreamFilePlan {
   pub root : String
   pub rel : String
@@ -693,7 +669,6 @@ pub struct StreamFilePlan {
   pub ro_file : Option[station_sys::ReadOnlyFile]
 }
 
-/// Wire reply returned by `dispatch_rig_peer_rpc_ext` (JSON header + optional binary tail or streamed file).
 pub struct PeerDispatchReply {
   pub json : base_codec::Json
   pub binary : Option[Bytes]
@@ -704,7 +679,6 @@ fn reply_json(j : base_codec::Json) -> PeerDispatchReply {
   PeerDispatchReply::{ json: j, binary: None, stream_file: None }
 }
 
-/// Runtime hooks injected by `rig_daemon.pion` (or mocked in pure unit tests).
 pub struct RigDispatchHooks {
   pub on_lock_sync : (String, base_codec::Json) -> Result[base_codec::Json, String]
   pub on_ways_sync : (String, base_codec::Json) -> Result[base_codec::Json, String]
@@ -719,7 +693,6 @@ pub struct RigDispatchHooks {
   pub unlink_under_hook : Option[(String, String) -> Bool]
 }
 
-/// Safe read under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
 fn safe_read_under(
   fs : station_jobs::FsPort,
   hooks : RigDispatchHooks,
@@ -752,7 +725,6 @@ fn safe_read_under(
   }
 }
 
-/// Safe write under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
 fn safe_write_under(
   fs : station_jobs::FsPort,
   hooks : RigDispatchHooks,
@@ -798,7 +770,6 @@ fn safe_write_under(
   }
 }
 
-/// Active streaming `file.put` context for bounded-memory binary uploads up to 1 GiB.
 pub struct StreamPutCtx {
   pub ws : String
   pub rec : station_jobs::RemoteTaskRecord
@@ -811,8 +782,6 @@ pub struct StreamPutCtx {
   pub mut written : Int64
 }
 
-/// Validates auth, grants, task key, offset, and size for a streaming `PEER_BYTES` `file.put` request
-/// BEFORE receiving its binary body, recording `uploads[rel] = false`.
 pub fn begin_streaming_file_put(
   roster : station_mesh::CloudRoster,
   peer : String,
@@ -883,7 +852,6 @@ pub fn begin_streaming_file_put(
   })
 }
 
-/// Finalizes a streaming `file.put` on EOF: checks `expected_size`, truncates if needed, and persists `uploads[rel] = true`.
 pub fn finish_streaming_file_put(
   remote : station_jobs::RemoteManager,
   ctx : StreamPutCtx,
@@ -902,7 +870,6 @@ pub fn finish_streaming_file_put(
   Ok(base_codec::json_obj([("bytes", base_codec::json_int64(ctx.written))]))
 }
 
-/// Extract the primary secret value and all non-empty string values from `secret.fields`.
 fn extract_secret_fields(secret : base_codec::Json) -> (Option[String], Array[String]) {
   let values : Array[String] = []
   let fields = match base_codec::json_get(secret, "fields") {
@@ -936,7 +903,6 @@ fn extract_secret_fields(secret : base_codec::Json) -> (Option[String], Array[St
   }
 }
 
-/// Full incoming peer RPC dispatcher with binary tail & runtime hooks.
 pub fn dispatch_rig_peer_rpc_ext(
   roster : station_mesh::CloudRoster,
   peer : String,
@@ -975,11 +941,6 @@ pub fn dispatch_rig_peer_rpc_ext(
   }
   let method = json_str_field(env.request, "method")
   if method.starts_with("rig.") {
-    // Clear any prior write error before mutating rig grants.
-    // Every mutating `RigGrants` method now propagates `write_text` failures directly as
-    // `RefusalCode::IoError` while rolling back permissive writes and keeping tightening/revoke/
-    // release states enforced in memory — NEVER call `rig.grants.reload()` on write error, which
-    // would resurrect a just-revoked or just-released grant from disk!
     let _ = (hooks.take_grants_write_err)()
     match rig.heard(peer, form_req, ws) {
       Ok(res_form) => {
@@ -1187,7 +1148,6 @@ pub fn dispatch_rig_peer_rpc_ext(
       let handoff = has_manifest && prev_dir.length() > 0 && prev_dir != spec_dir
       let actual_map : Map[String, base_codec::Json] = Map::new()
       if has_manifest {
-        // Managed-only scan: never walks build caches (`target/`, `node_modules/`, etc.).
         scan_managed_files_map(remote.fs, hooks, mirror_dir, base_map.keys(), actual_map)
         if handoff {
           base_map = Map::new()
@@ -1245,7 +1205,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         ("handoff", base_codec::json_bool(handoff)),
       ])))
     }
-    // Validate active sync session state (`id` and `key`) for manifest/base/put/commit.
     let req_sid = json_str_field(env.request, "id")
     let st_obj = match (remote.fs.read_file)(state_path) {
       Some(sraw) => {
@@ -1444,7 +1403,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         ("remove", base_codec::json_arr(rem_arr)),
       ])) + "\n"
       let existing_plan = (remote.fs.read_file)(plan_path).unwrap_or("")
-      // Deduplicate retries of the same trailing plan page so `written`/`removed` counts stay exact.
       if !existing_plan.ends_with(part_line) {
         if !(remote.fs.write_file_mode)(plan_path, part_line.to_bytes(), 384, true) {
           return Err("failed to append sync plan")
@@ -1484,8 +1442,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         None => return Err("failed to read sync plan")
       }
       let plan_lines = plan_raw.split("\n")
-      // Phase 1: load `base.json` and scan managed paths + planned set targets (never walks unmanaged build caches)
-      // to enforce MB conflict protection (`dirsync.mbt:520-542`) and stage all sets on disk (`<sync>/stage`).
       let base_map : Map[String, base_codec::Json] = match (remote.fs.read_file)(base_path) {
         Some(braw) => match base_codec::json_parse(braw) {
           base_codec::JsonParseResult::Ok(bj) => match bj {
@@ -1645,7 +1601,6 @@ pub fn dispatch_rig_peer_rpc_ext(
           _ => ()
         }
       }
-      // Phase 2: stream-verify & stage every set item onto disk (`<sync>/stage/s_<i>`), supporting up to 1 GiB in O(1) RAM.
       let stage_dir = nodepath::join(remote.fs.sep, [sync_dir, "stage"])
       if !(remote.fs.mkdir_p)(stage_dir) {
         return Err("failed to create sync stage directory")
@@ -1687,8 +1642,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         staged_items.push((rel, stage_name, src_sz, fmode, hash, mode_s))
         set_paths.set(rel, true)
       }
-      // Phase 2b: back up all existing files that will be overwritten or removed into `<sync>/stage/bak_<i>`
-      // BEFORE touching `mirror_dir`, capturing exact POSIX mode bits (`st.mode & 0o7777`) so any rollback restores them bit-for-bit!
       let backup_items : Array[(String, String, Int64, Int)] = []
       let backed_up : Map[String, Bool] = Map::new()
       let backup_one = fn(rel : String) -> Result[Unit, String] {
@@ -1745,10 +1698,6 @@ pub fn dispatch_rig_peer_rpc_ext(
           let _ = backup_one(rel)?
         }
       }
-      // Phase 3: apply removals FIRST (matching `dirsync.mbt:349,382`, enabling `item` <-> `item/nested` renames),
-      // then apply writes, then persist MB manifest, then persist `task.json`.
-      // Track exact `removed_dirs` (with original POSIX modes) and newly `created_dirs` (never pre-existing empty dirs)
-      // so rollback restores bytes, file modes, removed dir modes, and cleans only dirs created by this commit.
       let is_posix = remote.fs.sep != "\\"
       let old_manifest_raw = (remote.fs.read_file)(manifest_path)
       let created_new : Array[String] = []
@@ -1854,7 +1803,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         None => match cur_slot_for_commit { Some(sj) => sj.pool; None => "" }
       }
       let eff_gen = if rec.slot_gen > 0 { rec.slot_gen } else { match cur_slot_for_commit { Some(sj) => if sj.gen > 0 { sj.gen } else { 1 }; None => 1 } }
-      // All validations & staging passed: persist pre-mutation launch revocation BEFORE first file deletion/write.
       if cur_slot_for_commit is Some(_) || eff_pool.length() > 0 {
         let assigned_at = match cur_slot_for_commit { Some(sj) => sj.assigned_at; None => now_ms }
         let upload_at = match cur_slot_for_commit { Some(sj) => sj.upload_at; None => rec.upload_at }
@@ -2101,7 +2049,6 @@ pub fn dispatch_rig_peer_rpc_ext(
         return Ok(reply_json(base_codec::json_obj([("tasks", base_codec::json_arr(items))])))
       }
       _ => {
-        // Legacy fallback: require top-level `session` + `keys` array (never unscoped).
         let sess = require_session(env.request)?
         let keys = json_str_array_field(env.request, "keys")
         let lim = if keys.length() > 64 { 64 } else { keys.length() }
@@ -2589,8 +2536,6 @@ pub fn dispatch_rig_peer_rpc_ext(
   Err("unknown method " + method)
 }
 
-/// Filter the station's OS environment for `vault.run` / `vault.capture`, stripping
-/// `STILLFAIL_*`, `ANTHROPIC_*`, `CLAUDE_*`, `OPENAI_*`, `CODEX_*` (matching `incoming.ts::baseEnv`).
 pub fn vault_base_env() -> Array[String] {
   let out : Array[String] = []
   let entries = station_sys::env_all()
@@ -2609,12 +2554,10 @@ pub fn vault_base_env() -> Array[String] {
   out
 }
 
-/// Generate a cryptographically random hex boot ID using OS CSPRNG (`station_sys::random_hex`).
 pub fn generate_boot_id() -> Result[String, String] {
   station_sys::random_hex(8)
 }
 
-/// Build a production `station_rig::LogBackend` writing atomically/append with `0600` permissions.
 pub fn sys_command_log_backend(fs : station_jobs::FsPort) -> station_rig::LogBackend {
   station_rig::LogBackend::{
     ensure_dir: fn(path : String) -> Bool {

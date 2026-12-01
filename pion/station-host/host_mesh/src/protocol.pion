@@ -66,12 +66,3 @@ pub struct FileChunkMsg {
   pub data_b64 : String
   pub final_chunk : Bool
 }
-
-pub struct PeerForwardSpec {
-  pub id : String
-  pub workspace : String
-  pub peer_id : String
-  pub local_port : Int
-  pub remote_port : Int
-  pub active : Bool
-}

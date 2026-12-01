@@ -1,0 +1,54 @@
+import "base_codec"
+import "host_http"
+
+// MCP calls of the agents' door whose result another actor gives later (search) are waited for here, off the
+// sessions actor, by a fixed set of threads. Past what they can hold a call is refused at once, never queued
+// without end and never a thread of its own.
+
+let WAITERS : Int = 4
+let WAITING_MOST : Int = 16
+
+struct Wait {
+  pending : Channel[Result[String,String]]
+  // The JSON-RPC id the answer carries.
+  id : String
+  done : host_http::Pending
+}
+
+struct WaitPool {
+  queue : Channel[Wait]
+  held : AtomicInt
+}
+
+fn WaitPool::new() -> WaitPool { WaitPool::{queue:Channel::new(WAITING_MOST),held:AtomicInt::new(0)} }
+
+fn WaitPool::start(self : WaitPool, s : Scope) -> Unit {
+  for _ in 0..<WAITERS {
+    let queue = self.queue
+    let held = self.held
+    spawn(s,fn() -> Unit {
+      while true {
+        match queue.recv() {
+          None => break
+          Some(job) => {
+            let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
+            let body = match found { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+            let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(job.id) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+            let _ = job.done.send(reply(200,rpc.to_json()))
+            let _ = held.fetch_add(-1)
+          }
+        }
+      }
+    })
+  }
+}
+
+// Whether `job` was taken: false when as many are held as the pool takes.
+fn WaitPool::submit(self : WaitPool, job : Wait) -> Bool {
+  if self.held.fetch_add(1) >= WAITING_MOST { let _ = self.held.fetch_add(-1); return false }
+  if self.queue.send(job) { return true }
+  let _ = self.held.fetch_add(-1)
+  false
+}
+
+fn WaitPool::stop(self : WaitPool) -> Unit { self.queue.close() }

@@ -20,7 +20,7 @@ pub enum Command {
 pub enum Request {
   Lease(String,Int64,Bool,Channel[Bool])
   Serving
-  Http(Command, Channel[host_http::Reply])
+  Http(Command, host_http::Pending)
   RuntimeId(String,String,String)
   Usage(String,String,String,String)
   Fallback(String,String,String)
@@ -36,7 +36,7 @@ pub enum Request {
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
   let done : Channel[host_http::Reply] = Channel::new(1)
-  if box.send(Request::Http(command,done)) {
+  if box.send(Request::Http(command,host_http::Pending::waiting(done))) {
     wake()
     match done.recv() { Some(r) => return r; None => () }
   }
@@ -46,8 +46,9 @@ fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::R
 pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool) -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
-    host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply {
-      call(box,Command::Mcp(auth,json::stringify(body)))
+    // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
+    host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
+      if box.send(Request::Http(Command::Mcp(auth,json::stringify(body)),done)) { wake() } else { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
     })
   }))
   routes.add("POST","/jobs/notify",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
