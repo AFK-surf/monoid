@@ -6,6 +6,8 @@
 # Usage:
 #   sh pion/app/scripts/build-stillfail.sh <macos|ios-sim|ios|linux|windows|android|web> [out_path]
 #
+# `web` writes a directory (default out/web) ready for a browser or still.fail's web (/mbui/).
+#
 # Environment overrides:
 #   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
 #   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
@@ -135,13 +137,31 @@ case "$PLATFORM" in
     ;;
 
   web)
-    OUT="${OUT_ARG:-$OUT_ROOT/stillfail.wasm}"
-    mkdir -p "$(dirname "$OUT")"
+    # A directory the browser loads as it is (or still.fail's web serves as /mbui/, web/src/mbui/core.ts loading its
+    # host.js and app.js): Invar's browser host and runtime from the pinned invar checkout, this app's bridge and loader
+    # (pion/app/web), and packages/stillfail_web built to wasm32.
+    OUT="${OUT_ARG:-$OUT_ROOT/web}"
+    mkdir -p "$OUT"
     "$PIONC_BIN" build "$BUILD_MODE" \
       --target wasm32 \
-      "$APP_DIR/packages/stillfail" \
-      -o "$OUT"
-    echo "Built pure-Pion WebAssembly module: $OUT (headless packages/stillfail wasm32 build; browser host & web core shell not yet wired)"
+      "$APP_DIR/packages/stillfail_web" \
+      -o "$OUT/stillfail_web.wasm"
+    if [ -z "${INVAR_WEB_DIR:-}" ]; then
+      INVAR_REV="$(awk '/^name = "host_web"$/ {f=1} f && /^rev = / {gsub(/"/, "", $3); print $3; exit}' "$APP_DIR/pion.lock")"
+      INVAR_WEB_DIR="$HOME/.cache/pion/git/checkouts/$INVAR_REV/web"
+    fi
+    for f in host.js pion_host_bridge.mjs pion_wasm_rt_web.mjs; do
+      if [ ! -f "$INVAR_WEB_DIR/$f" ]; then
+        echo "build-stillfail.sh: $INVAR_WEB_DIR/$f not found (set INVAR_WEB_DIR to the pinned invar checkout's web/)" >&2
+        exit 1
+      fi
+      cp -f "$INVAR_WEB_DIR/$f" "$OUT/$f"
+      chmod u+w "$OUT/$f"
+    done
+    for f in pion_mbcore_bridge.mjs stillfail_web.mjs app.js index.html; do
+      cp -f "$APP_DIR/web/$f" "$OUT/$f"
+    done
+    echo "Built pure-Pion web bundle: $OUT (stillfail_web.wasm + Invar host.js/pion_host_bridge.mjs/pion_wasm_rt_web.mjs + pion_mbcore_bridge.mjs/stillfail_web.mjs/app.js/index.html)"
     ;;
 
   *)
