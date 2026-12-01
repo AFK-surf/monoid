@@ -519,7 +519,7 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
           return Err("failed to initialize SQLite VaultStore: " + e)
         }
       }
-      match st.db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
+      match ensure_vault_plain_schema(st.db) {
         Ok(_) => ()
         Err(e) => {
           let _ = st.close()

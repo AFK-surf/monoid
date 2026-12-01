@@ -62,6 +62,10 @@ fn run_vault_suite() -> Result[Unit, String] {
     Err(e) => return Err("vault daemon e2e: " + e)
     Ok(_) => ()
   }
+  match run_vault_uses_index_sqlite_selftest() {
+    Err(e) => return Err("vault uses index: " + e)
+    Ok(_) => ()
+  }
   match run_vault_mcp_sqlite_selftest() {
     Err(e) => return Err("vault mcp: " + e)
     Ok(_) => Ok(())

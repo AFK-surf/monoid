@@ -1,0 +1,252 @@
+// Indexed `GET /vault/uses` and `GET /vault/cross-uses` schema, triggers, bounded backfill,
+// and projection, 1:1 aligned with `station/src/vault/use-index.ts` and `station/src/vault/secrets.ts`,
+// reusing `pion/station/packages/builders_vault` (`try_read_uses` + `backfill_use_preparation`).
+
+import "base_codec"
+import "builders_vault"
+import "js_json"
+import "sql_db"
+import "station_api"
+import "station_common"
+
+// JSON paths use the first duplicate key and truncate keys at NUL; JavaScript does neither.
+// A lone UTF-16 surrogate also cannot round-trip through SQLite TEXT. Only these exceptional
+// bodies need JavaScript-semantic indexing in `vault_use_ambiguous_v2`.
+// Each `CREATE TRIGGER ... BEGIN ... END;` stays a single self-contained literal for `scripts/check.sh`.
+fn vault_use_index_schema() -> String {
+  "CREATE TABLE IF NOT EXISTS vault_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, vault TEXT, owner TEXT, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS vault_use_lookup_vault ON vault_use_lookup (ws, vault, at DESC, id DESC);\n" +
+  "CREATE INDEX IF NOT EXISTS vault_use_lookup_owner ON vault_use_lookup (ws, vault, owner, at DESC, id DESC);\n" +
+  "CREATE TABLE IF NOT EXISTS vault_use_backfill (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;\n" +
+  "CREATE TABLE IF NOT EXISTS vault_use_backfill_all (id INTEGER PRIMARY KEY CHECK (id = 1), after_ws TEXT, done INTEGER NOT NULL);\n" +
+  "CREATE TABLE IF NOT EXISTS vault_use_ambiguous_v2 (ws TEXT NOT NULL, id TEXT NOT NULL, dirty INTEGER NOT NULL, is_use INTEGER NOT NULL, vault BLOB, owner BLOB, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS vault_use_ambiguous_dirty_v2 ON vault_use_ambiguous_v2 (ws, dirty, id);\n" +
+  "CREATE INDEX IF NOT EXISTS vault_use_ambiguous_vault_v2 ON vault_use_ambiguous_v2 (ws, vault, at DESC, id DESC) WHERE dirty = 0 AND is_use = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS vault_use_ambiguous_owner_v2 ON vault_use_ambiguous_v2 (ws, vault, owner, at DESC, id DESC) WHERE dirty = 0 AND is_use = 1;\n" +
+  "CREATE TABLE IF NOT EXISTS vault_use_ambiguous_audit_v2 (ws TEXT PRIMARY KEY, after_id TEXT, done INTEGER NOT NULL) WITHOUT ROWID;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_change AFTER UPDATE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_lookup_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_add_v2 AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = NEW.ws AND id = NEW.id; INSERT OR IGNORE INTO vault_use_ambiguous_v2 (ws,id,dirty,is_use) SELECT NEW.ws, NEW.id, 1, 0 WHERE NEW.status IN ('granted','denied') AND (CASE WHEN json_valid(NEW.body) THEN (instr(NEW.body, '\\ud') > 0 OR instr(NEW.body, '\\uD') > 0 OR (instr(NEW.body, '\\u0000') > 0 AND EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE instr(key, char(0)) > 0)) OR EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE key IN ('vault','owner','save','at') GROUP BY key HAVING count(*) > 1)) ELSE 0 END) = 1; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_change_v2 AFTER UPDATE ON vault_requests WHEN OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.body IS NOT NEW.body BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = OLD.ws AND id = OLD.id; DELETE FROM vault_use_ambiguous_v2 WHERE ws = NEW.ws AND id = NEW.id; INSERT OR IGNORE INTO vault_use_ambiguous_v2 (ws,id,dirty,is_use) SELECT NEW.ws, NEW.id, 1, 0 WHERE NEW.status IN ('granted','denied') AND (CASE WHEN json_valid(NEW.body) THEN (instr(NEW.body, '\\ud') > 0 OR instr(NEW.body, '\\uD') > 0 OR (instr(NEW.body, '\\u0000') > 0 AND EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE instr(key, char(0)) > 0)) OR EXISTS (SELECT 1 FROM json_each(NEW.body) WHERE key IN ('vault','owner','save','at') GROUP BY key HAVING count(*) > 1)) ELSE 0 END) = 1; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_use_ambiguous_drop_v2 AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_use_ambiguous_v2 WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
+  "CREATE TABLE IF NOT EXISTS vault_cross_use_lookup (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, at INTEGER, PRIMARY KEY (ws, id)) WITHOUT ROWID;\n" +
+  "CREATE INDEX IF NOT EXISTS vault_cross_use_owner ON vault_cross_use_lookup (ws, owner, at DESC, id DESC);\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_cross_use_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_cross_use_change AFTER UPDATE ON vault_requests WHEN OLD.ws IS NOT NEW.ws OR OLD.id IS NOT NEW.id OR OLD.status IS NOT NEW.status OR OLD.body IS NOT NEW.body BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; DELETE FROM vault_cross_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_cross_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_valid(NEW.body) AND json_type(NEW.body, '$.cross') = 'object' AND json_type(NEW.body, '$.owner') = 'text'; END;\n" +
+  "CREATE TRIGGER IF NOT EXISTS vault_cross_use_drop AFTER DELETE ON vault_requests BEGIN DELETE FROM vault_cross_use_lookup WHERE ws = OLD.ws AND id = OLD.id; END;\n" +
+  "INSERT OR IGNORE INTO vault_use_backfill_all (id, after_ws, done) VALUES (1, NULL, 0);\n"
+}
+
+pub fn ensure_vault_use_index_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
+  match db.exec(vault_use_index_schema()) {
+    Ok(_) => Ok(())
+    Err(e) => Err(api_internal(e.message))
+  }
+}
+
+fn vault_err_to_api(e : builders_vault::VaultError) -> station_api::ApiError {
+  match e {
+    builders_vault::VaultError::Sql(se) => api_internal(se.message)
+    builders_vault::VaultError::App(msg) => api_internal(msg)
+  }
+}
+
+/// Indexed decided-request read matching `station/src/vault/use-index.ts`:
+/// - `cross_only = true`: `vault_cross_use_lookup INDEXED BY vault_cross_use_owner ... LIMIT 50`
+/// - `cross_only = false`: `builders_vault::try_read_uses` (`INDEXED BY vault_use_lookup_vault/_owner`
+///   + `vault_use_ambiguous_v2` for duplicate keys / NUL / lone surrogates) with bounded
+///   `builders_vault::backfill_use_preparation` until ready (`LIMIT 500`, `save` excluded in index).
+fn list_decided_requests_indexed(
+  db : sql_db::Db,
+  ws : String,
+  vault_opt : Option[String],
+  owner_opt : Option[String],
+  cross_only : Bool,
+) -> Result[Array[base_codec::Json], station_api::ApiError] {
+  if cross_only {
+    let owner_lc = match owner_opt {
+      Some(o) => station_common::ascii_lower(o)
+      None => return Ok([])
+    }
+    match db.all(
+      "SELECT r.status, r.body FROM vault_cross_use_lookup u INDEXED BY vault_cross_use_owner JOIN vault_requests r ON r.ws = u.ws AND r.id = u.id WHERE u.ws = ?1 AND u.owner = ?2 ORDER BY u.at DESC, u.id DESC LIMIT 50",
+      [base_codec::json_str(ws), base_codec::json_str(owner_lc)],
+    ) {
+      Ok(rows) => {
+        let out : Array[base_codec::Json] = []
+        for i in 0..<rows.length() {
+          let status = sql_row_str(rows[i], "status")
+          match rows[i].get("body") {
+            Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
+              base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+        return Ok(out)
+      }
+      Err(e) => return Err(api_internal(e.message))
+    }
+  }
+  let vault = match vault_opt {
+    Some(v) => v
+    None => return Ok([])
+  }
+  let owner_units : Option[Array[Int]] = match owner_opt {
+    Some(o) => Some(js_json::utf16_units(station_common::ascii_lower(o)))
+    None => None
+  }
+  let ws_j = base_codec::json_str(ws)
+  let q = builders_vault::UseRead::{
+    ws: ws_j,
+    vault: js_json::utf16_units(vault),
+    owner: owner_units,
+    limit: base_codec::json_num(500.0),
+  }
+  let mut bodies : Array[base_codec::Json] = []
+  let mut ready = false
+  while !ready {
+    match builders_vault::try_read_uses(db, q) {
+      Ok(Some(bs)) => {
+        bodies = bs
+        ready = true
+      }
+      Ok(None) => {
+        match builders_vault::backfill_use_preparation(db, ws_j) {
+          Ok(_) => ()
+          Err(e) => return Err(vault_err_to_api(e))
+        }
+      }
+      Err(e) => return Err(vault_err_to_api(e))
+    }
+  }
+  let out : Array[base_codec::Json] = []
+  for i in 0..<bodies.length() {
+    match bodies[i] {
+      base_codec::Json::Str(raw) => match base_codec::json_parse(raw) {
+        base_codec::JsonParseResult::Ok(j) => out.push(j)
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  Ok(out)
+}
+
+/// Project a decided `vault_requests` record to minimal `Use` JSON matching `secrets.ts:1187`.
+fn project_vault_use(r : base_codec::Json) -> base_codec::Json {
+  let item = match base_codec::json_get(r, "item") { Some(v) => v, None => base_codec::json_str("") }
+  let at = match base_codec::json_get(r, "at") { Some(v) => v, None => base_codec::json_int(0) }
+  let session = match base_codec::json_get(r, "session") { Some(v) => v, None => base_codec::json_str("") }
+  let mode = match base_codec::json_get(r, "mode") { Some(v) => v, None => base_codec::json_str("") }
+  let command = match base_codec::json_get(r, "command") { Some(v) => v, None => base_codec::json_null() }
+  let hosts = match base_codec::json_get(r, "hosts") { Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs), _ => base_codec::json_arr([]) }
+  let denied = station_common::json_str_field(r, "status") == Some("denied")
+  base_codec::json_obj([
+    ("item", item),
+    ("at", at),
+    ("session", session),
+    ("chatTitle", base_codec::json_null()),
+    ("mode", mode),
+    ("command", command),
+    ("hosts", hosts),
+    ("denied", base_codec::json_bool(denied)),
+  ])
+}
+
+/// Filter & project `vault_requests` rows for `GET /vault/uses` (`secrets.ts:1151-1187`).
+fn filter_and_project_uses(
+  rows : Array[base_codec::Json],
+  vault : String,
+  plain_owner : Option[String],
+) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let status = station_common::json_str_field(r, "status").unwrap_or("")
+    if status != "granted" && status != "denied" {
+      continue
+    }
+    if station_common::json_str_field(r, "vault") != Some(vault) {
+      continue
+    }
+    match plain_owner {
+      Some(em) => {
+        let ro = match station_common::json_str_field(r, "owner") {
+          Some(o) => station_common::ascii_lower(o)
+          None => ""
+        }
+        if ro != em {
+          continue
+        }
+      }
+      None => ()
+    }
+    let is_meta = json_is_non_null(r, "save") ||
+    json_is_non_null(r, "describe") ||
+    json_is_non_null(r, "remove") ||
+    json_is_non_null(r, "browse") ||
+    json_is_non_null(r, "cross")
+    if is_meta {
+      continue
+    }
+    out.push(project_vault_use(r))
+  }
+  out
+}
+
+/// Filter & project `vault_requests` rows for `GET /vault/cross-uses` (`secrets.ts:1191-1230`).
+fn filter_and_project_cross_uses(
+  rows : Array[base_codec::Json],
+  owner_email : String,
+) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    let r = rows[i]
+    let status = station_common::json_str_field(r, "status").unwrap_or("")
+    if status != "granted" && status != "denied" {
+      continue
+    }
+    let cross_obj = match base_codec::json_get(r, "cross") {
+      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+      _ => continue
+    }
+    let ro = match station_common::json_str_field(r, "owner") {
+      Some(o) => station_common::ascii_lower(o)
+      None => ""
+    }
+    if ro != owner_email {
+      continue
+    }
+    let req_id = station_common::json_str_field(r, "id").unwrap_or(station_common::json_str_field(r, "request").unwrap_or(""))
+    let src_ws = match station_common::json_str_field(cross_obj, "workspace") {
+      Some(s) => s
+      None => station_common::json_str_field(cross_obj, "sourceWorkspace").unwrap_or("")
+    }
+    let src_vault = match station_common::json_str_field(r, "vault") {
+      Some(s) if s.length() > 0 => s
+      _ => match station_common::json_str_field(cross_obj, "sourceVault") {
+        Some(s) if s.length() > 0 => s
+        _ => station_common::json_str_field(cross_obj, "vault").unwrap_or("")
+      }
+    }
+    let base = project_vault_use(r)
+    let projected = json_obj_set(
+      json_obj_set(
+        json_obj_set(
+          json_obj_set(base, "request", Some(base_codec::json_str(req_id))),
+          "sourceWorkspace",
+          Some(base_codec::json_str(src_ws)),
+        ),
+        "sourceVault",
+        Some(base_codec::json_str(src_vault)),
+      ),
+      "cross",
+      Some(cross_obj),
+    )
+    out.push(projected)
+  }
+  out
+}

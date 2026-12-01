@@ -2,10 +2,15 @@ import "base_codec"
 import "crypto"
 import "form"
 import "host_shim"
+import "http1"
 import "lock"
 import "nodepath"
 import "sql_db"
+import "station_api"
+import "station_drivers"
+import "station_http"
 import "station_rules_bridge"
+import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
@@ -554,5 +559,265 @@ pub fn run_vault_daemon_e2e_selftest() -> Result[Unit, String] {
   if station_api::is_event_for(target_701, alice_viewer, station_api::Lang::En, Some(real_seen), None) {
     return Err("e2e R5 P1-2: closed/errored store MUST fail closed for home viewer")
   }
+  Ok(())
+}
+
+/// Real SQLite adversarial regression test for `GET /vault/uses` indexed lookup (`builders_vault`):
+/// 1. 500 `save` decisions + 1 earlier `use` -> returns that 1 `use`; 500 `use` + 1 newer `save` -> returns all 500 `use`s.
+/// 2. 2048 newer other-vault rows + 2 target-vault rows with equal `at` & distinct `id` -> returns both in `(at DESC, id DESC)` order.
+/// 3. Duplicate keys (`{"vault":"wrong","vault":"right"}`) and NUL-suffixed keys (`vault\u0000x`) -> resolved via `vault_use_ambiguous_v2` with zero false positives/negatives.
+pub fn run_vault_uses_index_sqlite_selftest() -> Result[Unit, String] {
+  let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
+  let tmp_dir = nodepath::join(
+    sep,
+    [station_sys::tmpdir(), "stillfail-vault-uses-idx-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()],
+  )
+  let _ = station_sys::mkdir_mode(tmp_dir, 448)
+  let ws = "ws_uses_idx"
+  let now_ms = 1700002000000L
+  let now_sec = now_ms / 1000L
+
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(tmp_dir, sep)
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d) { Ok(()) }, wait_ms=2000, now_ms=now_ms) {
+    Ok(_) => ()
+    Err(e) => return Err("uses-idx open_primary failed: " + e)
+  }
+  let st = match ws_store.require_open() { Ok(s) => s, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+  let vstore = match ws_store.require_vault_store() { Ok(v) => v, Err(e) => { let _ = ws_store.close(); return Err(e) } }
+
+  let ed_seed = Bytes::new(32)
+  for i in 0..<32 { ed_seed[i] = (90 + i) as Byte }
+  let ed_pub = match crypto::ed25519_public_key(ed_seed) { Ok(p) => p, Err(_) => { let _ = ws_store.close(); return Err("ed25519 pub failed") } }
+  let ed_pub_hex = crypto::bytes_to_hex(ed_pub)
+  let ed_key = "ed25519:" + ed_pub_hex
+  let lock_s = vd_e2e_make_lock(ws, "u-alice", "alice@test.io", "dev-1", ed_key)
+
+  let seed_vault = fn(vid : String) -> Unit {
+    let v_obj = vd_e2e_sign(
+      base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("ws", base_codec::json_str(ws)),
+        ("id", base_codec::json_str(vid)),
+        ("version", base_codec::json_int(1)),
+        ("name", base_codec::json_str(vid)),
+        ("members", base_codec::json_arr([base_codec::json_str("u-alice")])),
+        ("at", base_codec::json_int64(now_sec)),
+      ]),
+      station_vault::TAG_VAULT,
+      ed_seed,
+      ed_pub_hex,
+    )
+    let _ = vstore.put_vault(station_rules_bridge::base_to_form(v_obj))
+  }
+  seed_vault("v-save-a")
+  seed_vault("v-save-b")
+  seed_vault("v-tie")
+  seed_vault("v-other-noise")
+  seed_vault("v-amb")
+  seed_vault("v-wrong")
+
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: tmp_dir,
+    assets_dir: tmp_dir,
+    runner_bin: "",
+    mcp_port: 0,
+    home_ws: ws,
+  })
+  let events = station_api::EventsHub::new("st-uses", station_api::EventKeeps::default())
+  let hooks = station_whole::WholeApiRuntimeHooks::new()
+  hooks.read_only_handover_cell[0] = false
+  hooks.lock_of = Some(fn(_w : String) -> Option[lock::LockState] { Some(lock_s) })
+  let auth_policy = station_whole::PeerAuthPolicy::{
+    station_id: "st-uses",
+    station_build: "9.9.9",
+    home_workspace: ws,
+    allowed_workspaces: [ws],
+    verify_fn: None,
+  }
+  let port = station_whole::WholeApiRuntimePort::production(ws_store, agents, fn() -> String { ws }, station_screens::TransfersManager::new(fn(n : Int) -> Bytes { Bytes::new(n) }))
+  let updates = station_drivers::RuntimeUpdatesManager::new()
+  let alice_viewer = station_api::Viewer::{
+    email: "alice@test.io",
+    sub: "u-alice",
+    name: "Alice",
+    workspace: ws,
+    home: true,
+    role: "owner",
+    device: Some("dev-1"),
+    lock_base: None,
+    lock_proof: None,
+  }
+
+  let ask_uses = fn(vid : String) -> Result[Array[String], String] {
+    let target = "/vault/uses?vault=" + vid
+    let (norm_path, norm_query_raw, norm_query) = station_http::parse_request_target(target)
+    let http_req = station_http::HttpRequest::{
+      conn_id: 0,
+      method: "GET",
+      raw_target: target,
+      path: norm_path,
+      query_raw: norm_query_raw,
+      query: norm_query,
+      version: http1::Version::Http11,
+      headers: [],
+      body: Bytes::new(0),
+      peer: "",
+      raw_head: Bytes::new(0),
+    }
+    let api_req = station_api::ApiRequest::from_http(http_req, alice_viewer)
+    match station_whole::dispatch_admin_ops("vault.uses.get", api_req, [], base_codec::json_obj([]), ws_store, agents, auth_policy, events, updates, None, None, hooks, port, now_ms) {
+      Some(Ok(j)) => match base_codec::json_get(j, "uses") {
+        Some(base_codec::Json::Arr(xs)) => {
+          let items : Array[String] = []
+          for i in 0..<xs.length() {
+            match base_codec::json_get(xs[i], "item") {
+              Some(base_codec::Json::Str(s)) => items.push(s)
+              _ => items.push("")
+            }
+          }
+          Ok(items)
+        }
+        _ => Err("vault.uses.get missing uses array")
+      }
+      Some(Err(e)) => Err("vault.uses.get error: " + e.message)
+      None => Err("vault.uses.get unhandled")
+    }
+  }
+
+  // Case 1 & 2: Bulk seed inside a single transaction for speed.
+  match st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    // 1A: 1 earlier use + 500 newer save decisions in `v-save-a`
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_sa_use_0', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_sa_use_0\",\"session\":\"s1\",\"vault\":\"v-save-a\",\"item\":\"i-early-use\",\"mode\":\"env\",\"at\":1000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    for i in 0..<500 {
+      let id = "r_sa_save_" + (1000 + i).to_string()
+      let at_s = (2001 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-save-a\",\"item\":\"i-save-" + i.to_string() + "\",\"save\":{\"kind\":\"token\"},\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    // 1B: 500 use decisions + 1 newer save decision in `v-save-b`
+    for i in 0..<500 {
+      let id = "r_sb_use_" + (1000 + i).to_string()
+      let at_s = (3000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-save-b\",\"item\":\"i-use-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_sb_save_new', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_sb_save_new\",\"session\":\"s1\",\"vault\":\"v-save-b\",\"item\":\"i-save-newest\",\"save\":{\"kind\":\"token\"},\"mode\":\"env\",\"at\":4000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // 2: 2048 newer other-vault rows + 2 target-vault rows with identical `at` and distinct `id`
+    for i in 0..<2048 {
+      let id = "r_noise_" + (10000 + i).to_string()
+      let at_s = (9000 + i).to_string()
+      let b = "{\"ws\":\"" + ws + "\",\"id\":\"" + id + "\",\"session\":\"s1\",\"vault\":\"v-other-noise\",\"item\":\"i-noise-" + i.to_string() + "\",\"mode\":\"env\",\"at\":" + at_s + ",\"status\":\"granted\"}"
+      match txdb.run("INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's1', 'granted', ?3)", [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(b)]) {
+        Ok(_) => ()
+        Err(e) => return Err(e)
+      }
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_tie_a', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_tie_a\",\"session\":\"s1\",\"vault\":\"v-tie\",\"item\":\"i-tie-a\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_tie_b', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_tie_b\",\"session\":\"s1\",\"vault\":\"v-tie\",\"item\":\"i-tie-b\",\"mode\":\"env\",\"at\":5000,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    // 3: Duplicate keys & NUL-suffixed keys
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_dup_win', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_dup_win\",\"session\":\"s1\",\"vault\":\"v-wrong\",\"vault\":\"v-amb\",\"item\":\"i-dup-win\",\"mode\":\"env\",\"at\":6010,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_dup_lose', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_dup_lose\",\"session\":\"s1\",\"vault\":\"v-amb\",\"vault\":\"v-wrong\",\"item\":\"i-dup-lose\",\"mode\":\"env\",\"at\":6020,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_nul_spoof', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_nul_spoof\",\"session\":\"s1\",\"vault\\u0000x\":\"v-amb\",\"vault\":\"v-wrong\",\"item\":\"i-nul-spoof\",\"mode\":\"env\",\"at\":6030,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+    match txdb.run(
+      "INSERT INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_nul_ok', 's1', 'granted', ?2)",
+      [base_codec::json_str(ws), base_codec::json_str("{\"ws\":\"" + ws + "\",\"id\":\"r_nul_ok\",\"session\":\"s1\",\"vault\\u0000x\":\"v-wrong\",\"vault\":\"v-amb\",\"item\":\"i-nul-ok\",\"mode\":\"env\",\"at\":6040,\"status\":\"granted\"}")],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e)
+    }
+  }) {
+    Ok(_) => ()
+    Err(e) => { let _ = ws_store.close(); return Err("uses-idx seed tx failed: " + e.message) }
+  }
+
+  // Assert 1A: 500 saves + 1 earlier use -> 1 use returned
+  let sa = match ask_uses("v-save-a") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 1A: " + e) } }
+  if sa.length() != 1 || sa[0] != "i-early-use" {
+    let _ = ws_store.close()
+    return Err("case 1A failed: expected [i-early-use], got len=" + sa.length().to_string())
+  }
+
+  // Assert 1B: 500 uses + 1 newer save -> all 500 uses returned, newest first
+  let sb = match ask_uses("v-save-b") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 1B: " + e) } }
+  if sb.length() != 500 || sb[0] != "i-use-499" || sb[499] != "i-use-0" {
+    let _ = ws_store.close()
+    return Err("case 1B failed: expected 500 uses (i-use-499..i-use-0), got len=" + sb.length().to_string())
+  }
+
+  // Assert 2: 2048 newer other-vault rows + 2 tie rows -> [i-tie-b, i-tie-a] by (at DESC, id DESC)
+  let tie = match ask_uses("v-tie") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 2: " + e) } }
+  if tie.length() != 2 || tie[0] != "i-tie-b" || tie[1] != "i-tie-a" {
+    let _ = ws_store.close()
+    return Err("case 2 failed: expected [i-tie-b, i-tie-a], got len=" + tie.length().to_string())
+  }
+
+  // Assert 3: duplicate keys & NUL-suffixed keys via vault_use_ambiguous_v2
+  let amb = match ask_uses("v-amb") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 3 amb: " + e) } }
+  if amb.length() != 2 || amb[0] != "i-nul-ok" || amb[1] != "i-dup-win" {
+    let _ = ws_store.close()
+    return Err("case 3 v-amb failed: expected [i-nul-ok, i-dup-win], got len=" + amb.length().to_string())
+  }
+  let wrg = match ask_uses("v-wrong") { Ok(xs) => xs, Err(e) => { let _ = ws_store.close(); return Err("case 3 wrong: " + e) } }
+  if wrg.length() != 2 || wrg[0] != "i-nul-spoof" || wrg[1] != "i-dup-lose" {
+    let _ = ws_store.close()
+    return Err("case 3 v-wrong failed: expected [i-nul-spoof, i-dup-lose], got len=" + wrg.length().to_string())
+  }
+  match st.db.first("SELECT COUNT(*) AS cnt FROM vault_use_ambiguous_v2 WHERE ws = ?1 AND dirty = 0", [base_codec::json_str(ws)]) {
+    Ok(Some(r)) => match r.get("cnt") {
+      Some(base_codec::Json::Num(d, _)) if d.to_int64() == 4L => ()
+      _ => { let _ = ws_store.close(); return Err("case 3: expected 4 repaired rows in vault_use_ambiguous_v2") }
+    }
+    _ => { let _ = ws_store.close(); return Err("case 3: vault_use_ambiguous_v2 query failed") }
+  }
+
+  let _ = ws_store.close()
   Ok(())
 }
