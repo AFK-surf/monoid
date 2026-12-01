@@ -21,7 +21,7 @@
 // "finished"`), the source goes (`"gone"`, also when it has no more frames), the station stops (`"stopping"`), or the
 // stream or its connection breaks (nothing more is written then); its source's capture stops with it.
 import { realpath } from "node:fs/promises";
-import { type Clock, Duration, Effect } from "effect";
+import { type Clock, Duration, Effect, Fiber } from "effect";
 import { langOfCore } from "../api/request.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
@@ -476,7 +476,13 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
     const pacer = new Pacer(now, initialRate, ask.fps, stall.stalled);
     const sizer = new Sizer(now, { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ask.quality);
     const sleep = (ms: number) => Effect.runPromise(clock.sleep(Duration.millis(ms)));
-    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
+    // (`f` once `ms` went on the view's clock, unless the returned function is called first: a deadline let go of as
+    // soon as what it waits for comes)
+    const after = (ms: number, f: () => void) => {
+      const fiber = Effect.runFork(Effect.andThen(clock.sleep(Duration.millis(ms)), Effect.sync(f)));
+      return () => void Effect.runFork(Fiber.interrupt(fiber));
+    };
+    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, after, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
       .run()
       .finally(stall.done);
   } finally {
@@ -548,6 +554,7 @@ class ViewSession {
   #stillWait = false;
   readonly #now: () => number;
   readonly #sleep: (ms: number) => Promise<void>;
+  readonly #after: (ms: number, f: () => void) => () => void;
   readonly #lang: Lang;
 
   readonly hub: ScreenHub;
@@ -593,7 +600,7 @@ class ViewSession {
   readonly #own: { maxWidth: number; maxHeight: number };
   #region: Region | null = null;
 
-  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
+  constructor(o: { hub: ScreenHub; id: string; source: ScreenSource; view: ScreenView; stream: Stream; frames: FrameIn; name: string; device: string; self?: string; client?: string; app?: string; control: boolean; took?: string[]; takenToken?: symbol; peek?: boolean; audio?: boolean; access: AccessShown | undefined; lang: Lang; pacer: Pacer; sizer: Sizer; bounds: { maxWidth: number; maxHeight: number }; quality?: Quality; bitrate?: number; fps?: number; now: () => number; sleep: (ms: number) => Promise<void>; after: (ms: number, f: () => void) => () => void; conn?: Pick<Connection, "paths">; startRate?: number; binaryCursor?: boolean; customCursor?: boolean; privateClip?: boolean }) {
     this.hub = o.hub;
     this.id = o.id;
     this.source = o.source;
@@ -619,6 +626,7 @@ class ViewSession {
     this.#own = o.bounds;
     this.#now = o.now;
     this.#sleep = o.sleep;
+    this.#after = o.after;
     this.#lang = o.lang;
     this.#conn = o.conn;
     this.#startRate = o.startRate ?? START_RATE;
@@ -972,10 +980,14 @@ class ViewSession {
           this.#unheard(quiet);
           continue;
         }
+        // (the deadline let go of as soon as anything else wakes it: at 60 frames a second the pace holds and is woken
+        // tens of times a second, and a deadline left behind each time piled up)
+        let cancel = () => {};
         await new Promise<void>((resolve) => {
           this.#wake = resolve;
-          void this.#sleep(lost - quiet).then(resolve); // timer: a deadline (the acknowledgements of the frames on the way stopped)
+          cancel = this.#after(lost - quiet, resolve); // timer: a deadline (the acknowledgements of the frames on the way stopped)
         });
+        cancel();
         continue;
       }
       // No sooner than the 帧率 asked lets it (the source asked it too, where it captures at a rate).

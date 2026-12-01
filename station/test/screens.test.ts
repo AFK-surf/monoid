@@ -40,7 +40,7 @@ import { unix } from "../src/platform/unix.ts";
 import { windows } from "../src/platform/windows.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 import { ACK_LOST_MS, LOSS_EVERY_MS, LOSS_WINDOW_MS, LinkLoss, type LinkPath, MAX_UNACKED, MOVING_SHARPEN_MS, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_COOLDOWN_MS, START_RATE, START_UNACKED, STILL_MS, UP_AFTER_MS, UP_EVERY_MS, rateCeiling } from "../src/mesh/screen-pace.ts";
-import type { Clock } from "effect";
+import { type Clock, Effect } from "effect";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 import { Superseded } from "../src/mesh/superseded.ts";
 
@@ -401,6 +401,38 @@ test("frames whose acknowledgements stop coming are taken as lost after ACK_LOST
   assert.equal(unacked()[2]!.level, "WARN");
   await v.stream.finish();
   await v.served;
+});
+
+/// The deadline a held pace sets is let go of as soon as an acknowledgement wakes it: at 60 frames a second the pace is
+/// held and woken tens of times a second, and a deadline left behind each time piled up timers for ACK_LOST_MS each.
+test("a held pace woken by acknowledgements lets go of each deadline it set", async () => {
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  hub.add(source);
+  const time = testClock();
+  // The sleeps begun on the view's clock and not yet over or let go of.
+  let live = 0;
+  const clock: Clock.Clock = { ...time.clock, sleep: (d) => Effect.suspend(() => (live++, Effect.ensuring(time.clock.sleep(d), Effect.sync(() => live--)))) };
+  const v = await open(hub, member, undefined, undefined, clock);
+  await until(v.frames, KIND.video);
+  await until(v.frames, KIND.video);
+  await v.stream.write(frame(KIND.ack, ts8(1000)));
+  await settle();
+  const view = source.views[0]!;
+  assert.equal(view.asked, 1 + MAX_UNACKED);
+  // Each acknowledgement lets one more go, and the pace is held again: forty times over.
+  for (let n = 2; n <= 41; n++) {
+    await v.stream.write(frame(KIND.ack, ts8(n * 1000)));
+    await settle();
+  }
+  assert.equal(view.asked, 1 + MAX_UNACKED + 40);
+  // The held pace's one deadline, and a still screen's one look a moment on: none left behind by the forty wakes.
+  assert.ok(live <= 2, `${live} sleeps still on the clock`);
+  await v.stream.finish();
+  await v.served;
+  await settle();
+  // The view ended: its deadline let go of (at most the still screen's look is left, over within STILL_MS).
+  assert.ok(live <= 1, `${live} sleeps still on the clock after the view ended`);
 });
 
 /// 2026-11-11: on a link of a few hundred kbit/s the computer's sound (1.5 Mbit/s of PCM) went on the stream as fast as
