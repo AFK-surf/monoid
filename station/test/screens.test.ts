@@ -12,6 +12,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { hearLines } from "../src/ops/log.ts";
 import { Admin } from "../src/api/admin.ts";
 import { Events } from "../src/api/events.ts";
 import { screenSeen } from "../src/api/seen.ts";
@@ -38,7 +39,7 @@ import { WINDOWS } from "../src/platform/index.ts";
 import { unix } from "../src/platform/unix.ts";
 import { windows } from "../src/platform/windows.ts";
 import { settle, testClock } from "./hub-fakes.ts";
-import { LOSS_EVERY_MS, LOSS_WINDOW_MS, LinkLoss, type LinkPath, MAX_UNACKED, MOVING_SHARPEN_MS, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_COOLDOWN_MS, START_RATE, START_UNACKED, STILL_MS, UP_AFTER_MS, UP_EVERY_MS, rateCeiling } from "../src/mesh/screen-pace.ts";
+import { ACK_LOST_MS, LOSS_EVERY_MS, LOSS_WINDOW_MS, LinkLoss, type LinkPath, MAX_UNACKED, MOVING_SHARPEN_MS, QUEUE_MS, SEVERE_QUEUE_MS, SHARPEN_COOLDOWN_MS, START_RATE, START_UNACKED, STILL_MS, UP_AFTER_MS, UP_EVERY_MS, rateCeiling } from "../src/mesh/screen-pace.ts";
 import type { Clock } from "effect";
 import { memoryMesh, vanish } from "./memory-mesh.ts";
 import { Superseded } from "../src/mesh/superseded.ts";
@@ -341,6 +342,63 @@ test("frames go unacknowledged while the link keeps up: two before its round tri
   await v.stream.write(frame(KIND.keyframe, Buffer.alloc(0)));
   await settle();
   assert.equal(view.keyframes, 1);
+  await v.stream.finish();
+  await v.served;
+});
+
+/// FB-101: a 4K view of a Windows desktop stood still after its first few frames, nothing said on the station, when the
+/// client's acknowledgements stopped coming (each an unreliable datagram, or dropped by the client): the pace held the
+/// next frame for an acknowledgement that never came, and nothing else woke it. Once the frames on the way go
+/// ACK_LOST_MS with none at all, they are taken as never to be acknowledged, said once, and frames go again.
+test("frames whose acknowledgements stop coming are taken as lost after ACK_LOST_MS, said, and the view goes on", async (t) => {
+  const lines: { level: string; message: string; fields: Record<string, unknown> }[] = [];
+  hearLines((l) => lines.push({ level: l.level, message: l.message, fields: l.fields as Record<string, unknown> }));
+  t.after(() => hearLines(null));
+  const hub = new ScreenHub();
+  const source = new FakeSource();
+  hub.add(source);
+  const time = testClock();
+  const v = await open(hub, member, undefined, undefined, time.clock);
+  await until(v.frames, KIND.video);
+  await until(v.frames, KIND.video);
+  await settle();
+  const view = source.views[0]!;
+  assert.equal(view.asked, START_UNACKED);
+  // The first is acknowledged (its round trip known): frames go while the link keeps up, then none is acknowledged.
+  await v.stream.write(frame(KIND.ack, ts8(1000)));
+  await settle();
+  const held = view.asked;
+  assert.equal(held, 1 + MAX_UNACKED);
+  const unacked = () => lines.filter((l) => l.message.startsWith("a view's frames went unacknowledged"));
+  // Short of the deadline: held, and nothing said.
+  await time.adjust(ACK_LOST_MS - 1);
+  await settle();
+  assert.equal(view.asked, held);
+  assert.equal(unacked().length, 0);
+  // Past it with no acknowledgement at all: taken as lost, said once as a warning with what was on the way, frames go.
+  await time.adjust(1);
+  await settle();
+  assert.ok(view.asked > held, `frames go again (${view.asked} asked, ${held} before)`);
+  assert.equal(unacked().length, 1);
+  assert.equal(unacked()[0]!.level, "WARN");
+  assert.equal(unacked()[0]!.fields.unacked, MAX_UNACKED);
+  assert.equal(unacked()[0]!.fields.quietMs, ACK_LOST_MS);
+  // Still none: again a deadline on, said as it goes on (not warned again).
+  const again = view.asked;
+  await time.adjust(ACK_LOST_MS);
+  await settle();
+  assert.ok(view.asked > again);
+  assert.equal(unacked().length, 2);
+  assert.equal(unacked()[1]!.level, "INFO");
+  // An acknowledgement comes: what it says is taken as before, and the next stop is warned of again.
+  await v.stream.write(frame(KIND.ack, ts8(view.asked * 1000)));
+  await settle();
+  const after = view.asked;
+  await time.adjust(ACK_LOST_MS);
+  await settle();
+  assert.ok(view.asked > after);
+  assert.equal(unacked().length, 3);
+  assert.equal(unacked()[2]!.level, "WARN");
   await v.stream.finish();
   await v.served;
 });

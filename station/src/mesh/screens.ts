@@ -32,7 +32,7 @@ import { type Clip, type ClipType, type Codec, type Frame, type FrameConfig, typ
 import { type Viewer, readOnly } from "./credential.ts";
 import type { Connection } from "./endpoint.ts";
 import type { Stream } from "./native.ts";
-import { type Fps, FrameLatency, LOSS_EVERY_MS, LinkLoss, MAX_USER_BITRATE, MIN_USER_BITRATE, Pacer, QUALITIES, type Quality, STILL_MS, START_RATE, Sharpener, Sizer, isFps, loopStall, ownRate, rateCeiling, startRate } from "./screen-pace.ts";
+import { type Fps, FrameLatency, LOSS_EVERY_MS, LinkLoss, MAX_USER_BITRATE, MIN_USER_BITRATE, Pacer, QUALITIES, type Quality, STILL_MS, START_RATE, Sharpener, Sizer, ackLostMs, isFps, loopStall, ownRate, rateCeiling, startRate } from "./screen-pace.ts";
 import { writeLine } from "./serve.ts";
 
 export const SCREEN_TYPE = "application/x-stillfail-screen";
@@ -495,6 +495,10 @@ class ViewSession {
   #inputs: Promise<void> = Promise.resolve();
   #pendingMove: { buttons: number; run: () => Promise<void> } | null = null;
   #wake: () => void = () => {};
+  /// When the client's last acknowledgement came (`now`), and how many times in a row the frames on the way were taken
+  /// as never to be acknowledged (`#unheard`) with none coming between.
+  #ackedAt = -Infinity;
+  #unheardRun = 0;
   /// The source's next frame, asked while the last one was being written (`#pump`): at most one.
   #ahead: Promise<Frame | null> | null = null;
   /// Whether the link's round trip is known (the first frame acknowledged): the sound waits for it.
@@ -959,7 +963,19 @@ class ViewSession {
     while (!this.#closed) {
       if (!this.pacer.may()) {
         this.#pace();
-        await new Promise<void>((resolve) => (this.#wake = resolve));
+        // Woken by an acknowledgement, a key frame asked, the view ending; or, none of them coming, once the frames on
+        // the way have gone `ackLostMs` with no acknowledgement at all: never held for good on acknowledgements that
+        // will not come (FB-101).
+        const quiet = Math.min(this.pacer.oldestWaited(), this.#now() - this.#ackedAt);
+        const lost = ackLostMs(this.pacer.rtt());
+        if (quiet >= lost) {
+          this.#unheard(quiet);
+          continue;
+        }
+        await new Promise<void>((resolve) => {
+          this.#wake = resolve;
+          void this.#sleep(lost - quiet).then(resolve); // timer: a deadline (the acknowledgements of the frames on the way stopped)
+        });
         continue;
       }
       // No sooner than the 帧率 asked lets it (the source asked it too, where it captures at a rate).
@@ -1026,6 +1042,18 @@ class ViewSession {
     }
   }
 
+  /// The frames on the way went `quiet` ms with no acknowledgement: taken as never to be acknowledged, said, and the
+  /// next frames let go. A link that carries them slowly still acknowledges some; one whose acknowledgements stopped
+  /// (lost datagrams, a client that drops them) goes on a burst at a time instead of standing still with nothing said.
+  #unheard(quiet: number) {
+    const unacked = this.pacer.unheard();
+    this.latency.lost();
+    this.#unheardRun++;
+    const fields = { screen: this.id, unacked, quietMs: Math.round(quiet), rttMs: this.pacer.rtt(), times: this.#unheardRun };
+    if (this.#unheardRun === 1) log.warn("screens", "a view's frames went unacknowledged; going on without their acknowledgements", fields);
+    else log.info("screens", "a view's frames went unacknowledged again", fields);
+  }
+
   /// What the client asks of the source, after what it asked before (a paste comes after the keys before it); unsent
   /// pointer moves of the same buttons coalesce to the latest so a slow dispatch never builds a move backlog ahead of a click.
   #then(f: () => Promise<void>, move: number | null = null) {
@@ -1065,6 +1093,8 @@ class ViewSession {
             if (got.payload.length < 8) break;
             const acked = Number(got.payload.readBigUInt64BE(0));
             const waitUs = got.payload.length >= 12 ? got.payload.readUInt32BE(8) : 0;
+            this.#ackedAt = this.#now();
+            this.#unheardRun = 0;
             this.pacer.acked(acked, waitUs / 1000);
             if (this.pacer.rtt() !== null) this.#timed = true;
             this.latency.acked(acked, this.pacer.rtt() ?? 0);
