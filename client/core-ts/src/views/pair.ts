@@ -1430,7 +1430,8 @@ export const dialer = {
 const looking = (inner: Inner, y: Trying) => tryings.get(inner) === y && y.state !== "done" && y.state !== "failed" && y.state !== "none";
 
 /// `lock.pair`: the trusted devices dialled, each that answers asked to show a code.
-function begin(inner: Inner, requested: string): Effect.Effect<unknown, CoreError> {
+function begin(inner: Inner, requested: string, firstOnly: boolean): Effect.Effect<unknown, CoreError> {
+  const wasFirst = firstOnly || (inner.host.appKeys === true && leftFirstIn(inner, requested));
   return Effect.gen(function* () {
     const mesh = yield* inner.mesh();
     const base = mesh.deviceId();
@@ -1441,7 +1442,6 @@ function begin(inner: Inner, requested: string): Effect.Effect<unknown, CoreErro
     // said it meanwhile (their app, personal-lock.ts `#addWebs`), and nothing tries it on a timer; where one lets it in
     // now there is nothing to ask there, and the page, as before meanwhile (not confirmed, able to ask), is in.
     const was = waitingIn(inner, base);
-    const wasFirst = inner.host.appKeys === true && was.workspaces.includes(requested) && leftFirstIn(inner, requested);
     const left = wasFirst ? [requested] : [...was.workspaces, ...was.needsApp].filter((ws) => leftIn(inner, ws) !== null);
     yield* Effect.forEach(left, (ws) => Effect.ignore(Effect.andThen(Effect.sync(() => refusedAgain(inner, ws)), read(inner, ws)), { log: "Unhandled", message: "left out: tried again" }), { concurrency: "unbounded", discard: true });
     const waiting = waitingIn(inner, base);
@@ -2092,8 +2092,11 @@ export function tryOne(inner: Inner, m: Met, base: string, code: string, proveUn
       }
       if (isObject(a) && a.t === "approved") {
         if (m.first === undefined) return arr(a.workspaces).length > 0 ? { approved: a } : yield* Effect.fail(unsigned(a));
-        if (!arr(a.workspaces).includes(m.first)) return yield* Effect.fail(unsigned(a));
-        return { approved: { t: "approved", workspaces: [m.first], vaults: arr(a.vaults).filter((v) => get(v, "ws") === m.first) } };
+        const workspaces = arr(a.workspaces);
+        if (!workspaces.includes(m.first)) return yield* Effect.fail(unsigned(a));
+        // The pending row has no workspace field. Keep it when the reply names only the requested workspace.
+        const pending = workspaces.length === 1 && get(a.pending, "state") === "waiting" ? a.pending : undefined;
+        return { approved: { t: "approved", workspaces: [m.first], vaults: arr(a.vaults).filter((v) => get(v, "ws") === m.first), ...(pending === undefined ? {} : { pending }) } };
       }
       if (isObject(a) && a.t === "retry" && typeof a.left === "number" && a.left > 0) {
         // (nothing signed there: what was noted of this try's confirmation goes, so a code typed wrong next is not taken
@@ -2245,8 +2248,8 @@ export function install(_inner: Inner): void {
     const base = inner.meshNow()?.deviceId() ?? baseOf(inner);
     return base != null && waitingIn(inner, base).workspaces.length > 0;
   };
-  pairs.run = (inner, name, ws, params) => {
-    if (name === "pair") return begin(inner, ws);
+  pairs.run = (inner, name, ws, params, firstOnly = false) => {
+    if (name === "pair") return begin(inner, ws, firstOnly);
     if (name === "pairCode") return prove(inner, str(params.code) ?? "");
     cancel(inner);
     return Effect.succeed(null);

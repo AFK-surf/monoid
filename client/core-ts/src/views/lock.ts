@@ -3395,7 +3395,7 @@ export const pairs: {
   hide(inner: Inner, device: string): void;
   moved(inner: Inner, ws: string): void;
   reading(inner: Inner, ws: string): void;
-  run(inner: Inner, name: string, ws: string, params: Record<string, unknown>): Effect.Effect<unknown, CoreError>;
+  run(inner: Inner, name: string, ws: string, params: Record<string, unknown>, firstOnly?: boolean): Effect.Effect<unknown, CoreError>;
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
   /// own entry (views/pair.ts `waitingIn`): one asked with the person's own lock then (`begin`'s `personal`).
   waiting(inner: Inner): boolean;
@@ -3552,9 +3552,10 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         // to let this device into, each by what lets it in there, is known before it is asked (below).
         // (trusted here, its person's own lock not naming it as last read, `confirmedOffOwn`: that lock read again first,
         // which may name it by now; FB-45)
+        const firstOnly = inner.host.appKeys === true && leftFirstIn(inner, c.workspace);
         const wasOffOwn = inner.host.appKeys === true && inner.adb.personal().standing(sub) === "outside";
         {
-          const unread = [...inner.workspaces.owned()].filter(([w, o]) => o === sub && w !== c.workspace && !held(inner, w)?.head && cloudSays(view(inner, w)) !== undefined).map(([w]) => w);
+          const unread = firstOnly ? [] : [...inner.workspaces.owned()].filter(([w, o]) => o === sub && w !== c.workspace && !held(inner, w)?.head && cloudSays(view(inner, w)) !== undefined).map(([w]) => w);
           const here = !offOwnLock(inner, c.workspace) && (!held(inner, c.workspace)?.head || inner.adb.personal().standing(sub) === "none");
           const reads = [...(here ? [read(inner, c.workspace), inner.adb.personal().refresh(sub)] : wasOffOwn ? [inner.adb.personal().refresh(sub)] : []), ...unread.map((w) => read(inner, w))];
           if (reads.length > 0) yield* within.wait(Effect.ignore(Effect.all(reads, { concurrency: "unbounded", discard: true }), { log: "Unhandled", message: "lock read before asking" }));
@@ -3562,15 +3563,15 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         // One code for all of it (2026-11-18: a person whose upgraded workspace lets their devices in by their own lock,
         // beside one whose chain still lets each in by its own entry, typed two codes and was asked twice): their own
         // lock alone where nothing else waits, else the workspaces' exchange carrying it too (views/pair.ts `begin`).
-        if ((offOwnLock(inner, c.workspace) || (inner.host.appKeys === true && inner.adb.personal().standing(sub) === "outside")) && !pairs.waiting(inner)) {
+        if (!firstOnly && (offOwnLock(inner, c.workspace) || (inner.host.appKeys === true && inner.adb.personal().standing(sub) === "outside")) && !pairs.waiting(inner)) {
           return yield* inner.adb.run({ kind: "personalJoin", sub });
         }
         // (its person's own lock, read again, names it already: nothing left to ask)
-        if (wasOffOwn && inner.adb.personal().standing(sub) === "member" && !pairs.waiting(inner)) return null;
+        if (!firstOnly && wasOffOwn && inner.adb.personal().standing(sub) === "member" && !pairs.waiting(inner)) return null;
         // (its person's only trusted device since it began their lock anew, the workspace binding the one of before: no
         // approval lets it in until they are taken out, `reboundIn`; its page says whom to ask)
         if (reboundIn(inner, c.workspace)) return yield* Effect.fail(new CoreError("lock_rebound", t(get(view(inner, c.workspace), "role") === "owner" ? "core-misc.lock.reboundOwner" : "core-misc.lock.reboundMember")));
-        return yield* pairs.run(inner, c.name, c.workspace, c.params);
+        return yield* pairs.run(inner, c.name, c.workspace, c.params, firstOnly);
       case "pairCode":
       case "pairCancel":
         return yield* pairs.run(inner, c.name, c.workspace, c.params);

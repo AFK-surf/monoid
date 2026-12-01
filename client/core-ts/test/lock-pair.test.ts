@@ -86,6 +86,17 @@ test("a checked first admission accepts only its requested workspace and that wo
   assert.deepEqual(result, { ok: { approved: { t: "approved", workspaces: ["ws"], vaults: [scopedVault] } } });
 });
 
+test("a checked first admission keeps the station wait notice for its workspace", async () => {
+  const m = await met();
+  await m.hello();
+  const code = (await m.prompts()).pairing[0].code;
+  const pending = { id: "entry", state: "waiting", text: "Waiting for the station", stations: ["Station"] };
+  const next = m.phone.next.bind(m.phone);
+  const device = { ...m.phone, next: () => Effect.map(next(), (message) => message?.t === "approved" ? { ...message, pending } : message) };
+  const result = await m.run(tryOne(m.core.inner, { id: ME, d: device, workspaces: ["ws"], first: "ws" }, PHONE, code));
+  assert.deepEqual(result, { ok: { approved: { t: "approved", workspaces: ["ws"], vaults: [], pending } } });
+});
+
 test("a new device met face to face: the code the trusted device shows, typed right, signs it in", async () => {
   const m = await met();
   assert.deepEqual(await m.hello(), { ok: { t: "code", workspaces: ["ws"] } });
