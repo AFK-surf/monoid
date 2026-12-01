@@ -254,6 +254,7 @@ pub struct OpenOptions {
   pub resume : Option[String]
   pub model : Option[String]
   pub effort : Option[String]
+  pub subagent_model : Option[String]
   pub speed : Option[String]
   pub context : Option[Int]
   pub fast : Option[Bool]
@@ -362,6 +363,7 @@ pub fn OpenOptions::new(
     resume: None,
     model: None,
     effort: None,
+    subagent_model: None,
     speed: None,
     context: None,
     fast: None,

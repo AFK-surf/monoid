@@ -6,6 +6,7 @@
 import type { Router } from "./mb-agents.ts";
 import { startEnv } from "../ops/agent-env.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
+import type { SubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 
 /// The runtimes a station runs, in the order they are offered.
 export type RuntimeKind = "claude" | "codex" | "dsh" | "grok" | "cursor" | "devin" | "hermes" | "agy" | "pi" | "copilot" | "kiro";
@@ -71,6 +72,10 @@ export type OpenOptions = {
   model?: string;
   /// Reasoning effort, in the runtime's own terms.
   effort?: string;
+  /// Configured default subagent model (`{ model, runtime?, effort? }`), forwarded natively when supported.
+  subagent?: SubagentModel | null;
+  /// Profile-resolved spelling of `subagent.model` when it runs on this session's runtime.
+  subagentModelSpelling?: string;
   /// The most context it runs with, in tokens: it compacts on its own at it (sessions/context-cap.ts); none, the
   /// model's whole window. Taken by Claude Code and Codex alone, as they start.
   context?: number;

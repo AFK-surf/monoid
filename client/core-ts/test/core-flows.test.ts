@@ -1146,7 +1146,7 @@ test("an account's topic gives the app each station once when it has two copies"
 
 /// A core whose station has three profiles: p1 (unchecked) and p2 run Claude Code, p3 Codex (core/tests.rs
 /// `choosing_core`); `speed`: its session on Codex with `fast` as given, p3 offering `fast` as `profileFast`.
-async function choosing(speed = false, profileFast = false, sessionFast: boolean | null = null, switchRuntime = false, contexts = false, modelSpeeds: boolean | readonly string[] = false, codexModel = "gpt-6-astra", claudeTui = false) {
+async function choosing(speed = false, profileFast = false, sessionFast: boolean | null = null, switchRuntime = false, contexts = false, modelSpeeds: boolean | readonly string[] = false, codexModel = "gpt-6-astra", claudeTui = false, subagentModel = false) {
   const s = (key: string) => (speed ? { ...session(key), runtime: "codex", model: codexModel, profile: "p3", fast: sessionFast } : session(key));
   return started({
     ...base(),
@@ -1154,6 +1154,7 @@ async function choosing(speed = false, profileFast = false, sessionFast: boolean
       ...overview,
       sessionRuntimeChange: switchRuntime,
       ...(claudeTui ? { claudeTui: true } : {}),
+      ...(subagentModel ? { subagentModel: true } : {}),
       ...(modelSpeeds ? { modelSpeeds: true } : {}),
       connectRuntimeChange: switchRuntime,
       ...(contexts ? { contextCaps: { runtimes: ["claude", "codex"], least: 100_000, windows: { "claude-opus-5-5": 1_000_000 } } } : {}),
@@ -4422,6 +4423,80 @@ test("default TUI applies to new Claude chats and a manual override lasts for on
     await host.time.pass(500);
     await ask(host, again, again.connect(), 1, "newChat.create", { station: at.station });
     assert.equal(stationPosted(host, "/sessions").at(-1).tui === true, available);
+    again.close();
+  }
+});
+
+test("default subagent model reaches existing chats, new chats, device defaults, and presets", async () => {
+  const cross = { model: "gpt-6-astra", runtime: "codex", effort: "low" };
+  for (const available of [true, false]) {
+    const { host, core } = await choosing(false, false, null, true, false, false, "gpt-6-astra", false, available);
+    const ui = core.connect();
+    const atNew = { station: "ws/st", of: "new" };
+    const atSess = { station: "ws/st", of: "session:k1" };
+    const values = new Map();
+    subscribe(core, ui, 1, { topic: "pick", ...atNew });
+    subscribe(core, ui, 2, { topic: "pick", ...atSess });
+    subscribe(core, ui, 3, { topic: "newChat", scope: "ws" });
+    let id = 10;
+    const act = (name: string, params: object) => ask(host, core, ui, id++, name, params);
+    const create = async () => {
+      await act("newChat.create", { station: atNew.station });
+      return stationPosted(host, "/sessions").at(-1);
+    };
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).subagentAvailable === true, available);
+    assert.equal(v(values, 2).subagentAvailable === true, available);
+    if (!available) {
+      await assert.rejects(act("pick.save", { ...atSess, subagent: cross }), /station/i);
+      await act("pick.defaultSubagent", { subagent: cross });
+      assert.equal((await create()).subagent, undefined);
+      core.close();
+      continue;
+    }
+    // Single existing chat: setting and clearing subagent sends only subagent in session.settings.
+    await act("pick.save", { ...atSess, subagent: cross });
+    assert.deepEqual(stationPosted(host, "/sessions/k1/settings").at(-1), { subagent: cross });
+    // Simulate station session update after settings save, then clear subagent back to default.
+    const k1Now = { ...session("k1"), subagent: cross };
+    core.inner.data.set({ topic: "sessions", station: "ws/st" }, [k1Now]);
+    core.inner.data.set({ topic: "session", station: "ws/st", key: "k1" }, { session: k1Now, threads: [], turns: [], jobs: [] });
+    await act("pick.save", { ...atSess, subagent: null });
+    assert.deepEqual(stationPosted(host, "/sessions/k1/settings").at(-1), { subagent: null });
+    // Single new chat override lasts for one chat when no device default is set.
+    await act("pick.save", { ...atNew, subagent: cross });
+    assert.deepEqual((await create()).subagent, cross);
+    assert.equal((await create()).subagent, undefined);
+    // Device-wide default applies to new chats, supports one-chat clear override, and survives core restart.
+    await act("pick.defaultSubagent", { subagent: cross });
+    apply(host, values);
+    assert.deepEqual(v(values, 1).draft.subagent, cross);
+    assert.deepEqual(v(values, 1).defaultSubagent, cross);
+    assert.ok(typeof v(values, 1).subagentText === "string" && v(values, 1).subagentText.length > 0);
+    assert.equal(v(values, 2).draft.subagent, undefined, "existing session keeps its own subagent");
+    assert.deepEqual((await create()).subagent, cross);
+    await act("pick.save", { ...atNew, subagent: null });
+    assert.equal((await create()).subagent, undefined, "explicit clear lasts one chat");
+    assert.deepEqual((await create()).subagent, cross, "next chat returns to device default");
+    // Preset configuration holds its own subagent model.
+    const preset = { station: "ws/st", of: "connect-new:preset" };
+    subscribe(core, ui, 4, { topic: "pick", ...preset });
+    await host.settle();
+    await act("pick.save", { ...preset, model: "claude-opus-5-5", runtime: "claude", subagent: cross });
+    apply(host, values);
+    assert.deepEqual(v(values, 4).value.subagent, cross);
+    await act("pick.save", { ...preset, subagent: null });
+    apply(host, values);
+    assert.equal(v(values, 4).value.subagent, undefined);
+    // Device default persists across core restarts.
+    await run(core.inner.data.written);
+    core.close();
+    host.takeEmitted();
+    const again = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
+    await host.time.pass(500);
+    await ask(host, again, again.connect(), 1, "newChat.create", { station: atNew.station });
+    assert.deepEqual(stationPosted(host, "/sessions").at(-1).subagent, cross);
     again.close();
   }
 });

@@ -30,6 +30,7 @@ pub fn claude_scrubbed() -> Array[String] {
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
   ]
 }
 
@@ -263,6 +264,12 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     env = env_set(env, "CLAUDE_CODE_API_KEY_HELPER_TTL_MS", "60000")
   }
   env = env_set(env, "CLAUDE_CONFIG_DIR", opts.profile.home)
+  if !opts.text_only {
+    match opts.subagent_model {
+      Some(sm) if sm.trim().length() > 0 => env = env_set(env, "CLAUDE_CODE_SUBAGENT_MODEL", sm.trim())
+      _ => ()
+    }
+  }
   // 1:1 with `claude.ts`: its scratchpads and background commands' output in the session's own room.
   match opts.tmp_dir {
     Some(dir) => env = env_set(env, "CLAUDE_CODE_TMPDIR", dir)

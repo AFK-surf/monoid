@@ -16,6 +16,7 @@ export const HISTORY_SHAPES: Record<string, Shape> = {
     ["profiles", opt(vec("String")), { doc: "The accounts it may run on when kept to chosen ones; absent: all of them (or `profile` alone when `profilePinned`)." }],
     ["model", opt("String")],
     ["effort", opt("String")],
+    ["subagent", opt("SubagentModel"), { doc: "Default subagent model configured on this session." }],
     ["fast", opt("bool")],
     ["tui", opt("bool"), { doc: "Run Claude Code in interactive terminal mode." }],
     ["speed", opt("String"), { doc: "Explicit speed: standard, fast or ultrafast; absent uses the legacy fast flag or account default." }],

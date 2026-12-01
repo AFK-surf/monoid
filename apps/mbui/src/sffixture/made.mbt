@@ -26,6 +26,9 @@ pub fn fixture_reset() -> Unit {
   new_fix.claude_mode = false
   new_fix.default_tui = false
   new_fix.tui = None
+  new_fix.subagent_mode = false
+  new_fix.subagent = None
+  new_fix.default_subagent = None
   new_fix.speed = ""
   new_fix.d_profile = ""
   new_fix.d_profiles.clear()

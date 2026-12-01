@@ -2,6 +2,7 @@
 // comes in (here the sync does it, whatever is shown: rule 6).
 import { Effect } from "effect";
 import { Choose } from "./choose.ts";
+import type { SubagentModel } from "./subagent-model.ts";
 import type { Inner } from "./core.ts";
 import { handlers } from "./core/execute.ts";
 import type { Call } from "./core/calls.ts";
@@ -93,6 +94,8 @@ export function installChoose(inner: Inner): Choose {
           return Effect.as(attempt(() => choose.set(field("station"), field("of"), params)), null);
         case "pick.defaultTui":
           return Effect.as(attempt(() => choose.setDefaultTui(params.tui === true)), null);
+        case "pick.defaultSubagent":
+          return Effect.as(attempt(() => choose.setDefaultSubagent((params.subagent as SubagentModel | null) ?? null)), null);
         case "pick.like":
           return Effect.as(attempt(() => choose.like(field("station"), field("model"), params.liked === true)), null);
         case "pick.forget":

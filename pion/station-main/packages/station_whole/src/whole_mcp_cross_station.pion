@@ -1099,12 +1099,15 @@ pub fn mcp_handle_chat_create(
     }
     None => ()
   }
-  let eff_runtime = match runtime_arg {
-    Some(rt) => rt
-    None => if caller_row.runtime.length() > 0 { caller_row.runtime } else { "claude" }
-  }
-  let model_opt = jstr_nonempty(args, "model")
-  let effort_opt = jstr_nonempty(args, "effort")
+  let (eff_runtime, eff_runtime_given, model_opt, effort_opt) = resolve_led_subagent_defaults(
+    st.db,
+    session,
+    caller_row.runtime,
+    led,
+    runtime_arg,
+    jstr_nonempty(args, "model"),
+    jstr_nonempty(args, "effort"),
+  )
   let speed_opt = jstr_nonempty(args, "speed")
   match speed_opt {
     Some(sp) => {
@@ -1177,7 +1180,7 @@ pub fn mcp_handle_chat_create(
         ("key", base_codec::json_str(req_key)),
         ("text", base_codec::json_str(text)),
         ("runtime", base_codec::json_str(eff_runtime)),
-        ("runtimeGiven", base_codec::json_bool(runtime_arg.is_some())),
+        ("runtimeGiven", base_codec::json_bool(eff_runtime_given)),
         ("choose", base_codec::json_bool(model_opt.is_none())),
         ("createdBy", base_codec::json_str(created_by)),
         ("led", base_codec::json_bool(led)),
@@ -1470,6 +1473,7 @@ pub fn mcp_handle_chat_configure(
   base_codec::json_get(args, "runtime").is_some() ||
   base_codec::json_get(args, "model").is_some() ||
   base_codec::json_get(args, "effort").is_some() ||
+  base_codec::json_get(args, "subagent").is_some() ||
   base_codec::json_get(args, "speed").is_some() ||
   base_codec::json_get(args, "fast").is_some() ||
   base_codec::json_get(args, "context").is_some() ||
@@ -1613,6 +1617,14 @@ pub fn mcp_handle_chat_configure(
       }
       match base_codec::json_get(args, "effort") {
         Some(v) => change_kvs.push(("effort", v))
+        None => ()
+      }
+      match base_codec::json_get(args, "subagent") {
+        Some(v) => match parse_subagent_model_input(v) {
+          Ok(Some(sp)) => change_kvs.push(("subagent", subagent_spec_to_json(sp)))
+          Ok(None) => change_kvs.push(("subagent", base_codec::json_null()))
+          Err(msg) => return station_tools::error_reply(msg)
+        }
         None => ()
       }
       match base_codec::json_get(args, "speed") {
@@ -2015,60 +2027,16 @@ pub fn mcp_handle_chat_configure(
     _ => ()
   }
 
+  let subagent_change : Option[Option[SubagentSpec]] = match base_codec::json_get(args, "subagent") {
+    Some(sv) => match parse_subagent_model_input(sv) {
+      Ok(spec) => Some(spec)
+      Err(msg) => return station_tools::error_reply(msg)
+    }
+    None => None
+  }
   let mut updated = false
   match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let mut cnt = 0
-    match rt_opt {
-      Some(rt) => { let _ = t.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      None => ()
-    }
-    match base_codec::json_get(args, "model") {
-      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET model = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      Some(base_codec::Json::Str(m)) => {
-        let mp = if m.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(m.trim()) }
-        let _ = t.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [mp, base_codec::json_str(target_sess)])
-        cnt = cnt + 1
-      }
-      _ => ()
-    }
-    match base_codec::json_get(args, "effort") {
-      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET effort = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      Some(base_codec::Json::Str(ef)) => {
-        let ep = if ef.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(ef.trim()) }
-        let _ = t.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [ep, base_codec::json_str(target_sess)])
-        cnt = cnt + 1
-      }
-      _ => ()
-    }
-    match base_codec::json_get(args, "speed") {
-      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET speed = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      Some(base_codec::Json::Str(sp)) => {
-        let spp = if sp.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(sp.trim()) }
-        let _ = t.run("UPDATE sessions SET speed = ?1 WHERE key = ?2", [spp, base_codec::json_str(target_sess)])
-        cnt = cnt + 1
-      }
-      _ => ()
-    }
-    match base_codec::json_get(args, "fast") {
-      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET fast = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      Some(base_codec::Json::Bool(fb)) => { let _ = t.run("UPDATE sessions SET fast = ?1 WHERE key = ?2", [base_codec::json_int(if fb { 1 } else { 0 }), base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      _ => ()
-    }
-    match base_codec::json_get(args, "context") {
-      Some(base_codec::Json::Null) => { let _ = t.run("UPDATE sessions SET context = NULL WHERE key = ?1", [base_codec::json_str(target_sess)]); cnt = cnt + 1 }
-      Some(base_codec::Json::Num(n, _)) => {
-        let cv = n.to_int64()
-        let cp = if cv <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(cv) }
-        let _ = t.run("UPDATE sessions SET context = ?1 WHERE key = ?2", [cp, base_codec::json_str(target_sess)])
-        cnt = cnt + 1
-      }
-      _ => ()
-    }
-    if repick_flag {
-      let _ = t.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [base_codec::json_str(target_sess)])
-      cnt = cnt + 1
-    }
-    Ok(cnt)
+    Ok(apply_session_change_tx(t, target_sess, args, rt_opt, subagent_change, repick_flag))
   }) {
     Ok(n) => {
       updated = n > 0

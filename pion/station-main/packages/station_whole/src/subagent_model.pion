@@ -1,0 +1,345 @@
+// Default subagent model (`{ model, runtime?, effort? }`) validation, persistence, and launch resolution.
+// 1:1 with `client/core-ts/src/subagent-model.ts`, `station/src/sessions/{opened,chat-configure,actor}.ts`.
+
+import "base_codec"
+import "sql_db"
+import "station_common"
+import "station_drivers"
+
+pub struct SubagentSpec {
+  pub model : String
+  pub runtime : Option[String]
+  pub effort : Option[String]
+}
+
+pub fn subagent_spec_to_json(s : SubagentSpec) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(s.model))]
+  match s.runtime {
+    Some(rt) => out.push(("runtime", base_codec::json_str(rt)))
+    None => ()
+  }
+  match s.effort {
+    Some(ef) => out.push(("effort", base_codec::json_str(ef)))
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
+pub fn subagent_spec_to_sql(opt : Option[SubagentSpec]) -> base_codec::Json {
+  match opt {
+    Some(s) => base_codec::json_str(base_codec::json_stringify(subagent_spec_to_json(s)))
+    None => base_codec::json_null()
+  }
+}
+
+/// Strict validation matching `parseSubagentModel(v, RUNTIME_KINDS)`.
+pub fn parse_subagent_model_input(v : base_codec::Json) -> Result[Option[SubagentSpec], String] {
+  match v {
+    base_codec::Json::Null => Ok(None)
+    base_codec::Json::Obj(_) => {
+      let model = match base_codec::json_get(v, "model") {
+        Some(base_codec::Json::Str(s)) => s.trim()
+        _ => ""
+      }
+      if model.length() == 0 {
+        return Err("subagent.model must be a non-empty string")
+      }
+      if model.length() > 200 {
+        return Err("subagent.model must be at most 200 characters")
+      }
+      let runtime : Option[String] = match base_codec::json_get(v, "runtime") {
+        None | Some(base_codec::Json::Null) => None
+        Some(base_codec::Json::Str(s)) => {
+          let r = s.trim()
+          if r.length() == 0 {
+            None
+          } else if r.length() > 40 {
+            return Err("subagent.runtime must be at most 40 characters")
+          } else if station_drivers::runtime_kind_from_str(r).is_none() {
+            return Err("unsupported subagent.runtime: " + r)
+          } else {
+            Some(r)
+          }
+        }
+        _ => return Err("subagent.runtime must be a string")
+      }
+      let effort : Option[String] = match base_codec::json_get(v, "effort") {
+        None | Some(base_codec::Json::Null) => None
+        Some(base_codec::Json::Str(s)) => {
+          let e = s.trim()
+          if e.length() == 0 {
+            None
+          } else if e.length() > 40 {
+            return Err("subagent.effort must be at most 40 characters")
+          } else {
+            Some(e)
+          }
+        }
+        _ => return Err("subagent.effort must be a string")
+      }
+      Ok(Some(SubagentSpec::{ model: model, runtime: runtime, effort: effort }))
+    }
+    _ => Err("subagent must be an object with model (or null)")
+  }
+}
+
+/// Extract and validate `body.subagent` (or fallback `body.presetCopy.model.subagent`) for `POST /sessions` / `POST /threads`.
+pub fn extract_create_subagent_json(body : base_codec::Json) -> Result[Option[String], String] {
+  match base_codec::json_get(body, "subagent") {
+    Some(sv) => match parse_subagent_model_input(sv) {
+      Ok(Some(sp)) => Ok(Some(base_codec::json_stringify(subagent_spec_to_json(sp))))
+      Ok(None) => Ok(None)
+      Err(msg) => Err(msg)
+    }
+    None => match base_codec::json_get(body, "presetCopy") {
+      Some(pc) => match base_codec::json_get(pc, "model") {
+        Some(pm) => match base_codec::json_get(pm, "subagent") {
+          Some(sv) => match parse_subagent_model_input(sv) {
+            Ok(Some(sp)) => Ok(Some(base_codec::json_stringify(subagent_spec_to_json(sp))))
+            _ => Ok(None)
+          }
+          None => Ok(None)
+        }
+        None => Ok(None)
+      }
+      None => Ok(None)
+    }
+  }
+}
+
+/// Lenient parser for stored `sessions.subagent` TEXT JSON (`parseSubagentJson`).
+pub fn parse_subagent_json_str(raw : String) -> Option[SubagentSpec] {
+  let trimmed = raw.trim()
+  if trimmed.length() == 0 {
+    return None
+  }
+  match sql_db::parse_json(trimmed) {
+    base_codec::JsonParseResult::Ok(obj) => {
+      let model = match base_codec::json_get(obj, "model") {
+        Some(base_codec::Json::Str(s)) => s.trim()
+        _ => ""
+      }
+      if model.length() == 0 || model.length() > 200 {
+        return None
+      }
+      let runtime = match base_codec::json_get(obj, "runtime") {
+        Some(base_codec::Json::Str(s)) => {
+          let r = s.trim()
+          if r.length() > 0 && r.length() <= 40 { Some(r) } else { None }
+        }
+        _ => None
+      }
+      let effort = match base_codec::json_get(obj, "effort") {
+        Some(base_codec::Json::Str(s)) => {
+          let e = s.trim()
+          if e.length() > 0 && e.length() <= 40 { Some(e) } else { None }
+        }
+        _ => None
+      }
+      Some(SubagentSpec::{ model: model, runtime: runtime, effort: effort })
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+pub fn read_session_subagent(db : sql_db::Db, key : String) -> Option[SubagentSpec] {
+  match db.first("SELECT subagent FROM sessions WHERE key = ?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(r)) => match r.get("subagent") {
+      Some(base_codec::Json::Str(s)) => parse_subagent_json_str(s)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+pub fn read_session_subagent_json(db : sql_db::Db, key : String) -> base_codec::Json {
+  match read_session_subagent(db, key) {
+    Some(spec) => subagent_spec_to_json(spec)
+    None => base_codec::json_null()
+  }
+}
+
+/// Pure launch resolution from an optional `SubagentSpec`.
+pub fn resolve_launch_subagent_spec(
+  spec_opt : Option[SubagentSpec],
+  main_runtime : String,
+) -> (Option[String], Option[String], Option[String], Option[String]) {
+  match spec_opt {
+    Some(spec) => {
+      let native_claude = if main_runtime == "claude" {
+        match spec.runtime {
+          None => Some(spec.model)
+          Some(rt) => if rt == "claude" { Some(spec.model) } else { None }
+        }
+      } else {
+        None
+      }
+      (Some(spec.model), spec.runtime, spec.effort, native_claude)
+    }
+    None => (None, None, None, None)
+  }
+}
+
+/// Resolves `(sa_model, sa_runtime, sa_effort, claude_native_subagent_model)` for session launch & instructions.
+pub fn resolve_launch_subagent(
+  db : sql_db::Db,
+  key : String,
+  main_runtime : String,
+) -> (Option[String], Option[String], Option[String], Option[String]) {
+  resolve_launch_subagent_spec(read_session_subagent(db, key), main_runtime)
+}
+
+/// Pure `chat_create` default resolution given the opener's optional `SubagentSpec`.
+pub fn resolve_led_subagent_defaults_spec(
+  spec_opt : Option[SubagentSpec],
+  caller_runtime : String,
+  led : Bool,
+  runtime_arg : Option[String],
+  model_opt : Option[String],
+  effort_opt : Option[String],
+) -> (String, Bool, Option[String], Option[String]) {
+  let fallback_rt = match runtime_arg {
+    Some(rt) => rt
+    None => if caller_runtime.length() > 0 { caller_runtime } else { "claude" }
+  }
+  if !led || model_opt.is_some() {
+    return (fallback_rt, runtime_arg.is_some(), model_opt, effort_opt)
+  }
+  match spec_opt {
+    Some(spec) => {
+      let compatible = match runtime_arg {
+        None => true
+        Some(rt) => match spec.runtime {
+          Some(srt) => srt == rt
+          None => false
+        }
+      }
+      if !compatible {
+        return (fallback_rt, runtime_arg.is_some(), model_opt, effort_opt)
+      }
+      let eff_rt = match spec.runtime {
+        Some(srt) => srt
+        None => fallback_rt
+      }
+      let eff_effort = match effort_opt {
+        Some(_) => effort_opt
+        None => spec.effort
+      }
+      (eff_rt, runtime_arg.is_some() || spec.runtime.is_some(), Some(spec.model), eff_effort)
+    }
+    None => (fallback_rt, runtime_arg.is_some(), model_opt, effort_opt)
+  }
+}
+
+/// Resolves `(eff_runtime, runtime_given, eff_model, eff_effort)` for `chat_create`, applying the opener's
+/// configured subagent default when `led && model_opt.is_none()` and compatible with `runtime_arg`.
+pub fn resolve_led_subagent_defaults(
+  db : sql_db::Db,
+  caller_key : String,
+  caller_runtime : String,
+  led : Bool,
+  runtime_arg : Option[String],
+  model_opt : Option[String],
+  effort_opt : Option[String],
+) -> (String, Bool, Option[String], Option[String]) {
+  resolve_led_subagent_defaults_spec(
+    if led && model_opt.is_none() { read_session_subagent(db, caller_key) } else { None },
+    caller_runtime,
+    led,
+    runtime_arg,
+    model_opt,
+    effort_opt,
+  )
+}
+
+/// Shared transactional session-settings updater for `chat_configure` and peer `session.configure`.
+pub fn apply_session_change_tx(
+  t : sql_db::Db,
+  target_key : String,
+  ch : base_codec::Json,
+  rt_opt : Option[String],
+  subagent_change : Option[Option[SubagentSpec]],
+  repick : Bool,
+) -> Int {
+  let mut cnt = 0
+  let key_j = base_codec::json_str(target_key)
+  match rt_opt {
+    Some(rt) => {
+      let _ = t.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), key_j])
+      cnt = cnt + 1
+    }
+    None => ()
+  }
+  match base_codec::json_get(ch, "model") {
+    Some(base_codec::Json::Null) => {
+      let _ = t.run("UPDATE sessions SET model = NULL WHERE key = ?1", [key_j])
+      cnt = cnt + 1
+    }
+    Some(base_codec::Json::Str(m)) => {
+      let mp = if m.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(m.trim()) }
+      let _ = t.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [mp, key_j])
+      cnt = cnt + 1
+    }
+    _ => ()
+  }
+  match base_codec::json_get(ch, "effort") {
+    Some(base_codec::Json::Null) => {
+      let _ = t.run("UPDATE sessions SET effort = NULL WHERE key = ?1", [key_j])
+      cnt = cnt + 1
+    }
+    Some(base_codec::Json::Str(ef)) => {
+      let ep = if ef.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(ef.trim()) }
+      let _ = t.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [ep, key_j])
+      cnt = cnt + 1
+    }
+    _ => ()
+  }
+  match subagent_change {
+    Some(spec_opt) => {
+      let _ = t.run("UPDATE sessions SET subagent = ?1 WHERE key = ?2", [subagent_spec_to_sql(spec_opt), key_j])
+      cnt = cnt + 1
+    }
+    None => ()
+  }
+  match base_codec::json_get(ch, "speed") {
+    Some(base_codec::Json::Null) => {
+      let _ = t.run("UPDATE sessions SET speed = NULL WHERE key = ?1", [key_j])
+      cnt = cnt + 1
+    }
+    Some(base_codec::Json::Str(sp)) => {
+      let spp = if sp.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(sp.trim()) }
+      let _ = t.run("UPDATE sessions SET speed = ?1 WHERE key = ?2", [spp, key_j])
+      cnt = cnt + 1
+    }
+    _ => ()
+  }
+  match base_codec::json_get(ch, "fast") {
+    Some(base_codec::Json::Null) => {
+      let _ = t.run("UPDATE sessions SET fast = NULL WHERE key = ?1", [key_j])
+      cnt = cnt + 1
+    }
+    Some(base_codec::Json::Bool(fb)) => {
+      let _ = t.run("UPDATE sessions SET fast = ?1 WHERE key = ?2", [base_codec::json_int(if fb { 1 } else { 0 }), key_j])
+      cnt = cnt + 1
+    }
+    _ => ()
+  }
+  match base_codec::json_get(ch, "context") {
+    Some(base_codec::Json::Null) => {
+      let _ = t.run("UPDATE sessions SET context = NULL WHERE key = ?1", [key_j])
+      cnt = cnt + 1
+    }
+    Some(base_codec::Json::Num(n, _)) => {
+      let cv = n.to_int64()
+      let cp = if cv <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(cv) }
+      let _ = t.run("UPDATE sessions SET context = ?1 WHERE key = ?2", [cp, key_j])
+      cnt = cnt + 1
+    }
+    _ => ()
+  }
+  if repick {
+    let _ = t.run("UPDATE sessions SET profile_pinned = 0 WHERE key = ?1", [key_j])
+    cnt = cnt + 1
+  }
+  cnt
+}

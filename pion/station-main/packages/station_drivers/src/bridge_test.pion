@@ -70,6 +70,7 @@ fn make_b2b_opts(runtime : RuntimeKind, home : String) -> OpenOptions {
     context: None,
     fast: None,
     tui: false,
+    subagent_model: None,
     instructions: "Follow {{rules}} carefully.",
     skills: Some("/work/skills"),
     tmp_dir: None,

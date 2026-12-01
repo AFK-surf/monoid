@@ -5,6 +5,7 @@
 // checked once as its overview comes in (a sync task, not a subscription's: rule 6).
 import { Effect } from "effect";
 import { chosenSpeed, modelSpeed, speedFields, ultrafastModel, type ModelSpeed } from "./model-speed.ts";
+import { sameSubagentModel, subagentModelOf, type SubagentModel } from "./subagent-model.ts";
 import type { Data } from "./data.ts";
 import { CoreError } from "./error.ts";
 import * as format from "./format.ts";
@@ -67,7 +68,7 @@ export function usualTextSpan(s: string): number {
 
 /// How many of the combinations used most a model control's panel keeps nearest what opened it.
 const NEAR = 4;
-const FIELDS = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context"];
+const FIELDS = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context", "subagent"];
 /// How a model runs, apart from who runs it: what is set by hand in a control's panel (`Choose`'s `#hand`).
 const HOW = ["runtime", "effort", "fast", "speed", "tui", "context"];
 
@@ -151,6 +152,10 @@ export function presetMeta(
     if (speed === "ultrafast") mParts.push("Ultrafast");
     else if (speed === "fast" || get(pm, "fast") === true) mParts.push("Fast");
     parts.push(mParts.join(" "));
+    const sub = subagentModelOf(get(pm, "subagent"));
+    if (sub !== null) {
+      parts.push(t("core-logic.notice.run.subagent", { change: model.shortIfShorter(sub.model) ?? model.name(sub.model) }));
+    }
   }
   const dirBasename = (path: string): string => path.split(/[/\\]/).filter((x) => x !== "").pop() ?? path;
   const dirs = arr(get(p, "dirs"));
@@ -222,6 +227,56 @@ function tuiFields(value: J): { tui?: true } {
   return get(value, "tui") === true ? { tui: true } : {};
 }
 
+function subagentFields(value: J): { subagent?: SubagentModel } {
+  const sub = subagentModelOf(get(value, "subagent"));
+  return sub !== null ? { subagent: sub } : {};
+}
+
+function resolveSubagent(options: J[], raw: unknown, dropMissing = false): SubagentModel | null {
+  const sub = subagentModelOf(raw);
+  if (sub === null) return null;
+  if (options.length === 0) return sub;
+  const here = options.filter((o: J) => o.availability !== "borrowable");
+  const opt = optionOf(here, sub.model);
+  if (opt === undefined) return dropMissing ? null : sub;
+  const rts = arr(opt.runtimes).filter((r): r is string => typeof r === "string");
+  const runtime =
+    sub.runtime !== undefined
+      ? rts.includes(sub.runtime)
+        ? sub.runtime
+        : dropMissing
+          ? null
+          : sub.runtime
+      : undefined;
+  if (runtime === null) return null;
+  const rtForEffort = runtime ?? rts[0];
+  let effort = sub.effort;
+  if (effort !== undefined && rtForEffort !== undefined && isObject(opt.efforts)) {
+    const levels = arr(get(opt.efforts, rtForEffort));
+    if (!levels.includes(effort)) effort = undefined;
+  }
+  return {
+    model: typeof opt.model === "string" && opt.model !== "" ? opt.model : sub.model,
+    ...(runtime !== undefined ? { runtime } : {}),
+    ...(effort !== undefined ? { effort } : {}),
+  };
+}
+
+function subagentLabel(sub: SubagentModel | null, options: J[], multiRuntime = false): string | null {
+  if (sub === null) return null;
+  const opt = optionOf(options, sub.model);
+  const rawName = opt !== undefined && typeof opt.name === "string" ? opt.name : model.name(sub.model);
+  const name = (opt !== undefined && typeof opt.shortName === "string" && opt.shortName !== "" ? opt.shortName : model.shortIfShorter(sub.model)) ?? rawName;
+  const parts = [name];
+  const rts = opt !== undefined ? arr(opt.runtimes) : [];
+  const rt = sub.runtime ?? (rts.length === 1 && typeof rts[0] === "string" ? rts[0] : null);
+  if (rt !== null && (sub.runtime !== undefined || rts.length > 1 || multiRuntime)) {
+    parts.push(format.runtimeShort(rt));
+  }
+  if (sub.effort !== undefined) parts.push(format.effortLabel(sub.effort));
+  return parts.join(" · ");
+}
+
 /// A station's choice `base` as a preset's model configuration `pm` makes it: all of it the preset's, what the
 /// preset leaves out the model's own (its first runtime where the one kept does not run it, its default effort).
 function boundChoice(pm: J, base: J): J {
@@ -236,6 +291,7 @@ function boundChoice(pm: J, base: J): J {
     context: get(pm, "context") ?? null,
     profile: text(get(pm, "profile")) ?? "",
     profiles: get(pm, "profiles") ?? null,
+    subagent: subagentModelOf(get(pm, "subagent")),
   };
 }
 
@@ -332,7 +388,7 @@ function resolveAccounts(accounts: J[], asked: string[], multi: boolean): { prof
 }
 
 /// A choice as the station has it now.
-export type Resolved = { entry: J; runtime: string | null; effort: string | null; fast: boolean | null; speed?: ModelSpeed; tui?: boolean; context: number | null; profile: string | null; profiles: string[] | null; efforts: J[]; contexts: number[]; accounts: J[] };
+export type Resolved = { entry: J; runtime: string | null; effort: string | null; fast: boolean | null; speed?: ModelSpeed; tui?: boolean; context: number | null; profile: string | null; profiles: string[] | null; subagent?: SubagentModel | null; efforts: J[]; contexts: number[]; accounts: J[] };
 
 export function resolve(options: J[], choice: J, subsets = true): Resolved {
   const rawModel = typeof get(choice, "model") === "string" ? choice.model : null;
@@ -366,7 +422,8 @@ export function resolve(options: J[], choice: J, subsets = true): Resolved {
   const contexts = at("contexts").filter((n): n is number => typeof n === "number");
   const c = contextOf(get(choice, "context"));
   const context = c !== null && contexts.includes(c) ? c : null;
-  return { entry: entry === undefined ? null : entry, runtime, effort, fast, ...speedFields({ speed }), ...(runtime === "claude" ? tuiFields(choice) : {}), context, profile, profiles, efforts, contexts, accounts };
+  const subagent = resolveSubagent(options, get(choice, "subagent"), get(choice, "_subagentFromDefault") === true);
+  return { entry: entry === undefined ? null : entry, runtime, effort, fast, ...speedFields({ speed }), ...(runtime === "claude" ? tuiFields(choice) : {}), context, profile, profiles, ...(subagent !== null ? { subagent } : {}), efforts, contexts, accounts };
 }
 
 function picked(r: Resolved): J {
@@ -379,6 +436,7 @@ function picked(r: Resolved): J {
     context: r.context,
     profile: r.profile,
     ...(r.profiles !== null ? { profiles: r.profiles } : {}),
+    ...subagentFields(r),
   };
 }
 
@@ -537,6 +595,8 @@ export class Choose implements Owner {
   /// Other stations' models are offered only after the panel asks for them. This is a panel's filter, never a saved
   /// model choice; changing how a model runs keeps it, opening the panel anew starts with this station again.
   readonly #otherStations = new Set<string>();
+  /// While the subagent sub-panel is open, show all runnable models on the station even if a main runtime filter is active.
+  readonly #subagentOpen = new Set<string>();
   /// A model borrowed from a control's panel (`pick.borrow`), by its topic's key: how it was picked there, saved as
   /// it comes to run on the station (`lentNow`), and shown as that control's model meanwhile (the user, 2026-11-16:
   /// 借用完毕后应该选中借用的模型，而不是回到老的模型). Picking another model in that control drops it.
@@ -551,8 +611,8 @@ export class Choose implements Owner {
   /// What `#hand` held before the last save asked of the station, put back if that fails (`unsaved`).
   readonly #handWas = new Map<string, Record<string, J> | null>();
   readonly #saving = new Map<string, number>();
-  /// The pending chat in each workspace. Its key and any explicit mode last until that chat is accepted.
-  readonly #next = new Map<string, { key: string; tui?: boolean }>();
+  /// The pending chat in each workspace. Its key and any explicit mode/subagent last until that chat is accepted.
+  readonly #next = new Map<string, { key: string; tui?: boolean; subagent?: SubagentModel | null }>();
   /// Most recently used station id per workspace in automatic assignment mode, used to break ties so consecutive chats spread.
   readonly #autoRecent = new Map<string, string>();
   /// The station automatic assignment last showed per workspace: kept while another is not a whole step less busy, so a
@@ -562,6 +622,14 @@ export class Choose implements Owner {
   /// The preference on this device. A chat or preset with a model keeps its own choice.
   setDefaultTui(on: boolean): void {
     this.#env.data.put(TABLE, "defaultTui", on, false);
+    this.#changed();
+  }
+
+  /// Default subagent model for new chats opened on this device (`null` clears to follow system default).
+  setDefaultSubagent(subagent: SubagentModel | null): void {
+    const norm = subagentModelOf(subagent);
+    if (norm === null) this.#env.data.forgetRecord(TABLE, "defaultSubagent");
+    else this.#env.data.put(TABLE, "defaultSubagent", norm, false);
     this.#changed();
   }
 
@@ -576,6 +644,7 @@ export class Choose implements Owner {
   stop(topic: Topic): void {
     this.#drafts.delete(topicKey(topic));
     this.#otherStations.delete(topicKey(topic));
+    this.#subagentOpen.delete(topicKey(topic));
     this.#hand.delete(topicKey(topic));
     this.#handWas.delete(topicKey(topic));
   }
@@ -606,8 +675,18 @@ export class Choose implements Owner {
     const pm = this.#bound(scope)?.model;
     if (pm !== null && pm !== undefined) return boundChoice(pm, kept);
     const station = address(scope, id);
-    const supported = get(this.#env.store.get({ topic: "overview", station }), "claudeTui") === true;
-    return { ...kept, tui: supported && (this.#next.get(scope)?.tui ?? (this.#record("defaultTui") === true)) };
+    const overview = this.#env.store.get({ topic: "overview", station });
+    const supported = get(overview, "claudeTui") === true;
+    const subSupported = get(overview, "subagentModel") === true;
+    const pendingSub = this.#next.get(scope)?.subagent;
+    const deviceSub = subagentModelOf(this.#record("defaultSubagent"));
+    const subagent = subSupported ? (pendingSub !== undefined ? pendingSub : deviceSub) : null;
+    return {
+      ...kept,
+      tui: supported && (this.#next.get(scope)?.tui ?? (this.#record("defaultTui") === true)),
+      subagent,
+      ...(subSupported && pendingSub === undefined && deviceSub !== null ? { _subagentFromDefault: true } : {}),
+    };
   }
 
   /// What the preset picked for the scope's new chats binds them to (`presetBinds`), with its name; none for none. Every
@@ -649,6 +728,12 @@ export class Choose implements Owner {
     for (const f of FIELDS) {
       if (f === "tui") {
         if (choice.tui === true) kept.tui = true;
+        continue;
+      }
+      if (f === "subagent") {
+        const sub = subagentModelOf(get(choice, f));
+        if (sub !== null) kept.subagent = sub;
+        else if (key.includes(":board:")) kept.subagent = null;
         continue;
       }
       if (f === "speed" && modelSpeed(get(choice, f)) === null) continue;
@@ -949,7 +1034,9 @@ export class Choose implements Owner {
         // (`model` stays the station's: the page asks only whether there is one)
         const runtime = text(get(pm, "runtime")) ?? view.runtime;
         const short = model.shortIfShorter(m);
-        view.pick = { value: { model: m, runtime, effort: text(get(pm, "effort")) }, valueOption: { name: model.name(m), ...(short !== null ? { shortName: short } : {}), maker: present.maker(m), runtimes: [] }, efforts: [] };
+        const pmSub = subagentModelOf(get(pm, "subagent"));
+        const pmSubText = pmSub !== null ? subagentLabel(pmSub, [], false) : null;
+        view.pick = { value: { model: m, runtime, effort: text(get(pm, "effort")), ...(pmSub !== null ? { subagent: pmSub } : {}) }, valueOption: { name: model.name(m), ...(short !== null ? { shortName: short } : {}), maker: present.maker(m), runtimes: [] }, efforts: [], ...(pmSubText !== null ? { subagentText: pmSubText } : {}) };
         if (view.problem === null) view.problem = t("core-logic.choose.problem.preset_model_missing", { name, preset: text(get(picked!.p, "name")) ?? "", model: model.name(m) });
       }
     }
@@ -1004,12 +1091,14 @@ export class Choose implements Owner {
     const r = resolve(options, this.#choice(ofAddress(station), stationId(station)), get(overview, "accountSubsets") === true);
     const value = picked(r);
     const multiRuntime = new Set(options.flatMap((o) => arr(o.runtimes))).size > 1;
+    const subagentText = get(overview, "subagentModel") === true ? subagentLabel(subagentModelOf(value.subagent), options, multiRuntime) : null;
     return {
       value,
       valueOption: r.entry,
       efforts: r.efforts,
       account: named(value, r.entry, null, true).account,
       fastText: value.speed === "ultrafast" ? "Ultrafast" : runsFast(overview, value, null) ? "Fast" : null,
+      ...(subagentText !== null ? { subagentText } : {}),
       ...(multiRuntime ? { showRuntime: true } : {}),
     };
   }
@@ -1286,7 +1375,7 @@ export class Choose implements Owner {
         if (ov !== undefined && get(ov, "accountSubsets") !== true) throw CoreError.invalid(t("core-logic.choose.error.station_account_subsets"));
       }
       const [options, now] = this.#onStation(addr);
-      const next: J = { runtime: now.runtime, model: now.entry !== null ? now.entry.model : null, effort: now.effort, fast: now.fast, ...speedFields(now), ...tuiFields(now), context: now.context, profile: now.profile, profiles: now.profiles };
+      const next: J = { runtime: now.runtime, model: now.entry !== null ? now.entry.model : null, effort: now.effort, fast: now.fast, ...speedFields(now), ...tuiFields(now), ...subagentFields(now), context: now.context, profile: now.profile, profiles: now.profiles };
       const m = text(get(params, "model"));
       if (m !== null) {
         const runs = arr(get(optionOf(options, m), "runtimes"));
@@ -1318,6 +1407,15 @@ export class Choose implements Owner {
       }
       if (next.runtime === "claude" && typeof params.tui === "boolean") {
         this.#pending(scope).tui = params.tui;
+      }
+      if ("subagent" in params) {
+        const sub = subagentModelOf(params.subagent);
+        const ov = this.#env.store.get({ topic: "overview", station: addr });
+        if (sub !== null && ov !== undefined && get(ov, "subagentModel") !== true) {
+          throw CoreError.invalid(t("core-logic.choose.error.station_subagent_model"));
+        }
+        next.subagent = sub;
+        this.#pending(scope).subagent = sub;
       }
       this.#keepChoice(scope, id, next);
     }
@@ -1361,6 +1459,7 @@ export class Choose implements Owner {
     let tui = r.tui === true;
     let speed = r.speed;
     let context = r.context;
+    let subagent = r.subagent ?? null;
     if ((r.entry === null || runtime === null) && overview === undefined) {
       const bound = this.#bound(scope);
       const saved: J = (bound !== undefined && bound.model !== null ? bound.model : undefined)
@@ -1375,6 +1474,7 @@ export class Choose implements Owner {
       tui = saved.tui === true;
       speed = modelSpeed(get(saved, "speed")) ?? undefined;
       context = typeof get(saved, "context") === "number" ? Number(get(saved, "context")) : null;
+      subagent = subagentModelOf(get(saved, "subagent"));
     } else if (r.entry === null || runtime === null) {
       throw CoreError.invalid(t("core-logic.choose.error.enable_models"));
     }
@@ -1394,6 +1494,7 @@ export class Choose implements Owner {
     else if (profiles !== null && profiles.length > 1) ask.profiles = profiles;
     if (fast !== null) ask.fast = fast;
     if (context !== null) ask.context = context;
+    if (subagent !== null && get(overview, "subagentModel") === true) ask.subagent = subagent;
     // The preset picked: all of it as the device holds it (`presetCopy`: each folder of this station's as it is, another
     // station's said to be there by its name), with what it binds for the station to hold the chat to, so the chat is
     // opened with the newest whether or not this station was brought it yet; by its id only on a station from before
@@ -1440,7 +1541,7 @@ export class Choose implements Owner {
 
   /// The key scope `scope`'s next new chat is to be made under: what its page becomes as its first words are sent,
   /// before the core has made it (`newChat.create` `key`), the same until a chat is made under it.
-  #pending(scope: string): { key: string; tui?: boolean } {
+  #pending(scope: string): { key: string; tui?: boolean; subagent?: SubagentModel | null } {
     let pending = this.#next.get(scope);
     if (pending === undefined) {
       pending = { key: pendingKeyMade() };
@@ -1505,7 +1606,7 @@ export class Choose implements Owner {
           const [options, base] = this.#onStation(station);
           const saved = this.#adding.get(`${station}\u0001preset`);
           const r = saved !== undefined ? resolve(options, saved, get(ov, "accountSubsets") === true) : base;
-          return [options, saved !== undefined ? picked(r) : { ...picked(r), model: null, tui: undefined }, null, false, true, 0];
+          return [options, saved !== undefined ? picked(r) : { ...picked(r), model: null, tui: undefined, subagent: undefined }, null, false, true, 0];
         }
         const options = models(ov, now);
         const r = resolve(options, this.#adding.get(`${station}\u0001${o.form}`) ?? {}, get(ov, "accountSubsets") === true);
@@ -1540,7 +1641,7 @@ export class Choose implements Owner {
           runtime: get(s, "runtime") ?? null,
           effort: text(get(s, "effort")),
           fast: get(s, "fast") ?? null,
-          ...speedFields(s), ...tuiFields(s),
+          ...speedFields(s), ...tuiFields(s), ...subagentFields(s),
           context: contextOf(get(s, "context")),
           profile: sProfile,
           ...(sMulti !== null ? { profiles: sMulti } : {}),
@@ -1696,12 +1797,45 @@ export class Choose implements Owner {
       fastRuntime(onName) &&
       (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) &&
       arr(get(overview, "profiles")).some((p) => typeof p.fast === "boolean" && (allowedIds === null || allowedIds.includes(p.id)) && accounts.some((a) => a.id === p.id));
+    const here = options.filter((opt: J) => opt.availability !== "borrowable");
+    const otherStations = this.#otherStations.has(topicKey(topic));
+    const listed = otherStations ? options : here;
+    const multiRuntime = !fixed && new Set(listed.flatMap((opt: J) => arr(opt.runtimes))).size > 1;
     const offersTui = get(overview, "claudeTui") === true && (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset);
     const claudeModeAvailable = offersTui && onName === "claude";
     const deviceTui = offersTui && this.#record("defaultTui") === true;
     const newTui = o.kind === "new" && offersTui && !this.#bound(ofAddress(station))?.model
       ? this.#next.get(ofAddress(station))?.tui ?? deviceTui : undefined;
     const tui = claudeModeAvailable && ("tui" in draft ? draft.tui : newTui ?? value.tui) === true;
+    const valueSubagent = subagentModelOf(get(value, "subagent"));
+    const offersSubagent =
+      get(overview, "subagentModel") === true &&
+      (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) &&
+      (here.length > 0 || valueSubagent !== null);
+    const deviceSubagent = offersSubagent ? subagentModelOf(this.#record("defaultSubagent")) : null;
+    const deviceSubagentText = deviceSubagent !== null ? subagentLabel(deviceSubagent, options, multiRuntime) : null;
+    const pendingNewSub = o.kind === "new" && offersSubagent && !this.#bound(scope)?.model ? this.#next.get(scope)?.subagent : undefined;
+    const newSubagent =
+      pendingNewSub !== undefined
+        ? resolveSubagent(here, pendingNewSub, false)
+        : o.kind === "new" && offersSubagent && !this.#bound(scope)?.model
+          ? resolveSubagent(here, deviceSubagent, true)
+          : undefined;
+    const subagent = offersSubagent
+      ? "subagent" in draft
+        ? resolveSubagent(here, draft.subagent, false)
+        : newSubagent !== undefined
+          ? newSubagent
+          : resolveSubagent(here, valueSubagent, false)
+      : null;
+    const subagentText = offersSubagent ? subagentLabel(subagent, options, multiRuntime) : null;
+    const subagentOpt = offersSubagent && subagent !== null ? optionOf(here, subagent.model) : undefined;
+    const subagentMaker = offersSubagent && subagent !== null ? (subagentOpt !== undefined ? (subagentOpt.maker ?? null) : present.maker(subagent.model)) : null;
+    const subagentRts = subagentOpt !== undefined ? arr(subagentOpt.runtimes).filter((r): r is string => typeof r === "string") : [];
+    const subagentRt = subagent !== null ? (subagent.runtime ?? subagentRts[0] ?? "") : "";
+    const subagentEffList = subagentOpt !== undefined && subagentRt !== "" ? arr(get(get(subagentOpt, "efforts"), subagentRt)).filter((x): x is string => typeof x === "string") : [];
+    const subagentEfforts = subagentEffList.length > 0 ? subagentEffList.join(",") : null;
+    const subagentRuntimes = subagentRts.length > 1 ? subagentRts.join(",") : null;
     const ultrafastOffered = (id: string) => {
       const candidates = arr(get(get(optionOf(options, id), "accounts"), "codex"));
       const selected = resolveAccounts(candidates, asked, multi);
@@ -1717,8 +1851,8 @@ export class Choose implements Owner {
     const speed = fastRuntime(onName) ? modelSpeed("speed" in draft ? draft.speed : get(value, "speed")) : null;
     const fast = speed !== null ? speed !== "standard" : typeof fastRaw === "boolean" && fastRuntime(onName) ? fastRaw : null;
     const speedText = (f: boolean | null, s?: unknown) => (s === "ultrafast" ? "Ultrafast" : f === true ? "Fast" : f === false ? t("core-logic.choose.speed.standard") : t("core-logic.choose.speed.plan"));
-    const next = { model: nextModel, runtime: on ?? null, effort, profile, ...(profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), context };
-    const changed = !nonePicked && FIELDS.some((f) => !equal((next as J)[f] ?? null, value[f] ?? null));
+    const next = { model: nextModel, runtime: on ?? null, effort, profile, ...(profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), ...subagentFields({ subagent }), context };
+    const changed = !nonePicked && FIELDS.some((f) => (f === "subagent" ? !sameSubagentModel((next as J).subagent, valueSubagent) : !equal((next as J)[f] ?? null, value[f] ?? null)));
     const { kept, keptProfiles, low, account: accountView } = named(value, valueOption, current, quiet);
     const effectiveFast = (o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset) && value.model !== null && runsFast(overview, value, current);
     const drafted = account(profile);
@@ -1789,6 +1923,10 @@ export class Choose implements Owner {
       was.push(speedText(typeof value.fast === "boolean" ? value.fast : null, value.speed));
       becomes.push(speedText(fast, speed));
     }
+    if (offersSubagent && (valueSubagent !== null || subagent !== null)) {
+      was.push(subagentLabel(valueSubagent, options, multiRuntime) ?? t("core-logic.choose.subagent.default"));
+      becomes.push(subagentText ?? t("core-logic.choose.subagent.default"));
+    }
     const droppedAccount = asked.length > 1 ? t("core-logic.choose.account.count", { n: asked.length }) : accountText(asked[0] ?? null);
     const force = dropped
       ? t("core-logic.choose.force.dropped", { account: droppedAccount, model: modelName ?? "" })
@@ -1830,10 +1968,6 @@ export class Choose implements Owner {
       };
       return took.runtime === null && took.effort === null && took.fast === null && took.tui === undefined && took.speed === undefined && took.context === null ? undefined : took;
     };
-    const otherStations = this.#otherStations.has(topicKey(topic));
-    const here = options.filter((opt: J) => opt.availability !== "borrowable");
-    const listed = otherStations ? options : here;
-    const multiRuntime = !fixed && new Set(listed.flatMap((opt: J) => arr(opt.runtimes))).size > 1;
     // Every runtime a model of this station runs on, in the order they are offered: what it can be set to run on
     // whichever model is picked (the user, 2026-11-30: 「运行时按钮常驻」). One set by hand in the panel is what its models
     // are listed for, as where it cannot change, and what a model pressed in it runs on.
@@ -1842,7 +1976,8 @@ export class Choose implements Owner {
     offered.sort((a, b) => rank(a) - rank(b));
     const handRuntime = !fixed && typeof hand?.runtime === "string" ? hand.runtime : null;
     const narrowed = handRuntime !== null && handRuntime === on ? handRuntime : null;
-    const shown = narrowed === null ? listed : listed.filter((opt: J) => runsOn(opt, narrowed));
+    const subagentOpen = this.#subagentOpen.has(topicKey(topic));
+    const shown = narrowed === null || subagentOpen ? listed : listed.filter((opt: J) => runsOn(opt, narrowed));
     const canContext = o.kind === "new" || o.kind === "board" || o.kind === "session" || isPreset;
     const boundModel = Boolean(this.#bound(ofAddress(station))?.model);
     const widerUsual = (a: string | null, b: string | null): string | null => {
@@ -2098,11 +2233,23 @@ export class Choose implements Owner {
     let saveText = changed ? t("core-logic.choose.save", { model: modelName ?? t("core-logic.format.default_model"), effort: effortText, account: chosenText }) : t("core-logic.choose.save.unchanged");
     if (changed && tui) saveText += " · TUI";
     if (changed && fastAvailable) saveText = `${saveText} · ${speedText(fast, speed)}`;
+    if (changed && subagentText !== null) saveText = `${saveText} · ${subagentText}`;
     const safeModeBlock = this.#safeModeBlock(station);
     return {
       ok: {
         fastAvailable,
         ...(claudeModeAvailable ? { claudeModeAvailable: true, ...(deviceTui ? { defaultTui: true } : {}) } : {}),
+        ...(offersSubagent
+          ? {
+              subagentAvailable: true,
+              ...(subagentText !== null ? { subagentText } : {}),
+              ...(subagentMaker !== null ? { subagentMaker } : {}),
+              ...(subagentEfforts !== null ? { subagentEfforts } : {}),
+              ...(subagentRuntimes !== null ? { subagentRuntimes } : {}),
+              ...(deviceSubagent !== null ? { defaultSubagent: deviceSubagent } : {}),
+              ...(deviceSubagentText !== null ? { defaultSubagentText: deviceSubagentText } : {}),
+            }
+          : {}),
         ...(ultrafastAvailable ? { ultrafastAvailable: true } : {}),
         ...(safeModeBlock !== null ? { safeModeBlock } : {}),
         effortDefault: (() => {
@@ -2124,7 +2271,7 @@ export class Choose implements Owner {
         value,
         valueOption: valueOption ?? null,
         account: accountView,
-        draft: { model: m, runtime: on ?? null, effort, profile, ...(nonePicked ? { profiles: [] } : profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), context },
+        draft: { model: m, runtime: on ?? null, effort, profile, ...(nonePicked ? { profiles: [] } : profiles !== null ? { profiles } : {}), fast, ...speedFields({ speed }), ...tuiFields({ tui }), ...subagentFields({ subagent }), context },
         option: panelOption,
         runtimes: offered.length > 1 ? offered : [],
         ...(sidekicks.length > 0 ? { sidekicks, sidekickNow } : {}),
@@ -2259,12 +2406,14 @@ export class Choose implements Owner {
     if (get(params, "open") === true || get(params, "clear") === true) {
       this.#drafts.delete(key);
       this.#otherStations.delete(key);
+      this.#subagentOpen.delete(key);
       this.#hand.delete(key);
       this.#handWas.delete(key);
     } else if (
       get(params, "open") === false ||
       ((get(params, "model") !== undefined || runtimeOnly) && get(params, "profiles") === undefined && get(params, "profile") === undefined)
     ) {
+      if (get(params, "open") === false) this.#subagentOpen.delete(key);
       const cur = this.#drafts.get(key);
       if (get(params, "open") === false && o.kind === "session" && (this.#saving.get(key) ?? 0) === 0 && cur !== undefined && "runtime" in cur && !("model" in cur)) {
         this.#drafts.delete(key);
@@ -2297,6 +2446,8 @@ export class Choose implements Owner {
     }
     if (get(params, "otherStations") === true) this.#otherStations.add(key);
     else if (get(params, "otherStations") === false) this.#otherStations.delete(key);
+    if (get(params, "subagentOpen") === true) this.#subagentOpen.add(key);
+    else if (get(params, "subagentOpen") === false) this.#subagentOpen.delete(key);
     const fields = FIELDS.filter((f) => get(params, f) !== undefined);
     if (fields.length > 0) {
       const draft = this.#drafts.get(key) ?? {};
@@ -2370,6 +2521,10 @@ export class Choose implements Owner {
       this.unsaved(station, oName);
       throw CoreError.invalid(t("core-logic.choose.error.station_claude_tui"));
     }
+    if (subagentModelOf(params.subagent) !== null && v.subagentAvailable !== true) {
+      this.unsaved(station, oName);
+      throw CoreError.invalid(t("core-logic.choose.error.station_subagent_model"));
+    }
     let speedFallback = false;
     if (next.speed === "ultrafast" && v.ultrafastAvailable !== true && typeof params.model === "string" && typeof next.model === "string") {
       const scope = ofAddress(station);
@@ -2403,10 +2558,17 @@ export class Choose implements Owner {
     } else {
       this.#handWas.delete(key);
     }
-    // In an existing session, choosing a runtime (or tweaking options under a held runtime draft before pressing a model)
-    // narrows the list and holds the draft without switching the session yet; the station is only told once a model row
-    // is pressed (or an already-drafted model is explicitly saved with no fields). New chats keep committing right away.
+    // A chat can run Claude's default model. Its mode or subagent alone can change without naming a model or touching its account.
+    const modeOnly = o.kind === "session" && typeof params.tui === "boolean" && set.length === 1 && get(params, "model") === undefined;
+    const subagentOnly =
+      o.kind === "session" &&
+      "subagent" in params &&
+      get(params, "model") === undefined &&
+      set.length === 0 &&
+      get(params, "profile") === undefined &&
+      get(params, "profiles") === undefined;
     const holdingSessionRuntime =
+      !subagentOnly &&
       o.kind === "session" &&
       get(params, "model") === undefined &&
       next.runtime !== v.value.runtime &&
@@ -2417,17 +2579,16 @@ export class Choose implements Owner {
       this.#changed();
       return { done: { saved: false } };
     }
-    // A chat can run Claude's default model. Its mode alone can change without naming a model or touching its account.
-    const modeOnly = o.kind === "session" && typeof params.tui === "boolean" && set.length === 1 && get(params, "model") === undefined;
     const explicitNewMode = o.kind === "new" && v.claudeModeAvailable && this.#drafts.get(key)?.tui !== undefined;
+    const explicitNewSubagent = o.kind === "new" && v.subagentAvailable === true && "subagent" in (this.#drafts.get(key) ?? {});
     const inFlight = (this.#saving.get(key) ?? 0) > 0;
-    if ((!inFlight && v.changed !== true && !explicitNewMode) || (v.option === null && !modeOnly)) {
+    if ((!inFlight && v.changed !== true && !explicitNewMode && !explicitNewSubagent) || (v.option === null && !modeOnly && !subagentOnly)) {
       this.#drafts.delete(key);
       this.#env.store.invalidate(topic);
       return { done: { saved: false, ...(speedFallback ? { notice: t("core-logic.choose.speed.ultrafast_changed") } : {}) } };
     }
     const textOf = (field: string) => (typeof next[field] === "string" ? next[field] : "");
-    if (o.kind === "new" || o.kind === "board" || o.kind === "session" || (o.kind === "connectNew" && o.form === "preset")) this.#keepUsual(ofAddress(station), next);
+    if (!subagentOnly && (o.kind === "new" || o.kind === "board" || o.kind === "session" || (o.kind === "connectNew" && o.form === "preset"))) this.#keepUsual(ofAddress(station), next);
     let saved: Saved;
     switch (o.kind) {
       case "new": {
@@ -2444,6 +2605,7 @@ export class Choose implements Owner {
           fast: next.fast,
           speed: next.speed ?? null,
           ...(explicitNewMode ? { tui: next.tui === true } : {}),
+          ...(explicitNewSubagent ? { subagent: next.subagent ?? null } : {}),
           context: next.context,
         });
         saved = { done: { saved: true } };
@@ -2465,7 +2627,15 @@ export class Choose implements Owner {
         if (v.fastAvailable === true) params.fast = next.fast;
         if (get(overview, "modelSpeeds") === true && next.speed !== undefined) params.speed = next.speed;
         if (arr(v.contexts).length > 0) params.context = next.context;
-        const op = ops.request("session.settings", modeOnly ? { station, key: o.key, tui: next.tui === true } : params);
+        if (v.subagentAvailable === true && !sameSubagentModel(next.subagent, v.value.subagent)) params.subagent = next.subagent ?? null;
+        const op = ops.request(
+          "session.settings",
+          modeOnly
+            ? { station, key: o.key, tui: next.tui === true }
+            : subagentOnly
+              ? { station, key: o.key, subagent: next.subagent ?? null }
+              : params,
+        );
         if (op === null) throw CoreError.invalid("session.settings");
         saved = { op };
         break;

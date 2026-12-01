@@ -498,3 +498,54 @@ test("chat_configure keeps local titles dynamic (null in opened_chats), refreshe
     await far.close();
   }
 });
+
+test("chat_configure sets/clears subagent model, presets apply it, and chat_create(for=me) inherits it across runtimes", async () => {
+  const r = withModels(new Rig({ link: true }));
+  try {
+    const sub = { model: "gpt-5.4", runtime: "codex", effort: "low" };
+    await r.hub.presets.add(
+      null,
+      { name: "Opus + Codex Sub", dirs: [], instructions: "", model: { runtime: "claude", model: "claude-opus-4-6", subagent: sub } },
+      "local",
+    );
+    const [parent] = await newSession(r.hub, web({ model: "claude-opus-4-6", effort: "high" }));
+    await settle();
+
+    // Inspect & set subagent via chat_configure.
+    assert.equal(JSON.parse(await r.call(parent, "chat_configure", {})).subagent, null);
+    const updated = JSON.parse(await r.call(parent, "chat_configure", { chat: "self", subagent: sub }));
+    assert.deepEqual(updated.after.subagent, sub);
+    assert.deepEqual(r.store.getSession(parent)!.subagent, sub);
+
+    // Led child chat without explicit model/runtime inherits parent's cross-runtime subagent.
+    await r.call(parent, "chat_create", { for: "me", key: "sub-auto", text: "run tests" });
+    const childAuto = r.store.openedBy(parent).find((o) => o.key === "sub-auto")!.child;
+    const autoRow = r.store.getSession(childAuto)!;
+    assert.equal(autoRow.runtime, "codex");
+    assert.equal(autoRow.model, "gpt-5.4");
+    assert.equal(autoRow.effort, "low");
+
+    // Explicit incompatible runtime ("claude") skips cross-runtime subagent default.
+    await r.call(parent, "chat_create", { for: "me", key: "sub-explicit-rt", runtime: "claude", text: "stay on claude" });
+    const childExplicit = r.store.openedBy(parent).find((o) => o.key === "sub-explicit-rt")!.child;
+    const explicitRow = r.store.getSession(childExplicit)!;
+    assert.equal(explicitRow.runtime, "claude");
+    assert.notEqual(explicitRow.model, "gpt-5.4");
+
+    // Non-led chat (for: "person") does NOT inherit subagent default.
+    await r.call(parent, "chat_create", { for: "person", key: "for-person", text: "user chat" });
+    const childPerson = r.store.openedBy(parent).find((o) => o.key === "for-person")!.child;
+    assert.equal(r.store.getSession(childPerson)!.runtime, "claude");
+
+    // Clearing subagent via chat_configure sets null; preset re-applies subagent.
+    const cleared = JSON.parse(await r.call(parent, "chat_configure", { chat: "self", subagent: null }));
+    assert.equal(cleared.after.subagent, null);
+    assert.equal(r.store.getSession(parent)!.subagent ?? null, null);
+
+    const presetApplied = JSON.parse(await r.call(parent, "chat_configure", { chat: "self", preset: "Opus + Codex Sub" }));
+    assert.deepEqual(presetApplied.after.subagent, sub);
+    assert.deepEqual(r.store.getSession(parent)!.subagent, sub);
+  } finally {
+    await r.close();
+  }
+});

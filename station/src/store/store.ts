@@ -1,4 +1,5 @@
 import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { subagentJson, type SubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 import { PROGRESS_DEFAULT, type ProgressChoice, progressOf } from "../../../client/core-ts/src/progress-prefs.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 // All durable station state, in one SQLite file (the Rust station's store.rs ported: the same file, schema, SQL and rules, so
@@ -1311,10 +1312,10 @@ export class Store {
     const emailLower = typeof s.createdBy === "string" && s.createdBy.trim() !== "" ? s.createdBy.trim().toLowerCase() : null;
     this.#with((changes) => {
       this.#run(
-        `INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, profile_pinned, profiles, model, effort, subagent, workspace, cwd, runtime_session_id, token, created_at, last_active_at, told_notes, fast, ws, context, speed, tui)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         s.key, s.connect, s.scope ?? "thread", s.title ?? null, s.createdBy ?? null, s.runtime, s.profile, flag(pinned), list !== null ? JSON.stringify(list) : null,
-        s.model ?? null, s.effort ?? null, s.workspace, s.cwd ?? null, s.runtimeSessionId ?? null, s.token, s.createdAt, s.lastActiveAt,
+        s.model ?? null, s.effort ?? null, subagentJson(s.subagent), s.workspace, s.cwd ?? null, s.runtimeSessionId ?? null, s.token, s.createdAt, s.lastActiveAt,
         // A new session begins with today's instructions: no note is news to it.
         s.toldNotes ?? latestNote(), optFlag(s.fast), s.ws ?? null, s.context ?? null, s.speed ?? null, flag(s.tui === true),
       );
@@ -1346,6 +1347,11 @@ export class Store {
   /// A session's model and effort from its next start on (null: the runtime's default).
   setSessionModel(key: string, model: string | null, effort: string | null): void {
     this.#updateSession(key, "UPDATE sessions SET model = ?1, effort = ?2 WHERE key = ?3", model, effort, key);
+  }
+
+  /// A session's default subagent model from its next start on (null: unset).
+  setSessionSubagent(key: string, subagent: SubagentModel | null): void {
+    this.#updateSession(key, "UPDATE sessions SET subagent = ?1 WHERE key = ?2", subagentJson(subagent), key);
   }
 
   setSessionFast(key: string, fast: boolean | null): void {

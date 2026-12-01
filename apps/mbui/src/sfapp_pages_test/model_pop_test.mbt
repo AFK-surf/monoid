@@ -1658,3 +1658,35 @@ test "wide: Runtime chip words_min_w and older-core fallback without usualMost k
   )
 }
 
+///|
+test "wide: subagent chip opens subagent picker, selects cross-runtime model and effort, toggles new-chat default, and resets" {
+  let base = fixture_app("newchat-subagent-model")
+  let t = @ui.Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1280.0, h=800.0, platform=0)
+  t.run_for(squeeze_opening)
+  // Footer exposes the Subagent chip showing Default initially.
+  t.click(Button, label=@sf.t("web-main.model.subagentDefault"))
+  t.run_for(squeeze_opening)
+  // Pick a cross-runtime model (GPT-6 Astra on Codex) inside the subagent sub-panel.
+  t.click(Button, label="GPT-6 Astra")
+  t.run_for(squeeze_opening)
+  assert_eq(text(new_fix.subagent, "model"), "gpt-6-astra")
+  assert_eq(text(new_fix.subagent, "runtime"), "codex")
+  // Select Low effort for the chosen subagent model.
+  t.click(Radio, label=@sf.t("web-main.model.effortLevel.low"))
+  t.run_for(squeeze_opening)
+  assert_eq(text(new_fix.subagent, "effort"), "low")
+  // Save as new-chat default on this device.
+  t.click(Button, label=@sf.t("web-main.model.defaultSubagent"))
+  t.run_for(squeeze_opening)
+  assert_eq(text(new_fix.default_subagent, "model"), "gpt-6-astra")
+  assert_eq(text(new_fix.default_subagent, "effort"), "low")
+  // Clicking again clears the device default while keeping this chat's subagent.
+  t.click(Button, label=@sf.t("web-main.model.defaultSubagent"))
+  t.run_for(squeeze_opening)
+  assert_true(new_fix.default_subagent is None)
+  // Selecting Default clears this chat's subagent.
+  t.click(Button, label=@sf.t("web-main.model.subagentDefault"))
+  t.run_for(squeeze_opening)
+  assert_true(new_fix.subagent is Some(Null))
+}
+

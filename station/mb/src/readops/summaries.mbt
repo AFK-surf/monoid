@@ -31,6 +31,23 @@ fn profiles_of(r : Map[String, Json]) -> Json {
 }
 
 ///|
+/// rows.ts `parseSubagentJson`: configured default subagent model `{ model, runtime?, effort? }`, or none.
+fn subagent_of(raw : Json) -> Json? {
+  guard parsed(raw) is Some(jv) && to_json(jv) is Object(m) else { return None }
+  guard m.get("model") is Some(String(mod)) else { return None }
+  let cm = mod.trim(chars=" \t\r\n").to_owned()
+  if cm == "" || cm.length() > 200 { return None }
+  let out : Map[String, Json] = { "model": Json::string(cm) }
+  for k in ["runtime", "effort"] {
+    if m.get(k) is Some(String(s)) {
+      let c = s.trim(chars=" \t\r\n").to_owned()
+      if c != "" && c.length() <= 40 { out[k] = Json::string(c) }
+    }
+  }
+  Some(Json::object(out))
+}
+
+///|
 /// sessions.ts `sessionJson` of rows.ts `toSession`: the token skipped, `cwd`, `profiles`, `context`, `contextBefore`,
 /// `compactions` left out when none.
 fn summary_session_json(r : Map[String, Json]) -> Map[String, Json] {
@@ -62,6 +79,9 @@ fn summary_session_json(r : Map[String, Json]) -> Map[String, Json] {
   }
   if profiles_of(r) is (Array(_) as p) {
     v["profiles"] = p
+  }
+  if subagent_of(field(r, "subagent")) is Some(sa) {
+    v["subagent"] = sa
   }
   if field(r, "context") is (Number(_, ..) as c) {
     v["context"] = c

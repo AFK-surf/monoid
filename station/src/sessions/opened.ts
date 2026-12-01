@@ -107,7 +107,7 @@ function starterOf(hub: Hub, key: string): string {
 async function makeChat(
   hub: Hub,
   o: { runtime: RuntimeName; model: string | null; effort: string | null; inherited: boolean; title: string | null; createdBy: string; createdBySub?: string | null; ws: string | null; bound?: boolean },
-  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles" | "project">> = {},
+  more: Partial<Pick<NewChat, "preset" | "presetCopy" | "fast" | "speed" | "tui" | "context" | "profile" | "profiles" | "project" | "subagent">> = {},
 ) {
   const usual = o.effort === null && o.bound !== true ? usualEffort(hub, o.createdBy, o.runtime, o.model) : null;
   const options: NewChat = { ...more, runtime: o.runtime, model: o.model, effort: o.effort ?? usual, title: o.title, createdBy: o.createdBy, ...(o.createdBySub !== undefined ? { createdBySub: o.createdBySub } : {}), ws: o.ws };
@@ -147,7 +147,7 @@ function boundHere(hub: Hub, ws: string | null, pm: PresetModel, name: string) {
   if (runtime === undefined || !RUNTIMES.includes(runtime as RuntimeName)) throw new Error(`the preset ${name} runs ${pm.model}, which no account on the station it is opened on runs`);
   return {
     choice: { runtime: runtime as RuntimeName, model: pm.model, effort: pm.effort ?? null, bound: true },
-    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), fast: pm.fast ?? null, context: pm.context ?? null, profile: pm.profile ?? null, profiles: pm.profiles ?? null },
+    more: { ...(pm.tui ? { tui: true } : {}), ...(pm.speed ? { speed: pm.speed } : {}), ...(pm.subagent ? { subagent: pm.subagent } : {}), fast: pm.fast ?? null, context: pm.context ?? null, profile: pm.profile ?? null, profiles: pm.profiles ?? null },
   };
 }
 
@@ -302,9 +302,30 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     throw new Error(`the preset ${preset.name} runs ${preset.model.model} as it says (its runtime, effort, Fast and context too): leave runtime, model, effort, fast, speed and context out, or leave preset out to choose them yourself`);
   }
   const bindsTo = preset === null ? [] : presetStations(preset);
-  // Without a model of its own it runs what its starter uses most where it is opened (chosen there), never its
-  // opener's: the opener's model may be one that station has no profile for.
-  const choice = { runtime: (runtime ?? row.runtime) as RuntimeName, model, effort, inherited: false };
+  // Without a model of its own: a led sub-chat (`for: "me"`) uses the opener's configured default subagent model
+  // (when set and compatible with any explicit runtime), else what its starter uses most where it is opened.
+  const subagentDefault =
+    led && !preset?.model && model === null && row.subagent != null &&
+    (runtime === null ||
+      row.subagent.runtime === runtime ||
+      (row.subagent.runtime === undefined &&
+        candidates(hub.profilesIn(row.ws ?? null), runtime as RuntimeName).some(
+          (c) => c.model !== null && sameModel(c.model, row.subagent!.model),
+        )))
+      ? row.subagent
+      : null;
+  const subagentRuntime = subagentDefault === null
+    ? null
+    : (subagentDefault.runtime ?? runtime ?? candidates(hub.profilesIn(row.ws ?? null), null).find((c) => c.model !== null && sameModel(c.model, subagentDefault.model))?.runtime ?? row.runtime);
+  const effectiveModel = subagentDefault !== null ? subagentDefault.model : model;
+  const effectiveRuntimeGiven = runtime !== null || subagentDefault?.runtime !== undefined;
+  const choice = {
+    runtime: (subagentRuntime ?? runtime ?? row.runtime) as RuntimeName,
+    model: effectiveModel,
+    effort: effort ?? subagentDefault?.effort ?? null,
+    inherited: false,
+    ...(subagentDefault !== null ? { bound: true } : {}),
+  };
   const title = given(args, "title");
   if (title !== null && chars(title) > 120) throw new Error("title is too long (at most 120 characters)");
   const paths: string[] = Array.isArray(args.files) ? args.files.map(jsString) : [];
@@ -351,7 +372,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
       const call = peersOf(hub, key)!;
       let made: Json;
       try {
-        made = await call(there, { method: CREATE, session: key, key: k, ...choice, choose: model === null, runtimeGiven: runtime !== null, createdBy, from: { title: from, link: fromLink }, led });
+        made = await call(there, { method: CREATE, session: key, key: k, ...choice, choose: effectiveModel === null, runtimeGiven: effectiveRuntimeGiven, createdBy, from: { title: from, link: fromLink }, led });
       } catch (error) {
         const why = (error as Error).message;
         // (refused there, as a chat of that key deleted: asking again with it gives the same answer)
@@ -402,7 +423,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   };
   if (there === null) {
     const bound = preset?.model ? boundHere(hub, row.ws ?? null, preset.model, preset.name) : null;
-    const chosen = bound !== null ? bound.choice : model === null ? chosenHere(hub, createdBy, row.ws ?? null, runtime as RuntimeName | null) : choice;
+    const chosen = bound !== null ? bound.choice : effectiveModel === null ? chosenHere(hub, createdBy, row.ws ?? null, runtime as RuntimeName | null) : choice;
     const prefProj = presetProjectPref();
     const more = {
       ...(preset !== null ? { preset: preset.id } : {}),
@@ -455,7 +476,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   }
   const request: Json = {
     method: preset?.model?.tui ? CREATE_PRESET_TUI : preset !== null ? (speed !== null || preset.model?.speed ? CREATE_PRESET_SPEED : CREATE_PRESET) : speed !== null ? CREATE_SPEED : CREATE,
-    session: key, key: k, title, ...choice, choose: model === null, runtimeGiven: runtime !== null, createdBy,
+    session: key, key: k, title, ...choice, choose: effectiveModel === null, runtimeGiven: effectiveRuntimeGiven, createdBy,
     ...(callerSub !== null ? { createdBySub: callerSub } : {}),
     from: { title: from, link: fromLink }, led,
     ...(fast !== null ? { fast } : {}),

@@ -2,6 +2,7 @@
 // or ownership (`for`: "me" | "person"), here or on another station of its workspace. Uses the same lifecycle as the
 // app's POST /sessions/:key (`configure`).
 import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { parseSubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 import { RUNTIME_KINDS, type RuntimeKind } from "../agents/runtime.ts";
 import { Refused } from "../jobs/remote.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
@@ -22,7 +23,7 @@ type Json = any;
 
 export const CONFIGURE = "session.configure";
 
-const MODEL_CHANGE_KEYS = ["runtime", "model", "effort", "speed", "fast", "context", "preset", "repick"] as const;
+const MODEL_CHANGE_KEYS = ["runtime", "model", "effort", "subagent", "speed", "fast", "context", "preset", "repick"] as const;
 const MAX_ANCESTOR_HOPS = 16;
 
 type Ancestor = { station: string; session: string };
@@ -58,6 +59,7 @@ function describeRow(hub: Hub, row: SessionRow) {
     runtime: row.runtime,
     model: row.model,
     effort: row.effort,
+    subagent: row.subagent ?? null,
     speed: row.speed ?? null,
     fast: row.fast,
     context: row.context,
@@ -171,9 +173,9 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
   if (!MODEL_CHANGE_KEYS.some((k) => args[k] !== undefined)) return null;
   const presetName = trimmed(args.preset);
   if (presetName !== null) {
-    for (const k of ["runtime", "model", "effort", "speed", "fast", "context"] as const) {
+    for (const k of ["runtime", "model", "effort", "subagent", "speed", "fast", "context"] as const) {
       if (args[k] !== undefined) {
-        throw new Error("preset cannot be combined with runtime, model, effort, speed, fast or context");
+        throw new Error("preset cannot be combined with runtime, model, effort, subagent, speed, fast or context");
       }
     }
     const all = await hub.presets.list(ws ?? hub.workspaces()[0] ?? null);
@@ -189,6 +191,7 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
       ...(pm.runtime ? { runtime: pm.runtime } : {}),
       model: pm.model,
       effort: pm.effort ?? null,
+      subagent: pm.subagent ?? null,
       fast: pm.fast ?? null,
       speed: pm.speed ?? null,
       context: pm.context ?? null,
@@ -213,6 +216,9 @@ async function parseChange(hub: Hub, ws: string | null, args: Args): Promise<Ses
   }
   if (args.effort !== undefined) {
     change.effort = args.effort === null ? null : trimmed(args.effort);
+  }
+  if (args.subagent !== undefined) {
+    change.subagent = parseSubagentModel(args.subagent, RUNTIME_KINDS);
   }
   if (args.speed !== undefined) {
     if (args.speed === null || trimmed(args.speed) === null) change.speed = null;
@@ -248,6 +254,7 @@ function parsePeerChange(raw: Json): SessionChange | null {
   }
   if ("model" in raw) change.model = raw.model === null ? null : trimmed(raw.model);
   if ("effort" in raw) change.effort = raw.effort === null ? null : trimmed(raw.effort);
+  if ("subagent" in raw) change.subagent = parseSubagentModel(raw.subagent, RUNTIME_KINDS);
   if ("speed" in raw) {
     if (raw.speed === null || trimmed(raw.speed) === null) change.speed = null;
     else {

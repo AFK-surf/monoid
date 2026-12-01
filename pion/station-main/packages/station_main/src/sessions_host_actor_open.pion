@@ -292,6 +292,7 @@ fn handle_actor_node_open(
   }
   let move_on = ctx.cloud.state is Some(_)
   let projects_on = pw_projects_on(ctx, st)
+  let (sa_model, sa_runtime, sa_effort, sa_claude_model) = station_whole::resolve_launch_subagent(sdb.db, actor_key, row.runtime)
   let instr = station_drivers::session_instructions(
     policy.cwd,
     row.cwd,
@@ -304,6 +305,10 @@ fn handle_actor_node_open(
     projects_on,
     eff_person,
     comma_memory=comma_mem_opt,
+    subagent_model=sa_model,
+    subagent_runtime=sa_runtime,
+    subagent_effort=sa_effort,
+    main_runtime=row.runtime,
   )
   if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
     st.core.agents.register_adopted_token(actor_key, row.token)
@@ -333,6 +338,7 @@ fn handle_actor_node_open(
       resume=resume_arg,
       model=effective_model,
       effort=row.effort,
+      subagent_model=sa_claude_model,
     ) {
       Ok(s) => s
       Err(e) => {

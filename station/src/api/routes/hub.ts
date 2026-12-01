@@ -1,4 +1,6 @@
 import { modelSpeed } from "../../../../client/core-ts/src/model-speed.ts";
+import { parseSubagentModel } from "../../../../client/core-ts/src/subagent-model.ts";
+import { RUNTIME_KINDS } from "../../agents/runtime.ts";
 // What the pages ask of the hub, the jobs and the files (admin/mod.rs `route`): new chats and sessions,
 // uploads, messages, adding a session to a chat, archiving, deleting, stopping, evicting, warming, a session's settings,
 // clearing a chat's ended jobs, stopping a job. What is only written to the store is routes/marks.ts's; the reads are
@@ -508,6 +510,7 @@ export const routes = (tools: Tools): Route[] => {
                 profiles,
                 model: given("model"),
                 effort: given("effort"),
+                ...("subagent" in i ? { subagent: parseSubagentModel(i.subagent, RUNTIME_KINDS) } : {}),
                 fast: typeof i.fast === "boolean" ? i.fast : null,
                 tui: i.tui === true,
                 speed: speedAsked(i.speed),
@@ -768,6 +771,7 @@ export const routes = (tools: Tools): Route[] => {
               }
               // The most context it runs with: null gives it the model's whole window.
               if ("context" in i) change.context = await as(400, () => contextAsked(i.context, r.lang));
+              if ("subagent" in i) change.subagent = await as(400, () => parseSubagentModel(i.subagent, RUNTIME_KINDS));
               await as(400, () => configure(a.hub, key, change, r.lang));
               // With the profile it runs on now (picked again: the one picked).
               return ok({ ok: true, profile: a.hub.store.getSession(key)?.profile ?? null });

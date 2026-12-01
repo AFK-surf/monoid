@@ -1,4 +1,5 @@
 import { modelSpeed, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { sameSubagentModel, type SubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 // Sessions and chats as people make, change, archive and delete them (the Rust station's hub.rs: new_session, open_chat,
 // add_to_thread, say, bind_single, configure, archive, archive_chat, auto_archive, delete_session,
 // continue_machine_session). Archiving here is the record (archived, hidden) and what goes with it (the process ends,
@@ -53,6 +54,7 @@ export type NewChat = {
   profiles?: string[] | null;
   model?: string | null;
   effort?: string | null;
+  subagent?: SubagentModel | null;
   fast?: boolean | null;
   speed?: ModelSpeed | null;
   tui?: boolean;
@@ -363,6 +365,7 @@ async function sessionMade(hub: Hub, key: string, client: string | null, options
     profiles: wantedProfiles,
     model: model ?? profile.model ?? null,
     effort,
+    subagent: options.subagent !== undefined ? options.subagent : (bound?.model?.subagent ?? null),
     fast: FAST_RUNTIMES.includes(runtime) ? (options.speed ? options.speed !== "standard" : options.fast ?? null) : null,
     tui: runtime === "claude" && options.tui === true,
     speed: options.speed ?? null,
@@ -438,9 +441,11 @@ export async function configure(hub: Hub, key: string, change: SessionChange, la
   const modeChanged = tui !== (row.tui ?? false);
   if (modeChanged) hub.store.setSessionTui(key, tui);
   if (movedRuntime && speed !== null) hub.store.setSessionSpeed(key, speed);
-  // Another most context is what its process starts with (Claude Code's settings, a Codex thread's config): only a new
-  // one takes it.
-  await hub.changed(key, movedRuntime || recapped || modeChanged);
+  const subagentChanged = change.subagent !== undefined && !sameSubagentModel(change.subagent, row.subagent ?? null);
+  if (change.subagent !== undefined) hub.store.setSessionSubagent(key, change.subagent);
+  // Another most context, mode, or subagent model is what its process starts with (Claude Code's settings/env,
+  // session instructions): only a new process takes it.
+  await hub.changed(key, movedRuntime || recapped || modeChanged || subagentChanged);
   // Another runtime, model, effort or speed: said in its chat, before and after.
   const now = hub.store.getSession(key);
   if (now) {

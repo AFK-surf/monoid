@@ -496,7 +496,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     // continued from a terminal is given still.fail's instructions as a new session is (no cache of its own to keep).
     const wasCleared = row.runtimeSessionId === null && (store.runtimeSessions?.(key).length ?? 0) > 0;
     const cm = deps.commaMemory?.(key) ?? null;
-    if (wasCleared && row.cwd) base.instructions = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm);
+    if (wasCleared && row.cwd) base.instructions = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm, row.subagent ?? null, row.runtime ?? "");
     // A runtime started where the station may not read exits at once with nothing to say why (macOS privacy protection
     // on a session continued in ~/Documents): told as it is instead. A directory someone named (one continued from a
     // terminal) is looked at as ops/places.ts does, never on this thread in a folder macOS protects (still.fail Helper
@@ -591,7 +591,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const person = () => (personAsked ??= row ? personOf(row, deps) : Promise.resolve(""));
   const cm = deps.commaMemory?.(key) ?? null;
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, await person(), cm)) : null;
+  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, await person(), cm, row.subagent ?? null, row.runtime ?? "")) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -609,7 +609,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
-        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm) + (preset ? presetInstructions(preset) : ""));
+        await writeFile(full, sessionInstructions(row.workspace, row.cwd ?? null, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, projectsOn, await person(), cm, row.subagent ?? null, row.runtime ?? "") + (preset ? presetInstructions(preset) : ""));
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
@@ -809,6 +809,11 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
   // The model as this profile spells it (openai/gpt-6-astra on a router for gpt-6-astra).
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
+  const subagent = row.subagent ?? null;
+  const subagentModelSpelling =
+    subagent !== null && (!subagent.runtime || subagent.runtime === row.runtime)
+      ? (profile.spelling?.(subagent.model) ?? subagent.model)
+      : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
   const preset = row.cwd ? null : await presetCopyOf(row.workspace);
@@ -819,11 +824,13 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
     cwd: row.cwd ?? row.workspace,
     model,
     effort: row.effort ?? undefined,
+    ...(subagent !== null ? { subagent } : {}),
+    ...(subagentModelSpelling !== undefined ? { subagentModelSpelling } : {}),
     ...(typeof row.context === "number" ? { context: row.context } : {}),
     ...(row.tui ? { tui: true } : {}),
     ...(typeof row.fast === "boolean" ? { fast: row.fast } : {}),
     // A session continued from a terminal keeps the system prompt it began with (its cache holds).
-    instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm) + (preset ? presetInstructions(preset) : ""),
+    instructions: row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? false, person, cm, subagent, row.runtime ?? "") + (preset ? presetInstructions(preset) : ""),
     ...(skills !== undefined ? { skills } : {}),
     ...(row.cwd || basename(row.workspace) !== "workspace" ? {} : { tmpDir: sessionTmpDir(row.workspace) }),
     mcpToken: row.token,

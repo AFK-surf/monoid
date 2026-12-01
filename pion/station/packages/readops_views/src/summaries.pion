@@ -13,30 +13,19 @@ pub let TURN_COUNT_PENDING : String = "turn count pending: "
 
 /// rows.ts `parseProfiles`: the profiles it may run on, its pinned one alone, or none.
 fn profiles_of(r : Map[String, base_codec::Json]) -> base_codec::Json {
-  match readops_core::field(r, "profiles") {
-    base_codec::Json::Str(raw) => {
-      if raw != "" {
-        match js_json::parse(raw) {
-          Ok(js_json::JValue::Arr(xs)) => {
-            let list : Array[base_codec::Json] = []
-            for i in 0..<xs.length() {
-              match xs[i] {
-                js_json::JValue::Str(s) => {
-                  let clean = js_json::sanitize_str(s)
-                  if clean != "" {
-                    list.push(base_codec::json_str(clean))
-                  }
-                }
-                _ => ()
-              }
-            }
-            if list.length() > 0 {
-              return base_codec::json_arr(list)
-            }
+  match readops_core::parsed(readops_core::field(r, "profiles")) {
+    Some(js_json::JValue::Arr(xs)) => {
+      let list : Array[base_codec::Json] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          js_json::JValue::Str(s) => {
+            let clean = js_json::sanitize_str(s)
+            if clean != "" { list.push(base_codec::json_str(clean)) }
           }
           _ => ()
         }
       }
+      if list.length() > 0 { return base_codec::json_arr(list) }
     }
     _ => ()
   }
@@ -57,11 +46,7 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
       _ => base_codec::json_bool(true)
     }
   }
-  let scope_str = if readops_chats::mb_json_eq(readops_core::field(r, "scope"), base_codec::json_str("all")) {
-    "all"
-  } else {
-    "thread"
-  }
+  let scope_str = if readops_chats::mb_json_eq(readops_core::field(r, "scope"), base_codec::json_str("all")) { "all" } else { "thread" }
   let v : Array[(String, base_codec::Json)] = [
     ("key", readops_core::field(r, "key")),
     ("connect", readops_core::field(r, "connect")),
@@ -70,12 +55,7 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
     ("createdBy", readops_core::field(r, "created_by")),
     ("runtime", readops_core::field(r, "runtime")),
     ("profile", readops_core::field(r, "profile")),
-    (
-      "profilePinned",
-      base_codec::json_bool(
-        readops_chats::mb_json_eq(readops_core::field(r, "profile_pinned"), base_codec::json_num(1.0)),
-      ),
-    ),
+    ("profilePinned", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "profile_pinned"), base_codec::json_num(1.0)))),
     ("model", readops_core::field(r, "model")),
     ("effort", readops_core::field(r, "effort")),
     ("fast", flag("fast")),
@@ -86,43 +66,29 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
   if readops_chats::mb_json_eq(readops_core::field(r, "tui"), base_codec::json_num(1.0)) {
     v.push(("tui", base_codec::json_bool(true)))
   }
-  let speed_v = readops_core::field(r, "speed")
-  match speed_v {
-    base_codec::Json::Str(_) => v.push(("speed", speed_v))
+  match readops_core::field(r, "speed") {
+    base_codec::Json::Str(s) => v.push(("speed", base_codec::json_str(s)))
     _ => ()
   }
-  let cwd_v = readops_core::field(r, "cwd")
-  match cwd_v {
+  match readops_core::field(r, "cwd") {
     base_codec::Json::Null => ()
-    _ => v.push(("cwd", cwd_v))
+    cwd_v => v.push(("cwd", cwd_v))
   }
   let profs_v = profiles_of(r)
-  match profs_v {
-    base_codec::Json::Arr(_) => v.push(("profiles", profs_v))
-    _ => ()
+  if profs_v is base_codec::Json::Arr(_) { v.push(("profiles", profs_v)) }
+  match readops_core::subagent_of(readops_core::field(r, "subagent")) {
+    Some(sa) => v.push(("subagent", sa))
+    None => ()
   }
   let ctx_v = readops_core::field(r, "context")
-  match ctx_v {
-    base_codec::Json::Num(_, _) => v.push(("context", ctx_v))
-    _ => ()
-  }
+  if ctx_v is base_codec::Json::Num(_, _) { v.push(("context", ctx_v)) }
   let ctx_b_v = readops_core::field(r, "context_before")
-  match ctx_b_v {
-    base_codec::Json::Num(_, _) => v.push(("contextBefore", ctx_b_v))
+  if ctx_b_v is base_codec::Json::Num(_, _) { v.push(("contextBefore", ctx_b_v)) }
+  match readops_core::field(r, "compactions") {
+    base_codec::Json::Num(n, raw) => if n > 0.0 { v.push(("compactions", base_codec::Json::Num(n, raw))) }
     _ => ()
   }
-  let comp_v = readops_core::field(r, "compactions")
-  match comp_v {
-    base_codec::Json::Num(n, _) => {
-      if n > 0.0 {
-        v.push(("compactions", comp_v))
-      }
-    }
-    _ => ()
-  }
-  v.push(
-    ("running", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "running"), base_codec::json_num(1.0)))),
-  )
+  v.push(("running", base_codec::json_bool(readops_chats::mb_json_eq(readops_core::field(r, "running"), base_codec::json_num(1.0)))))
   v.push(("createdAt", readops_core::field(r, "created_at")))
   v.push(("lastActiveAt", readops_core::field(r, "last_active_at")))
   v.push(("archivedAt", readops_core::field(r, "archived_at")))

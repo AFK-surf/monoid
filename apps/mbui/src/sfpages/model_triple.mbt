@@ -36,9 +36,11 @@ let triple : Triple = { open: "", shown: 0, accounts_asked: false, borrow_asking
 priv struct TriplePanel {
   mut serial : Int
   field : @ui.Field
+  subagent_field : @ui.Field
   kind : @signals.Signal[String]
   all : @signals.Signal[Bool]
   sidekick : @signals.Signal[Bool]
+  subagent : @signals.Signal[Bool]
   mut pick : Json?
   /// the level the model picked was last brought into view in (its first, all of them, a kind's; none yet), for each
   /// of a sheet's steps ("" its first, and all of one beside what opened it): once as each is come to, not each frame,
@@ -305,9 +307,11 @@ pub fn open_triple_panel(
   let contents : TriplePanel = {
     serial: 0,
     field: @ui.Field::new(),
+    subagent_field: @ui.Field::new(),
     kind: @signals.signal(triple_no_kind),
     all: @signals.signal(false),
     sidekick: @signals.signal(false),
+    subagent: @signals.signal(false),
     pick: None,
     shown: {},
     asks,
@@ -335,6 +339,8 @@ pub fn open_triple_panel(
       let cur = @signals.untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
       if triple_selected_accounts(field(cur, "draft")) is Some([]) {
         pick_draft(src, station, of, { "open": Json::boolean(false) })
+      } else if contents.subagent.untracked() {
+        pick_draft(src, station, of, { "subagentOpen": Json::boolean(false) })
       }
       gone()
     },
@@ -610,6 +616,10 @@ pub fn model_triple_node(
               @sf.words_node(mark, fn() { speed }, fn() { words_look }) |> ignore
             }
           })
+        })
+        part(r, triple_drop_subagent, fn() { offers() && text(v(), "subagentText") != "" }, fn(x) {
+          dot(x)
+          @sf.words_node(x, fn() { @sf.t("web-main.model.subagent") + " " + text(v(), "subagentText") }, fn() { words_look }) |> ignore
         })
         // (who runs it: its mark where it has one, then its name, then its allowance's chips: model_triple's)
         let profile = fn() { field(account(), "profile") }
@@ -1068,6 +1078,7 @@ fn triple_body_node(
       let foot_chips = 1 +
         (if !flag(vv, "runtimeFixed") && items(vv, "runtimes").length() > 1 { 1 } else { 0 }) +
         (if !items(vv, "sidekicks").is_empty() { 1 } else { 0 }) +
+        (if flag(vv, "subagentAvailable") { 1 } else { 0 }) +
         (if flag(vv, "fastAvailable") { 1 } else { 0 }) +
         (if !items(vv, "contexts").is_empty() { 1 } else { 0 })
       let foot_two_lines = (foot_chips >= 2 && ww < 364.0) || (foot_chips >= 3 && ww < 464.0) || foot_chips >= 4
@@ -1729,11 +1740,15 @@ fn triple_body_node(
     }
     w.ceil()
   }
-  let side_mode = fn() {
+  let sub_view = fn() {
     if sheet {
-      at == "sidekick"
+      if at == "sidekick" || at == "subagent" { at } else { "" }
+    } else if contents.subagent.get() {
+      "subagent"
+    } else if contents.sidekick.get() {
+      "sidekick"
     } else {
-      contents.sidekick.get()
+      ""
     }
   }
   b.box(fn(all_of) {
@@ -1748,16 +1763,20 @@ fn triple_body_node(
       all_of.keeps_width(
         fn() {
           let th = @ui.tree_theme()
-          ((all(), kind(), words(), side_mode(), names_w(), param_w()), (all_of.words_redone(), th.text_size(Body)))
+          ((all(), kind(), words(), sub_view(), names_w(), param_w()), (all_of.words_redone(), th.text_size(Body)))
         },
         most=room_w,
       )
       |> ignore
     }
-    all_of.pick(at_once=true, side_mode, fn(body, sidekick) {
+    all_of.pick(at_once=true, sub_view, fn(body, mode) {
       body.shrink(Is(1.0)).min_height(Is(Some(0.0))) |> ignore
-      if sidekick {
+      if mode == "sidekick" {
         triple_sidekick_node(body, src, station, of, contents, v, sheet, beside_w, level_h)
+        return
+      }
+      if mode == "subagent" {
+        triple_subagent_node(body, src, station, of, contents, v, sheet, beside_w, list_most, level_h)
         return
       }
       if sheet {
@@ -2124,6 +2143,14 @@ fn triple_foot_node(
     o.box(fn(row) {
       @sf.style_node(row, fn() { if sheet || flag(v(), "claudeModeAvailable") { triple_mode_room } else { triple_who_room } }, in_row=true)
       row.wraps(Is(Some(@ui.Space::px(S2)))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      if !sheet {
+        row.max_width(By(fn() {
+          let room = dmax(0.0, @sf.over_room(o).0 - 2.0 * @sf.panel_pad - 16.0)
+          let cap = if contents.all.get() && contents.field.text().trim(chars=" ").is_empty() { triple_panel_w_many } else { triple_panel_w }
+          Some(dmin(room, cap - 2.0 * @sf.panel_pad))
+        }))
+        |> ignore
+      }
       // who runs it, at the foot's start (the web's panel's foot, the phone's sheet's)
       let revert_none = fn() {
         let cur = @signals.untracked(fn() { src.topic("pick", pick_params(station, of)).get().value })
@@ -2243,7 +2270,48 @@ fn triple_foot_node(
                 )
               }
             } else {
+              if contents.subagent.untracked() {
+                contents.subagent.set(false)
+                pick_draft(src, station, of, { "subagentOpen": Json::boolean(false) })
+              }
               contents.sidekick.set(!contents.sidekick.untracked())
+            }
+          },
+        )
+        |> ignore
+      })
+      // default subagent model for delegated child chats and same-runtime subagents (single chat, new chat + device default, preset)
+      row.show(fn() { flag(v(), "subagentAvailable") }, fn(x) {
+        let head = @sf.t("web-main.model.subagent")
+        triple_chip_node(
+          x,
+          head,
+          fn() {
+            match text(v(), "subagentText") {
+              "" => @sf.t("web-main.model.subagentDefault")
+              s => s
+            }
+          },
+          maker=fn() { text(field(v(), "subagentMaker"), "id") },
+          mark=fn() { text(field(field(v(), "draft"), "subagent"), "runtime") },
+          fn(_) {
+            if sheet {
+              if at == "subagent" {
+                pick_draft(src, station, of, { "subagentOpen": Json::boolean(false) })
+                @sf.panel_back() |> ignore
+              } else {
+                pick_draft(src, station, of, { "subagentOpen": Json::boolean(true) })
+                @sf.panel_go_nodes(
+                  head,
+                  fn(s, close) { triple_panel_node(s, src, station, of, contents, saved, close, at="subagent") },
+                  foot=fn(ff, close) { triple_foot_node(ff, src, station, of, contents, close, saved~, at="subagent") },
+                )
+              }
+            } else {
+              let next = !contents.subagent.untracked()
+              contents.sidekick.set(false)
+              contents.subagent.set(next)
+              pick_draft(src, station, of, { "subagentOpen": Json::boolean(next) })
             }
           },
         )
@@ -2577,6 +2645,389 @@ fn triple_sidekick_node(
     |> ignore
   })
   |> ignore
+}
+
+///|
+fn triple_split_csv(s : String) -> Array[String] {
+  let out : Array[String] = []
+  if s == "" {
+    return out
+  }
+  for part in s.split(",") {
+    let item = part.to_owned()
+    if item != "" {
+      out.push(item)
+    }
+  }
+  out
+}
+
+///|
+fn triple_subagent_same(a : Json?, b : Json?) -> Bool {
+  let am = text(a, "model")
+  let bm = text(b, "model")
+  if am == "" && bm == "" {
+    return true
+  }
+  am == bm && text(a, "runtime") == text(b, "runtime") && text(a, "effort") == text(b, "effort")
+}
+
+///|
+/// Default subagent model picker, a level of the panel's of its own in node `parent` (from the foot's 子模型: beside
+/// what opened it in the panel's place with a row back over it; in a sheet a step): chooses a runnable model (any
+/// runtime on the station, or Default), its runtime when multi-runtime, its effort when supported, and optionally
+/// persists the choice as this device's new-chat default (`pick.defaultSubagent`).
+fn triple_subagent_node(
+  parent : @view.View,
+  src : Source,
+  station : String,
+  of : String,
+  contents : TriplePanel,
+  v : () -> Json?,
+  sheet : Bool,
+  beside_w : () -> Double,
+  list_most : () -> Double,
+  level_h : () -> Bool,
+) -> Unit {
+  let h_subagent = @sf.t("web-main.model.subagent")
+  let h_runtime = @sf.t("web-main.model.runtime")
+  let h_effort = @sf.t("web-main.model.effort")
+  let cur_sub = fn() { field(field(v(), "draft"), "subagent") }
+  let cur_model = fn() { text(cur_sub(), "model") }
+  let cur_rt = fn() { text(cur_sub(), "runtime") }
+  let cur_effort = fn() { text(cur_sub(), "effort") }
+  let def_sub = fn() { field(v(), "defaultSubagent") }
+  let runnable = fn() {
+    items(v(), "options").filter(fn(o) { text(Some(o), "availability") != "borrowable" })
+  }
+  let sub_words = fn() { contents.subagent_field.text().trim(chars=" ").to_owned().to_lower() }
+  let listed = fn() {
+    let w = sub_words()
+    let all = runnable()
+    if w == "" {
+      return all
+    }
+    let tokens : Array[String] = []
+    for part in w.split(" ") {
+      let tk = part.to_owned()
+      if tk != "" {
+        tokens.push(tk)
+      }
+    }
+    all.filter(fn(o) {
+      let oo = Some(o)
+      let rts_text = items(oo, "runtimes")
+        .filter_map(fn(r) { if r is String(rt) { Some(@settings.runtime_label(rt) + " " + @settings.runtime_short(rt) + " " + rt) } else { None } })
+        .join(" ")
+      let hay = (text(oo, "name") + " " + text(oo, "model") + " " + text(oo, "family") + " " + text(field(oo, "maker"), "name") + " " + rts_text).to_lower()
+      tokens.iter().all(fn(tk) { hay.contains(tk) })
+    })
+  }
+  let save_sub = fn(m : String, rt : String, eff : String) {
+    if m == "" {
+      pick_save(src, station, of, { "subagent": Json::null() })
+    } else {
+      let obj : Map[String, Json] = { "model": Json::string(m) }
+      if rt != "" {
+        obj["runtime"] = Json::string(rt)
+      }
+      if eff != "" {
+        obj["effort"] = Json::string(eff)
+      }
+      pick_save(src, station, of, { "subagent": Json::object(obj) })
+    }
+  }
+  let save_default_sub = fn(sub : Json) {
+    (src.call)("pick.defaultSubagent", { "subagent": sub }, fn(res) {
+      if res is Err(e) {
+        toast_later(@sf.t("web-main.pick.failed", args=[("error", error_words(e))]))
+      }
+    })
+  }
+  let sub_runtimes = fn() -> Array[(String, String)] {
+    triple_split_csv(text(v(), "subagentRuntimes")).map(fn(rt) { (rt, @settings.runtime_label(rt)) })
+  }
+  let sub_efforts = fn() -> Array[(String, String)] {
+    let raw = triple_split_csv(text(v(), "subagentEfforts"))
+    if raw.is_empty() {
+      []
+    } else {
+      let out : Array[(String, String)] = [("", @sf.t("web-main.model.defaultEffort"))]
+      for e in raw {
+        out.push((e, effort_text(e)))
+      }
+      out
+    }
+  }
+  let has_params = fn() { sub_runtimes().length() > 1 || !sub_efforts().is_empty() }
+  let active_rt = fn() {
+    let rt = cur_rt()
+    if rt != "" {
+      rt
+    } else {
+      sub_runtimes().get(0).map(fn(x) { x.0 }).unwrap_or("")
+    }
+  }
+  let close_sub = fn() {
+    pick_draft(src, station, of, { "subagentOpen": Json::boolean(false) })
+    if sheet {
+      @sf.panel_back() |> ignore
+    } else {
+      contents.subagent.set(false)
+    }
+  }
+  let default_toggle_node = fn(parent : @view.View) {
+    if of == "connect-new:preset" {
+      return
+    }
+    parent.box(fn(ft) {
+      @sf.style_node(ft, fn() { triple_rows })
+      ft.box(fn(d) {
+        @sf.style_node(d, fn() { triple_to_all_rule })
+        d.box(fn(l) { @sf.style_node(l, fn() { triple_panel_rule_h }) }) |> ignore
+      })
+      |> ignore
+      ft.pick(at_once=true, fn() { (cur_model() != "", text(v(), "defaultSubagentText") != "") }, fn(x, st) {
+        match st {
+          (true, _) => {
+            let is_def = fn() { triple_subagent_same(cur_sub(), def_sub()) }
+            triple_option_node(
+              x,
+              fn() { @sf.t("web-main.model.defaultSubagent") },
+              is_def,
+              fn(row) {
+                @sf.words_node(row, fn() { @sf.t("web-main.model.defaultSubagent") }, fn() { if is_def() { triple_row_picked } else { triple_row_name } })
+                .shrink(Is(1.0))
+                .min_width(Is(Some(0.0)))
+                |> ignore
+              },
+              keep_check=true,
+              press=fn() {
+                if @signals.untracked(is_def) {
+                  save_default_sub(Json::null())
+                } else {
+                  match @signals.untracked(cur_sub) {
+                    Some(Object(_) as sub) => save_default_sub(sub)
+                    _ => ()
+                  }
+                }
+              },
+            )
+            |> ignore
+          }
+          (false, true) => {
+            x.box(fn(hint) {
+              @sf.style_node(hint, fn() { triple_empty })
+              @sf.words_node(hint, fn() { @sf.t("web-main.model.defaultSubagentOn", args=[("name", text(v(), "defaultSubagentText"))]) }, fn() { triple_muted_lines }) |> ignore
+            })
+            |> ignore
+            triple_option_node(
+              x,
+              fn() { @sf.t("web-main.model.clearDefaultSubagent") },
+              fn() { false },
+              fn(row) {
+                @sf.words_node(row, fn() { @sf.t("web-main.model.clearDefaultSubagent") }, fn() { triple_row_name })
+                .shrink(Is(1.0))
+                .min_width(Is(Some(0.0)))
+                |> ignore
+              },
+              checks=false,
+              press=fn() { save_default_sub(Json::null()) },
+            )
+            |> ignore
+          }
+          (false, false) =>
+            x.box(fn(hint) {
+              @sf.style_node(hint, fn() { triple_empty })
+              @sf.words_node(hint, fn() { @sf.t("web-main.model.subagentHint") }, fn() { triple_muted_lines }) |> ignore
+            })
+            |> ignore
+        }
+      })
+    })
+    |> ignore
+  }
+  let models_list_node = fn(mc : @view.View) {
+    if !sheet {
+      triple_option_node(
+        mc,
+        fn() { h_subagent },
+        fn() { false },
+        fn(row) {
+          @sf.icon_node(row, "chevron-left", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
+          @sf.words_node(row, fn() { h_subagent }, fn() { triple_picked }) |> ignore
+        },
+        checks=false,
+        press=close_sub,
+      )
+      |> ignore
+    }
+    mc.show(fn() { runnable().length() > 8 }, fn(sb) {
+      @sf.style_node(sb, fn() { triple_search })
+      @sf.panel_search_input_node(
+        sb,
+        contents.subagent_field,
+        fn() { @sf.t("web-main.model.search") },
+      )
+      |> ignore
+    })
+    mc.box(fn(room) {
+      @sf.style_node(room, fn() { triple_room })
+      room.height(By(fn() { if level_h() { Some(triple_list_h) } else { None } })) |> ignore
+      let most = fn() {
+        let base = list_most()
+        if sheet { dmax(140.0, base - 96.0) } else { dmax(160.0, base - 76.0) }
+      }
+      @sf.capped_node(room, most, bleed=false, fn(rows) {
+        @sf.style_node(rows, fn() { triple_subagent_rows })
+        // Default option (clears configured subagent to follow system default)
+        rows.show(fn() { sub_words() == "" }, fn(def_box) {
+          let is_default = fn() { cur_model() == "" }
+          triple_option_node(
+            def_box,
+            fn() { @sf.t("web-main.model.subagentDefault") },
+            is_default,
+            fn(row) {
+              row.box(fn(m) { @sf.style_node(m, fn() { triple_kind_mark }, in_row=true) }) |> ignore
+              @sf.words_node(row, fn() { @sf.t("web-main.model.subagentDefault") }, fn() { if is_default() { triple_row_picked } else { triple_row_name } })
+              .shrink(Is(1.0))
+              .min_width(Is(Some(0.0)))
+              |> ignore
+              @sf.words_node(row, fn() { @sf.t("web-main.model.subagentAutoNote") }, fn() { triple_note }) |> ignore
+            },
+            keep_check=true,
+            press=fn() { save_sub("", "", "") },
+          )
+          |> ignore
+        })
+        let by_id = rows.keyed_by(listed, fn(o) { text(Some(o), "model") })
+        rows.each(fn() { listed().map(fn(o) { text(Some(o), "model") }) }, fn(id) { id }, fn(r, id) {
+          let id = id.untracked()
+          let opt = fn() { by_id.get(id) }
+          let on = fn() { cur_model() == id }
+          let primary_rt = fn() {
+            match items(opt(), "runtimes").get(0) {
+              Some(String(rt)) => rt
+              _ => ""
+            }
+          }
+          let rts_badge = fn() {
+            items(opt(), "runtimes")
+              .filter_map(fn(x) { if x is String(rt) { Some(@settings.runtime_short(rt)) } else { None } })
+              .join(" · ")
+          }
+          triple_option_node(
+            r,
+            fn() { text(opt(), "name") },
+            on,
+            fn(row) {
+              let mk = text(field(opt(), "maker"), "id")
+              let rt = primary_rt()
+              if mk != "" || rt != "" {
+                @sf.maker_mark_node(row, mk, rt, 14.0) |> ignore
+              } else {
+                row.box(fn(m) { @sf.style_node(m, fn() { triple_kind_mark }, in_row=true) }) |> ignore
+              }
+              @sf.words_node(row, fn() { text(opt(), "name") }, fn() { if on() { triple_row_picked } else { triple_row_name } })
+              .shrink(Is(1.0))
+              .min_width(Is(Some(0.0)))
+              |> ignore
+              row.show(fn() { rts_badge() != "" }, fn(rb) {
+                @sf.words_node(rb, rts_badge, fn() { triple_note }) |> ignore
+              })
+            },
+            keep_check=true,
+            press=fn() {
+              let o = @signals.untracked(opt)
+              let rts = items(o, "runtimes").filter_map(fn(x) { if x is String(rt) { Some(rt) } else { None } })
+              let prev_rt = @signals.untracked(cur_rt)
+              let chosen_rt = if prev_rt != "" && rts.contains(prev_rt) {
+                prev_rt
+              } else {
+                rts.get(0).unwrap_or("")
+              }
+              save_sub(id, chosen_rt, "")
+            },
+          )
+          |> ignore
+        })
+        rows.show(fn() { listed().is_empty() }, fn(e) {
+          @sf.style_node(e, fn() { triple_empty })
+          @sf.words_node(e, fn() { @sf.t("web-main.model.noMatch") }, fn() { triple_muted_lines }) |> ignore
+        })
+      })
+      .shrink(Is(1.0))
+      .min_height(Is(Some(0.0)))
+      |> ignore
+    })
+    |> ignore
+    if !sheet {
+      default_toggle_node(mc)
+    }
+  }
+  let params_column_node = fn(col : @view.View) {
+    col.show(fn() { sub_runtimes().length() > 1 }, fn(rb) {
+      if sheet {
+        triple_column_head_node(rb, h_runtime)
+      } else {
+        @sf.panel_head_node(rb, fn() { h_runtime }) |> ignore
+      }
+      triple_choices_node(rb, h_runtime, sub_runtimes, active_rt, fn(rt) {
+        let m = @signals.untracked(cur_model)
+        if m != "" {
+          save_sub(m, rt, @signals.untracked(cur_effort))
+        }
+      }, gap=@ui.Space::S0_5.px())
+    })
+    col.show(fn() { !sub_efforts().is_empty() }, fn(eb) {
+      if sheet {
+        triple_column_head_node(eb, h_effort)
+      } else {
+        @sf.panel_head_node(eb, fn() { h_effort }) |> ignore
+      }
+      triple_choices_node(eb, h_effort, sub_efforts, cur_effort, fn(eff) {
+        let m = @signals.untracked(cur_model)
+        if m != "" {
+          save_sub(m, @signals.untracked(cur_rt), eff)
+        }
+      }, gap=@ui.Space::S0_5.px())
+    })
+  }
+  if sheet {
+    parent.box(fn(wrap) {
+      @sf.style_node(wrap, fn() { triple_rows })
+      models_list_node(wrap)
+      wrap.show(has_params, fn(pc) {
+        @sf.style_node(pc, fn() { triple_rows })
+        params_column_node(pc)
+      })
+      default_toggle_node(wrap)
+    })
+    |> ignore
+  } else {
+    parent.box(fn(side) {
+      @sf.style_node(side, fn() { triple_side_by_side.then(@ui.style(max_w=Fixed(beside_w()))) })
+      side.box(fn(mc) {
+        @sf.style_node(mc, fn() { triple_models_column }, in_row=true)
+        models_list_node(mc)
+      })
+      |> ignore
+      side.show(has_params, fn(col) {
+        @sf.style_node(col, fn() { triple_effort_column }, in_row=true)
+        col.box(fn(rule) {
+          @sf.style_node(rule, fn() { triple_rule_v })
+          rule
+          .over(Is(true))
+          .width(Is(Some(triple_rule_thick)))
+          .margin(Is((-triple_between_rule, -@sf.panel_pad, 0.0, -@sf.panel_pad)))
+          |> ignore
+        })
+        |> ignore
+        params_column_node(col)
+      })
+    })
+    |> ignore
+  }
 }
 
 ///|
@@ -2976,10 +3427,11 @@ fn triple_choices_node(
   icon_of? : (String) -> String = fn(_) { "" },
   tip_of? : (String) -> String = fn(_) { "" },
   tips? : @sf.TipLayer,
+  gap? : Double = @ui.Space::SPx.px(),
 ) -> Unit {
   // (@sf.radio_rows_node's: one radio group named by its column's head, one stop of Tab's, ↑ ↓ picking along it; its
   // rows the column's hair apart, triple_effort_column's)
-  @sf.radio_rows_node(parent, fn() { label }, choices, now, pick, gap=@ui.Space::SPx.px(), fn(b, words, row) {
+  @sf.radio_rows_node(parent, fn() { label }, choices, now, pick, gap~, fn(b, words, row) {
     @sf.style_node(b, fn() { triple_option_look(row.picked() || row.lit()) })
     b.min_width(Is(Some(0.0))) |> ignore
     let w0 = @signals.untracked(words)
@@ -3308,8 +3760,11 @@ let triple_part : @ui.Style = @ui.css("row gap=S1_5 align=ACenter")
 let triple_alone : @ui.Style = @ui.css("row align=ACenter")
 
 ///|
-/// The order the control's line leaves its parts out in, short of room: who runs it by name
+/// The order the control's line leaves its parts out in, short of room: subagent and who runs it by name
 /// (in its part), who runs it, model short name, how hard it thinks and how fast, then the runtime.
+let triple_drop_subagent : Int = 1
+
+///|
 let triple_drop_name : Int = 1
 
 ///|
@@ -3405,6 +3860,11 @@ pub let triple_models_least : Double = 200.0
 /// A column's rows, 1 apart.
 // kept across runs: a value (no field of it changes)
 let triple_rows : @ui.Style = @ui.css("w=Full gap=SPx")
+
+///|
+/// Subagent picker rows: 2 px apart so adjacent picked/lit rows satisfy gaps rule 1 (`lit_apart`).
+// kept across runs: a value (no field of it changes)
+let triple_subagent_rows : @ui.Style = @ui.css("w=Full gap=S0_5")
 
 ///|
 /// The first level's rows (triple_body's), one after another, the room between them each one's own (triple_first_gap).

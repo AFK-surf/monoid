@@ -1922,22 +1922,27 @@ fn describe_session_row_json(st : station_store::Store, row : station_store::Ses
     }
     _ => (base_codec::json_null(), base_codec::json_arr([]))
   }
-  let (speed_j, fast_j, context_j) = match st.db.first(
-    "SELECT speed, fast, context FROM sessions WHERE key = ?1 LIMIT 1",
+  let (speed_j, fast_j, context_j, subagent_j) = match st.db.first(
+    "SELECT speed, fast, context, subagent FROM sessions WHERE key = ?1 LIMIT 1",
     [base_codec::json_str(row.key)],
   ) {
     Ok(Some(sr)) => (
       match sr.get("speed") { Some(v) => v, None => base_codec::json_null() },
       match sr.get("fast") { Some(base_codec::Json::Num(n, _)) => base_codec::json_bool(n.to_int() != 0), _ => base_codec::json_null() },
       match sr.get("context") { Some(v) => v, None => base_codec::json_null() },
+      match sr.get("subagent") {
+        Some(base_codec::Json::Str(s)) => match parse_subagent_json_str(s) { Some(sp) => subagent_spec_to_json(sp), None => base_codec::json_null() }
+        _ => base_codec::json_null()
+      },
     )
-    _ => (base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
+    _ => (base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null())
   }
   base_codec::json_obj([
     ("session", base_codec::json_str(row.key)),
     ("runtime", base_codec::json_str(row.runtime)),
     ("model", match row.model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }),
     ("effort", match row.effort { Some(e) => base_codec::json_str(e), None => base_codec::json_null() }),
+    ("subagent", subagent_j),
     ("speed", speed_j),
     ("fast", fast_j),
     ("context", context_j),
@@ -2128,75 +2133,16 @@ fn handle_session_configure(
         }
         None => ()
       }
+      let subagent_change : Option[Option[SubagentSpec]] = match base_codec::json_get(ch, "subagent") {
+        Some(sv) => match parse_subagent_model_input(sv) {
+          Ok(spec) => Some(spec)
+          Err(msg) => return PeerSessionRpcOutcome::Err(msg)
+        }
+        None => None
+      }
+      let repick_ch = match base_codec::json_get(ch, "repick") { Some(base_codec::Json::Bool(true)) => true, _ => false }
       match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-        let mut cnt = 0
-        match rt_opt {
-          Some(rt) => {
-            let _ = t.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          None => ()
-        }
-        match base_codec::json_get(ch, "model") {
-          Some(base_codec::Json::Null) => {
-            let _ = t.run("UPDATE sessions SET model = NULL WHERE key = ?1", [base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          Some(base_codec::Json::Str(m)) => {
-            let mp = if m.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(m.trim()) }
-            let _ = t.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [mp, base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          _ => ()
-        }
-        match base_codec::json_get(ch, "effort") {
-          Some(base_codec::Json::Null) => {
-            let _ = t.run("UPDATE sessions SET effort = NULL WHERE key = ?1", [base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          Some(base_codec::Json::Str(ef)) => {
-            let ep = if ef.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(ef.trim()) }
-            let _ = t.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [ep, base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          _ => ()
-        }
-        match base_codec::json_get(ch, "speed") {
-          Some(base_codec::Json::Null) => {
-            let _ = t.run("UPDATE sessions SET speed = NULL WHERE key = ?1", [base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          Some(base_codec::Json::Str(sp)) => {
-            let spp = if sp.trim().length() == 0 { base_codec::json_null() } else { base_codec::json_str(sp.trim()) }
-            let _ = t.run("UPDATE sessions SET speed = ?1 WHERE key = ?2", [spp, base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          _ => ()
-        }
-        match base_codec::json_get(ch, "fast") {
-          Some(base_codec::Json::Null) => {
-            let _ = t.run("UPDATE sessions SET fast = NULL WHERE key = ?1", [base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          Some(base_codec::Json::Bool(fb)) => {
-            let _ = t.run("UPDATE sessions SET fast = ?1 WHERE key = ?2", [base_codec::json_int(if fb { 1 } else { 0 }), base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          _ => ()
-        }
-        match base_codec::json_get(ch, "context") {
-          Some(base_codec::Json::Null) => {
-            let _ = t.run("UPDATE sessions SET context = NULL WHERE key = ?1", [base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          Some(base_codec::Json::Num(n, _)) => {
-            let cv = n.to_int64()
-            let cp = if cv <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(cv) }
-            let _ = t.run("UPDATE sessions SET context = ?1 WHERE key = ?2", [cp, base_codec::json_str(target_key)])
-            cnt = cnt + 1
-          }
-          _ => ()
-        }
+        let mut cnt = apply_session_change_tx(t, target_key, ch, rt_opt, subagent_change, repick_ch)
         match base_codec::json_get(ch, "profile") {
           Some(base_codec::Json::Str(pf)) => if pf.length() > 0 {
             let _ = t.run("UPDATE sessions SET profile = ?1, profile_pinned = 1 WHERE key = ?2", [base_codec::json_str(pf), base_codec::json_str(target_key)])

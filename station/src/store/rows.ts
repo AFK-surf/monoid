@@ -1,4 +1,5 @@
 import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
+import { parseSubagentJson, type SubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 // The store's rows (the Rust station's store.rs `// ── rows`), camelCase, and how they are read from and written to the database.
 // Option is `T | null`; where the Rust leaves a None Value out (EntryRow's agentIdentity, options, card) it is undefined.
 // The readers (read/store.ts) read rows with these same conversions, leaving out what is not for the pages (tokens).
@@ -76,7 +77,7 @@ export type SessionRow = {
   /// The conversation anchor session key when grouped (`sessions.conv`; absent when NULL).
   conv?: string;
   key: string; connect: string; scope: SessionScope; title: string | null; createdBy: string | null; runtime: string;
-  profile: string; profilePinned: boolean; profiles?: string[] | null; model: string | null; effort: string | null; fast: boolean | null; speed?: ModelSpeed | null; tui?: boolean;
+  profile: string; profilePinned: boolean; profiles?: string[] | null; model: string | null; effort: string | null; subagent?: SubagentModel | null; fast: boolean | null; speed?: ModelSpeed | null; tui?: boolean;
   /// Whether it goes on afresh once its prompt cache is over, as chosen in its chat (null: as its station is set,
   /// `afreshWhenCold`).
   afresh: boolean | null;
@@ -101,7 +102,7 @@ export type SessionRow = {
 /// A session as it is first recorded (what NewSession::default leaves out may be left out).
 export type NewSession = {
   key: string; connect: string; scope?: SessionScope | null; title?: string | null; createdBy?: string | null; createdBySub?: string | null;
-  runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null;
+  runtime: string; profile: string; profilePinned?: boolean; profiles?: string[] | null; model?: string | null; effort?: string | null; subagent?: SubagentModel | null;
   fast?: boolean | null; speed?: ModelSpeed | null; tui?: boolean; context?: number | null; workspace: string; cwd?: string | null; runtimeSessionId?: string | null; token: string;
   createdAt: number; lastActiveAt: number; ws?: string | null; toldNotes?: number;
 };
@@ -276,7 +277,7 @@ export type EntryRow = {
 /// How a session runs, as a notice of its change says it: its runtime, model, effort, speed, account (`profile`, its
 /// `account` name; `pinned`: kept to it, else the station's pick) and most context (null: as the runtime has it).
 export type RunShown = {
-  runtime: string; model: string | null; effort: string | null; fast: boolean | null; speed?: ModelSpeed | null; tui?: boolean; profile: string | null; account: string | null;
+  runtime: string; model: string | null; effort: string | null; subagent?: SubagentModel | null; fast: boolean | null; speed?: ModelSpeed | null; tui?: boolean; profile: string | null; account: string | null;
   pinned: boolean; context: number | null;
 };
 
@@ -581,9 +582,11 @@ function parseProfiles(raw: unknown, profile: string, pinned: boolean): string[]
 
 export function toSession(r: Json): SessionRow {
   const profilePinned = r.profile_pinned === 1;
+  const subagent = parseSubagentJson(r.subagent);
   return {
     key: r.key, connect: r.connect, scope: r.scope === "all" ? "all" : "thread", title: r.title, createdBy: r.created_by,
     runtime: r.runtime, profile: r.profile, profilePinned, profiles: parseProfiles(r.profiles, r.profile, profilePinned), model: r.model, effort: r.effort,
+    ...(subagent !== null ? { subagent } : {}),
     ...(r.tui === 1 ? { tui: true } : {}),
     ...(typeof r.speed === "string" ? { speed: r.speed as ModelSpeed } : {}),
     fast: r.fast === null || r.fast === undefined ? null : r.fast !== 0,

@@ -64,6 +64,10 @@ pub fn session_json(r : Map[String, base_codec::Json]) -> base_codec::Json {
     Some(base_codec::Json::Str(s)) => out.push(("speed", base_codec::json_str(s)))
     _ => ()
   }
+  match readops_core::col(r, "subagent") {
+    Some(v) => match readops_core::subagent_of(v) { Some(sa) => out.push(("subagent", sa)), None => () }
+    None => ()
+  }
   out.push(("afresh", flag_or_null(readops_core::col(r, "afresh"))))
   out.push(("context", number_or_null(readops_core::col(r, "context"))))
   out.push(("contextBefore", number_or_null(readops_core::col(r, "context_before"))))

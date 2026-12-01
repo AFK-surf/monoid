@@ -17,6 +17,9 @@ pub(all) struct NewFix {
   mut claude_mode : Bool
   mut default_tui : Bool
   mut tui : Bool?
+  mut subagent_mode : Bool
+  mut subagent : Json?
+  mut default_subagent : Json?
   mut speed : String
   mut d_model : String
   mut d_runtime : String
@@ -83,6 +86,9 @@ pub let new_fix : NewFix = {
   claude_mode: false,
   default_tui: false,
   tui: None,
+  subagent_mode: false,
+  subagent: None,
+  default_subagent: None,
   speed: "",
   d_model: "claude-opus-5-5",
   d_runtime: "claude",
@@ -1000,6 +1006,46 @@ pub fn fix_pick() -> Json {
   let n = new_fix
   let changed = !n.d_none &&
     (n.d_model != n.model || n.d_effort != n.effort || n.d_runtime != n.runtime || n.d_profile != "" || !n.d_profiles.is_empty())
+  let eff_sub : Json? = if n.subagent_mode {
+    match n.subagent {
+      Some(Object(_) as s) => Some(s)
+      Some(Null) => None
+      _ => n.default_subagent
+    }
+  } else {
+    None
+  }
+  let fix_sub_label = fn(s : Json?) -> String {
+    let sm = text(s, "model")
+    if sm == "" {
+      return ""
+    }
+    let opt = Some(fix_model(sm))
+    let nm = match text(opt, "name") {
+      "" => sm
+      x => x
+    }
+    let parts : Array[String] = [nm]
+    let srt = text(s, "runtime")
+    if srt != "" {
+      parts.push(fix_runtime_short(srt))
+    }
+    let sef = text(s, "effort")
+    if sef != "" {
+      parts.push(
+        match sef {
+          "minimal" => "最低"
+          "low" => "低"
+          "medium" => "中"
+          "high" => "高"
+          "xhigh" => "很高"
+          "max" => "最高"
+          other => other
+        },
+      )
+    }
+    parts.join(" · ")
+  }
   let picked = fn(
     model : String,
     runtime : String,
@@ -1013,6 +1059,10 @@ pub fn fix_pick() -> Json {
       "runtime": Json::string(runtime),
     }
     if n.tui.unwrap_or(n.default_tui) && runtime == "claude" { o["tui"] = Json::boolean(true) }
+    match eff_sub {
+      Some(Object(_) as sub) => o["subagent"] = sub
+      _ => ()
+    }
     if n.speed != "" { o["speed"] = Json::string(n.speed) }
     if effort != "" {
       o["effort"] = Json::string(effort)
@@ -1099,6 +1149,32 @@ pub fn fix_pick() -> Json {
     },
     "defaultTui": n.default_tui,
     "claudeModeAvailable": n.claude_mode && n.d_runtime == "claude",
+    "subagentAvailable": n.subagent_mode,
+    "subagentText": match fix_sub_label(eff_sub) {
+      "" => Json::null()
+      s => Json::string(s)
+    },
+    "subagentMaker": match eff_sub {
+      Some(Object(_)) => field(Some(fix_model(text(eff_sub, "model"))), "maker").unwrap_or(Json::null())
+      _ => Json::null()
+    },
+    "subagentEfforts": if eff_sub is Some(Object(_)) { Json::string("low,medium,high") } else { Json::null() },
+    "subagentRuntimes": match eff_sub {
+      Some(Object(_)) => {
+        let rts = items(Some(fix_model(text(eff_sub, "model"))), "runtimes").filter_map(fn(r) { if r is String(s) { Some(s) } else { None } })
+        if rts.length() > 1 { Json::string(rts.join(",")) } else { Json::null() }
+      }
+      _ => Json::null()
+    },
+    "defaultSubagent": if n.subagent_mode { n.default_subagent.unwrap_or(Json::null()) } else { Json::null() },
+    "defaultSubagentText": if n.subagent_mode {
+      match fix_sub_label(n.default_subagent) {
+        "" => Json::null()
+        s => Json::string(s)
+      }
+    } else {
+      Json::null()
+    },
     "fastAvailable": n.tall || n.ultrafast,
     "ultrafastAvailable": n.ultrafast && n.d_runtime == "codex" && n.d_model == "gpt-6.2-sol",
     "fastText": match n.speed {
@@ -1455,7 +1531,7 @@ fn fix_new_chat_of(f : Fixture) -> Json {
 fn fix_pick_face() -> Json {
   let p = Some(fix_pick())
   let o : Map[String, Json] = Map([])
-  for k in ["value", "efforts", "fastText"] {
+  for k in ["value", "efforts", "fastText", "subagentText"] {
     match field(p, k) {
       Some(v) => o[k] = v
       None => ()
@@ -1735,8 +1811,21 @@ pub fn fixture_new_call(f : Fixture, name : String, params : Json) -> Result[Jso
       f.changed()
       Some(Ok(Json::object({})))
     }
+    "pick.defaultSubagent" => {
+      n.default_subagent = match field(p, "subagent") {
+        Some(Object(_) as s) => Some(s)
+        _ => None
+      }
+      f.changed()
+      Some(Ok(Json::object({})))
+    }
     "pick.save" => {
       if field(p, "tui") is Some(b) { n.tui = Some(b is True) }
+      match field(p, "subagent") {
+        Some(Object(_) as s) => n.subagent = Some(s)
+        Some(Null) => n.subagent = Some(Json::null())
+        _ => ()
+      }
       take("speed", fn(s) { n.speed = s })
       match field(p, "fast") {
         Some(True) => n.speed = "fast"

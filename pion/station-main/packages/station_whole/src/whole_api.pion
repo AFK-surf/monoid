@@ -172,6 +172,10 @@ pub fn handle_hub_session_create_with(
     Ok(_) => ()
     Err(msg) => return Err(api_bad(msg))
   }
+  match extract_create_subagent_json(body) {
+    Ok(_) => ()
+    Err(msg) => return Err(api_bad(msg))
+  }
   let profile = match agents.resolve_profile_for_create(
     requested_profile,
     runtime,
@@ -1966,6 +1970,10 @@ pub fn WholeApi::new(
       match created {
         Ok(j) => {
           let skey = station_common::json_str_field(j, "key").unwrap_or("")
+          match extract_create_subagent_json(body) {
+            Ok(Some(enc)) if skey.length() > 0 => { let _ = (runtime_port.update_session_field)(skey, "subagent", enc) }
+            _ => ()
+          }
           match station_common::json_str_field(body, "clientKey") {
             Some(ck) if skey.length() > 0 => (runtime_port.readops.record_client_key)(skey, ck, now_ms)
             _ => ()

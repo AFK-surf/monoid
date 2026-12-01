@@ -116,6 +116,27 @@ pub fn to_json(v : js_json::JValue) -> base_codec::Json {
   v.to_json_lossy()
 }
 
+/// Parses SQLite `sessions.subagent` JSON TEXT (`{ model, runtime?, effort? }`), matching Node `parseSubagentJson`.
+pub fn subagent_of(v : base_codec::Json) -> Option[base_codec::Json] {
+  match parsed(v) {
+    Some(jv) => {
+      let obj = to_json(jv)
+      let model = match base_codec::json_get(obj, "model") { Some(base_codec::Json::Str(s)) => s.trim(), _ => "" }
+      if model.length() == 0 || model.length() > 200 { return None }
+      let out : Array[(String, base_codec::Json)] = [("model", base_codec::json_str(model))]
+      let keys = ["runtime", "effort"]
+      for i in 0..<keys.length() {
+        match base_codec::json_get(obj, keys[i]) {
+          Some(base_codec::Json::Str(s)) => { let c = s.trim(); if c.length() > 0 && c.length() <= 40 { out.push((keys[i], base_codec::json_str(c))) } }
+          _ => ()
+        }
+      }
+      Some(base_codec::json_obj(out))
+    }
+    None => None
+  }
+}
+
 pub fn card_of(card : base_codec::Json, options : base_codec::Json) -> Option[base_codec::Json] {
   match parsed(card) {
     Some(c) => Some(to_json(c))

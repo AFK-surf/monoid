@@ -1,4 +1,5 @@
 import { modelSpeed, type ModelSpeed } from "./model-speed.ts";
+import { subagentModelOf, type SubagentModel } from "./subagent-model.ts";
 // A person's presets and starred models as their devices carry them between the stations of a workspace (the user,
 // 2026-11-14: 「预设和模型收藏会在整个 workspace 同步」, the person's own devices doing it): one rule for the station
 // (station/src/sessions/presets.ts, station/src/api/routes/stars.ts) and the core, as titles.ts is for a chat's name.
@@ -12,7 +13,7 @@ import { modelSpeed, type ModelSpeed } from "./model-speed.ts";
 export type RecordDir = { path: string; repo: string | null; station: string };
 
 /// How a preset runs its chats' model, where it names one (as station/src/sessions/presets.ts `PresetModel`).
-export type RecordModel = { model: string; runtime?: string; effort?: string; fast?: boolean; speed?: ModelSpeed; tui?: boolean; context?: number; profile?: string; profiles?: string[] };
+export type RecordModel = { model: string; runtime?: string; effort?: string; fast?: boolean; speed?: ModelSpeed; tui?: boolean; context?: number; profile?: string; profiles?: string[]; subagent?: SubagentModel };
 
 /// A preset as kept and carried. `owner`: the `sub` of the person it is of ("" on one from before, until their device
 /// says it); `rev`: how many times it was changed, from 1; `home`: the id of the station it was made on (the one that
@@ -132,6 +133,8 @@ export function modelOf(v: unknown): RecordModel | undefined {
     for (const x of o.profiles) if (typeof x === "string" && x.trim() !== "" && !ps.includes(x.trim())) ps.push(x.trim());
     if (ps.length > 0) out.profiles = ps;
   }
+  const subagent = subagentModelOf(o.subagent);
+  if (subagent !== null) out.subagent = subagent;
   return out;
 }
 

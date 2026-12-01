@@ -2012,6 +2012,10 @@ fn preset_foot(
         if p_list.length() > 0 {
           pm["profiles"] = Json::array(p_list)
         }
+        match field(pick_val, "subagent") {
+          Some(Object(_) as sub) => pm["subagent"] = sub
+          _ => ()
+        }
         params["model"] = Json::object(pm)
       }
       let save_project_step = fn(target_id : String) {
@@ -2790,6 +2794,14 @@ fn preset_capsules_node(
       if ctx != "" {
         parts.push(ctx)
       }
+      let sub_text = if e.model_state.get() == 2 {
+        text(pick_v(), "subagentText")
+      } else {
+        text(field(pick_val(), "subagent"), "model")
+      }
+      if sub_text != "" {
+        parts.push(@sf.t("web-main.model.subagent") + " " + sub_text)
+      }
       if e.model_state.get() == 2 {
         let acc = text(field(pick_v(), "account"), "text")
         if acc != "" {
@@ -2892,7 +2904,7 @@ fn preset_capsules_node(
                   "of": Json::string("connect-new:preset"),
                   "model": Json::string(text(Some(Json::object(m)), "model")),
                 }
-                for k in ["runtime", "effort", "fast", "speed", "context", "tui", "profile", "profiles"] {
+                for k in ["runtime", "effort", "fast", "speed", "context", "tui", "profile", "profiles", "subagent"] {
                   match m.get(k) {
                     Some(v) => save_p[k] = v
                     None => ()

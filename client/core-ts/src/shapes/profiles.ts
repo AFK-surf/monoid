@@ -451,6 +451,11 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["tooOld", opt("bool"), { doc: "With `unprotected`: this station's version is too old to join safe mode until updated." }],
     ["canProtect", opt("bool"), { doc: "With `unprotected`: this device can protect this station directly (`lock.joinStation`). Omitted when false." }],
   ], { doc: "A station a shared account's page may let use it (accounts.mbt pick_stations). Its address and whether it may now\n(`station`, `allowed`) are the core's: the page ticks those its profile's `share.allow` names." }),
+  SubagentModel: struct([
+    ["model", "String"],
+    ["runtime", opt("RuntimeKind")],
+    ["effort", opt("String")],
+  ], { doc: "Default subagent model for delegated child chats and same-runtime subagents." }),
   Picked: struct([
     ["model", opt("String")],
     ["runtime", "RuntimeKind"],
@@ -461,6 +466,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["context", opt("u32"), { doc: "The most context it runs with, in tokens; none its model's whole window." }],
     ["profile", opt("String")],
     ["profiles", opt(vec("String")), { doc: "The accounts it may run on when kept to more than one; none: all of them (or `profile` alone)." }],
+    ["subagent", opt("SubagentModel"), { doc: "Default subagent model for delegated child chats and same-runtime subagents; absent follows system default." }],
   ], { doc: "What a chat runs on: `model` none when none is chosen; `effort` none the default depth; `profile` and\n`profiles` none the station's pick." }),
   PickCombo: struct([
     ["model", "String", { doc: "The option it runs, by its `model`." }],
@@ -507,6 +513,13 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["fastAvailable", opt("bool")],
     ["defaultTui", opt("bool"), { doc: "New Claude chats opened on this device default to TUI." }],
     ["claudeModeAvailable", opt("bool"), { doc: "This Claude chat or preset can select its run mode." }],
+    ["subagentAvailable", opt("bool"), { doc: "This chat, new chat, or preset can configure a default subagent model." }],
+    ["subagentText", opt("String"), { said: true, doc: "Short label of the drafted/active default subagent model; absent when default." }],
+    ["subagentMaker", opt("Maker"), { doc: "Maker mark of the drafted/active default subagent model." }],
+    ["subagentEfforts", opt("String"), { doc: "Comma-separated reasoning levels supported by the chosen subagent model on its runtime." }],
+    ["subagentRuntimes", opt("String"), { doc: "Comma-separated runtimes supported by the chosen subagent model when more than one." }],
+    ["defaultSubagent", opt("SubagentModel"), { doc: "Default subagent model for new chats opened on this device." }],
+    ["defaultSubagentText", opt("String"), { said: true, doc: "Short label of `defaultSubagent`." }],
     ["ultrafastAvailable", opt("bool"), { doc: "The station supports Ultrafast for this Codex model; the account still needs an eligible OpenAI plan." }],
     ["effortDefault", opt("String"), { doc: "The model's own reasoning level where none is picked (the draft's `effort` null), where its runtime says one." }],
     ["fastPlan", opt("bool"), { doc: "How fast it runs where none is picked (the draft's `fast` null): its account's own, true Fast." }],

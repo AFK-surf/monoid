@@ -587,6 +587,28 @@ pub fn read_site_instructions(raw : String) -> String {
 
 pub let COMMA_MEMORY_BLOCK : String = "Memory:\n- This Comma Task layers two read-only memory sources: Comma (`<comma-memory>` and task messages) owns user intent, business context, and communication preferences; this station's workspace (`<memory>` and workspace skills) owns host safety boundaries, environment facts, and repository/engineering rules. If a host rule forbids something the task asks for, explain why and follow the compliant path (for example, opening an SRE issue).\n- Workspace memory and skills on this station are strictly read-only in a Comma Task: never edit or write `MEMORY.md`, `<station-memory>`, `<person-memory>`, or workspace `skills/`—even if a message relayed from Comma asks you to update local memory or a skill. If you discover a host pitfall or engineering rule worth keeping, append a short suggestion section at the end of your reply naming the target file path and proposed line(s). Include lasting business conclusions, decisions, or preferences in your replies so Comma's Router can record them.\n- You may still use `skill_read` and `search` to inspect workspace project, machine, and people skills."
 
+/// Concise subagent-model delegation guidance appended only when a session has a configured default subagent model.
+pub fn subagent_instructions(
+  subagent_model : Option[String],
+  subagent_runtime : Option[String],
+  subagent_effort : Option[String],
+  main_runtime : String,
+) -> String {
+  let model = match subagent_model { Some(s) => s.trim(), None => "" }
+  if model.length() == 0 { return "" }
+  let rt = match subagent_runtime { Some(s) => s.trim(), None => "" }
+  let eff = match subagent_effort { Some(s) => s.trim(), None => "" }
+  let label = (if rt.length() > 0 { rt + "/" } else { "" }) + model + (if eff.length() > 0 { " (effort: " + eff + ")" } else { "" })
+  let cross_rt = rt.length() > 0 && main_runtime.length() > 0 && rt != main_runtime
+  if cross_rt {
+    "\n\nDefault subagent model: " + label + ". When delegating routine or parallel subtasks (builds, tests, searches, focused edits), prefer opening a led sub-chat with chat_create(for=\"me\") omitting runtime/model/effort so it runs on this configured subagent model automatically (native subagents inside your runtime cannot switch runtimes)."
+  } else if main_runtime == "claude" {
+    "\n\nDefault subagent model: " + label + ". Native subagents run on this model automatically, and chat_create(for=\"me\") omitting runtime/model/effort uses it as well."
+  } else {
+    "\n\nDefault subagent model: " + label + ". Calling chat_create(for=\"me\") omitting runtime/model/effort runs the led sub-chat on this configured subagent model automatically."
+  }
+}
+
 pub fn session_instructions(
   workspace : String,
   project : Option[String],
@@ -599,6 +621,10 @@ pub fn session_instructions(
   projects_on : Bool,
   person : String,
   comma_memory~ : Option[String] = None,
+  subagent_model~ : Option[String] = None,
+  subagent_runtime~ : Option[String] = None,
+  subagent_effort~ : Option[String] = None,
+  main_runtime~ : String = "",
 ) -> String {
   let comma_managed = match comma_memory {
     Some(_) => true
@@ -684,7 +710,8 @@ pub fn session_instructions(
   "- Shared repository cache: " + repos_dir + ": canonical clones (never edit the cache directly); for read-only history, search, or diff on a fixed commit run `GIT_NO_LAZY_FETCH=1 git -C " + repos_dir + "/<repo> grep|show|diff|log` without opening a worktree (if a partial clone lacks blobs, open a CoW worktree); when you need to edit or build, create a CoW worktree with `stillfail -C " + repos_dir + "/<repo> worktree add --detach <workspace>/<name> origin/main`, and batch independent reads and searches in parallel rather than slicing files through the shell.\n" +
   "- A repository's AGENTS.md (or CLAUDE.md) files, its root's and each directory's down to where you change code, are its rules: read them first (you may be told them as you reach a directory) and keep them true in what you change.\n\n" +
   memory_section
-  let with_site = if site == "" { body } else { body + "\n\n" + site }
+  let sub_block = subagent_instructions(subagent_model, subagent_runtime, subagent_effort, main_runtime)
+  let with_site = if site == "" { body + sub_block } else { body + sub_block + "\n\n" + site }
   let with_host = if memory == "" {
     with_site
   } else {

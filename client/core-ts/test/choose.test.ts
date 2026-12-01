@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { Choose, frequentCombos, presetMeta, recordCombo, recordPresetUsage, resolve, usualTextSpan } from "../src/choose.ts";
+import { runChangeOf } from "../src/run-change.ts";
 import { conform } from "../src/conform.ts";
 import { Data } from "../src/data.ts";
 import { current as currentLang, holdLanguage, setCurrent as setLang } from "../src/i18n.ts";
@@ -1146,6 +1147,30 @@ test("the runtime can be set whichever model is picked, and its models are then 
   choose.set(station, "new", { open: true });
   choose.save(station, "new", { runtime: "kiro" });
   assert.deepEqual(picked(), ["kiro-auto", "kiro"]);
+});
+
+test("runChangeOf formats subagent changes and presetMeta includes subagent summary", () => {
+  const onlySub = runChangeOf({
+    was: { runtime: "claude", model: "claude-opus-5-5", effort: "high", subagent: null },
+    now: { runtime: "claude", model: "claude-opus-5-5", effort: "high", subagent: { model: "gemini-4-flash", runtime: "agy", effort: "low" } },
+  });
+  assert.ok(onlySub !== null);
+  assert.match(onlySub.words, /Gemini 4 Flash/);
+  assert.match(onlySub.words, /Antigravity/);
+  assert.match(onlySub.short, /Gemini 4 Flash/);
+  assert.equal(onlySub.sides, undefined);
+  assert.match(onlySub.lines[1]!, /Gemini 4 Flash/);
+  assert.doesNotMatch(onlySub.lines[0]!, /Gemini 4 Flash/);
+
+  const meta = presetMeta(
+    {
+      model: { runtime: "claude", model: "claude-opus-5-5", effort: "high", subagent: { model: "gemini-4-flash", runtime: "agy" } },
+      dirs: [],
+      instructions: "",
+    },
+    new Map(),
+  );
+  assert.ok(meta.summary !== undefined && meta.summary.includes("Opus 5.5") && meta.summary.includes("Flash"));
 });
 
 test("a station of one runtime offers no runtime to set", () => {

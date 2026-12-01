@@ -95,6 +95,7 @@ function sessionJson(r: SessionRow): Json {
   };
   if (r.cwd !== null) v.cwd = r.cwd;
   if (r.profiles != null && r.profiles.length > 0) v.profiles = r.profiles;
+  if (r.subagent != null) v.subagent = r.subagent;
   // The most context it runs with (sessions/context-cap.ts): none, the model's whole window.
   if (r.context !== null) v.context = r.context;
   // Held over it until compacted: what it ran with till now (0: the model's whole window).

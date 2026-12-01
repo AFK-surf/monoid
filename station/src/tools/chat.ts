@@ -419,7 +419,7 @@ export const CHAT_CREATE = {
       },
       "model": {
         "type": "string",
-        "description": "Full model ID (e.g. gpt-6.2-astra). If omitted, the station picks the person's clearly most-used model, limited to runtime if given."
+        "description": "Full model ID (e.g. gpt-6.2-astra). If omitted, uses the session's configured subagent model (for: me), else the person's most-used model."
       },
       "effort": {
         "type": "string",
@@ -483,6 +483,7 @@ export const CHAT_CONFIGURE = {
       runtime: { type: "string", enum: RUNTIME_KINDS, description: "New runtime. Default: current, or inferred from model." },
       model: { type: "string", description: "New model id (e.g. gemini-4-neon, claude-opus-5-5), or empty string for the runtime's default." },
       effort: { type: "string", description: "New reasoning effort, or empty string for the model's default." },
+      subagent: { type: ["object", "null"], description: "Default subagent model ({model, runtime?, effort?}), or null to clear." },
       speed: { type: "string", enum: ["standard", "fast", "ultrafast"], description: "Generation speed." },
       fast: { type: "boolean", description: "Fast mode." },
       context: { type: "integer", minimum: 0, description: "Max context tokens (0 resets to the model's full window)." },

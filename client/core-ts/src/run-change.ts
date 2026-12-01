@@ -4,13 +4,14 @@ import * as format from "./format.ts";
 import { t } from "./i18n.ts";
 import { chosenSpeed } from "./model-speed.ts";
 import * as model from "./shapes/model.ts";
+import { subagentModelOf } from "./subagent-model.ts";
 import { get, isObject } from "./util.ts";
 
 type J = any;
 
 /// What a notice is posted for, in the order a line says them; the account only where it alone changed (the station
 /// moved it to another on its own, an allowance run out): with another runtime or model it is the rest's.
-const PARTS = ["runtime", "model", "effort", "fast", "tui", "account"] as const;
+const PARTS = ["runtime", "model", "effort", "fast", "tui", "subagent", "account"] as const;
 type Part = (typeof PARTS)[number];
 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -34,14 +35,24 @@ function partText(run: J, part: Part): string | null {
     }
     case "tui":
       return get(run, "runtime") === "claude" ? (get(run, "tui") === true ? "TUI" : "Print") : null;
+    case "subagent": {
+      const sub = subagentModelOf(get(run, "subagent"));
+      if (sub === null) return t("core-logic.choose.subagent.default");
+      const parts = [model.name(sub.model)];
+      if (sub.runtime !== undefined) parts.push(format.runtimeLabel(sub.runtime));
+      if (sub.effort !== undefined) parts.push(format.effortLabel(sub.effort));
+      return parts.join(" · ");
+    }
     case "account":
       return str(get(run, "account")) ?? str(get(run, "profile"));
   }
 }
 
-/// A run whole: its runtime, model, effort, speed, account (kept to it, or the station's pick) and most context.
+/// A run whole: its runtime, model, effort, speed, subagent, account (kept to it, or the station's pick) and most context.
 function runText(run: J): string {
-  const parts = PARTS.filter((p) => p !== "account" && (p !== "tui" || get(run, "tui") === true)).map((p) => partText(run, p)).filter((p): p is string => p !== null);
+  const parts = PARTS.filter((p) => p !== "account" && (p !== "tui" || get(run, "tui") === true) && (p !== "subagent" || subagentModelOf(get(run, "subagent")) !== null))
+    .map((p) => (p === "subagent" ? t("core-logic.notice.run.subagent", { change: partText(run, p) ?? "" }) : partText(run, p)))
+    .filter((p): p is string => p !== null);
   const account = str(get(run, "account"));
   if (get(run, "pinned") === true && account !== null) parts.push(account);
   else parts.push(account === null ? t("core-logic.choose.account.auto") : t("core-logic.choose.account.auto_on", { name: account }));
@@ -77,7 +88,7 @@ export function runChangeOf(change: unknown): { words: string; short: string; li
   if (changed.length === 0) return { words: lines[1]!, short: lines[1]!, lines };
   const side = (run: J) => changed.map((p) => partText(run, p)).join(" · ");
   const arrow = `${side(was)} → ${side(now)}`;
-  const NAMED: Partial<Record<Part, string>> = { effort: "core-logic.notice.run.effort", fast: "core-logic.notice.run.speed", account: "core-logic.notice.run.account" };
+  const NAMED: Partial<Record<Part, string>> = { effort: "core-logic.notice.run.effort", fast: "core-logic.notice.run.speed", subagent: "core-logic.notice.run.subagent", account: "core-logic.notice.run.account" };
   const named = changed.length === 1 ? (NAMED[changed[0]!] ?? null) : null;
   if (named !== null) return { words: t(named, { change: arrow }), short: t(named, { change: side(now) }), lines };
   const short = t("core-logic.notice.run.to", { now: side(now) });

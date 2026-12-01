@@ -871,4 +871,52 @@ describe("the Claude Code driver", { concurrency: true }, () => {
       assert.ok(!a.events.some((e) => e.type === "closed"), "the first driver hears nothing after letting go");
     });
   }
+
+  test("CLAUDE_CODE_SUBAGENT_MODEL is scrubbed when unset, textOnly, or cross-runtime, and injected for same-runtime Claude subagents", async () => {
+    const d = driver();
+    const prevEnv = process.env.CLAUDE_CODE_SUBAGENT_MODEL;
+    process.env.CLAUDE_CODE_SUBAGENT_MODEL = "stale-inherited-model";
+    try {
+      // 1. Unset subagent scrubs inherited CLAUDE_CODE_SUBAGENT_MODEL.
+      const oUnset = options();
+      const s1 = await d.open(oUnset, listen().push);
+      await eventually(() => existsSync(oUnset.dump) && readFileSync(oUnset.dump, "utf8").endsWith("\n"));
+      const env1 = JSON.parse(readFileSync(oUnset.dump, "utf8").trim()).env;
+      assert.equal(env1.CLAUDE_CODE_SUBAGENT_MODEL, undefined);
+      await s1.dispose();
+
+      // 2. Same-runtime Claude subagent injects CLAUDE_CODE_SUBAGENT_MODEL using resolved spelling.
+      const oSame = options({
+        subagent: { model: "claude-haiku-4-5", runtime: "claude" },
+        subagentModelSpelling: "anthropic/claude-haiku-4-5",
+      });
+      const s2 = await d.open(oSame, listen().push);
+      await eventually(() => existsSync(oSame.dump) && readFileSync(oSame.dump, "utf8").endsWith("\n"));
+      const env2 = JSON.parse(readFileSync(oSame.dump, "utf8").trim()).env;
+      assert.equal(env2.CLAUDE_CODE_SUBAGENT_MODEL, "anthropic/claude-haiku-4-5");
+      await s2.dispose();
+
+      // 3. textOnly sessions and cross-runtime subagents (e.g. agy) do NOT pass CLAUDE_CODE_SUBAGENT_MODEL.
+      const oTextOnly = options({
+        textOnly: true,
+        subagent: { model: "claude-haiku-4-5", runtime: "claude" },
+      });
+      const sText = await d.open(oTextOnly, listen().push);
+      await eventually(() => existsSync(oTextOnly.dump) && readFileSync(oTextOnly.dump, "utf8").endsWith("\n"));
+      assert.equal(JSON.parse(readFileSync(oTextOnly.dump, "utf8").trim()).env.CLAUDE_CODE_SUBAGENT_MODEL, undefined);
+      await sText.dispose();
+
+      const oCross = options({
+        subagent: { model: "gemini-4-flash", runtime: "agy", effort: "low" },
+      });
+      const s3 = await d.open(oCross, listen().push);
+      await eventually(() => existsSync(oCross.dump) && readFileSync(oCross.dump, "utf8").endsWith("\n"));
+      const env3 = JSON.parse(readFileSync(oCross.dump, "utf8").trim()).env;
+      assert.equal(env3.CLAUDE_CODE_SUBAGENT_MODEL, undefined);
+      await s3.dispose();
+    } finally {
+      if (prevEnv === undefined) delete process.env.CLAUDE_CODE_SUBAGENT_MODEL;
+      else process.env.CLAUDE_CODE_SUBAGENT_MODEL = prevEnv;
+    }
+  });
 });

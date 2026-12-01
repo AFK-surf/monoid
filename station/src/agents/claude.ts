@@ -47,7 +47,7 @@ const tuiRunner = (info: RunnerInfo) => /(?:^|[\\/])claude-tui\.mjs$/.test(info.
 
 const MCP_TOKEN_VAR = "STILLFAIL_MCP_TOKEN";
 /// Inherited variables that would let a session authenticate as something other than its profile.
-const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"];
+const SCRUBBED = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SUBAGENT_MODEL"];
 
 /// The value given a flag in a process's arguments.
 const flagOf = (args: string[], flag: string) => {
@@ -385,6 +385,13 @@ export class ClaudeDriver extends OwnProcessDriver<ClaudeSession> {
 
     if (file !== undefined) env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS = "60000";
     env.CLAUDE_CONFIG_DIR = home;
+    const subagentModel =
+      !options.textOnly &&
+      options.subagent != null &&
+      (options.subagent.runtime === undefined || options.subagent.runtime === "claude")
+        ? (options.subagentModelSpelling ?? options.subagent.model)
+        : undefined;
+    if (subagentModel !== undefined) env.CLAUDE_CODE_SUBAGENT_MODEL = subagentModel;
     // Its scratchpads and background commands' output, in the session's own room rather than the machine's /tmp, where
     // nothing let them go: 34 GB of one chat's in a day on a Linux station.
     if (options.tmpDir !== undefined) {

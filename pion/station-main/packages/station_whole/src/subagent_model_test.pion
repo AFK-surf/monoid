@@ -1,0 +1,159 @@
+// Unit tests for default subagent model parsing, instructions, Claude env passthrough, and launch/create resolution.
+
+import "base_codec"
+import "station_drivers"
+
+test "subagent: parse_subagent_model_input validates and normalizes" {
+  match parse_subagent_model_input(base_codec::json_null()) {
+    Ok(None) => ()
+    _ => panic("expected null -> None")
+  }
+  let ok_full = parse_subagent_model_input(
+    base_codec::json_obj([
+      ("model", base_codec::json_str("  gemini-4-flash  ")),
+      ("runtime", base_codec::json_str(" agy ")),
+      ("effort", base_codec::json_str(" low ")),
+    ]),
+  )
+  match ok_full {
+    Ok(Some(spec)) => {
+      if spec.model != "gemini-4-flash" || spec.runtime != Some("agy") || spec.effort != Some("low") {
+        panic("unexpected normalized spec")
+      }
+    }
+    _ => panic("expected Ok(Some(spec))")
+  }
+  match parse_subagent_model_input(base_codec::json_obj([("model", base_codec::json_str(""))])) {
+    Err(_) => ()
+    _ => panic("expected empty model error")
+  }
+  match parse_subagent_model_input(
+    base_codec::json_obj([
+      ("model", base_codec::json_str("gemini-4-flash")),
+      ("runtime", base_codec::json_str("bogus-rt")),
+    ]),
+  ) {
+    Err(_) => ()
+    _ => panic("expected invalid runtime error")
+  }
+  match parse_subagent_model_input(base_codec::json_str("gemini-4-flash")) {
+    Err(_) => ()
+    _ => panic("expected non-object error")
+  }
+}
+
+test "subagent: subagent_instructions reflects cross-runtime vs same-runtime claude" {
+  let cross = station_drivers::subagent_instructions(Some("gemini-4-flash"), Some("agy"), Some("low"), "claude")
+  if !cross.contains("agy/gemini-4-flash (effort: low)") || !cross.contains("chat_create(for=\"me\")") || !cross.contains("cannot switch runtimes") {
+    panic("unexpected cross-runtime instructions: " + cross)
+  }
+  let same_claude = station_drivers::subagent_instructions(Some("claude-haiku-4-5"), Some("claude"), None, "claude")
+  if !same_claude.contains("Native subagents run on this model automatically") {
+    panic("unexpected same-runtime claude instructions: " + same_claude)
+  }
+  let none_str = station_drivers::subagent_instructions(None, None, None, "claude")
+  if none_str.length() != 0 {
+    panic("expected empty instructions when unset")
+  }
+}
+
+test "subagent: build_claude_launch scrubs and injects CLAUDE_CODE_SUBAGENT_MODEL" {
+  let prof = station_drivers::Profile::{
+    ..station_drivers::Profile::default("p-claude", Some(station_drivers::RuntimeKind::Claude), "/tmp/prof-claude"),
+    access_kind: station_drivers::AccessKind::Subscription,
+  }
+  let opts0 = station_drivers::OpenOptions::new(
+    "chat:c-sub",
+    prof,
+    "/tmp/ws",
+    "http://127.0.0.1:1234/mcp",
+    "tok",
+    "/tmp/home",
+    fn(_ : String) -> Bool { true },
+    fn() -> String { "11111111-2222-4333-8444-555555555555" },
+  )
+  let opts = station_drivers::OpenOptions::{
+    ..opts0,
+    subagent_model: Some("claude-haiku-4-5"),
+    station_env: [("CLAUDE_CODE_SUBAGENT_MODEL", "stale-model")],
+  }
+  match station_drivers::build_claude_launch(opts) {
+    Ok(spec) => {
+      let mut found = ""
+      for i in 0..<spec.env.length() {
+        let (k, v) = spec.env[i]
+        if k == "CLAUDE_CODE_SUBAGENT_MODEL" { found = v }
+      }
+      if found != "claude-haiku-4-5" { panic("expected CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-4-5, got: " + found) }
+    }
+    Err(e) => panic("build_claude_launch failed: " + e)
+  }
+  let opts_none = station_drivers::OpenOptions::{
+    ..opts0,
+    station_env: [("CLAUDE_CODE_SUBAGENT_MODEL", "stale-model")],
+  }
+  match station_drivers::build_claude_launch(opts_none) {
+    Ok(spec) => {
+      for i in 0..<spec.env.length() {
+        let (k, _) = spec.env[i]
+        if k == "CLAUDE_CODE_SUBAGENT_MODEL" { panic("expected stale CLAUDE_CODE_SUBAGENT_MODEL to be scrubbed") }
+      }
+    }
+    Err(e) => panic("build_claude_launch (unset) failed: " + e)
+  }
+}
+
+test "subagent: resolve_launch_subagent_spec and resolve_led_subagent_defaults_spec cover cross-runtime and same-runtime" {
+  let cross_spec = parse_subagent_json_str("{\"model\":\"gemini-4-flash\",\"runtime\":\"agy\",\"effort\":\"low\"}")
+  let (m, rt, ef, native_claude) = resolve_launch_subagent_spec(cross_spec, "claude")
+  if m != Some("gemini-4-flash") || rt != Some("agy") || ef != Some("low") || native_claude.is_some() {
+    panic("unexpected cross-runtime launch resolution")
+  }
+  let (c_rt, c_rt_given, c_mod, c_ef) = resolve_led_subagent_defaults_spec(cross_spec, "claude", true, None, None, None)
+  if c_rt != "agy" || !c_rt_given || c_mod != Some("gemini-4-flash") || c_ef != Some("low") {
+    panic("unexpected led subagent default")
+  }
+  // Explicit runtime mismatch does NOT apply cross-runtime subagent default.
+  let (m_rt, m_rt_given, m_mod, m_ef) = resolve_led_subagent_defaults_spec(cross_spec, "claude", true, Some("codex"), None, None)
+  if m_rt != "codex" || !m_rt_given || m_mod.is_some() || m_ef.is_some() {
+    panic("expected explicit runtime mismatch to skip subagent default")
+  }
+  // Non-led chat (for: "person") does NOT apply subagent default.
+  let (p_rt, p_rt_given, p_mod, p_ef) = resolve_led_subagent_defaults_spec(cross_spec, "claude", false, None, None, None)
+  if p_rt != "claude" || p_rt_given || p_mod.is_some() || p_ef.is_some() {
+    panic("expected non-led chat to skip subagent default")
+  }
+  // Same-runtime Claude subagent populates native CLAUDE_CODE_SUBAGENT_MODEL.
+  let same_spec = parse_subagent_json_str("{\"model\":\"claude-haiku-4-5\",\"runtime\":\"claude\"}")
+  let (_, _, _, native_same) = resolve_launch_subagent_spec(same_spec, "claude")
+  if native_same != Some("claude-haiku-4-5") {
+    panic("expected native claude subagent model")
+  }
+}
+
+test "subagent: extract_create_subagent_json handles direct, presetCopy fallback, and invalid payloads" {
+  let direct = base_codec::json_obj([
+    ("subagent", base_codec::json_obj([("model", base_codec::json_str("gemini-4-flash")), ("runtime", base_codec::json_str("agy"))])),
+  ])
+  match extract_create_subagent_json(direct) {
+    Ok(Some(enc)) if enc.contains("gemini-4-flash") && enc.contains("agy") => ()
+    _ => panic("expected direct subagent json")
+  }
+  let from_preset = base_codec::json_obj([
+    ("presetCopy", base_codec::json_obj([
+      ("model", base_codec::json_obj([
+        ("model", base_codec::json_str("claude-opus-5-5")),
+        ("subagent", base_codec::json_obj([("model", base_codec::json_str("gpt-5.4")), ("runtime", base_codec::json_str("codex"))])),
+      ])),
+    ])),
+  ])
+  match extract_create_subagent_json(from_preset) {
+    Ok(Some(enc)) if enc.contains("gpt-5.4") && enc.contains("codex") => ()
+    _ => panic("expected presetCopy.model.subagent fallback")
+  }
+  let bad = base_codec::json_obj([("subagent", base_codec::json_obj([("model", base_codec::json_str(""))]))])
+  match extract_create_subagent_json(bad) {
+    Err(_) => ()
+    _ => panic("expected invalid direct subagent error")
+  }
+}

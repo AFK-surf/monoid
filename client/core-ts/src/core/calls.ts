@@ -24,6 +24,7 @@ import { LINK_PICTURES, type LinkPicture } from "../peek-pictures.ts";
 import { StationAddr } from "../station/addr.ts";
 import type { FindAt, FindHit } from "../chat-find.ts";
 import { readConnects, readPeople, type RelayConnect, type RelayPerson } from "../relay-pick.ts";
+import { parseSubagentModel } from "../subagent-model.ts";
 import { fromBase64, get, isObject } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import { orEmpty, read } from "./params.ts";
@@ -627,12 +628,21 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
         ["effort", S, "opt"],
         ["profile", S, "opt"],
         ["profiles", "value", "opt"],
+        ["subagent", "value", "opt"],
       ]);
       const ask: Record<string, unknown> = { runtime: p.runtime };
       for (const k of ["model", "effort", "profile"]) if (typeof p[k] === "string" && p[k] !== "") ask[k] = p[k];
       if (Array.isArray(p.profiles)) {
         const ids = [...new Set(p.profiles.filter((x): x is string => typeof x === "string" && x !== ""))];
         if (ids.length > 0) ask.profiles = ids;
+      }
+      if (p.subagent !== undefined && p.subagent !== null) {
+        try {
+          const sub = parseSubagentModel(p.subagent);
+          if (sub !== null) ask.subagent = sub;
+        } catch (e) {
+          throw CoreError.invalid(e instanceof Error ? e.message : String(e));
+        }
       }
       return { kind: "chatCreate", station: p.station as string, ask };
     }
@@ -910,6 +920,15 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     }
     case "pick.defaultTui":
       return { kind: "choose", name, params: read(params, [["tui", "bool", "req"]]) };
+    case "pick.defaultSubagent": {
+      const p = orEmpty(params);
+      if (!isObject(p) || !("subagent" in p)) throw CoreError.invalid(t("core-misc.params.missing", { field: "subagent" }));
+      try {
+        return { kind: "choose", name, params: { subagent: parseSubagentModel(p.subagent) } };
+      } catch (e) {
+        throw CoreError.invalid(e instanceof Error ? e.message : String(e));
+      }
+    }
     case "newChat.pick":
     case "newChat.create":
     case "newChat.migrate":

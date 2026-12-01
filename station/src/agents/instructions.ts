@@ -8,6 +8,7 @@ import { portableName } from "../ops/paths.ts";
 import type { MessageRow, PendingMessage, WidgetModel } from "../store/store.ts";
 import type { InboundFile } from "../sessions/chat.ts";
 import type { BackgroundTask } from "./runtime.ts";
+import type { SubagentModel } from "../../../client/core-ts/src/subagent-model.ts";
 import { type CardChoice, STILLFAIL_SURFACE } from "../store/rows.ts";
 import { STATION_AUTHOR } from "../store/rows.ts";
 
@@ -21,6 +22,22 @@ export const PROJECTS_BLOCK = `\n- A project is any conceptual ongoing workstrea
 /// Comma-managed memory for a Comma Task session (`task.invite` `start.memory`).
 export type CommaMemory = { mode: "comma"; content: string };
 
+/// Concise subagent-model delegation guidance appended only when a session has a configured default subagent model.
+export function subagentInstructions(subagent: SubagentModel | null | undefined, mainRuntime = ""): string {
+  if (!subagent || subagent.model.trim() === "") return "";
+  const rt = subagent.runtime?.trim() ?? "";
+  const eff = subagent.effort?.trim() ?? "";
+  const label = `${rt !== "" ? `${rt}/` : ""}${subagent.model.trim()}${eff !== "" ? ` (effort: ${eff})` : ""}`;
+  const crossRuntime = rt !== "" && mainRuntime !== "" && rt !== mainRuntime;
+  if (crossRuntime) {
+    return `\n\nDefault subagent model: ${label}. When delegating routine or parallel subtasks (builds, tests, searches, focused edits), prefer opening a led sub-chat with chat_create(for="me") omitting runtime/model/effort so it runs on this configured subagent model automatically (native subagents inside your runtime cannot switch runtimes).`;
+  }
+  if (mainRuntime === "claude") {
+    return `\n\nDefault subagent model: ${label}. Native subagents run on this model automatically, and chat_create(for="me") omitting runtime/model/effort uses it as well.`;
+  }
+  return `\n\nDefault subagent model: ${label}. Calling chat_create(for="me") omitting runtime/model/effort runs the led sub-chat on this configured subagent model automatically.`;
+}
+
 /// `project`: the directory the runtime runs in, for a session begun outside still.fail (in a terminal) and continued here.
 /// `memory`: the workspace's memory as it is now (`readMemory`). `site`: what the deployment adds (`readSiteInstructions`).
 /// `station`: this station's name ("" where it has none). `move`: whether moving to another station is on here (every
@@ -28,10 +45,11 @@ export type CommaMemory = { mode: "comma"; content: string };
 /// workspace project classification (`FEATURES.projects`) is on here. `person`: the email of who the session is for
 /// (actor.ts `personOf`; "" where none is known), whose `skills/people/` file is named. `commaMemory`: when non-null,
 /// layers Comma's intent/business memory (`<comma-memory>`) after the station's read-only host `<memory>`.
-export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null): string {
+export function sessionInstructions(workspace: string, project: string | null, repos_dir: string, memory_path: string, memory: string, site = "", station = "", move = true, projects = false, person = "", commaMemory: CommaMemory | null = null, subagent: SubagentModel | null = null, mainRuntime = ""): string {
   const projectLine = project === null ? "" : `- Project directory: ${project}. This session began outside still.fail (in a terminal on this machine) and goes on here: you run in that directory and keep working on it as before. The session workspace below is for scratch files only.\n`;
   const told = instructions(projectLine, workspace, repos_dir, memory_path, station, commaMemory === null ? projects : false, personTag(person), commaMemory !== null);
-  const base = (move ? told : told.replace(MOVE_LINE, "")) + (site === "" ? "" : `\n\n${site}`);
+  const subBlock = subagentInstructions(subagent, mainRuntime);
+  const base = (move ? told : told.replace(MOVE_LINE, "")) + subBlock + (site === "" ? "" : `\n\n${site}`);
   const withHost = base + (memory === "" ? "" : `\n\n<memory path="${memory_path}">\n${memory}\n</memory>`);
   if (commaMemory !== null) {
     const body = commaMemory.content.trim();

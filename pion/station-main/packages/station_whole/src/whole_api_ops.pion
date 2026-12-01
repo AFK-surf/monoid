@@ -249,6 +249,10 @@ pub fn WholeApiRuntimePort::production(
       port_run_sql(whole_store, "UPDATE sessions SET archived_at = NULL, archived_by = NULL WHERE key = ?1", [base_codec::json_str(key)])
     },
     update_session_field: fn(key : String, col : String, value : String) -> Result[Unit, station_api::ApiError] {
+      if col == "subagent" {
+        let jval = if value.length() == 0 { base_codec::json_null() } else { base_codec::json_str(value) }
+        return port_run_sql(whole_store, "UPDATE sessions SET subagent = ?1 WHERE key = ?2", [jval, base_codec::json_str(key)])
+      }
       let sql = if col == "title" { "UPDATE sessions SET title = ?1 WHERE key = ?2" }
       else if col == "model" { "UPDATE sessions SET model = ?1 WHERE key = ?2" }
       else if col == "runtime" { "UPDATE sessions SET runtime = ?1 WHERE key = ?2" }
@@ -1553,6 +1557,19 @@ pub fn dispatch_extra_call_op(
       }
       None => ()
     }
+    match base_codec::json_get(body, "subagent") {
+      Some(sv) => match parse_subagent_model_input(sv) {
+        Ok(spec_opt) => {
+          let encoded = match spec_opt { Some(sp) => base_codec::json_stringify(subagent_spec_to_json(sp)), None => "" }
+          match (port.update_session_field)(key, "subagent", encoded) {
+            Ok(_) => ()
+            Err(e) => return Some(Err(e))
+          }
+        }
+        Err(msg) => return Some(Err(api_bad(msg)))
+      }
+      None => ()
+    }
     hooks_notify_session(hooks, key)
     return Some(Ok(base_codec::json_obj([
       ("ok", base_codec::json_bool(true)),
@@ -1566,8 +1583,16 @@ pub fn dispatch_extra_call_op(
       Some(r) => if r.length() > 0 { r } else { "claude" }
       None => "claude"
     }
+    let subagent_encoded : Option[String] = match extract_create_subagent_json(body) {
+      Ok(v) => v
+      Err(msg) => return Some(Err(api_bad(msg)))
+    }
     match (port.create_thread_session)(key, title, runtime, station_common::json_str_field(body, "model"), req.viewer.email, req.viewer.workspace, now_ms) {
       Ok(tid) => {
+        match subagent_encoded {
+          Some(enc) => { let _ = (port.update_session_field)(key, "subagent", enc) }
+          None => ()
+        }
         match station_common::json_str_field(body, "clientKey") {
           Some(ck) => (port.readops.record_client_key)(key, ck, now_ms)
           None => ()

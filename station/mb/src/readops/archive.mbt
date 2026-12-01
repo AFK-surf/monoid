@@ -97,6 +97,10 @@ fn session_json(r : Map[String, Json]) -> Json {
   out["fast"] = flag_or_null(col(r, "fast"))
   if col(r, "tui") == Some(Json::number(1.0)) { out["tui"] = Json::boolean(true) }
   match col(r, "speed") { Some(String(s)) => out["speed"] = Json::string(s); _ => () }
+  match col(r, "subagent") {
+    Some(v) => match subagent_of(v) { Some(sa) => out["subagent"] = sa; None => () }
+    None => ()
+  }
   out["afresh"] = flag_or_null(col(r, "afresh"))
   out["context"] = number_or_null(col(r, "context"))
   out["contextBefore"] = number_or_null(col(r, "context_before"))

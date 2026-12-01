@@ -31,6 +31,7 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["context", opt("u32")],
     ["profile", opt("String")],
     ["profiles", opt(vec("String"))],
+    ["subagent", opt("SubagentModel"), { doc: "Default subagent model for chats opened with this preset." }],
   ], { doc: "A model configuration a preset runs with; absent when unrestricted." }),
   PresetDir: struct([
     ["path", "String", { said: true }],
