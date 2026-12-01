@@ -880,6 +880,7 @@ test "kiro macos: login_build_env isolates HOME without duplicates, prepares rel
     pty_kill: fn(_p : station_sys::PtyHandle, _sig : Int) -> Bool { true },
     pty_close: fn(_p : station_sys::PtyHandle) -> Bool { true },
     rename: fn(from : String, to : String) -> Bool {
+      if from.ends_with("/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal") { return false }
       match files.get(from) {
         Some(v) => { files.remove(from); files.set(to, v); true }
         None => false
@@ -953,6 +954,26 @@ test "kiro macos: login_build_env isolates HOME without duplicates, prepares rel
   if files.get("/data/homes/k-man/kiro/data/kiro-cli/data.sqlite3") != Some("manual-db")
   || links.get("/data/homes/k-man/kiro/mac-home/Library/Application Support/kiro-cli") != Some("../../../data/kiro-cli") {
     panic("manual DB must be moved into data/kiro-cli and replaced with symlink")
+  }
+  // If moving -wal fails during rescue, abort and leave the real directory intact (never remove_dir_all the unmoved WAL).
+  let wal_dirs = [
+    "/data/homes/k-wal-fail",
+    "/data/homes/k-wal-fail/kiro",
+    "/data/homes/k-wal-fail/kiro/mac-home",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support",
+    "/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli",
+  ]
+  for i in 0..<wal_dirs.length() { created_dirs.set(wal_dirs[i], true) }
+  files.set("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3", "wal-db")
+  files.set("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal", "wal-log")
+  let removed_before = removed_dirs.length()
+  if prepare_kiro_mac_auth_home(backend, "/data/homes/k-wal-fail", "/") {
+    panic("prepare_kiro_mac_auth_home must fail when -wal rename fails")
+  }
+  if removed_dirs.length() != removed_before
+  || files.get("/data/homes/k-wal-fail/kiro/mac-home/Library/Application Support/kiro-cli/data.sqlite3-wal") != Some("wal-log") {
+    panic("failed -wal rescue must leave the directory and WAL intact without remove_dir_all")
   }
   let homes_of = fn(env : Array[String]) -> Array[String] {
     let out : Array[String] = []

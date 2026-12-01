@@ -118,7 +118,9 @@ fn rescue_manual_kiro_db(fs : KiroMacAuthFs, real_dir : String, data_dir : Strin
   if !(fs.rename)(src_db, nodepath::join(sep, [data_dir, names[0]])) { return false }
   for i in 1..<names.length() {
     let extra = nodepath::join(sep, [real_dir, names[i]])
-    if (fs.exists)(extra) { let _ = (fs.rename)(extra, nodepath::join(sep, [data_dir, names[i]])) }
+    if (fs.exists)(extra) && !(fs.rename)(extra, nodepath::join(sep, [data_dir, names[i]])) {
+      return false
+    }
   }
   true
 }

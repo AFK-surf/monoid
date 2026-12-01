@@ -460,16 +460,27 @@ export class LoginManager {
       const kiro = running.kiro;
       const { data } = kiro;
       const wantKiroMac = (profile.os ?? platform.os) === "macos";
+      let macPrepError: unknown = null;
       kiro.aside = this.kiroFile(data, async () => {
         if (wantKiroMac) {
           const macAuthPath = kiroMacAuthHome(profile.home);
           if (!(await access(macAuthPath).then(() => true, () => false))) kiro.createdMacHome = macAuthPath;
-          env.HOME = await prepareKiroMacAuthHome(profile.home);
+          try {
+            env.HOME = await prepareKiroMacAuthHome(profile.home);
+          } catch (e) {
+            macPrepError = e;
+            return;
+          }
         }
         await kiroSetAside(data);
       });
       await kiro.aside;
       if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
+      if (macPrepError !== null) {
+        const error = tr(lang, "station.login.cannotRun", { error: macPrepError instanceof Error ? macPrepError.message : String(macPrepError) });
+        this.finish(id, "failed", error);
+        return { ...job, state: "failed", error };
+      }
     }
     const dropStage = () => (stage !== null ? rm(stage, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
     if (stage !== null) {

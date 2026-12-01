@@ -906,6 +906,23 @@ test("macOS Kiro keeps multiple accounts isolated across login, checkProfile, an
     assert.ok(cCustom.detail.includes("custom@gmail.com"), cCustom.detail);
     assert.equal(existsSync(kiroMacAuthHome(customProfileHome)), false);
 
+    // If prepareKiroMacAuthHome fails (e.g. a regular file blocks `<home>/kiro/mac-home`), login fails cleanly
+    // without spawning `kiro-cli` or falling back to the user's real `$HOME`.
+    const blockedHome = join(dir, "homes", "mac-prep-blocked");
+    mkdirSync(kiroHome(blockedHome), { recursive: true });
+    writeFileSync(kiroMacAuthHome(blockedHome), "not-a-directory");
+    const realHomeBefore = existsSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"))
+      ? readFileSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "utf8")
+      : "";
+    const prepFailJob = await logins1.start(
+      { id: "k-prep-fail", runtime: "kiro", home: blockedHome, os: "macos", kiro: "google" },
+      "en",
+    );
+    assert.equal(prepFailJob.state, "failed");
+    assert.ok((prepFailJob.error ?? "").length > 0);
+    assert.equal(readFileSync(join(realHome, "Library", "Application Support", "kiro-cli", "data.sqlite3"), "utf8"), realHomeBefore);
+    assert.equal(existsSync(join(kiroData(blockedHome), "kiro-cli", "data.sqlite3")), false);
+
     // loginCommand switches between HOME=... on macOS and XDG_DATA_HOME=... on Linux.
     assert.equal(loginCommand("kiro", h1, false, "macos"), `HOME=${kiroMacAuthHome(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);
     assert.equal(loginCommand("kiro", h1, false, "linux"), `XDG_DATA_HOME=${kiroData(h1)} KIRO_HOME=${kiroHome(h1)} kiro-cli login --use-device-flow`);
