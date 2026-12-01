@@ -566,7 +566,7 @@ export class Accounts {
   /// The profile a session's runtime starts on, asked again before each turn: its own while usable (on another it goes
   /// on afresh, afresh.ts), else the one the pool picks among those of its runtime allowed in its workspace. One billed
   /// per use it leaves before the next turn for one paid for already that can run it (without waiting for
-  /// `cheapToLeave`); one whose short window is nearly full it leaves for one paid for alike that is not only when that
+  /// `cheapToLeave`); one whose included windows are used up it leaves for one paid for alike that is not only when that
   /// loses little (pool.ts `cheapToLeave`: its context was just compacted, or is about to be). Neither moves while its
   /// process has work going in the background (`holding`: commands and subagents, which end with it). Its own unable to
   /// run it and no other able either (every allowance used up), it stays where it is and waits there (`refillsAt`); its
@@ -642,8 +642,10 @@ export class Accounts {
         // It moves from one billed per use to one paid for already on the next turn without waiting for `cheapToLeave`
         // (provided the subscription has headroom below NEAR_EXHAUSTED_PERCENT or usable overage credits, so a dying
         // 96–99% subscription does not yank a warm fallback session back only to hit its limit again), and from a
-        // crowded paid-for account to an uncrowded one (the pool puts those last) only when that loses little
-        // (`cheapToLeave`); never from one paid for already to one billed per use.
+        // paid-for account whose included windows are used up (or whose allowance cannot be read) to one that is not,
+        // only when that loses little (`cheapToLeave`); never from one paid for already to one billed per use. A
+        // crowded window alone moves nothing: sessions moved on it whenever another account was a little emptier, back
+        // and forth between accounts, each move a notice in its chat; only a used-up allowance or a full account does.
         const unavailable = (p: Profile) => quotaUnavailable(this.healthOf(p.id));
         const higherApiPriority = (p: Profile) => !paid(current) && !paid(p) && apiKeyPriority(p) < apiKeyPriority(current);
         const returnable = (p: Profile) => canReturnToPaid(this.healthFor(p.id, row.model).quota, now);
@@ -652,7 +654,7 @@ export class Accounts {
           fits(p) &&
           this.can(p.id, row.model) &&
           (paid(p) === paid(current)
-            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || (!unavailable(p) && !overage(p) && crowded(current) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
+            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
             : paid(p) && returnable(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
         among = candidates.filter(better);
         // Billed per use, none of its runtime's paid for able to take it: back to another runtime's paid for that can
