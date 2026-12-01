@@ -3072,6 +3072,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.share.goHost": "Go to {station}",
   "web-pages.profiles.share.here": "This station",
   "web-pages.profiles.share.hereNote": "Let chats on this station use this shared account",
+  "web-pages.profiles.share.pickedStations": "Selected stations",
   "web-pages.profiles.share.stationsNote": "Choose which stations can use this account",
   "web-pages.profiles.share.switchNote": "Let chats on other stations use this account",
   "web-pages.profiles.share.unsupported": "Not supported",

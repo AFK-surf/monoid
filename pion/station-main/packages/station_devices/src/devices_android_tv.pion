@@ -41,29 +41,6 @@ fn bytes_from_array(arr : Array[Byte]) -> Bytes {
   out
 }
 
-pub fn concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  let mut i = 0
-  while i < parts.length() {
-    total = total + parts[i].length()
-    i = i + 1
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  let mut j = 0
-  while j < parts.length() {
-    let p = parts[j]
-    let mut k = 0
-    while k < p.length() {
-      out[pos] = p[k]
-      pos = pos + 1
-      k = k + 1
-    }
-    j = j + 1
-  }
-  out
-}
-
 fn encode_varint_unchecked(v : Int64) -> Bytes {
   match encode_varint(v) {
     Ok(b) => b
@@ -73,12 +50,12 @@ fn encode_varint_unchecked(v : Int64) -> Bytes {
 
 pub fn pb_varint(field : Int, value : Int64) -> Bytes {
   let tag = ((field.to_int64()) << 3) | PB_WIRE_VARINT.to_int64()
-  concat_bytes([encode_varint_unchecked(tag), encode_varint_unchecked(value)])
+  station_common::bytes_concat_all([encode_varint_unchecked(tag), encode_varint_unchecked(value)])
 }
 
 pub fn pb_bytes(field : Int, data : Bytes) -> Bytes {
   let tag = ((field.to_int64()) << 3) | PB_WIRE_LEN.to_int64()
-  concat_bytes([encode_varint_unchecked(tag), encode_varint_unchecked(data.length().to_int64()), data])
+  station_common::bytes_concat_all([encode_varint_unchecked(tag), encode_varint_unchecked(data.length().to_int64()), data])
 }
 
 pub fn pb_string(field : Int, value : String) -> Bytes {
@@ -86,77 +63,16 @@ pub fn pb_string(field : Int, value : String) -> Bytes {
 }
 
 pub fn pb_message(field : Int, parts : Array[Bytes]) -> Bytes {
-  pb_bytes(field, concat_bytes(parts))
+  pb_bytes(field, station_common::bytes_concat_all(parts))
 }
 
 // ── Varint-prefixed message framing ──
-
-pub fn atv_frame_message(payload : Bytes) -> Bytes {
-  concat_bytes([encode_varint_unchecked(payload.length().to_int64()), payload])
-}
 
 // ── Pairing Protocol v2 (:6467) ──
 
 pub let PAIRING_PROTOCOL_VERSION : Int64 = 2.to_int64()
 pub let PAIRING_STATUS_OK : Int64 = 200.to_int64()
-pub fn encode_pairing_request(service_name : String, client_name : String) -> Bytes {
-  concat_bytes([
-    pb_varint(1, PAIRING_PROTOCOL_VERSION),
-    pb_varint(2, PAIRING_STATUS_OK),
-    pb_message(10, [pb_string(1, service_name), pb_string(2, client_name)]),
-  ])
-}
-
 // ── Remote Protocol v2 (:6466) ──
-
-pub fn resolve_android_key_code(key : String) -> Option[Int] {
-  let k = station_common::ascii_lower(station_common::trim_ascii(key))
-  if k == "up" { Some(19) }
-  else if k == "down" { Some(20) }
-  else if k == "left" { Some(21) }
-  else if k == "right" { Some(22) }
-  else if k == "select" || k == "center" { Some(23) }
-  else if k == "enter" { Some(66) }
-  else if k == "back" { Some(4) }
-  else if k == "home" { Some(3) }
-  else if k == "menu" { Some(82) }
-  else if k == "play" { Some(126) }
-  else if k == "pause" { Some(127) }
-  else if k == "play_pause" { Some(85) }
-  else if k == "stop" { Some(86) }
-  else if k == "next" { Some(87) }
-  else if k == "previous" { Some(88) }
-  else if k == "volume_up" { Some(24) }
-  else if k == "volume_down" { Some(25) }
-  else if k == "mute" { Some(164) }
-  else if k == "power" { Some(26) }
-  else if k == "power_on" { Some(224) }
-  else if k == "power_off" { Some(223) }
-  else if k == "channel_up" { Some(166) }
-  else if k == "channel_down" { Some(167) }
-  else if k == "search" { Some(84) }
-  else if k == "settings" { Some(176) }
-  else if k == "0" { Some(7) }
-  else if k == "1" { Some(8) }
-  else if k == "2" { Some(9) }
-  else if k == "3" { Some(10) }
-  else if k == "4" { Some(11) }
-  else if k == "5" { Some(12) }
-  else if k == "6" { Some(13) }
-  else if k == "7" { Some(14) }
-  else if k == "8" { Some(15) }
-  else if k == "9" { Some(16) }
-  else {
-    match parse_uint_decimal(k) {
-      Some(code) => if code >= 0 && code <= 1024 { Some(code) } else { None }
-      None => None
-    }
-  }
-}
-
-pub fn encode_remote_key_inject(key_code : Int, direction : Int) -> Bytes {
-  pb_message(10, [pb_varint(1, key_code.to_int64()), pb_varint(2, direction.to_int64())])
-}
 
 // ── Certificate & Pairing Secret Hash (`cert.ts`) ──
 
@@ -165,44 +81,6 @@ pub fn encode_remote_key_inject(key_code : Int, direction : Int) -> Bytes {
 pub let MDNS_SVC_REMOTE : String = "_androidtvremote2._tcp.local"
 pub let MDNS_SVC_ADB_CONNECT : String = "_adb-tls-connect._tcp.local"
 pub let MDNS_SVC_ADB_PAIR : String = "_adb-tls-pairing._tcp.local"
-
-fn encode_dns_name(name : String) -> Bytes {
-  let parts = station_common::split_by_byte(name, 0x2E)
-  let chunks : Array[Bytes] = []
-  let mut i = 0
-  while i < parts.length() {
-    if parts[i] != "" {
-      let b = parts[i].to_bytes()
-      let len_b = Bytes::new(1)
-      len_b[0] = (b.length() & 0xFF).to_byte()
-      chunks.push(len_b)
-      chunks.push(b)
-    }
-    i = i + 1
-  }
-  chunks.push(Bytes::new(1)) // terminating 0 byte
-  concat_bytes(chunks)
-}
-
-/// Build an mDNS PTR query packet with QU bit (`0x8001`).
-pub fn build_mdns_query(services : Array[String]) -> Bytes {
-  let header = Bytes::new(12)
-  header[4] = ((services.length() >> 8) & 0xFF).to_byte()
-  header[5] = (services.length() & 0xFF).to_byte()
-  let parts : Array[Bytes] = [header]
-  let mut i = 0
-  while i < services.length() {
-    parts.push(encode_dns_name(services[i]))
-    let tail = Bytes::new(4)
-    tail[0] = 0x00.to_byte()
-    tail[1] = 0x0C.to_byte() // TYPE_PTR (12)
-    tail[2] = 0x80.to_byte() // Class IN + QU bit
-    tail[3] = 0x01.to_byte()
-    parts.push(tail)
-    i = i + 1
-  }
-  concat_bytes(parts)
-}
 
 fn read_u16_be(buf : Bytes, off : Int) -> Int {
   ((buf[off].to_int() & 0xFF) << 8) | (buf[off + 1].to_int() & 0xFF)
@@ -744,48 +622,6 @@ pub fn AndroidTvPairingManager::close_all(self : AndroidTvPairingManager) -> Arr
   }
   self.sessions = []
   tokens
-}
-
-/// Merge newly paired Android TV credentials JSON over existing credentials JSON (preserving other protocol).
-pub fn merge_atv_credentials_json(existing_json : Option[String], new_json : String) -> String {
-  let merged : Array[(String, base_codec::Json)] = []
-  let new_obj = match base_codec::json_parse(new_json) {
-    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(m)) => m
-    _ => []
-  }
-  match existing_json {
-    Some(ej) => {
-      match base_codec::json_parse(ej) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Obj(old_m)) => {
-          let mut i = 0
-          while i < old_m.length() {
-            let (k, v) = old_m[i]
-            let mut overridden = false
-            let mut j = 0
-            while j < new_obj.length() {
-              if new_obj[j].0 == k {
-                overridden = true
-                break
-              }
-              j = j + 1
-            }
-            if !overridden {
-              merged.push((k, v))
-            }
-            i = i + 1
-          }
-        }
-        _ => ()
-      }
-    }
-    None => ()
-  }
-  let mut k = 0
-  while k < new_obj.length() {
-    merged.push(new_obj[k])
-    k = k + 1
-  }
-  base_codec::json_stringify(base_codec::json_obj(merged))
 }
 
 // ── X.509 DER Builders, PEM Codec & RSA Public Key Extractor (`cert.ts`) ──
