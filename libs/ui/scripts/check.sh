@@ -3,7 +3,8 @@
 # report, and a failure stops here; then the hosts' H.264 conversion (scripts/avc_test.c) and log files
 # (scripts/log_files_test.c), Android's frame waiting, notification queue, update worker, and glyph pre-warming (scripts/frame_mail_test.c,
 # scripts/framemail_test.sh, scripts/noticesqueue_test.sh, scripts/updatesqueue_test.sh, scripts/glyphsahead_test.sh), and the renderers' own tests (scripts/apple_render_test.m on a Mac,
-# scripts/gles_render_test.c on Linux) and Core Text's (scripts/apple_text_test.m).
+# scripts/gles_render_test.c on Linux), Core Text's (scripts/apple_text_test.m) and the Apple native views' windows
+# (scripts/apple_views_test.m).
 D="$(cd "$(dirname "$0")" && pwd)"
 "$D/detlint" || exit 1
 # every call mbui's film makes of a native host answered by Apple's film, Linux's and the hosts' with none
@@ -48,6 +49,11 @@ if [ "$(uname)" = Darwin ]; then
   cc -Wall -Werror -fobjc-arc -I "$D/../src/host" -I "$MOON_HOME/include" "$D/mac_app_test.m" \
     -framework Cocoa -framework QuartzCore -framework Metal -framework UserNotifications -framework Security \
     -o "$D/../out/mac_app_test" && "$D/../out/mac_app_test" || exit 1
+  # (the native views' windows: each one's frosts and moves its own)
+  cc -Wall -Werror -fobjc-arc -I "$D/../src/host" -I "$MOON_HOME/include" "$D/apple_views_test.m" \
+    -framework Cocoa -framework QuartzCore -framework CoreGraphics -framework CoreText -framework ImageIO \
+    -framework CoreVideo -framework AVFoundation -framework CoreMedia -framework WebKit -framework VideoToolbox \
+    -o "$D/../out/apple_views_test" && "$D/../out/apple_views_test" || exit 1
 fi
 # the GLES renderer's window path (src/host/gles_render.h: Android's and Linux's), on EGL's surfaceless platform
 if [ "$(uname)" = Linux ] && pkg-config --exists epoxy zlib; then
