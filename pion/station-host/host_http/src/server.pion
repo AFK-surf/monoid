@@ -22,37 +22,11 @@ struct Client {
   mut answered : Bool
 }
 
+let max_hijacks : Int = 64
+
 fn reply(c : Client, status : String, body : String) -> Unit {
   c.answered = true
   c.response = "HTTP/1.1 " + status + (if status.length() == 3 { " " } else { "" }) + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
-}
-
-fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
-  if port > 0 && !allowed(req, port) { reply(c, "403 Forbidden", "local requests only\n"); return }
-  let target = request(req)
-  let methods = match routes.lookup(target.path) {
-    Some(m) => m
-    None => { reply(c,"404 Not Found","unknown path\n"); return }
-  }
-  match methods.get(req.method) {
-    None => reply(c,"405 Method Not Allowed","")
-    Some(Handle(f)) => begin_body(c,req,f(target))
-    Some(Health) => reply(c, "200 OK", "ok\n")
-    Some(Status) => reply(c, "200 OK", status())
-    Some(Events) | Some(SessionEvents) => {
-      match methods.get(req.method) {
-        Some(SessionEvents) => {
-          c.live = target.params.get("live")
-          if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return }
-        }
-        _ => ()
-      }
-      c.answered = true
-      c.streaming = true
-      c.cursor = h.cursor(req.header("last-event-id"))
-      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
-    }
-  }
 }
 
 struct Server {
@@ -61,6 +35,61 @@ struct Server {
   routes : Routes
   history : History
   port : Int
+  token : host_runtime::CancelToken
+  active_hijacks : AtomicInt
+}
+
+fn Server::detach_client(self : Server, w : World, fd : Int) -> Unit {
+  self.reactor.remove(w, fd)
+  let _ = self.clients.remove(fd)
+}
+
+fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Client, req : http1::Request, leftover : Bytes, status : () -> String) -> Bool {
+  if self.port > 0 && !allowed(req, self.port) { reply(c, "403 Forbidden", "local requests only\n"); return false }
+  let target = request(req)
+  let methods = match self.routes.lookup(target.path) {
+    Some(m) => m
+    None => { reply(c,"404 Not Found","unknown path\n"); return false }
+  }
+  match methods.get(req.method) {
+    None => reply(c,"405 Method Not Allowed","")
+    Some(Handle(f)) => begin_body(c,req,f(target))
+    Some(Hijack(decide)) => match decide(target) {
+      Reject(r) => reply(c, r.status.to_string(), r.body)
+      Accept(handler) => {
+        if self.active_hijacks.fetch_add(1) >= max_hijacks {
+          let _ = self.active_hijacks.fetch_add(-1)
+          reply(c, "503 Service Unavailable", "too many active duplex connections\n")
+          return false
+        }
+        self.detach_client(w, fd)
+        let tok = self.token
+        let active = self.active_hijacks
+        spawn(workers, fn() -> Unit {
+          (move handler)(w, fd, move leftover, tok)
+          tcp_close(w, fd)
+          let _ = active.fetch_add(-1)
+        })
+        return true
+      }
+    }
+    Some(Health) => reply(c, "200 OK", "ok\n")
+    Some(Status) => reply(c, "200 OK", status())
+    Some(Events) | Some(SessionEvents) => {
+      match methods.get(req.method) {
+        Some(SessionEvents) => {
+          c.live = target.params.get("live")
+          if c.live.is_none() { reply(c,"400 Bad Request","missing live session"); return false }
+        }
+        _ => ()
+      }
+      c.answered = true
+      c.streaming = true
+      c.cursor = self.history.cursor(req.header("last-event-id"))
+      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
+    }
+  }
+  false
 }
 
 fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
@@ -99,7 +128,7 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
   !self.reactor.interest(w, fd, (!c.answered && !has_suffix && c.out.pending() == 0) || (c.streaming && !c.read_eof), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
 }
 
-fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status : () -> String) -> Unit {
+fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mask : Int, status : () -> String) -> Unit {
   let c = match self.clients.get(fd) { Some(c) => c; None => return }
   if (mask & net::EV_ERR) != 0 { self.drop_client(w, fd); return }
   if (mask & net::EV_READ) != 0 && !c.read_eof {
@@ -117,8 +146,9 @@ fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status :
           Ok(Complete(req, used)) => {
             if used > 16384 { reply(c,"431 Request Header Fields Too Large","") } else {
               c.buf = StringBuilder()
-              answer(c,req,self.port,self.routes,self.history,status)
-              if !consume(c,raw.slice(used,raw.length()).to_bytes()) { self.drop_client(w,fd); return }
+              let leftover = raw.slice(used,raw.length()).to_bytes()
+              if self.answer(w,workers,fd,c,req,leftover,status) { return }
+              if !consume(c,leftover) { self.drop_client(w,fd); return }
             }
           }
           Ok(Partial) => if raw.length() >= 16384 { reply(c,"431 Request Header Fields Too Large","") }
@@ -140,7 +170,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
   self.clients.set(fd, Client::{live:None, body: None, stream_close: None, buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
 }
 
-fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
+fn Server::run(self : Server, w : World, workers : Scope, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, listener, true) || !self.reactor.add(w, listener, Listen, net::EV_READ) || !self.reactor.add(w, inbox.fd, Inbox, net::EV_READ) { let _ = ready.send(false); return Err("cannot start HTTP actor") }
   let _ = ready.send(true)
   while true {
@@ -157,7 +187,7 @@ fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::M
         Cancelled => return Ok(())
         Timeout => ()
         Source(Listen, _) => self.accept(w, listener)
-        Source(Client(fd), mask) => self.client_ready(w, fd, mask, status)
+        Source(Client(fd), mask) => self.client_ready(w, workers, fd, mask, status)
         Source(Inbox, _) => match inbox.receive() {
           None => return Ok(())
           Some(p) => {
@@ -211,9 +241,13 @@ pub fn serve_routes(w : World, carry : Option[String], token : host_runtime::Can
   }
   let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened { Ok(r) => r; Err(e) => { let _ = ready.send(false); return Err(e) } }
-  let s = Server::{ reactor: reactor, clients: Map::new(), routes: routes, history: history, port: port }
-  let result = s.run(w, listener, inbox, status, ready)
-  for fd in s.clients.keys() { s.drop_client(w, fd) }
+  let mut result : Result[Unit, String] = Ok(())
+  scope(w, fn(workers : Scope) -> Unit {
+    let s = Server::{ reactor: reactor, clients: Map::new(), routes: routes, history: history, port: port, token: token, active_hijacks: AtomicInt::new(0) }
+    result = s.run(w, workers, listener, inbox, status, ready)
+    for fd in s.clients.keys() { s.drop_client(w, fd) }
+    host_runtime::cancel(token)
+  })
   reactor.close(w)
   match (result, carry) {
     (Ok(_), Some(path)) => fs_write_atomic_bytes(path, history.snapshot().to_bytes())

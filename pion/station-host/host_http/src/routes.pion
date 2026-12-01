@@ -1,5 +1,11 @@
 import "http1"
 import "http"
+import "host_runtime"
+
+pub enum HijackDecision {
+  Reject(Reply)
+  Accept((World, Int, Bytes, host_runtime::CancelToken) -> Unit)
+}
 
 pub enum Route {
   Health
@@ -7,6 +13,7 @@ pub enum Route {
   SessionEvents
   Status
   Handle((Request) -> Handler)
+  Hijack((Request) -> HijackDecision)
 }
 
 pub struct Request {

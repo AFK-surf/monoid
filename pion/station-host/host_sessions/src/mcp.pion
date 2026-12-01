@@ -1,6 +1,8 @@
 import "station_jobs"
 import "host_mesh"
 import "host_upkeep"
+import "host_devices"
+import "host_connects"
 import "base_codec"
 import "host_http"
 import "sql_db"
@@ -18,7 +20,7 @@ fn text_result(text : String, error : Bool) -> base_codec::Json {
   ToolResult::{content:[TextContent::{kind:"text",text:text}],is_error:if error { Some(true) } else { None }}.to_json_value()
 }
 
-fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : Channel[host_http::Reply]) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -50,7 +52,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
           tools.push(station_tools::declared_json(station_tools::ToolDecl::{..decl,description:"Search this workspace on this station for chats, messages, agent history, jobs, skills, memory and profiles."},None))
           continue
         }
-        if (decl.name == "station_list" && plane.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
+        if (decl.name == "station_list" && plane.is_some()) || (is_devices_tool(decl.name) && devices.is_some()) || (is_connects_tool(decl.name) && connects.is_some()) || decl.name == "chat_read" || decl.name == "chat_history" || decl.name == "chat_list" || decl.name == "chat_archive" || decl.name == "chat_create" || decl.name == "job_start" || decl.name == "job_log" || decl.name == "job_list" || decl.name == "job_stop" || decl.name == "session_send" || decl.name == "chat_post" || decl.name == "chat_state" || decl.name == "chat_configure" { tools.push(station_tools::declared_json(decl,None)) }
       }
       base_codec::json_obj([("tools",base_codec::json_arr(tools))])
     }
@@ -124,7 +126,10 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
               Err(e) => text_result(e,true)
               Ok(letter) => send_letter(w,db,session,letter)
             }
-            _ => text_result("unknown tool: " + c.name,true)
+            _ => match call_devices_or_connects_tool(w,db,owner.data,session,workspace,c.name,c.arguments.unwrap_or(base_codec::json_null()),devices,connects) {
+              Some(res) => res
+              None => text_result("unknown tool: " + c.name,true)
+            }
           }
         }
       }

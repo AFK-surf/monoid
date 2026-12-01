@@ -1,0 +1,101 @@
+import "host_connects"
+import "host_devices"
+import "host_http"
+import "json"
+
+fn home_workspace_id(w : World, data : String) -> String {
+  match state_file(w, data + "/mesh/cloud.json") {
+    Ok(doc) => string_field(doc, "workspace")
+    Err(_) => ""
+  }
+}
+
+fn trusted_viewer(w : World, data : String, req : host_http::Request, local_admin : Bool) -> host_connects::TerminalViewer {
+  let ws = home_workspace_id(w, data)
+  if ws == "" {
+    return host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+  }
+  let ro = !local_admin || req.head.header("x-stillfail-readonly") == Some("1")
+  host_connects::TerminalViewer::{ name: "local", email: "", workspace: ws, read_only: ro }
+}
+
+fn json_err(status : Int, msg : String) -> host_http::Reply {
+  host_http::Reply::{
+    status: status,
+    body: json::stringify(obj([json::field("error", json::JsonValue::JStr(msg))])),
+  }
+}
+
+fn register_devices_connects(
+  w : World,
+  routes : host_http::Routes,
+  data : String,
+  devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
+  local_admin : Bool,
+) -> Unit {
+  let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
+    trusted_viewer(w, data, req, local_admin)
+  }
+  host_connects::ConnectsRoutes::new(connects.clone(), viewer_of).register(routes)
+
+  routes.get("/rigs", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    let ws = home_workspace_id(w, data)
+    if ws == "" {
+      return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
+    }
+    match devices.get_rigs(ws) {
+      Ok(body) => host_http::Handler::Respond(host_http::Reply::{ status: 200, body: body })
+      Err(e) => host_http::Handler::Respond(json_err(500, e))
+    }
+  }))
+
+  routes.add("POST", "/mode", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.post_mode_json(json::stringify(v)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.get("/admin/api/devices/phones", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Respond(host_http::Reply::{ status: 200, body: devices.list_phones_json() })
+  }))
+
+  routes.add("POST", "/admin/api/devices/phones/ask", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.ask_phone_grant_json(json::stringify(v)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin/api/devices/phones/decide", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.decide_phone_grant_json(json::stringify(v)) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin/api/devices/rigs/use", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.ask_station_use_json(json::stringify(v), string_field(v, "owner")) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+
+  routes.add("POST", "/admin/api/devices/rigs/decide", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      match devices.decide_station_use_json(json::stringify(v), string_field(v, "owner")) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => json_err(400, e)
+      }
+    })
+  }))
+}

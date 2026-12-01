@@ -1,0 +1,290 @@
+import "host_connects"
+import "host_http"
+import "host_runtime"
+import "net"
+import "terminals_proto"
+
+fn http_req_all(w : World, port : Int, raw_req : String) -> Result[String, String] {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  if fd < 0 { return Err("tcp_connect failed") }
+  let _ = tcp_write(w, fd, raw_req)
+  let mut out = ""
+  while true {
+    let chunk = tcp_read(w, fd, 4096)
+    if chunk == "" { break }
+    out = out + chunk
+  }
+  tcp_close(w, fd)
+  Ok(out)
+}
+
+fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, String] {
+  let mut err_msg : Option[String] = None
+  let _ = host_connects::with_connects(w, base + "/hijack_actor", "", fn(h : host_connects::ConnectsHandle) -> Unit {
+    let listener = tcp_listen(w, "127.0.0.1", 0)
+    if listener < 0 { err_msg = Some("tcp_listen failed"); return }
+    let port = tcp_local_port(w, listener)
+    let inbox_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+    let inbox = match inbox_res {
+      Ok(b) => b
+      Err(e) => { tcp_close(w, listener); err_msg = Some(e); return }
+    }
+    let http_tok = host_runtime::CancelToken::new()
+    let ready : Channel[Bool] = Channel::new(1)
+    let routes = host_http::Routes::new()
+    let viewer_of = fn(req : host_http::Request) -> host_connects::TerminalViewer {
+      match req.head.header("x-test-role") {
+        Some("rw") => host_connects::TerminalViewer::{ name: "alice", email: "alice@example.com", workspace: "ws-hijack", read_only: false }
+        Some("ro") => host_connects::TerminalViewer::{ name: "bob", email: "bob@example.com", workspace: "ws-hijack", read_only: true }
+        _ => host_connects::TerminalViewer::{ name: "", email: "", workspace: "", read_only: true }
+      }
+    }
+    host_connects::ConnectsRoutes::new(h.clone(), viewer_of).register(routes)
+    let head_json = terminals_proto::TerminalHead::{
+      terminal: terminals_proto::TerminalHeadInner::{
+        cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
+      },
+    }.to_json()
+
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let _ = host_http::serve_routes(
+          w,
+          None,
+          http_tok,
+          listener,
+          host_http::Door::Admin,
+          inbox,
+          fn() -> String { "{}" },
+          ready,
+          move routes,
+        )
+        inbox.stop()
+      })
+      if ready.recv() != Some(true) {
+        err_msg = Some("host_http failed to start")
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (1) Origin guard & Read-only viewer MUST return HTTP 403 without hijacking.
+      let origin_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nOrigin: http://evil.example\r\nX-Test-Role: rw\r\n\r\n"
+      match http_req_all(w, port, origin_req) {
+        Ok(resp) => if !resp.contains("403") { err_msg = Some("expected 403 on Origin header, got: " + resp) }
+        Err(e) => { err_msg = Some(e) }
+      }
+      if err_msg.is_some() { host_runtime::cancel(http_tok); return }
+
+      let ro_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: ro\r\n\r\n"
+      match http_req_all(w, port, ro_req) {
+        Ok(resp) => if !resp.contains("403") || !resp.contains("read-only") { err_msg = Some("expected 403 for read-only viewer, got: " + resp) }
+        Err(e) => { err_msg = Some(e) }
+      }
+      if err_msg.is_some() { host_runtime::cancel(http_tok); return }
+
+      // (2) Writable viewer via host_http Hijack: HTTP head + TerminalHead in one write (leftover bytes),
+      //     non-blocking /health check on main HTTP reactor, and 512 KiB slow-reader 100% zero-drop!
+      let fd_bp = tcp_connect(w, "127.0.0.1", port)
+      if fd_bp < 0 { err_msg = Some("connect bp failed"); host_runtime::cancel(http_tok); return }
+      let rw_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
+      let _ = tcp_write(w, fd_bp, rw_req)
+      let _ = tcp_set_nonblock(w, fd_bp, true)
+      let cli_tok = host_runtime::CancelToken::new()
+      let cli_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, cli_tok)
+      let cli_r = match cli_opened {
+        Ok(r) => r
+        Err(e) => { tcp_close(w, fd_bp); err_msg = Some(e); host_runtime::cancel(http_tok); return }
+      }
+      if !cli_r.add(w, fd_bp, 1, net::EV_READ) {
+        cli_r.close(w); tcp_close(w, fd_bp); err_msg = Some("cli_r.add bp failed"); host_runtime::cancel(http_tok); return
+      }
+      let mut rx = ""
+      let mut saw_200 = false
+      let mut saw_state = false
+      let mut rounds = 0
+      while rounds < 40 && (!saw_200 || !saw_state) {
+        rounds = rounds + 1
+        match cli_r.wait(w, 100) {
+          Ok(xs) => {
+            for ev in xs {
+              match ev {
+                host_runtime::Ready::Source(1, _) => {
+                  let sb = StringBuilder()
+                  let n = tcp_read_nb(w, fd_bp, sb, 16384)
+                  if n > 0 { rx = rx + sb.to_string() }
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(_) => break
+        }
+        if !saw_200 {
+          let nl = rx.index_of("\n")
+          if nl >= 0 {
+            saw_200 = rx.slice(0, nl).contains("\"status\":200")
+            rx = rx.slice(nl + 1, rx.length())
+          }
+        }
+        if saw_200 {
+          while true {
+            match host_connects::decode_terminal_frame(rx) {
+              Ok(Some((kind, _, rest))) => {
+                rx = rest
+                if kind == host_connects::TERM_KIND_STATE { saw_state = true }
+              }
+              _ => break
+            }
+          }
+        }
+      }
+      if !saw_200 || !saw_state {
+        cli_r.close(w); tcp_close(w, fd_bp)
+        err_msg = Some("hijack init failed: 200=" + saw_200.to_string() + " state=" + saw_state.to_string())
+        host_runtime::cancel(http_tok)
+        return
+      }
+      // Verify main host_http Reactor stays unblocked while hijack PTY is running!
+      match http_req_all(w, port, "GET /health HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\n\r\n") {
+        Ok(resp) => if !resp.contains("200 OK") { err_msg = Some("health blocked during hijack: " + resp) }
+        Err(e) => { err_msg = Some(e) }
+      }
+      if err_msg.is_some() { cli_r.close(w); tcp_close(w, fd_bp); host_runtime::cancel(http_tok); return }
+
+      let bp_cmd = "dd if=/dev/zero bs=1024 count=512 2>/dev/null | tr '\\0' '\\130'; printf '\\n%s%s\\n' HJ_ DONE\n"
+      let _ = tcp_write(w, fd_bp, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, bp_cmd))
+      let pause_tok = host_runtime::CancelToken::new()
+      let pause_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, pause_tok)
+      match pause_opened {
+        Ok(pr) => { let _ = pr.wait(w, 300); pr.close(w) }
+        Err(_) => ()
+      }
+      let mut x_count = 0
+      let mut saw_done = false
+      let mut bp_rounds = 0
+      while bp_rounds < 250 && !saw_done {
+        bp_rounds = bp_rounds + 1
+        match cli_r.wait(w, 100) {
+          Ok(xs) => {
+            for ev in xs {
+              match ev {
+                host_runtime::Ready::Source(1, _) => {
+                  let sb = StringBuilder()
+                  let n = tcp_read_nb(w, fd_bp, sb, 4096)
+                  if n > 0 { rx = rx + sb.to_string() }
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(_) => break
+        }
+        while true {
+          match host_connects::decode_terminal_frame(rx) {
+            Ok(Some((kind, payload, rest))) => {
+              rx = rest
+              if kind == host_connects::TERM_KIND_OUT {
+                x_count = x_count + count_char_x(payload)
+                if payload.contains("HJ_DONE") { saw_done = true }
+              }
+            }
+            _ => break
+          }
+        }
+      }
+      cli_r.remove(w, fd_bp)
+      tcp_close(w, fd_bp)
+      if !saw_done || x_count != 524288 {
+        cli_r.close(w)
+        err_msg = Some("hijack 512KiB backpressure failed: done=" + saw_done.to_string() + " x=" + x_count.to_string())
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (3) Redirected stdin/stdout/stderr `exit 7` MUST emit final STATE frame with `"code":7`!
+      let fd_ex = tcp_connect(w, "127.0.0.1", port)
+      if fd_ex < 0 { cli_r.close(w); err_msg = Some("connect ex failed"); host_runtime::cancel(http_tok); return }
+      let ex_cmd = "exec </dev/null >/dev/null 2>&1; sleep 0.1; exit 7\n"
+      let ex_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" +
+      head_json + "\n" + host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, ex_cmd)
+      let _ = tcp_write(w, fd_ex, ex_req)
+      let _ = tcp_set_nonblock(w, fd_ex, true)
+      if !cli_r.add(w, fd_ex, 2, net::EV_READ) {
+        cli_r.close(w); tcp_close(w, fd_ex); err_msg = Some("cli_r.add ex failed"); host_runtime::cancel(http_tok); return
+      }
+      let mut ex_rx = ""
+      let mut ex_200 = false
+      let mut saw_exit_7 = false
+      let mut ex_rounds = 0
+      while ex_rounds < 50 && !saw_exit_7 {
+        ex_rounds = ex_rounds + 1
+        match cli_r.wait(w, 100) {
+          Ok(xs) => {
+            for ev in xs {
+              match ev {
+                host_runtime::Ready::Source(2, _) => {
+                  let sb = StringBuilder()
+                  let n = tcp_read_nb(w, fd_ex, sb, 8192)
+                  if n > 0 { ex_rx = ex_rx + sb.to_string() }
+                }
+                _ => ()
+              }
+            }
+          }
+          Err(_) => break
+        }
+        if !ex_200 {
+          let nl = ex_rx.index_of("\n")
+          if nl >= 0 {
+            ex_200 = ex_rx.slice(0, nl).contains("\"status\":200")
+            ex_rx = ex_rx.slice(nl + 1, ex_rx.length())
+          }
+        }
+        if ex_200 {
+          while true {
+            match host_connects::decode_terminal_frame(ex_rx) {
+              Ok(Some((kind, payload, rest))) => {
+                ex_rx = rest
+                if kind == host_connects::TERM_KIND_STATE && payload.contains("\"ended\":") && payload.contains("\"code\":7") {
+                  saw_exit_7 = true
+                }
+              }
+              _ => break
+            }
+          }
+        }
+      }
+      cli_r.remove(w, fd_ex)
+      cli_r.close(w)
+      tcp_close(w, fd_ex)
+      if !saw_exit_7 {
+        err_msg = Some("hijack redirected exit 7 final frame not observed")
+        host_runtime::cancel(http_tok)
+        return
+      }
+
+      // (4) Idle hijacked connection (HTTP head sent, ZERO body bytes) -> cancel(http_tok) exits immediately!
+      let fd_idle = tcp_connect(w, "127.0.0.1", port)
+      if fd_idle < 0 { err_msg = Some("connect idle hijack failed"); host_runtime::cancel(http_tok); return }
+      let idle_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n"
+      let _ = tcp_write(w, fd_idle, idle_req)
+      let t0 = clock_monotonic_us()
+      // Give host_http a brief moment to accept & hijack, then cancel immediately.
+      let wait_tok = host_runtime::CancelToken::new()
+      let wait_opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, wait_tok)
+      match wait_opened {
+        Ok(wr) => { let _ = wr.wait(w, 50); wr.close(w) }
+        Err(_) => ()
+      }
+      host_runtime::cancel(http_tok)
+      tcp_close(w, fd_idle)
+      let elapsed_ms = (clock_monotonic_us() - t0) / 1000L
+      if elapsed_ms > 2000L {
+        err_msg = Some("idle hijack cancel took too long: " + elapsed_ms.to_string() + "ms")
+      }
+    })
+    inbox.release(w)
+    tcp_close(w, listener)
+  })
+  match err_msg { Some(e) => Err(e); None => Ok(()) }
+}

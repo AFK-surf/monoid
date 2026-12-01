@@ -124,6 +124,10 @@ pub fn DevicesService::start(
   }
 }
 
+pub fn DevicesService::clone(self : DevicesService) -> DevicesService {
+  DevicesService::{ mailbox: self.mailbox, token: self.token }
+}
+
 pub fn DevicesService::stop(self : DevicesService) -> Unit {
   host_runtime::cancel(self.token)
   self.mailbox.stop()
@@ -189,10 +193,20 @@ pub fn DevicesService::ask_phone_grant(self : DevicesService, req : grant_proto:
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
+pub fn DevicesService::ask_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
+  let req = grant_proto::PhoneRequestRecord::from_json(raw)?
+  Ok(self.ask_phone_grant(req)?.to_json())
+}
+
 pub fn DevicesService::decide_phone_grant(self : DevicesService, req : grant_proto::PhoneDecideRequest) -> Result[grant_proto::PhoneRequestRecord, String] {
   let reply : Channel[Result[grant_proto::PhoneRequestRecord, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::DecidePhoneGrant(req, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::decide_phone_grant_json(self : DevicesService, raw : String) -> Result[String, String] {
+  let req = grant_proto::PhoneDecideRequest::from_json(raw)?
+  Ok(self.decide_phone_grant(req)?.to_json())
 }
 
 pub fn DevicesService::revoke_phone_grant(self : DevicesService, id : String, email : String, workspace : String) -> Result[Unit, String] {
@@ -292,11 +306,26 @@ pub fn DevicesService::ask_station_use(self : DevicesService, req : rig_use_prot
   rig_use_proto::StationUseRecord::from_json(raw)
 }
 
+pub fn DevicesService::ask_station_use_json(self : DevicesService, raw : String, owner : String) -> Result[String, String] {
+  let req = rig_use_proto::StationUseRequest::from_json(raw)?
+  Ok(self.ask_station_use(req, owner)?.to_json())
+}
+
 pub fn DevicesService::decide_station_use(self : DevicesService, req : rig_use_proto::StationUseDecision, owner : String) -> Result[rig_use_proto::StationUseRecord, String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::DecideStationUse(req.to_json(), owner, reply)) { return Err("devices actor stopped") }
   let raw = reply.recv().unwrap_or(Err("devices actor stopped"))?
   rig_use_proto::StationUseRecord::from_json(raw)
+}
+
+pub fn DevicesService::decide_station_use_json(self : DevicesService, raw : String, owner : String) -> Result[String, String] {
+  let req = rig_use_proto::StationUseDecision::from_json(raw)?
+  Ok(self.decide_station_use(req, owner)?.to_json())
+}
+
+pub fn DevicesService::post_mode_json(self : DevicesService, raw : String) -> Result[String, String] {
+  let req = rig_proto::ModeSwitchRequest::from_json(raw)?
+  self.post_mode(req)
 }
 
 pub fn DevicesService::revoke_station_use(self : DevicesService, request_id : String, workspace : String, owner : String) -> Result[Int, String] {

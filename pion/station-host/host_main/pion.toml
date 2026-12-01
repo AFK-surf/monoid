@@ -8,6 +8,8 @@ station_rules_bridge = { path = "../../station-main/packages/station_rules_bridg
 host_vault = { path = "../host_vault" }
 host_mesh = { path = "../host_mesh" }
 host_upkeep = { path = "../host_upkeep" }
+host_devices = { path = "../host_devices" }
+host_connects = { path = "../host_connects" }
 station_store = { path = "../../station-main/packages/station_store" }
 sql_db = { path = "../../station/packages/sql_db" }
 net = { workspace = true }
@@ -22,4 +24,4 @@ http = { workspace = true }
 
 [link.linux]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
-libs = ["sqlite3", "pthread", "curl"]
+libs = ["sqlite3", "pthread", "curl", "util"]

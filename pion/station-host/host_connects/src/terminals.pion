@@ -227,6 +227,7 @@ pub fn serve_terminal_duplex(
   idle_timeout_ms : Int,
   on_open : (String, String, Int, Int) -> Unit,
   on_close : (String) -> Unit,
+  initial_bytes : Bytes = Bytes::new(0),
 ) -> Result[Unit, String] {
   if !tcp_set_nonblock(w, client_fd, true) { return Err("cannot set client stream nonblocking") }
   let client = host_runtime::Stream::new(client_fd)
@@ -241,9 +242,26 @@ pub fn serve_terminal_duplex(
     reactor.close(w)
     return Err("cannot watch client stream")
   }
-  let mut head_buf = ""
+  let mut head_buf = if initial_bytes.length() > 0 { initial_bytes.to_string() } else { "" }
   let mut head_parsed : Option[terminals_proto::TerminalHead] = None
   let mut carry = ""
+  if head_buf.length() > 0 {
+    let nl = head_buf.index_of("\n")
+    if nl >= 0 {
+      let line = head_buf.slice(0, nl).trim()
+      carry = head_buf.slice(nl + 1, head_buf.length())
+      match terminals_proto::TerminalHead::from_json(line) {
+        Ok(h) => head_parsed = Some(h)
+        Err(e) => {
+          reactor.close(w)
+          return Err("invalid terminal head: " + e)
+        }
+      }
+    } else if head_buf.length() > TERM_MAX_IN {
+      reactor.close(w)
+      return Err("terminal head exceeds max size")
+    }
+  }
   while head_parsed.is_none() && !host_runtime::cancelled(token) {
     let batch = match reactor.wait(w, idle_timeout_ms) {
       Ok(xs) => xs
