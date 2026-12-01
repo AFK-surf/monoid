@@ -547,105 +547,56 @@ pub fn run_admin_cli(
         Ok(d) => d
         Err((c, m)) => return admin_err_result(c, m, api_key)
       }
-      let q = cli_ascii_lower(match tf.flags.get("--query") {
-        Some(s) => s
-        None => ""
-      })
-      let f = match tf.flags.get("--filter") {
-        Some(s) => s
-        None => "all"
-      }
-      let pending_all = match base_codec::json_get(data, "pending") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      let q = cli_ascii_lower(tf.flags.get("--query").unwrap_or(""))
+      let f = tf.flags.get("--filter").unwrap_or("all")
+      let pending_all = match base_codec::json_get(data, "pending") { Some(base_codec::Json::Arr(xs)) => xs, _ => [] }
       if f == "pending" {
         let pending : Array[base_codec::Json] = []
-        let mut i = 0
-        while i < pending_all.length() {
+        for i in 0..<pending_all.length() {
           let p = pending_all[i]
-          let em = cli_json_str(base_codec::json_get(p, "email"), "")
-          if q == "" || cli_ascii_lower(em).contains(q) {
-            pending.push(p)
-          }
-          i = i + 1
+          if q == "" || cli_ascii_lower(cli_json_str(base_codec::json_get(p, "email"), "")).contains(q) { pending.push(p) }
         }
         if parsed.json {
-          return CliResult::ok(admin_pretty_json(base_codec::json_obj([
-            ("users", base_codec::json_arr([])),
-            ("pending", base_codec::json_arr(pending)),
-          ])))
+          return CliResult::ok(admin_pretty_json(base_codec::json_obj([("users", base_codec::json_arr([])), ("pending", base_codec::json_arr(pending))])))
         }
         let sb = StringBuilder::new()
-        let mut j = 0
-        while j < pending.length() {
+        for j in 0..<pending.length() {
           let p = pending[j]
           let em = cli_json_str(base_codec::json_get(p, "email"), "")
           let tags : Array[String] = []
           if cli_json_bool(base_codec::json_get(p, "beta"), false) { tags.push("beta") }
           if cli_json_bool(base_codec::json_get(p, "may_create"), false) { tags.push("standard") }
           let tag_str = if tags.length() == 0 { "none" } else { station_common::join_strings(tags, ",") }
-          let added = match cli_json_i64(base_codec::json_get(p, "added_at")) {
-            Some(t) => format_admin_time(t)
-            None => "-"
-          }
+          let added = match cli_json_i64(base_codec::json_get(p, "added_at")) { Some(t) => format_admin_time(t), None => "-" }
           sb.write_string("pending\t" + em + "\t[" + tag_str + "]\tadded:" + added + "\n")
-          j = j + 1
         }
         return CliResult::ok(sb.to_string())
       }
-      let users_all = match base_codec::json_get(data, "users") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      let users_all = match base_codec::json_get(data, "users") { Some(base_codec::Json::Arr(xs)) => xs, _ => [] }
       let users : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < users_all.length() {
+      for i in 0..<users_all.length() {
         let u = users_all[i]
-        let u_name = cli_json_str(base_codec::json_get(u, "name"), "")
-        let u_email = cli_json_str(base_codec::json_get(u, "email"), "")
-        let u_sub = cli_json_str(base_codec::json_get(u, "sub"), "")
-        let matches_q = q == "" || cli_ascii_lower(u_name + " " + u_email + " " + u_sub).contains(q)
+        let matches_q = q == "" || cli_ascii_lower(
+          cli_json_str(base_codec::json_get(u, "name"), "") + " " + cli_json_str(base_codec::json_get(u, "email"), "") + " " + cli_json_str(base_codec::json_get(u, "sub"), ""),
+        ).contains(q)
         let matches_f = if f == "active" {
-          match cli_json_i64(base_codec::json_get(u, "last_seen")) {
-            Some(ls) => now_sec - ls < 7L * ADMIN_DAY_SEC
-            None => false
-          }
+          match cli_json_i64(base_codec::json_get(u, "last_seen")) { Some(ls) => now_sec - ls < 7L * ADMIN_DAY_SEC, None => false }
         } else if f == "new" {
-          match cli_json_i64(base_codec::json_get(u, "created_at")) {
-            Some(ca) => now_sec - ca < 7L * ADMIN_DAY_SEC
-            None => false
-          }
+          match cli_json_i64(base_codec::json_get(u, "created_at")) { Some(ca) => now_sec - ca < 7L * ADMIN_DAY_SEC, None => false }
         } else if f == "dormant" {
-          match cli_json_i64(base_codec::json_get(u, "last_seen")) {
-            Some(ls) => now_sec - ls > 30L * ADMIN_DAY_SEC
-            None => true
-          }
-        } else if f == "beta" {
-          cli_json_bool(base_codec::json_get(u, "beta"), false)
-        } else if f == "blocked" {
-          cli_json_bool(base_codec::json_get(u, "blocked"), false)
-        } else if f == "creators" {
-          cli_json_bool(base_codec::json_get(u, "may_create"), false)
-        } else if f == "stuck" {
-          cli_json_str(base_codec::json_get(u, "admission"), "") == ""
-        } else {
-          true
-        }
-        if matches_q && matches_f {
-          users.push(u)
-        }
-        i = i + 1
+          match cli_json_i64(base_codec::json_get(u, "last_seen")) { Some(ls) => now_sec - ls > 30L * ADMIN_DAY_SEC, None => true }
+        } else if f == "beta" { cli_json_bool(base_codec::json_get(u, "beta"), false) }
+        else if f == "blocked" { cli_json_bool(base_codec::json_get(u, "blocked"), false) }
+        else if f == "creators" { cli_json_bool(base_codec::json_get(u, "may_create"), false) }
+        else if f == "stuck" { cli_json_str(base_codec::json_get(u, "admission"), "") == "" }
+        else { true }
+        if matches_q && matches_f { users.push(u) }
       }
       if parsed.json {
-        return CliResult::ok(admin_pretty_json(base_codec::json_obj([
-          ("users", base_codec::json_arr(users)),
-          ("pending", base_codec::json_arr(pending_all)),
-        ])))
+        return CliResult::ok(admin_pretty_json(base_codec::json_obj([("users", base_codec::json_arr(users)), ("pending", base_codec::json_arr(pending_all))])))
       }
       let sb = StringBuilder::new()
-      let mut j = 0
-      while j < users.length() {
+      for j in 0..<users.length() {
         let u = users[j]
         let u_sub = cli_json_str(base_codec::json_get(u, "sub"), "")
         let u_email = cli_json_str(base_codec::json_get(u, "email"), "")
@@ -655,12 +606,8 @@ pub fn run_admin_cli(
         if plan != "" { tags.push(plan) }
         if cli_json_bool(base_codec::json_get(u, "beta"), false) { tags.push("beta") }
         if cli_json_bool(base_codec::json_get(u, "blocked"), false) { tags.push("blocked") }
-        let seen = match cli_json_i64(base_codec::json_get(u, "last_seen")) {
-          Some(t) => format_admin_time(t)
-          None => "-"
-        }
+        let seen = match cli_json_i64(base_codec::json_get(u, "last_seen")) { Some(t) => format_admin_time(t), None => "-" }
         sb.write_string(u_sub + "\t" + u_email + "\t" + (if u_name != "" { u_name } else { "-" }) + "\t[" + station_common::join_strings(tags, ",") + "]\tseen:" + seen + "\n")
-        j = j + 1
       }
       return CliResult::ok(sb.to_string())
     }
@@ -772,97 +719,51 @@ pub fn run_admin_cli(
         Ok(v) => v
         Err((c, m)) => return admin_err_result(c, m, api_key)
       }
-      let data = match call("GET", "/v1/admin/workspaces", None) {
-        Ok(d) => d
-        Err((c, m)) => return admin_err_result(c, m, api_key)
-      }
-      let q = cli_ascii_lower(match tf.flags.get("--query") {
-        Some(s) => s
-        None => ""
-      })
-      let all = match base_codec::json_get(data, "workspaces") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      let data = match call("GET", "/v1/admin/workspaces", None) { Ok(d) => d, Err((c, m)) => return admin_err_result(c, m, api_key) }
+      let q = cli_ascii_lower(tf.flags.get("--query").unwrap_or(""))
+      let all = match base_codec::json_get(data, "workspaces") { Some(base_codec::Json::Arr(xs)) => xs, _ => [] }
       let list : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < all.length() {
+      for i in 0..<all.length() {
         let w = all[i]
         let wn = cli_json_str(base_codec::json_get(w, "name"), "")
         let wid = cli_json_str(base_codec::json_get(w, "id"), "")
-        if q == "" || cli_ascii_lower(wn + " " + wid).contains(q) {
-          list.push(w)
-        }
-        i = i + 1
+        if q == "" || cli_ascii_lower(wn + " " + wid).contains(q) { list.push(w) }
       }
       if parsed.json {
         return CliResult::ok(admin_pretty_json(base_codec::json_obj([("workspaces", base_codec::json_arr(list))])))
       }
+      let arr_len = fn(v : base_codec::Json, k : String) -> Int {
+        match base_codec::json_get(v, k) { Some(base_codec::Json::Arr(xs)) => xs.length(), _ => 0 }
+      }
       let sb = StringBuilder::new()
-      let mut j = 0
-      while j < list.length() {
+      for j in 0..<list.length() {
         let w = list[j]
-        let wid = cli_json_str(base_codec::json_get(w, "id"), "")
-        let wn = cli_json_str(base_codec::json_get(w, "name"), "")
-        let plan = cli_json_str(base_codec::json_get(w, "plan"), "-")
-        let mc = match base_codec::json_get(w, "members") {
-          Some(base_codec::Json::Arr(xs)) => xs.length()
-          _ => 0
-        }
-        let sc = match base_codec::json_get(w, "stations") {
-          Some(base_codec::Json::Arr(xs)) => xs.length()
-          _ => 0
-        }
-        sb.write_string(wid + "\t" + wn + "\tplan:" + plan + "\tmembers:" + mc.to_string() + "\tstations:" + sc.to_string() + "\n")
-        j = j + 1
+        sb.write_string(
+          cli_json_str(base_codec::json_get(w, "id"), "") + "\t" + cli_json_str(base_codec::json_get(w, "name"), "") +
+          "\tplan:" + cli_json_str(base_codec::json_get(w, "plan"), "-") +
+          "\tmembers:" + arr_len(w, "members").to_string() + "\tstations:" + arr_len(w, "stations").to_string() + "\n",
+        )
       }
       return CliResult::ok(sb.to_string())
     }
     if sub == "get" {
-      if args.length() < 1 || args[0] == "" {
-        return admin_err_result(2, "usage: workspaces get <id>", api_key)
-      }
+      if args.length() < 1 || args[0] == "" { return admin_err_result(2, "usage: workspaces get <id>", api_key) }
       let id = args[0]
-      let data = match call("GET", "/v1/admin/workspaces", None) {
-        Ok(d) => d
-        Err((c, m)) => return admin_err_result(c, m, api_key)
-      }
-      let all = match base_codec::json_get(data, "workspaces") {
-        Some(base_codec::Json::Arr(xs)) => xs
-        _ => []
-      }
+      let data = match call("GET", "/v1/admin/workspaces", None) { Ok(d) => d, Err((c, m)) => return admin_err_result(c, m, api_key) }
+      let all = match base_codec::json_get(data, "workspaces") { Some(base_codec::Json::Arr(xs)) => xs, _ => [] }
       let mut found : Option[base_codec::Json] = None
-      let mut i = 0
-      while i < all.length() {
-        if cli_json_str(base_codec::json_get(all[i], "id"), "") == id {
-          found = Some(all[i])
-          break
-        }
-        i = i + 1
+      for i in 0..<all.length() {
+        if cli_json_str(base_codec::json_get(all[i], "id"), "") == id { found = Some(all[i]); break }
       }
-      let w = match found {
-        Some(v) => v
-        None => return admin_err_result(1, "workspace not found: " + id, api_key)
+      let w = match found { Some(v) => v, None => return admin_err_result(1, "workspace not found: " + id, api_key) }
+      if parsed.json { return CliResult::ok(admin_pretty_json(w)) }
+      let arr_len = fn(k : String) -> Int {
+        match base_codec::json_get(w, k) { Some(base_codec::Json::Arr(xs)) => xs.length(), _ => 0 }
       }
-      if parsed.json {
-        return CliResult::ok(admin_pretty_json(w))
-      }
-      let wn = cli_json_str(base_codec::json_get(w, "name"), "")
-      let plan = cli_json_str(base_codec::json_get(w, "plan"), "-")
-      let mc = match base_codec::json_get(w, "members") {
-        Some(base_codec::Json::Arr(xs)) => xs.length()
-        _ => 0
-      }
-      let seats = match cli_json_i64(base_codec::json_get(w, "seats")) {
-        Some(n) => n.to_string()
-        None => "-"
-      }
-      let sc = match base_codec::json_get(w, "stations") {
-        Some(base_codec::Json::Arr(xs)) => xs.length()
-        _ => 0
-      }
+      let seats = match cli_json_i64(base_codec::json_get(w, "seats")) { Some(n) => n.to_string(), None => "-" }
       return CliResult::ok(
-        wn + " (" + id + ")\nplan: " + plan + "\nmembers: " + mc.to_string() + "/" + seats + "\nstations: " + sc.to_string() + "\n",
+        cli_json_str(base_codec::json_get(w, "name"), "") + " (" + id + ")\nplan: " + cli_json_str(base_codec::json_get(w, "plan"), "-") +
+        "\nmembers: " + arr_len("members").to_string() + "/" + seats + "\nstations: " + arr_len("stations").to_string() + "\n",
       )
     }
     if sub == "create" {
@@ -871,46 +772,28 @@ pub fn run_admin_cli(
         Err((c, m)) => return admin_err_result(c, m, api_key)
       }
       let name = if tf.pos.length() >= 1 { tf.pos[0] } else { "" }
-      let owners = match tf.multi.get("--owner") {
-        Some(xs) => xs
-        None => []
-      }
+      let owners = tf.multi.get("--owner").unwrap_or([])
       if name == "" || owners.length() == 0 {
         return admin_err_result(2, "usage: workspaces create <name> --owner <email> [--owner <email>...] [--members <n>] [--stations <n>]", api_key)
       }
       let members = match tf.flags.get("--members") {
-        Some(v) => match parse_admin_int(Some(v), "--members") {
-          Ok(n) => n
-          Err((c, m)) => return admin_err_result(c, m, api_key)
-        }
+        Some(v) => match parse_admin_int(Some(v), "--members") { Ok(n) => n, Err((c, m)) => return admin_err_result(c, m, api_key) }
         None => 20L
       }
       let stations = match tf.flags.get("--stations") {
-        Some(v) => match parse_admin_int(Some(v), "--stations") {
-          Ok(n) => n
-          Err((c, m)) => return admin_err_result(c, m, api_key)
-        }
+        Some(v) => match parse_admin_int(Some(v), "--stations") { Ok(n) => n, Err((c, m)) => return admin_err_result(c, m, api_key) }
         None => 64L
       }
       let o_arr : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < owners.length() {
-        o_arr.push(base_codec::json_str(owners[i]))
-        i = i + 1
-      }
+      for i in 0..<owners.length() { o_arr.push(base_codec::json_str(owners[i])) }
       let body = base_codec::json_obj([
         ("name", base_codec::json_str(name)),
         ("owners", base_codec::json_arr(o_arr)),
         ("members", base_codec::json_int64(members)),
         ("stations", base_codec::json_int64(stations)),
       ])
-      let data = match call("POST", "/v1/admin/workspaces", Some(body)) {
-        Ok(d) => d
-        Err((c, m)) => return admin_err_result(c, m, api_key)
-      }
-      if parsed.json {
-        return CliResult::ok(admin_pretty_json(data))
-      }
+      let data = match call("POST", "/v1/admin/workspaces", Some(body)) { Ok(d) => d, Err((c, m)) => return admin_err_result(c, m, api_key) }
+      if parsed.json { return CliResult::ok(admin_pretty_json(data)) }
       let wid = cli_json_str(base_codec::json_get(data, "id"), "")
       return CliResult::ok("created workspace " + wid + " (" + name + ")\n")
     }
@@ -1167,54 +1050,31 @@ pub fn run_admin_cli(
         None => "all"
       }
       let area_f = tf.flags.get("--area")
-      let q = cli_ascii_lower(match tf.flags.get("--query") {
-        Some(s) => s
-        None => ""
-      })
+      let q = cli_ascii_lower(tf.flags.get("--query").unwrap_or(""))
+      let num_s = fn(o : base_codec::Json) -> String {
+        match cli_json_i64(base_codec::json_get(o, "number")) { Some(n) => n.to_string(); None => "" }
+      }
       let all = match base_codec::json_get(data, "feedback") {
         Some(base_codec::Json::Arr(xs)) => xs
         _ => []
       }
       let list : Array[base_codec::Json] = []
-      let mut i = 0
-      while i < all.length() {
-        let f = all[i]
+      for f in all {
         let st = cli_json_str(base_codec::json_get(f, "status"), "")
         let ar = cli_json_str(base_codec::json_get(f, "area"), "")
-        let num = match cli_json_i64(base_codec::json_get(f, "number")) {
-          Some(n) => n.to_string()
-          None => ""
-        }
-        let title = cli_json_str(base_codec::json_get(f, "title"), "")
-        let body_s = cli_json_str(base_codec::json_get(f, "body"), "")
-        let rep = cli_json_str(base_codec::json_get(f, "reporter"), "")
         let ok_s = status_f == "all" || st == status_f
-        let ok_a = match area_f {
-          Some(a) => ar == a
-          None => true
-        }
-        let ok_q = q == "" || cli_ascii_lower("fb-" + num + " " + title + " " + body_s + " " + rep).contains(q)
-        if ok_s && ok_a && ok_q {
+        let ok_a = match area_f { Some(a) => ar == a; None => true }
+        let hay = "fb-" + num_s(f) + " " + cli_json_str(base_codec::json_get(f, "title"), "") + " " + cli_json_str(base_codec::json_get(f, "body"), "") + " " + cli_json_str(base_codec::json_get(f, "reporter"), "")
+        if ok_s && ok_a && (q == "" || cli_ascii_lower(hay).contains(q)) {
           list.push(f)
         }
-        i = i + 1
       }
       if parsed.json {
         return CliResult::ok(admin_pretty_json(base_codec::json_obj([("feedback", base_codec::json_arr(list))])))
       }
       let sb = StringBuilder::new()
-      let mut j = 0
-      while j < list.length() {
-        let f = list[j]
-        let num = match cli_json_i64(base_codec::json_get(f, "number")) {
-          Some(n) => n.to_string()
-          None => ""
-        }
-        let st = cli_json_str(base_codec::json_get(f, "status"), "")
-        let ar = cli_json_str(base_codec::json_get(f, "area"), "")
-        let title = cli_json_str(base_codec::json_get(f, "title"), "")
-        sb.write_string("FB-" + num + "\t[" + st + "]\t" + ar + "\t" + title + "\n")
-        j = j + 1
+      for f in list {
+        sb.write_string("FB-" + num_s(f) + "\t[" + cli_json_str(base_codec::json_get(f, "status"), "") + "]\t" + cli_json_str(base_codec::json_get(f, "area"), "") + "\t" + cli_json_str(base_codec::json_get(f, "title"), "") + "\n")
       }
       return CliResult::ok(sb.to_string())
     }
@@ -1231,14 +1091,8 @@ pub fn run_admin_cli(
       }
       match base_codec::json_get(data, "item") {
         Some(item) => {
-          let num = match cli_json_i64(base_codec::json_get(item, "number")) {
-            Some(n) => n.to_string()
-            None => ""
-          }
-          let st = cli_json_str(base_codec::json_get(item, "status"), "")
-          let title = cli_json_str(base_codec::json_get(item, "title"), "")
-          let body_s = cli_json_str(base_codec::json_get(item, "body"), "")
-          return CliResult::ok("FB-" + num + " [" + st + "] " + title + "\n\n" + body_s + "\n")
+          let num = match cli_json_i64(base_codec::json_get(item, "number")) { Some(n) => n.to_string(); None => "" }
+          return CliResult::ok("FB-" + num + " [" + cli_json_str(base_codec::json_get(item, "status"), "") + "] " + cli_json_str(base_codec::json_get(item, "title"), "") + "\n\n" + cli_json_str(base_codec::json_get(item, "body"), "") + "\n")
         }
         None => return admin_err_result(1, "missing feedback item", api_key)
       }

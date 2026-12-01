@@ -1038,6 +1038,9 @@ fn should_run_whole_daemon(argv : Array[String]) -> Bool {
 
 fn main(world : World) -> Unit {
   let argv = host_shim::args()
+  if argv.length() > 0 && argv[0].length() > 0 {
+    station_ops::set_json_file_program(argv[0])
+  }
   if argv.length() == 2 && argv[1] == "--version" {
     let _ = host_shim::write_stdout_line(version_line())
     return
