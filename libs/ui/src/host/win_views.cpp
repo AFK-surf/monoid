@@ -41,6 +41,7 @@
 #include <string>
 #include <vector>
 #include "WebView2.h"
+#include "web_audio_hook.h"
 #include "win.h"
 
 #pragma comment(lib, "WebView2LoaderStatic.lib")
@@ -245,6 +246,7 @@ struct View {
   // something since it started); who takes the mouse on it (view_tell 2); a page grabbed (PNG; still_state 1 grabbing,
   // 2 here, -1 failed)
   std::vector<std::wstring> scripts;
+  std::wstring audio_tok;
   bool there = false;
   std::string touch = "all";
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points): the canvas's there
@@ -312,16 +314,33 @@ static void sync_hover_view(View *v) {
     clear_hover_view(v);
 }
 
+static std::wstring new_audio_token(void) {
+  GUID g = {};
+  CoCreateGuid(&g);
+  wchar_t buf[40];
+  _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",
+               (unsigned long)g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+               g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+  return buf;
+}
+
+static void eval_page_audio(View *v, const wchar_t *mode) {
+  if (!v || !v->web || v->audio_tok.empty()) return;
+  std::wstring js = L"window.__mbuiAudio&&window.__mbuiAudio('";
+  js += mode;
+  js += L"','";
+  js += v->audio_tok;
+  js += L"')";
+  v->web->ExecuteScript(js.c_str(), NULL);
+}
+
 static void sync_audio_mute(View *v, bool mute) {
   if (!v || !v->web || v->muted == mute) return;
   v->muted = mute;
   ComPtr<ICoreWebView2_8> w8;
   if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(mute ? TRUE : FALSE);
   if (v->there && !v->suspended) {
-    v->web->ExecuteScript(
-        mute ? L"window.__mbuiAudio&&window.__mbuiAudio('suspend')"
-             : L"window.__mbuiAudio&&window.__mbuiAudio('resume')",
-        NULL);
+    eval_page_audio(v, mute ? L"suspend" : L"resume");
   }
 }
 
@@ -820,7 +839,7 @@ static void on_nav_done(View *v, ICoreWebView2NavigationCompletedEventArgs *a) {
   if (ok || code > 0) {
     v->there = true;
     if (v->muted && v->web && !v->suspended) {
-      v->web->ExecuteScript(L"window.__mbuiAudio&&window.__mbuiAudio('suspend')", NULL);
+      eval_page_audio(v, L"suspend");
     }
     run_scripts(v);
     if (v->kind == 3) {
@@ -902,43 +921,14 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
             return S_OK;
           }).Get(),
       &tok);
-  v->web->AddScriptToExecuteOnDocumentCreated(
-      L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};"
-      L"(function(){"
-      L"var S=false,C=false,L=new Set(),ML=new Set(),H=new WeakSet(),M=new WeakSet(),MS=new WeakSet(),PM=new WeakMap(),seen=new Map(),W=typeof WeakRef==='function';"
-      L"function each(set,fn,ac){set.forEach(function(e){var o=W?e.deref():e;if(!o||(ac&&o.state==='closed')){set.delete(e);return;}fn(o);});}"
-      L"function wrap(k){var O=window[k];if(!O)return;"
-      L"if(seen.has(O)){try{window[k]=seen.get(O);}catch(_){}return;}"
-      L"var p=O.prototype,oRes=p&&p.resume,oSus=p&&p.suspend;"
-      L"if(oRes&&!oRes.__mbui){p.resume=function(){if(C)return Promise.resolve();if(S){H.add(this);return Promise.resolve();}return oRes.apply(this,arguments);};p.resume.__mbui=oRes;}"
-      L"if(oSus&&!oSus.__mbui){p.suspend=function(){H.delete(this);PM.delete(this);return oSus.apply(this,arguments);};p.suspend.__mbui=oSus;}"
-      L"var P=typeof Proxy==='function'?new Proxy(O,{construct:function(T,a,n){"
-      L"var c=Reflect.construct(T,a,n);L.add(W?new WeakRef(c):c);"
-      L"if(C){try{c.close();}catch(_){}}else if(S){try{H.add(c);var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}return c;}}):O;"
-      L"seen.set(O,P);try{window[k]=P;}catch(_){}}"
-      L"wrap('AudioContext');wrap('webkitAudioContext');"
-      L"var mp=typeof HTMLMediaElement==='function'&&HTMLMediaElement.prototype,oPlay=mp&&mp.play,oPause=mp&&mp.pause;"
-      L"if(oPlay&&!oPlay.__mbui){mp.play=function(){"
-      L"if(!MS.has(this)){MS.add(this);ML.add(W?new WeakRef(this):this);}"
-      L"if(C){try{if(oPause)oPause.call(this);this.muted=true;}catch(_){}return Promise.resolve();}"
-      L"if(S){M.add(this);return Promise.resolve();}"
-      L"return oPlay.apply(this,arguments);};mp.play.__mbui=oPlay;}"
-      L"if(oPause&&!oPause.__mbui){mp.pause=function(){M.delete(this);return oPause.apply(this,arguments);};mp.pause.__mbui=oPause;}"
-      L"function allMedia(fn){var done=new Set(),v=function(m){if(!m||done.has(m))return;done.add(m);fn(m);};"
-      L"try{document.querySelectorAll('audio,video').forEach(v);}catch(_){}each(ML,v,false);}"
-      L"function apply(mode){"
-      L"if(mode==='close'){C=true;S=true;each(L,function(c){try{c.close();}catch(_){}},true);"
-      L"allMedia(function(m){try{(oPause||m.pause).call(m);m.muted=true;}catch(_){}});}"
-      L"else if(mode==='suspend'){S=true;each(L,function(c){if(c.state==='running'){H.add(c);try{var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}},true);"
-      L"allMedia(function(m){if(!m.paused){M.add(m);try{(oPause||m.pause).call(m);}catch(_){}}});}"
-      L"else if(mode==='resume'){if(C)return;S=false;each(L,function(c){if(H.has(c)){H.delete(c);var pr=PM.get(c);PM.delete(c);"
-      L"var go=function(){if(!S&&!C){try{var fn=c.resume&&c.resume.__mbui||c.resume;if(fn)fn.call(c);}catch(_){}}};"
-      L"if(pr&&typeof pr.then==='function')pr.then(go,go);else go();}},true);"
-      L"allMedia(function(m){if(M.has(m)){M.delete(m);try{var r=(oPlay||m.play).call(m);if(r&&r.catch)r.catch(function(){});}catch(_){}}});}"
-      L"for(var i=0;i<window.frames.length;i++){try{if(window.frames[i].__mbuiAudio)window.frames[i].__mbuiAudio(mode);}catch(_){}}}"
-      L"Object.defineProperty(window,'__mbuiAudio',{value:apply,configurable:false,writable:false,enumerable:false});"
-      L"})();",
-      NULL);
+  v->audio_tok = new_audio_token();
+  static const char kAudioHook[] = MB_WEB_AUDIO_HOOK_JS;
+  std::wstring init_js = L"window.mbuiHost={post:function(t){window.chrome.webview.postMessage(String(t))}};";
+  init_js.append(kAudioHook, kAudioHook + sizeof(kAudioHook) - 1);
+  init_js += L"('";
+  init_js += v->audio_tok;
+  init_js += L"');";
+  v->web->AddScriptToExecuteOnDocumentCreated(init_js.c_str(), NULL);
   v->web->add_WebMessageReceived(
       Callback<ICoreWebView2WebMessageReceivedEventHandler>(
           [vid](ICoreWebView2 *, ICoreWebView2WebMessageReceivedEventArgs *a) -> HRESULT {
@@ -957,7 +947,7 @@ static void made(View *v, ICoreWebView2CompositionController *cc) {
               bool first = !v->there;
               v->there = true;
               if (first && v->muted && v->web && !v->suspended) {
-                v->web->ExecuteScript(L"window.__mbuiAudio&&window.__mbuiAudio('suspend')", NULL);
+                eval_page_audio(v, L"suspend");
               }
               run_scripts(v);
               mb_host_request_frame();
@@ -1261,7 +1251,7 @@ extern "C" void mb_host_view_close(int32_t vid) {
   if (v->web) {
     ComPtr<ICoreWebView2_8> w8;
     if (SUCCEEDED(v->web.As(&w8))) w8->put_IsMuted(TRUE);
-    if (!v->suspended) v->web->ExecuteScript(L"window.__mbuiAudio&&window.__mbuiAudio('close')", NULL);
+    if (!v->suspended) eval_page_audio(v, L"close");
   }
   if (v->ctl) v->ctl->Close();
   // (a stream's layer taken off it first)
@@ -1760,7 +1750,7 @@ extern "C" void mb_views_forget(int wid) {
       captured = 0;
       ReleaseCapture();
     }
-    if (hovered == v->vid) hovered = 0;
+    clear_hover_view(v);
     v->wid = -1;
     apply_visibility(v);
   }

@@ -1014,6 +1014,15 @@ static void on_active(GObject *o, GParamSpec *p, gpointer data) {
   app_state();
 }
 
+static void on_win_realize(GtkWidget *w, gpointer data) {
+  (void)data;
+  GdkSurface *surf = gtk_native_get_surface(GTK_NATIVE(w));
+  if (surf && GDK_IS_TOPLEVEL(surf)) {
+    g_signal_connect(surf, "notify::state", G_CALLBACK(on_active), NULL);
+  }
+  on_active(G_OBJECT(w), NULL, NULL);
+}
+
 // the app's life: once for its person, put away to its icon, links, the network, sleep; and its updates
 #include "linux_life.h"
 #include "linux_update.h"
@@ -1288,6 +1297,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   gtk_window_set_default_size(GTK_WINDOW(ws->win), held_w, held_h);
   g_signal_connect(ws->win, "notify::is-active", G_CALLBACK(on_active), NULL);
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
+  g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
   life_start(t);
   g_free(t);
   win_parts();
@@ -1452,6 +1462,7 @@ static int win_open(moonbit_string_t what) {
   if (life_app) gtk_window_set_application(GTK_WINDOW(o->win), life_app);
   g_signal_connect(o->win, "notify::is-active", G_CALLBACK(on_active), NULL);
   g_signal_connect(o->win, "notify::visible", G_CALLBACK(on_active), NULL);
+  g_signal_connect_after(o->win, "realize", G_CALLBACK(on_win_realize), NULL);
   g_signal_connect(o->win, "destroy", G_CALLBACK(win_closed), GINT_TO_POINTER(wid));
   win_parts();
   drop_start();

@@ -27,6 +27,7 @@
 #include <libsoup/soup.h>
 #include "linux.h"
 #include "mini_json.h"  // the app's head of an answer
+#include "web_audio_hook.h"
 
 void mb_host_request_frame(void);
 
@@ -363,6 +364,7 @@ typedef struct View {
   // the scripts the app sent (view_tell 1), waiting for the page there; who takes the mouse on it (view_tell 2);
   // where the app draws what takes a press over it (view_tell 4: x0 y0 x1 y1 …, points)
   GPtrArray *scripts;
+  char audio_tok[40];
   char touch[16];
   GArray *covers;
   // a page grabbed (PNG; still_state 1 grabbing, 2 here, -1 failed)
@@ -510,14 +512,19 @@ static int win_is_visible(int wid) {
   return wid >= 0 && wid < MB_WINS && !win_hidden[wid];
 }
 
+static void eval_page_audio(View *v, const char *mode) {
+  if (!v || !v->web || !v->audio_tok[0]) return;
+  char *js = g_strdup_printf("window.__mbuiAudio&&window.__mbuiAudio('%s','%s')", mode, v->audio_tok);
+  wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
+  g_free(js);
+}
+
 static void sync_audio_mute(View *v, int mute) {
   if (!v || !v->web || v->muted == mute) return;
   v->muted = mute;
   if (wk_set_is_muted) wk_set_is_muted(v->web, mute ? TRUE : FALSE);
   if (v->there) {
-    const char *js = mute ? "window.__mbuiAudio&&window.__mbuiAudio('suspend')"
-                          : "window.__mbuiAudio&&window.__mbuiAudio('resume')";
-    wk.webkit_web_view_evaluate_javascript(v->web, js, -1, NULL, NULL, NULL, NULL, NULL);
+    eval_page_audio(v, mute ? "suspend" : "resume");
   }
 }
 
@@ -702,8 +709,7 @@ static void on_said(void *ucm, void *value, gpointer data) {
   int first = !v->there;
   v->there = 1;
   if (first && v->muted && v->web) {
-    wk.webkit_web_view_evaluate_javascript(v->web, "window.__mbuiAudio&&window.__mbuiAudio('suspend')", -1, NULL, NULL,
-                                           NULL, NULL, NULL);
+    eval_page_audio(v, "suspend");
   }
   run_scripts(v);
 }
@@ -814,8 +820,7 @@ static void on_load(GtkWidget *web, int event, gpointer data) {
   if (v->load_broke) return;
   v->there = 1;
   if (v->muted && v->web) {
-    wk.webkit_web_view_evaluate_javascript(v->web, "window.__mbuiAudio&&window.__mbuiAudio('suspend')", -1, NULL, NULL,
-                                           NULL, NULL, NULL);
+    eval_page_audio(v, "suspend");
   }
   run_scripts(v);
   scroll_band(v);
@@ -861,45 +866,19 @@ static gboolean on_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer dat
 
 static void make_web(View *v) {
   void *ucm = wk.webkit_user_content_manager_new();
-  void *script = wk.webkit_user_script_new(
-      "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};"
-      "(function(){"
-      "var S=false,C=false,L=new Set(),ML=new Set(),H=new WeakSet(),M=new WeakSet(),MS=new WeakSet(),PM=new WeakMap(),seen=new Map(),W=typeof WeakRef==='function';"
-      "function each(set,fn,ac){set.forEach(function(e){var o=W?e.deref():e;if(!o||(ac&&o.state==='closed')){set.delete(e);return;}fn(o);});}"
-      "function wrap(k){var O=window[k];if(!O)return;"
-      "if(seen.has(O)){try{window[k]=seen.get(O);}catch(_){}return;}"
-      "var p=O.prototype,oRes=p&&p.resume,oSus=p&&p.suspend;"
-      "if(oRes&&!oRes.__mbui){p.resume=function(){if(C)return Promise.resolve();if(S){H.add(this);return Promise.resolve();}return oRes.apply(this,arguments);};p.resume.__mbui=oRes;}"
-      "if(oSus&&!oSus.__mbui){p.suspend=function(){H.delete(this);PM.delete(this);return oSus.apply(this,arguments);};p.suspend.__mbui=oSus;}"
-      "var P=typeof Proxy==='function'?new Proxy(O,{construct:function(T,a,n){"
-      "var c=Reflect.construct(T,a,n);L.add(W?new WeakRef(c):c);"
-      "if(C){try{c.close();}catch(_){}}else if(S){try{H.add(c);var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}return c;}}):O;"
-      "seen.set(O,P);try{window[k]=P;}catch(_){}}"
-      "wrap('AudioContext');wrap('webkitAudioContext');"
-      "var mp=typeof HTMLMediaElement==='function'&&HTMLMediaElement.prototype,oPlay=mp&&mp.play,oPause=mp&&mp.pause;"
-      "if(oPlay&&!oPlay.__mbui){mp.play=function(){"
-      "if(!MS.has(this)){MS.add(this);ML.add(W?new WeakRef(this):this);}"
-      "if(C){try{if(oPause)oPause.call(this);this.muted=true;}catch(_){}return Promise.resolve();}"
-      "if(S){M.add(this);return Promise.resolve();}"
-      "return oPlay.apply(this,arguments);};mp.play.__mbui=oPlay;}"
-      "if(oPause&&!oPause.__mbui){mp.pause=function(){M.delete(this);return oPause.apply(this,arguments);};mp.pause.__mbui=oPause;}"
-      "function allMedia(fn){var done=new Set(),v=function(m){if(!m||done.has(m))return;done.add(m);fn(m);};"
-      "try{document.querySelectorAll('audio,video').forEach(v);}catch(_){}each(ML,v,false);}"
-      "function apply(mode){"
-      "if(mode==='close'){C=true;S=true;each(L,function(c){try{c.close();}catch(_){}},true);"
-      "allMedia(function(m){try{(oPause||m.pause).call(m);m.muted=true;}catch(_){}});}"
-      "else if(mode==='suspend'){S=true;each(L,function(c){if(c.state==='running'){H.add(c);try{var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}},true);"
-      "allMedia(function(m){if(!m.paused){M.add(m);try{(oPause||m.pause).call(m);}catch(_){}}});}"
-      "else if(mode==='resume'){if(C)return;S=false;each(L,function(c){if(H.has(c)){H.delete(c);var pr=PM.get(c);PM.delete(c);"
-      "var go=function(){if(!S&&!C){try{var fn=c.resume&&c.resume.__mbui||c.resume;if(fn)fn.call(c);}catch(_){}}};"
-      "if(pr&&typeof pr.then==='function')pr.then(go,go);else go();}},true);"
-      "allMedia(function(m){if(M.has(m)){M.delete(m);try{var r=(oPlay||m.play).call(m);if(r&&r.catch)r.catch(function(){});}catch(_){}}});}"
-      "for(var i=0;i<window.frames.length;i++){try{if(window.frames[i].__mbuiAudio)window.frames[i].__mbuiAudio(mode);}catch(_){}}}"
-      "Object.defineProperty(window,'__mbuiAudio',{value:apply,configurable:false,writable:false,enumerable:false});"
-      "})();",
-      WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
-  wk.webkit_user_content_manager_add_script(ucm, script);
-  wk.webkit_user_script_unref(script);
+  void *host_script = wk.webkit_user_script_new(
+      "window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};", WK_TOP_FRAME,
+      WK_AT_DOCUMENT_START, NULL, NULL);
+  wk.webkit_user_content_manager_add_script(ucm, host_script);
+  wk.webkit_user_script_unref(host_script);
+  char *uuid = g_uuid_string_random();
+  g_strlcpy(v->audio_tok, uuid, sizeof v->audio_tok);
+  g_free(uuid);
+  char *audio_js = g_strdup_printf("%s('%s');", MB_WEB_AUDIO_HOOK_JS, v->audio_tok);
+  void *audio_script = wk.webkit_user_script_new(audio_js, WK_ALL_FRAMES, WK_AT_DOCUMENT_START, NULL, NULL);
+  g_free(audio_js);
+  wk.webkit_user_content_manager_add_script(ucm, audio_script);
+  wk.webkit_user_script_unref(audio_script);
   wk.webkit_user_content_manager_register_script_message_handler(ucm, "mbui", NULL);
   gpointer id = GINT_TO_POINTER(v->vid);
   g_signal_connect(ucm, "script-message-received::mbui", G_CALLBACK(on_said), id);
@@ -1023,8 +1002,7 @@ void mb_host_view_close(int32_t vid) {
   }
   if (v->web) {
     if (wk_set_is_muted) wk_set_is_muted(v->web, TRUE);
-    wk.webkit_web_view_evaluate_javascript(v->web, "window.__mbuiAudio&&window.__mbuiAudio('close')", -1, NULL, NULL,
-                                           NULL, NULL, NULL);
+    eval_page_audio(v, "close");
     wk.webkit_web_view_stop_loading(v->web);
     wk.webkit_web_view_load_html(v->web, "", NULL);
     g_signal_handlers_disconnect_matched(v->web, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, GINT_TO_POINTER(vid));

@@ -68,6 +68,9 @@ pub fn view_step(src : Source, r : ChatRef, tab : String, was : String) -> Strin
     Some(f) => {
       let mut found : String? = None
       for t in now.0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match @sfbase.view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)
@@ -283,6 +286,9 @@ pub fn view_beside(src : Source, r : ChatRef, tab : String, full? : Bool = false
     Some(f) => {
       let mut found : String? = None
       for t in side_now(src, r).0 {
+        if !tab_is_live(r, t) {
+          continue
+        }
         match @sfbase.view_tab_file(t) {
           Some(g) if f.same_file(g) => {
             found = Some(t)

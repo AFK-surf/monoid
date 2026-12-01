@@ -11,6 +11,7 @@
 // answers only on the main thread.
 #import "apple.h"
 #import "apple_grab.h"
+#import "web_audio_hook.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -522,6 +523,7 @@ void mb_views_forget(int wid) {
 @property(nonatomic) BOOL pageHovered;
 @property(nonatomic) BOOL ignoringMouseMove;
 @property(nonatomic) BOOL needsSnap;
+@property(nonatomic, copy) NSString *audioTok;
 @property(nonatomic, strong) PImage *snap;
 @property(nonatomic) BOOL snapping;  // a picture of it being taken (refreshSnap)
 @property(nonatomic) BOOL told;      // its readiness told to the app (mb_host_outside)
@@ -1284,10 +1286,22 @@ static int32_t player_failure(NSError *error) {
                         }];
 }
 
+static void eval_page_audio(MBNative *v, NSString *mode) {
+  if (!v || !v.web || !v.audioTok.length) return;
+  NSString *js = [NSString stringWithFormat:@"window.__mbuiAudio&&window.__mbuiAudio('%@','%@')", mode, v.audioTok];
+  [v.web evaluateJavaScript:js completionHandler:nil];
+}
+
+static NSString *new_audio_token(void) {
+  uint64_t r[2];
+  arc4random_buf(r, sizeof r);
+  return [NSString stringWithFormat:@"%016llx%016llx", (unsigned long long)r[0], (unsigned long long)r[1]];
+}
+
 - (void)webView:(WKWebView *)wv didFinishNavigation:(WKNavigation *)n {
   self.there = YES;
   if (self.mediaSuspended && !self.closed) {
-    [wv evaluateJavaScript:@"window.__mbuiAudio&&window.__mbuiAudio('suspend')" completionHandler:nil];
+    eval_page_audio(self, @"suspend");
   }
   [self runScripts];
   if (self.kind == 3) {
@@ -1596,50 +1610,15 @@ static MBNative *open_video(int32_t vid, NSString *mime) {
   BOOL first = !v.there;
   v.there = YES;
   if (first && v.mediaSuspended && v.web) {
-    [v.web evaluateJavaScript:@"window.__mbuiAudio&&window.__mbuiAudio('suspend')" completionHandler:nil];
+    eval_page_audio(v, @"suspend");
   }
   [v runScripts];
 }
 @end
 
-// The page's way to the app, first in every frame of it, plus WebAudio AudioContext and HTMLMediaElement
-// suspend/resume/close control so hidden or closed views cannot keep playing sound.
+// The page's way to the app, first in every frame of it.
 static NSString *const kHostScript =
-    @"window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};"
-     "(function(){"
-     "var S=false,C=false,L=new Set(),ML=new Set(),H=new WeakSet(),M=new WeakSet(),MS=new WeakSet(),PM=new WeakMap(),seen=new Map(),W=typeof WeakRef==='function';"
-     "function each(set,fn,ac){set.forEach(function(e){var o=W?e.deref():e;if(!o||(ac&&o.state==='closed')){set.delete(e);return;}fn(o);});}"
-     "function wrap(k){var O=window[k];if(!O)return;"
-     "if(seen.has(O)){try{window[k]=seen.get(O);}catch(_){}return;}"
-     "var p=O.prototype,oRes=p&&p.resume,oSus=p&&p.suspend;"
-     "if(oRes&&!oRes.__mbui){p.resume=function(){if(C)return Promise.resolve();if(S){H.add(this);return Promise.resolve();}return oRes.apply(this,arguments);};p.resume.__mbui=oRes;}"
-     "if(oSus&&!oSus.__mbui){p.suspend=function(){H.delete(this);PM.delete(this);return oSus.apply(this,arguments);};p.suspend.__mbui=oSus;}"
-     "var P=typeof Proxy==='function'?new Proxy(O,{construct:function(T,a,n){"
-     "var c=Reflect.construct(T,a,n);L.add(W?new WeakRef(c):c);"
-     "if(C){try{c.close();}catch(_){}}else if(S){try{H.add(c);var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}return c;}}):O;"
-     "seen.set(O,P);try{window[k]=P;}catch(_){}}"
-     "wrap('AudioContext');wrap('webkitAudioContext');"
-     "var mp=typeof HTMLMediaElement==='function'&&HTMLMediaElement.prototype,oPlay=mp&&mp.play,oPause=mp&&mp.pause;"
-     "if(oPlay&&!oPlay.__mbui){mp.play=function(){"
-     "if(!MS.has(this)){MS.add(this);ML.add(W?new WeakRef(this):this);}"
-     "if(C){try{if(oPause)oPause.call(this);this.muted=true;}catch(_){}return Promise.resolve();}"
-     "if(S){M.add(this);return Promise.resolve();}"
-     "return oPlay.apply(this,arguments);};mp.play.__mbui=oPlay;}"
-     "if(oPause&&!oPause.__mbui){mp.pause=function(){M.delete(this);return oPause.apply(this,arguments);};mp.pause.__mbui=oPause;}"
-     "function allMedia(fn){var done=new Set(),v=function(m){if(!m||done.has(m))return;done.add(m);fn(m);};"
-     "try{document.querySelectorAll('audio,video').forEach(v);}catch(_){}each(ML,v,false);}"
-     "function apply(mode){"
-     "if(mode==='close'){C=true;S=true;each(L,function(c){try{c.close();}catch(_){}},true);"
-     "allMedia(function(m){try{(oPause||m.pause).call(m);m.muted=true;}catch(_){}});}"
-     "else if(mode==='suspend'){S=true;each(L,function(c){if(c.state==='running'){H.add(c);try{var fn=c.suspend&&c.suspend.__mbui||c.suspend;if(fn)PM.set(c,fn.call(c));}catch(_){}}},true);"
-     "allMedia(function(m){if(!m.paused){M.add(m);try{(oPause||m.pause).call(m);}catch(_){}}});}"
-     "else if(mode==='resume'){if(C)return;S=false;each(L,function(c){if(H.has(c)){H.delete(c);var pr=PM.get(c);PM.delete(c);"
-     "var go=function(){if(!S&&!C){try{var fn=c.resume&&c.resume.__mbui||c.resume;if(fn)fn.call(c);}catch(_){}}};"
-     "if(pr&&typeof pr.then==='function')pr.then(go,go);else go();}},true);"
-     "allMedia(function(m){if(M.has(m)){M.delete(m);try{var r=(oPlay||m.play).call(m);if(r&&r.catch)r.catch(function(){});}catch(_){}}});}"
-     "for(var i=0;i<window.frames.length;i++){try{if(window.frames[i].__mbuiAudio)window.frames[i].__mbuiAudio(mode);}catch(_){}}}"
-     "Object.defineProperty(window,'__mbuiAudio',{value:apply,configurable:false,writable:false,enumerable:false});"
-     "})();";
+    @"window.mbuiHost={post:function(t){window.webkit.messageHandlers.mbui.postMessage(String(t))}};";
 
 // A page's configuration, its scripts able to speak to the app.
 static WKWebViewConfiguration *page_config(MBNative *v) {
@@ -1647,7 +1626,12 @@ static WKWebViewConfiguration *page_config(MBNative *v) {
   MBPageSays *h = [MBPageSays new];
   h.view = v;
   [c.userContentController addScriptMessageHandler:h name:@"mbui"];
+  v.audioTok = new_audio_token();
+  NSString *audioScript = [NSString stringWithFormat:@"%s('%@');", MB_WEB_AUDIO_HOOK_JS, v.audioTok];
   [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:kHostScript
+                                                                injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                             forMainFrameOnly:NO]];
+  [c.userContentController addUserScript:[[WKUserScript alloc] initWithSource:audioScript
                                                                 injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                                              forMainFrameOnly:NO]];
   v.scripts = [NSMutableArray new];
@@ -1858,9 +1842,7 @@ static void sync_page_media(MBNative *v) {
   }
   set_page_muted(v.web, suspend);
   if (v.there) {
-    NSString *js = suspend ? @"window.__mbuiAudio&&window.__mbuiAudio('suspend')"
-                           : @"window.__mbuiAudio&&window.__mbuiAudio('resume')";
-    [v.web evaluateJavaScript:js completionHandler:nil];
+    eval_page_audio(v, suspend ? @"suspend" : @"resume");
   }
 }
 
@@ -2221,7 +2203,7 @@ void mb_host_view_close(int32_t vid) {
       [v.web setAllMediaPlaybackSuspended:YES completionHandler:nil];
     }
     set_page_muted(v.web, YES);
-    [v.web evaluateJavaScript:@"window.__mbuiAudio&&window.__mbuiAudio('close')" completionHandler:nil];
+    eval_page_audio(v, @"close");
     [v.web stopLoading];
     v.web.navigationDelegate = nil;
     [v.web.configuration.userContentController removeScriptMessageHandlerForName:@"mbui"];
@@ -2720,6 +2702,8 @@ static void sync_hover_for_window(int wid) {
     NSPoint loc = w.mouseLocationOutsideOfEventStream;
     NSView *frame = w.contentView.superview;
     NSView *hit = frame ? [frame hitTest:loc] : nil;
+    // -[MBView hitTest:] calls mb_views_use(win_active), which overwrites views_root when wid != win_active.
+    views_root = root;
     BOOL onCanvasOrPage = (hit && (hit.superview == w.contentView && hit != root)) || mb_views_owns_view(hit);
     if (!onCanvasOrPage) {
       mb_views_clear_hover(nil);
