@@ -380,3 +380,56 @@ test "cached companion font spans keep stop widths for prose and code as spacing
   assert_eq(stop("six", code), 5.0)
   assert_eq(stop("seven", 0), 10.0)
 }
+
+///|
+test "companion font stop context does not collide in segment cache across quote orders" {
+  fn check_pair(quote_first : Bool) -> Unit raise {
+    let (_, restore) = edges_core_text()
+    defer { restore() }
+    assert_true(face_add(@hostapi.face_ui_cjk, "/fonts/cjk.ttf"))
+    face_set_cjk(@hostapi.face_ui, @hostapi.face_ui_cjk, scale=1.0, weight_off=0)
+    let (quoted, unquoted) = if quote_first {
+      (shape("“A通过。”", 10.0, 400), shape("通过。”X", 10.0, 400))
+    } else {
+      let u = shape("通过。”X", 10.0, 400)
+      (shape("“A通过。”", 10.0, 400), u)
+    }
+    assert_eq(quoted.starts, [0, 1, 2, 3, 4, 5])
+    assert_eq(quoted.lens, [1, 1, 1, 1, 1, 1])
+    assert_eq(quoted.adv[4], 10.0)
+    assert_eq(unquoted.starts, [0, 1, 2, 3, 4])
+    assert_eq(unquoted.lens, [1, 1, 1, 1, 1])
+  }
+  check_pair(true)
+  check_pair(false)
+}
+
+///|
+test "stripped context punctuation does not leak trail or lead onto the next rich run" {
+  let (_, restore) = edges_core_text()
+  defer { restore() }
+  let r = edges_bare_rich([plain("通过。"), @text.link("」，", "pr")])
+  let p = rich_prep(r)
+  let joined = shape("通过。」，", 10.0, 400)
+  assert_eq(p.starts, joined.starts)
+  assert_eq(p.lens, joined.lens)
+  assert_eq(p.adv, joined.adv)
+  assert_eq(p.trail, joined.trail)
+  assert_eq(p.lead, joined.lead)
+  assert_eq(sparse_at(p.trail, 3), 0.0)
+  let wrap = rich_lines(r, p, 25.0)
+  let single = edges_bare_rich([plain("通过。」，")])
+  let single_wrap = rich_lines(single, rich_prep(single), 25.0)
+  assert_true(wrap.line_start[1] < 4)
+  assert_eq(wrap.line_start, single_wrap.line_start)
+  assert_eq(wrap.line_w, single_wrap.line_w)
+
+  let r2 = edges_bare_rich([plain("通过。"), @text.link("（注）", "pr")])
+  let p2 = rich_prep(r2)
+  let joined2 = shape("通过。（注）", 10.0, 400)
+  assert_eq(p2.starts, joined2.starts)
+  assert_eq(p2.lens, joined2.lens)
+  assert_eq(p2.adv, joined2.adv)
+  assert_eq(p2.trail, joined2.trail)
+  assert_eq(p2.lead, joined2.lead)
+}

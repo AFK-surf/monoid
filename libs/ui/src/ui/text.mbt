@@ -2003,7 +2003,8 @@ fn shape(
               let count = shape_widths(sub, seg_size, seg_weight, seg_style, seg_buf, has_ambig~, keep_stops~)
               if extra > 0 && count > 0 && seg_buf[(count - 1) * 4].to_int() == sb - sa { count - 1 } else { count }
             }
-            if sub.length() <= 64 {
+            // Segments with appended boundary context cannot share `smap` with unstripped spans of `sub`.
+            if extra == 0 && sub.length() <= 64 {
               let smap = seg_font_shapes(seg_size, seg_weight, seg_style)
               match smap.get(sub) {
                 Some(cached) => {

@@ -916,11 +916,17 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     // (what a line's edge leaves out of its clusters, where no ground is round them)
     if room == 0.0 && after == 0.0 {
       for i, v in s.trail {
+        if i >= n {
+          break
+        }
         if v != 0.0 {
           sparse_put(trail, d + i, v)
         }
       }
       for i, v in s.lead {
+        if i >= n {
+          break
+        }
         if v != 0.0 {
           sparse_put(lead, d + i, v)
         }
