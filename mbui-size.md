@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
 | [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 | [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 3.03 | 4.14 | 17.64 | 40.1 | 62.71 | 35.23 | 71.96 | 121.65 | 142.95 |
 | [2f0027356](https://github.com/AFK-surf/monoid/commit/2f0027356734b21f6ba7885b7b299ec83131269b) fix(station): wire all 11 runtimes hosting, handsh | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.85 | 141.66 |
 | [a45168c21](https://github.com/AFK-surf/monoid/commit/a45168c2187d52c8438e763d50cac4b61ae9136e) fix(core): never take a station that was not asked | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.85 | 141.66 |
-| [cae76438e](https://github.com/AFK-surf/monoid/commit/cae76438efe36e5b6454e6048f81e02ec5b9a94c) fix(station): let a Kiro sign-in choose Google, Gi | 3.03 | 4.14 | 17.64 | 40.09 | 62.71 | 35.22 | 71.96 | 121.83 | 136.2 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.93 |
 | [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [334d5cd75](https://github.com/AFK-surf/monoid/commit/334d5cd75b5107d2981f8e04f098cd5897436c27) fix(station): never let a person's lock kept go fo | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.21 |
 | [2f0027356](https://github.com/AFK-surf/monoid/commit/2f0027356734b21f6ba7885b7b299ec83131269b) fix(station): wire all 11 runtimes hosting, handsh | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.07 |
 | [a45168c21](https://github.com/AFK-surf/monoid/commit/a45168c2187d52c8438e763d50cac4b61ae9136e) fix(core): never take a station that was not asked | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59.08 |
-| [cae76438e](https://github.com/AFK-surf/monoid/commit/cae76438efe36e5b6454e6048f81e02ec5b9a94c) fix(station): let a Kiro sign-in choose Google, Gi | 0.61 | 0.79 | 3.09 | 4.13 | 7.66 | 2.28 | 6.42 | 59 |
