@@ -315,6 +315,13 @@ fn dispatch_rig_admin_routes(
 }
 
 fn build_rigs_list_resp(ctx : DaemonCtx, ws : String, now_s : Double) -> station_http::HttpResponse {
+  station_api::json_status(200, base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("rigs", overview_rigs(ctx, ws, now_s)),
+  ]))
+}
+
+fn overview_rigs(ctx : DaemonCtx, ws : String, now_s : Double) -> base_codec::Json {
   let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   let rigs_arr : Array[base_codec::Json] = []
   match roster.membership(ws) {
@@ -354,10 +361,7 @@ fn build_rigs_list_resp(ctx : DaemonCtx, ws : String, now_s : Double) -> station
     }
     None => ()
   }
-  station_api::json_status(200, base_codec::json_obj([
-    ("workspace", base_codec::json_str(ws)),
-    ("rigs", base_codec::json_arr(rigs_arr)),
-  ]))
+  base_codec::json_arr(rigs_arr)
 }
 
 fn handle_post_mode(

@@ -376,3 +376,21 @@ pub fn handle_accounts_profiles_share(
     None => Ok(jok_json())
   }
 }
+
+fn borrowed_profile_view(profile : base_codec::Json) -> Option[base_codec::Json] {
+  if !is_profile_borrowed(profile) { return None }
+  let share = jobj_field(profile, "share")
+  let id = match jstr_nonempty(share, "id") { Some(s) => s, None => return None }
+  let host = match jstr_nonempty(share, "host") { Some(s) => s, None => return None }
+  let fields = [
+    ("id", base_codec::json_str(id)),
+    ("role", base_codec::json_str("user")),
+    ("host", base_codec::json_str(host)),
+    ("allow", base_codec::json_null()),
+    ("reachable", base_codec::json_null()),
+  ]
+  let host_off = station_common::json_bool_field(share, "hostOff") == Some(true) ||
+  (station_common::json_bool_field(profile, "enabled") == Some(false) && station_common::json_bool_field(share, "paused") != Some(true))
+  if !host_off { fields.push(("pausable", base_codec::json_bool(true))) }
+  Some(base_codec::json_obj(fields))
+}

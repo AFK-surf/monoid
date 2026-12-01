@@ -159,6 +159,8 @@ struct WholeRuntimeState {
   status_cb : station_http::ServerCallbacks
   status_watch : StatusWatchState
   device_builds : DeviceBuildsCache
+  local_profile_checks : Map[Int64, (Int, Int64)]
+  local_events : Map[Int, (Int, Int64)]
   local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox

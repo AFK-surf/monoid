@@ -1,0 +1,341 @@
+import "base_codec"
+import "host_shim"
+import "js_json"
+import "readops_core"
+import "station_api"
+import "station_common"
+import "station_drivers"
+import "station_jobs"
+import "station_mesh"
+import "station_ops"
+import "station_sessions"
+import "station_store"
+import "station_sys"
+
+fn build_whole_overview(
+  whole_store : WholeStore,
+  agents : WholeAgents,
+  station_id_str : String,
+  home_ws_str : String,
+  viewer_drive_roots : Array[String],
+  cfg_opt : Option[station_ops::ConfigFile],
+  updates : station_drivers::RuntimeUpdatesManager,
+  hooks : WholeApiRuntimeHooks,
+  viewer : station_api::Viewer,
+  lang : station_api::Lang,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let mut total_sess = 0
+  let mut running_sess = 0
+  let mut warm_sess = 0
+  match whole_store.require_open() {
+    Ok(st) => {
+      match st.db.all(
+        "SELECT key, running FROM sessions WHERE archived_at IS NULL AND COALESCE(ws, ?1) = ?2",
+        [base_codec::json_str(home_ws_str), base_codec::json_str(viewer.workspace)],
+      ) {
+        Ok(rows) => {
+          total_sess = rows.length()
+          for i in 0..<rows.length() {
+            let k = sql_row_str(rows[i], "key")
+            let is_run = match rows[i].get("running") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
+            if is_run {
+              running_sess = running_sess + 1
+            } else if agents.hub.actors.get(k).is_some() {
+              warm_sess = warm_sess + 1
+            }
+          }
+        }
+        Err(e) => return Err(api_internal("overview query failed: " + e.message))
+      }
+    }
+    Err(_) => ()
+  }
+  let mcp_servers_in = match hooks.mcp_servers_overview {
+    Some(f) => f()
+    None => []
+  }
+  let profile_quotas = load_all_profile_quotas_sql(whole_store)
+  let profile_checks = load_all_profile_checks_sql(whole_store)
+  let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
+  let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
+  let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
+  for ri in 0..<viewer_drive_roots.length() {
+    drive_root_views.push(probe_drive_root_view(viewer_drive_roots[ri]))
+  }
+  let disk_parsed = match station_sys::disk_of_json(whole_store.data_dir) {
+    Some(s) => station_jobs::parse_disk_of(s)
+    None => station_jobs::ParsedDisk::{ free: None, total: None }
+  }
+  let os_name = station_sys::os_name()
+  let path_sep = if os_name == "win32" { "\\" } else { "/" }
+  let base_ov = build_overview_with_counts(
+    station_id_str,
+    home_ws_str,
+    viewer_drive_roots,
+    cfg_opt,
+    agents.disabled_runtimes,
+    total_sess,
+    running_sess,
+    warm_sess,
+    viewer,
+    lang,
+    mcp_servers_in=mcp_servers_in,
+    profile_quotas=profile_quotas,
+    profile_checks=profile_checks,
+    profile_checked_models=profile_checked_models,
+    profile_allowed_models=profile_allowed_models,
+    profile_login_of=hooks.profile_login_of,
+    drive_root_views=Some(drive_root_views),
+    drive_home=station_sys::homedir(),
+    disk_free_bytes=disk_parsed.free,
+    disk_total_bytes=disk_parsed.total,
+    path_sep=path_sep,
+    os_name=os_name,
+    connect_status_of=hooks.connect_status_of,
+  )
+  let ov_out = match hooks.copies_restoring_json {
+    Some(f) => match f(viewer.workspace) {
+      Some(extra_copies) => match base_codec::json_get(base_ov, "copies") {
+        Some(base_codec::Json::Obj(cfs)) => {
+          let merged_cfs : Array[(String, base_codec::Json)] = []
+          for i in 0..<cfs.length() {
+            let k = cfs[i].0
+            if k != "restoring" && k != "restored" {
+              merged_cfs.push(cfs[i])
+            }
+          }
+          match extra_copies {
+            base_codec::Json::Obj(efs) => {
+              for i in 0..<efs.length() {
+                merged_cfs.push(efs[i])
+              }
+            }
+            _ => ()
+          }
+          json_obj_set(base_ov, "copies", Some(base_codec::json_obj(merged_cfs)))
+        }
+        _ => json_obj_set(base_ov, "copies", Some(extra_copies))
+      }
+      None => base_ov
+    }
+    None => base_ov
+  }
+  overview_parts(ov_out, hooks, viewer, whole_store, agents, updates, read_config_raw(cfg_opt), lang)
+}
+
+fn overview_parts(
+  overview : base_codec::Json,
+  hooks : WholeApiRuntimeHooks,
+  viewer : station_api::Viewer,
+  store : WholeStore,
+  agents : WholeAgents,
+  updates : station_drivers::RuntimeUpdatesManager,
+  raw : base_codec::Json,
+  lang : station_api::Lang,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let channel = match hooks.resolved_update_channel {
+    Some(get) => get()
+    None => station_common::json_str_field(raw, "updateChannel").unwrap_or("stable")
+  }
+  let features = if channel == "beta" { ["terminal", "projects", "stationMove"] } else { ["stationMove"] }
+  let extra : Array[(String, base_codec::Json)] = [
+    ("features", jstr_arr(features)),
+    ("updates", updates_view_json(updates, raw, resolved_channel=Some(channel))),
+    ("network", base_codec::json_obj([("congestion", base_codec::json_str(station_mesh::congestion_to_str(station_mesh::congestion_of(raw))))])),
+    ("apiProviders", overview_providers()),
+    ("machineLogins", match hooks.machine_logins { Some(f) => f(lang), None => base_codec::json_arr([]) }),
+    ("consoleSignIn", base_codec::json_bool(false)),
+    ("sharing", base_codec::json_bool(hooks.on_xshare_reconcile.is_some())),
+  ]
+  if hooks.rigs_for is Some(rigs) { extra.push(("rigs", rigs(viewer.workspace))) }
+  let makers : Array[(String, base_codec::Json)] = []
+  let windows : Array[(String, base_codec::Json)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let shares : Map[String, base_codec::Json] = Map::new()
+  for entry in jarr_field(raw, "profiles") {
+    if borrowed_profile_view(entry) is Some(share) { shares.set(jstr_trim(entry, "id"), share) }
+  }
+  let profiles : Array[base_codec::Json] = []
+  for profile in jarr_field(overview, "profiles") {
+    profiles.push(match shares.get(jstr_trim(profile, "id")) {
+      Some(share) => json_obj_set(profile, "share", Some(share))
+      None => profile
+    })
+    for model in jstr_arr_field(profile, "models") {
+      if seen.contains(model) { continue }
+      seen.set(model, true)
+      if agents.drivers.models.facts(model) is Some(facts) {
+        if facts.maker is Some(maker) {
+          let fields = [("maker", base_codec::json_str(maker))]
+          jpush_opt_str(fields, "family", facts.family)
+          makers.push((model, base_codec::json_obj(fields)))
+        }
+        if facts.context is Some(window) && window > 0 { windows.push((model, base_codec::json_int(window))) }
+      }
+    }
+  }
+  extra.push(("modelMakers", base_codec::json_obj(makers)))
+  extra.push(("contextCaps", base_codec::json_obj([
+    ("runtimes", jstr_arr(["claude", "codex"])),
+    ("least", base_codec::json_int(100000)),
+    ("windows", base_codec::json_obj(windows)),
+  ])))
+  match store.require_open() {
+    Ok(st) => match overview_decisions(st, raw, viewer, lang) {
+      Ok(decisions) => extra.push(("automaticDecisions", decisions))
+      Err(e) => return Err(e)
+    }
+    Err(_) => extra.push(("automaticDecisions", base_codec::json_null()))
+  }
+  let result = json_obj_set(overview, "profiles", Some(base_codec::json_arr(profiles)))
+  let fields = match result { base_codec::Json::Obj(fs) => fs, _ => [] }
+  for field in extra { fields.push(field) }
+  Ok(base_codec::json_obj(fields))
+}
+
+fn overview_providers() -> base_codec::Json {
+  let providers : Array[base_codec::Json] = []
+  for source in station_drivers::provider_sources() {
+    if source.id == "anthropic" || source.id == "opencode-go" { continue }
+    let group = match source.id {
+      "openrouter" | "vercel-ai-gateway" | "opencode" | "command-code" | "open-design" | "cloudflare-ai-gateway" => "gateways"
+      "azure-openai" | "groq" | "together" | "fireworks" | "cerebras" | "huggingface" | "nvidia" | "baseten" | "cloudflare-workers-ai" => "hosted"
+      "ollama" | "custom" => "local"
+      _ => "labs"
+    }
+    providers.push(base_codec::json_obj([
+      ("id", base_codec::json_str(source.id)),
+      ("name", base_codec::json_str(source.name)),
+      ("group", base_codec::json_str(group)),
+    ]))
+  }
+  base_codec::json_arr(providers)
+}
+
+fn overview_decisions(
+  st : station_store::Store,
+  raw : base_codec::Json,
+  viewer : station_api::Viewer,
+  lang : station_api::Lang,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let manages = viewer.is_manager()
+  let settings = jobj_field(jobj_field(raw, "automaticDecisions"), "completion")
+  let fields = [
+    ("canEdit", base_codec::json_bool(manages)),
+    ("models", base_codec::json_arr([])),
+    ("settings", if manages { base_codec::json_obj([("completion", base_codec::json_obj([
+      ("enabled", base_codec::json_bool(station_common::json_bool_field(settings, "enabled").unwrap_or(false))),
+      ("model", jopt_str(station_common::json_str_field(settings, "model"))),
+    ]))]) } else { base_codec::json_obj([]) }),
+  ]
+  let recent : Array[base_codec::Json] = []
+  if manages {
+    let port = McpSessionStorePort::from_sqlite(st)
+    let title_of = fn(key : String) -> String {
+      match (port.session_chat_title)(key) {
+        Some(title) => title
+        None => match st.get_session(key) { Ok(Some(row)) => row.title.unwrap_or(key), _ => key }
+      }
+    }
+    let rows = match st.db.all(
+      "SELECT d.id,d.session,d.created_at,d.result FROM (SELECT id,session,created_at,result FROM decision_checks ORDER BY id DESC LIMIT 30) d JOIN sessions s ON s.key=d.session WHERE s.ws=?1 OR (?2 AND s.ws IS NULL) ORDER BY d.id DESC",
+      [base_codec::json_str(viewer.workspace), base_codec::json_int(if viewer.home { 1 } else { 0 })],
+    ) { Ok(rs) => rs, Err(e) => return Err(api_internal(e.message)) }
+    let ops_lang = api_lang_to_ops(lang)
+    for row in rows {
+      let session = sql_row_str(row, "session")
+      let detail = jparse_or_obj(sql_row_str(row, "result"))
+      let label = match station_common::json_str_field(jobj_field(detail, "result"), "selected") {
+        Some(id) => {
+          let old = match id { "complete" => "已做完", "agent_work" => "agent 还有活", "human_needed" => "等人处理", "uncertain" => "看不出来", _ => id }
+          let name = station_common::json_str_field(jobj_field(detail, "option"), "name").unwrap_or(old)
+          let key = if station_common::json_bool_field(detail, "accepted") == Some(true) { "station.decisions.archive" } else { "station.decisions.keep" }
+          name + " · " + station_ops::tr(ops_lang, key)
+        }
+        None => station_ops::tr(ops_lang, "station.decisions.failed")
+      }
+      let item = [
+        ("session", base_codec::json_str(session)), ("title", base_codec::json_str(title_of(session))),
+        ("at", readops_core::field(row, "created_at")), ("id", readops_core::field(row, "id")),
+        ("label", base_codec::json_str(label)),
+      ]
+      for key in ["accepted", "model", "profile", "elapsedMs", "error"] {
+        item.push((key, readops_core::json_val_or_null(detail, key)))
+      }
+      recent.push(base_codec::json_obj(item))
+    }
+    let saved = match st.db.first(
+      "SELECT policy,at,author,summary FROM archive_policy WHERE ws IS ?1 ORDER BY id DESC LIMIT 1",
+      [if viewer.home { base_codec::json_null() } else { base_codec::json_str(viewer.workspace) }],
+    ) { Ok(row) => row, Err(e) => return Err(api_internal(e.message)) }
+    let default_policy = archive_policy_to_json(station_sessions::default_archive_policy())
+    let view = match saved {
+      Some(row) => {
+        let stored = sql_row_str(row, "policy")
+        let policy = match base_codec::json_parse(stored) {
+          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+          _ => json_obj_set(default_policy, "policy", Some(base_codec::json_str(stored)))
+        }
+        let by = jparse_or_obj(sql_row_str(row, "author"))
+        let author = if station_common::json_str_field(by, "kind") == Some("agent") {
+          let key = jstr_trim(by, "session")
+          let visible = match st.get_session(key) {
+            Ok(Some(s)) => station_api::sees_workspace(viewer, s.ws)
+            _ => false
+          }
+          base_codec::json_obj([
+            ("kind", base_codec::json_str("agent")), ("session", base_codec::json_str(key)),
+            ("title", if visible { base_codec::json_str(title_of(key)) } else { base_codec::json_null() }),
+          ])
+        } else {
+          base_codec::json_obj([("kind", base_codec::json_str("person")), ("name", jopt_str(station_common::json_str_field(by, "name"))), ("email", jopt_str(station_common::json_str_field(by, "email")))])
+        }
+        (policy, base_codec::json_obj([("at", readops_core::field(row, "at")), ("summary", readops_core::field(row, "summary")), ("by", author)]))
+      }
+      None => (default_policy, base_codec::json_null())
+    }
+    fields.push(("canEditPolicy", base_codec::json_bool(true)))
+    fields.push(("canReview", base_codec::json_bool(false)))
+    let tally = match overview_policy_counts(st, viewer) { Ok(v) => v, Err(e) => return Err(e) }
+    let options : Array[base_codec::Json] = []
+    for option in jarr_field(view.0, "options") {
+      let counted = jobj_field(jobj_field(tally, "options"), jstr_trim(option, "id"))
+      let chats : Array[base_codec::Json] = []
+      for chat in jarr_field(counted, "chats") {
+        chats.push(json_obj_set(chat, "title", Some(base_codec::json_str(title_of(jstr_trim(chat, "session"))))))
+      }
+      let entry = json_obj_set(option, "count", Some(base_codec::json_int(jint_or(counted, "count", 0))))
+      options.push(json_obj_set(entry, "chats", Some(base_codec::json_arr(chats))))
+    }
+    fields.push(("policy", base_codec::json_obj([
+      ("text", readops_core::json_val_or_null(view.0, "policy")),
+      ("options", base_codec::json_arr(options)),
+      ("checked", readops_core::json_val_or_null(tally, "checked")),
+      ("failed", readops_core::json_val_or_null(tally, "failed")),
+      ("edited", base_codec::json_bool(saved.is_some())),
+      ("change", view.1),
+      ("days", base_codec::json_int(7)),
+    ])))
+  }
+  fields.push(("recent", base_codec::json_arr(recent)))
+  Ok(base_codec::json_obj(fields))
+}
+
+fn overview_policy_counts(st : station_store::Store, viewer : station_api::Viewer) -> Result[base_codec::Json, station_api::ApiError] {
+  let since = base_codec::json_int64(host_shim::wall_ms() - 604800000L)
+  let args = base_codec::json_obj([("since", since), ("viewer", viewer_to_readops_json(viewer))])
+  match readops_core::policy_checks_json_str(st.db, args) {
+    Ok(text) if text != "null" => return Ok(jparse_or_obj(text))
+    Err(e) => return ro_map_err(Err(e))
+    _ => ()
+  }
+  let rows = match st.db.all(readops_core::LATEST_DECISIONS_SCOPED_FALLBACK_SQL, [
+    since, base_codec::json_str(viewer.workspace), base_codec::json_int(if viewer.home { 1 } else { 0 }),
+  ]) { Ok(rs) => rs, Err(e) => return Err(api_internal(e.message)) }
+  let entries : Array[(String, base_codec::Json, Option[js_json::JValue])] = []
+  for i in 0..<rows.length() {
+    let row = rows[rows.length() - i - 1]
+    entries.push((sql_row_str(row, "session"), readops_core::field(row, "created_at"), readops_core::parsed(readops_core::field(row, "result"))))
+  }
+  Ok(jparse_or_obj(readops_core::tally_background_selected_json_str(entries.length(), entries)))
+}

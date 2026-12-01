@@ -205,7 +205,7 @@ pub fn handle_events_route(
       supports_all_runtimes(client_runtimes(r), client_profile_services(r))
       let opts = EventsOpenOptions::{
         host: station_common::opt_str_is(r.param("host"), "1"),
-        since: r.param("since"),
+        since: match r.param("since") { Some(s) => Some(s), None => r.header("last-event-id") },
         brief: station_common::opt_str_is(r.param("brief"), "1"),
         running: running,
         spare: spare,
@@ -241,6 +241,16 @@ pub fn dispatch_core_route(
   if m == "GET" && n == 1 && segs[0] == "overview" {
     return Some(match (host.overview)(r.viewer, r.lang) {
       Ok(v) => RouteResult::ok(v)
+      Err(e) => RouteResult::err(e)
+    })
+  }
+
+  if m == "GET" && n == 1 && segs[0] == "profiles" {
+    return Some(match (host.overview)(r.viewer, r.lang) {
+      Ok(v) => {
+        let profiles = base_codec::json_get(v, "profiles").unwrap_or(base_codec::json_arr([]))
+        RouteResult::ok(filter_profiles_or_logins(profiles, client_runtimes(r), client_profile_services(r), false))
+      }
       Err(e) => RouteResult::err(e)
     })
   }

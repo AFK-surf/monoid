@@ -33,6 +33,8 @@ pub struct WholeApiRuntimeHooks {
   pub mut is_update_override_present : Option[() -> Bool]
   pub mut resolved_update_channel : Option[() -> String]
   pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut machine_logins : Option[(station_api::Lang) -> base_codec::Json]
+  pub mut rigs_for : Option[(String) -> base_codec::Json]
   pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
   pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
   pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
@@ -85,6 +87,8 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     is_update_override_present: None,
     resolved_update_channel: None,
     on_copies_restore: None,
+    machine_logins: None,
+    rigs_for: None,
     copies_restoring_json: None,
     on_xshare_reconcile: None,
     on_profile_live_op: None,
