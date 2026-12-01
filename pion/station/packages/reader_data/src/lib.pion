@@ -71,66 +71,26 @@ pub fn Reader::close(self : Reader) -> Unit {
   }
 }
 
-/// The 54 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
+/// The 55 reads moved from TypeScript to the native reader (`station/mb/src/reader/main.mbt:120-124`).
+let MOVED_OPS : Array[String] = [
+  "job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard",
+  "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid",
+  "widgetState", "transcriptFile", "memory", "machineSessions", "machineSession", "sessionsAtWork",
+  "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook",
+  "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries",
+  "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices",
+  "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload",
+  "outflowUsage", "timeline", "transcriptState", "tailRead", "sessionPlace", "internalCardEditPage",
+  "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours", "changed",
+]
+
 pub fn moved(op : String) -> Bool {
-  match op {
-    "job" => true
-    "jobLog" => true
-    "historyPendingCard" => true
-    "statePendingCard" => true
-    "deliveryCardState" => true
-    "reviewPendingCard" => true
-    "stateQuestion" => true
-    "pendingDeliveries" => true
-    "latestMessages" => true
-    "chatHistoryMessages" => true
-    "openedChatSaid" => true
-    "widgetState" => true
-    "transcriptFile" => true
-    "memory" => true
-    "machineSessions" => true
-    "machineSession" => true
-    "sessionsAtWork" => true
-    "policyChecks" => true
-    "recentConnectPeople" => true
-    "usageTurns" => true
-    "usageCalls" => true
-    "outflowMessages" => true
-    "archiveLook" => true
-    "recentChatList" => true
-    "searchChatList" => true
-    "threadList" => true
-    "sharedOf" => true
-    "sharedChats" => true
-    "chatMarks" => true
-    "entries" => true
-    "letters" => true
-    "summary" => true
-    "sessions" => true
-    "session" => true
-    "threads" => true
-    "thread" => true
-    "turnNotices" => true
-    "saidNotices" => true
-    "chats" => true
-    "chatRows" => true
-    "outflowChats" => true
-    "openJobs" => true
-    "resourceChats" => true
-    "usage" => true
-    "usageWorkload" => true
-    "outflowUsage" => true
-    "timeline" => true
-    "transcriptState" => true
-    "tailRead" => true
-    "sessionPlace" => true
-    "internalCardEditPage" => true
-    "internalCardMessagePage" => true
-    "internalMeshControl" => true
-    "internalJobsEnds" => true
-    "changed" => true
-    _ => false
+  for i in 0..<MOVED_OPS.length() {
+    if MOVED_OPS[i] == op {
+      return true
+    }
   }
+  false
 }
 
 /// Replace/set `"args"` on an `ask` JSON object for `changed` inner dispatch.
@@ -313,6 +273,7 @@ fn Reader::answer_in(
     "internalCardMessagePage" => readops_core::card_message_page(db, args)
     "internalMeshControl" => readops_core::mesh_control_read(db, args)
     "internalJobsEnds" => readops_core::jobs_ends(db, args)
+    "internalProfileHours" => readops_core::profile_hours(db, args)
     "changed" => {
       match readops_core::json_val(args, "op") {
         Some(base_codec::Json::Str(list)) => {
