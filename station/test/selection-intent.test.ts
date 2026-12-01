@@ -272,7 +272,7 @@ test("connects, running sessions, pinned sessions, and selection-intent refuse d
     );
 
     // With no disabledModels and row.model=null, fallback runtime keeps model undefined (CLI default).
-    const codex = new FakeDriver();
+    const codex = new FakeDriver("codex");
     r.hub.drivers.set("codex", codex);
     r.edit((raw) => {
       raw.profiles = [{ id: "cx", runtime: "codex", home: "homes/cx", models: ["gpt-6-astra"] }];
