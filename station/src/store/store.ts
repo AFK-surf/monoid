@@ -2185,6 +2185,34 @@ export class Store {
     return this.#one("SELECT profile FROM runtime_sessions WHERE session_key = ? AND id = ?", key, id)?.profile ?? null;
   }
 
+  /// All runtime sessions recorded for `key` (paginated internally, never truncated at 500).
+  allRuntimeSessions(key: string): { id: string; runtime: string | null; profile: string | null }[] {
+    return this.#all("SELECT id, runtime, profile FROM runtime_sessions WHERE session_key = ? ORDER BY at, rowid", key).map((r) => ({
+      id: String(r.id ?? ""),
+      runtime: typeof r.runtime === "string" && r.runtime !== "" ? r.runtime : null,
+      profile: typeof r.profile === "string" && r.profile !== "" ? r.profile : null,
+    }));
+  }
+
+  /// Whether `id` is already owned by any session outside `allowedKeys` (indexed SEARCH, never COLLATE NOCASE table SCAN).
+  runtimeIdOwnedByOther(id: string, allowedKeys: ReadonlySet<string>): boolean {
+    const lower = id.toLowerCase();
+    const ids = lower === id ? [id] : [id, lower];
+    const sql1 = ids.length === 1
+      ? "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id = ?"
+      : "SELECT key FROM sessions WHERE runtime_session_id IS NOT NULL AND runtime_session_id IN (?, ?)";
+    for (const r of this.#all(sql1, ...ids)) {
+      if (!allowedKeys.has(String(r.key ?? ""))) return true;
+    }
+    const sql2 = ids.length === 1
+      ? "SELECT session_key FROM runtime_sessions WHERE id = ?"
+      : "SELECT session_key FROM runtime_sessions WHERE id IN (?, ?)";
+    for (const r of this.#all(sql2, ...ids)) {
+      if (!allowedKeys.has(String(r.session_key ?? ""))) return true;
+    }
+    return false;
+  }
+
   // ── chats shared with other workspaces (chat_shares; xshare/) ──
 
   /// What a chat (by the session key its link names) is shared with now, if anything: the workspaces whose share did

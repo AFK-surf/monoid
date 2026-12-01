@@ -273,6 +273,502 @@ fn Files::carried_place(self : Files, data : String, path : String) -> Bool {
 }
 
 ///|
+fn has_nul(s : String) -> Bool {
+  for i in 0..<s.length() {
+    if s.unsafe_charcode_at(i) == 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn is_windows_device_name(name : String) -> Bool {
+  let mut end = name.length()
+  for i in 0..<name.length() {
+    if name.unsafe_charcode_at(i) == '.' {
+      end = i
+      break
+    }
+  }
+  while end > 0 && name.unsafe_charcode_at(end - 1) == ' ' {
+    end -= 1
+  }
+  if end < 3 || end > 4 {
+    return false
+  }
+  let up = (c : Int) => if c >= 'a' && c <= 'z' { c - 32 } else { c }
+  let u0 = up(name.unsafe_charcode_at(0))
+  let u1 = up(name.unsafe_charcode_at(1))
+  let u2 = up(name.unsafe_charcode_at(2))
+  if end == 3 {
+    return (u0 == 'C' && u1 == 'O' && u2 == 'N') ||
+      (u0 == 'P' && u1 == 'R' && u2 == 'N') ||
+      (u0 == 'A' && u1 == 'U' && u2 == 'X') ||
+      (u0 == 'N' && u1 == 'U' && u2 == 'L')
+  }
+  let c3 = name.unsafe_charcode_at(3)
+  let digit = c3 >= '1' && c3 <= '9'
+  digit && ((u0 == 'C' && u1 == 'O' && u2 == 'M') || (u0 == 'L' && u1 == 'P' && u2 == 'T'))
+}
+
+///|
+fn is_hex12(s : String) -> Bool {
+  if s.length() != 12 {
+    return false
+  }
+  for i in 0..<12 {
+    let c = s.unsafe_charcode_at(i)
+    if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn valid_single_filename(name : String) -> Bool {
+  if name == "" || name == "." || name == ".." {
+    return false
+  }
+  for i in 0..<name.length() {
+    let c = name.unsafe_charcode_at(i)
+    if c == 0 || c == '/' || c == '\\' || c == ':' {
+      return false
+    }
+  }
+  !is_windows_device_name(name)
+}
+
+///|
+fn Files::safe_place(self : Files, root : String, path : String) -> String raise {
+  if has_nul(root) || has_nul(path) {
+    fail("unsafe path containing NUL byte")
+  }
+  let resolved_root = self.resolve(root)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) && rel != "" else {
+    fail("unsafe path outside root: \{resolved_path}")
+  }
+  let parts = self.segments(rel)
+  if parts.length() == 0 {
+    fail("unsafe empty relative path")
+  }
+  for seg in parts {
+    if seg == "" || seg == "." || seg == ".." {
+      fail("unsafe path segment in: \{resolved_path}")
+    }
+  }
+  let mut cur = resolved_root
+  let parent_count = parts.length() - 1
+  for i in 0..<parent_count {
+    cur = self.join([cur, parts[i]])
+    match self.lstat(cur) {
+      Some((kind, _, _, _)) => {
+        if kind == "link" {
+          fail("unsafe path: intermediate directory is a symlink: \{cur}")
+        }
+        if kind != "dir" {
+          fail("unsafe path: intermediate component is not a directory: \{cur}")
+        }
+      }
+      None => break
+    }
+  }
+  let real_root = self.real_of(resolved_root)
+  let real_parent = self.real_of(self.dir_of(resolved_path))
+  if !self.within(real_parent, real_root) {
+    fail("unsafe path: resolved parent escapes root: \{resolved_path}")
+  }
+  resolved_path
+}
+
+///|
+fn Files::valid_restore_attachment_shape(self : Files, data_dir : String, path : String) -> String raise {
+  if has_nul(data_dir) || has_nul(path) {
+    fail("unsafe path containing NUL byte")
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved = self.resolve(path)
+  guard self.under_of(resolved_root, resolved) is Some(rel) && rel != "" else {
+    fail("unsafe restored attachment path outside data dir: \{resolved}")
+  }
+  let parts = self.segments(rel)
+  for seg in parts {
+    if seg == "" || seg == "." || seg == ".." {
+      fail("unsafe path segment in restored attachment: \{resolved}")
+    }
+  }
+  let ok_shape = parts.length() >= 6 && parts.length() <= 7 &&
+    parts[0] == "sessions" && parts[1] != "" && parts[2] != "" &&
+    parts[3] == "workspace" && parts[4] == "uploads" &&
+    (if parts.length() == 6 { valid_single_filename(parts[5]) } else { is_hex12(parts[5]) && valid_single_filename(parts[6]) })
+  if !ok_shape {
+    fail("unsafe restored attachment path outside sessions/<c>/<id>/workspace/uploads/: \{resolved}")
+  }
+  resolved
+}
+
+///|
+fn Files::safe_restore_attachment(self : Files, data_dir : String, path : String) -> String raise {
+  ignore(self.valid_restore_attachment_shape(data_dir, path))
+  let resolved = self.safe_place(data_dir, path)
+  match self.lstat(resolved) {
+    Some((kind, _, _, _)) => {
+      if kind == "link" {
+        fail("unsafe restored attachment destination is a symlink: \{resolved}")
+      }
+      if kind != "file" {
+        fail("unsafe restored attachment destination is not a regular file: \{resolved}")
+      }
+    }
+    None => ()
+  }
+  resolved
+}
+
+///|
+fn Files::session_room_of_path(self : Files, data_dir : String, path : String) -> String? {
+  let resolved_root = self.resolve(data_dir)
+  let resolved = self.resolve(path)
+  let sessions_root = self.join([resolved_root, "sessions"])
+  match self.under_of(sessions_root, resolved) {
+    Some(rel) => {
+      let parts = self.segments(rel)
+      if parts.length() >= 2 && parts[0] != "" && parts[1] != "" && parts[0] != "." && parts[0] != ".." && parts[1] != "." && parts[1] != ".." {
+        Some(self.join([sessions_root, parts[0], parts[1]]))
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
+fn Files::safe_blob(self : Files, from_dir : String, hash : String) -> String? raise {
+  if !hash_ok(hash) {
+    fail("invalid blob hash: \{hash}")
+  }
+  let resolved_from = self.resolve(from_dir)
+  let blob = self.join([resolved_from, hash])
+  match self.lstat(blob) {
+    None => None
+    Some((kind, _, _, _)) => {
+      if kind != "file" {
+        fail("unsafe blob is not a regular file: \{hash}")
+      }
+      let real_from = self.real_of(resolved_from)
+      let real_blob = self.real_of(blob)
+      if !self.within(real_blob, real_from) {
+        fail("unsafe blob escapes source dir: \{hash}")
+      }
+      Some(blob)
+    }
+  }
+}
+
+///|
+fn Files::session_room_from_meta(self : Files, root : String, was : String, data : String, raw_room : String, raw_workspace : String) -> String? {
+  let room_opt : String? = if raw_room != "" {
+    let r = self.resolve(moved(self, raw_room, was, data))
+    match self.session_room_of_path(root, r) {
+      Some(sr) if self.key(sr) == self.key(r) => Some(sr)
+      _ => return None
+    }
+  } else {
+    None
+  }
+  let ws_opt : String? = if raw_workspace != "" {
+    self.session_room_of_path(root, moved(self, raw_workspace, was, data))
+  } else {
+    None
+  }
+  match (room_opt, ws_opt) {
+    (Some(r), Some(w)) => if self.key(r) == self.key(w) { Some(r) } else { None }
+    (Some(r), None) => Some(r)
+    (None, Some(w)) => Some(w)
+    (None, None) => None
+  }
+}
+
+///|
+fn is_ascii_digit(c : Int) -> Bool {
+  c >= '0' && c <= '9'
+}
+
+///|
+fn str_match_pattern(s : String, pat : String) -> Bool {
+  if s.length() <= pat.length() {
+    return false
+  }
+  for i in 0..<pat.length() {
+    let p = pat.unsafe_charcode_at(i)
+    let c = s.unsafe_charcode_at(i)
+    if p == 'd' {
+      if !is_ascii_digit(c) { return false }
+    } else if c != p {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Extract exact full Codex session ID from `rollout-YYYY-MM-DDTHH-MM-SS-<id>.jsonl(.zst)`,
+/// `rollout-<id>.jsonl(.zst)`, or `<id>.jsonl(.zst)` — never suffix-overlap matching.
+fn codex_rollout_session_id(base : String) -> String? {
+  let stem = if base.has_suffix(".jsonl.zst") {
+    base.view(end_offset=base.length() - 10).to_string()
+  } else if base.has_suffix(".jsonl") {
+    base.view(end_offset=base.length() - 6).to_string()
+  } else {
+    return None
+  }
+  if stem == "" {
+    return None
+  }
+  if !stem.has_prefix("rollout-") {
+    return Some(stem)
+  }
+  let rest = stem.view(start_offset=8).to_string()
+  if str_match_pattern(rest, "dddd-dd-ddTdd-dd-dd-") {
+    Some(rest.view(start_offset=20).to_string())
+  } else if str_match_pattern(rest, "dddd-dd-dd-") {
+    Some(rest.view(start_offset=11).to_string())
+  } else if rest != "" {
+    Some(rest)
+  } else {
+    None
+  }
+}
+
+///|
+/// Whether `path` is a legacy pre-session `<data_dir>/uploads/<single_safe_file>` staging attachment.
+fn Files::is_legacy_data_uploads(self : Files, data_dir : String, path : String) -> Bool {
+  if has_nul(path) {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) else { return false }
+  let parts = self.segments(rel)
+  parts.length() == 2 && parts[0] == "uploads" && valid_single_filename(parts[1])
+}
+
+///|
+fn dsh_version_file(base : String) -> Bool {
+  let stem = if base.has_suffix(".jsonl.zst") {
+    base.view(end_offset=base.length() - 10).to_string()
+  } else if base.has_suffix(".jsonl") {
+    base.view(end_offset=base.length() - 6).to_string()
+  } else {
+    return false
+  }
+  if !stem.has_prefix("session.v") || stem.length() <= 9 {
+    return false
+  }
+  for i in 9..<stem.length() {
+    if !is_ascii_digit(stem.unsafe_charcode_at(i)) {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// Authoritative 2-level session room `<data_dir>/sessions/<connect>/<dir>` derived from `sessions.key`.
+fn Files::session_room_dir_of(self : Files, data_dir : String, key : String) -> String? {
+  if key == "" || has_nul(key) { return None }
+  guard key.find(":") is Some(at) && at > 0 else { return None }
+  let connect = key.view(end_offset=at).to_string()
+  let rest = key.view(start_offset=at + 1).to_string()
+  if rest == "" || !valid_single_filename(connect) { return None }
+  let dir_name = match rest.find(":") {
+    Some(colon) if colon > 0 => {
+      let channel = rest.view(end_offset=colon).to_string()
+      let ts = rest.view(start_offset=colon + 1).to_string()
+      if ts == "" { return None }
+      let ts_clean = match ts.find(".") {
+        Some(dot) => ts.view(end_offset=dot).to_string() + "-" + ts.view(start_offset=dot + 1).to_string()
+        None => ts
+      }
+      channel + "-" + ts_clean
+    }
+    _ => rest
+  }
+  if !valid_single_filename(dir_name) { return None }
+  Some(self.join([self.resolve(data_dir), "sessions", connect, dir_name]))
+}
+
+///|
+fn Files::transcript_path_allowed(self : Files, data_dir : String, path : String, allowed : Array[String]) -> Bool {
+  if allowed.length() == 0 {
+    return false
+  }
+  let resolved_root = self.resolve(data_dir)
+  let resolved_path = self.resolve(path)
+  guard self.under_of(resolved_root, resolved_path) is Some(rel) else { return false }
+  let parts = self.segments(rel)
+  let path_key = self.key(resolved_path)
+  for raw in allowed {
+    if raw == "" || has_nul(raw) {
+      continue
+    }
+    if raw.has_prefix("codex-id:") {
+      let cid = raw.view(start_offset=9).to_string()
+      if cid != "" && valid_single_filename(cid) && parts.length() >= 3 && parts[0] == "transcripts" && parts[1] == "codex" {
+        let base = parts[parts.length() - 1]
+        if codex_rollout_session_id(base) is Some(found_id) && self.key(found_id) == self.key(cid) {
+          return true
+        }
+      }
+      continue
+    }
+    if raw.has_prefix("grok-id:") {
+      let gid = raw.view(start_offset=8).to_string()
+      if gid != "" &&
+        valid_single_filename(gid) &&
+        parts.length() == 5 &&
+        parts[0] == "transcripts" &&
+        parts[1] == "grok" &&
+        valid_single_filename(parts[2]) &&
+        self.key(parts[3]) == self.key(gid) &&
+        (parts[4] == "chat_history.jsonl" || parts[4] == "chat_history.jsonl.zst") {
+        return true
+      }
+      continue
+    }
+    if raw.has_prefix("dsh-id:") {
+      let did = raw.view(start_offset=7).to_string()
+      if did != "" &&
+        valid_single_filename(did) &&
+        parts.length() == 5 &&
+        parts[0] == "transcripts" &&
+        parts[1] == "dsh" &&
+        valid_single_filename(parts[2]) &&
+        self.key(parts[3]) == self.key(did) &&
+        dsh_version_file(parts[4]) {
+        return true
+      }
+      continue
+    }
+    let allowed_abs = if self.absolute(raw) { self.resolve(raw) } else { self.resolve_in(resolved_root, raw) }
+    if self.under_of(resolved_root, allowed_abs) is None {
+      continue
+    }
+    // Exact normalized path match OR strict directory-component containment (never bare string prefix).
+    if self.key(allowed_abs) == path_key || self.within(resolved_path, allowed_abs) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Single source of truth for Antigravity CLI per-conversation files/dirs kept in a profile home.
+fn Files::agy_cli_kept_paths(self : Files, data_dir : String, profile : String, id : String) -> Array[String] {
+  if profile == "" || id == "" || !valid_single_filename(profile) || !valid_single_filename(id) {
+    return []
+  }
+  let cli = self.join([data_dir, "homes", profile, "agy", ".gemini", "antigravity-cli"])
+  [
+    self.join([cli, "conversations", id + ".db"]),
+    self.join([cli, "conversations", id + ".db-wal"]),
+    self.join([cli, "conversations", id + ".db-shm"]),
+    self.join([cli, "conversations", id + ".pb"]),
+    self.join([cli, "conversations", id]),
+    self.join([cli, "annotations", id + ".pbtxt"]),
+    self.join([cli, "brain", id]),
+  ]
+}
+
+///|
+/// Unified export authorization boundary: verify `path` is a regular file strictly inside one of `allowed_roots`
+/// (each root is a thread's authorized session room or external session workspace). Allows the `uploads` directory
+/// itself to be a cross-disk symlink (`ops/files.ts`) pointing outside `<real_data>/sessions/` or inside the same
+/// session room, while blocking any `uploads` symlink pointing into another session's room under `<real_data>/sessions/`,
+/// rejecting any other intermediate symlink, any final file symlink, and requiring `real_of(file)` to stay within `real_anchor`.
+fn Files::export_attachment_allowed(self : Files, data_dir : String, path : String, allowed_roots : Array[String]) -> Bool {
+  if path == "" || has_nul(path) || !self.absolute(path) || allowed_roots.length() == 0 {
+    return false
+  }
+  let resolved_path = self.resolve(path)
+  guard self.lstat(resolved_path) is Some(("file", _, _, _)) else { return false }
+  let real_sessions = self.real_of(self.join([self.resolve(data_dir), "sessions"]))
+  for raw_root in allowed_roots {
+    if raw_root == "" || has_nul(raw_root) || !self.absolute(raw_root) {
+      continue
+    }
+    let resolved_root = self.resolve(raw_root)
+    guard self.under_of(resolved_root, resolved_path) is Some(rel) && rel != "" else { continue }
+    let parts = self.segments(rel)
+    if parts.length() == 0 {
+      continue
+    }
+    let cur_room_real : String? = match self.session_room_of_path(data_dir, resolved_root) {
+      Some(r) => Some(self.real_of(r))
+      None => None
+    }
+    let mut bad = false
+    let mut cur = resolved_root
+    let mut real_anchor = self.real_of(resolved_root)
+    for pi in 0..<parts.length() {
+      let seg = parts[pi]
+      if seg == "" || seg == "." || seg == ".." || has_nul(seg) {
+        bad = true
+        break
+      }
+      cur = self.join([cur, seg])
+      if pi + 1 < parts.length() {
+        let is_uploads_mount = seg == "uploads" && (pi == 0 || (pi == 1 && parts[0] == "workspace"))
+        match self.lstat(cur) {
+          Some(("dir", _, _, _)) => ()
+          Some(("link", _, _, _)) if is_uploads_mount =>
+            match self.real(cur) {
+              Some(real_up) => {
+                let is_dir = self.lstat(real_up) is Some(("dir", _, _, _))
+                let cross_room = if self.within(real_up, real_sessions) {
+                  match cur_room_real {
+                    Some(cr) => !self.within(real_up, cr)
+                    None => true
+                  }
+                } else {
+                  false
+                }
+                if is_dir && !cross_room {
+                  real_anchor = real_up
+                } else {
+                  bad = true
+                  break
+                }
+              }
+              None => {
+                bad = true
+                break
+              }
+            }
+          _ => {
+            bad = true
+            break
+          }
+        }
+      } else if !(self.lstat(cur) is Some(("file", _, _, _))) {
+        bad = true
+        break
+      }
+    }
+    if bad {
+      continue
+    }
+    if self.within(self.real_of(resolved_path), real_anchor) {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// carry.ts `cliKept`: the parts of a path under the data directory in a profile's home where an Antigravity CLI keeps
 /// a conversation (`homes/<profile>/agy/.gemini/antigravity-cli/` `conversations`, `brain` or `annotations`).
 fn cli_kept(parts : Array[String]) -> Bool {
@@ -1490,17 +1986,11 @@ fn carried_to(files : Files, path : String, from : String, to : String, room : S
 /// carry-reference.ts `putFile`: a file sent put at `tmp` linked to it where nothing else is linked to it yet, else
 /// copied (two paths never share a file).
 fn put_file(files : Files, blob : String, tmp : String) -> Unit raise {
-  let links = nlink_ffi(c_path(blob))
-  if links < 0 {
-    fail("ENOENT: no such file or directory, lstat '\{blob}'")
+  match files.lstat(blob) {
+    Some((kind, _, _, _)) => if kind != "file" { fail("unsafe carry blob is not a regular file: '\{blob}'") }
+    None => fail("ENOENT: no such file or directory, lstat '\{blob}'")
   }
-  if links == 1 {
-    match link_ffi(c_path(blob), c_path(tmp)) {
-      0 => return
-      1 => ()
-      _ => fail("cannot link '\{blob}' -> '\{tmp}'")
-    }
-  }
+  // Always copy (never hardlink) immutable CAS blobs to writable destinations.
   files.copy(blob, tmp)
 }
 
@@ -1523,9 +2013,13 @@ fn same_of(hash : String, size : Double, mtime : Double) -> String {
 fn Placing::fresh(self : Placing, path : String) -> Unit raise {
   self.ours.add(path)
   if self.made_out is Some(w) {
-    w.put(path + "\n")
+    w.put(@jsjson.stringify(Obj([("path", Str(path))])) + "\n")
   }
 }
+
+///|
+#borrow(from, to)
+extern "c" fn publish_excl_ffi(from : Bytes, to : Bytes) -> Int = "sfc_publish_excl"
 
 ///|
 fn Placing::away(self : Placing, path : String) -> Unit raise {
@@ -1535,17 +2029,18 @@ fn Placing::away(self : Placing, path : String) -> Unit raise {
   }
   self.files.mkdir(aside)
   let name = short_hash(path) + "-" + self.files.random(4)
-  self.files.rename(path, self.files.join([aside, name]))
+  // Write intent record BEFORE moving `path` into `aside/` so a crash never leaves an untracked file.
   let w = Writer::open(self.files.join([aside, "list.txt"]), true)
-  defer w.close()
-  w.put("\{path}\t\{name}\n")
+  w.put(@jsjson.stringify(Obj([("path", Str(path)), ("name", Str(name))])) + "\n")
+  w.close()
+  self.files.rename(path, self.files.join([aside, name]))
   self.ours.add(path)
 }
 
 ///|
 fn Placing::now(self : Placing, path : String, same : String) -> Unit raise {
   if self.placed_out is Some(w) && self.known.get(path) != Some(same) {
-    w.put("\{path}\t\{same}\n")
+    w.put(@jsjson.stringify(Obj([("path", Str(path)), ("same", Str(same))])) + "\n")
   }
 }
 
@@ -1562,6 +2057,10 @@ pub fn carry_place(
   aside : String?,
   placed : String?,
   projects : Bool,
+  allowed_rooms? : Map[String, String],
+  allowed_workspaces? : Map[String, String],
+  allowed_transcripts? : Array[String],
+  skip_unallowed_transcripts? : Bool = false,
 ) -> JValue raise {
   let files : Files = { host, sep }
   guard files.read(index_path) is Some(text) else { fail("ENOENT: no such file or directory, open '\{index_path}'") }
@@ -1571,16 +2070,19 @@ pub fn carry_place(
   for at in [made, aside.map(a => files.join([a, "list.txt"]))] {
     if at is Some(p) && files.exists(p) {
       files.each_line(p, line => {
-        let cut = line.find("\t").unwrap_or(line.length())
-        ours.add(line.view(end_offset=cut).to_string())
+        if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) && text_of(get(v, "path")) is Some(lp) {
+          ours.add(lp)
+        }
       })
     }
   }
   let known : Map[String, String] = Map([])
   if placed is Some(p) && files.exists(p) {
     files.each_line(p, line => {
-      if line.find("\t") is Some(tab) && tab > 0 {
-        known[line.view(end_offset=tab).to_string()] = line.view(start_offset=tab + 1).to_string()
+      if (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(v) &&
+        text_of(get(v, "path")) is Some(lp) &&
+        text_of(get(v, "same")) is Some(ls) {
+        known[lp] = ls
       }
     })
   }
@@ -1606,18 +2108,70 @@ pub fn carry_place(
   let mut missing = 0
   let mut kept = 0
   let root = files.resolve(data)
+  let resolved_from = files.resolve(from)
+  let real_from = files.real_of(resolved_from)
   let was = text_of(get(index, "dataDir")).unwrap_or("")
   let sessions = match get(index, "sessions") {
     Some(Arr(items)) => items
     _ => []
   }
   for s in sessions {
-    let list = files.join([from, text_of(get(s, "list")).unwrap_or("")])
+    let list_name = text_of(get(s, "list")).unwrap_or("")
+    if !valid_single_filename(list_name) {
+      fail("unsafe carry list filename: \{list_name}")
+    }
+    let list = files.join([resolved_from, list_name])
+    let s_key = text_of(get(s, "key")).unwrap_or("")
+    let session_room : String? = match allowed_rooms {
+      Some(ar_map) =>
+        match ar_map.get(s_key) {
+          Some(auth_room) => {
+            if auth_room == "" {
+              fail("unsafe carry empty authorized room for key: \{s_key}")
+            }
+            Some(files.resolve(auth_room))
+          }
+          None => fail("unsafe carry session key not in authorized rooms: \{s_key}")
+        }
+      None =>
+        files.session_room_from_meta(
+          root,
+          was,
+          data,
+          text_of(get(s, "room")).unwrap_or(""),
+          text_of(get(s, "workspace")).unwrap_or(""),
+        )
+    }
     // (a chat handed over: its Claude transcripts under the project of its room here as the runtime sees it)
-    let room = if projects { Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data))) } else { None }
-    if !files.exists(list) {
-      missing += num(get(s, "files")).to_int()
-      continue
+    let room = if projects {
+      let ws_override = match allowed_workspaces {
+        Some(aw_map) => aw_map.get(s_key)
+        None => None
+      }
+      match ws_override {
+        Some(ws) if ws != "" => Some(files.real_of(files.resolve(ws)))
+        _ =>
+          match session_room {
+            Some(sr) => Some(files.real_of(files.join([sr, "workspace"])))
+            None => Some(files.real_of(moved(files, text_of(get(s, "workspace")).unwrap_or(""), was, data)))
+          }
+      }
+    } else {
+      None
+    }
+    match files.lstat(list) {
+      None => {
+        missing += num(get(s, "files")).to_int()
+        continue
+      }
+      Some((kind, _, _, _)) => {
+        if kind != "file" {
+          fail("unsafe carry list is not a regular file: \{list_name}")
+        }
+        if !files.within(files.real_of(list), real_from) {
+          fail("unsafe carry list escapes source dir: \{list_name}")
+        }
+      }
     }
     files.each_line(list, line => {
       guard (try Some(@jsjson.parse(line)) catch { _ => None }) is Some(f) else { return }
@@ -1627,6 +2181,25 @@ pub fn carry_place(
       if !files.carried_place(root, path) {
         return
       }
+      let safe_path = files.safe_place(root, path)
+      guard files.under_of(root, safe_path) is Some(rel) else {
+        fail("unsafe carry path outside root: \{safe_path}")
+      }
+      let rel_parts = files.segments(rel)
+      let in_sessions = rel_parts.length() > 0 && rel_parts[0] == "sessions"
+      if in_sessions {
+        match session_room {
+          Some(sr) => if !files.within(safe_path, sr) { fail("unsafe carry path outside session room: \{safe_path}") }
+          None => fail("unsafe carry path without session room: \{safe_path}")
+        }
+      } else if allowed_transcripts is Some(trs) {
+        if !files.transcript_path_allowed(root, safe_path, trs) {
+          if skip_unallowed_transcripts {
+            return
+          }
+          fail("unsafe carry transcript path outside authorized sessions: \{safe_path}")
+        }
+      }
       let link = match f {
         Obj(entries) => entries.iter().any(e => e.0 == "link")
         _ => false
@@ -1635,26 +2208,44 @@ pub fn carry_place(
       let size = num(get(f, "size"))
       let mtime = num(get(f, "mtimeMs"))
       let same = same_of(hash, size, mtime)
-      // (placed by this placing before as the index says it now: not looked at again)
-      if !link && p.known.get(path) == Some(same) {
+      if !link && !hash_ok(hash) {
+        fail("invalid carry blob hash: \{hash}")
+      }
+      // (placed by this placing before: fast-path check regular file + size + mtime)
+      let there = files.lstat(safe_path)
+      if !link &&
+        p.known.get(safe_path) == Some(same) &&
+        there is Some(("file", tsize, _, tmtime)) &&
+        tsize == size &&
+        @math.trunc(tmtime) == @math.trunc(mtime) {
         kept += 1
         return
       }
-      let there = files.lstat(path)
       if link {
         let given_link = text_of(get(f, "link")).unwrap_or("")
         let target = if files.absolute(given_link) { moved(files, given_link, was, data) } else { given_link }
+        if target == "" || has_nul(target) {
+          fail("unsafe empty or NUL symlink target")
+        }
+        // Opus P1-3: Never allow a carried symlink at `<room>/workspace/uploads` or `<room>/uploads`
+        // (legitimate cross-disk `uploads` symlinks are created locally by `ops/files.ts`, never carried from a peer).
+        let is_uploads_slot = in_sessions &&
+          ((rel_parts.length() == 5 && rel_parts[3] == "workspace" && rel_parts[4] == "uploads") ||
+            (rel_parts.length() == 4 && rel_parts[3] == "uploads"))
+        if is_uploads_slot {
+          fail("unsafe carry symlink at uploads mount point: \{safe_path}")
+        }
         if there is Some((kind, _, _, _)) {
-          if kind == "link" && files.read_link(path) == target {
+          if kind == "link" && files.read_link(safe_path) == target {
             kept += 1
             return
           }
-          p.away(path)
+          p.away(safe_path)
         }
-        files.mkdir(files.dir_of(path))
-        ignore(files.call("fs.symlink", { "target": Json::string(target), "path": Json::string(path) }))
+        files.mkdir(files.dir_of(safe_path))
+        ignore(files.call("fs.symlink", { "target": Json::string(target), "path": Json::string(safe_path) }))
         if there is None {
-          p.fresh(path)
+          p.fresh(safe_path)
         }
         n_placed += 1
         return
@@ -1662,31 +2253,34 @@ pub fn carry_place(
       if there is Some((kind, tsize, _, tmtime)) &&
         kind == "file" &&
         tsize == size &&
-        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(path) == Some(hash)) {
-        p.now(path, same)
+        (@math.trunc(tmtime) == @math.trunc(mtime) || files.hash(safe_path) == Some(hash)) {
+        p.now(safe_path, same)
         kept += 1
         return
       }
-      let blob = files.join([from, hash])
-      if !files.exists(blob) {
-        missing += 1
-        return
+      let blob = match files.safe_blob(resolved_from, hash) {
+        Some(b) => b
+        None => {
+          missing += 1
+          return
+        }
       }
-      files.mkdir(files.dir_of(path))
-      let tmp = "\{path}.\{files.random(4)}.carrying"
+      files.mkdir(files.dir_of(safe_path))
+      let tmp = "\{safe_path}.\{files.random(4)}.carrying"
       put_file(files, blob, tmp)
-      ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(num(get(f, "mode"))) }))
+      let safe_mode = num(get(f, "mode")).to_int() & 0o777
+      ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))
       if utimes_ffi(c_path(tmp), mtime / 1000.0) != 0 {
         fail("cannot set the times of '\{tmp}'")
       }
       if there is Some(_) {
-        p.away(path)
+        p.away(safe_path)
       }
-      files.rename(tmp, path)
+      files.rename(tmp, safe_path)
       if there is None {
-        p.fresh(path)
+        p.fresh(safe_path)
       }
-      p.now(path, same)
+      p.now(safe_path, same)
       n_placed += 1
     })
   }

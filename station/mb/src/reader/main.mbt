@@ -806,7 +806,20 @@ async fn replica_carry(host : @host.Host, sep : String) -> Unit {
             texts("own").unwrap_or([]),
           ),
         )
-      Some("place") =>
+      Some("place") => {
+        let str_map_opt = (k : String) => match ask.get(k) {
+          Some(Obj(entries)) => {
+            let m : Map[String, String] = Map([])
+            for e in entries {
+              if e.1 is Str(v) { m[@jsjson.sanitize_str(e.0)] = v }
+            }
+            Some(m)
+          }
+          _ => None
+        }
+        let allowed_rooms = str_map_opt("allowedRooms")
+        let allowed_workspaces = str_map_opt("allowedWorkspaces")
+        let allowed_transcripts = texts("allowedTranscripts")
         Ok(
           @replica.carry_place(
             host,
@@ -818,8 +831,13 @@ async fn replica_carry(host : @host.Host, sep : String) -> Unit {
             text("aside"),
             text("placed"),
             yes("projects"),
+            allowed_rooms?,
+            allowed_workspaces?,
+            allowed_transcripts?,
+            skip_unallowed_transcripts=yes("skipUnallowedTranscripts"),
           ),
         )
+      }
       Some("preview") => Ok(@replica.carry_preview(host, sep, need("dataDir"), need("db"), text("ws").unwrap_or(""), yes("home")))
       Some("sizes") => {
         // (move/sizes.ts: the gathering's own walk, each file's size counted; with `places`, the other side's)

@@ -81,17 +81,61 @@ int32_t sfc_open(const char *path, int32_t append) {
     if (w == NULL) {
         return -1;
     }
-    int fd = _wopen(
+    DWORD access = (append == 1) ? FILE_APPEND_DATA : GENERIC_WRITE;
+    DWORD disp = (append == 2) ? CREATE_NEW : OPEN_ALWAYS;
+    HANDLE h = CreateFileW(
         w,
-        _O_WRONLY | _O_CREAT | _O_BINARY | (append ? _O_APPEND : _O_TRUNC),
-        _S_IREAD | _S_IWRITE);
+        access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        NULL,
+        disp,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        NULL);
     free(w);
+    if (h == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(h);
+        return -1;
+    }
+    if (append == 0) {
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (!SetFilePointerEx(h, zero, NULL, FILE_BEGIN) || !SetEndOfFile(h)) {
+            CloseHandle(h);
+            return -1;
+        }
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY | (append == 1 ? _O_APPEND : 0));
+    if (fd < 0) {
+        CloseHandle(h);
+        return -1;
+    }
     return (int32_t)fd;
 #else
-    return (int32_t)open(
-        path,
-        O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC),
-        0666);
+    int flags = O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    if (append == 2) {
+        flags |= O_EXCL;
+    } else if (append) {
+        flags |= O_APPEND;
+    }
+    int fd = open(path, flags, 0666);
+    if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return -1;
+    }
+    if (append == 0 && ftruncate(fd, 0) != 0) {
+        close(fd);
+        return -1;
+    }
+    return (int32_t)fd;
 #endif
 }
 
@@ -178,7 +222,7 @@ int32_t sfc_nlink(const char *path) {
     return ok ? (int32_t)info.nNumberOfLinks : -1;
 #else
     struct stat st;
-    if (lstat(path, &st) != 0) {
+    if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
         return -1;
     }
     return (int32_t)st.st_nlink;
@@ -218,6 +262,28 @@ int32_t sfc_link(const char *from, const char *to) {
 #endif
 }
 
+// Atomically publish `from` to `to` without overwriting an existing destination:
+// 0 = published, 1 = destination already exists (conflict, untouched), -1 = error.
+int32_t sfc_publish_excl(const char *from, const char *to) {
+    if (from == NULL || to == NULL) return -1;
+#ifdef _WIN32
+    wchar_t *f = sfc_wide(from);
+    wchar_t *t = sfc_wide(to);
+    BOOL ok = f != NULL && t != NULL && MoveFileExW(f, t, 0);
+    DWORD e = ok ? 0 : GetLastError();
+    free(f);
+    free(t);
+    if (ok) return 0;
+    return (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS) ? 1 : -1;
+#else
+    if (link(from, to) == 0) {
+        unlink(from);
+        return 0;
+    }
+    return errno == EEXIST ? 1 : -1;
+#endif
+}
+
 int32_t sfc_denied(const char *path, int32_t dir) {
     if (path == NULL) {
         return 0;
@@ -238,7 +304,7 @@ int32_t sfc_denied(const char *path, int32_t dir) {
             return 0;
         }
     } else {
-        int fd = open(path, O_RDONLY | O_CLOEXEC);
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
         if (fd >= 0) {
             close(fd);
             return 0;
@@ -537,10 +603,16 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         NULL,
         OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
         NULL);
     free(w);
     if (fh == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION finfo;
+    if (GetFileType(fh) != FILE_TYPE_DISK || !GetFileInformationByHandle(fh, &finfo) ||
+        (finfo.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        CloseHandle(fh);
         return -1;
     }
     for (;;) {
@@ -559,8 +631,13 @@ int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash) {
     }
     CloseHandle(fh);
 #else
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) {
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
         return -1;
     }
     for (;;) {

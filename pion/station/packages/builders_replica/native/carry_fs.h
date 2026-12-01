@@ -63,6 +63,10 @@ int32_t sfc_file_stamp(const char *path, uint8_t *out_buf, int32_t cap);
 // to `out_hash` (unaligned-safe via memcpy). Returns 0 on success, -1 on error.
 int32_t sfc_file_fnv64(const char *path, uint64_t *out_hash);
 
+// Publish temp file `from` to `to` without overwriting an existing destination.
+// Returns 0 on publish, 1 if `to` already exists, -1 on error.
+int32_t sfc_publish_excl(const char *from, const char *to);
+
 #ifdef __cplusplus
 }
 #endif

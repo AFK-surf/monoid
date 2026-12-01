@@ -219,6 +219,71 @@ int main(void) {
         REQUIRE(unlink(p_fnv) == 0);
     }
 
+    // 8b. Security hardening: O_NOFOLLOW & O_NONBLOCK + fstat(S_ISREG) on sfc_open, sfc_denied, sfc_file_fnv64.
+    {
+        char p_ext[512];
+        char p_sym_open[512];
+        char p_sym_fnv[512];
+        char p_fifo[512];
+        snprintf(p_ext, sizeof(p_ext), "%s/ext_secret.txt", root);
+        snprintf(p_sym_open, sizeof(p_sym_open), "%s/sym_open", root);
+        snprintf(p_sym_fnv, sizeof(p_sym_fnv), "%s/sym_fnv", root);
+        snprintf(p_fifo, sizeof(p_fifo), "%s/test.fifo", root);
+
+        const uint8_t secret[] = {'S', 'E', 'C', 'R', 'E', 'T'};
+        fd = sfc_open(p_ext, 0);
+        REQUIRE(fd >= 0);
+        REQUIRE(sfc_write(fd, secret, (int64_t)sizeof(secret)) == 0);
+        REQUIRE(sfc_close(fd) == 0);
+
+        // sfc_open must refuse to follow a symlink (O_NOFOLLOW) and must leave target untouched.
+        REQUIRE(symlink(p_ext, p_sym_open) == 0);
+        REQUIRE(sfc_open(p_sym_open, 0) == -1);
+        REQUIRE(sfc_open(p_sym_open, 1) == -1);
+        FILE *ef = fopen(p_ext, "rb");
+        REQUIRE(ef != NULL);
+        uint8_t ebuf[16] = {0};
+        size_t egot = fread(ebuf, 1, sizeof(ebuf), ef);
+        REQUIRE(fclose(ef) == 0);
+        REQUIRE(egot == sizeof(secret) && memcmp(ebuf, secret, sizeof(secret)) == 0);
+
+        // sfc_file_fnv64 must refuse symlinks (O_NOFOLLOW) and non-regular files (FIFO without blocking).
+        REQUIRE(symlink(p_ext, p_sym_fnv) == 0);
+        uint64_t h = 0;
+        REQUIRE(sfc_file_fnv64(p_sym_fnv, &h) == -1);
+        // sfc_open must refuse FIFO without blocking and reject existing file on append=2 (O_EXCL).
+        REQUIRE(mkfifo(p_fifo, 0600) == 0);
+        REQUIRE(sfc_open(p_fifo, 0) == -1);
+        REQUIRE(sfc_open(p_fifo, 1) == -1);
+        REQUIRE(sfc_open(p_ext, 2) == -1);
+        REQUIRE(sfc_file_fnv64(p_fifo, &h) == -1);
+        // sfc_denied must not block on FIFO and must not follow symlink to chmod 0000 file.
+        REQUIRE(sfc_denied(p_fifo, 0) == 0);
+        if (geteuid() != 0) {
+            REQUIRE(chmod(p_ext, 0000) == 0);
+            REQUIRE(sfc_denied(p_sym_fnv, 0) == 0);
+            REQUIRE(chmod(p_ext, 0644) == 0);
+        }
+
+        // sfc_publish_excl must refuse to overwrite an existing destination (returns 1) and publish when absent (returns 0).
+        char p_pub_src[512];
+        char p_pub_dst[512];
+        snprintf(p_pub_src, sizeof(p_pub_src), "%s/pub_src.tmp", root);
+        snprintf(p_pub_dst, sizeof(p_pub_dst), "%s/pub_dst.txt", root);
+        fd = sfc_open(p_pub_src, 0);
+        REQUIRE(fd >= 0);
+        REQUIRE(sfc_write(fd, secret, (int64_t)sizeof(secret)) == 0);
+        REQUIRE(sfc_close(fd) == 0);
+        REQUIRE(sfc_publish_excl(p_pub_src, p_ext) == 1);
+        REQUIRE(sfc_publish_excl(p_pub_src, p_pub_dst) == 0);
+        REQUIRE(unlink(p_pub_dst) == 0);
+
+        REQUIRE(unlink(p_fifo) == 0);
+        REQUIRE(unlink(p_sym_fnv) == 0);
+        REQUIRE(unlink(p_sym_open) == 0);
+        REQUIRE(unlink(p_ext) == 0);
+    }
+
     // 9. NULL safety.
     REQUIRE(sfc_open(NULL, 0) == -1);
     REQUIRE(sfc_utimes(NULL, 0.0) == -1);

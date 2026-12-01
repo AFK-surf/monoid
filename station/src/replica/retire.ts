@@ -39,7 +39,8 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
@@ -49,7 +50,8 @@ import { clonesAt } from "../ops/clone.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { knownOf, localOf } from "../connects/remote.ts";
-import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, gatherSoon, placeSoon, previewSoon } from "./carry.ts";
+import { type CarriedJob, type CarriedSession, type CarryIndex, type Gathered, carriedPlace, gatherSoon, placeSoon, previewSoon, safePlaceUnder, safeSingleFileIn, sessionRoomOfPath, validSingleFilename } from "./carry.ts";
+import { sessionRoomDirOf } from "../sessions/internal.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { GEN, HASH, STATION, WORKSPACE } from "./format.ts";
 import { FolderPlace } from "./places.ts";
@@ -403,8 +405,8 @@ export class Retire {
     this.#work = d.work ?? {
       gather: (dataDir, db, ws, home, scratch, signal, agent = null, keys = null) =>
         gatherSoon(dataDir, db, ws, home, scratch, signal, agent, keys, d.readers),
-      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false) =>
-        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers),
+      place: (dataDir, index, from, made = null, aside = null, placed = null, projects = false, _readers = undefined, auth = undefined) =>
+        placeSoon(dataDir, index, from, made, aside, placed, projects, d.readers, auth),
       preview: (dataDir, db, ws, home) => previewSoon(dataDir, db, ws, home, d.readers),
     };
     this.#room = d.room ?? roomHere(d.data);
@@ -1445,7 +1447,12 @@ export class Retire {
     this.#takeAgain.delete(origin);
     this.#taking.delete(origin);
     await rm(this.#carried.dir(t.workspace, origin), { recursive: true, force: true });
-    for (const room of t.rooms ?? []) await rm(room, { recursive: true, force: true });
+    for (const room of t.rooms ?? []) {
+      const checked = sessionRoomOfPath(this.#d.data, room);
+      if (checked !== null && resolve(checked) === resolve(room)) {
+        await rm(checked, { recursive: true, force: true });
+      }
+    }
     await rm(join(takingDir(this.#d.data), `${origin}.json`), { force: true });
     log.info("retire", "a station's retirement called off: what it sent here is gone", { origin, workspace: ws });
     this.#changed(true);
@@ -1499,21 +1506,38 @@ export class Retire {
     t.error = null;
     const dir = this.#carried.dir(t.workspace, t.origin);
     const files = join(dir, "files");
-    const indexPath = join(files, t.carry);
+    const indexPath = await safeSingleFileIn(files, t.carry, true);
+    if (indexPath === null) throw new Error(`missing or unsafe retire carry index: ${t.carry}`);
     const index = JSON.parse(await readFile(indexPath, "utf8")) as CarryIndex;
+    const { allowedRoomsMap, allowedWorkspacesMap, newSessions, allowedTranscripts } = await planRetireCarry(this.#d.data, index, files);
     if (t.step === "placing") {
-      // (the rooms put here that were not: what a cancel takes away again)
+      // (the rooms put here that were not: what a cancel takes away again — derived strictly from allowedRoomsMap)
       if (t.rooms === null) {
         const fresh: string[] = [];
-        for (const s of index.sessions) {
-          if (s.room === null) continue;
-          const room = resolve(moved(s.room, index.dataDir, this.#d.data));
+        for (const room of Object.values(allowedRoomsMap)) {
           if (room.startsWith(resolve(this.#d.data, "sessions") + sep) && !(await there(room))) fresh.push(room);
         }
         t.rooms = fresh;
         await this.#saveTaking(t);
       }
-      const placed = await this.#work.place(this.#d.data, indexPath, files);
+      let placeIndex = indexPath;
+      let tmpIndex: string | null = null;
+      if (newSessions.length !== index.sessions.length) {
+        tmpIndex = join(dir, `.filtered-index-${randomBytes(4).toString("hex")}.json`);
+        await writeFile(tmpIndex, JSON.stringify({ ...index, sessions: newSessions }));
+        placeIndex = tmpIndex;
+      }
+      let placed;
+      try {
+        placed = await this.#work.place(this.#d.data, placeIndex, files, null, null, null, false, undefined, {
+          allowedRooms: allowedRoomsMap,
+          allowedWorkspaces: allowedWorkspacesMap,
+          allowedTranscripts,
+          skipUnallowedTranscripts: true,
+        });
+      } finally {
+        if (tmpIndex !== null) await rm(tmpIndex, { force: true }).catch(() => {});
+      }
       t.placed = placed.placed + placed.kept;
       t.missing = placed.missing;
       // (every file the lists name is sent before the chats are asked to be taken, `#send`: one not here is lost)
@@ -1525,7 +1549,9 @@ export class Retire {
       await this.#saveTaking(t);
     }
     if (t.step === "gits") {
-      const made = await rebuildGits(this.#d.data, this.#d.reposDir, index, files, this.#git);
+      const made = await rebuildGits(this.#d.data, this.#d.reposDir, index, files, this.#git, {
+        allowedRooms: Object.values(allowedRoomsMap),
+      });
       t.gits = made.made;
       t.gitsFailed = made.failed;
       t.step = "copy";
@@ -1552,7 +1578,8 @@ export class Retire {
   async #tookPlace(t: Taking): Promise<void> {
     const dir = this.#carried.dir(t.workspace, t.origin);
     const files = join(dir, "files");
-    const index = await readFile(join(files, t.carry), "utf8").then((x) => JSON.parse(x) as CarryIndex, () => null);
+    const carryPath = await safeSingleFileIn(files, t.carry, true);
+    const index = carryPath === null ? null : await readFile(carryPath, "utf8").then((x) => JSON.parse(x) as CarryIndex, () => null);
     const at = this.#d.fibers.now();
     // (gone from under it: the chats are in, but not what went along, and nothing here says what they had running)
     const lost = index === null ? "what went along with the chats (their index) was not on this station as it took them: no job of theirs was started again here, and no chat was told it moved" : null;
@@ -1560,9 +1587,14 @@ export class Retire {
     if (index !== null && !t.home) {
       const to = index.agent ? this.#d.agentHome?.(t.workspace) ?? null : null;
       if (to !== null && index.agent) {
-        const merged = await mergeAgentHome(to, index.agent, join(files, index.agent.list), files, { origin: t.origin, name: t.name, at })
-          .catch((e) => (log.warn("retire", "a retired station's agent home not merged here", { origin: t.origin, error: (e as Error).message }), null));
-        if (merged !== null) log.info("retire", "a retired station's agent home merged here", { origin: t.origin, ...merged });
+        const agentList = await safeSingleFileIn(files, index.agent.list);
+        if (agentList === null) {
+          log.warn("retire", "a retired station's agent home list path is unsafe or missing", { origin: t.origin, list: index.agent.list });
+        } else {
+          const merged = await mergeAgentHome(to, index.agent, agentList, files, { origin: t.origin, name: t.name, at })
+            .catch((e) => (log.warn("retire", "a retired station's agent home not merged here", { origin: t.origin, error: (e as Error).message }), null));
+          if (merged !== null) log.info("retire", "a retired station's agent home merged here", { origin: t.origin, ...merged });
+        }
       }
       t.home = true;
       await this.#saveTaking(t);
@@ -1761,7 +1793,7 @@ export class Retire {
 /// already). What a hand-over that fails takes out again (handover.ts), the repository itself staying.
 export type MadeGit = { dir: string; repo: string; branch: string | null; ref: string | null };
 
-export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void> } = {}): Promise<{ made: number; failed: number }> {
+export async function rebuildGits(dataDir: string, reposDir: string, carry: { dataDir: string; gits: CarryIndex["gits"] }, from: string, git: (dir: string, args: string[]) => Promise<string>, opts: { clone?: boolean; made?: (m: MadeGit) => Promise<void>; allowedRooms?: readonly string[] } = {}): Promise<{ made: number; failed: number }> {
   let made = 0;
   let failed = 0;
   const repos = new Map<string, string>();
@@ -1794,32 +1826,67 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     repos.set(remote, dir);
     return dir;
   };
+  const allowedSet = opts.allowedRooms === undefined ? null : new Set(opts.allowedRooms.map((r) => resolve(r)));
   for (const g of carry.gits) {
-    const dir = resolve(moved(g.dir, carry.dataDir, dataDir));
+    // Strictly validate checkout dir, session room, commit hash, branch, and bundle BEFORE entering try/catch
+    // so invalid/out-of-bounds entries never reach the catch fallback `cloneFile`.
+    let dir: string;
+    let room: string;
+    let bundlePath: string | null = null;
     try {
-      if (!dir.startsWith(resolve(dataDir) + sep)) throw new Error("not under this station's data directory");
+      dir = await safePlaceUnder(dataDir, moved(g.dir, carry.dataDir, dataDir));
+      const r = sessionRoomOfPath(dataDir, dir);
+      if (r === null) throw new Error("checkout dir is not under a session room");
+      if (allowedSet !== null && !allowedSet.has(resolve(r))) throw new Error("checkout dir outside authorized handover rooms");
+      room = r;
+      const dirSt = await lstat(dir).catch(() => null);
+      if (dirSt !== null && (!dirSt.isDirectory() || dirSt.isSymbolicLink())) {
+        throw new Error("checkout dir is a symlink or non-directory");
+      }
+      if (typeof g.head !== "string" || !/^[0-9a-f]{40,64}$/i.test(g.head)) throw new Error("unsafe git head commit hash");
+      if (g.branch !== null && (typeof g.branch !== "string" || g.branch === "" || g.branch.startsWith("-") || g.branch.includes("..") || g.branch.includes("\0"))) {
+        throw new Error("unsafe git branch name");
+      }
+      if (g.bundle !== null) {
+        const bp = await safeSingleFileIn(from, g.bundle, true);
+        if (bp === null) throw new Error(`unsafe or missing git bundle hash: ${g.bundle}`);
+        bundlePath = bp;
+      }
+    } catch (e) {
+      failed++;
+      log.warn("retire", "refused unsafe carried git entry", { dir: g.dir, error: (e as Error).message });
+      continue;
+    }
+    try {
       if (await there(join(dir, ".git"))) {
         made++;
         continue;
       }
       const repo = await repoOf(g.remote);
       const ref = `refs/carried/${g.head}`;
-      const refBefore = g.bundle === null ? true : await git(repo, ["rev-parse", "-q", "--verify", ref]).then(() => true, () => false);
+      const refBefore = bundlePath === null ? true : await git(repo, ["rev-parse", "-q", "--verify", ref]).then(() => true, () => false);
       // (its remote fetched where the repository lacks what the worktree stands on: a bundle's prerequisites, its commit.
       // A clone here before its remote went on, as the repos module moved it, lacks what was pushed since)
       const fetchOrigin = () => git(repo, ["fetch", "-q", "--no-write-fetch-head", "origin"]);
-      const fromBundle = () => git(repo, ["fetch", "-q", join(from, g.bundle!), `+HEAD:${ref}`]);
-      if (g.bundle !== null) await fromBundle().catch(async () => (await fetchOrigin(), await fromBundle()));
+      const fromBundle = () => git(repo, ["fetch", "-q", bundlePath!, `+HEAD:${ref}`]);
+      if (bundlePath !== null) await fromBundle().catch(async () => (await fetchOrigin(), await fromBundle()));
       if (await git(repo, ["cat-file", "-e", `${g.head}^{commit}`]).then(() => false, () => true)) await fetchOrigin();
-      const beside = `${dir}.git-carrying`;
-      await rm(beside, { recursive: true, force: true });
-      // (forced twice: a worktree git keeps there, gone but locked, as an archived one or a run cut short left it, is
-      // git's to take over)
-      await git(repo, ["worktree", "add", "-f", "-f", "-q", "--no-checkout", "--detach", beside, g.head]);
-      // (said before it is in place, so that one cut between the two is taken out too)
-      await opts.made?.({ dir, repo, branch: null, ref: refBefore ? null : ref });
-      await rename(join(beside, ".git"), join(dir, ".git"));
-      await rm(beside, { recursive: true, force: true });
+      await mkdir(room, { recursive: true });
+      // Prune any stale locked legacy `${dir}.git-carrying` worktree metadata only when absent on disk.
+      if (!(await there(`${dir}.git-carrying`))) {
+        await git(repo, ["worktree", "remove", "-f", "-f", `${dir}.git-carrying`]).catch(() => {});
+      }
+      const beside = await mkdtemp(join(room, ".git-carrying-"));
+      try {
+        // (forced twice: a worktree git keeps there, gone but locked, as an archived one or a run cut short left it, is
+        // git's to take over)
+        await git(repo, ["worktree", "add", "-f", "-f", "-q", "--no-checkout", "--detach", beside, g.head]);
+        // (said before it is in place, so that one cut between the two is taken out too)
+        await opts.made?.({ dir, repo, branch: null, ref: refBefore ? null : ref });
+        await rename(join(beside, ".git"), join(dir, ".git"));
+      } finally {
+        await rm(beside, { recursive: true, force: true }).catch(() => {});
+      }
       await git(dir, ["worktree", "repair"]);
       await git(dir, ["reset", "-q"]);
       if (g.branch !== null) {
@@ -1834,9 +1901,129 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
     } catch (e) {
       failed++;
       // (its commits no remote has stay beside it, as a bundle git takes back: `git fetch <it>`)
-      if (g.bundle !== null) await cloneFile(join(from, g.bundle), `${dir}.carried.bundle`).catch(() => {});
+      // Exclusively create the fallback bundle inside the validated room so a pre-existing symlink is never followed.
+      if (bundlePath !== null) {
+        const destBundle = await safePlaceUnder(room, `${dir}.carried.bundle`).catch(() => null);
+        if (destBundle !== null) {
+          const existing = await lstat(destBundle).catch(() => null);
+          if (existing !== null) {
+            log.warn("retire", "refusing to overwrite existing fallback bundle or symlink", { destBundle });
+          } else {
+            await cloneFile(bundlePath, destBundle, { excl: true }).catch((err) => {
+              log.warn("retire", "fallback bundle exclusive copy failed", { destBundle, error: (err as Error).message });
+            });
+          }
+        }
+      }
       log.warn("retire", "a checkout not made again by git: its files are there", { dir, error: (e as Error).message });
     }
   }
   return { made, failed };
+}
+
+/**
+ * Derive receiver-authoritative carry rooms, workspaces, new session list, and transcript allowlist
+ * for a retire handover, excluding any session/room/runtime_session_id already owned locally.
+ */
+export async function planRetireCarry(
+  dataDir: string,
+  index: CarryIndex,
+  files: string,
+): Promise<{
+  allowedRoomsMap: Record<string, string>;
+  allowedWorkspacesMap: Record<string, string>;
+  newSessions: CarriedSession[];
+  allowedTranscripts: string[];
+}> {
+  const existingKeys = new Set<string>();
+  const existingRooms = new Set<string>();
+  const existingRuntimeIds = new Set<string>();
+  const localDb = join(dataDir, "stillfail.db");
+  if (await there(localDb)) {
+    const db = new DatabaseSync(localDb, { readOnly: true, timeout: 30_000 });
+    try {
+      for (const r of db.prepare("SELECT key, workspace, runtime_session_id FROM sessions").all() as {
+        key?: string;
+        workspace?: string;
+        runtime_session_id?: string | null;
+      }[]) {
+        if (typeof r.key === "string" && r.key !== "") {
+          existingKeys.add(r.key);
+          const dr = sessionRoomDirOf(dataDir, r.key);
+          if (dr !== null) existingRooms.add(resolve(dr));
+        }
+        if (typeof r.workspace === "string" && r.workspace !== "") {
+          const wr = sessionRoomOfPath(dataDir, r.workspace);
+          if (wr !== null) existingRooms.add(resolve(wr));
+        }
+        if (typeof r.runtime_session_id === "string" && r.runtime_session_id !== "") existingRuntimeIds.add(r.runtime_session_id.toLowerCase());
+      }
+      const hasRs = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'runtime_sessions'").get();
+      if (hasRs !== undefined) {
+        for (const r of db.prepare("SELECT id FROM runtime_sessions WHERE id IS NOT NULL AND id <> ''").all() as { id?: string }[]) {
+          if (typeof r.id === "string" && r.id !== "") existingRuntimeIds.add(r.id.toLowerCase());
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
+  const allowedRoomsMap: Record<string, string> = {};
+  const allowedWorkspacesMap: Record<string, string> = {};
+  const newSessions: CarriedSession[] = [];
+  for (const s of index.sessions) {
+    if (typeof s.key !== "string" || s.key === "" || typeof s.list !== "string" || !validSingleFilename(s.list)) {
+      throw new Error(`unsafe retire session entry: ${String(s.key ?? "")}`);
+    }
+    const derived = sessionRoomDirOf(dataDir, s.key);
+    let authRoom: string | null = derived;
+    if (s.room !== null) {
+      const movedRoom = resolve(moved(s.room, index.dataDir, dataDir));
+      const wsRoom = sessionRoomOfPath(dataDir, movedRoom);
+      if (wsRoom === null || resolve(wsRoom) !== movedRoom) {
+        throw new Error(`unsafe retire session room outside sessions/: ${s.room}`);
+      }
+      if ((derived !== null && resolve(derived) === movedRoom) || basename(movedRoom) === s.key) {
+        authRoom = movedRoom;
+      } else {
+        throw new Error(`unsafe retire session room outside authorized key room: ${s.key}`);
+      }
+    }
+    if (authRoom === null) {
+      throw new Error(`cannot derive authorized room for retire session key: ${s.key}`);
+    }
+    if (existingKeys.has(s.key) || existingRooms.has(resolve(authRoom))) continue;
+    allowedRoomsMap[s.key] = authRoom;
+    allowedWorkspacesMap[s.key] = join(authRoom, "workspace");
+    newSessions.push(s);
+  }
+  const transcriptOwnsExistingId = (dest: string): boolean => {
+    if (existingRuntimeIds.size === 0) return false;
+    const rel = resolve(dest).slice(resolve(dataDir).length + 1).split(sep);
+    const base = rel[rel.length - 1] ?? "";
+    const stem = base.replace(/\.(jsonl\.zst|jsonl|json|pbtxt|pb|db-wal|db-shm|db)$/i, "");
+    if (existingRuntimeIds.has(stem.toLowerCase())) return true;
+    const codexMatch = /^rollout-(?:\d{4}-\d{2}-\d{2}(?:T\d{2}-\d{2}-\d{2})?-)?(.+)$/i.exec(stem);
+    if (codexMatch && existingRuntimeIds.has(codexMatch[1]!.toLowerCase())) return true;
+    for (const seg of rel) {
+      if (existingRuntimeIds.has(seg.toLowerCase())) return true;
+    }
+    return false;
+  };
+  const allowedTranscripts: string[] = [];
+  for (const s of newSessions) {
+    const lp = await safeSingleFileIn(files, s.list);
+    if (lp === null) continue;
+    for (const line of (await readFile(lp, "utf8").catch(() => "")).split("\n")) {
+      if (line === "") continue;
+      try {
+        const rec = JSON.parse(line) as { path?: unknown };
+        if (typeof rec.path !== "string") continue;
+        const dest = moved(rec.path, index.dataDir, dataDir);
+        if (!carriedPlace(dataDir, dest) || sessionRoomOfPath(dataDir, dest) !== null) continue;
+        if (!transcriptOwnsExistingId(dest)) allowedTranscripts.push(dest);
+      } catch {}
+    }
+  }
+  return { allowedRoomsMap, allowedWorkspacesMap, newSessions, allowedTranscripts };
 }
