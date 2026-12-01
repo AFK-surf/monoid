@@ -24,8 +24,7 @@ import { merge } from "../src/entries.ts";
 import { apply, call, readsOf, subscribe, v } from "./helpers.ts";
 import { COALESCE_MS, EVICT_AFTER_MS } from "../src/store.ts";
 import { dayOf, usageHistoryRange } from "../src/station/usage-part.ts";
-import { LAST_SEEN, LAST_SEEN_KEEP_MS } from "../src/station/link.ts";
-import { KEEP_MS } from "../src/station/memory.ts";
+import { LAST_SEEN } from "../src/station/link.ts";
 import { CHANGES_RETRY_MS, EVENTS_COALESCE_MS, LINK_KEY, LONG_MISSES, OFFLINE_RETRY_MS, READ_RETRY_MS, RECONNECT_MAX_MS, RECONNECT_MS, STREAM_IDLE_MS, retryAfter } from "../src/station/sync.ts";
 import { digest } from "../src/digest.ts";
 import { Priority } from "../src/sync/scheduler.ts";
@@ -1023,6 +1022,97 @@ test("a failure while flushing lastSeen during close does not skip closing datab
     }
   } finally {
     await core.close();
+  }
+});
+
+test("an in-process backward clock step immediately writes the corrected lastSeen without restarting Core", async () => {
+  const { host, core, push, gate } = await started(base());
+  try {
+    await host.time.pass(5_000);
+    // Simulate a fast clock jumping +1 hour ahead, recording a future lastSeen in-process.
+    host.advance(3600_000);
+    const future = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), future);
+
+    // NTP steps the clock back in-process without restarting Core; the next contact overwrites immediately.
+    host.advance(-3600_000);
+    const real = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), real);
+    gate.stream = "fail";
+    await core.close();
+  } finally {
+    await core.close();
+  }
+});
+
+test("flushLastSeen commits an already queued soon write immediately before HEARD_FLUSH_MS elapses", async () => {
+  let lastSeenCommits = 0;
+  let sawLastSeenInTx = false;
+  const opened: DatabaseSync[] = [];
+  const { host, core, push } = await started(base(), 0, undefined, (s) => {
+    s.host.openDbHook = () => {
+      const db = new DatabaseSync(":memory:");
+      opened.push(db);
+      const raw = new NodeSql(db, true);
+      return {
+        exec(sql: string) {
+          if (/^\s*COMMIT\b/i.test(sql)) {
+            if (sawLastSeenInTx) lastSeenCommits++;
+            sawLastSeenInTx = false;
+          } else if (/^\s*ROLLBACK\b/i.test(sql)) {
+            sawLastSeenInTx = false;
+          }
+          raw.exec(sql);
+        },
+        run(sql: string, params?: readonly unknown[]) {
+          if (/\bINTO station\b/i.test(sql) && params?.some((p) => p === `memory\n${LAST_SEEN}`)) {
+            sawLastSeenInTx = true;
+          }
+          return raw.run(sql, params as never);
+        },
+        all(sql: string, params?: readonly unknown[]) {
+          return raw.all(sql, params as never);
+        },
+        close() {
+          raw.close();
+        },
+      };
+    };
+  });
+  try {
+    await host.time.pass(5_000);
+    push("ping", {});
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+
+    host.advance(600_000);
+    await host.time.pass(1_000);
+    lastSeenCommits = 0;
+    sawLastSeenInTx = false;
+
+    const flushedAt = Math.floor(host.nowMs() / 1000);
+    push("ping", {});
+    await host.settle();
+    assert.equal(lastSeenCommits, 0, "periodic write stays queued inside the soon window");
+
+    core.inner.stations.flushLastSeen();
+    await host.time.pass(100);
+    await host.settle();
+    assert.equal(lastSeenCommits, 1, "flushLastSeen hurries the active soon write into SQLite at once");
+    assert.equal(core.inner.data.stationMemory(ST, LAST_SEEN), flushedAt);
+
+    await host.time.pass(HEARD_FLUSH_MS + 100);
+    await host.settle();
+    assert.equal(lastSeenCommits, 1, "no duplicate commit after soon window expires");
+  } finally {
+    await core.close();
+    for (const db of opened) { try { db.close(); } catch {} }
   }
 });
 

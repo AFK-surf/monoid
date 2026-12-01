@@ -44,6 +44,7 @@ export class Memory {
   /// When each key was last written; those to be written once their wait is over.
   readonly #written = new Map<string, number>();
   readonly #due = new Set<string>();
+  readonly #soon = new Set<string>();
 
   constructor(
     keeper: Keeper | null = null,
@@ -149,6 +150,7 @@ export class Memory {
     this.#held.delete(key);
     this.#confirmedGen.delete(key);
     this.#due.delete(key);
+    this.#soon.delete(key);
     this.#written.delete(key);
     if (kept) this.#keeper?.write(key, undefined);
   }
@@ -162,6 +164,7 @@ export class Memory {
     this.#held.delete(key);
     this.#confirmedGen.delete(key);
     this.#due.delete(key);
+    this.#soon.delete(key);
     this.#written.delete(key);
     if (!this.#isEphemeral(key)) this.#keeper?.write(key, undefined);
   }
@@ -185,6 +188,9 @@ export class Memory {
     }
     for (const k of [...this.#due]) {
       if (k.startsWith(prefix)) this.#due.delete(k);
+    }
+    for (const k of [...this.#soon]) {
+      if (k.startsWith(prefix)) this.#soon.delete(k);
     }
     for (const k of [...this.#written.keys()]) {
       if (k.startsWith(prefix)) this.#written.delete(k);
@@ -213,6 +219,7 @@ export class Memory {
       this.#fresh.delete(k);
       this.#held.delete(k);
       this.#confirmedGen.delete(k);
+      this.#soon.delete(k);
       this.#written.delete(k);
       count--;
     }
@@ -227,16 +234,23 @@ export class Memory {
     return this.#cadenceRule(key) ?? KEEP_MS;
   }
 
-  /// Writes a pending observation before its link goes away and cancels its delayed write.
+  /// Writes a pending observation before its link goes away and hurries any queued `soon` commit.
   flush(key: string): void {
-    if (this.#due.delete(key)) this.#write(key, false);
+    if (this.#due.delete(key) || this.#soon.delete(key)) this.#write(key, false);
   }
 
   #keep(key: string): void {
     const keeper = this.#keeper;
-    if (keeper === null || this.#due.has(key)) return;
+    if (keeper === null) return;
     const last = this.#written.get(key);
-    const wait = last === undefined ? 0 : last + this.#keepMs(key) - keeper.now();
+    const now = keeper.now();
+    // Flush immediately if the clock stepped backward below the last recorded write so stale future values do not linger.
+    if (last !== undefined && now < last) {
+      this.#due.delete(key);
+      return this.#write(key, true);
+    }
+    if (this.#due.has(key)) return;
+    const wait = last === undefined ? 0 : last + this.#keepMs(key) - now;
     if (wait <= 0) return this.#write(key, true);
     this.#due.add(key);
     keeper.later(wait, () => {
@@ -250,8 +264,13 @@ export class Memory {
     if (!this.#values.has(key) || this.#held.has(key)) return;
     const first = !this.#written.has(key);
     this.#written.set(key, keeper.now());
-    if (deferred && this.#cadenceRule(key) !== undefined) keeper.write(key, this.#values.get(key), true);
-    else keeper.write(key, this.#values.get(key));
+    if (deferred && this.#cadenceRule(key) !== undefined) {
+      this.#soon.add(key);
+      keeper.write(key, this.#values.get(key), true);
+    } else {
+      this.#soon.delete(key);
+      keeper.write(key, this.#values.get(key));
+    }
     if (first) {
       for (const [prefix, most] of this.#bounded) if (key.startsWith(prefix)) keeper.bound(prefix, most);
     }
