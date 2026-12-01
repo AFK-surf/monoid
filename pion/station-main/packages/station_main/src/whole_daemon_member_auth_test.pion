@@ -862,3 +862,44 @@ test "TOFU /lock/device-keys production wiring: PUT/GET/DELETE, safe-mode/handov
   let reconciled = reconcile_device_keys_with_person_chains(cloud, dk_cow, ok_fs, "/d3/mesh/device-keys.json", 42, "/")
   test_wd_assert(reconciled && dk_cow.of(ws, "alice", now).length() == 0, "reconcile_device_keys_with_person_chains must COW-clear stale records once disk is writable")
 }
+
+// Test-only lock/member-auth wrappers moved out of `whole_daemon_member_auth.pion` & `whole_daemon_lock_http.pion`.
+
+fn whole_person_chain_sub(entries : Array[form::Json]) -> Option[String] {
+  if entries.length() == 0 {
+    return None
+  }
+  match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {
+    Some(form::Json::Str(s)) if s.length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+fn whole_http_body_limit(raw_path : String) -> Int64 {
+  let norm_raw = station_whole::normalize_api_path(raw_path)
+  let (norm_path, _, _) = station_http::parse_request_target(norm_raw)
+  admin_max_body_bytes("", norm_path)
+}
+
+fn handle_whole_lock_person(
+  cloud : station_cloud::CloudStore,
+  device_keys : station_vault::PreRegDeviceKeys,
+  method : String,
+  body : Bytes,
+  v : station_api::Viewer,
+  read_only_handover : Bool,
+  now_secs : Int64 = 0L,
+  on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
+) -> (station_http::HttpResponse, Bool) {
+  let (resp, cleared_dk, _) = handle_whole_lock_person_with_meta(
+    cloud,
+    device_keys,
+    method,
+    body,
+    v,
+    read_only_handover,
+    now_secs=now_secs,
+    on_device_keys_cleared=on_device_keys_cleared,
+  )
+  (resp, cleared_dk)
+}

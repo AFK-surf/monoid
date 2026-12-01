@@ -77,16 +77,6 @@ pub fn encode_runner_attach() -> String {
   base_codec::json_stringify(base_codec::json_obj([("op", base_codec::json_str("attach"))])) + "\n"
 }
 
-pub fn encode_runner_ack(out_offset : Int64) -> String {
-  base_codec::json_stringify(
-    base_codec::json_obj([
-      ("op", base_codec::json_str("ack")),
-      ("out", base_codec::json_int64(out_offset)),
-      ("err", base_codec::json_int(0)),
-    ]),
-  ) + "\n"
-}
-
 // ── Bounded Terminal Session & Registry (`station/src/terminals/terminals.ts`) ──
 
 pub struct TerminalView {

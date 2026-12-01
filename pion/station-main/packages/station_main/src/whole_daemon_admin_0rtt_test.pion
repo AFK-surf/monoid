@@ -434,3 +434,9 @@ test "w17g1 R2: station_ops::resolve_version resolves --app BUILD and falls back
   assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app2"], "") == "0.1.0", "invalid BUILD fallback")
   assert_0rtt(station_ops::resolve_version(fs, [], "") == "0.1.0", "missing --app fallback")
 }
+
+// Test-only getter moved out of `whole_daemon_admin_proxy.pion`.
+
+fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
+  self.early_req_sids.length() + self.detecting_sids.length()
+}

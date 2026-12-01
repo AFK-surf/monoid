@@ -186,7 +186,7 @@ test "wave17c2 DaemonRelayRanker ranks relays by RTT and retries apply_public_re
 
 test "wave17c2 EventsHub flush_overviews emits incremental patch and WaitingTracker tracks session updates" {
   let hub = station_api::EventsHub::new("st-w17c2", station_api::EventKeeps::default())
-  let viewer = station_api::Viewer::member("u@example.com", "ws-1")
+  let viewer = test_viewer_member("u@example.com", "ws-1")
   let opened = hub.open_stream(
     viewer,
     station_api::Lang::En,

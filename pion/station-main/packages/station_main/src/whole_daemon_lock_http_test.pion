@@ -558,3 +558,18 @@ test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlis
   lock_http_test_assert(cloud1.chain(Some("ws-m")) is Some(_), "valid moved pinBrought must pin workspace chain")
   lock_http_test_assert(cloud1.person_chains.length() == 1, "valid moved pinBrought must persist brought person chain")
 }
+
+// Test-only in-memory constructor moved out of `seen_devices.pion`.
+
+fn SeenDevices::new() -> SeenDevices {
+  SeenDevices::{
+    rows: Map::new(),
+    order: [],
+    path: None,
+    ops_fs: None,
+    sep: "/",
+    pid: 0,
+    write_seq: 0,
+    dirty: false,
+  }
+}
