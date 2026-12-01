@@ -83,6 +83,93 @@ export type HourWindow = { label: string; scope: string | null; usedPercent: num
 /// What a profile's allowance said in one hour: its windows, read at `at`.
 export type QuotaHour = { profile: string; hour: number; at: number; windows: HourWindow[] };
 
+/// What `Readers.profileHours` (`internalProfileHours`) asks for in one off-main-thread snapshot.
+export type ProfileHoursReadRequest = {
+  quotaFromHour?: number;
+  spendFromHour?: number;
+  speedFromQuarter?: number;
+};
+
+/// What `Readers.profileHours` (`internalProfileHours`) returns for the requested slices.
+export type ProfileHoursReadResult = {
+  quotas?: QuotaHour[];
+  spend?: SpendHour[];
+  speed?: SpeedQuarter[];
+};
+
+/// Maps a raw `profile_quota_hours` row to a `QuotaHour`.
+export function quotaHourOf(r: Record<string, unknown>): QuotaHour {
+  let windows: HourWindow[] = [];
+  if (typeof r.windows_json === "string") {
+    try {
+      const parsed = JSON.parse(r.windows_json);
+      if (Array.isArray(parsed)) windows = parsed as HourWindow[];
+    } catch {}
+  }
+  return { profile: r.profile as string, hour: r.hour as number, at: r.at as number, windows };
+}
+
+/// Ensures `(profile, hour)` ascending order with an O(N) fast-path when already ordered.
+export function sortQuotaHoursIfNeeded(out: QuotaHour[]): QuotaHour[] {
+  for (let i = 1; i < out.length; i++) {
+    const a = out[i - 1]!, b = out[i]!;
+    if (a.profile > b.profile || (a.profile === b.profile && a.hour > b.hour)) {
+      out.sort((x, y) => (x.profile < y.profile ? -1 : x.profile > y.profile ? 1 : 0) || x.hour - y.hour);
+      break;
+    }
+  }
+  return out;
+}
+
+/// Maps a raw `SPEND_HOURS_READ` row to a `SpendHour`.
+export function spendHourOf(r: Record<string, unknown>): SpendHour {
+  return {
+    hour: r.hour as number,
+    profile: r.profile as string,
+    runtime: r.runtime as string,
+    model: r.model === "" ? null : (r.model as string),
+    fast: r.fast === 1,
+    calls: r.calls as number,
+    input: r.input as number,
+    cacheRead: r.cache_read as number,
+    cacheWrite: r.cache_write as number,
+    cacheWriteLong: r.cache_write_long as number,
+    output: r.output as number,
+    genMs: r.gen_ms as number,
+    genOutput: r.gen_output as number,
+  };
+}
+
+/// Maps a raw `SPEED_QUARTERS_READ` row to a `SpeedQuarter`.
+export function speedQuarterOf(r: Record<string, unknown>): SpeedQuarter {
+  return {
+    quarter: r.quarter as number,
+    profile: r.profile as string,
+    model: r.model as string,
+    genMs: r.gen_ms as number,
+    genOutput: r.gen_output as number,
+  };
+}
+
+/// Reads the requested pace slices (`quotas`, `spend`, `speed`) from `db`. Used by the readers' reference
+/// (`test/reference-worker.ts` `internalProfileHours`); the native readers' counterparts are readops `profile_hours`.
+export function readProfileHours(db: DatabaseSync, req: ProfileHoursReadRequest): ProfileHoursReadResult {
+  const out: ProfileHoursReadResult = {};
+  if (typeof req.quotaFromHour === "number" && Number.isFinite(req.quotaFromHour)) {
+    const fromHour = Math.trunc(req.quotaFromHour);
+    out.quotas = sortQuotaHoursIfNeeded((db.prepare(QUOTA_HOURS_READ).all(fromHour) as Record<string, unknown>[]).map(quotaHourOf));
+  }
+  if (typeof req.spendFromHour === "number" && Number.isFinite(req.spendFromHour)) {
+    const fromQuarter = Math.trunc(req.spendFromHour) * 4;
+    out.spend = (db.prepare(SPEND_HOURS_READ).all(fromQuarter) as Record<string, unknown>[]).map(spendHourOf);
+  }
+  if (typeof req.speedFromQuarter === "number" && Number.isFinite(req.speedFromQuarter)) {
+    const fromQuarter = Math.trunc(req.speedFromQuarter);
+    out.speed = (db.prepare(SPEED_QUARTERS_READ).all(fromQuarter) as Record<string, unknown>[]).map(speedQuarterOf);
+  }
+  return out;
+}
+
 /// What an allowance's windows (its own and its models', `scoped`) an hour keeps of them.
 export function hourWindows(quota: unknown): HourWindow[] {
   if (typeof quota !== "object" || quota === null) return [];

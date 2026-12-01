@@ -310,7 +310,7 @@ fn parse_positive_int_strict(s : String) -> Option[Int] {
 fn is_windows_reserved_name(name : String) -> Bool {
   let lower = station_common::ascii_lower(name)
   let dot = lower.index_of(".")
-  let stem = if dot >= 0 { slice_str_bytes(lower, 0, dot) } else { lower }
+  let stem = if dot >= 0 { station_common::slice_bytes_str(lower.to_bytes(), 0, dot) } else { lower }
   if stem == "con" || stem == "prn" || stem == "aux" || stem == "nul" {
     return true
   }
@@ -408,7 +408,7 @@ pub fn portable_component(name : String) -> String {
     out[k] = kept[k]
   }
   let digest = transcript_io::sha256_utf8_hex(name)
-  let short_hash = slice_str_bytes(digest, 0, 12)
+  let short_hash = station_common::slice_bytes_str(digest.to_bytes(), 0, 12)
   out.to_string() + "-" + short_hash
 }
 
@@ -450,7 +450,7 @@ pub fn validate_relative_transfer_parts(
     }
     if at_sep {
       if i > start {
-        let seg = slice_str_bytes(rel_path, start, i - start)
+        let seg = station_common::slice_bytes_str(rel_path.to_bytes(), start, i)
         if seg == ".." {
           return Err("file path must be relative, without . or ..")
         }

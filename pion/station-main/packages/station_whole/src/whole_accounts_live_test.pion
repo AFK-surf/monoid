@@ -1197,3 +1197,61 @@ test "QUOTA_HOURS_READ_SQL avoids ORDER BY temp B-tree and sort_quota_rows_if_ne
     }
   }
 }
+
+test "AccountsPaceCache::apply_quota and forget_profile update warm cache in memory without reloading SQLite" {
+  let reads : Array[Int] = [0]
+  let now_ms = 1795862100000L
+  let hr = now_ms / ACCOUNTS_HOUR_MS
+  let q_init = make_quota_json("ok", [make_quota_window_json("5 小时", 20, Some(now_ms + 3600000L), Some(300), None)], None, now_ms)
+  let store_port = AccountsStorePort::{
+    save_quota: fn(_pid, _q, _now) { Ok(()) },
+    load_quota: fn(_pid) { None },
+    load_all_quotas: fn() { Map::new() },
+    read_pace_rows: fn(_from_h, _from_sq) {
+      reads[0] = reads[0] + 1
+      ([("p-visible", hr, now_ms, base_codec::json_arr(extract_hour_windows(q_init)))], [], [])
+    },
+  }
+  let cache = AccountsPaceCache::new("ep-mem")
+  let r1 = match compute_pace_response(store_port, cache, ["p-visible"], "ws-main", Some("2"), None, now_ms) {
+    Ok(v) => v
+    Err(e) => panic("initial pace failed: " + e.message)
+  }
+  let rev1 = match base_codec::json_get(r1, "rev") { Some(base_codec::Json::Str(s)) => s, _ => panic("missing rev1") }
+  if reads[0] != 1 { panic("expected exactly 1 initial read") }
+
+  // Unsupported quote writes no hour windows and must NOT dirty or reload the cache.
+  let q_unsup = make_quota_json("unsupported", [], Some("pay as you go"), now_ms + 1000L)
+  cache.apply_quota("p-visible", q_unsup, now_ms + 1000L)
+  let r_unch = match compute_pace_response(store_port, cache, ["p-visible"], "ws-main", Some("2"), Some(rev1), now_ms + 1000L) {
+    Ok(v) => v
+    Err(e) => panic("unchanged pace failed: " + e.message)
+  }
+  if reads[0] != 1 || !base_codec::json_stringify(r_unch).contains("\"unchanged\":true") {
+    panic("unsupported quote should stay unchanged with 0 reloads: " + base_codec::json_stringify(r_unch))
+  }
+
+  // Ok quota update updates cached_quotas in memory and serves a v2 delta with 0 SQLite reloads.
+  let q_next = make_quota_json("ok", [make_quota_window_json("5 小时", 80, Some(now_ms + 3600000L), Some(300), None)], None, now_ms + 2000L)
+  cache.apply_quota("p-visible", q_next, now_ms + 2000L)
+  let r_delta = match compute_pace_response(store_port, cache, ["p-visible"], "ws-main", Some("2"), Some(rev1), now_ms + 2000L) {
+    Ok(v) => v
+    Err(e) => panic("delta pace failed: " + e.message)
+  }
+  let delta_s = base_codec::json_stringify(r_delta)
+  if reads[0] != 1 || !delta_s.contains("\"delta\":true") || !delta_s.contains("\"usedPercent\":80") {
+    panic("expected in-memory v2 delta with 0 reloads: " + delta_s)
+  }
+  let rev2 = match base_codec::json_get(r_delta, "rev") { Some(base_codec::Json::Str(s)) => s, _ => panic("missing rev2") }
+
+  // Deleting the profile drops its cached hours in memory with 0 SQLite reloads.
+  cache.forget_profile("p-visible")
+  let r_gone = match compute_pace_response(store_port, cache, ["p-visible"], "ws-main", Some("2"), Some(rev2), now_ms + 3000L) {
+    Ok(v) => v
+    Err(e) => panic("post-forget pace failed: " + e.message)
+  }
+  let gone_s = base_codec::json_stringify(r_gone)
+  if reads[0] != 1 || !gone_s.contains("\"delta\":true") || gone_s.contains("\"usedPercent\":80") {
+    panic("expected in-memory profile removal with 0 reloads: " + gone_s)
+  }
+}

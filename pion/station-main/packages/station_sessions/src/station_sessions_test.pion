@@ -572,3 +572,12 @@ test "resolve_profile_models: disabledModels filters models per profile and clea
   }
   expect(clean_model_json_list([base_codec::json_int(1)]) is None, "non-string rejected")
 }
+
+test "shared_repo_config_pairs disables auto maintenance and repack reachability bitmaps" {
+  let pairs = shared_repo_config_pairs()
+  expect(pairs.length() == 4, "expected 4 shared repo config pairs")
+  expect(pairs[0] == ("maintenance.auto", "false"), "maintenance.auto=false")
+  expect(pairs[1] == ("gc.auto", "0"), "gc.auto=0")
+  expect(pairs[2] == ("gc.autoDetach", "false"), "gc.autoDetach=false")
+  expect(pairs[3] == ("repack.writeBitmaps", "false"), "repack.writeBitmaps=false")
+}

@@ -292,23 +292,22 @@ describe("an account's last hours", () => {
       assert.deepEqual(asked.map((a) => a[0]), ["profileHours", "profileQuotaHours", "profileSpendHours", "profileSpeedQuarters"]);
       assert.deepEqual(seen, fresh());
 
-      // The same minute, an allowance kept: that profile's hours read again alone, and the calls' not at all; a read of
-      // them that fails is asked again the next time.
+      // The same minute, an allowance kept: updated in memory with zero SQLite reads.
       time.now = t0 + 1_000;
       used.cc = 60;
       await accounts.refreshQuota("cc");
-      failing.add("profileQuotaHoursFor");
-      assert.throws(() => accounts.paceView(home), /database is locked/);
       seen = await get();
-      assert.deepEqual(asked, [["profileQuotaHoursFor", "cc", H - PACE_HOURS]]);
+      assert.deepEqual([...asked], []);
       assert.deepEqual(seen.profiles.cc.quotas.map((q: any) => [q.hour - H, q.windows[1].usedPercent]), [[-PACE_HOURS, 5], [0, 60]]);
       assert.equal(seen.nowAt, time.now);
       assert.deepEqual(seen, fresh());
 
-      // The next minute: the calls' last two hours read again, those before as they were read.
+      // The next minute: a read that fails leaves the minute unadvanced and is asked again; then the last two hours are read.
       time.now = t0 + 60_000;
       call(store, H * HOUR_MS + 2, "cc", "claude", "claude-opus-5-5", { output: 1_000_000 });
       call(store, (H - 1) * HOUR_MS + 2, "cx", "codex", "gpt-6.1-terra", { output: 1_000_000 });
+      failing.add("profileSpendHours");
+      assert.throws(() => accounts.paceView(home), /database is locked/);
       seen = await get();
       assert.deepEqual(asked, [["profileSpendHours", H - 1], ["profileSpeedQuarters", (H - SPEED_QUARTER_HOURS) * 4]]);
       assert.deepEqual(spendHours(seen, "cc"), [[-PACE_HOURS, 20], [-5, 20], [0, 20]]);
@@ -360,11 +359,11 @@ describe("an account's last hours", () => {
       assert.deepEqual(asked, [["profileQuotaHours", back], ["profileSpendHours", back], ["profileSpeedQuarters", (back + PACE_HOURS - SPEED_QUARTER_HOURS) * 4]]);
       assert.deepEqual(seen, fresh());
 
-      // A profile deleted, in the same minute: its hours read again alone (none), the calls' not at all.
+      // A profile deleted, in the same minute: dropped in memory with zero SQLite reads.
       time.now += 1_000;
       await accounts.deleteProfile("cx", home!);
       seen = await get();
-      assert.deepEqual(asked, [["profileQuotaHoursFor", "cx", back]]);
+      assert.deepEqual([...asked], []);
       assert.equal(seen.profiles.cx, undefined);
     } finally {
       accounts.close();
@@ -398,10 +397,10 @@ describe("an account's last hours", () => {
     };
     const accounts = makeAccounts();
     const failing = new Set<string>();
-    const realFor = store.profileQuotaHoursFor.bind(store);
-    (store as any).profileQuotaHoursFor = (...args: [string, number]) => {
-      if (failing.delete("profileQuotaHoursFor")) throw new Error("database is locked");
-      return realFor(...args);
+    const realSpend = store.profileSpendHours.bind(store);
+    (store as any).profileSpendHours = (...args: [number]) => {
+      if (failing.delete("profileSpendHours")) throw new Error("database is locked");
+      return realSpend(...args);
     };
     const table = routes({ accounts, overview: () => ({}) });
     const home = { sub: "s", email: "o@example.com", name: "", role: "owner", workspace: "W1", device: "d" } as Request["viewer"];
@@ -504,14 +503,10 @@ describe("an account's last hours", () => {
       }
       const v2PreDirty = await get(home, [["v", "2"]]);
 
-      // DB read error does NOT advance rev or clear dirty quota profile.
+      // Quota refresh updates cache in memory and serves a profile-level delta with cx in keep, cc in profiles.
       time.now += 1_000;
       used.cc = 55;
       await accounts.refreshQuota("cc");
-      failing.add("profileQuotaHoursFor");
-      assert.throws(() => accounts.paceResponse(home, { v: "2", sinceRev: v2PreDirty.rev }), /database is locked/);
-
-      // Retry succeeds -> profile-level delta with cx in keep, cc in profiles.
       const delta1 = await get(home, [["v", "2"], ["sinceRev", v2PreDirty.rev]]);
       const full1 = await get(home, [["v", "2"]]);
       assert.equal(delta1.delta, true);
@@ -521,10 +516,12 @@ describe("an account's last hours", () => {
       assert.equal("speedQuarters" in delta1, false);
       assert.deepEqual(applyDelta(v2PreDirty, delta1), full1);
 
-      // Delayed speedQuarters write within 8h triggers full speedQuarters replacement in delta.
+      // DB read error on next minute does NOT advance rev or drop the pending refresh.
       store.db.prepare(`INSERT INTO usage (id, at, session, profile, runtime, model, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output)
         VALUES ('sp2', ?, 's', 'cx', 'codex', 'gpt-6.1-sol', 0, 0, 0, 0, 500, 500, 500)`).run(t0 - 3 * HOUR_MS);
       time.now += 60_000;
+      failing.add("profileSpendHours");
+      assert.throws(() => accounts.paceResponse(home, { v: "2", sinceRev: full1.rev }), /database is locked/);
       const delta2 = await get(home, [["v", "2"], ["sinceRev", full1.rev]]);
       const full2 = await get(home, [["v", "2"]]);
       assert.equal(delta2.delta, true);
@@ -576,6 +573,118 @@ describe("an account's last hours", () => {
       }
     } finally {
       accounts.close();
+      store.close();
+    }
+  });
+
+  test("GET /profiles/pace offloads SQLite reads via readProfileHours with single-flight coalescing and in-flight mutation replay", async () => {
+    const data = temp("pace-async");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "cc", runtime: "claude", home: "homes/cc" },
+        { id: "cx", runtime: "codex", home: "homes/cx" },
+      ],
+      connects: [],
+    }));
+    const config = new ConfigFile(data);
+    config.check = checkConfig;
+    const H = 820_500;
+    const t0 = H * HOUR_MS + 10 * 60_000;
+    const { store, time, clock } = storeAt(t0);
+    store.setProfileQuota("cc", quota(t0 - HOUR_MS, 20));
+    store.setProfileQuota("cx", quota(t0 - HOUR_MS, 30));
+    // Guard: sync store pace reads must never be called on the main thread when readProfileHours is wired.
+    for (const name of ["profileHours", "profileQuotaHours", "profileQuotaHoursFor", "profileSpendHours", "profileSpeedQuarters"] as const) {
+      (store as any)[name] = () => { throw new Error(`unexpected main-thread ${name}`); };
+    }
+    const calls: unknown[] = [];
+    let releaseRead: (() => void) | null = null;
+    let failNext = false;
+    const readProfileHours = async (req: any) => {
+      calls.push(req);
+      // Snapshot BEFORE waiting so concurrent writes during the await are NOT in the reader's snapshot.
+      const snap = {
+        ...(req.quotaFromHour !== undefined ? { quotas: store.db.prepare("SELECT profile, hour, at, windows_json FROM profile_quota_hours WHERE hour >= ? ORDER BY profile, hour").all(req.quotaFromHour).map((r: any) => ({ profile: r.profile, hour: r.hour, at: r.at, windows: JSON.parse(r.windows_json) })) } : {}),
+        ...(req.spendFromHour !== undefined ? { spend: [] } : {}),
+        ...(req.speedFromQuarter !== undefined ? { speed: [] } : {}),
+      };
+      if (releaseRead !== null) {
+        await new Promise<void>((resolve) => {
+          const prev = releaseRead;
+          releaseRead = () => { prev?.(); resolve(); };
+        });
+      }
+      if (failNext) {
+        failNext = false;
+        throw new Error("reader busy");
+      }
+      return snap;
+    };
+    let usedCc = 77;
+    const accounts = new Accounts({
+      data, store, config, readProfileHours, loginCommands: { claude: "/bin/false", codex: "/bin/false" } as never, machine: null, checkOnStart: false, clock,
+      quota: async () => quota(time.now, usedCc),
+    });
+    accounts.start();
+    const home = { sub: "s", email: "o@example.com", name: "", role: "owner", workspace: "W1", device: "d" } as Request["viewer"];
+    const table = routes({ accounts, overview: () => ({}) });
+    const get = async (query: [string, string][] = []): Promise<{ status: number; body: any }> => {
+      const r: Request = { method: "GET", path: "/profiles/pace", query, headers: {}, body: Buffer.from(""), viewer: home, lang: "zh" };
+      for (const route of table) {
+        const found = route.method === "GET" ? route.pattern.exec(r.path) : null;
+        if (found) {
+          const ans = await route.handle(r, found.slice(1));
+          return { status: ans.status, body: JSON.parse(String(ans.body)) };
+        }
+      }
+      throw new Error("no route");
+    };
+    try {
+      // 1. Concurrent cold-start requests coalesce into a single reader call, and a quota write + profile deletion
+      // committed while the reader snapshot is in flight are replayed onto the result rather than lost.
+      releaseRead = () => {};
+      const p1 = get([["v", "2"]]);
+      const p2 = get([["v", "2"]]);
+      await Promise.resolve();
+      assert.equal(calls.length, 1, "concurrent cold-start requests must single-flight into one reader call");
+      await accounts.refreshQuota("cc");
+      await accounts.deleteProfile("cx", home);
+      releaseRead();
+      releaseRead = null;
+      const [r1, r2] = await Promise.all([p1, p2]);
+      assert.equal(r1.status, 200);
+      assert.equal(r2.status, 200);
+      assert.equal(calls.length, 1, "coalesced request must not trigger a second reader call");
+      assert.deepEqual(r1.body, r2.body);
+      assert.equal(r1.body.profiles.cx, undefined, "in-flight deleteProfile must be replayed onto cold-start snapshot");
+      assert.deepEqual(
+        r1.body.profiles.cc.quotas.map((q: any) => [q.hour - H, q.windows[1].usedPercent]),
+        [[-1, 20], [0, 77]],
+        "in-flight refreshQuota must be replayed onto cold-start snapshot",
+      );
+
+      // 2. Routine quota refresh updates memory with zero reader calls and serves v2 delta.
+      time.now += 1_000;
+      usedCc = 88;
+      await accounts.refreshQuota("cc");
+      const delta = await get([["v", "2"], ["sinceRev", r1.body.rev]]);
+      assert.equal(delta.status, 200);
+      assert.equal(calls.length, 1, "refreshQuota must not call readProfileHours");
+      assert.equal(delta.body.delta, true);
+      assert.equal(delta.body.profiles.cc.quotas[1].windows[1].usedPercent, 88);
+
+      // 3. Reader failure on next minute returns 500 without advancing cache state; next request retries and succeeds.
+      time.now += 60_000;
+      failNext = true;
+      const errRes = await get([["v", "2"], ["sinceRev", delta.body.rev]]);
+      assert.equal(errRes.status, 500);
+      assert.equal(calls.length, 2);
+      const okRes = await get([["v", "2"], ["sinceRev", delta.body.rev]]);
+      assert.equal(okRes.status, 200);
+      assert.equal(calls.length, 3);
+      assert.equal(okRes.body.unchanged, true);
+    } finally {
+      await accounts.close();
       store.close();
     }
   });

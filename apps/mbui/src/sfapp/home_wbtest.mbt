@@ -1505,6 +1505,77 @@ test "a phone's Home: the bell opens 待处理, 全部已读 reads the unread an
 }
 
 ///|
+/// home-attention's core, with a chat of ws2 (个人) unread in 待处理 as well, and ws2's bar kept to three places (no
+/// menu, its last slot no More), where ws1's has the default bars' eight (a menu).
+fn across_source() -> Source {
+  let base = fixture("home-attention")
+  {
+    ..base,
+    topic_read: fn(name, params) {
+      let t = base.topic(name, params).get().snapshot()
+      if name == "prefs" {
+        let o = match t.value {
+          Some(Object(v)) => v.copy()
+          _ => Map([])
+        }
+        o["barsBy"] = { "ws2": { "sets": [["chats", "files", "stations"]], "current": 0 } }
+        return { ..t, value: Some(Json::object(o)) }
+      }
+      guard name == "workspaceMarks" else { return t }
+      match t.value {
+        Some(Object(v)) => {
+          let wss = match v.get("workspaces") {
+            Some(Object(m)) => m.copy()
+            _ => Map([])
+          }
+          wss["ws2"] = {
+            "workspaceName": "个人",
+            "unread": 1,
+            "tone": "done",
+            "items": [
+              {
+                "kind": "done",
+                "title": "另一边的对话",
+                "what": "写好了",
+                "station": "ws2/st1",
+                "stationName": "Oak",
+                "thread": 5,
+                "session": "s-o1",
+                "seq": 3,
+              },
+            ],
+          }
+          let o = v.copy()
+          o["workspaces"] = Json::object(wss)
+          { ..t, value: Some(Json::object(o)) }
+        }
+        _ => t
+      }
+    },
+  }
+}
+
+///|
+test "a phone's Home: a chat of another workspace pressed in 待处理 opens in that workspace, its bar without the menu the one left had" {
+  new_run()
+  let src = across_source()
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.frame()
+  assert_true(!bar_laid_now().menu.is_empty(), msg="ws1's bar has its menu")
+  let (x, y, w, h) = named_at(t, "待处理").unwrap()
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(@ui.move_most_ms)
+  t.frame()
+  let (x, y, w, h) = t.rect_of("另一边的对话").unwrap()
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(@ui.move_most_ms)
+  t.frame()
+  assert_eq(app.picked.untracked(), "ws2")
+  assert_eq(bar_laid_now().items, ["chats", "files", "stations"])
+  assert_true(bar_laid_now().menu.is_empty())
+}
+
+///|
 /// A made-up core whose chats' list of ws1 says it has 10 more rows than it gives, till it is told a window past those it
 /// gives: what it is told of the list's window (`chats.window`'s rows) and what of it is let go of put in `told`, `left`.
 fn more_source(told : Array[Int], left : Array[String]) -> Source {

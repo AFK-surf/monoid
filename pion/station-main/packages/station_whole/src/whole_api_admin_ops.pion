@@ -720,11 +720,9 @@ fn dispatch_accounts_op(
       Ok(json_obj_set(raw, "profiles", Some(base_codec::json_arr(next))))
     }) {
       Ok(_) => {
+        hooks.pace_cache.forget_profile(id)
         hooks_notify_overview(hooks, "profiles")
-        return Some(Ok(base_codec::json_obj([
-          ("deleted", base_codec::json_bool(true)),
-          ("id", base_codec::json_str(id)),
-        ])))
+        return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
       }
       Err(e) => return Some(Err(e))
     }

@@ -135,7 +135,7 @@ fn parse_nonneg_int64_decimal(raw : String) -> Option[Int64] {
 pub fn parse_task_files_reply(
   reply : base_codec::Json,
 ) -> Result[(String, Array[(String, Int64)], Array[String]), String] {
-  let base_prefix = (match station_common::json_str_field(reply, "base") { Some(v) => v, None => "" })
+  let base_prefix = station_common::json_str_field(reply, "base").unwrap_or("")
   let present : Array[(String, Int64)] = []
   let missing : Array[String] = []
   match base_codec::json_get(reply, "files") {
@@ -291,11 +291,11 @@ pub fn run_land_sync_put_pool_job_with(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return station_pool::Done::failed(job.id, "invalid land_sync_put args: " + e)
   }
-  let landing_dir = (match station_common::json_str_field(parsed, "landingDir") { Some(v) => v, None => "" })
-  let stem = (match station_common::json_str_field(parsed, "stem") { Some(v) => v, None => "" })
-  let payload_b64 = (match station_common::json_str_field(parsed, "payloadB64") { Some(v) => v, None => "" })
-  let max_bytes = (match station_common::json_int_field(parsed, "maxBytes") { Some(v) => v, None => station_sessions_host::DIRSYNC_PACKED_MAX })
-  let sep = (match station_common::json_str_field(parsed, "sep") { Some(v) => v, None => "/" })
+  let landing_dir = station_common::json_str_field(parsed, "landingDir").unwrap_or("")
+  let stem = station_common::json_str_field(parsed, "stem").unwrap_or("")
+  let payload_b64 = station_common::json_str_field(parsed, "payloadB64").unwrap_or("")
+  let max_bytes = station_common::json_int_field(parsed, "maxBytes").unwrap_or(station_sessions_host::DIRSYNC_PACKED_MAX)
+  let sep = station_common::json_str_field(parsed, "sep").unwrap_or("/")
   let payload = match base64::decode(payload_b64) {
     Ok(b) => b
     Err(_) => return station_pool::Done::failed(job.id, "invalid sync.put base64 payload")

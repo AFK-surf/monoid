@@ -41,7 +41,7 @@ import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discov
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
-import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
+import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest, type ProfileHoursReadResult, type QuotaHour, type SpeedQuarter, type SpendHour } from "../store/profile-hours.ts";
 import { joinPath } from "../ops/paths.ts";
 import { modelName } from "../ops/model-name.ts";
 import { titleOf } from "../read/views.ts";
@@ -72,6 +72,50 @@ const SPEND_FULL_REFRESH_MS = 15 * 60_000;
 /// By profile, then hour, as the store's reads give them (store/profile-hours.ts); a stable sort keeps each hour's in theirs.
 const byProfileHour = (a: { profile: string; hour: number }, b: { profile: string; hour: number }): number =>
   (a.profile < b.profile ? -1 : a.profile > b.profile ? 1 : 0) || a.hour - b.hour;
+
+type QuotaCacheMutation = { kind: "upsert"; row: QuotaHour } | { kind: "delete"; profile: string };
+
+type PaceReadPlan = {
+  initial: boolean;
+  minute: number;
+  nowHour: number;
+  fromHour: number;
+  prevFromHour: number;
+  nextMinute: boolean;
+  full: boolean;
+  readQuotas: boolean;
+  readSpendFrom: number | null;
+  readSpeedFrom: number | null;
+  trimQuotasToWindow: boolean;
+};
+
+/// Applies a single committed `profile_quota_hours` upsert or profile deletion to a `(profile, hour)`-sorted cache
+/// snapshot in O(N), matching `Store.setProfileQuota` and `Store.forgetProfileHours` without rereading SQLite.
+function applyQuotaMutation(quotas: QuotaHour[], m: QuotaCacheMutation, fromHour: number): QuotaHour[] {
+  if (m.kind === "delete") return quotas.filter((q) => q.profile !== m.profile);
+  const row = m.row;
+  const minForProfile = Math.max(fromHour, row.hour - PACE_HOURS);
+  const out: QuotaHour[] = [];
+  let inserted = row.hour < fromHour;
+  for (const q of quotas) {
+    if (q.profile === row.profile) {
+      if (q.hour < minForProfile || q.hour === row.hour) continue;
+      if (!inserted && q.hour > row.hour) {
+        out.push(row);
+        inserted = true;
+      }
+      out.push(q);
+    } else {
+      if (!inserted && q.profile > row.profile) {
+        out.push(row);
+        inserted = true;
+      }
+      out.push(q);
+    }
+  }
+  if (!inserted) out.push(row);
+  return out;
+}
 
 export { checkConfig } from "./check.ts";
 export { LOGIN_BROWSER_FILE };
@@ -139,6 +183,9 @@ export type AccountsDeps = {
   data: string;
   store: Store;
   config: ConfigFile;
+  /// Off-main-thread reader for `GET /profiles/pace` (`Readers.profileHours`). Absent in sync unit tests, which fall
+  /// back to `store`.
+  readProfileHours?: (req: ProfileHoursReadRequest, signal?: AbortSignal) => Promise<ProfileHoursReadResult>;
   /// The hub, whose account pool picks profiles by their checks and allowances (and knows which ran out lately).
   /// Starts reviewing the done chats no decision has answered (review.ts): how many, or null without a usable model.
   reviewUndecided?: () => number | null | Promise<number | null>;
@@ -495,6 +542,7 @@ export class Accounts {
 
   async close() {
     this.closed = true;
+    this.#paceAbort.abort();
     for (const stop of this.stops.splice(0)) stop();
     await this.logins.close();
     await this.background.close();
@@ -927,8 +975,8 @@ export class Accounts {
 
   /// An allowance read kept, and as its hour's (store.ts setProfileQuota).
   #keepQuota(id: string, quota: Json): void {
-    this.deps.store.setProfileQuota(id, quota);
-    this.#dirtyQuotaProfiles.add(id);
+    const written = this.deps.store.setProfileQuota(id, quota);
+    if (written !== null) this.#applyQuotaMutation({ kind: "upsert", row: written });
     this.deps.hub?.quotaUpdated?.(id);
   }
 
@@ -942,7 +990,7 @@ export class Accounts {
       raw.profiles = list.filter((p) => p?.id !== id);
     });
     this.deps.store.forgetProfileHours(id);
-    this.#dirtyQuotaProfiles.add(id);
+    this.#applyQuotaMutation({ kind: "delete", profile: id });
     this.deps.hub?.profileGone?.(id).catch((error) => log.warn("accounts", "moving sessions off a deleted profile failed", { profile: id, error: (error as Error).message }));
   }
 
@@ -2875,11 +2923,29 @@ export class Accounts {
   }
 
   /// GET /profiles/pace: the hours of the accounts the viewer's workspace may run on (as `serves` says in profilesView).
-  /// What it read is kept (`#paceRead`): an allowance kept or a profile deleted reads that profile's hours again alone;
+  /// What it read is kept (`#paceRead`): an allowance kept or a profile deleted updates `#paceRead.quotas` in memory;
   /// the calls' are read again once a minute at most, the last two hours of them (what is still written to); both all
   /// PACE_HOURS every SPEND_FULL_REFRESH_MS or when the clock goes back.
   paceView(viewer?: Viewer): PaceView {
     this.#refreshPaceRead();
+    return this.#paceViewFromCache(viewer);
+  }
+
+  /// GET /profiles/pace?v=2[&sinceRev=<rev>]: cached v2 view with profile-level delta support (v1 stays uncached & untouched).
+  paceResponse(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
+    this.#refreshPaceRead();
+    return this.#paceResponseFromCache(viewer, opts);
+  }
+
+  /// Async GET /profiles/pace entrypoint used by the HTTP route: reads SQLite off the main thread through
+  /// `deps.readProfileHours` (`Readers.profileHours`) with single-flight coalescing, falling back to sync `store`
+  /// reads when no reader is wired.
+  async paceResponseAsync(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): Promise<PaceView | PaceResponseV2> {
+    await this.#refreshPaceReadAsync();
+    return this.#paceResponseFromCache(viewer, opts);
+  }
+
+  #paceViewFromCache(viewer?: Viewer): PaceView {
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
     const config = this.settings();
@@ -2888,9 +2954,8 @@ export class Accounts {
     return paceView(kept.v1Now, kept, (id) => serves.has(id));
   }
 
-  /// GET /profiles/pace?v=2[&sinceRev=<rev>]: cached v2 view with profile-level delta support (v1 stays uncached & untouched).
-  paceResponse(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
-    if (opts?.v !== "2") return this.paceView(viewer);
+  #paceResponseFromCache(viewer?: Viewer, opts?: { v?: string; sinceRev?: string }): PaceView | PaceResponseV2 {
+    if (opts?.v !== "2") return this.#paceViewFromCache(viewer);
     const scope = this.#paceScope(viewer);
     const sinceRev = opts.sinceRev;
     if (sinceRev !== undefined && sinceRev === scope.current.rev) {
@@ -2921,83 +2986,170 @@ export class Accounts {
     return scope.v2;
   }
 
-  #refreshPaceRead(): void {
+  #applyQuotaMutation(m: QuotaCacheMutation): void {
+    if (this.#paceInFlightMutations !== null) this.#paceInFlightMutations.push(m);
+    const read = this.#paceRead;
+    if (read === null) return;
     const now = this.deps.store.now();
+    const nextQuotas = applyQuotaMutation(read.quotas, m, read.quotaHour - PACE_HOURS);
+    read.v1Now = now;
+    if (!sameQuotaHours(read.quotas, nextQuotas)) {
+      read.quotas = nextQuotas;
+      read.now = now;
+      this.#paceDataVersion++;
+    }
+  }
+
+  #pacePlan(now: number): PaceReadPlan {
     const minute = Math.floor(now / 60_000);
     const nowHour = Math.floor(now / HOUR_MS);
     const fromHour = nowHour - PACE_HOURS;
     const read = this.#paceRead;
-    // (each mark of a profile's allowance let go only once what it asks for is read: a read that throws leaves it)
     if (read === null) {
-      const { quotas, spend, speed } = this.deps.store.profileHours(nowHour);
-      this.#paceRead = { now, v1Now: now, quotaHour: nowHour, quotas, spendMinute: minute, spendHour: nowHour, spendFullAt: now, spend, speed };
-      this.#dirtyQuotaProfiles.clear();
-      this.#paceDataVersion++;
-      return;
+      return {
+        initial: true,
+        minute,
+        nowHour,
+        fromHour,
+        prevFromHour: fromHour,
+        nextMinute: true,
+        full: true,
+        readQuotas: true,
+        readSpendFrom: fromHour,
+        readSpeedFrom: (nowHour - SPEED_QUARTER_HOURS) * 4,
+        trimQuotasToWindow: false,
+      };
     }
     const prevFromHour = read.quotaHour - PACE_HOURS;
     const nextMinute = read.spendMinute !== minute;
     // All PACE_HOURS read again: every SPEND_FULL_REFRESH_MS, and when the clock went back (a jump of two hours on
     // is past SPEND_FULL_REFRESH_MS too).
     const full = nextMinute && (now - read.spendFullAt >= SPEND_FULL_REFRESH_MS || now < read.spendFullAt || nowHour < read.spendHour);
+    const readQuotas = full || nowHour < read.quotaHour;
+    const trimQuotasToWindow = !readQuotas && nowHour > read.quotaHour;
+    const readSpendFrom = nextMinute ? (full ? fromHour : Math.max(fromHour, nowHour - 1)) : null;
+    const readSpeedFrom = nextMinute ? (nowHour - SPEED_QUARTER_HOURS) * 4 : null;
+    return { initial: false, minute, nowHour, fromHour, prevFromHour, nextMinute, full, readQuotas, readSpendFrom, readSpeedFrom, trimQuotasToWindow };
+  }
+
+  #paceCommit(
+    now: number,
+    plan: PaceReadPlan,
+    fetched: ProfileHoursReadResult,
+    mutations: readonly QuotaCacheMutation[],
+  ): void {
+    const read = this.#paceRead;
+    if (read === null || plan.initial) {
+      let quotas = fetched.quotas ?? [];
+      for (const m of mutations) quotas = applyQuotaMutation(quotas, m, plan.fromHour);
+      this.#paceRead = {
+        now,
+        v1Now: now,
+        quotaHour: plan.nowHour,
+        quotas,
+        spendMinute: plan.minute,
+        spendHour: plan.nowHour,
+        spendFullAt: now,
+        spend: fetched.spend ?? [],
+        speed: fetched.speed ?? [],
+      };
+      this.#paceDataVersion++;
+      return;
+    }
     let nextQuotas = read.quotas;
-    let clearAllDirty = false;
-    let clearDirty: string[] | null = null;
     let v1Updated = false;
-    if (full || nowHour < read.quotaHour) {
-      // (the allowances' hours too: what another process wrote, the station before in a handover, shows by then)
-      nextQuotas = this.deps.store.profileQuotaHours(fromHour);
-      clearAllDirty = true;
+    if (plan.readQuotas) {
+      nextQuotas = fetched.quotas ?? [];
+      for (const m of mutations) nextQuotas = applyQuotaMutation(nextQuotas, m, plan.fromHour);
       v1Updated = true;
-    } else {
-      if (nowHour > read.quotaHour) {
-        nextQuotas = nextQuotas.filter((q) => q.hour >= fromHour);
-        v1Updated = true;
-      }
-      if (this.#dirtyQuotaProfiles.size > 0) {
-        const dirty = [...this.#dirtyQuotaProfiles];
-        const fresh = dirty.flatMap((id) => this.deps.store.profileQuotaHoursFor(id, fromHour));
-        const gone = new Set(dirty);
-        nextQuotas = [...nextQuotas.filter((q) => !gone.has(q.profile)), ...fresh].sort(byProfileHour);
-        clearDirty = dirty;
-        v1Updated = true;
-      }
+    } else if (plan.trimQuotasToWindow) {
+      nextQuotas = read.quotas.filter((q) => q.hour >= plan.fromHour);
+      v1Updated = true;
     }
     let nextSpend = read.spend;
     let nextSpeed = read.speed;
-    if (nextMinute) {
-      if (full) {
-        nextSpend = this.deps.store.profileSpendHours(fromHour);
+    if (plan.nextMinute) {
+      if (plan.full) {
+        nextSpend = fetched.spend ?? [];
       } else {
         // (the hours before the last two as read, those that are still in PACE_HOURS; the last two read again)
-        const tailFrom = Math.max(fromHour, nowHour - 1);
-        const tail = this.deps.store.profileSpendHours(tailFrom);
-        nextSpend = [...read.spend.filter((s) => s.hour >= fromHour && s.hour < tailFrom), ...tail].sort(byProfileHour);
+        const tailFrom = plan.readSpendFrom!;
+        nextSpend = [...read.spend.filter((s) => s.hour >= plan.fromHour && s.hour < tailFrom), ...(fetched.spend ?? [])].sort(byProfileHour);
       }
-      nextSpeed = this.deps.store.profileSpeedQuarters((nowHour - SPEED_QUARTER_HOURS) * 4);
+      nextSpeed = fetched.speed ?? [];
       v1Updated = true;
     }
-    // Commit only after all store reads succeeded.
     const changed =
-      fromHour !== prevFromHour ||
+      plan.fromHour !== plan.prevFromHour ||
       !sameQuotaHours(read.quotas, nextQuotas) ||
       !sameSpendHours(read.spend, nextSpend) ||
       !sameSpeedQuarters(read.speed, nextSpeed);
     read.quotas = nextQuotas;
-    read.quotaHour = nowHour;
-    if (clearAllDirty) this.#dirtyQuotaProfiles.clear();
-    else if (clearDirty !== null) for (const id of clearDirty) this.#dirtyQuotaProfiles.delete(id);
-    if (nextMinute) {
+    read.quotaHour = plan.nowHour;
+    if (plan.nextMinute) {
       read.spend = nextSpend;
       read.speed = nextSpeed;
-      read.spendMinute = minute;
-      read.spendHour = nowHour;
-      if (full) read.spendFullAt = now;
+      read.spendMinute = plan.minute;
+      read.spendHour = plan.nowHour;
+      if (plan.full) read.spendFullAt = now;
     }
     if (v1Updated) read.v1Now = now;
     if (changed) {
       read.now = now;
       this.#paceDataVersion++;
+    }
+  }
+
+  #refreshPaceRead(): void {
+    const now = this.deps.store.now();
+    const plan = this.#pacePlan(now);
+    if (plan.initial) {
+      this.#paceCommit(now, plan, this.deps.store.profileHours(plan.nowHour), []);
+      return;
+    }
+    const fetched: ProfileHoursReadResult = {};
+    if (plan.readQuotas) fetched.quotas = this.deps.store.profileQuotaHours(plan.fromHour);
+    if (plan.readSpendFrom !== null) fetched.spend = this.deps.store.profileSpendHours(plan.readSpendFrom);
+    if (plan.readSpeedFrom !== null) fetched.speed = this.deps.store.profileSpeedQuarters(plan.readSpeedFrom);
+    this.#paceCommit(now, plan, fetched, []);
+  }
+
+  async #refreshPaceReadAsync(): Promise<void> {
+    const reader = this.deps.readProfileHours;
+    if (reader === undefined) {
+      this.#refreshPaceRead();
+      return;
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      if (this.#paceRefreshInFlight !== null) {
+        await this.#paceRefreshInFlight;
+        continue;
+      }
+      const now = this.deps.store.now();
+      const plan = this.#pacePlan(now);
+      if (!plan.readQuotas && plan.readSpendFrom === null && plan.readSpeedFrom === null) {
+        if (plan.trimQuotasToWindow) this.#paceCommit(now, plan, {}, []);
+        return;
+      }
+      const req: ProfileHoursReadRequest = {
+        ...(plan.readQuotas ? { quotaFromHour: plan.fromHour } : {}),
+        ...(plan.readSpendFrom !== null ? { spendFromHour: plan.readSpendFrom } : {}),
+        ...(plan.readSpeedFrom !== null ? { speedFromQuarter: plan.readSpeedFrom } : {}),
+      };
+      const mutations: QuotaCacheMutation[] = [];
+      this.#paceInFlightMutations = mutations;
+      const run = (async () => {
+        const fetched = await reader(req, this.#paceAbort.signal);
+        this.#paceCommit(now, plan, fetched, mutations);
+      })();
+      this.#paceRefreshInFlight = run;
+      try {
+        await run;
+      } finally {
+        if (this.#paceRefreshInFlight === run) this.#paceRefreshInFlight = null;
+        if (this.#paceInFlightMutations === mutations) this.#paceInFlightMutations = null;
+      }
+      return;
     }
   }
 
@@ -3010,7 +3162,6 @@ export class Accounts {
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
   } {
-    this.#refreshPaceRead();
     const joined = viewer !== undefined && viewer.home === false ? viewer.workspace : null;
     const home = this.deps.workspaces?.()[0] ?? null;
     const config = this.settings();
@@ -3096,8 +3247,9 @@ export class Accounts {
     current: { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number };
     history: Map<string, { rev: string; profileHashes: Map<string, string>; speedHoursHash: string; speedQuartersHash: string; fromHour: number }>;
   }>();
-  /// The profiles whose allowances' hours were kept or forgotten since GET /profiles/pace read them.
-  #dirtyQuotaProfiles = new Set<string>();
+  #paceRefreshInFlight: Promise<void> | null = null;
+  #paceInFlightMutations: QuotaCacheMutation[] | null = null;
+  #paceAbort = new AbortController();
   /// The outdated models' last unchecking, its config.json edit waited for as the accounts close.
   #unchecking: Promise<void> = Promise.resolve();
 

@@ -41,7 +41,7 @@ import * as usage from "./usage.ts";
 import { timed } from "./timed.ts";
 import * as handover from "./handover.ts";
 import { installIncrementalUsageTotals, usageTotalsComplete } from "./usage-totals-source.ts";
-import { HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, SPEND_HOURS_READ, type HourWindow, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
+import { HOUR_MS, hourWindows, installProfileHours, PACE_HOURS, QUOTA_HOURS_FOR_PROFILE_READ, QUOTA_HOURS_READ, quotaHourOf, sortQuotaHoursIfNeeded, SPEED_QUARTER_HOURS, SPEED_QUARTERS_READ, speedQuarterOf, SPEND_HOURS_READ, spendHourOf, type QuotaHour, type SpeedQuarter, type SpendHour } from "./profile-hours.ts";
 import { installUsageSpan } from "./usage-span.ts";
 import { installUsageChatStats } from "./usage-chat-stats.ts";
 import { installUsage15m, installUsage15mGen, moveUsage15m } from "./usage-15m.ts";
@@ -125,9 +125,6 @@ function toDeferredFileRow(r: Record<string, unknown>, prefix = ""): DeferredFil
     uploadName: typeof uploadName === "string" && uploadName !== "" ? uploadName : safeUploadName(id, name),
   };
 }
-
-/// A profile_quota_hours row as profileHours gives it.
-const quotaHourOf = (r: Json): QuotaHour => ({ profile: r.profile, hour: r.hour, at: r.at, windows: (parsed(r.windows_json) ?? []) as HourWindow[] });
 
 /// One transcript's part for `recordUsageAll`: as `recordUsage` takes it.
 export type UsageWrite = { path: string; file: usage.UsageFile; runtime: string; calls: [usage.UsageCall, usage.UsageFor][]; options?: usage.UsageWriteOptions };
@@ -5426,8 +5423,9 @@ export class Store {
   }
 
   /// Keeps a profile's quota (its `checkedAt` says when), and an allowance read as its hour's (profile-hours.ts): the
-  /// last reading of each hour, those PACE_HOURS before it let go in the same write.
-  setProfileQuota(profile: string, quota: Json): void {
+  /// last reading of each hour, those PACE_HOURS before it let go in the same write. Returns the written hour row, or
+  /// null when only `profile_status` was updated.
+  setProfileQuota(profile: string, quota: Json): QuotaHour | null {
     const at = checkedAt(quota);
     const windows = typeof quota === "object" && quota !== null && quota.state === "ok" && at !== null && at > 0 ? hourWindows(quota) : [];
     const status = () => this.#run(
@@ -5435,7 +5433,10 @@ export class Store {
        ON CONFLICT (profile) DO UPDATE SET quota_json = excluded.quota_json, quota_at = excluded.quota_at`,
       profile, JSON.stringify(quota), at,
     );
-    if (windows.length === 0 || at === null) return void status();
+    if (windows.length === 0 || at === null) {
+      status();
+      return null;
+    }
     // One commit, not three: each autocommit is an fsync on the main thread.
     const hour = Math.floor(at / HOUR_MS);
     this.#tx(() => {
@@ -5447,6 +5448,7 @@ export class Store {
       );
       this.#run("DELETE FROM profile_quota_hours WHERE profile = ? AND hour < ?", profile, hour - PACE_HOURS);
     });
+    return { profile, hour, at, windows };
   }
 
   /// What the profiles' allowances said and their calls spent in each of the PACE_HOURS hours up to `nowHour` (GET
@@ -5460,15 +5462,7 @@ export class Store {
 
   /// Every profile's allowances' hours from `fromHour` on, by profile and hour.
   profileQuotaHours(fromHour: number): QuotaHour[] {
-    const out = this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf);
-    for (let i = 1; i < out.length; i++) {
-      const a = out[i - 1]!, b = out[i]!;
-      if (a.profile > b.profile || (a.profile === b.profile && a.hour > b.hour)) {
-        out.sort((x, y) => (x.profile < y.profile ? -1 : x.profile > y.profile ? 1 : 0) || x.hour - y.hour);
-        break;
-      }
-    }
-    return out;
+    return sortQuotaHoursIfNeeded(this.#all(QUOTA_HOURS_READ, fromHour).map(quotaHourOf));
   }
 
   /// One profile's allowances' hours from `fromHour` on, by hour: what an allowance of it kept changed alone.
@@ -5478,18 +5472,12 @@ export class Store {
 
   /// The calls' spending from the hour `fromHour` on, by profile and hour (SPEND_HOURS_READ).
   profileSpendHours(fromHour: number): SpendHour[] {
-    return this.#all(SPEND_HOURS_READ, fromHour * 4).map((r): SpendHour => ({
-      hour: r.hour, profile: r.profile, runtime: r.runtime, model: r.model === "" ? null : r.model, fast: r.fast === 1, calls: r.calls,
-      input: r.input, cacheRead: r.cache_read, cacheWrite: r.cache_write, cacheWriteLong: r.cache_write_long, output: r.output,
-      genMs: r.gen_ms, genOutput: r.gen_output,
-    }));
+    return this.#all(SPEND_HOURS_READ, fromHour * 4).map(spendHourOf);
   }
 
   /// The calls' times from the quarter `fromQuarter` on, by quarter, profile and model (SPEED_QUARTERS_READ).
   profileSpeedQuarters(fromQuarter: number): SpeedQuarter[] {
-    return this.#all(SPEED_QUARTERS_READ, fromQuarter).map((r): SpeedQuarter => ({
-      quarter: r.quarter, profile: r.profile, model: r.model, genMs: r.gen_ms, genOutput: r.gen_output,
-    }));
+    return this.#all(SPEED_QUARTERS_READ, fromQuarter).map(speedQuarterOf);
   }
 
   /// A profile deleted: its hours go with it.

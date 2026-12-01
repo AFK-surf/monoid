@@ -724,12 +724,16 @@ fn jval_flag(v : js_json::JValue, key : String) -> Option[Bool] {
 // ── Stdin dispatch (`Agents::told`) ──
 
 pub fn Agents::told(self : Agents, line : String) -> Unit {
-  self.sweep_finished_fibers()
-  let st = self.state
   let said = match js_json::parse(line) {
     Ok(v) => v
     Err(_) => return
   }
+  self.told_jval(said)
+}
+
+pub fn Agents::told_jval(self : Agents, said : js_json::JValue) -> Unit {
+  self.sweep_finished_fibers()
+  let st = self.state
   match said {
     js_json::JValue::Obj(_) => ()
     _ => return
@@ -897,14 +901,8 @@ pub fn Agents::told(self : Agents, line : String) -> Unit {
         Some(v) => v.to_int64()
         None => 0.to_int64()
       }
-      let path = match jval_str(said, "path") {
-        Some(p) => p
-        None => ""
-      }
-      let kind = match jval_str(said, "kind") {
-        Some(k) => k
-        None => "claude"
-      }
+      let path = (jval_str(said, "path")).unwrap_or("")
+      let kind = (jval_str(said, "kind")).unwrap_or("claude")
       st.next_replay_token = st.next_replay_token + 1
       let rtok = st.next_replay_token
       let host = st.host
@@ -1722,14 +1720,8 @@ fn AgentsState::message(self : AgentsState, h : Hosted, message : js_json::JValu
     self.cut_short(h)
     stderr_rest(h)
     h.exited = true
-    let code_v = match message.get("code") {
-      Some(c) => c
-      None => js_json::JValue::Null
-    }
-    let sig_v = match message.get("signal") {
-      Some(s) => s
-      None => js_json::JValue::Null
-    }
+    let code_v = (message.get("code")).unwrap_or(js_json::JValue::Null)
+    let sig_v = (message.get("signal")).unwrap_or(js_json::JValue::Null)
     let out = live_wire::obj([
       ("exit", js_json::JValue::Num(h.n.to_double())),
       ("code", code_v),
@@ -2002,12 +1994,11 @@ fn AgentsState::tell(
     line.write_string(body.length().to_string())
     line.write_string(batch)
     line.write_string("}")
-    self.host.say_bytes(line.to_string().to_bytes())
-    self.host.out(body)
+    self.host.say_agent_frame(line.to_string(), Some(body))
   } else {
     line.write_string(batch)
     line.write_string("}")
-    self.host.say_bytes(line.to_string().to_bytes())
+    self.host.say_agent_frame(line.to_string(), None)
   }
 }
 
@@ -2072,14 +2063,8 @@ fn merge_into(out : Array[js_json::JValue], events : Array[js_json::JValue]) -> 
               Some(js_json::JValue::Num(n)) => Some(n)
               _ => None
             }
-            let id_v = match a.get("id") {
-              Some(v) => v
-              None => live_wire::jstr("")
-            }
-            let field_v = match a.get("field") {
-              Some(v) => v
-              None => live_wire::jstr("")
-            }
+            let id_v = (a.get("id")).unwrap_or(live_wire::jstr(""))
+            let field_v = (a.get("field")).unwrap_or(live_wire::jstr(""))
             match (tok_a, tok_b) {
               (None, None) => {
                 out[out.length() - 1] = live_wire::live(
@@ -2233,14 +2218,8 @@ fn turn_of(v : Option[js_json::JValue]) -> parse_claude::Turn {
     Some(js_json::JValue::Obj(entries)) => js_json::JValue::Obj(entries)
     _ => return t
   }
-  t.busy = match jval_flag(obj, "busy") {
-    Some(b) => b
-    None => false
-  }
-  t.aborting = match jval_flag(obj, "aborting") {
-    Some(b) => b
-    None => false
-  }
+  t.busy = (jval_flag(obj, "busy")).unwrap_or(false)
+  t.aborting = (jval_flag(obj, "aborting")).unwrap_or(false)
   t.auth_failure = jval_str_u16(obj, "authFailure")
   t.renews = jval_flag(obj, "renews")
   t.renewed = jval_flag(obj, "renewed")
@@ -2253,18 +2232,12 @@ fn turn_of(v : Option[js_json::JValue]) -> parse_claude::Turn {
         let (id_u16, task_v) = tasks[i]
         match task_v {
           js_json::JValue::Obj(_) => {
-            let tid = match jval_str_u16(task_v, "id") {
-              Some(s) => s
-              None => id_u16
-            }
+            let tid = (jval_str_u16(task_v, "id")).unwrap_or(id_u16)
             let tkind = match jval_str(task_v, "kind") {
               Some("agent") => "agent"
               _ => "command"
             }
-            let tdesc = match jval_str_u16(task_v, "description") {
-              Some(s) => s
-              None => []
-            }
+            let tdesc = (jval_str_u16(task_v, "description")).unwrap_or([])
             let tbg = jval_is_true(task_v, "background")
             let tstart = jval_num(task_v, "startedAt")
             kept.push(

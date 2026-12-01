@@ -11,11 +11,11 @@ pub fn decode_handover_driver_snapshot(
   sa : base_codec::Json,
   runtime_str : String,
 ) -> DecodedDriverSnapshot {
-  let sa_rt = (match station_common::json_str_field(sa, "runtime") { Some(v) => v, None => "" })
+  let sa_rt = station_common::json_str_field(sa, "runtime").unwrap_or("")
   let is_cx = runtime_str == "codex" || sa_rt == "codex"
   if is_cx {
-    let tid_raw = (match station_common::json_str_field(sa, "threadId") { Some(v) => v, None => "" })
-    let rsid = if tid_raw.length() > 0 { tid_raw } else { (match station_common::json_str_field(sa, "id") { Some(v) => v, None => "" }) }
+    let tid_raw = station_common::json_str_field(sa, "threadId").unwrap_or("")
+    let rsid = if tid_raw.length() > 0 { tid_raw } else { station_common::json_str_field(sa, "id").unwrap_or("") }
     let mut wanted_runner = ""
     let mut host_key = ""
     let mut next_id = 1
@@ -26,24 +26,24 @@ pub fn decode_handover_driver_snapshot(
     match base_codec::json_get(sa, "host") {
       Some(base_codec::Json::Obj(hentries)) => {
         let hj = base_codec::Json::Obj(hentries)
-        wanted_runner = (match station_common::json_str_field(hj, "runner") { Some(v) => v, None => "" })
-        host_key = (match station_common::json_str_field(hj, "key") { Some(v) => v, None => "" })
-        next_id = (match station_common::json_int_field(hj, "nextId") { Some(v) => v, None => 1 })
+        wanted_runner = station_common::json_str_field(hj, "runner").unwrap_or("")
+        host_key = station_common::json_str_field(hj, "key").unwrap_or("")
+        next_id = station_common::json_int_field(hj, "nextId").unwrap_or(1)
         if next_id < 1 {
           next_id = 1
         }
-        ready = (match station_common::json_bool_field(hj, "ready") { Some(v) => v, None => true })
-        signature = (match station_common::json_str_field(hj, "signature") { Some(v) => v, None => "" })
-        keep = (match station_common::json_int64_field(hj, "keep") { Some(v) => v, None => 0L })
-        draining = (match station_common::json_bool_field(hj, "draining") { Some(v) => v, None => false })
+        ready = station_common::json_bool_field(hj, "ready").unwrap_or(true)
+        signature = station_common::json_str_field(hj, "signature").unwrap_or("")
+        keep = station_common::json_int64_field(hj, "keep").unwrap_or(0L)
+        draining = station_common::json_bool_field(hj, "draining").unwrap_or(false)
       }
       _ => ()
     }
     if wanted_runner.length() == 0 {
-      wanted_runner = (match station_common::json_str_field(sa, "runner") { Some(v) => v, None => "" })
+      wanted_runner = station_common::json_str_field(sa, "runner").unwrap_or("")
     }
-    let profile = (match station_common::json_str_field(sa, "profile") { Some(v) => v, None => "" })
-    let busy = (match station_common::json_bool_field(sa, "busy") { Some(v) => v, None => false })
+    let profile = station_common::json_str_field(sa, "profile").unwrap_or("")
+    let busy = station_common::json_bool_field(sa, "busy").unwrap_or(false)
     let codex_turn_id : Option[String] = match base_codec::json_get(sa, "turnId") {
       Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
       _ => None
@@ -78,16 +78,10 @@ pub fn decode_handover_driver_snapshot(
       codex_draining: draining,
     }
   }
-  let wanted_runner = (match station_common::json_str_field(sa, "runner") { Some(v) => v, None => "" })
-  let rsid = (match station_common::json_str_field(sa, "id") { Some(v) => v, None => "" })
-  let turn = match base_codec::json_get(sa, "turn") {
-    Some(tv) => tv
-    None => base_codec::json_null()
-  }
-  let live = match base_codec::json_get(sa, "live") {
-    Some(lv) => lv
-    None => base_codec::json_null()
-  }
+  let wanted_runner = station_common::json_str_field(sa, "runner").unwrap_or("")
+  let rsid = station_common::json_str_field(sa, "id").unwrap_or("")
+  let turn = (base_codec::json_get(sa, "turn")).unwrap_or(base_codec::json_null())
+  let live = (base_codec::json_get(sa, "live")).unwrap_or(base_codec::json_null())
   DecodedDriverSnapshot::{
     wanted_runner: wanted_runner,
     runtime_sid: rsid,
@@ -271,10 +265,7 @@ pub fn build_handover_driver_snapshot(
           ])
         }
         let live_j = match frozen_opt {
-          Some(fj) => match base_codec::json_get(fj, "live") {
-            Some(lv) => lv
-            None => base_codec::json_null()
-          }
+          Some(fj) => (base_codec::json_get(fj, "live")).unwrap_or(base_codec::json_null())
           None => base_codec::json_null()
         }
         base_codec::json_obj([

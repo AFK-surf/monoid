@@ -785,7 +785,15 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         if (c !== "") out.push(c);
       }
     };
-    const personalCommaOwners = (connects: readonly string[]): Json[] => {
+    const hasCommaAgentSender = (connect: string, mineOf: readonly Json[]): boolean => {
+      const prefix = `slack:${connect}:agent:`;
+      return mineOf.some((p) => {
+        if (p === null || typeof p !== "object") return false;
+        const email = typeof p.email === "string" ? p.email : "";
+        return email === "" && typeof p.id === "string" && p.id.startsWith(prefix);
+      });
+    };
+    const personalCommaOwners = (connects: readonly string[], mineOf: readonly Json[]): Json[] => {
       const seenConnects = new Set<string>();
       const seenOwners = new Set<string>();
       const out: Json[] = [];
@@ -793,7 +801,7 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         if (c === "" || c === STILLFAIL_CONNECT || seenConnects.has(c)) continue;
         seenConnects.add(c);
         const owner = teamOf(s, c)?.owner;
-        if (!owner || seenOwners.has(owner)) continue;
+        if (!owner || seenOwners.has(owner) || !hasCommaAgentSender(c, mineOf)) continue;
         seenOwners.add(owner);
         const p = creator(owner);
         if (p !== null) out.push(p);
@@ -803,7 +811,8 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     const commaConnects: string[] = [];
     collectThreadConnects(t, commaConnects);
     if (from !== null) collectThreadConnects(from, commaConnects);
-    row.mineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? []), ...personalCommaOwners(commaConnects)].filter((p) => p !== null);
+    const baseMineOf = [creator_, ...people_, ...starters, ...agents.flatMap((a) => spoke.get(a.key) ?? [])].filter((p) => p !== null);
+    row.mineOf = [...baseMineOf, ...personalCommaOwners(commaConnects, baseMineOf)];
     row.said = said;
     row.archiveReminderDismissed = false;
     // The decision looked at it (after its agent said all done) and found nothing left to do; with the review on, only
@@ -894,6 +903,13 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
         seenConnects.add(c);
         const owner = teamOf(s, c)?.owner;
         if (!owner || seenOwners.has(owner)) continue;
+        const prefix = `slack:${c}:agent:`;
+        const hasAgentSender = mineOf.some((p) => {
+          if (p === null || typeof p !== "object") return false;
+          const email = typeof p.email === "string" ? p.email : "";
+          return email === "" && typeof p.id === "string" && p.id.startsWith(prefix);
+        });
+        if (!hasAgentSender) continue;
         seenOwners.add(owner);
         const p = creator(owner);
         if (p !== null) mineOf.push(p);
