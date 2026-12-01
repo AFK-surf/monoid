@@ -1,22 +1,4 @@
 // Local `127.0.0.1` HTTP/HTTPS MITM credential-injecting proxy and transparent CONNECT tunnel,
-// aligned with `station/src/vault/proxy.ts` and `client/shell/src/net.rs`, driven via
-// `builders_core::ShellMux` (`tcp.listen`, `tcp.accept`, `tcp.dial`, `tcp.pipe`,
-// `tls.upgrade_server`, `tls.connect`, `listen.close`).
-//
-// Security invariants:
-// - Listens exclusively on `127.0.0.1`.
-// - Refuses plain HTTP requests with 405 Method Not Allowed (HTTPS CONNECT only).
-// - Authenticates `Proxy-Authorization` tokens in constant time (`crypto::constant_time_eq`)
-//   and enforces grant expiry/revocation BEFORE passthrough tunneling AND again immediately
-//   before writing credentials after upstream TLS handshake completes (no TOCTOU).
-// - Serializes `200 Connection Established` writes strictly before `tls.upgrade_server` / `tcp.pipe`.
-// - Injects secrets ONLY on HTTPS requests to hosts strictly matching the grant's allowlist.
-// - Rejects CRLF/NUL header injection, TE+CL / non-chunked TE smuggling, and cross-host URI smuggling.
-// - Upstream responses are relayed as-is without auto-following redirects (any client redirect opens
-//   a new CONNECT evaluated against `host_allowed`; `is_redirect_target_allowed` is provided as a
-//   helper for callers). MITM requests always set `Connection: close` so no unswapped pipelined
-//   follow-up request can reuse the upstream connection.
-// - Never logs or returns secret values in error responses.
 
 import "base64"
 import "base_codec"
@@ -30,11 +12,9 @@ pub let MAX_HTTP_HEAD_BYTES : Int = 65536
 pub let MAX_PROXY_CONNS : Int = 256
 
 /// Maximum concurrent client connections allowed for a single `ProxyRun` token
-/// so one misbehaving command cannot exhaust the global `MAX_PROXY_CONNS` pool.
 pub let MAX_PROXY_CONNS_PER_RUN : Int = 32
 
 /// Maximum time (ms) a connection may remain in pre-piping read/handshake phases
-/// (`AwaitConnect`, `MitmReadReq`, `UpgradingTls`, `DialingTunnel`, `ConnectingUpstream`, `WritingConnect200*`).
 pub let PROXY_HANDSHAKE_TIMEOUT_MS : Int64 = 30000L
 
 /// MuxToken domain tags for `VaultProxy` async shell calls (zero RC cycles).
@@ -50,9 +30,6 @@ pub let PROXY_MUX_TAG_WRITE_UPSTREAM : Int = 9209
 pub let PROXY_MUX_TAG_CLOSE : Int = 9210
 
 /// `extra` markers for `PROXY_MUX_TAG_WRITE_CLIENT` serialization:
-/// - `1`: close client after write completes (error responses)
-/// - `2`: `200 Connection Established` written -> now issue `tls.upgrade_server`
-/// - `3`: `200 Connection Established` written -> now flush tunnel head / `tcp.pipe`
 let WRITE_CLIENT_CLOSE : Int64 = 1.to_int64()
 let WRITE_CLIENT_THEN_TLS_UPGRADE : Int64 = 2.to_int64()
 let WRITE_CLIENT_THEN_TUNNEL_PIPE : Int64 = 3.to_int64()
@@ -135,8 +112,6 @@ fn replace_all_str(haystack : String, needle : String, replacement : String) -> 
 }
 
 /// Replace `placeholder_str` with `secret_value` inside a header value, including inside
-/// an `Authorization: Basic <base64>` credential pair (`station/src/vault/proxy.ts::swap`).
-/// Rejects CRLF/NUL characters to prevent HTTP header injection.
 pub fn swap_header_value(
   text : String,
   placeholder_str : String,
@@ -172,8 +147,6 @@ pub fn swap_header_value(
 }
 
 /// Whether `name_lower` is a hop-by-hop header stripped by the proxy.
-/// Note: `transfer-encoding` and `content-length` are validated and preserved explicitly
-/// (never stripped blindly via `Connection:` while passing raw request body bytes through).
 pub fn is_hop_by_hop_header(name_lower : String, connection_tokens : Array[String]) -> Bool {
   if name_lower == "proxy-authorization" ||
   name_lower == "proxy-connection" ||
@@ -195,8 +168,6 @@ pub fn is_hop_by_hop_header(name_lower : String, connection_tokens : Array[Strin
 }
 
 /// Helper to check whether an HTTP redirect `Location` target is safe to receive credentials
-/// for `allowed_hosts`. Rejects plaintext `http://` downgrades, userinfo smuggling (`@`),
-/// and non-allowlisted hosts.
 pub fn is_redirect_target_allowed(
   location : String,
   current_host : String,
@@ -326,8 +297,6 @@ fn find_crlf_crlf(buf : Bytes) -> Option[Int] {
 }
 
 /// Parse an HTTP/1.x request head from `buf`.
-/// Returns `Ok(None)` when `\r\n\r\n` has not arrived yet, `Ok(Some(req))` when complete,
-/// or `Err(reason)` on malformed/oversized/injected headers.
 pub fn parse_http_head(buf : Bytes) -> Result[Option[ParsedHttpRequest], String] {
   let end_idx = match find_crlf_crlf(buf) {
     Some(idx) => idx
@@ -430,10 +399,6 @@ fn is_decimal_digits(s : String) -> Bool {
 }
 
 /// Validate Transfer-Encoding and Content-Length framing headers against HTTP request smuggling:
-/// - Rejects simultaneous `Transfer-Encoding` and `Content-Length` (CL.TE / TE.CL smuggling).
-/// - Accepts only single `Transfer-Encoding: chunked`; rejects any other TE value or duplicate TE.
-/// - Rejects malformed or conflicting duplicate `Content-Length` headers.
-/// - Rejects `Connection:` headers attempting to nominate `content-length` or `transfer-encoding`.
 fn validate_body_framing(headers : Array[(String, String)]) -> Result[Unit, String] {
   let mut te_count = 0
   let mut cl_first : Option[String] = None
@@ -516,14 +481,6 @@ fn normalize_forward_target(target : String, target_host : String) -> Result[Str
 }
 
 /// Rewrite an inner HTTPS request for upstream forwarding:
-/// - Verifies `target_host` is allowed by `run.hosts` (defense-in-depth).
-/// - Rejects cross-host absolute-URI smuggling (`https://other-host/...` inside a tunnel)
-///   and preserves `?query` when an absolute URI omits `/`.
-/// - Enforces strict `Transfer-Encoding` (`chunked` only, preserved) vs `Content-Length` rules
-///   (rejects TE+CL conflicts and non-chunked TE with error -> `400 Bad Request`).
-/// - Strips hop-by-hop headers and `Connection`-nominated headers.
-/// - Swaps the grant placeholder with the secret value according to `run.mode`.
-/// - Sets canonical `Host` and `Connection: close` (single-request-per-connection MITM semantics).
 pub fn rewrite_mitm_request(
   req : ParsedHttpRequest,
   target_host : String,
@@ -610,7 +567,6 @@ pub fn rewrite_mitm_request(
 /// Policy for HTTPS CONNECT targets that do NOT match a grant's `hosts` allowlist.
 pub enum NonAllowlistedPolicy {
   /// Open an opaque TCP tunnel (`tcp.dial` + `tcp.pipe`); TLS is not terminated and
-  /// placeholders pass through untouched (matches `station/src/vault/proxy.ts`).
   TunnelPassthrough
   /// Refuse non-allowlisted CONNECT requests with `403 Forbidden`.
   Reject
@@ -660,8 +616,8 @@ pub struct VaultProxy {
   pub leaf_cache : LeafCache
   pub policy : NonAllowlistedPolicy
   pub mut upstream_ca_pem : Option[String]
+  pub mut test_upstream_port : Int
   /// Optional live grant-active check `(grant_id) -> Bool` evaluated on CONNECT and
-  /// immediately before credential injection so archive/revocation takes effect immediately.
   pub mut check_active : Option[(String) -> Bool]
   /// Optional callback `(grant_id, host) -> Unit` invoked when a secret is actually injected.
   pub mut on_use : Option[(String, String) -> Unit]
@@ -706,6 +662,7 @@ pub fn VaultProxy::new_with_seed(
     leaf_cache: LeafCache::new(ca),
     policy: policy,
     upstream_ca_pem: None,
+    test_upstream_port: 0,
     check_active: None,
     on_use: None,
     max_conns_per_run: MAX_PROXY_CONNS_PER_RUN,
@@ -1466,22 +1423,35 @@ fn VaultProxy::handle_client_bytes(
       conn.buf = Bytes::new(0)
       conn.phase_since_ms = mono_ms
       conn.phase = ProxyConnPhase::ConnectingUpstream(host, port, run_token, req)
-      let tls_args_fs : Array[(String, base_codec::Json)] = [
-        ("host", base_codec::json_str(host)),
-        ("port", base_codec::json_int(port)),
-        ("sni", base_codec::json_str(host)),
-      ]
-      match self.upstream_ca_pem {
-        Some(ca_pem) if ca_pem.length() > 0 => tls_args_fs.push(("caPem", base_codec::json_str(ca_pem)))
-        _ => ()
+      if self.test_upstream_port > 0 {
+        let _ = mux_call(
+          mux,
+          builders_core::MuxToken::Tagged(PROXY_MUX_TAG_TLS_CONNECT, cid, 0.to_int64()),
+          "tcp.dial",
+          base_codec::json_obj([
+            ("host", base_codec::json_str("127.0.0.1")),
+            ("port", base_codec::json_int(self.test_upstream_port)),
+          ]),
+          None,
+        )
+      } else {
+        let tls_args_fs : Array[(String, base_codec::Json)] = [
+          ("host", base_codec::json_str(host)),
+          ("port", base_codec::json_int(port)),
+          ("sni", base_codec::json_str(host)),
+        ]
+        match self.upstream_ca_pem {
+          Some(ca_pem) if ca_pem.length() > 0 => tls_args_fs.push(("caPem", base_codec::json_str(ca_pem)))
+          _ => ()
+        }
+        let _ = mux_call(
+          mux,
+          builders_core::MuxToken::Tagged(PROXY_MUX_TAG_TLS_CONNECT, cid, 0.to_int64()),
+          "tls.connect",
+          base_codec::json_obj(tls_args_fs),
+          None,
+        )
       }
-      let _ = mux_call(
-        mux,
-        builders_core::MuxToken::Tagged(PROXY_MUX_TAG_TLS_CONNECT, cid, 0.to_int64()),
-        "tls.connect",
-        base_codec::json_obj(tls_args_fs),
-        None,
-      )
     }
     _ => ()
   }

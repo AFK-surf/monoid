@@ -1,17 +1,3 @@
-// Wave 17E-1: Production Vault MCP runtime for all 8 `DomainHandlers.secret` tools:
-// - `secret_list` (local plain/encrypted + cross-workspace listings, `other_workspaces` browse, active grants, vault status)
-// - `secret_use` (authorized listing resolver, vault-owner/member assignee, CSPRNG X25519 box, card + SSE)
-// - `secret_save` (CSPRNG 26-char ULID `i_<ULID>`, lock-aware personal vault selection, device sealing + `VaultRouteCtx.boxed` reboxing + `SaveScope[]`)
-// - `secret_describe` / `secret_delete` / `secret_cancel` / `secret_reask`
-// - `secret_run` pre-validation, grant spending, and pure execution preparation (`PreparedSecretRun`, non-blocking!)
-//
-// 1:1 aligned with Node `station/src/vault/{secrets.ts,tool.ts,keeper.ts,plain.ts,run.ts}`.
-// Security invariants:
-// - NEVER calls `host_shim::wait` (zero event-loop blocking, zero `HostEvent::Sys` swallowing).
-// - NEVER downgrades `proxy`/`ssh`/`browser` grants to plaintext environment variables.
-// - Rejects `browser` grants and remote-`runOn` grants BEFORE spending the grant.
-// - Enforces `#personFor` (starter or still.fail participant only) and strict `item.epoch == vault.epoch` filtering.
-
 import "base64"
 import "base_codec"
 import "crypto"
@@ -40,10 +26,6 @@ pub let VAULT_ACCOUNT_VAR : String = "STILLFAIL_USERNAME"
 
 pub let VAULT_UNDECIDED_NOTICE : String =
 "Non-blocking: stop and wait (end your turn with chat_state need_human) or work on something else; you will be notified in this session once decided."
-
-// ---------------------------------------------------------------------------
-// ULID & Crypto Helpers (1:1 `secrets.ts:155-164` & `pion/rules/vault.pion`)
-// ---------------------------------------------------------------------------
 
 /// Generate a standard 26-character Crockford Base32 ULID (10-char 48-bit ms timestamp + 16-char CSPRNG).
 pub fn vault_ulid(now_ms : Int64, rng : (Int) -> Result[Bytes, String]) -> Result[String, String] {
@@ -108,10 +90,6 @@ fn vault_seal_to_cert(
   )
 }
 
-// ---------------------------------------------------------------------------
-// ISO-8601 UTC timestamp formatting for `secret_list` grant `until`
-// ---------------------------------------------------------------------------
-
 fn pad2(n : Int) -> String {
   if n < 10 { "0" + n.to_string() } else { n.to_string() }
 }
@@ -137,7 +115,6 @@ pub fn vault_iso_utc(sec : Int64) -> String {
   let hour = rem / 3600
   let minute = (rem % 3600) / 60
   let second = rem % 60
-  // Howard Hinnant civil_from_days algorithm (exact proleptic Gregorian calendar).
   let z = days + 719468L
   let era = if z >= 0L { z / 146097L } else { (z - 146096L) / 146097L }
   let doe = (z - era * 146097L).to_int()
@@ -161,10 +138,6 @@ pub fn vault_iso_utc(sec : Int64) -> String {
   pad2(second) +
   ".000Z"
 }
-
-// ---------------------------------------------------------------------------
-// `#personFor` & Lock Membership Helpers (1:1 `secrets.ts:818-826,1831-1879`)
-// ---------------------------------------------------------------------------
 
 fn vault_member_sub_by_email(l : lock::LockState, email_lower : String) -> Option[String] {
   let entries = l.members.entries()
@@ -192,7 +165,6 @@ fn vault_session_starter(st : station_store::Store, session : String) -> Result[
     }
     None => ()
   }
-  // Fallback to earliest still.fail participant in this session's threads (1:1 `store.ts:4237`).
   match st.db.first(
     "SELECT e.author FROM entries e JOIN thread_sessions ts ON ts.thread = e.thread JOIN threads t ON t.id = e.thread" +
     " WHERE ts.session = ?1 AND t.surface = 'chat' AND e.kind = 'message' AND e.author_kind = 'person' AND e.author IS NOT NULL AND e.author != ''" +
@@ -238,8 +210,6 @@ fn vault_session_participants(st : station_store::Store, session : String) -> Re
 }
 
 /// Strict `#personFor` verification (1:1 Node `secrets.ts:818-826`):
-/// Only accepts the chat starter or an email of someone who actually wrote in this chat
-/// from the still.fail app; any external email is strictly refused.
 pub fn vault_person_for(
   st : station_store::Store,
   session : String,
@@ -303,7 +273,6 @@ fn vault_certs_of(
       dev_ids.push(did)
     }
   }
-  // Sort device IDs lexicographically (matches Node `[...devicesFor(lock, sub)].sort()`).
   let n = dev_ids.length()
   let mut i = 1
   while i < n {
@@ -388,7 +357,6 @@ fn vault_is_healthy_personal(
 }
 
 /// Select `sub`'s personal vault keyed to one of their valid box-cert devices (1:1 Node `#vaultFor`).
-/// NEVER picks a workspace vault, NEVER picks another person's vault, and NEVER falls back to `"plain"`.
 fn vault_choose_personal_for(
   vstore : station_vault::VaultStore,
   l : lock::LockState,
@@ -522,10 +490,6 @@ fn vault_status_words(status : String) -> String {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Authorized Listing Resolver (`#listingsAt`, `#vaultListings`, `#crossListings`, `#findListing`)
-// ---------------------------------------------------------------------------
-
 pub struct VaultListed {
   pub vault : String
   pub vault_name : Option[String]
@@ -629,7 +593,6 @@ pub fn vault_mcp_listings(
   let out : Array[VaultListed] = []
   match lock_opt {
     None => {
-      // Plain library: strictly scoped to `(ws, email)`.
       let rows = match st.db.all(
         "SELECT body FROM vault_plain WHERE ws = ?1 AND LOWER(owner) = ?2 ORDER BY id",
         [base_codec::json_str(ws), base_codec::json_str(email)],
@@ -712,7 +675,6 @@ pub fn vault_mcp_listings(
                   if it_del {
                     continue
                   }
-                  // Strict epoch isolation (1:1 Node `secrets.ts:886`: `item.epoch === vault.epoch`).
                   let it_epoch = form_opt_i64(it_f, "epoch")
                   if it_epoch != v_epoch {
                     continue
@@ -779,7 +741,6 @@ fn vault_mcp_find_listing(
       locals.push(all[i])
     }
   }
-  // Search local listings in exact list order; check cross-workspace name collision.
   for i in 0..<locals.length() {
     let l = locals[i]
     let id_match = jscase::lower(l.item) == wanted
@@ -815,7 +776,6 @@ fn vault_mcp_find_listing(
       return Ok((Some(l), email_opt))
     }
   }
-  // Search cross-workspace listings by exact id first, then by unique name.
   for ci in 0..<crosses.length() {
     if jscase::lower(crosses[ci].item) == wanted {
       return Ok((Some(crosses[ci]), email_opt))
@@ -850,10 +810,6 @@ fn vault_mcp_find_listing(
   }
   Ok((None, email_opt))
 }
-
-// ---------------------------------------------------------------------------
-// Card Posting, Persistence & SSE Helpers
-// ---------------------------------------------------------------------------
 
 struct VaultSessionThread {
   id : Int64
@@ -913,13 +869,8 @@ fn vault_session_thread_by_id(
 }
 
 /// Authoritative pending-card check in `thread_id` (1:1 Node `card-place.ts:17-25` +
-/// `station/src/store/card-kinds.ts` + `store.ts:4439-4463`):
-/// Checks waiting system cards (`vault`/`login`/`rig`/`phone`/`signIn`, which are NEVER closed
-/// by human messages) BEFORE conversational cards, so a newer answered conversational card
-/// can NEVER shadow an earlier waiting system card!
 fn vault_pending_card_ts_in_db(db : sql_db::Db, thread_id : Int64) -> Result[Option[String], sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(thread_id)
-  // 1. Check `pending_system_cards` projection first when installed.
   match db.has_schema("table", "pending_system_cards") {
     Ok(true) => {
       match db.first(
@@ -938,7 +889,6 @@ fn vault_pending_card_ts_in_db(db : sql_db::Db, thread_id : Int64) -> Result[Opt
     }
     _ => ()
   }
-  // 2. Scan unclosed card-bearing messages in `thread_id` (system cards take precedence over conversational).
   let rows = match db.all(
     "SELECT e.n, e.ts, e.card FROM entries e" +
     " WHERE e.thread = ?1 AND e.kind = 'message' AND e.card IS NOT NULL" +
@@ -986,7 +936,6 @@ fn vault_pending_card_ts_in_db(db : sql_db::Db, thread_id : Int64) -> Result[Opt
 }
 
 /// Shared local-station matcher for `secret_use` and `secret_run` (matches either `station_id`
-/// or case-insensitive `station_name`).
 pub fn vault_is_this_station(given : String, station_id : String, station_name : String) -> Bool {
   let tr = given.trim()
   if tr.length() == 0 {
@@ -1009,8 +958,6 @@ fn vault_card_ts_format(now_ms : Int64, n : Int64) -> String {
 }
 
 /// Atomically commit a first-time Vault approval request (`vault_requests` + `vault_audit`) AND its
-/// chat card (`station_store::insert_message_in_tx`) in a SINGLE SQLite transaction.
-/// Emits SSE (`"thread"` + `"vault.request"`) and queues Connects outbound posts ONLY AFTER commit!
 fn vault_commit_request_with_card(
   whole_store : WholeStore,
   st : station_store::Store,
@@ -1538,12 +1485,7 @@ fn vault_build_browse_card_and_text(
   (station_common::join_strings(parts, "\n\n"), Some(vault_make_card(opts, v_fs, Some(owner))))
 }
 
-// ---------------------------------------------------------------------------
-// `VaultRouteCtx.boxed` Reboxing Hook (1:1 Node `secrets.ts:2101-2209`)
-// ---------------------------------------------------------------------------
-
 /// Rebox all pending `secret_save` requests owned by the device's member when a new
-/// device box certificate is published via `PUT /vault/boxes`.
 pub fn vault_rebox_for_cert(
   whole_store : WholeStore,
   events_opt : Option[station_api::EventsHub],
@@ -1577,7 +1519,6 @@ pub fn vault_rebox_for_cert(
     Some(e) => e
     None => return true
   }
-  // Collect unsaved request IDs scoped to `(l.ws, email)` (or unscoped carried saves).
   let cand_ids : Array[String] = []
   let ukeys = whole_store.vault_unsaved.keys()
   for i in 0..<ukeys.length() {
@@ -1712,12 +1653,9 @@ pub fn vault_rebox_for_cert(
   all_ok
 }
 
-// ---------------------------------------------------------------------------
 // `secret_run` Pre-Validation & Grant Spending (Non-Blocking!)
-// ---------------------------------------------------------------------------
 
 /// Validated, grant-spent execution plan produced by `prepare_secret_run` and executed
-/// asynchronously by `SecretRunManager` in `whole_daemon_secret_run.pion` (ZERO `host_shim::wait`).
 pub struct PreparedSecretRun {
   pub grant_id : String
   pub session : String
@@ -1835,25 +1773,14 @@ fn vault_canonicalize_with_ancestor(
   Err("cwd canonicalization failed")
 }
 
-/// Pure DI canonical `cwd` workspace-boundary check (aligned with `whole_daemon_runner.pion:415-455`):
-/// when `trusted_sessions_root` is provided (`<data>/sessions`), anchors the session workspace root
-/// itself strictly inside `canon_sessions` (rejecting workspace roots replaced with external or
-/// cross-session symlinks), then verifies `cwd` resolves inside that canonical workspace root.
-pub fn vault_resolve_cwd_in_workspace_with(
-  workspace : String,
-  raw_cwd : Option[String],
+fn vault_anchor_sessions_root(
+  sep : String,
+  ws_norm : String,
+  ws_clean : String,
   realpath_fn : (String) -> Result[String, Int],
-  trusted_sessions_root : Option[String] = None,
-) -> Result[String, String] {
-  let ws_norm = workspace.trim()
-  if ws_norm.length() == 0 {
-    return Err("session workspace is empty")
-  }
-  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
+  trusted_sessions_root : Option[String],
+  require_inside : Bool,
+) -> Result[Unit, String] {
   match trusted_sessions_root {
     Some(sr) if sr.trim().length() > 0 => {
       let sr_norm = sr.trim()
@@ -1861,12 +1788,18 @@ pub fn vault_resolve_cwd_in_workspace_with(
         Ok(c) => c
         Err(e) => return Err("cannot canonicalize sessions root: " + e)
       }
-      if ws_clean == canon_sessions || !ws_clean.starts_with(canon_sessions + sep) {
-        return Err("session workspace symlink escape")
-      }
       let sr_prefix = if sr_norm.ends_with(sep) { sr_norm } else { sr_norm + sep }
-      if ws_norm.starts_with(sr_prefix) {
-        let mut rel = ws_norm.slice(sr_prefix.length(), ws_norm.length())
+      let cs_prefix = if canon_sessions.ends_with(sep) { canon_sessions } else { canon_sessions + sep }
+      let under_sr = ws_norm.starts_with(sr_prefix)
+      let under_cs = !under_sr && ws_norm.starts_with(cs_prefix)
+      if require_inside || under_sr || under_cs {
+        if ws_clean == canon_sessions || !ws_clean.starts_with(cs_prefix) {
+          return Err("session workspace symlink escape")
+        }
+      }
+      if under_sr || under_cs {
+        let pfx = if under_sr { sr_prefix } else { cs_prefix }
+        let mut rel = ws_norm.slice(pfx.length(), ws_norm.length())
         while rel.ends_with(sep) && rel.length() > 0 {
           rel = rel.slice(0, rel.length() - sep.length())
         }
@@ -1875,28 +1808,39 @@ pub fn vault_resolve_cwd_in_workspace_with(
         }
         let segs = rel.split(sep)
         for i in 0..<segs.length() {
-          if segs[i] == ".." {
-            return Err("session workspace symlink escape")
-          }
+          if segs[i] == ".." { return Err("session workspace symlink escape") }
         }
-        let expected_ws = nodepath::join(sep, [canon_sessions, rel])
-        if ws_clean != expected_ws {
+        if ws_clean != nodepath::join(sep, [canon_sessions, rel]) {
           return Err("session workspace symlink escape")
         }
       }
     }
     _ => ()
   }
+  Ok(())
+}
+
+pub fn vault_resolve_cwd_in_workspace_with(
+  workspace : String,
+  raw_cwd : Option[String],
+  realpath_fn : (String) -> Result[String, Int],
+  trusted_sessions_root : Option[String] = None,
+) -> Result[String, String] {
+  let ws_norm = workspace.trim()
+  if ws_norm.length() == 0 { return Err("session workspace is empty") }
+  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
+  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
+    Ok(c) => c
+    Err(e) => return Err(e)
+  }
+  match vault_anchor_sessions_root(sep, ws_norm, ws_clean, realpath_fn, trusted_sessions_root, true) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
   let candidate = match raw_cwd {
     Some(c) => {
       let tr = c.trim()
-      if tr.length() == 0 {
-        ws_norm
-      } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) {
-        tr
-      } else {
-        nodepath::join(sep, [ws_norm, tr])
-      }
+      if tr.length() == 0 { ws_norm } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) { tr } else { nodepath::join(sep, [ws_norm, tr]) }
     }
     None => ws_norm
   }
@@ -1904,15 +1848,36 @@ pub fn vault_resolve_cwd_in_workspace_with(
     Ok(c) => c
     Err(e) => return Err(e)
   }
-  if cand_clean == ws_clean || cand_clean.starts_with(ws_clean + sep) {
-    Ok(cand_clean)
-  } else {
-    Err("cwd must be inside the session workspace")
+  if cand_clean == ws_clean || cand_clean.starts_with(ws_clean + sep) { Ok(cand_clean) } else { Err("cwd must be inside the session workspace") }
+}
+
+pub fn vault_resolve_run_cwd(
+  workspace : String,
+  raw_cwd : Option[String],
+  trusted_sessions_root : Option[String],
+) -> Result[String, String] {
+  let ws_norm = workspace.trim()
+  if ws_norm.length() == 0 { return Err("session workspace is empty") }
+  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
+  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, station_sys::realpath_err) {
+    Ok(c) => c
+    Err(e) => return Err(e)
   }
+  match vault_anchor_sessions_root(sep, ws_norm, ws_clean, station_sys::realpath_err, trusted_sessions_root, false) {
+    Ok(_) => ()
+    Err(e) => return Err(e)
+  }
+  let candidate = match raw_cwd {
+    Some(c) => {
+      let tr = c.trim()
+      if tr.length() == 0 { ws_clean } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) { tr } else { nodepath::join(sep, [ws_clean, tr]) }
+    }
+    None => ws_clean
+  }
+  vault_canonicalize_with_ancestor(sep, candidate, station_sys::realpath_err)
 }
 
 /// Validate that `raw_cwd` resolves inside `workspace` (anchored to `trusted_sessions_root` when
-/// provided) using real OS `station_sys::realpath_err`.
 pub fn vault_resolve_cwd_in_workspace(
   workspace : String,
   raw_cwd : Option[String],
@@ -1927,7 +1892,6 @@ pub fn vault_resolve_cwd_in_workspace(
 }
 
 /// Live grant-active check for `VaultProxy` / `SshAgentServer` (immediately reflects
-/// archive/revocation/expiry, not just a stale expiry copy).
 pub fn vault_is_grant_active_live(
   whole_store : WholeStore,
   session : String,
@@ -1991,7 +1955,6 @@ pub fn vault_record_audit_by_grant(
 }
 
 /// Renew an idle grant on real proxy/SSH use (for plain grants, SQLite CAS MUST commit BEFORE
-/// updating in-memory `expires_sec`!) and record a `"use"` audit row.
 pub fn vault_renew_and_audit_use(
   whole_store : WholeStore,
   session : String,
@@ -2063,7 +2026,6 @@ pub fn vault_renew_and_audit_use(
 }
 
 /// Atomic SQLite CAS spend for plain grants (`secrets.ts:355-377`), fail-closed on missing row,
-/// malformed `uses`/`until`, or identity mismatch (`ws`/`session`/`id`/`vault`/`item`/`mode`).
 fn vault_spend_plain_grant_cas(
   st : station_store::Store,
   ws : String,
@@ -2164,8 +2126,6 @@ fn vault_spend_plain_grant_cas(
 }
 
 /// Validate a `secret_run` call, enforce all security preconditions BEFORE consuming the grant
-/// (including rejecting `browser` grants, remote/unverified `runOn` grants, unsupported SSH key
-/// formats, and out-of-workspace `cwd`), atomically spend the grant, and return a `PreparedSecretRun`.
 pub fn prepare_secret_run(
   whole_store : WholeStore,
   session : String,
@@ -2183,9 +2143,6 @@ pub fn prepare_secret_run(
     Ok(Some(r)) => r
     Ok(None) => return Err("unknown session " + session)
     Err(e) => return Err("session lookup failed: " + e.message)
-  }
-  if srow.archived_at.is_some() {
-    return Err("this grant ended with its chat (archived): ask again")
   }
   let ws = match srow.ws { Some(w) if w.length() > 0 => w, _ => home_ws }
   let grant_id = jstr_trim(args, "grant")
@@ -2218,6 +2175,9 @@ pub fn prepare_secret_run(
   if g.session != session {
     return Err("this grant is another session's")
   }
+  if srow.archived_at.is_some() {
+    return Err("this grant ended with its chat (archived): ask again")
+  }
   if g.revoked || g.expires_sec <= now_sec {
     let _ = whole_store.vault_grants.revoke(grant_id)
     return Err("this grant ran out: ask again")
@@ -2239,7 +2199,6 @@ pub fn prepare_secret_run(
     _ => ()
   }
   // Security check BEFORE spending: grants bound to another station (`runOn: { id, name }` or legacy)
-  // MUST NOT run locally, and unverified `runOn` is refused!
   let mut req_vault = ""
   let mut req_item = ""
   match whole_store.vault_held_meta.get(grant_id) {
@@ -2283,12 +2242,12 @@ pub fn prepare_secret_run(
     Some(v) => v
     None => return Err("the grant's secret has no value to use")
   }
-  // Security check BEFORE spending: SSH mode requires a supported unencrypted Ed25519 key.
+  // Security check BEFORE spending: SSH mode requires a supported Ed25519 or RSA key.
   match g.mode {
     station_vault::DeliveryMode::Ssh => {
-      match station_vault::parse_openssh_ed25519_key(secret_val) {
+      match station_vault::parse_ssh_private_key(secret_val) {
         Ok(_) => ()
-        Err(e) => return Err("SSH agent currently supports unencrypted Ed25519 keys only: " + e)
+        Err(e) => return Err("unsupported SSH key: " + e)
       }
     }
     _ => ()
@@ -2306,14 +2265,12 @@ pub fn prepare_secret_run(
     }
     _ => VAULT_RUN_DEFAULT_MS
   }
-  // Security check BEFORE spending: `cwd` MUST be strictly inside the session workspace anchored
-  // to trusted `<data_dir>/sessions` (rejects workspace roots swapped to external symlinks).
   let ws_sep = if whole_store.data_dir.contains("\\") { "\\" } else { "/" }
   let sessions_root = nodepath::join(ws_sep, [whole_store.data_dir, "sessions"])
-  let cwd = match vault_resolve_cwd_in_workspace(
+  let cwd = match vault_resolve_run_cwd(
     srow.workspace,
     station_common::json_str_field(args, "cwd"),
-    trusted_sessions_root=Some(sessions_root),
+    Some(sessions_root),
   ) {
     Ok(c) => c
     Err(e) => return Err(e)
@@ -2333,7 +2290,6 @@ pub fn prepare_secret_run(
     }
   }
   // For `env`/`file`, delivery happens immediately at spawn; for `proxy`/`ssh`, idle renewal happens
-  // on actual proxy swap / SSH sign (`vault_renew_and_audit_use`).
   let renew_now_idle : Int64 = match g.mode {
     station_vault::DeliveryMode::Proxy | station_vault::DeliveryMode::Ssh => 0L
     _ => g.idle_sec
@@ -2394,9 +2350,7 @@ pub fn format_secret_run_output(
   end_str + cut_str + "\n" + output
 }
 
-// ---------------------------------------------------------------------------
 // Main `DomainHandlers.secret` Dispatcher (All 8 MCP Tools)
-// ---------------------------------------------------------------------------
 
 pub struct VaultMcpDeps {
   pub lock_of : Option[(String) -> Option[lock::LockState]]
@@ -2405,7 +2359,6 @@ pub struct VaultMcpDeps {
   pub station_id : String
   pub station_name : String
   /// Optional sync/test executor for `secret_run` (in production daemon, `/mcp` intercepts
-  /// `secret_run` asynchronously with `HandlerAction::Defer` + `SecretRunManager`).
   pub secret_run_exec : Option[(PreparedSecretRun) -> Result[String, String]]
 }
 
@@ -3434,9 +3387,6 @@ pub fn handle_vault_mcp_tool(
       vault_build_use_card_and_text(whole_store, st, ws, req_j, listing, decider_opt, None, thr.surface == "chat")
     }
     // Atomic SQLite transaction (R4 P1-4): re-verify pending-card slot, insert the new card
-    // message via `insert_message_in_tx`, and CAS-update `vault_requests` in ONE transaction!
-    // On any conflict or error, the transaction rolls back with ZERO orphan unapprovable cards;
-    // SSE & Connects are emitted ONLY AFTER the transaction commits.
     let card_str_opt : Option[String] = match card_opt { Some(c) => Some(base_codec::json_stringify(c)), None => None }
     let mut committed_n = 0L
     let mut committed_ts = ""
@@ -3501,7 +3451,6 @@ pub fn handle_vault_mcp_tool(
   // ── 8. secret_run ──
   if tool == "secret_run" {
     // Check executor availability BEFORE calling `prepare_secret_run` so we NEVER spend a grant
-    // when no synchronous executor is wired!
     let exec_fn = match deps.secret_run_exec {
       Some(f) => f
       None => return station_tools::error_reply("secret_run requires the async daemon runtime (not available in synchronous handler)")

@@ -1,10 +1,3 @@
-// Wave 17C-3B production HTTP API handlers for Admin Settings, MCP Servers, Accounts/Profiles,
-// Connects CRUD & Workspaces Join, Hot Handover Restart, Copies/Backup Settings, Vault Plaintext
-// SQLite & Uses/Cross-Uses, and Machine Logins.
-// Isolated in its own file to minimize diffs in `whole_api_ops.pion` and prevent merge conflicts.
-// 1:1 aligned with Node `station/src/api/routes/` contracts, permissions, redaction, and atomic
-// `ConfigFile::try_update` persistence. ZERO fake 200 stubs: every unbacked op returns honest 501.
-
 import "base_codec"
 import "lock"
 import "nodepath"
@@ -19,10 +12,6 @@ import "station_screens"
 import "station_tools"
 import "station_vault"
 import "station_common"
-
-// ---------------------------------------------------------------------------
-// Shared validation & redaction helpers
-// ---------------------------------------------------------------------------
 
 fn admin_is_email(s : String) -> Bool {
   let t = s.trim()
@@ -112,10 +101,6 @@ fn admin_is_ulid_item_id(s : String) -> Bool {
   }
   true
 }
-
-// ---------------------------------------------------------------------------
-// 1. MCP Servers (`mcpServers.get/put/reloadAll/reloadOne`)
-// ---------------------------------------------------------------------------
 
 fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, station_tools::ManagedServerConfig)] {
   let out : Array[(String, station_tools::ManagedServerConfig)] = []
@@ -312,10 +297,6 @@ fn dispatch_mcp_servers_op(
   }
   None
 }
-
-// ---------------------------------------------------------------------------
-// 2. Accounts, Profiles (put/delete), Archiving, Auto-Chats, Runtimes, Decisions, Skills
-// ---------------------------------------------------------------------------
 
 fn redact_profile_json(p : base_codec::Json) -> base_codec::Json {
   match p {
@@ -966,19 +947,13 @@ fn dispatch_accounts_op(
     }
   }
 
-  // Wave 17D-2 / 17E-4C live `accounts.profiles.*` ops
   match dispatch_live_accounts_op(op, req, params, body, port.accounts_store, agents, cfg_opt, cfg_open_err, hooks, now_ms) {
     Some(r) => return Some(r)
     None => ()
   }
 
-  // All remaining unbacked `accounts.*` ops return honest 501.
   Some(Err(err_not_implemented(op)))
 }
-
-// ---------------------------------------------------------------------------
-// 3. Connects CRUD & Workspaces Join
-// ---------------------------------------------------------------------------
 
 fn is_known_connect_kind(kind : String) -> Bool {
   kind == "slack" || kind == "feishu" || kind == "comma" || kind == "group"
@@ -1000,8 +975,6 @@ fn connect_belongs_to_viewer(
 }
 
 /// Strict public-field allowlist projection for connect API responses (`connects.ts` / `group/index.ts`).
-/// Unknown or legacy secret fields (e.g. `group.key`, top-level `botToken`/`appToken`/`appSecret`/`key`/`secretHex`)
-/// are preserved on disk in `config.json` but NEVER echoed in HTTP responses.
 fn redact_connect_json(c : base_codec::Json) -> base_codec::Json {
   match c {
     base_codec::Json::Obj(fields) => {
@@ -1315,8 +1288,6 @@ fn upsert_connect_in_config(
     }
     let model_opt = keep_bind_str("model")
     let effort_opt = keep_bind_str("effort")
-    // Security invariant (`connects.ts:271-276`): NEVER read `bind.cwd` from the HTTP request body;
-    // only preserve an existing station-configured `cwd` verbatim from disk `old_bind`.
     let cwd_opt : Option[String] = match old_bind {
       Some(ob) => match station_common::json_str_field(ob, "cwd") {
         Some(s) if s.length() > 0 => Some(s)
@@ -1377,7 +1348,6 @@ fn upsert_connect_in_config(
         None => true
       }
     }
-    // Validate `autoStation` / `stations` / `station` types and preserve existing routing when omitted (1:1 with connects.ts:209-260)
     match base_codec::json_get(body, "autoStation") {
       None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => ()
       _ => return Err(api_bad("autoStation must be a boolean or null"))
@@ -1445,7 +1415,6 @@ fn upsert_connect_in_config(
     if routing_changed && !req.viewer.manages_station() {
       return Err(api_forbid(station_ops::tr(ops_lang, "station.connect.stationManagersOnly")))
     }
-    // Owner preservation: NEVER overwrite existing `createdBy` unless `body.owner` is explicitly given & authorized
     let created_by_opt : Option[base_codec::Json] = match base_codec::json_get(body, "owner") {
       Some(owner_in) => {
         let oid = match station_common::json_str_field(owner_in, "id") {
@@ -1502,7 +1471,6 @@ fn upsert_connect_in_config(
       next_entry = json_obj_set(next_entry, "stations", Some(jstr_arr(next_stations)))
       next_entry = json_obj_set(next_entry, "station", Some(base_codec::json_str(next_stations[0])))
     }
-    // Kind-specific entry preservation & merge
     let had_kind_val = match existing { Some(ex) => base_codec::json_get(ex, kind), None => None }
     if kind == "slack" {
       match merge_slack_entry(base_codec::json_get(body, "slack"), had_kind_val) {
@@ -1520,11 +1488,9 @@ fn upsert_connect_in_config(
         None => ()
       }
     }
-    // Workspace tagging for joined workspaces
     if existing.is_none() && home_ws.length() > 0 && req.viewer.workspace != home_ws {
       next_entry = json_obj_set(next_entry, "workspace", Some(base_codec::json_str(req.viewer.workspace)))
     }
-    // Preserve ALL unknown/extra fields from `existing` (1:1 with connects.ts:285-286)
     match existing {
       Some(base_codec::Json::Obj(ex_fs)) => {
         for fi in 0..<ex_fs.length() {
@@ -1756,10 +1722,6 @@ fn dispatch_connects_and_workspaces_op(
   None
 }
 
-// ---------------------------------------------------------------------------
-// 4. `network.station.restart` (honest 501 when unhooked or on Windows)
-// ---------------------------------------------------------------------------
-
 fn dispatch_restart_op(
   op : String,
   req : station_api::ApiRequest,
@@ -1803,10 +1765,6 @@ fn dispatch_restart_op(
   }
   None
 }
-
-// ---------------------------------------------------------------------------
-// 5. Settings & Copies/Backup (`search/network/context/diagnostics/tools/copies.settings`)
-// ---------------------------------------------------------------------------
 
 fn normalized_backup_to_config_json(b : station_replica::NormalizedBackupConfig) -> base_codec::Json {
   let s3_arr : Array[base_codec::Json] = []
@@ -2100,11 +2058,9 @@ fn dispatch_settings_and_copies_op(
       Some(to_st) if to_st.length() > 0 => ()
       _ => return Some(Err(api_bad("to is needed: the station the chats go to")))
     }
-    // 1:1 with Node `replica/module.ts` `RETIRE_STARTS` (off by default -> 409)
     return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.retire.off"))))
   }
 
-  // Wave 17E-4D: `copies.s3.test` and `copies.restore` live handlers (`xshare.hosts.put` handled in `whole_api_ops.pion`).
   if op == "copies.s3.test" {
     return dispatch_live_copies_s3_test_op(op, req, body, cfg_opt, hooks)
   }
@@ -2115,9 +2071,7 @@ fn dispatch_settings_and_copies_op(
   None
 }
 
-// ---------------------------------------------------------------------------
 // 6. Vault Plaintext SQLite (`vault.plain.*`), Requests, Uses & Cross-Uses
-// ---------------------------------------------------------------------------
 
 let VAULT_PLAIN_AND_REQUESTS_SCHEMA : String =
 "CREATE TABLE IF NOT EXISTS vault_plain (\n" +
@@ -2330,6 +2284,31 @@ fn json_is_truthy(j : base_codec::Json, key : String) -> Bool {
 }
 
 /// Filter & project `vault_requests` rows for `GET /vault/uses` (`secrets.ts:1151-1184`).
+fn json_dedup_last_wins(j : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Obj(fs) => {
+      let keys : Array[String] = []
+      let vals : Map[String, base_codec::Json] = Map::new()
+      for i in 0..<fs.length() {
+        let (k, v) = fs[i]
+        if !vals.contains(k) {
+          keys.push(k)
+        }
+        vals.set(k, v)
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<keys.length() {
+        match vals.get(keys[i]) {
+          Some(v) => out.push((keys[i], v))
+          None => ()
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
 fn filter_and_project_uses(
   rows : Array[base_codec::Json],
   vault : String,
@@ -2425,8 +2404,6 @@ fn filter_and_project_cross_uses(
 }
 
 /// Narrow storage port for `vault_plain`, `vault_plain_lasts`, and read-only `vault_requests` views.
-/// `VaultPlainStorePort::production` persists to real SQLite; `VaultPlainStorePort::in_memory` runs
-/// in pure DI unit tests without linking SQLite C FFI.
 pub struct VaultPlainStorePort {
   pub list_items : (String, String) -> Result[Array[base_codec::Json], station_api::ApiError]
   pub get_item : (String, String) -> Result[Option[base_codec::Json], station_api::ApiError]
@@ -2471,8 +2448,6 @@ pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::A
 }
 
 /// One-time guarded schema check: startup (`WholeStore::open_primary_after_predecessor_gone`)
-/// runs the DDL once and sets `vault_plain_schema_ready = true`, so request paths never re-run
-/// synchronous `CREATE TABLE`/`CREATE INDEX` scans.
 pub fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   if whole_store.vault_plain_schema_ready {
     return Ok(())
@@ -2581,14 +2556,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       // Fetch all pending rows for `ws` without a pre-filter LIMIT so other users' old pending
-      // requests cannot shadow the viewer's own requests before authorization filtering.
       match st.db.all("SELECT body FROM vault_requests WHERE ws = ?1 AND status = 'pending' ORDER BY id", [base_codec::json_str(ws)]) {
         Ok(rows) => {
           let out : Array[base_codec::Json] = []
           for i in 0..<rows.length() {
             match rows[i].get("body") {
               Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-                base_codec::JsonParseResult::Ok(j) => out.push(j)
+                base_codec::JsonParseResult::Ok(j) => out.push(json_dedup_last_wins(j))
                 _ => ()
               }
               _ => ()
@@ -2605,37 +2579,44 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         Err(e) => return Err(api_unavail(e))
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
-      let mut sql = "SELECT status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') AND json_valid(body)"
-      let qparams : Array[base_codec::Json] = [base_codec::json_str(ws)]
-      let mut p_idx = 2
-      match vault_opt {
-        Some(v) => {
-          sql = sql + " AND json_extract(body, '$.vault') = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(v))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      match owner_opt {
-        Some(o) => {
-          sql = sql + " AND lower(json_extract(body, '$.owner')) = ?" + p_idx.to_string()
-          qparams.push(base_codec::json_str(station_common::ascii_lower(o)))
-          p_idx = p_idx + 1
-        }
-        None => ()
-      }
-      if cross_only {
-        sql = sql + " AND json_type(body, '$.cross') = 'object'"
-      }
-      sql = sql + " ORDER BY id DESC LIMIT 500"
-      match st.db.all(sql, qparams) {
+      match st.db.all(
+        "SELECT status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') ORDER BY id DESC",
+        [base_codec::json_str(ws)],
+      ) {
         Ok(rows) => {
+          let want_owner = match owner_opt {
+            Some(o) => Some(station_common::ascii_lower(o))
+            None => None
+          }
           let out : Array[base_codec::Json] = []
           for i in 0..<rows.length() {
+            if out.length() >= 500 {
+              break
+            }
             let status = sql_row_str(rows[i], "status")
             match rows[i].get("body") {
               Some(base_codec::Json::Str(raw)) => match base_codec::json_parse(raw) {
-                base_codec::JsonParseResult::Ok(j) => out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
+                base_codec::JsonParseResult::Ok(j0) => {
+                  let j = json_dedup_last_wins(j0)
+                  match vault_opt {
+                    Some(v) => if station_common::json_str_field(j, "vault") != Some(v) { continue }
+                    None => ()
+                  }
+                  match want_owner {
+                    Some(wo) => {
+                      let ro = station_common::ascii_lower(station_common::json_str_field(j, "owner").unwrap_or(""))
+                      if ro != wo { continue }
+                    }
+                    None => ()
+                  }
+                  if cross_only {
+                    match base_codec::json_get(j, "cross") {
+                      Some(base_codec::Json::Obj(_)) => ()
+                      _ => continue
+                    }
+                  }
+                  out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
+                }
                 _ => ()
               }
               _ => ()
@@ -2660,7 +2641,6 @@ fn viewer_can_see_vault_req(
   let owner_email = station_common::ascii_lower(viewer.email)
   let vid = station_common::json_str_field(req_j, "vault").unwrap_or("")
   // 1:1 with `station/src/vault/secrets.ts:985-988` (`#decides`):
-  // plain, save, browse, and cross requests are strictly visible ONLY to `owner == viewer.email`.
   let owner_only = vid == "plain" ||
   vid == "" ||
   json_is_truthy(req_j, "save") ||
@@ -2863,7 +2843,6 @@ fn dispatch_vault_requests_and_plain_op(
       let live = match is_req_live(r_json) { Ok(b) => b, Err(e) => return Some(Err(e)) }
       if !live {
         // Bound synchronous expiry work per GET to 64 rows, and re-verify liveness on the
-        // freshly re-read row before expiring so CAS never settles a newly updated version.
         if r_id.length() > 0 && expired_batch < 64 {
           let row_opt = match (vd.get_request)(ws, r_id) {
             Ok(r) => r
@@ -2974,9 +2953,7 @@ fn dispatch_vault_requests_and_plain_op(
   None
 }
 
-// ---------------------------------------------------------------------------
 // 7. Screens / Signins / Logins (honest 501 unless real OS manager hook is wired)
-// ---------------------------------------------------------------------------
 
 fn dispatch_screens_signins_logins_op(
   op : String,
@@ -3056,9 +3033,7 @@ fn dispatch_screens_signins_logins_op(
   None
 }
 
-// ---------------------------------------------------------------------------
 // Unified entry point called from `whole_api_ops.pion`
-// ---------------------------------------------------------------------------
 
 pub fn dispatch_admin_ops(
   op : String,

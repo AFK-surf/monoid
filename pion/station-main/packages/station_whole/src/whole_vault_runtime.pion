@@ -1,13 +1,4 @@
 // Wave 17D-1 R3: Production Vault runtime protocols for `station_whole`:
-// 1. Archive-time runtime vault cleanup (`expire_vault_state_for_archived_session`, 1:1 `secrets.ts:402-418`).
-// 2. Production `card_outbox` consumer (`drain_card_outbox_once`, 1:1 `store.ts #restateCard`:
-//    verifies `author_kind = 'agent' AND author = co.agent AND card IS NOT NULL`, merges latest edit,
-//    appends a new `kind = 'edit', target = n` row, inserts `closed_cards`, completes outbox, emits SSE).
-// 3. Handover envelope 1:1 Node `vault/module.ts:129-130` & `secrets.ts:643-653`
-//    (`{ keeper: { boxes, held }, unsaved }`, wrapped under `"vault"` by `whole_daemon.pion`).
-// 4. Typed internal notice delivery (`deliver_vault_decision_own_notice` -> `ActorWork::InternalPrompt`,
-//    never fabricating a default `"claude"` actor when session lookup fails or session is archived).
-// 5. Real SQLite E2E selftest (`run_vault_daemon_e2e_selftest`) executed by `--smoke-vault-sqlite`.
 
 import "base64"
 import "base_codec"
@@ -19,29 +10,24 @@ import "lock"
 import "nodepath"
 import "sql_db"
 import "station_api"
+import "station_browser"
 import "station_http"
 import "station_rules_bridge"
 import "station_screens"
 import "station_sessions"
 import "station_store"
 import "station_sys"
+import "station_tools"
 import "station_vault"
 import "station_common"
 
-// ---------------------------------------------------------------------------
 // 1. Archive-time runtime vault cleanup (P1-5, 1:1 Node `secrets.ts:402-418`)
-// ---------------------------------------------------------------------------
 
 fn is_missing_table_sql_error(e : sql_db::SqlError) -> Bool {
   e.message.contains("no such table")
 }
 
 /// Atomically revoke persistent Vault state for an archived session inside the caller's
-/// SQLite write transaction (1:1 Node `secrets.ts:393,402-418`):
-/// - `DELETE FROM vault_grants WHERE session = ?1` (prevents plaintext grant resurrection on unarchive/Node switch)
-/// - `DELETE FROM vault_cross_listings WHERE session = ?1`
-/// - Expire all pending `vault_requests` for `session_key` and enqueue `card_outbox` outcomes.
-/// Missing Vault tables on uninitialized DBs are cleanly ignored.
 pub fn revoke_vault_db_for_archived_session_tx(
   txdb : sql_db::Db,
   session_key : String,
@@ -118,7 +104,6 @@ pub fn revoke_vault_db_for_archived_session_tx(
 }
 
 /// Purge in-memory Vault grants, ephemeral boxes, unsaved fields/scopes, and handover metadata
-/// for an archived session after the archive SQLite transaction commits.
 pub fn purge_vault_mem_for_archived_session(
   whole_store : WholeStore,
   session_key : String,
@@ -150,22 +135,13 @@ pub fn purge_vault_mem_for_archived_session(
   }
 }
 
-// ---------------------------------------------------------------------------
 // 2. Production `card_outbox` consumer (1:1 Node `store.ts #restateCard`)
-// ---------------------------------------------------------------------------
 
 fn row_opt_json_val(row : Map[String, base_codec::Json], col : String) -> base_codec::Json {
   row.get(col).unwrap_or(base_codec::json_null())
 }
 
 /// Drain up to 64 queued `card_outbox` heads in SQLite, 1:1 with Node `store.ts:4665-4795`:
-/// - Verifies target entry matches `kind = 'message' AND author_kind = 'agent' AND author = co.agent AND card IS NOT NULL`.
-/// - Missing or foreign entries are discarded by completing the outbox head without modifying `entries`.
-/// - Reads the latest `kind = 'edit' AND target = msg_n` (if any) so prior edits are preserved.
-/// - Atomically completes the outbox head (`complete_card_outcome`), inserts into `closed_cards` when
-///   `co.close` is true, and APPENDS a new `kind = 'edit', target = msg_n, ts = NULL` entry (NEVER
-///   mutating `entries.card` in-place, preserving incremental thread sync!).
-/// - Emits `"thread"` SSE updates (including `closed: msg_n` when closed).
 pub fn drain_card_outbox_once(
   whole_store : WholeStore,
   events_opt : Option[station_api::EventsHub],
@@ -225,9 +201,6 @@ pub fn drain_card_outbox_once(
       let mut latest_card_raw : String = sql_row_str(mr, "card", "{}")
 
       // 2a. Read latest content edit (`text`/`attachments`/`quotes`) targeting `msg_n`.
-      // R5 P1-3 (1:1 Node `schema.ts:625`): when a latest edit row exists, preserve its NULL
-      // semantics (`CASE WHEN e.n IS NULL THEN m.col ELSE e.col END`) — never fall back to the
-      // original message's text/attachments/quotes if an edit explicitly cleared them to NULL!
       let content_edit_row = match txdb.first(
         "SELECT text, attachments, quotes FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
@@ -244,7 +217,6 @@ pub fn drain_card_outbox_once(
         None => ()
       }
       // 2b. Separately read latest NON-NULL card edit (1:1 Node `store.ts:4696`) so a plain-text
-      //     edit (`card IS NULL`) never wipes out an earlier card edit!
       let card_edit_row = match txdb.first(
         "SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 AND card IS NOT NULL ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
@@ -321,7 +293,6 @@ pub fn drain_card_outbox_once(
       ) {
         Ok(_) => {
           // R5 P1-3: Project `attachments` / `quotes` as parsed JSON arrays (or omit when NULL),
-          // matching `/threads/:id/entries` — never emit raw SQLite TEXT as a JSON string.
           let entry_fs : Array[(String, base_codec::Json)] = [
             ("thread", sql_db::int64_to_json(co.thread)),
             ("n", sql_db::int64_to_json(next_n)),
@@ -390,7 +361,6 @@ pub fn drain_card_outbox_once(
           None => ()
         }
         // R5 P1-3: Append-only (`of_key = None`) so consecutive card edits on the same thread
-        // are NEVER coalesced/overwritten in SSE replay.
         let _ = ev.emit(
           "thread",
           base_codec::json_obj(payload_fs),
@@ -405,13 +375,9 @@ pub fn drain_card_outbox_once(
   Ok(applied)
 }
 
-// ---------------------------------------------------------------------------
 // 3. Handover `{ keeper: { boxes, held }, unsaved }` (1:1 Node `secrets.ts:643-667`)
-// ---------------------------------------------------------------------------
 
 /// Export in-memory vault state in exact Node `SecretsCarried` JSON format
-/// (`{ keeper: { boxes: [[id, base64Priv], ...], held: [...] }, unsaved: [[id, fields], ...] }`),
-/// wrapped under `"vault"` by `whole_daemon.pion` (`parts.carry("vault", ...)`).
 pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::Json {
   let boxes_arr : Array[base_codec::Json] = []
   let bkeys = self.vault_boxes.keys()
@@ -445,8 +411,6 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       }
     }
     // R4 P1-1: NEVER export a stripped fallback `{id, session}` without `vault_held_meta`
-    // (which carries `ws`, `vault`, `item`, `runOn`, `sig`, `at`, `timeout`): dropping `runOn`
-    // would cause Node to misinterpret a remote-station grant as local execution!
     let (req_j, grant_j, until_opt) = match self.vault_held_meta.get(g.id) {
       Some((rj, gj, u_opt)) => {
         let eff_until : Option[Int64] = match u_opt {
@@ -470,6 +434,10 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       ),
       ("uses", base_codec::json_int(g.uses)),
     ]
+    match g.env_var {
+      Some(ev) if ev.length() > 0 => held_fs.push(("env", base_codec::json_str(ev)))
+      _ => ()
+    }
     jpush_opt_i64(held_fs, "until", until_opt)
     held_arr.push(base_codec::json_obj(held_fs))
   }
@@ -515,13 +483,6 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
 }
 
 /// Import Node/Pion handover `SecretsCarried` JSON (`{ keeper: { boxes, held }, unsaved }`),
-/// 1:1 with Node `vault/secrets.ts:651-666` & `vault/keeper.ts:337-349`:
-/// - Restores `keeper.boxes` (base64 -> `Bytes`) if not already present.
-/// - Restores `keeper.held` preserving `ws`/`vault`/`item`/`runOn`/`sig`/`until` metadata in
-///   `vault_held_meta`, enforcing `request.ws == grant.ws` when both are present, using effective
-///   expiry `until ?? grant.exp`, and merging `once` grant `uses = max(current.uses, h.uses)` when
-///   `(ws, session, vault, item, scope='once', mode, at, exp)` match.
-/// - Restores `unsaved` `[id, fields, ...]` entries into `vault_unsaved` if not already present.
 pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::Json, now_sec : Int64) -> Unit {
   let keeper_j = match base_codec::json_get(j, "keeper") {
     Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
@@ -625,7 +586,10 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
               mode: dmode,
               grant_scope: gscope,
               hosts: hosts,
-              env_var: station_common::json_str_field(grant_obj, "env"),
+              env_var: match station_common::json_str_field(h, "env") {
+                Some(ev) if ev.length() > 0 => Some(ev)
+                _ => station_common::json_str_field(grant_obj, "env")
+              },
               secret: sec,
               expires_sec: eff_exp,
               idle_sec: idle_sec,
@@ -722,4 +686,136 @@ pub fn deliver_vault_decision_own_notice(
     actor.enqueue_internal_notice(notice)
   }
   hooks_notify_session(hooks, session_key)
+}
+
+fn delete_plain_grant_cas(db : sql_db::Db, ws : String, id : String, raw_body : String) -> Unit {
+  let _ = db.run(
+    "DELETE FROM vault_grants WHERE ws = ?1 AND id = ?2 AND body = ?3",
+    [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(raw_body)],
+  )
+}
+
+fn flush_expired_plain_grants(db : sql_db::Db, batch : Array[(String, String, String)]) -> Unit {
+  if batch.length() == 0 { return }
+  let _ = db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<batch.length() {
+      let (ws, id, body) = batch[i]
+      delete_plain_grant_cas(txdb, ws, id, body)
+    }
+    Ok(())
+  })
+  batch.clear()
+}
+
+fn try_restore_plain_grant_row(
+  whole_store : WholeStore,
+  st : station_store::Store,
+  ws : String,
+  id : String,
+  saved : base_codec::Json,
+  req_obj : base_codec::Json,
+  grant_obj : base_codec::Json,
+  until_opt : Option[Int64],
+  eff_exp : Int64,
+  now_sec : Int64,
+) -> Bool {
+  let sess = station_common::json_str_field(req_obj, "session").unwrap_or("")
+  let item_id = station_common::json_str_field(req_obj, "item").unwrap_or("")
+  let ended = match st.get_session(sess) { Ok(Some(sr)) => sr.archived_at.is_some(), _ => true }
+  if ended || item_id.length() == 0 { return false }
+  let item_row = match st.db.first("SELECT body FROM vault_plain WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), base_codec::json_str(item_id)]) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let item_j = match base_codec::json_parse(sql_row_str(item_row, "body")) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return false
+  }
+  if station_common::json_bool_field(item_j, "deleted") == Some(true) { return false }
+  let dmode = match station_vault::DeliveryMode::parse(station_common::json_str_field(grant_obj, "mode").unwrap_or("")) { Some(m) => m, None => return false }
+  let gscope = match station_vault::GrantScope::parse(station_common::json_str_field(grant_obj, "scope").unwrap_or("")) { Some(s) => s, None => return false }
+  let sec = match vd_parse_vault_secret(item_j) { Some(s) => s, None => return false }
+  let listing_j = base_codec::json_get(item_j, "listing").unwrap_or(base_codec::json_obj([]))
+  let idle_sec : Int64 = match base_codec::json_get(grant_obj, "timeout") {
+    Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => vd_safe_int64(t, "seconds").unwrap_or(0L)
+    _ => 0L
+  }
+  let rec = station_vault::GrantRecord::{
+    id: id, session: sess, mode: dmode, grant_scope: gscope,
+    hosts: vd_str_arr(grant_obj, "hosts").unwrap_or([]),
+    env_var: station_common::json_str_field(listing_j, "env"),
+    secret: sec, expires_sec: eff_exp, idle_sec: idle_sec,
+    uses: vd_safe_int64(saved, "uses").unwrap_or(0L).to_int(), revoked: false,
+  }
+  match whole_store.register_vault_grant(rec, now_sec) {
+    Ok(_) => { whole_store.vault_held_meta.set(id, (req_obj, grant_obj, until_opt)); true }
+    Err(_) => false
+  }
+}
+
+pub fn restore_plain_vault_grants_on_startup(whole_store : WholeStore, st : station_store::Store, now_sec : Int64) -> Unit {
+  let rows = match st.db.all("SELECT ws, id, body FROM vault_grants", []) { Ok(rs) => rs, Err(_) => return }
+  let expired : Array[(String, String, String)] = []
+  for i in 0..<rows.length() {
+    let ws = sql_row_str(rows[i], "ws")
+    let id = sql_row_str(rows[i], "id")
+    let raw_body = sql_row_str(rows[i], "body")
+    if ws.length() == 0 || id.length() == 0 || raw_body.length() == 0 { continue }
+    let parsed = match base_codec::json_parse(raw_body) {
+      base_codec::JsonParseResult::Ok(j) => match (base_codec::json_get(j, "request"), base_codec::json_get(j, "grant")) {
+        (Some(rq), Some(gr)) => match vd_safe_int64(gr, "exp") { Some(e) => Some((j, rq, gr, e)), None => None }
+        _ => None
+      }
+      _ => None
+    }
+    match parsed {
+      None => { flush_expired_plain_grants(st.db, expired); delete_plain_grant_cas(st.db, ws, id, raw_body) }
+      Some((saved, req_obj, grant_obj, grant_exp)) => {
+        let until_opt = vd_safe_int64(saved, "until")
+        let eff_exp = until_opt.unwrap_or(grant_exp)
+        if eff_exp <= now_sec {
+          expired.push((ws, id, raw_body))
+          if expired.length() >= 32 { flush_expired_plain_grants(st.db, expired) }
+        } else {
+          flush_expired_plain_grants(st.db, expired)
+          if !try_restore_plain_grant_row(whole_store, st, ws, id, saved, req_obj, grant_obj, until_opt, eff_exp, now_sec) {
+            delete_plain_grant_cas(st.db, ws, id, raw_body)
+          }
+        }
+      }
+    }
+  }
+  flush_expired_plain_grants(st.db, expired)
+}
+
+pub fn vault_signin_use_for_site(
+  whole_store : WholeStore,
+  agents : WholeAgents,
+  events : station_api::EventsHub,
+  hooks : WholeApiRuntimeHooks,
+  home_ws : String,
+  session : String,
+  site : String,
+  reason : String,
+  now_ms : Int64,
+) -> Option[station_tools::ToolReply] {
+  let st = match whole_store.require_open() { Ok(s) => s, Err(_) => return None }
+  let srow = match st.get_session(session) { Ok(Some(r)) if r.archived_at.is_none() => r, _ => return None }
+  let ws = match srow.ws { Some(w) if w.length() > 0 => w, _ => home_ws }
+  let owner_opt = match srow.created_by { Some(c) if c.trim().length() > 0 => Some(jscase::lower(c.trim())), _ => None }
+  let lock_opt = match hooks.lock_of { Some(f) => f(ws), None => None }
+  let items = vault_mcp_listings(whole_store, st, ws, lock_opt, session, owner_opt)
+  for i in 0..<items.length() {
+    let it = items[i]
+    if station_common::json_str_field(it.listing, "kind") != Some("browser") { continue }
+    let hosts = vd_str_arr(it.listing, "hosts").unwrap_or([])
+    for j in 0..<hosts.length() {
+      if station_browser::same_site_host(site, hosts[j]) {
+        let deps = VaultMcpDeps::{ lock_of: hooks.lock_of, events: Some(events), verify_fn: None, station_id: "", station_name: "", secret_run_exec: None }
+        let use_args = base_codec::json_obj([("item", base_codec::json_str(it.item)), ("mode", base_codec::json_str("browser")), ("reason", base_codec::json_str(reason))])
+        return Some(handle_vault_mcp_tool(whole_store, agents.random_bytes_fn, home_ws, deps, session, "secret_use", use_args, now_ms))
+      }
+    }
+  }
+  None
 }
