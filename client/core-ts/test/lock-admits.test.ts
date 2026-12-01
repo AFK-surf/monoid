@@ -1355,6 +1355,33 @@ test("lock.pair delivers the last account's log to its approver when total multi
     assert.deepEqual(fetched, []);
     assert.equal(received.size, 0);
 
+    // Clearing w6's first admission during lock.pair's pre-begin read also keeps the first-only scope.
+    inner.stations.cameOnline = cameOnline;
+    hooks.lockRefused?.(inner, "w6", A, null, { left: { first: true, apps: false, v: 2, approvers: [approvers[0]!] } });
+    const prevStanding = overPersonal.standing;
+    const prevRefresh = overPersonal.refresh;
+    let clearedBeforeBegin = false;
+    overPersonal.standing = () => "none";
+    overPersonal.refresh = (sub: string) => Effect.sync(() => {
+      if (sub === "s6") {
+        clearedBeforeBegin = true;
+        hooks.lockRefused?.(inner, "w6", A, null, {});
+      }
+      return { no: 1, heardNone: false, keptNone: false };
+    });
+    try {
+      fetched.length = 0;
+      received.clear();
+      const cleared = await w.run(Effect.tryPromise({ try: () => w.r.ask("lock.pair", { workspace: "w6" }), catch: (e) => e as CoreError }));
+      assert.equal(cleared.error, undefined, cleared.error?.message);
+      assert.equal(clearedBeforeBegin, true);
+      assert.deepEqual(fetched, []);
+      assert.equal(received.size, 0);
+    } finally {
+      overPersonal.standing = prevStanding;
+      overPersonal.refresh = prevRefresh;
+    }
+
   } finally {
     dialer.open = prevOpen;
   }
