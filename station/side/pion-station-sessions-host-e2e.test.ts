@@ -719,7 +719,7 @@ rl.on("line", async (line) => {
     const s2Obj = JSON.parse(create2.body);
     const sessionKey1: string = s1Obj.key;
     const sessionKey2: string = s2Obj.key;
-    const threadId1: number = s1Obj.threadId ?? s1Obj.thread;
+    const threadId1: number = s1Obj.thread.id;
 
     const beforeMsgStatus = JSON.parse((await adminCall(adminConn1, "GET", "/status")).body);
     const k1Before = beforeMsgStatus.edge?.sessionsHost?.kickedCounts?.[sessionKey1] ?? 0;
@@ -1579,7 +1579,7 @@ rl.on("line", async (line) => {
       assert.ok(cr.status === 200 || cr.status === 201, `${runtime} create failed: ${cr.body}`);
       const obj = JSON.parse(cr.body);
       const skey: string = obj.key;
-      const tid: number = obj.threadId ?? obj.thread;
+      const tid: number = obj.thread.id;
       if (opts?.overrideLegacyWs || opts?.staleResumeSid || opts?.effort) {
         const dbPatch = new DatabaseSync(join(data, "stillfail.db"));
         if (opts.overrideLegacyWs) {
@@ -1655,7 +1655,8 @@ rl.on("line", async (line) => {
     writeFileSync(agyEmptyCatalogFlag, "1");
     const crNoCat = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 agy-nocat", runtime: "agy", model: "gemini-4-neon" })));
     const noCatObj = JSON.parse(crNoCat.body);
-    await adminCall(admin1, "POST", `/threads/${noCatObj.threadId ?? noCatObj.thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello nocat" })));
+    const noCatTid: number = noCatObj.thread.id;
+    await adminCall(admin1, "POST", `/threads/${noCatTid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello nocat" })));
     await until("AgyNoCatalog error recorded and session task settled", () => {
       const errOut = s1.stderr();
       if (errOut.includes("could not load its model catalog") && errOut.includes("session task failed") && errOut.includes(noCatObj.key)) {
@@ -1663,7 +1664,7 @@ rl.on("line", async (line) => {
       }
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
-        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatObj.threadId ?? noCatObj.thread) as Array<{ text: string }>;
+        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(noCatTid) as Array<{ text: string }>;
         return r.some((x) => x.text.includes("could not load its model catalog") || x.text.includes("connection failed"));
       } finally { db.close(); }
     }, 8_000);
@@ -1685,11 +1686,12 @@ rl.on("line", async (line) => {
     writeFileSync(hermesOldVerFlag, "1");
     const crOldH = await adminCall(admin1, "POST", "/sessions", { "content-type": "application/json" }, Buffer.from(JSON.stringify({ title: "Wave4 hermes-old", runtime: "hermes" })));
     const oldHObj = JSON.parse(crOldH.body);
-    await adminCall(admin1, "POST", `/threads/${oldHObj.threadId ?? oldHObj.thread}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello old hermes" })));
+    const oldHTid: number = oldHObj.thread.id;
+    await adminCall(admin1, "POST", `/threads/${oldHTid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello old hermes" })));
     await until("Hermes < 0.21.7 rejected", () => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
       try {
-        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(oldHObj.threadId ?? oldHObj.thread) as Array<{ text: string }>;
+        const r = db.prepare("SELECT text FROM entries WHERE thread = ? ORDER BY rowid DESC LIMIT 3").all(oldHTid) as Array<{ text: string }>;
         return r.some((x) => x.text.includes("0.21.7"));
       } finally { db.close(); }
     }, 8_000);

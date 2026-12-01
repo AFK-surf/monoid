@@ -121,11 +121,7 @@ pub fn handle_accounts_runtimes_put_with(
       _ => ()
     }
     if next.length() > 0 {
-      let arr : Array[base_codec::Json] = []
-      for i in 0..<next.length() {
-        arr.push(base_codec::json_str(next[i]))
-      }
-      out_fields.push(("disabledRuntimes", base_codec::json_arr(arr)))
+      out_fields.push(("disabledRuntimes", jstr_arr(next)))
     }
     base_codec::json_obj(out_fields)
   }) {
@@ -1964,54 +1960,62 @@ pub fn WholeApi::new(
       }
     }
     if op == "hub.session.create" {
-      let disc_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_models_from_db(st_db.db)
-        Err(_) => Map::new()
-      }
-      let allowed_models : Map[String, Array[String]] = match whole_store.require_open() {
-        Ok(st_db) => read_profile_status_allowed_from_db(st_db.db)
-        Err(_) => Map::new()
+      let (disc_models, allowed_models) = match whole_store.require_open() {
+        Ok(st_db) => (read_profile_status_models_from_db(st_db.db), read_profile_status_allowed_from_db(st_db.db))
+        Err(_) => (Map::new(), Map::new())
       }
       let created = handle_hub_session_create_with(
-        agents,
-        body,
-        req,
-        now_ms,
-        fn(
-          key : String,
-          connect : String,
-          title : Option[String],
-          runtime : String,
-          profile : String,
-          model : Option[String],
-          workspace_dir : String,
-        ) -> Result[(String, Int64), String] {
-          agents.create_session(
-            whole_store,
-            key,
-            connect,
-            title,
-            Some(req.viewer.email),
-            runtime,
-            profile,
-            model,
-            workspace_dir,
-            Some(req.viewer.workspace),
-            now_ms,
-          )
+        agents, body, req, now_ms,
+        fn(k : String, c : String, t : Option[String], rt : String, p : String, m : Option[String], wd : String) -> Result[(String, Int64), String] {
+          agents.create_session(whole_store, k, c, t, Some(req.viewer.email), rt, p, m, wd, Some(req.viewer.workspace), now_ms)
         },
-        discovered_models=disc_models,
-        allowed_models=allowed_models,
+        discovered_models=disc_models, allowed_models=allowed_models,
       )
       match created {
         Ok(j) => {
-          match (station_common::json_str_field(j, "key"), station_common::json_str_field(body, "clientKey")) {
-            (Some(k), Some(ck)) => (runtime_port.readops.record_client_key)(k, ck, now_ms)
+          let skey = station_common::json_str_field(j, "key").unwrap_or("")
+          match station_common::json_str_field(body, "clientKey") {
+            Some(ck) if skey.length() > 0 => (runtime_port.readops.record_client_key)(skey, ck, now_ms)
+            _ => ()
+          }
+          match base_codec::json_get(j, "thread") {
+            Some(base_codec::Json::Num(tid_n, _)) => match (runtime_port.readops.read_thread)(req, tid_n.to_int64().to_string()) {
+              Ok(tv) => return Ok(base_codec::json_obj([("key", base_codec::json_str(skey)), ("thread", tv)]))
+              Err(e) => return Err(e)
+            }
             _ => ()
           }
           return Ok(j)
         }
         Err(e) => return Err(e)
+      }
+    }
+    if op == "hub.thread.create" {
+      match station_common::json_str_field(body, "session") {
+        Some(skey) if skey.length() > 0 => {
+          let st = match whole_store.require_open() {
+            Ok(s) => s
+            Err(e) => return Err(api_unavail(e))
+          }
+          match ensure_conversation_chat_thread(st, skey, req.viewer, station_common::json_str_field(body, "title"), now_ms) {
+            Ok((tid, created)) => {
+              if created {
+                let _ = events.emit(
+                  "thread",
+                  base_codec::json_obj([("thread", base_codec::json_int64(tid))]),
+                  station_api::EventTarget::with(sees_thread=Some(tid.to_int())),
+                  now_ms,
+                  None,
+                )
+                hooks_notify_session(hooks, skey)
+                hooks_notify_overview(hooks, "thread_created")
+              }
+              return (runtime_port.readops.read_thread)(req, tid.to_string())
+            }
+            Err(e) => return Err(e)
+          }
+        }
+        _ => ()
       }
     }
     if op == "accounts.runtimes.put" {

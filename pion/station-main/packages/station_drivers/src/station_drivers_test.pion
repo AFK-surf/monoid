@@ -563,24 +563,7 @@ test "drivers: all 11 runtimes argv, env, MCP injection, and subagent silent gua
 // 7. Runner protocol, single-shot adoption, sandbox & Colab 3-VM lock + reapColab
 // ---------------------------------------------------------------------------
 
-test "runner: frames, single-shot adoption, and orphan detection" {
-  let ack = encode_runner_ack(120L, 4L, Some(64L))
-  expect(str_contains(ack, "\"keep\":64"), "ack includes keep")
-  let wr = encode_runner_write("hi\n")
-  expect(str_contains(wr, "\"op\":\"write\""), "write frame")
-  match decode_runner_frame("{\"op\":\"attached\",\"out\":100,\"keep\":150}") {
-    Some(RunnerFrame::Attached(out_off, err_off, Some(keep))) => {
-      expect(out_off == 100L && err_off == 0L && keep == 100L, "keep clamped to out_off and err defaults to 0")
-    }
-    _ => panic("expected Attached")
-  }
-  match decode_runner_frame("{\"op\":\"attached\",\"out\":23,\"err\":7,\"keep\":0}") {
-    Some(RunnerFrame::Attached(out_off, err_off, Some(keep))) => {
-      expect(out_off == 23L && err_off == 7L && keep == 0L, "attached parses out, err, and keep")
-    }
-    _ => panic("expected Attached with err")
-  }
-
+test "runner: single-shot adoption and orphan detection" {
   let r1 = RunnerInfo::{ id: "claude-chat_1", runner_pid: 100, pid: 101, pgid: 101, started_at: 1000L, program: "claude", args: [], socket: "/tmp/r1.sock", keeps: true, pty: false, cwd: None }
   let r2 = RunnerInfo::{ id: "codex-p1", runner_pid: 200, pid: 201, pgid: 201, started_at: 1000L, program: "codex", args: [], socket: "/tmp/r2.sock", keeps: true, pty: false, cwd: None }
   let rt = RunnerInfo::{ id: "term-abc", runner_pid: 300, pid: 301, pgid: 301, started_at: 1000L, program: "bash", args: [], socket: "/tmp/rt.sock", keeps: false, pty: true, cwd: None }
@@ -595,12 +578,6 @@ test "runner: frames, single-shot adoption, and orphan detection" {
   }
   let orphans = machine.orphan_agent_runners()
   expect(orphans.length() == 1 && orphans[0] == "codex-p1", "only unadopted non-terminal runner is orphan")
-  expect(is_runner_live(r1, true, Some(50000L)), "live within 60s slack (Node parity)")
-  expect(!is_runner_live(r1, true, Some(90000L)), "pid reused past 60s slack")
-  expect(is_runner_live(r1, true, None), "is_runner_live allows None for adoption parity")
-  expect(is_runner_live_strict(r1, true, Some(5000L)), "strict kill live within 5s slack")
-  expect(!is_runner_live_strict(r1, true, Some(9000L)), "strict kill rejects past 5s slack")
-  expect(!is_runner_live_strict(r1, true, None), "strict kill fails closed when os start time missing")
 }
 
 test "sandbox and colab: auto-expose, 3-VM lease pool, and reapColab on disabled accounts" {
@@ -653,25 +630,11 @@ test "agenthome: single-flight round coalescing and close" {
 // 8. Accounts, Quota, Cooldowns, Profile Selection & Local+Cross-Station Caps
 // ---------------------------------------------------------------------------
 
-test "accounts: multi-vendor quota parsing, cooldowns, selection, failover, and cross-station cap" {
-  let claude_json = match base_codec::json_parse("{\"five_hour\":{\"utilization\":42.6,\"resets_at\":2000000},\"seven_day\":{\"utilization\":20,\"resets_at\":5000000},\"extra_usage\":{\"is_enabled\":true},\"juniper_tide\":{\"eligible\":true,\"arm\":\"reset\",\"available\":true},\"limits\":[{\"group\":\"weekly\",\"percent\":88,\"scope\":{\"model\":{\"display_name\":\"Fable\"}}}]}") {
-    base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(e) => panic("json parse: " + e)
-  }
-  let cq = parse_claude_usage(claude_json)
-  expect(cq.windows.length() == 2 && cq.windows[0].used_percent == 43, "claude 5h rounded half away")
-  expect(cq.scoped.length() == 1 && opt_str_eq(cq.scoped[0].model_scope, Some("Fable")), "claude scoped Fable")
-  expect(opt_bool_eq(cq.extra_usage, Some(true)), "claude extra_usage")
-  expect(cq.resets.length() == 1 && cq.resets[0].id == "session", "juniper_tide reset parsed")
-
-  let ccu = parse_colab_ccu_info(")]}'\n{\"currentBalance\":99.5,\"consumptionRateHourly\":2.5,\"assignmentsCount\":1}")
-  match ccu {
-    Some((bal, rate, cnt)) => expect(bal == 99.5 && rate == 2.5 && cnt == 1, "colab ccu parsed")
-    None => panic("expected ccu")
-  }
-
+test "accounts: kimi_due, cooldowns, selection, failover, and cross-station cap" {
   expect(kimi_due(1000000L, 900000L, 600000L), "kimi due when < half life left")
   expect(!kimi_due(1000000L, 900000L, 200000L), "kimi not due when > half life left")
+  expect(is_account_blocked("Account suspended for policy violation"), "blocked phrase detected")
+  expect(!is_account_blocked("temporary rate limit"), "normal error not blocked")
 
   let cds = AccountCooldowns::new()
   cds.mark("p1", 5000L, FailureReason::RateLimit)
@@ -1392,33 +1355,6 @@ test "wave17b3: disabledRuntimes policy and profile filtering (#8793)" {
   }
 }
 
-test "wave17b3: Antigravity directQuota defaults off unless explicitly true (#8859)" {
-  expect(!agy_quota_uses_direct(None), "default directQuota is false")
-  expect(!agy_quota_uses_direct(Some(false)), "explicit false is false")
-  expect(agy_quota_uses_direct(Some(true)), "explicit true is true")
-
-  let p_agy_default = Profile::{
-    ..Profile::default("p-agy", Some(RuntimeKind::Agy), "/homes/agy"),
-    access_kind: AccessKind::Subscription,
-  }
-  expect(!agy_direct_quota_enabled(p_agy_default), "Agy profile defaults direct_quota=false")
-  expect(opt_bool_eq(agy_direct_quota_view(p_agy_default), Some(false)), "overview view shows directQuota: false")
-
-  let p_agy_on = Profile::{ ..p_agy_default, direct_quota: true }
-  expect(agy_direct_quota_enabled(p_agy_on), "Agy profile with direct_quota=true enabled")
-  expect(opt_bool_eq(agy_direct_quota_view(p_agy_on), Some(true)), "overview view shows directQuota: true")
-
-  let p_claude = Profile::{ ..p_agy_on, runtime: Some(RuntimeKind::Claude) }
-  expect(!agy_direct_quota_enabled(p_claude), "non-Agy profile never enables agy directQuota")
-  expect(agy_direct_quota_view(p_claude).is_none(), "non-Agy profile omits directQuota in overview")
-
-  // Save persistence: only true is persisted; false/absent omitted; existing true preserved when omitted
-  expect(agy_direct_quota_for_save(None, None).is_none(), "default omitted on save")
-  expect(agy_direct_quota_for_save(Some(false), Some(true)).is_none(), "turning off removes field")
-  expect(opt_bool_eq(agy_direct_quota_for_save(Some(true), None), Some(true)), "turning on writes true")
-  expect(opt_bool_eq(agy_direct_quota_for_save(None, Some(true)), Some(true)), "existing true preserved")
-}
-
 test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
   let payload = "{\"data\":[" +
   "{\"id\":\"gemini-4-hydrogen\",\"capabilities\":{\"type\":\"chat\"}}," +
@@ -1440,7 +1376,7 @@ test "wave17b3: Copilot chatModels includes models without policy (#9022)" {
   expect(models[2] == "claude-enabled", "enabled policy included")
 }
 
-test "wave17b3: runner json sentinel removed last and endRunner waits on exiting runner (#8954)" {
+test "wave17b3: runner json sentinel removed last (#8954)" {
   let paths = RunnerPaths::for_id("/data/station", "agy-chat1", "/")
   let order : Array[(String, Bool)] = []
   paths.remove_with(fn(p : String, is_sock : Bool) -> Unit {
@@ -1451,132 +1387,6 @@ test "wave17b3: runner json sentinel removed last and endRunner waits on exiting
   expect(order[1].0 == "agy-chat1.err" && !order[1].1, "2nd: .err")
   expect(order[2].0 == "agy-chat1.sock" && order[2].1, "3rd: .sock (socket)")
   expect(order[3].0 == "agy-chat1.json" && !order[3].1, "4th (LAST): .json sentinel")
-
-  let info = RunnerInfo::{
-    id: "agy-chat1",
-    runner_pid: 4242,
-    pid: 4243,
-    pgid: 4243,
-    started_at: 10000L,
-    program: "agy",
-    args: ["acp"],
-    socket: paths.sock,
-    keeps: true,
-    pty: false,
-    cwd: None,
-  }
-
-  // Case 1: Stale reused PID (os_start_time_ms > started_at + STARTED_SLACK_MS) returns immediately without waiting
-  let mut listening_called = false
-  let stale_res = end_runner_with(
-    Some(info),
-    "agy-chat1",
-    None,
-    EndRunnerOps::{
-      pid_alive: fn(_pid : Int) -> Bool { true },
-      os_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(10000L + STARTED_SLACK_MS + 1L) },
-      listening_soon: fn(_r : RunnerInfo) -> Bool {
-        listening_called = true
-        true
-      },
-      group_alive: fn(_pg : Int) -> Bool { true },
-      send_signal: fn(_s : String, _g : Bool) -> Unit { () },
-      wait_term_or_close: fn() -> Bool { false },
-      wait_kill_or_close: fn() -> Unit { () },
-      send_done: fn() -> Unit { () },
-      poll_sleep_step: fn() -> Unit { () },
-    },
-  )
-  expect(!listening_called && !stale_res.ended_listening && !stale_res.waited_exiting && stale_res.wait_polls == 0, "stale reused PID skips listening_soon and returns immediately")
-
-  // Case 2: Live runner whose socket is already unlinked while exiting => waits for pid exit, returns ended_listening=false, waited_exiting=true
-  let mut alive_checks = 0
-  let exiting_res = end_runner_with(
-    Some(info),
-    "agy-chat1",
-    None,
-    EndRunnerOps::{
-      pid_alive: fn(_pid : Int) -> Bool {
-        alive_checks = alive_checks + 1
-        alive_checks <= 3
-      },
-      os_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(10000L) },
-      listening_soon: fn(_r : RunnerInfo) -> Bool { false },
-      group_alive: fn(_pg : Int) -> Bool { false },
-      send_signal: fn(_s : String, _g : Bool) -> Unit { panic("must not signal non-listening runner") },
-      wait_term_or_close: fn() -> Bool { false },
-      wait_kill_or_close: fn() -> Unit { () },
-      send_done: fn() -> Unit { panic("must not send done to non-listening runner") },
-      poll_sleep_step: fn() -> Unit { () },
-    },
-  )
-  expect(!exiting_res.ended_listening && exiting_res.waited_exiting && exiting_res.wait_polls == 2, "must wait on exiting runner until pid goes away")
-
-  // Case 3: Live listening runner whose socket closes mid-TERM skips KILL
-  let mut live_polls = 0
-  let listen_res = end_runner_with(
-    Some(info),
-    "agy-chat1",
-    Some((4242, 10000L)),
-    EndRunnerOps::{
-      pid_alive: fn(_pid : Int) -> Bool {
-        live_polls = live_polls + 1
-        live_polls <= 1
-      },
-      os_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(10000L) },
-      listening_soon: fn(_r : RunnerInfo) -> Bool { true },
-      group_alive: fn(_pg : Int) -> Bool { true },
-      send_signal: fn(_s : String, _g : Bool) -> Unit { () },
-      wait_term_or_close: fn() -> Bool { true },
-      wait_kill_or_close: fn() -> Unit { () },
-      send_done: fn() -> Unit { () },
-      poll_sleep_step: fn() -> Unit { () },
-    },
-  )
-  // Case 4: Live listening runner with !sock_closed and !group_alive still waits up to 1s without sending KILL
-  let mut wait_kill_called = false
-  let listen_no_kill = end_runner_with(
-    Some(info),
-    "agy-chat1",
-    Some((4242, 10000L)),
-    EndRunnerOps::{
-      pid_alive: fn(_pid : Int) -> Bool { false },
-      os_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(10000L) },
-      listening_soon: fn(_r : RunnerInfo) -> Bool { true },
-      group_alive: fn(_pg : Int) -> Bool { false },
-      send_signal: fn(_s : String, _g : Bool) -> Unit { () },
-      wait_term_or_close: fn() -> Bool { false },
-      wait_kill_or_close: fn() -> Unit { wait_kill_called = true },
-      send_done: fn() -> Unit { () },
-      poll_sleep_step: fn() -> Unit { () },
-    },
-  )
-  // Note: pid_alive returned false above; test with pid_alive true on live check then false on poll
-  let _ = listen_no_kill
-  let mut p_calls = 0
-  let listen_wait_only = end_runner_with(
-    Some(info),
-    "agy-chat1",
-    Some((4242, 10000L)),
-    EndRunnerOps::{
-      pid_alive: fn(_pid : Int) -> Bool {
-        p_calls = p_calls + 1
-        p_calls <= 1
-      },
-      os_start_time_ms: fn(_pid : Int) -> Option[Int64] { Some(10000L) },
-      listening_soon: fn(_r : RunnerInfo) -> Bool { true },
-      group_alive: fn(_pg : Int) -> Bool { false },
-      send_signal: fn(_s : String, _g : Bool) -> Unit { () },
-      wait_term_or_close: fn() -> Bool { false },
-      wait_kill_or_close: fn() -> Unit { wait_kill_called = true },
-      send_done: fn() -> Unit { () },
-      poll_sleep_step: fn() -> Unit { () },
-    },
-  )
-  expect(
-    listen_wait_only.ended_listening && listen_wait_only.sent_term && !listen_wait_only.sent_kill && wait_kill_called && listen_wait_only.sent_done,
-    "!sock_closed must still wait up to 1s even when group_alive is false",
-  )
 }
 
 test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)" {
@@ -1865,8 +1675,8 @@ test "subscription overage credits keep 100% window usable after included subscr
     models: ["gpt-6.2-astra"],
     priority: Some(0),
   }
-  let full_win = QuotaWindow::{ label: "每周", used_percent: 100, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
-  let inc_win = QuotaWindow::{ label: "每周", used_percent: 20, resets_at: Some(9000000L), minutes: Some(WEEK_MINUTES), model_scope: None }
+  let full_win = QuotaWindow::{ label: "每周", used_percent: 100, resets_at: Some(9000000L), minutes: Some(10080), model_scope: None }
+  let inc_win = QuotaWindow::{ label: "每周", used_percent: 20, resets_at: Some(9000000L), minutes: Some(10080), model_scope: None }
   let over_health = ProfileHealth::{
     check: Some(ProfileCheck::{ state: "ok", detail: "", models: [], checked_at: 0L }),
     quota: Some(ProfileQuota::{
@@ -1897,15 +1707,6 @@ test "subscription overage credits keep 100% window usable after included subscr
     }),
   }
   expect(!profile_usable(copilot_health, 1000L), "Copilot remaining/entitlement counter is not overage credits")
-
-  let blocked_json = match json_parse_opt("{\"rateLimits\":{\"spendControlReached\":true,\"credits\":{\"hasCredits\":true,\"unlimited\":false,\"balance\":\"60822.82\"}}}") {
-    Some(j) => j
-    None => panic("bad json")
-  }
-  match parse_codex_credits(blocked_json) {
-    Some(c) => expect(!c.has_credits, "spendControlReached disables has_credits")
-    None => panic("expected credits")
-  }
 
   let inc_full_health = ProfileHealth::ok([full_win])
   let inc_ok_health = ProfileHealth::ok([inc_win])

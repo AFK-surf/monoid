@@ -651,16 +651,6 @@ pub fn is_slack_write(method : String) -> Bool {
   false
 }
 
-pub fn speaks_in_slack(method : String) -> Bool {
-  let list = slack_spoken()
-  for i in 0..<list.length() {
-    if str_starts_with(method, list[i]) {
-      return true
-    }
-  }
-  false
-}
-
 pub fn station_tool(name : String) -> Bool {
   let servers = tool_servers()
   for i in 0..<servers.length() {
@@ -670,26 +660,6 @@ pub fn station_tool(name : String) -> Bool {
     }
   }
   false
-}
-
-pub fn unreachable_error(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  let needles = [
-    "econnrefused",
-    "econnreset",
-    "unable to connect",
-    "is not connected",
-    "fetch failed",
-    "socket hang up",
-    "connection refused",
-    "failed to connect to mcp server",
-  ]
-  any_contains(lower, needles)
-}
-
-pub fn account_restricted(text : String) -> Bool {
-  let lower = ascii_lower(text)
-  any_contains(lower, ["can't receive replies", "cannot receive replies", "verification portal"])
 }
 
 pub fn failure_rest(text : String) -> FailureReason {
