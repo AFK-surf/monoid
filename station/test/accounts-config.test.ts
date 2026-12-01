@@ -7,7 +7,7 @@ import { needsKey, runtimesOf } from "../src/accounts/profiles.ts";
 import { accessEnv, billedPerUse, codexOverrides, dshRoute, OPENCODE, piRoute, profileEnv, profileRuntimes, vertexAccount, vertexKeyFile } from "../src/agents/profiles.ts";
 import { groupOf } from "../src/agents/providers.ts";
 import type { Profile } from "../src/agents/runtime.ts";
-import { hubConfig, runs, spelling } from "../src/sessions/config.ts";
+import { hubConfig, refusesModel, runs, spelling } from "../src/sessions/config.ts";
 import { fingerprint, resolvedModel } from "../src/sessions/decision.ts";
 import { fitsModel, pickProfile, serves } from "../src/sessions/pool.ts";
 import { pickHaikuModel } from "../src/sessions/selection-intent.ts";
@@ -346,7 +346,7 @@ test("disabledModels gate blocks all-disabled default, unstrict fallback, Fusion
   assert.equal(fitsModel([on, unchecked], on, "claude-sonnet-5"), false);
   assert.equal(fitsModel([on, unchecked], unchecked, "claude-sonnet-5"), true);
 
-  // Devin Fusion and agy variants: disabling a specific Fusion pair or agy effort tier refuses it even when lead/sibling stays enabled.
+  // Devin Fusion and agy variants through hubConfig without hand-listing the disabled entry in `models` or `check.models`.
   const devin = hubConfig(
     {
       profiles: [{
@@ -354,7 +354,6 @@ test("disabledModels gate blocks all-disabled default, unstrict fallback, Fusion
         runtime: "devin",
         home: "homes/dv",
         access: { kind: "subscription" },
-        models: ["fusion-gpt-6-sol-sidekick-swe-2-medium"],
         disabledModels: ["fusion-gpt-6-sol-sidekick-swe-2-medium"],
       }],
     },
@@ -362,6 +361,7 @@ test("disabledModels gate blocks all-disabled default, unstrict fallback, Fusion
     () => ["gpt-6-sol"],
     () => ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium"],
   ).profiles[0]!;
+  assert.deepEqual(devin.disabledModels, ["fusion-gpt-6-sol-sidekick-swe-2-medium"]);
   assert.equal(runs(devin, "gpt-6-sol"), true);
   assert.equal(spelling(devin, "fusion-gpt-6-sol-sidekick-swe-2-medium"), null);
   assert.equal(runs(devin, "fusion-gpt-6-sol-max-sidekick-swe-2-medium"), false);
@@ -377,11 +377,37 @@ test("disabledModels gate blocks all-disabled default, unstrict fallback, Fusion
       }],
     },
     "/data",
-    () => ["gemini-4-pro-low", "gemini-4-pro-high"],
+    () => ["gemini-4-pro-low"],
   ).profiles[0]!;
+  assert.deepEqual(agy.disabledModels, ["gemini-4-pro-high"]);
   assert.equal(runs(agy, "gemini-4-pro-low"), true);
   assert.equal(spelling(agy, "gemini-4-pro-high"), null);
   assert.equal(runs(agy, "gemini-4-pro-high"), false);
+
+  // Shared Node/Pion modelDisabled parity table: context suffixes, modelKey spellings, Devin Fusion, and agy tiers.
+  const parityCases: Array<{ rt: "claude" | "agy" | "devin"; disabled: string[]; query: string; blocked: boolean }> = [
+    { rt: "claude", disabled: ["claude-opus-5-5"], query: "claude-opus-5-5", blocked: true },
+    { rt: "claude", disabled: ["claude-opus-5-5"], query: "claude-opus-5-5[1m]", blocked: true },
+    { rt: "claude", disabled: ["claude-opus-5-5[1m]"], query: "claude-opus-5-5[1m]", blocked: true },
+    { rt: "claude", disabled: ["claude-opus-5-5[1m]"], query: "claude-opus-5-5", blocked: false },
+    { rt: "claude", disabled: ["claude-sonnet-4-5"], query: "us.anthropic.claude-sonnet-4-5-20250929-v1:0", blocked: true },
+    { rt: "claude", disabled: ["claude-sonnet-4.5@20250929"], query: "claude-sonnet-4-5", blocked: true },
+    { rt: "claude", disabled: ["claude-sonnet-4-5"], query: "claude-sonnet-4.5@20250929[1m]", blocked: true },
+    { rt: "agy", disabled: ["gemini-4-pro-high"], query: "gemini-4-pro-high", blocked: true },
+    { rt: "agy", disabled: ["gemini-4-pro-high"], query: "gemini-4-pro-low", blocked: false },
+    { rt: "agy", disabled: ["gemini-4-pro"], query: "gemini-4-pro-high", blocked: true },
+    { rt: "devin", disabled: ["fusion-gpt-6-sol-sidekick-swe-2-medium"], query: "fusion-gpt-6-sol-sidekick-swe-2-medium", blocked: true },
+    { rt: "devin", disabled: ["fusion-gpt-6-sol-sidekick-swe-2-medium"], query: "fusion-gpt-6-sol-high-sidekick-swe-2-medium", blocked: true },
+    { rt: "devin", disabled: ["fusion-gpt-6-sol-sidekick-swe-2-medium"], query: "gpt-6-sol", blocked: false },
+  ];
+  for (const tc of parityCases) {
+    const p = hubConfig(
+      { profiles: [{ id: "t", runtime: tc.rt, home: "homes/t", disabledModels: tc.disabled }] },
+      "/data",
+      () => null,
+    ).profiles[0]!;
+    assert.equal(refusesModel(p, tc.query), tc.blocked, `parity ${tc.rt} disabled=${tc.disabled.join(",")} query=${tc.query}`);
+  }
 
   // Decision fingerprint and resolvedModel refuse a disabled model immediately.
   const decBefore = hubConfig(

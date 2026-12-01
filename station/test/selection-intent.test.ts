@@ -270,6 +270,22 @@ test("connects, running sessions, pinned sessions, and selection-intent refuse d
       inferSelectionIntent(r.hub, intentThread.id, [r.session(intentKey)], { selection: "禁用模型" }),
       (e: unknown) => e instanceof IntentError && e.problem === "unsupported",
     );
+
+    // With no disabledModels and row.model=null, fallback runtime keeps model undefined (CLI default).
+    const codex = new FakeDriver();
+    r.hub.drivers.set("codex", codex);
+    r.edit((raw) => {
+      raw.profiles = [{ id: "cx", runtime: "codex", home: "homes/cx", models: ["gpt-6-astra"] }];
+    });
+    const [cxKey, cxThread] = await newSession(r.hub, { runtime: "codex", profile: "cx", createdBy: "a@x" });
+    r.store.insertMessage(newMessage(cxThread.id, "2.1", "person", "a@x", "默认模型回归测试"));
+    const pendingCx = inferSelectionIntent(r.hub, cxThread.id, [r.session(cxKey)], { selection: "回归测试" });
+    await settle();
+    const helperCx = codex.last();
+    assert.equal(helperCx.options.model, undefined);
+    helperCx.says('{"intent":"测试","reply":"ok"}');
+    helperCx.complete();
+    await pendingCx;
   } finally {
     await r.close();
   }

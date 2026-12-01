@@ -37,7 +37,7 @@ import type { ConfigFile } from "../ops/config.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
-import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel } from "../sessions/decision.ts";
+import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
 import { type ProfileHealth, serves, usable } from "../sessions/pool.ts";
 import type { Store } from "../store/store.ts";
 import { hashPaceV2, paceView, paceViewV2, sameQuotaHours, sameSpeedQuarters, sameSpendHours, type PaceProfileV2, type PaceResponseV2, type PaceView, type PaceViewV2 } from "./pace.ts";
@@ -1664,10 +1664,12 @@ export class Accounts {
   /// now lists other models among those a discovery tries (`sameModelList`). Each probe is a billed completion on the profile's own key (up to 8
   /// models), and checks run on every start, catalog change and recheck: probing on each billed an idle key every day
   /// (beta updates restart a station some 50 times a day).
-  /// Whether profile `id` currently has a decision capability that needs re-probing when `disabledModels` changes.
+  /// Whether profile `id` has (or can have) a decision capability that needs re-probing when `disabledModels` changes.
   hasDecisionCapability(id: string): boolean {
     const state = this.checks.get(id)?.decision?.state;
-    return state !== undefined && state !== "unsupported";
+    if (state !== undefined && state !== "unsupported") return true;
+    const p = this.profiles().find((x) => x.id === id);
+    return p !== undefined && supportsDecision(p);
   }
 
   private async decisionOf(profile: Profile, check: ProfileCheck, rediscover: boolean): Promise<Capability> {

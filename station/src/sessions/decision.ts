@@ -330,6 +330,9 @@ function connection(profile: Profile): Connection | undefined {
   return { base, key, provider: "chat_logprobs", sessionHeader: false };
 }
 
+/// Whether `profile` has a decision-capable connection (even if currently unsupported because all decision models were disabled).
+export const supportsDecision = (profile: Profile): boolean => connection(profile) !== undefined;
+
 /// What a capability was found for: the profile as it reaches its models. A change (its key, address, models…) makes
 /// the capability stale. Stays station-side; never holds a credential in the clear.
 export function fingerprint(profile: Profile): string {

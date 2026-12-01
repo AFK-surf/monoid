@@ -54,6 +54,8 @@ priv struct SettingsFixture {
   mut new_login : Bool
   /// The station takes a Claude token pasted for a sign-in (overview `claudeTokenSignIn`; settings-claude-token).
   mut claude_token : Bool
+  /// Whether the station advertises `profileDisabledModels` (false on settings-profile-old-models for older-station UI).
+  mut profile_disabled_models : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -257,6 +259,7 @@ let fx : SettingsFixture = {
   login_station: false,
   new_login: false,
   claude_token: false,
+  profile_disabled_models: true,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -703,6 +706,7 @@ fn fixture_reset() -> Unit {
   fx.login_station = false
   fx.new_login = false
   fx.claude_token = false
+  fx.profile_disabled_models = true
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -1301,6 +1305,10 @@ pub fn fixture_page(mode : String) -> String {
       fx.copy_shown = true
       up("", "settings/profile/ws1/st1/bx", 0)
     }
+    "settings-profile-old-models" => {
+      fx.profile_disabled_models = false
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1632,7 +1640,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
@@ -3349,7 +3357,7 @@ fn fx_station(address : String) -> Json {
           ("features", fx_station_features()),
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
-          ("profileDisabledModels", Json::boolean(true)),
+          ..if fx.profile_disabled_models { [("profileDisabledModels", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (

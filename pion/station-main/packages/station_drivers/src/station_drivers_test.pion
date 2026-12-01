@@ -2147,3 +2147,26 @@ test "pick_profile prefers reachable host over host_unreachable and falls back w
     Err(e) => expect(false, "unexpected error: " + e)
   }
 }
+
+test "profile_model_disabled_for parity table matches Node modelDisabled" {
+  let cases : Array[(String, RuntimeKind, Array[String], String, Bool)] = [
+    ("claude", RuntimeKind::Claude, ["claude-opus-5-5"], "claude-opus-5-5", true),
+    ("claude", RuntimeKind::Claude, ["claude-opus-5-5"], "claude-opus-5-5[1m]", true),
+    ("claude", RuntimeKind::Claude, ["claude-opus-5-5[1m]"], "claude-opus-5-5[1m]", true),
+    ("claude", RuntimeKind::Claude, ["claude-opus-5-5[1m]"], "claude-opus-5-5", false),
+    ("claude", RuntimeKind::Claude, ["claude-sonnet-4-5"], "us.anthropic.claude-sonnet-4-5-20250929-v1:0", true),
+    ("claude", RuntimeKind::Claude, ["claude-sonnet-4.5@20250929"], "claude-sonnet-4-5", true),
+    ("claude", RuntimeKind::Claude, ["claude-sonnet-4-5"], "claude-sonnet-4.5@20250929[1m]", true),
+    ("agy", RuntimeKind::Agy, ["gemini-4-pro-high"], "gemini-4-pro-high", true),
+    ("agy", RuntimeKind::Agy, ["gemini-4-pro-high"], "gemini-4-pro-low", false),
+    ("agy", RuntimeKind::Agy, ["gemini-4-pro"], "gemini-4-pro-high", true),
+    ("devin", RuntimeKind::Devin, ["fusion-gpt-6-sol-sidekick-swe-2-medium"], "fusion-gpt-6-sol-sidekick-swe-2-medium", true),
+    ("devin", RuntimeKind::Devin, ["fusion-gpt-6-sol-sidekick-swe-2-medium"], "fusion-gpt-6-sol-high-sidekick-swe-2-medium", true),
+    ("devin", RuntimeKind::Devin, ["fusion-gpt-6-sol-sidekick-swe-2-medium"], "gpt-6-sol", false),
+  ]
+  for i in 0..<cases.length() {
+    let (rt, rk, dis, q, blocked) = cases[i]
+    let p = Profile::{ ..Profile::default("p", Some(rk), "/tmp/p"), disabled_models: dis }
+    expect(profile_model_disabled_for(p, rt, q) == blocked, "parity case " + i.to_string() + ": " + q)
+  }
+}

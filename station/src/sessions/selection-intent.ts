@@ -116,7 +116,7 @@ function allowedFallbackModel(profile: RunOn, rowModel: string | null, checkedMo
     const pool = modelPool(profile, checkedModels);
     return pool[0] ?? null;
   }
-  return profile.model ?? profile.models[0];
+  return (profile.disabledModels?.length ?? 0) > 0 ? (profile.model ?? profile.models[0]) : undefined;
 }
 
 type PreferTier = "claude-haiku" | "codex-luna" | "agy-hydrogen" | "api-small" | "fallback";

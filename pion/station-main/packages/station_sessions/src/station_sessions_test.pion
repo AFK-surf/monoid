@@ -571,6 +571,25 @@ test "resolve_profile_models: disabledModels filters models per profile and clea
     None => expect(false, "expected Some")
   }
   expect(clean_model_json_list([base_codec::json_int(1)]) is None, "non-string rejected")
+  // Devin Fusion in allowed (not in check.models/listed) and agy variant not in listed are kept in disabled_models.
+  let dv = resolve_profile_models(
+    true,
+    tier_check("{\"runtime\":\"devin\",\"disabledModels\":[\"fusion-gpt-6-sol-sidekick-swe-2-medium\"]}"),
+    None,
+    ["gpt-6-sol"],
+    ["gpt-6-sol", "fusion-gpt-6-sol-sidekick-swe-2-medium"],
+  )
+  expect(tier_join(dv.disabled_models) == tier_join(["fusion-gpt-6-sol-sidekick-swe-2-medium"]), "devin fusion disabledModel kept via allowed")
+  expect(tier_join(dv.models) == tier_join(["gpt-6-sol"]), "devin lead stays enabled")
+  let ag = resolve_profile_models(
+    true,
+    tier_check("{\"runtime\":\"agy\",\"disabledModels\":[\"gemini-4-pro-high\"]}"),
+    None,
+    ["gemini-4-pro-low"],
+    ["gemini-4-pro-low"],
+  )
+  expect(tier_join(ag.disabled_models) == tier_join(["gemini-4-pro-high"]), "agy effort tier variant kept when sibling listed")
+  expect(tier_join(ag.models) == tier_join(["gemini-4-pro-low"]), "agy sibling stays enabled")
 }
 
 test "shared_repo_config_pairs disables auto maintenance and repack reachability bitmaps" {

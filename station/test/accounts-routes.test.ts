@@ -2761,10 +2761,11 @@ test("PUT /profiles/:id disabledModels re-probes decision capability when a prof
   };
   const discover = async (p: any) => {
     discoveries += 1;
-    const enabled = (p.models as string[]).filter((m) => !(p.disabledModels ?? []).includes(m));
+    const base = p.models.length > 0 ? (p.models as string[]) : ["deepseek-v4-flash", "deepseek-v4"];
+    const enabled = base.filter((m) => !(p.disabledModels ?? []).includes(m));
     const { fingerprint } = await import("../src/sessions/decision.ts");
     return {
-      state: enabled.length > 0 ? "ready" : "unavailable",
+      state: enabled.length > 0 ? "ready" : "unsupported",
       detail: "ok",
       reason: enabled.length > 0 ? "found" : "none_verified",
       model: enabled[0] ?? null,
@@ -2778,13 +2779,31 @@ test("PUT /profiles/:id disabledModels re-probes decision capability when a prof
     await t.accounts.check("ds");
     assert.equal(checks, 1);
     assert.equal(discoveries, 1);
-    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id), ["deepseek-v4-flash", "deepseek-v4"]);
+    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id).sort(), ["deepseek-v4", "deepseek-v4-flash"]);
 
+    // Disabling one model re-probes decision capability.
     const [status] = await t.call("PUT", "/profiles/ds", { disabledModels: ["deepseek-v4-flash"] });
     assert.equal(status, 200);
-    await until(() => discoveries === 2, "decision capability re-probed after disabling model");
+    await until(
+      () => discoveries === 2 && t.accounts.decisionModels().map((m) => m.id).join(",") === "deepseek-v4",
+      "decision capability re-probed after disabling model",
+    );
     assert.equal(checks, 2);
-    assert.deepEqual(t.accounts.decisionModels().map((m) => m.id), ["deepseek-v4"]);
+
+    // Disabling all models transitions decision state to unsupported, and re-enabling still re-probes.
+    const [sAll] = await t.call("PUT", "/profiles/ds", { disabledModels: ["deepseek-v4-flash", "deepseek-v4"] });
+    assert.equal(sAll, 200);
+    await until(
+      () => discoveries === 3 && t.accounts.decisionModels().length === 0,
+      "decision capability re-probed after disabling all models",
+    );
+
+    const [sRe] = await t.call("PUT", "/profiles/ds", { disabledModels: [] });
+    assert.equal(sRe, 200);
+    await until(
+      () => discoveries === 4 && t.accounts.decisionModels().map((m) => m.id).sort().join(",") === "deepseek-v4,deepseek-v4-flash",
+      "decision capability re-probed after re-enabling models",
+    );
   } finally {
     await t.close();
   }
