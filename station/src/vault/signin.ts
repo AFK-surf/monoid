@@ -17,7 +17,7 @@ import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 import type { Driven, FormAsks, FormField, FormValues } from "../browser/signin-form.ts";
 import type { LoginRule } from "../browser/login-match.ts";
-import { isPublicSuffix, sameSiteHost } from "../browser/psl.ts";
+import { isPublicSuffix, isSecureAutofillUrl, sameSiteHost } from "../browser/psl.ts";
 import type { Request } from "./crypto.ts";
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { SigninSaveBuilder } from "./signin-save-builder.ts";
@@ -132,10 +132,9 @@ const hostOf = (url: string): string => {
   }
 };
 const tabOriginOf = (url: string): string => {
+  if (!isSecureAutofillUrl(url)) return "";
   try {
-    const u = new URL(url);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return "";
-    return u.origin;
+    return new URL(url).origin;
   } catch {
     return "";
   }
@@ -344,8 +343,7 @@ export class SignIns {
   async #post(session: string, thread: SessionThread, x: SignInAsk, requireEmpty = false, signal?: AbortSignal): Promise<string | null> {
     const stillfail = thread.thread.surface === STILLFAIL_SURFACE;
     const link = this.#d.screenLink(x.tab);
-    const target = x.origin || x.site;
-    const text = [`要登录 ${target}：${x.reason}`, ...(stillfail ? [] : [link !== null ? `请在 still.fail 中打开此画面登录，登录后在此回复：\n${link}` : "请在 still.fail 客户端里登录。"])].join("\n\n");
+    const text = [`要登录 ${x.site}：${x.reason}`, ...(stillfail ? [] : [link !== null ? `请在 still.fail 中打开此画面登录，登录后在此回复：\n${link}` : "请在 still.fail 客户端里登录。"])].join("\n\n");
     const card = stillfail
       ? {
           type: "options",
@@ -354,7 +352,8 @@ export class SignIns {
           // The ask as the app draws it (its screen: the tab's), its state added as it goes (#restate).
           signin: {
             id: x.id,
-            site: target,
+            site: x.site,
+            ...(x.origin ? { origin: x.origin } : {}),
             farview: x.farview === true,
             reason: x.reason,
             screen: `browser:${x.tab}`,

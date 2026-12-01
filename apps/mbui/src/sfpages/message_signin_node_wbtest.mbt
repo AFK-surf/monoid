@@ -556,11 +556,12 @@ fn signin_bitwarden_src(calls : Array[(String, Json)], answer : (Json) -> Result
 
 ///|
 test "a sign-in from Bitwarden, made once as nodes: offered only where the plugin is on; its logins of the site to pick, the one picked filled by the core (nothing secret through the app); a refusal said on the card" {
-  // (the plugin off or not set up here: no Bitwarden button, nobody sent to a plugin they do not use)
-  let bw_post = fn() { signin_post_with(more={ "site": Json::string("https://github.com"), "farview": Json::boolean(false) }) }
+  // (the plugin off or not set up here: no Bitwarden button, card title stays bare site)
+  let bw_post = fn() { signin_post_with(more={ "origin": Json::string("https://github.com"), "farview": Json::boolean(false) }) }
   let off = card_new(760.0, card_src("chat-signin"), bw_post, begun=signin_host(NoManager))
   off.run_for(@ui.move_most_ms)
   assert_true(off.find("用 Bitwarden 登录") is None)
+  assert_true(card_has(off, "登录 github.com"))
   for w in [760.0, 390.0] {
     let calls : Array[(String, Json)] = []
     let t = card_new(
@@ -584,6 +585,7 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     )
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("用 Bitwarden 登录") is Some(_), msg="at \{w}")
+    assert_true(card_has(t, "登录 https://github.com"), msg="title uses origin at \{w}")
     card_audit(t, "Bitwarden at \{w}", 0)
     signin_press(t, "用 Bitwarden 登录")
     // (the logins to pick, saying where the one picked goes: picking one is the person's deliberate step)
@@ -618,10 +620,11 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
   signin_press(t, "用 Bitwarden 登录")
   assert_true(card_has(t, "请先在「设置 › 插件 › Bitwarden」解锁，再用它登录。"))
   card_audit(t, "Bitwarden refused", 0)
-  // Farview or missing `farview` (older pending card): hide the Bitwarden button
+  // Farview, missing `farview`, or missing `origin` (plain HTTP / older card): hide Bitwarden and keep bare site title
   for card_more in [
-    { "site": Json::string("https://github.com"), "farview": Json::boolean(true) },
-    { "site": Json::string("https://github.com") },
+    { "origin": Json::string("https://github.com"), "farview": Json::boolean(true) },
+    { "origin": Json::string("https://github.com") },
+    { "farview": Json::boolean(false) },
   ] {
     let fv_calls : Array[(String, Json)] = []
     let fv = card_new(
@@ -632,28 +635,31 @@ test "a sign-in from Bitwarden, made once as nodes: offered only where the plugi
     )
     fv.run_for(@ui.move_most_ms)
     assert_true(fv.find("用 Bitwarden 登录") is None)
+    assert_true(card_has(fv, "登录 github.com"))
   }
-  // Non-canonical targets (bare host, Unicode, percent-encoding, IPv6, default port): hide Bitwarden button
-  for bad_site in ["github.com", "https://münchen.de", "https://ex%61mple.com", "http://[::1]:8080", "https://github.com:443"] {
+  // Non-canonical origins (bare host, Unicode, percent-encoding, IPv6, default port): hide Bitwarden button
+  for bad_origin in ["github.com", "https://münchen.de", "https://ex%61mple.com", "http://[::1]:8080", "https://github.com:443"] {
     let bad_calls : Array[(String, Json)] = []
     let bc = card_new(
       760.0,
       signin_bitwarden_src(bad_calls, fn(_) { Ok({ "filled": true }) }),
-      fn() { signin_post_with(more={ "site": Json::string(bad_site), "farview": Json::boolean(false) }) },
+      fn() { signin_post_with(more={ "origin": Json::string(bad_origin), "farview": Json::boolean(false) }) },
       begun=signin_host(NoManager),
     )
     bc.run_for(@ui.move_most_ms)
-    assert_true(bc.find("用 Bitwarden 登录") is None, msg="hide for \{bad_site}")
+    assert_true(bc.find("用 Bitwarden 登录") is None, msg="hide for \{bad_origin}")
+    assert_true(card_has(bc, "登录 github.com"), msg="bare site title for \{bad_origin}")
   }
-  // Exact origin with www. and custom port is displayed and forwarded verbatim to password.signinFill
+  // Exact origin with www. and custom port is displayed in the title and forwarded verbatim to password.signinFill
   let host_calls : Array[(String, Json)] = []
   let hc = card_new(
     760.0,
     signin_bitwarden_src(host_calls, fn(_) { Ok({ "station": "Willow", "stationAddress": "ws1/st1", "choices": [] }) }),
-    fn() { signin_post_with(more={ "site": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false) }) },
+    fn() { signin_post_with(more={ "origin": Json::string("https://www.github.com:8443"), "farview": Json::boolean(false) }) },
     begun=signin_host(NoManager),
   )
   hc.run_for(@ui.move_most_ms)
+  assert_true(card_has(hc, "登录 https://www.github.com:8443"))
   signin_press(hc, "用 Bitwarden 登录")
   let asked_host = host_calls.filter(fn(c) { c.0 == "password.signinFill" })
   assert_eq(asked_host.length(), 1)

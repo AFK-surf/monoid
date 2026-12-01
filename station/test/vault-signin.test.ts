@@ -301,9 +301,9 @@ test("none kept: a card on the chat's tab on the site, refused without one or wi
   const said = await w.signIns.ask("s1", { site: "https://github.com/login", reason: "看 PR" });
   assert.match(said, /card in your chat/);
   assert.equal(w.cards.length, 1);
-  assert.equal(w.cards[0]!.text, "要登录 https://github.com：看 PR");
+  assert.equal(w.cards[0]!.text, "要登录 github.com：看 PR");
   assert.equal(w.cards[0]!.card.assignee, "pat@example.com");
-  assert.deepEqual(w.cards[0]!.card.signin, { id: "g1", site: "https://github.com", farview: false, reason: "看 PR", screen: "browser:T1" });
+  assert.deepEqual(w.cards[0]!.card.signin, { id: "g1", site: "github.com", origin: "https://github.com", farview: false, reason: "看 PR", screen: "browser:T1" });
   // asked again meanwhile: the same one
   assert.match(await w.signIns.ask("s1", { site: "github.com", reason: "again" }), /waits for pat@example.com/);
   assert.equal(w.cards.length, 1);
@@ -441,10 +441,11 @@ test("withdrawn by the agent via sign_in {site, cancel: true}: closes the card w
   db.close();
 });
 
-test("a password manager's login (fill-for): one exact tab origin end to end, single matched rule, record replaced whole; refused on Farview", async () => {
+test("a password manager's login (fill-for): site stays bare host, exact origin carried separately for Bitwarden, single matched rule, record replaced whole; refused on Farview and plain HTTP", async () => {
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(w.cards[0]?.card?.signin?.site, "https://github.com");
+  assert.equal(w.cards[0]?.card?.signin?.site, "github.com");
+  assert.equal(w.cards[0]?.card?.signin?.origin, "https://github.com");
   assert.equal(w.cards[0]?.card?.signin?.farview, false);
   assert.equal("host" in (w.cards[0]?.card?.signin ?? {}), false);
   const rule: LoginRule = { uri: "https://github.com/login", match: 1 };
@@ -483,17 +484,31 @@ test("a password manager's login (fill-for): one exact tab origin end to end, si
   assert.match(why!, /screen/);
   assert.equal(fv.driven.length, 0);
 
-  // Card carries one exact origin preserving www. and non-default ports from the tab URL
+  // Card keeps bare host in site and carries exact origin preserving www. and non-default ports
   const ww = world();
   ww.setTabs([{ id: "T1", url: "https://www.github.com:8443/login" }]);
   await ww.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(ww.cards[0]?.card?.signin?.site, "https://www.github.com:8443");
+  assert.equal(ww.cards[0]?.card?.signin?.site, "github.com");
+  assert.equal(ww.cards[0]?.card?.signin?.origin, "https://www.github.com:8443");
   assert.equal("host" in (ww.cards[0]?.card?.signin ?? {}), false);
   ww.answers.push({ state: "left" });
   const hostRule: LoginRule = { uri: "https://www.github.com:8443/login", match: 1 };
   assert.equal(ww.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://www.github.com:8443", rule: hostRule }), null);
   await tick();
   assert.deepEqual(ww.rules, [hostRule]);
+
+  // Plain non-loopback HTTP tab: do not set origin on the card and refuse fill-for; loopback HTTP keeps origin
+  const plain = world();
+  plain.setTabs([{ id: "T1", url: "http://github.com/login" }]);
+  await plain.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
+  assert.equal(plain.cards[0]?.card?.signin?.site, "github.com");
+  assert.equal("origin" in (plain.cards[0]?.card?.signin ?? {}), false);
+  assert.match(plain.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "http://github.com", rule: { uri: "http://github.com/login", match: 1 } })!, /no exact origin/);
+  const lo = world();
+  lo.setTabs([{ id: "T1", url: "http://127.0.0.1:8080/login" }]);
+  await lo.signIns.ask("s1", { site: "127.0.0.1", reason: "本地登录" });
+  assert.equal(lo.cards[0]?.card?.signin?.site, "127.0.0.1");
+  assert.equal(lo.cards[0]?.card?.signin?.origin, "http://127.0.0.1:8080");
 });
 
 test("a filled-by-login sign-in whose login was let go takes no code without it", async () => {

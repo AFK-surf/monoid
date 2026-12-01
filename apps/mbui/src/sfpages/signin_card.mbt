@@ -269,10 +269,10 @@ fn is_canonical_ascii_origin(s : String) -> Bool {
 
 ///|
 /// Whether the Bitwarden plugin is on and connected on this device for `station`'s workspace (the core's `passwords`
-/// view, read where the plugin can be: not on the web, not on Farview or older cards missing `farview`, and only for a
-/// canonical ASCII origin): its button is offered only then.
+/// view, read where the plugin can be: not on the web, not on Farview or older cards missing `farview`, and only when
+/// `origin` is present and canonical ASCII): its button is offered only then.
 fn signin_bitwarden_on(core : @settings.Core, station : String, ask : SignInAsk) -> Bool {
-  if ask.farview || !is_canonical_ascii_origin(ask.site) || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
+  if ask.farview || !is_canonical_ascii_origin(ask.origin) || @ui.platform() == 4 || !(@sfbase.passwords_plugin_enabled.val)() {
     return false
   }
   let view = (core.topic)("passwords", { "workspace": @settings.str(@settings.workspace_of(station)) }).get().value
@@ -301,7 +301,7 @@ fn signin_bitwarden(
     ("station", @settings.str(station)),
     ("session", @settings.str(session)),
     ("id", @settings.str(ask.id)),
-    ("site", @settings.str(ask.site)),
+    ("site", @settings.str(ask.origin)),
     ("keep", Json::boolean(signin_keep.get(ask.id).unwrap_or(true))),
   ]
   if item != "" {

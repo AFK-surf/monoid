@@ -2217,7 +2217,7 @@ pub fn rig_post(mine : Bool, device? : Bool = false) -> Json {
 pub fn signin_post(mode : String) -> Json {
   let ask : Map[String, Json] = { "id": "g-1", "site": "github.com", "reason": "查看 PR #512 的 Actions 日志", "screen": "browser:T1" }
   if mode.has_prefix("chat-signin-bitwarden") {
-    ask["site"] = Json::string("https://github.com")
+    ask["origin"] = Json::string("https://github.com")
     ask["farview"] = Json::boolean(false)
   }
   match mode {

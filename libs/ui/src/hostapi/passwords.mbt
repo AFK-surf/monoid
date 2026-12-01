@@ -117,8 +117,12 @@ pub(all) struct PasswordLogin {
   vault : String
 }
 
-fn bare_host(s : String) -> String {
-  let mut rest = s.to_lower()
+///|
+/// Whether `href` (a login's website, as the password manager keeps it: an address, or a bare host) is `host` or a
+/// host under it, or one `host` is under (a login for google.com fills accounts.google.com).
+pub fn login_for_host(href : String, host : String) -> Bool {
+  let h = host.to_lower()
+  let mut rest = href.to_lower()
   match rest.find("://") {
     Some(i) => rest = rest.exact_view(start=i + 3).to_owned()
     None => ()
@@ -130,16 +134,8 @@ fn bare_host(s : String) -> String {
       None => ()
     }
   }
-  rest.exact_view(end=end).to_owned()
-}
-
-///|
-/// Whether `href` (a login's website, as the password manager keeps it: an address, or a bare host) is `host` or a
-/// host under it, or one `host` is under (a login for google.com fills accounts.google.com).
-pub fn login_for_host(href : String, host : String) -> Bool {
-  let h = bare_host(host)
-  let site = bare_host(href)
-  h != "" && site != "" && (site == h || h.has_suffix("." + site) || site.has_suffix("." + h))
+  let site = rest.exact_view(end=end).to_owned()
+  site != "" && (site == h || h.has_suffix("." + site) || site.has_suffix("." + h))
 }
 
 ///|

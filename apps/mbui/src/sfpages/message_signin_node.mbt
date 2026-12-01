@@ -23,6 +23,7 @@ priv struct SigninChoiceKey {
 let signin_ask_none : SignInAsk = {
   id: "",
   site: "",
+  origin: "",
   farview: true,
   reason: "",
   screen: "",
@@ -32,6 +33,18 @@ let signin_ask_none : SignInAsk = {
   keep: false,
   save: "",
   kept: "",
+}
+
+///|
+/// Target shown in the sign-in card's title: the exact `origin` when Bitwarden is offered or being picked, else `site`.
+fn signin_title_site(core : @settings.Core?, station : String, ask : SignInAsk) -> String {
+  if ask.origin != "" && signin_bitwarden_to.get(ask.id) is Some(_) {
+    return ask.origin
+  }
+  match core {
+    Some(c) if signin_bitwarden_on(c, station, ask) => ask.origin
+    _ => ask.site
+  }
 }
 
 ///|
@@ -45,7 +58,7 @@ fn signin_ask_node(v : @view.View, here : MessageNodeHere, core : @settings.Core
       _ => signin_ask_none
     }
   }
-  let title = fn() { @sf.t("android-misc.signin.title", args=[("site", ask().site)]) }
+  let title = fn() { @sf.t("android-misc.signin.title", args=[("site", signin_title_site(core, here.station, ask()))]) }
   // (ended, the card fades where it stands as its room gives way to how it went, as a rig's: ask_in_place_node; what
   // it asked held as it was while it was answered, nothing of it answered again once it has ended)
   ask_in_place_node(
@@ -92,7 +105,7 @@ fn signin_card_node(
           t
           .words_runs(
             By(fn() {
-              [@ui.span(@sf.t("android-misc.signin.title", args=[("site", ask().site)]), weight=600, color=@sf.theme().p.text)]
+              [@ui.span(@sf.t("android-misc.signin.title", args=[("site", signin_title_site(core, here.station, ask()))]), weight=600, color=@sf.theme().p.text)]
             }),
           )
           .words_look(By(fn() { @ui.style_words(@sf.ask_title) }))
@@ -229,7 +242,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
           "auto" => @sf.t("android-misc.screen.fill.autoPick", args=[("host", a.site)])
           "choosing" =>
             match signin_bitwarden_to.get(a.id) {
-              Some(to) => @sf.t("android-misc.signin.bitwardenPick", args=[("host", a.site), ("station", to)])
+              Some(to) => @sf.t("android-misc.signin.bitwardenPick", args=[("host", a.origin), ("station", to)])
               None => @sf.t("android-misc.screen.fill.pick", args=[("host", a.site)])
             }
           "bitwarden" => @sf.t("android-misc.signin.bitwardenAsking")
