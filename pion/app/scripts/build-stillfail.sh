@@ -1,0 +1,150 @@
+#!/bin/sh
+# Build pure-Pion + Invar `still.fail` client (`pion/app/packages/stillfail_host`)
+# with zero MoonBit and zero Hermes dependencies across macOS, iOS, Linux, Windows,
+# Android, and Web (wasm32).
+#
+# Usage:
+#   sh pion/app/scripts/build-stillfail.sh <macos|ios-sim|ios|linux|windows|android|web> [out_path]
+#
+# Environment overrides:
+#   PIONC              Path to pionc binary (default: pionc on PATH or ~/.pion/bin/pionc)
+#   STILLFAIL_SHELL_DIR Directory containing prebuilt libstillfail_shell.{a,so,lib}
+#   BUILD_MODE         --release (default) or --dev
+set -eu
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
+BUILD_MODE="${BUILD_MODE:---release}"
+
+usage() {
+  echo "usage: $0 <macos|ios-sim|ios|linux|windows|android|web> [out_path]" >&2
+  exit 2
+}
+
+[ "$#" -ge 1 ] || usage
+PLATFORM="$1"
+OUT_ARG="${2:-}"
+
+find_pionc() {
+  if [ -n "${PIONC:-}" ]; then
+    printf '%s\n' "$PIONC"
+  elif command -v pionc >/dev/null 2>&1; then
+    command -v pionc
+  elif [ -x "$HOME/.pion/bin/pionc" ]; then
+    printf '%s\n' "$HOME/.pion/bin/pionc"
+  else
+    echo "build-stillfail.sh: pionc not found (set PIONC)" >&2
+    exit 1
+  fi
+}
+
+PIONC_BIN="$(find_pionc)"
+OUT_ROOT="${OUT_ROOT:-$APP_DIR/out}"
+
+resolve_shell_dir() {
+  kind="$1"
+  target="$2"
+  if [ -n "${STILLFAIL_SHELL_DIR:-}" ]; then
+    printf '%s\n' "$STILLFAIL_SHELL_DIR"
+    return 0
+  fi
+  (cd "$REPO_ROOT" && node scripts/native.ts path "$kind" "$target")
+}
+
+case "$PLATFORM" in
+  macos)
+    ARCH="$(uname -m)"
+    case "$ARCH" in
+      arm64|aarch64) SHELL_TARGET="darwin-arm64" ;;
+      x86_64|amd64)  SHELL_TARGET="darwin-x64" ;;
+      *) echo "build-stillfail.sh: unsupported macOS arch: $ARCH" >&2; exit 1 ;;
+    esac
+    OUT="${OUT_ARG:-$OUT_ROOT/stillfail-macos}"
+    mkdir -p "$(dirname "$OUT")"
+    SHELL_DIR="$(resolve_shell_dir shell-apple "$SHELL_TARGET")"
+    LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      -l stillfail_shell \
+      -o "$OUT"
+    echo "Built pure-Pion macOS client: $OUT"
+    ;;
+
+  ios-sim|ios)
+    if [ "$PLATFORM" = "ios-sim" ]; then
+      SDK="iphonesimulator"
+      PION_TARGET="ios_sim_arm64"
+      DEFAULT_OUT="$OUT_ROOT/libstillfail_ios_sim.a"
+    else
+      SDK="iphoneos"
+      PION_TARGET="ios_arm64"
+      DEFAULT_OUT="$OUT_ROOT/libstillfail_ios.a"
+    fi
+    OUT="${OUT_ARG:-$DEFAULT_OUT}"
+    mkdir -p "$(dirname "$OUT")"
+    SDK_PATH="$(xcrun --sdk "$SDK" --show-sdk-path)"
+    "$PIONC_BIN" build "$BUILD_MODE" \
+      --target "$PION_TARGET" \
+      --sysroot "$SDK_PATH" \
+      --emit-staticlib "$OUT" \
+      "$APP_DIR/packages/stillfail_host"
+    echo "Built pure-Pion $PLATFORM staticlib: $OUT (link with libstillfail_shell.a in Xcode app target)"
+    ;;
+
+  linux)
+    ARCH="$(uname -m)"
+    case "$ARCH" in
+      x86_64|amd64)  SHELL_TARGET="linux-x64" ;;
+      arm64|aarch64) SHELL_TARGET="linux-arm64" ;;
+      *) echo "build-stillfail.sh: unsupported Linux arch: $ARCH" >&2; exit 1 ;;
+    esac
+    OUT="${OUT_ARG:-$OUT_ROOT/stillfail-linux}"
+    mkdir -p "$(dirname "$OUT")"
+    SHELL_DIR="$(resolve_shell_dir shell "$SHELL_TARGET")"
+    LIBRARY_PATH="$SHELL_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+      "$PIONC_BIN" build "$BUILD_MODE" "$APP_DIR/packages/stillfail_host" \
+      -l stillfail_shell \
+      -o "$OUT"
+    echo "Built pure-Pion Linux client: $OUT (run with LD_LIBRARY_PATH=$SHELL_DIR)"
+    ;;
+
+  windows)
+    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail_win_x64.a}"
+    mkdir -p "$(dirname "$OUT")"
+    "$PIONC_BIN" build "$BUILD_MODE" \
+      --target amd64_win \
+      --emit-staticlib "$OUT" \
+      "$APP_DIR/packages/stillfail_host"
+    echo "Built pure-Pion Windows staticlib: $OUT (link with stillfail_shell.lib + WebView2LoaderStatic.lib)"
+    ;;
+
+  android)
+    OUT="${OUT_ARG:-$OUT_ROOT/libstillfail_android_arm64.a}"
+    mkdir -p "$(dirname "$OUT")"
+    SYSROOT_ARGS=""
+    if [ -n "${ANDROID_NDK_SYSROOT:-}" ]; then
+      SYSROOT_ARGS="--sysroot $ANDROID_NDK_SYSROOT"
+    fi
+    # shellcheck disable=SC2086
+    "$PIONC_BIN" build "$BUILD_MODE" \
+      --target android_arm64 \
+      $SYSROOT_ARGS \
+      --emit-staticlib "$OUT" \
+      "$APP_DIR/packages/stillfail_host"
+    echo "Built pure-Pion Android arm64 staticlib: $OUT (link with libstillfail_shell.so in Android JNI build)"
+    ;;
+
+  web)
+    OUT="${OUT_ARG:-$OUT_ROOT/stillfail.wasm}"
+    mkdir -p "$(dirname "$OUT")"
+    "$PIONC_BIN" build "$BUILD_MODE" \
+      --target wasm32 \
+      "$APP_DIR/packages/stillfail" \
+      -o "$OUT"
+    echo "Built pure-Pion WebAssembly client: $OUT"
+    ;;
+
+  *)
+    usage
+    ;;
+esac

@@ -154,6 +154,7 @@ jobs:
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
             python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
           ) &
@@ -268,7 +269,7 @@ jobs:
           restore-keys: |
             pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
 
-      - name: Pion workspace check (all 28 pkgs), pion/ui + core app tests & wasm32 builds
+      - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
           set -euo pipefail
           export MBUI_APP_MOD="$PWD/apps/mbui"
@@ -278,7 +279,7 @@ jobs:
           cat "$RUNNER_TEMP/check_ui.json"
           cat "$RUNNER_TEMP/check_app.json"
           T1="$(date +%s)"
-          echo "Phase pionc check (28 pkgs): $((T1 - T0))s"
+          echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
           python3 pion/tools/mbt2pion-monoid/test_ci_run_sharded_tests.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
