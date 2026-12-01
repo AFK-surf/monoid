@@ -153,3 +153,34 @@ fn rail_workspace_shown(t : @ui.Tester, name : String) -> (Double, Double, Doubl
   }
   t.query(Button, label=name).unwrap().rect
 }
+
+///|
+test "dragging a workspace reorders only when dropped on another workspace" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let center = fn(label : String) {
+    let (x, y, w, h) = t.query(Button, label~).unwrap().rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+  let plus = @sf.t("web-main.rail.addWorkspace")
+  let drag = fn(source : String, dest : (Double, Double)) {
+    let (x, y) = center(source)
+    t.move_to(x, y)
+    t.frame()
+    t.touch_at(0, x, y, t.time())
+    t.frame()
+    t.touch_at(1, x, y - 10.0, t.time())
+    t.frame()
+    t.touch_at(1, dest.0, dest.1, t.time())
+    t.frame()
+    t.touch_at(2, dest.0, dest.1, t.time())
+    t.run_for(@ui.move_most_ms)
+  }
+  drag("个人", center("星火工作室"))
+  assert_true(center("个人").1 < center("星火工作室").1)
+  drag("个人", center(plus))
+  assert_true(center("个人").1 < center("星火工作室").1, msg="dropping on add keeps both memberships in place")
+  assert_false(named(calls, "prefs.set").iter().any(fn(c) { field(Some(c.params), "workspace") is Some(_) }))
+}

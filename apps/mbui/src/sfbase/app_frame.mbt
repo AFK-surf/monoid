@@ -534,13 +534,56 @@ pub fn app_link(url : String) -> String {
 pub let share_over : @signals.Signal[Bool] = @signals.signal(false, same=fn(a, b) { a == b })
 
 ///|
+// kept across runs: the inputs are immutable. Reuse their projection on hot frame reads.
+let workspace_order_cache : Ref[(Array[Workspace], Array[Json], Array[Workspace])?] = Ref(None)
+
+///|
+fn ordered_workspaces(all : Array[Workspace], prefs : Json?) -> Array[Workspace] {
+  guard field(prefs, "workspaceOrder") is Some(Array(order)) && !order.is_empty() else { return all }
+  if workspace_order_cache.val is Some((memberships, choice, sorted)) &&
+    physical_equal(all, memberships) && physical_equal(order, choice) { return sorted }
+  let remaining = Map::from_array(all.map(fn(w) { (w.id, w) }))
+  let sorted : Array[Workspace] = []
+  for entry in order {
+    if entry is String(id) && remaining.get(id) is Some(w) {
+      sorted.push(w)
+      remaining.remove(id)
+    }
+  }
+  let result = sorted + all.filter(fn(w) { remaining.contains(w.id) })
+  workspace_order_cache.val = Some((all, order, result))
+  result
+}
+
+///|
+pub fn move_workspace(src : Source, id : String, onto : String) -> Unit {
+  let all = workspaces_of(src.topic("workspaces", {}).get().value).0
+  guard all.iter().any(fn(w) { w.id == id }) && all.iter().any(fn(w) { w.id == onto }) else { return }
+  // Keep the slots of accounts that have not answered yet when another account is reordered.
+  let order : Array[String] = []
+  for entry in items(src.topic("prefs", {}).get().value, "workspaceOrder") {
+    if entry is String(key) && !order.contains(key) { order.push(key) }
+  }
+  for w in all {
+    if !order.contains(w.id) { order.push(w.id) }
+  }
+  guard order.search(id) is Some(from) && order.search(onto) is Some(to) && from != to else { return }
+  let next = order.filter(fn(key) { key != id })
+  next.insert(to, id)
+  (src.call)("prefs.set", { "workspaceOrder": Json::array(next.map(fn(w) { Json::string(w) })) }, fn(result) {
+    if result is Err(e) { toast_later(@sf.t("android-chat.save.failed", args=[("error", error_words(e))])) }
+  })
+}
+
+///|
 /// The workspace in view (the one switched to here, else the one last open, else the first once every account has
 /// answered; None while none is known yet: the prefs, which say the one last open, not read yet among them), every
 /// workspace visible in navigation, whether every account has answered, whether invitations wait.
 pub fn workspace_in_view(src : Source) -> (Workspace?, Array[Workspace], Bool, Bool) {
   let ws = src.topic("workspaces", {}).get().snapshot()
   let prefs = src.topic("prefs", {}).get().snapshot()
-  let (all, answered, invited) = workspaces_of(ws.value)
+  let (memberships, answered, invited) = workspaces_of(ws.value)
+  let all = ordered_workspaces(memberships, prefs.value)
   // (the first before the prefs are read, the one last open once they are: a workspace shown, then another)
   if app.picked.get() == "" && prefs.value is None && prefs.error is None {
     return (None, all, answered, invited)
