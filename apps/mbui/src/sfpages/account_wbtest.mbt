@@ -231,9 +231,9 @@ test "账号's devices, narrow: this one's 当前 whole on its line beside a nam
         },
       }
     })
-    scrolled_to(t, 360.0, "当前")
+    scrolled_to(t, 360.0, "Chrome · macOS")
     // (one line of it, as high as one line of the rows' own small words: wrapped, 当 over 前, it was 36)
-    let (_, _, _, pill_h) = t.rect_of("当前").unwrap()
+    let pill_h = t.words().iter().find_first(fn(w) { w.0 == "当前" }).unwrap().4
     let (_, _, _, note_h) = t.rect_of("Chrome · macOS").unwrap()
     assert_true(pill_h <= note_h, msg="\{at}: 当前 \{pill_h} high")
   }

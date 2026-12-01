@@ -115,7 +115,15 @@ pub fn me_node(
       },
     )
   }
-  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, fn() { ["accounts", "workspaces", "sessions", "delete"] }, fn(
+  let memberships = fn() { @sfbase.workspaces_of((core.topic)("workspaces", {}).get().value).0 }
+  let blocks = fn() {
+    if memberships().is_empty() {
+      ["accounts", "sessions", "delete"]
+    } else {
+      ["accounts", "workspaces", "sessions", "delete"]
+    }
+  }
+  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, blocks, fn(
     b,
     key,
   ) {
@@ -176,28 +184,32 @@ pub fn me_node(
           }))
         })
       "workspaces" => {
-        let memberships = fn() { @sfbase.workspaces_of((core.topic)("workspaces", {}).get().value).0 }
-        b.show(at_once=true, fn() { !memberships().is_empty() }, fn(section) {
-          @sf.section_node(section, fn() { @sf.t("android-misc.workspace.show") },
-            note=fn() { @sf.t("android-misc.workspace.visibilityNote") }, fn(sec) {
-              @sf.group_node(sec, fn(g) {
-                let rows = g.keyed_by(memberships, fn(w) { w.id })
-                g.each(fn() { rows.keys() }, fn(id) { id }, fn(row, item) {
-                  let id = item.untracked()
-                  let current = fn() { here().workspace == id }
-                  @sf.switch_row_node(row, fn() { rows.get(id).map(fn(w) { w.name }).unwrap_or(id) },
-                    fn() { current() || !flag(field((core.topic)("prefs", {}).get().value, "hiddenWorkspaces"), id) },
-                    fn(show) {
-                      if !show && @signals.untracked(current) { return }
-                      let entries = Map::from_array([(id, if show { Json::null() } else { Json::boolean(true) })])
-                      @settings.act(core, @sf.t("android-misc.workspace.show"), "prefs.set", { "hiddenWorkspaces": Json::object(entries) })
-                    }, disabled=current,
-                  )
-                })
-              })
-            },
-          )
-        })
+        @sf.section_heading_node(b, fn() { @sf.t("android-misc.workspace.show") }, note=fn() { @sf.t("android-misc.workspace.visibilityNote") })
+        let switches = fn(g : @view.View) {
+          g.each(memberships, fn(w) { w.id }, fn(row, workspace) {
+            let id = workspace.untracked().id
+            let name = fn() { workspace.get().name }
+            let current = fn() { here().workspace == id }
+            @sf.switch_row_node(row, name,
+              fn() { current() || !flag(field((core.topic)("prefs", {}).get().value, "hiddenWorkspaces"), id) },
+              fn(show) {
+                if !show && @signals.untracked(current) { return }
+                let entries = Map::from_array([(id, if show { Json::null() } else { Json::boolean(true) })])
+                @settings.act(core, @sf.t("android-misc.workspace.show"), "prefs.set", { "hiddenWorkspaces": Json::object(entries) })
+              }, disabled=current,
+            )
+          })
+        }
+        if b.lent(@sf.pane_lent).unwrap_or(false) {
+          @sf.list_card_node(b, fn(card) {
+            // Use the pane card's inset on all four sides.
+            let inset = @sf.corner_inset
+            card.padding(Is((inset, inset, inset, inset))) |> ignore
+            switches(card)
+          })
+        } else {
+          @sf.group_node(b, switches)
+        }
       }
       "sessions" =>
         @sf.section_node(
