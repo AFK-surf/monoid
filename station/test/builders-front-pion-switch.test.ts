@@ -13,18 +13,12 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { Front, withFront } from "../src/mesh/front.ts";
 import type { Endpoint, Mesh, Stream } from "../src/mesh/native.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelection,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
 import { READER_MODES, readerModeEnvKey, resolveReaderEngine } from "../src/read/reader-select.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();

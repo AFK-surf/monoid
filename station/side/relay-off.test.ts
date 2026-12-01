@@ -20,11 +20,11 @@ import type { Addr, Connection, Endpoint, Mesh, Stream } from "../src/mesh/nativ
 import { stationAddr } from "../src/mesh/relays.ts";
 import { sameUrl } from "../src/mesh/ways.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 
 // Never skipped: `test:side` brings both (native.ts `iroh-relay`, `reader`); one not there is a failure, not a pass.
 const RELAY_BIN = process.env.STILLFAIL_RELAY_BIN;
-const reader = mbReaderBinary();
+const reader = pionBinary();
 const needs = () => {
   assert.ok(RELAY_BIN && existsSync(RELAY_BIN), "no iroh-relay here (STILLFAIL_RELAY_BIN: node ../scripts/native.ts run … iroh-relay)");
   assert.ok(reader !== null, "the MoonBit program is not built here (station/mb/build.sh)");

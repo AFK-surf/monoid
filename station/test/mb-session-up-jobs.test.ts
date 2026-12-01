@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SessionUpJobsBuilder } from "../src/read/session-up-jobs-builder.ts";
 import { WorkspaceUpJobsBuilder } from "../src/read/workspace-up-jobs-builder.ts";
 import { jobNameFirstStep } from "./reference/backfill/job-name-first.ts";
@@ -14,7 +14,7 @@ import { installSessionUpJobs, sessionUpJobsReady, sessionUpJobsStep } from "./r
 import { installWorkspaceUpJobs, workspaceUpJobsReady, workspaceUpJobsStep } from "./reference/backfill/workspace-up-jobs.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database whose jobs are from before their index: 900 of one session's, running, exited with a port
 /// (a service) or exited, some gone again; a few of another's; the index installed over them, nothing prepared.

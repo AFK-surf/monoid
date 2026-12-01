@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { iso, rememberCodexRollout } from "./reference/transcript-paths.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
@@ -22,7 +22,7 @@ import { HOUR_MS } from "../src/store/profile-hours.ts";
 import { keepUsage } from "../src/usage/module.ts";
 import { testClock } from "./hub-fakes.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null && "no MoonBit reader built (station/mb/build.sh)";
 
 const dirs: string[] = [];

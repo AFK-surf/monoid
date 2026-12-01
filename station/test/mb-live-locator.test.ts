@@ -8,13 +8,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { rememberCodexRollout, transcriptSources } from "./reference/transcript-paths.ts";
 import { LiveLocator } from "../src/sessions/live-locator.ts";
 import { Store } from "../src/store/store.ts";
 import { Worker } from "node:worker_threads";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 const put = (path: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, ""); };
 

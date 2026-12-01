@@ -13,7 +13,7 @@ import { closeSync, constants, existsSync, mkdtempSync, openSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Front, Incoming, withFront } from "../src/mesh/front.ts";
 import { createServer } from "node:net";
 import { hearLines } from "../src/ops/log.ts";
@@ -22,7 +22,7 @@ import type { Socket } from "node:net";
 import { type Connection, type Endpoint, type Mesh, type Stream, loadMesh } from "../src/mesh/native.ts";
 import type { MeshDescriptor } from "../src/mesh/endpoint.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
 const ALPN = Buffer.from("stillfail/test/1");
 

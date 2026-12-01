@@ -104,7 +104,7 @@ export class AgentsHost {
   /// The program for `data`'s processes: one for every driver of the station (each taking it, `close` letting it go;
   /// it ends with the last). A checkout that did not build the program runs no Claude Code or Codex session.
   static where(data: string): AgentsHost {
-    if (!sessionsBinaryAvailable(data)) throw new Error("the station's sessions program (stillfail-reader / stillfail-pion) is not built here: every runtime's processes are read by its --sessions");
+    if (!sessionsBinaryAvailable(data)) throw new Error("the station's sessions program (stillfail-pion) is not built here: every runtime's processes are read by its --sessions");
     let host = AgentsHost.#shared.get(data);
     if (host === undefined || host.#closed) AgentsHost.#shared.set(data, (host = new AgentsHost(data)));
     return host;

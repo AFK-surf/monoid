@@ -6,13 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbReader, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbReader, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import type { Answer, Ready } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// The checkpoints' answers on a database written and read the same way each time, by the reader `mb` names (the
 /// MoonBit one's program, or none: the worker).

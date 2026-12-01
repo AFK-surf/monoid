@@ -1,6 +1,6 @@
 // Black-box contract tests for `--builder memory` against any reader binary, spoken to over its stdio alone.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`mbReaderBinary()`). Set
+// By default this runs against the shipped MoonBit `stillfail-reader` (`pionBinary()`). Set
 // `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary with zero edits to this suite: a
 // candidate named but empty, missing or not executable fails every test, never skips. With no candidate named and no
 // reader built, the tests skip saying so, except under CI (`CI` set), where they fail.
@@ -40,7 +40,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { after, test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS } from "../src/sessions/agent-home.ts";
 import type { Rec } from "../src/share/memory.ts";
 import { memoryPath, SKIPPED } from "../src/share/memory.ts";
@@ -70,7 +70,7 @@ function resolveCandidate(): { binary: string } | { fail: string } | { skip: str
     }
     return { binary };
   }
-  const binary = mbReaderBinary();
+  const binary = pionBinary();
   if (binary !== null) return { binary: resolve(binary) };
   const why = "stillfail-reader is not built here; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`";
   return process.env.CI ? { fail: why } : { skip: why };

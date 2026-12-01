@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { activeJobUpgradeStep } from "./reference/backfill/active-jobs-upgrade.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A jobs table of 400 jobs (watched and not, running and done, some remote); `remote`: the two lookups already there
 /// but the other jobs' table from before its remote index.

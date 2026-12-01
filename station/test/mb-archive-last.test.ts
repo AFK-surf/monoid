@@ -6,12 +6,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { archiveLastKey, archiveLastRead, archiveLastStep } from "./reference/backfill/archive-last.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// Chats whose latest message is behind a long tail of edits (700), a short one (3), none at all, and only edits.
 function old() {

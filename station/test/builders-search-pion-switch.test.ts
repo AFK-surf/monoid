@@ -6,13 +6,7 @@ import { open as openAsync, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
-import {
-  MbProcess,
-  mbReaderBinary,
-  pionBinary,
-  resetReaderSelectionStateForTest,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import type { ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { Search } from "../src/search/search.ts";
 import { packFile } from "../src/sessions/archive.ts";
@@ -21,7 +15,7 @@ import { readersOf } from "./reference.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();

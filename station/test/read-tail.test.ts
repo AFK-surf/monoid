@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { MbProcess, mbReaderBinary, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { ChainTail, type TranscriptRef } from "./reference/tail.ts";
 import type { TimelineEntry } from "../src/read/transcript.ts";
@@ -18,7 +18,7 @@ import { LiveHub, type TailRead } from "../src/sessions/live.ts";
 import { Store } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const pionBin = pionBinary();
 const at = "2026-11-14T00:00:00Z";
 const said = (text: string, id: string) => `${JSON.stringify({ type: "assistant", timestamp: at, message: { id, content: [{ type: "text", text }] } })}\n`;

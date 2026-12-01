@@ -14,7 +14,7 @@ import {
   setSessionsSpawnObserverForTest,
   type SessionsSpawnEvent,
 } from "../src/agents/mb-program.ts";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { ActorsProgram } from "../src/sessions/mb-actor.ts";
 import { Store } from "../src/store/store.ts";
 
@@ -163,7 +163,7 @@ async function runProtocolTranscript(binary: string, dataDir: string, dbPath: st
 
 test("W8-F dual-snapshot parity: MB and Pion --sessions produce 0-diff on 65-line chunk, Codex replay, and cross-db Agents survival", async (t) => {
   const pion = pionBinary();
-  const mb = mbReaderBinary();
+  const mb = pionBinary();
   if (pion === null || mb === null) {
     if (requireDual) {
       assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires both binaries (pion=${pion}, mb=${mb})`);

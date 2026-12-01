@@ -152,7 +152,7 @@ export class ActorsProgram {
 
   /// The program for a hub on `data`, where it is built (none: a checkout that did not build it runs no session).
   static open(data: string, clock: Clock.Clock, store: { told(changes: any[]): void; db: any } | null = null, maxConcurrentTurns = 0): ActorsProgram | null {
-    if (!sessionsBinaryAvailable(data) && process.env.STILLFAIL_REQUIRE_PION_SESSIONS !== "1") return null;
+    if (!sessionsBinaryAvailable(data)) return null;
     return new ActorsProgram(data, clock, store, maxConcurrentTurns);
   }
 

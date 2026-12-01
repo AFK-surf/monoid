@@ -1,6 +1,6 @@
 // Black-box contract tests for `--builder footprint` against any reader binary.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`mbReaderBinary()`).
+// By default this runs against the shipped MoonBit `stillfail-reader` (`pionBinary()`).
 // Set `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary
 // with zero edits to this suite. Never silently skips when the binary is missing.
 //
@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, normalize, sep } from "node:path";
 import { after, test } from "node:test";
 import { platform } from "../src/platform/index.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { CARGO_TAG, MEASURE_ROOM, MEASURE_UP_TO, type MeasureBudget, measured, rebuildableSoon, type Room } from "../src/sessions/footprint.ts";
 import { measureRoomReference, measuredReference, measuredUpToReference, rebuildableKind } from "./footprint-reference.ts";
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
@@ -26,7 +26,7 @@ function resolveCandidateBinary(): string {
     assert.ok(existsSync(injected), `STILLFAIL_READER_CANDIDATE does not exist: ${injected}`);
     return injected;
   }
-  const binary = mbReaderBinary();
+  const binary = pionBinary();
   assert.ok(
     binary !== null,
     "stillfail-reader binary not found; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`",

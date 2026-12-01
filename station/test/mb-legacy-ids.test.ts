@@ -8,14 +8,14 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { archivePolicyIndexStep, installArchivePolicyIndex } from "./reference/backfill/archive-policy-index.ts";
 import { decisionSessionIndexStep, decisionSessionRepairStep, installDecisionSessionIndex } from "./reference/backfill/legacy-decision-session.ts";
 import { decisionTimeIndexStep, installDecisionTimeIndex } from "./reference/backfill/legacy-decision-time.ts";
 import { installJobEnds, jobEndsStep } from "./reference/backfill/job-ends.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 type Setup = "plain" | "repair" | "emptying";
 

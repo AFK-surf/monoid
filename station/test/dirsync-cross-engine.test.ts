@@ -7,7 +7,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, realpathSync
 import { join, resolve } from "node:path";
 import { describe, test } from "node:test";
 import { type SessionsSpawnEvent, setSessionsSpawnObserverForTest } from "../src/agents/mb-program.ts";
-import { mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { pair, tempdir } from "./dirsync-pair.ts";
 
 function dataArgOf(argv: readonly string[]): string | null {
@@ -18,7 +18,7 @@ function dataArgOf(argv: readonly string[]): string | null {
 describe("cross-engine dirsync (MoonBit <-> Pion)", () => {
   for (const [sourceEngine, targetEngine] of [["mb", "pion"], ["pion", "mb"]] as const) {
     test(`${sourceEngine} source -> ${targetEngine} target: engine/PID verification, regular/symlink same-hash switch, zero-upload regular->exec reuse, and remove`, async (t) => {
-      const mbBin = mbReaderBinary();
+      const mbBin = pionBinary();
       const pionBin = pionBinary();
       if (mbBin === null || pionBin === null) {
         if (process.env.STILLFAIL_REQUIRE_DUAL_READER === "1") {

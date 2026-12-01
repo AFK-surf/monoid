@@ -15,7 +15,7 @@ import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import type { Traces } from "../src/mesh/traces.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject, resetTranscriptLocateCache } from "../src/read/transcript.ts";
 import type { NormalizedBackupConfig, NormalizedS3Target } from "../src/replica/backup-config.ts";
 import { Copies } from "../src/replica/copies.ts";
@@ -32,7 +32,7 @@ import { decodeBatch } from "./reference/replica-format.ts";
 import { takeBack } from "./reference/replica-restore.ts";
 import { InlineRunner } from "./reference/replica-work.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skipMb = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
 
 const scopes: Scope.Closeable[] = [];

@@ -6,11 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CardPostsBuilder } from "../src/read/card-posts-builder.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { cardPostsReady, cardPostsStep, installCardPosts } from "./reference/backfill/card-post-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database whose entries are from before the card posts' index: a long thread of cards, options, both,
 /// edits of them (which the cards' index holds too) and plain messages, and a short one; `lose` drops the options'

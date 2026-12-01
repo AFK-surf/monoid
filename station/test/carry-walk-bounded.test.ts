@@ -8,14 +8,14 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { type CarriedFile, type CarryIndex, type Gathered, inProgram } from "../src/replica/carry.ts";
 import { gather, linesOf } from "./carry-reference.ts";
 import { Store } from "../src/store/store.ts";
 import { HOME, chat, dataDir } from "./replica-fakes.ts";
 
 type Json = any;
-const skip = mbReaderBinary() === null ? "the station's MoonBit program is not built here" : false;
+const skip = pionBinary() === null ? "the station's MoonBit program is not built here" : false;
 
 /// Every file a gathering's lists name.
 function listedOf(g: Gathered): CarriedFile[] {

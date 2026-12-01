@@ -7,10 +7,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { installSigninSaveIndex, stepSigninSaveIndex } from "./reference/backfill/signin-save-index.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A store's sign-ins: 300 of one session over three statuses (most naming a save), 100 of another, the lookup made
 /// over them, none indexed.

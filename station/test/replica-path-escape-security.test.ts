@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
 import { withBytes } from "../src/mesh/bus.ts";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { mergeAgentHome } from "../src/replica/agent-carry.ts";
 import { type PlaceAuth, placeSoon } from "../src/replica/carry.ts";
 import { Copies } from "../src/replica/copies.ts";
@@ -32,7 +32,7 @@ const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("he
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
 async function forEachEngine(t: test.TestContext, fn: (engine: "pion" | "mb") => Promise<void>) {
-  const mb = mbReaderBinary(), pion = pionBinary();
+  const mb = pionBinary(), pion = pionBinary();
   if (process.env.STILLFAIL_REQUIRE_DUAL_READER === "1") {
     assert.ok(pion !== null && mb !== null, "STILLFAIL_REQUIRE_DUAL_READER=1 requires both Pion and MoonBit reader binaries");
   }

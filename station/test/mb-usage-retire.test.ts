@@ -6,13 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { installCompactUsage } from "../src/store/usage-compact.ts";
 import { dropUsageIndexStep, fillUsage15mStep, stopUsageIndexes } from "./reference/backfill/usage-retire.ts";
 import type { UsageCall, UsageFor } from "../src/store/usage.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const HOUR = 3_600_000;
 const of: UsageFor = { turn: null, person: "p", thread: null, profile: "cc" };
 const call = (id: string, at: number, input: number): UsageCall => ({ id, at, model: "m", subagent: false, fast: false,

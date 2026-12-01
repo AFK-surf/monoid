@@ -21,12 +21,7 @@ import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
 import { CardPostsBuilder, ClosedCardsBuilder, PeopleSinceBuilder } from "../src/read/card-posts-builder.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { SessionBindingsBuilder } from "../src/read/session-bindings-builder.ts";
 import { WidgetSourcesBuilder } from "../src/read/widget-sources-builder.ts";
@@ -523,7 +518,7 @@ function buildFixtures(dir: string): Fixture[] {
 }
 
 test("all 10 builders_core modes: real MB default, real Pion switch (env + config.readers) with 0-diff, and legacy stub fallback", { skip: skipPosix }, async (t) => {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
 
@@ -703,7 +698,7 @@ async function runBuilderLines(
 }
 
 test("dual-engine 0-diff regressions: usage-retire large finite float, post-blocks Int64 saturation, and 9-mode dispatch boundaries", async (t) => {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
 

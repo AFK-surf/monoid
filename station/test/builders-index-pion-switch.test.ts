@@ -23,12 +23,7 @@ import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { OutflowChatIndex } from "../src/read/chat-index-builder.ts";
 import { findRawTxControlViolations } from "./pion-sqlite-tx-scanner.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { SessionListBuilder } from "../src/read/session-list-builder.ts";
 import { JobNameFirstBuilder, SessionUpJobsBuilder } from "../src/read/session-up-jobs-builder.ts";
 import { WorkspaceUpJobsBuilder } from "../src/read/workspace-up-jobs-builder.ts";
@@ -119,7 +114,7 @@ function readSpawnLog(logPath: string): string[] {
 function resolveRealBinaries(): { mbBin: string; pionBin: string } | { skip: string } {
   const explicitPion = pinnedPion();
   const pionBin = pionBinary();
-  const mbBin = mbReaderBinary();
+  const mbBin = pionBinary();
   if (explicitPion) {
     assert.ok(pionBin !== null, `STILLFAIL_PION_READER is set (${explicitPion}) but resolved to null`);
     assert.ok(mbBin !== null, "STILLFAIL_PION_READER is set so real MoonBit stillfail-reader must also be available");

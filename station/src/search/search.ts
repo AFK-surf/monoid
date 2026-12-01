@@ -18,7 +18,7 @@ export type Told = { type: "query"; id: number; query: string; asker: Asker; kin
 export type Answered = { id: number; groups?: Group[]; error?: string } | { scopePending: true } | { sessionListPending: true };
 import { SearchScopeBuilder } from "./scope-builder.ts";
 import { SessionListBuilder } from "../read/session-list-builder.ts";
-import { type BackfillOptions, MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
+import { type BackfillOptions, MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
@@ -45,7 +45,6 @@ export class Search {
   readonly #reference: ((data: string) => Looker) | undefined;
   readonly #readers: ReaderSelectConfig | (() => ReaderSelectConfig) | undefined;
   #looker: Looker | null = null;
-  #spawning: Promise<Looker | null> | null = null;
   #next = 0;
   #waiting = new Map<number, { resolve: (found: Found) => void; reject: (error: Error) => void; timer: () => void; at: number; engine: TelemetryEngine | null }>();
   #closed = false;
@@ -87,7 +86,7 @@ export class Search {
   /// The looker let go at once if no search is under way: 1, else 0 (the station short of memory: read/pool.ts
   /// `trimIdle`). The next search starts it again.
   trimIdle(): number {
-    if (this.#closed || this.#waiting.size > 0 || this.#spawning !== null || !this.running) return 0;
+    if (this.#closed || this.#waiting.size > 0 || !this.running) return 0;
     this.#letGo();
     return 1;
   }
@@ -119,7 +118,7 @@ export class Search {
   #spawnLooker(resolved: ResolvedReaderSelection): Looker | null {
     if (this.#closed) return null;
     if (this.#looker !== null) return this.#looker;
-    const looker = new MbProcess(resolved.primaryBinary, ["--builder", "search", "--db", join(this.#data, "stillfail.db"), "--data", this.#data, "--sep", sep], { engine: engineOfSelection(resolved), fallbackMode: fallbackModeOf(resolved.selection), breaker: breakerOfSelection(resolved) });
+    const looker = new MbProcess(resolved.primaryBinary, ["--builder", "search", "--db", join(this.#data, "stillfail.db"), "--data", this.#data, "--sep", sep], { engine: engineOfSelection(resolved) });
     return this.#spawnWith(looker);
   }
 
@@ -127,24 +126,13 @@ export class Search {
     if (this.#closed) return Promise.reject(new Error("the search is stopped"));
     if (this.#looker !== null) return this.#ask(this.#looker, query, asker, options);
     if (this.#reference !== undefined) return this.#ask(this.#spawnWith(this.#reference(this.#data)), query, asker, options);
-    if (this.#spawning === null) {
-      let sync;
-      try {
-        sync = resolveReaderSelectionOrPending("search", { config: this.#readers, logAt: "search" });
-      } catch (e) {
-        return Promise.reject(e);
-      }
-      if (!sync.pending) {
-        return this.#ask(this.#spawnLooker(sync), query, asker, options);
-      }
-      const pending = resolveReaderSelectionAsync("search", { config: this.#readers, logAt: "search" }).then(
-        (resolved) => this.#spawnLooker(resolved),
-      ).finally(() => {
-        if (this.#spawning === pending) this.#spawning = null;
-      });
-      this.#spawning = pending;
+    let sync;
+    try {
+      sync = resolveReaderSelection("search", { config: this.#readers, logAt: "search" });
+    } catch (e) {
+      return Promise.reject(e);
     }
-    return this.#spawning.then((looker) => this.#ask(looker, query, asker, options));
+    return this.#ask(this.#spawnLooker(sync), query, asker, options);
   }
 
   /// A looker's answers: each to the search it is for; its end ends the searches waiting on it.

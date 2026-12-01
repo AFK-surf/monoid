@@ -8,13 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { CcIndexBuilder } from "../src/read/cc-index-builder.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { CcIndexPreparation, ccSessionReady, installCcIndex } from "./reference/backfill/cc-thread-index.ts";
 import { latestThreadReady, prepareLatestThreadStep } from "./reference/backfill/latest-thread-index.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// Old memberships: a session in 300 chats, another in 4 (two of them shared with the first), one in none; messages
 /// in some chats, one of them internal.

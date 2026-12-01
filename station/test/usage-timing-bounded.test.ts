@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { TIMED_BACK_MS, UsageCounter } from "../src/usage/counter.ts";
 import {
@@ -26,7 +26,7 @@ import {
 } from "./usage-counter-reference.ts";
 import { testClock } from "./hub-fakes.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const dirs: string[] = [];
 const cleanup: (() => Promise<void> | void)[] = [];
 after(async () => {

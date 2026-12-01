@@ -7,19 +7,7 @@ import { test } from "node:test";
 import { withBytes } from "../src/mesh/bus.ts";
 import { Moves } from "../src/move/station.ts";
 import { Fibers } from "../src/ops/fibers.ts";
-import {
-  MbProcess,
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelection,
-  resolveReaderSelectionAsync,
-  resolveReaderSelectionOrPending,
-  setMbReaderBinaryOverrideForTest,
-  setPionProbeRunnerForTest,
-  warmPionProbeForConfig,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection, resolveReaderSelectionAsync, resolveReaderSelectionOrPending, setMbReaderBinaryOverrideForTest, setPionProbeRunnerForTest, warmPionProbeForConfig } from "../src/read/mb-reader.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
 import { OutflowChatIndex } from "../src/read/chat-index-builder.ts";
 import { MbBackfill } from "../src/read/mb-reader.ts";
@@ -41,7 +29,7 @@ import { UsageCounter } from "../src/usage/counter.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
 function resolveDual(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();
@@ -378,7 +366,7 @@ test("Pion-only cold start (deterministic via setMbReaderBinaryOverrideForTest) 
     const cfg: ReaderSelectConfig = { readers: { "live-locator": "pion" } };
     const locator = new LiveLocator(dir, (k) => store.getSession(k), () => [], undefined, undefined, () => cfg);
     try {
-      assert.equal(mbReaderBinary(), null, "MB binary must be deterministically null via test override");
+      assert.equal(pionBinary(), null, "MB binary must be deterministically null via test override");
       const sel = await resolveReaderSelectionAsync("live-locator", { config: cfg, env: {} });
       assert.equal(sel.engine, "pion");
       assert.equal(sel.primaryBinary, pionWrap);

@@ -7,11 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { OutflowChatIndex } from "../src/read/chat-index-builder.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { installOutflowChatIndex, outflowChatIndexReady, outflowChatIndexStep } from "./reference/backfill/outflow-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database of 300 chats in sessions of two workspaces and none, some shared, with messages, no index yet.
 function old() {

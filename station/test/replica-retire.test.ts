@@ -42,7 +42,7 @@ import { Retiring, retiredWs, sessionKey } from "../src/sessions/hub.ts";
 import { WorkspaceConnects } from "../src/connects/workspace.ts";
 import { EVENT, TAKE } from "../src/connects/remote.ts";
 import { Store } from "../src/store/store.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { HOME, ORIGIN, OTHER, chat, dataDir, station } from "./replica-fakes.ts";
 import { Rig, matches, message, reply, settle } from "./hub-fakes.ts";
 
@@ -1142,7 +1142,7 @@ test("a copy put in beside a station's own chats: its threads given ids there, a
   assert.equal((again.prepare("SELECT COUNT(*) AS n FROM entries").get() as Json).n, rows);
   again.close();
   // the MoonBit program makes the same of it
-  const binary = mbReaderBinary();
+  const binary = pionBinary();
   if (binary !== null) {
     const copy = join(twin, "restore", "copy");
     mkdirSync(copy, { recursive: true });

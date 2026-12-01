@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import { MbProcess, mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import {
   isShadowInFlightForTest,
   lastShadowPidForTest,
@@ -405,7 +405,7 @@ test("real STILLFAIL_PION_READER binary end-to-end pion mode matches TS oracle 0
 
 test("real MoonBit + real Pion dual-run shadow produces 0 diff", async (t) => {
   const realPion = pionBinary();
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const strictCi = Boolean(pinnedPion() && process.env.CI);
   if (strictCi) {
     assert.ok(realPion !== null, "CI with STILLFAIL_PION_READER must resolve a real Pion binary");

@@ -18,8 +18,8 @@ import { Clock, Effect, Fiber, Queue } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { allTranscriptHints, takeTranscriptHints } from "../read/transcript.ts";
-import { mbReaderBinary, pionBinary } from "../read/mb-reader.ts";
-import { type ReaderSelectConfig, resolveReaderEngine } from "../read/reader-select.ts";
+import { pionBinary } from "../read/mb-reader.ts";
+import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { MbCounterStopped, MbUsageCounter } from "./counter-mb.ts";
 import type { Store } from "../store/store.ts";
 
@@ -90,14 +90,8 @@ export class UsageCounter {
     this.#explicit = options.mb;
     const location = options.dbPath !== undefined ? options.dbPath : (this.#store.db.location() ?? null);
     if (location === null || location === "" || location === ":memory:") throw new Error("the usage counter reads into a store in a file (its program writes there), not one in memory");
-    if (this.#explicit === null) throw new Error("the usage counter needs the MoonBit reader (station/mb/build.sh), which this station was not built with");
-    if (this.#explicit === undefined) {
-      const cfg = typeof options.readers === "function" ? options.readers() : options.readers;
-      const intent = resolveReaderEngine("usage-counter", { config: cfg, hasPionBinary: true });
-      const hasPion = intent.engine === "pion" && pionBinary() !== null;
-      if (!hasPion && mbReaderBinary() === null) {
-        throw new Error("the usage counter needs the MoonBit reader (station/mb/build.sh), which this station was not built with");
-      }
+    if (this.#explicit === null || (this.#explicit === undefined && pionBinary() === null)) {
+      throw new Error("the usage counter needs the station's reader (stillfail-pion, pion/station/scripts/build.sh), which this station was not built with");
     }
     this.#mb = new MbUsageCounter(this.#explicit, location, { after: options.after, readers: options.readers });
   }

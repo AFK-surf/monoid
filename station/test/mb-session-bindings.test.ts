@@ -5,12 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SessionBindingsBuilder } from "../src/read/session-bindings-builder.ts";
 import { installSessionBindingsIndex, sessionBindingsReady, sessionBindingsStep } from "./reference/backfill/session-bindings-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database whose bindings are from before their lookup: 700 of them over 90 sessions, some with no
 /// connection, some gone again (gaps), the lookup installed over them, nothing copied.

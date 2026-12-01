@@ -27,13 +27,7 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import {
-  MbProcess,
-  mbReaderBinary,
-  pionBinary,
-  resetReaderSelectionStateForTest,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { gatherSoon, placeSoon, previewSoon, sizesSoon } from "../src/replica/carry.ts";
 import { tell } from "../src/replica/copies.ts";
 import { takeBackSoon } from "../src/replica/restore.ts";
@@ -74,7 +68,7 @@ function tempDir(prefix: string): string {
 }
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();

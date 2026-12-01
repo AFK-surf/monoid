@@ -10,7 +10,7 @@ import { join, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { tell } from "../src/replica/copies.ts";
 import { Exporter, type Told, genDir, nothingTold, ownDir } from "./reference/replica-export.ts";
 import { type Head, decodeBatch } from "./reference/replica-format.ts";
@@ -21,7 +21,7 @@ import { HOME, ORIGIN, OTHER, attach, chat, dataDir, station } from "./replica-f
 import { testClock } from "./hub-fakes.ts";
 
 type Json = any;
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
 const places = { home: HOME, workspaces: [{ workspace: HOME, name: "laptop" }, { workspace: OTHER, name: "laptop there" }] };
 const NOW = 1_700_000_000_000;

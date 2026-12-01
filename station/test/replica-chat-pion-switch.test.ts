@@ -12,7 +12,7 @@ import { chmodSync, createReadStream, existsSync, mkdirSync, readFileSync, readd
 import { join, sep } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
 import { readerTelemetry } from "../src/read/reader-telemetry.ts";
 import { CHAT_BYTES, CHAT_ENTRIES, CHAT_READ_TIMEOUT, CHAT_SESSIONS, CHAT_TEXT, readChatSoon } from "../src/replica/chat.ts";
 import { nothingTold } from "../src/replica/export.ts";
@@ -36,7 +36,7 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 function binaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
-  const mb = mbReaderBinary();
+  const mb = pionBinary();
   if (mb === null) {
     if (process.env.CI || requireDual) assert.fail("stillfail-reader binary is required in CI");
     t.skip("stillfail-reader not built here (station/mb/build.sh)");
@@ -392,7 +392,7 @@ test("replica-chat: STILLFAIL_READER_REPLICA_CHAT=pion spawns stillfail-pion thr
 });
 
 test("replica-chat: Pion asked for and none there reads with MoonBit, counted as a fallback, each reading and refusal counted", async (t) => {
-  const mb = mbReaderBinary();
+  const mb = pionBinary();
   if (mb === null) {
     if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
     t.skip("stillfail-reader not built here (station/mb/build.sh)");

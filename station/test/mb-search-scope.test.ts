@@ -7,12 +7,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SearchScopeBuilder } from "../src/search/scope-builder.ts";
 import { SearchScopePreparation } from "./reference/search-scope-prepare.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A store from before the scopes: 300 chats, 200 sessions in three workspaces and none, members of each.
 function old() {

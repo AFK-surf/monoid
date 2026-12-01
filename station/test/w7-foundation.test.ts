@@ -1,7 +1,7 @@
 // Wave 7 Sub-Wave 7.0 foundation tests (zero real-time sleeps; 100% deterministic):
 // - `LiveProgram.binary` path observability on `MbProcess.live()`
 // - `Readers.mbReader` zero disk probes in auto mode (`"auto"`) + explicit override priority
-// - Pion-only cold-start (`mbReaderBinary() === null`): concurrent 2 first reads share 1 probe & cancel -> 1 child,
+// - Pion-only cold-start (`pionBinary() === null`): concurrent 2 first reads share 1 probe & cancel -> 1 child,
 //   close-during-probe (0 orphans), cooldown, unsupported, hot-reload to MB, hot-reload to unavailable target (retires old PID),
 //   and busy-slot non-rejection when start() fails
 // - `OwnReader`: async `resolveReaderSelectionAsync("data")`, shared startup, close-during-probe, hot switch
@@ -19,13 +19,7 @@ import { join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { Effect, Fiber, Layer, Stream, SubscriptionRef } from "effect";
-import {
-  MbProcess,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelectionAsync,
-  setMbReaderBinaryOverrideForTest,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, resetReaderSelectionStateForTest, resolveReaderSelectionAsync, setMbReaderBinaryOverrideForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { PionCircuitBreaker, pionBinaryStamp } from "../src/read/pion-breaker.ts";
 import { timeFiles } from "../src/ops/file-waits.ts";
@@ -144,9 +138,9 @@ test("Readers: explicit mbReader override ALWAYS wins and auto get mbReader does
   resetReaderSelectionStateForTest();
   await withMutableModeFlag("data", true, async () => {
     await withEnv({ STILLFAIL_PION_READER: pionStub, STILLFAIL_READER_DATA: "pion" }, async () => {
-      // Auto mode get mbReader MUST NOT touch mbReaderBinary() / disk.
+      // Auto mode get mbReader MUST NOT touch pionBinary() / disk.
       setMbReaderBinaryOverrideForTest(() => {
-        throw new Error("mbReaderBinary() must not be called by get mbReader()");
+        throw new Error("pionBinary() must not be called by get mbReader()");
       });
       const autoReaders = new Readers(dir, 1);
       assert.equal(autoReaders.mbReader, "auto");
@@ -221,7 +215,7 @@ test("Readers: Pion-only cold-start concurrent share/cancel, close-during-probe,
         assert.equal(liveAfterFirst[0]!.binary, pionStubA);
         const oldPionPid = resA.pid;
 
-        // Hot-reload to UNAVAILABLE MB (mbReaderBinary() === null): MUST retire idle kept Pion slot and reject!
+        // Hot-reload to UNAVAILABLE MB (pionBinary() === null): MUST retire idle kept Pion slot and reject!
         cfg = { readers: { data: "mb" } };
         await assert.rejects(
           readers.read("latestMessages", { thread: 3, limit: 1 }, "en"),

@@ -14,9 +14,9 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { withFront } from "../src/mesh/front.ts";
 import type { Mesh } from "../src/mesh/native.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the station's MoonBit program is not built here" : false;
 
 const dirs: string[] = [];

@@ -7,11 +7,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { disableSandboxIndex, enableSandboxIndex, sandboxIndexStep } from "./reference/backfill/sandbox-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// Keys plain, long, with spaces and symbols, non-ASCII letters, emoji, the Kelvin sign and İ.
 const key = (i: number) => [`plain-${i}`, `CHAT/1794127491.${i}`, `a very long session key number ${i} with spaces`,

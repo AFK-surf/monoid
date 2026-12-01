@@ -1,6 +1,6 @@
 // What the station's main thread waits on as a message said is told on the event streams (services.ts `Events`: its
 // entries named as the pages show them, read/views.ts `entryViews`), as it starts the MoonBit program again
-// (read/mb-reader.ts `mbReaderBinary`), removes the copies a post's files were staged in (sessions/conversations.ts
+// (read/mb-reader.ts `pionBinary`), removes the copies a post's files were staged in (sessions/conversations.ts
 // `staged`), runs a command another station sent (vault/incoming.ts) and lets go of the search index of before
 // (search/search.ts `start`): none of node:fs's synchronous calls (station/AGENTS.md, the main thread waits on nothing).
 // Every message said looked at config.json and a names book on the disk; every program started, at its binary.
@@ -14,7 +14,7 @@ import { Events } from "../src/api/events.ts";
 import { NAMES_FILE, REMOTE_FILE } from "../src/connects/keys.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { writePrivateSoon } from "../src/ops/files.ts";
-import { mbReaderBinary, readerBinary } from "../src/read/mb-reader.ts";
+import { pionBinary, readerBinary } from "../src/read/mb-reader.ts";
 import { KnownNames } from "../src/read/slack-known.ts";
 import { makeStore } from "../src/read/store.ts";
 import { apiOf, entryViews, spokenIn } from "../src/read/views.ts";
@@ -171,14 +171,14 @@ test("the MoonBit program, once found, is not looked for again; another STILLFAI
   chmodSync(two, 0o755);
   try {
     process.env.STILLFAIL_MB_READER = one;
-    assert.equal(mbReaderBinary(), one);
+    assert.equal(pionBinary(), one);
     const calls = await syncCalls(async () => {
-      for (let i = 0; i < 5; i++) assert.equal(mbReaderBinary(), one);
+      for (let i = 0; i < 5; i++) assert.equal(pionBinary(), one);
       assert.equal(readerBinary(), one);
     });
     assert.deepEqual(calls, []);
     process.env.STILLFAIL_MB_READER = two;
-    assert.equal(mbReaderBinary(), two, "another looked for");
+    assert.equal(pionBinary(), two, "another looked for");
   } finally {
     if (was === undefined) delete process.env.STILLFAIL_MB_READER;
     else process.env.STILLFAIL_MB_READER = was;

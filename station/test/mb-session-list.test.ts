@@ -6,12 +6,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SessionListBuilder } from "../src/read/session-list-builder.ts";
 import { auditSessionListStep, installSessionListIndex, sessionListReady, sessionListStep } from "./reference/backfill/session-list-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database whose sessions are from before the list's index: 650 of them in three workspaces and none,
 /// some archived, some with a key holding a NUL, some gone again (gaps).

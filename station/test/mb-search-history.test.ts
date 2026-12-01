@@ -8,14 +8,14 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Asker } from "../src/search/match.ts";
 import { Search } from "../src/search/search.ts";
 import { packFile } from "../src/sessions/archive.ts";
 import { Store } from "../src/store/store.ts";
 import { Worker } from "node:worker_threads";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const line = (v: unknown) => `${JSON.stringify(v)}\n`;
 const put = (path: string, text: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 

@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { historySessionSnapshot, makeStore } from "./reference/store.ts";
 import { type Asker, type Hit, pick } from "../src/search/match.ts";
 import { SearchScopePreparation } from "./reference/search-scope-prepare.ts";
@@ -16,7 +16,7 @@ import { auditSessionListStep } from "./reference/backfill/session-list-index.ts
 import { Store } from "../src/store/store.ts";
 import { stationDocs } from "./reference/search-sources.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// Two chats of workspace w and two of the home one, each with a job; one of each handed to station b. In a file, for
 /// the program reads the station's database as the station keeps it.

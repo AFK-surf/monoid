@@ -7,12 +7,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { chatShareIndexStep, installChatShareIndex } from "./reference/backfill/chat-share-index.ts";
 import { installSessionDirectories, sessionDirectoriesStep } from "./reference/backfill/session-directory.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const HOUR = 3_600_000;
 
 /// Shares as stores keep them, plain and not: no `used`, `used` as a fraction or past 2^53, not JSON, not a list,

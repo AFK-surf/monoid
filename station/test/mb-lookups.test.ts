@@ -6,12 +6,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { closedCardsStep } from "./reference/backfill/legacy-closed-cards.ts";
 import { peopleSinceStep } from "./reference/backfill/legacy-people-since.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 type Kind = { role: string; step: typeof closedCardsStep; prefix: string; native: string };
 const kinds: Kind[] = [

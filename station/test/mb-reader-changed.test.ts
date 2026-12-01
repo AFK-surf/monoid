@@ -11,12 +11,12 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { digest } from "../../client/core-ts/src/digest.ts";
 import { SHAPES } from "../../client/core-ts/src/shapes/schema.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 test("the client shapes name a runtime where the program looks for one", () => {
   // Every field of the three lists' shapes that holds a RuntimeKind, at any depth (runtime-view.ts walks the same).

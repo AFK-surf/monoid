@@ -5,8 +5,7 @@ import { basename, dirname, join, normalize, sep } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { fileName, samePath, segments, within } from "../ops/paths.ts";
-import { MbProcess, breakerOfSelection, engineOfSelection, fallbackModeOf, resolveReaderSelection } from "../read/mb-reader.ts";
-import type { PionBreakerContext } from "../read/pion-breaker.ts";
+import { MbProcess, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
@@ -226,37 +225,6 @@ export const MEASURE_ROOM: Required<MeasureBudget> = { maxEntries: 500_000, maxD
 type Measured = { bytes: number; complete: boolean; reason?: string; rebuild?: [string, number][]; enough?: true };
 type Ask = { finding: boolean; strict: boolean; stopAfter?: number };
 
-const pendingShadows = new Set<Promise<void>>();
-let shadowInFlight = false;
-let activeShadowDeadline: (() => void) | null = null;
-const shadowDeadlineWaiters: (() => void)[] = [];
-let lastShadowPid: number | null = null;
-const SHADOW_HARD_TIMEOUT_PAD_MS = 5_000;
-
-/// Synchronously report whether a background `shadow` run currently holds the single-flight slot (tests only).
-export function isShadowInFlightForTest(): boolean {
-  return shadowInFlight;
-}
-
-/// Return the OS pid of the most recently spawned shadow child process (tests only).
-export function lastShadowPidForTest(): number | null {
-  return lastShadowPid;
-}
-
-/// Resolve once an in-flight background `shadow` run has armed its host deadline (tests only).
-export function waitForShadowDeadlineArmedForTest(): Promise<void> {
-  if (activeShadowDeadline !== null) return Promise.resolve();
-  return new Promise<void>((resolve) => shadowDeadlineWaiters.push(resolve));
-}
-
-/// Immediately fire the active background `shadow` run's host hard-timeout callback (tests only).
-/// Returns `true` if an in-flight shadow deadline was triggered, `false` otherwise.
-export function triggerShadowDeadlineForTest(): boolean {
-  if (activeShadowDeadline === null) return false;
-  activeShadowDeadline();
-  return true;
-}
-
 function parseMeasureMessage(raw: unknown): { ok: true; value: Measured } | { ok: false; error: Error } {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     return { ok: false, error: new Error("the measure's program returned a malformed response") };
@@ -297,8 +265,6 @@ function spawnMeasureBinary(
   budget: MeasureBudget,
   signal?: AbortSignal,
   engine?: TelemetryEngine,
-  fallbackMode?: string,
-  breaker?: PionBreakerContext,
 ): { result: Promise<Measured>; closed: Promise<void>; kill: () => void; timeout: (error: Error) => void } {
   if (signal?.aborted) {
     return {
@@ -309,7 +275,7 @@ function spawnMeasureBinary(
     };
   }
   const startedAt = wall.now();
-  const p = new MbProcess(binary, ["--builder", "footprint", "--sep", sep], { background: true, engine, fallbackMode, breaker });
+  const p = new MbProcess(binary, ["--builder", "footprint", "--sep", sep], { background: true, engine });
   let resolveClosed!: () => void;
   const closed = new Promise<void>((r) => { resolveClosed = r; });
   let onTimeout!: (error: Error) => void;
@@ -365,143 +331,7 @@ function spawnMeasureBinary(
   return { result, closed, kill: () => p.kill(), timeout: onTimeout };
 }
 
-type ShadowSnapshot =
-  | { ok: true; bytes: number; complete: boolean; reason?: string; rebuild?: [string, number][]; enough?: true }
-  | { ok: false; error: string; code?: string };
-
-function snapshotOf(res: PromiseSettledResult<Measured>): ShadowSnapshot {
-  if (res.status === "fulfilled") {
-    const v = res.value;
-    return {
-      ok: true,
-      bytes: v.bytes,
-      complete: v.complete,
-      ...(v.reason !== undefined ? { reason: v.reason } : {}),
-      ...(v.rebuild !== undefined ? { rebuild: v.rebuild } : {}),
-      ...(v.enough !== undefined ? { enough: v.enough } : {}),
-    };
-  }
-  const err = res.reason as NodeJS.ErrnoException | undefined;
-  return {
-    ok: false,
-    error: err instanceof Error ? err.message : String(res.reason),
-    ...(typeof err?.code === "string" ? { code: err.code } : {}),
-  };
-}
-
-function summarizeSnapshotForLog(snap: ShadowSnapshot): Record<string, unknown> {
-  if (!snap.ok) return snap;
-  const { rebuild, ...rest } = snap;
-  if (rebuild === undefined) return rest;
-  return {
-    ...rest,
-    rebuildSummary: { count: rebuild.length, head: rebuild.slice(0, 5) },
-  };
-}
-
-function diffSnapshots(primary: ShadowSnapshot, shadow: ShadowSnapshot): string[] {
-  const diffs: string[] = [];
-  if (primary.ok !== shadow.ok) {
-    diffs.push(`status:${primary.ok ? "ok" : "err"}!=${shadow.ok ? "ok" : "err"}`);
-    return diffs;
-  }
-  if (!primary.ok && !shadow.ok) {
-    if (primary.code !== shadow.code) diffs.push(`code:${primary.code ?? ""}!=${shadow.code ?? ""}`);
-    if (primary.error !== shadow.error) diffs.push(`error:${primary.error}!=${shadow.error}`);
-    return diffs;
-  }
-  if (primary.ok && shadow.ok) {
-    if (primary.bytes !== shadow.bytes) diffs.push(`bytes:${primary.bytes}!=${shadow.bytes}`);
-    if (primary.complete !== shadow.complete) diffs.push(`complete:${primary.complete}!=${shadow.complete}`);
-    if (primary.reason !== shadow.reason) diffs.push(`reason:${primary.reason ?? ""}!=${shadow.reason ?? ""}`);
-    if (primary.enough !== shadow.enough) diffs.push(`enough:${primary.enough ?? false}!=${shadow.enough ?? false}`);
-    const pRebuild = JSON.stringify(primary.rebuild ?? null);
-    const sRebuild = JSON.stringify(shadow.rebuild ?? null);
-    if (pRebuild !== sRebuild) {
-      diffs.push(`rebuild:mismatch(primary=${primary.rebuild?.length ?? 0},shadow=${shadow.rebuild?.length ?? 0})`);
-    }
-  }
-  return diffs;
-}
-
-async function runShadowComparison(
-  pionBin: string,
-  path: string,
-  ask: Ask,
-  budget: MeasureBudget,
-  callerSignal: AbortSignal | undefined,
-  pRes: PromiseSettledResult<Measured>,
-): Promise<void> {
-  const shadowAc = new AbortController();
-  const forwardAbort = () => shadowAc.abort(callerSignal!.reason);
-  if (callerSignal?.aborted) return;
-  callerSignal?.addEventListener("abort", forwardAbort, { once: true });
-
-  const hardTimeoutMs = Math.max(0, budget.maxDurationMs ?? MEASURE_ROOM.maxDurationMs) + SHADOW_HARD_TIMEOUT_PAD_MS;
-  const spawned = spawnMeasureBinary(pionBin, path, ask, budget, shadowAc.signal, "pion");
-  lastShadowPid = MbProcess.live().at(-1)?.pid ?? null;
-  // Prevent unhandledRejection if shadow rejects before we await it.
-  spawned.result.catch(() => {});
-
-  let timedOut = false;
-  const onDeadline = () => {
-    if (timedOut) return;
-    timedOut = true;
-    const err = new Error(`shadow footprint timed out after ${hardTimeoutMs}ms`);
-    spawned.timeout(err);
-    shadowAc.abort(err);
-  };
-  activeShadowDeadline = onDeadline;
-  for (const wake of shadowDeadlineWaiters.splice(0)) wake();
-  const stopTimer = wall.after(hardTimeoutMs, onDeadline); // timer: timeout/deadline for shadow footprint process
-
-  try {
-    const [sRes] = await Promise.allSettled([spawned.result]);
-    // Always wait for the shadow child process to actually exit/close before releasing the single-flight slot,
-    // even if it emitted a JSON line and then lingered without exiting (killed on abort or hard timeout).
-    await spawned.closed;
-    if (callerSignal?.aborted) return;
-    if (timedOut) {
-      log.warn("footprint", "reader shadow timed out", {
-        path,
-        finding: ask.finding,
-        strict: ask.strict,
-        timeoutMs: hardTimeoutMs,
-      });
-      return;
-    }
-    const pSnap = snapshotOf(pRes);
-    const sSnap = snapshotOf(sRes);
-    // Skip diff noise when either side truncated on wall-clock duration budget.
-    if ((pSnap.ok && pSnap.reason === "duration") || (sSnap.ok && sSnap.reason === "duration")) return;
-    const diffs = diffSnapshots(pSnap, sSnap);
-    if (diffs.length > 0) {
-      log.warn("footprint", "reader shadow diff", {
-        path,
-        finding: ask.finding,
-        strict: ask.strict,
-        diffs,
-        primary: summarizeSnapshotForLog(pSnap),
-        shadow: summarizeSnapshotForLog(sSnap),
-      });
-    }
-  } finally {
-    if (activeShadowDeadline === onDeadline) activeShadowDeadline = null;
-    stopTimer();
-    callerSignal?.removeEventListener("abort", forwardAbort);
-  }
-}
-
-/// Drain any in-flight background `shadow` comparisons until their child processes have exited (for deterministic tests).
-export async function waitForShadowMeasures(): Promise<void> {
-  while (pendingShadows.size > 0) {
-    await Promise.all([...pendingShadows]);
-  }
-}
-
-/// The size of `path` and everything under it, on its file system, by `--builder footprint` (`mb` MoonBit by default,
-/// or `pion` / `shadow` via `STILLFAIL_READER_FOOTPRINT` / `config.json` `readers.footprint` / `STILLFAIL_READER_ENGINE`),
-/// one process a measure under the system's background
+/// The size of `path` and everything under it, on its file system, by `--builder footprint`, one process a measure under the system's background
 /// priority, so none of the walk's entries are the station's thread's or its heap's: links not followed (a link counted
 /// as itself), another file system mounted in it not gone into, at most 32 deep, each file once however many names it
 /// has, within `budget` (the walks of what it finds sharing it). With `finding`, directories that can be made again are
@@ -518,33 +348,7 @@ function measure(
 ): Promise<Measured> {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const resolved = resolveReaderSelection("footprint", { config: readers, logAt: "footprint" });
-  if (resolved.engine === "pion") {
-    return spawnMeasureBinary(resolved.primaryBinary, path, ask, budget, signal, "pion", undefined, breakerOfSelection(resolved)).result;
-  }
-  const primary = spawnMeasureBinary(resolved.primaryBinary, path, ask, budget, signal, engineOfSelection(resolved), fallbackModeOf(resolved.selection)).result;
-  const pionBin = resolved.pionBinary;
-  if (resolved.engine !== "shadow" || pionBin === null) {
-    return primary;
-  }
-  // Single-flight serial shadow: return `primary` immediately without waiting, and start shadow only after
-  // `primary` finishes (so it never slows its own primary; a queued subsequent primary may overlap with at most
-  // one in-flight shadow because shadow itself is strictly capped at 1 concurrent process).
-  const track = primary.then(
-    (value): PromiseSettledResult<Measured> => ({ status: "fulfilled", value }),
-    (reason): PromiseSettledResult<Measured> => ({ status: "rejected", reason }),
-  ).then(async (pRes) => {
-    if (signal?.aborted || shadowInFlight) return;
-    shadowInFlight = true;
-    try {
-      await runShadowComparison(pionBin, path, ask, budget, signal, pRes);
-    } finally {
-      shadowInFlight = false;
-    }
-  }).catch(() => {}).finally(() => {
-    pendingShadows.delete(track);
-  });
-  pendingShadows.add(track);
-  return primary;
+  return spawnMeasureBinary(resolved.primaryBinary, path, ask, budget, signal, engineOfSelection(resolved)).result;
 }
 
 /// Measures one chat's directory again (after something in it was cleaned).

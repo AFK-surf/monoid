@@ -6,13 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { installLegacyAgent, legacyAgentMaintenanceStep } from "./reference/backfill/legacy-agent-build.ts";
 import { installLegacyLoginCards, legacyLoginCardsMaintenanceStep } from "./reference/backfill/legacy-login-cards.ts";
 import { installPageLetterIndex, pageLetterGcStep } from "./reference/backfill/page-letter-index.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A store of three chats of 120 entries: agents' and people's messages, some with login cards (folded case, a NUL,
 /// tokens too long or not plain, one card of 150 tokens), from before these lookups, the lookups made over them.

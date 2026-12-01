@@ -6,13 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbBackfill, MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbBackfill, MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { awakeWaitsStep } from "./reference/backfill/awake-waits.ts";
 import { recoverWaitsStep } from "./reference/backfill/recover-waits.ts";
 import { Store } from "../src/store/store.ts";
 import { workspaceActivityStep } from "./reference/backfill/workspace-activity.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A store of 600 sessions in a few workspaces: some running, some with pending deliveries or letters, most with a
 /// last turn (waiting with a wait, failed on a rate limit, done); the three lookups emptied as an older store has them.

@@ -5,7 +5,7 @@
 import { join, sep } from "node:path";
 import type { Clock } from "effect";
 import { Fibers, wall } from "../ops/fibers.ts";
-import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, resolveReaderSelection, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
+import { MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
 import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { onTranscriptHintsChanged, transcriptLocationHints } from "../read/transcript.ts";
@@ -112,7 +112,7 @@ export class LiveLocator {
   private start(resolved?: ResolvedReaderSelection): Locating {
     if (this.reference !== undefined) return this.listen(this.reference(this.data));
     const sel = resolved ?? resolveReaderSelection("live-locator", { config: this.readers, logAt: "live-locator" });
-    return this.listen(new MbProcess(sel.primaryBinary, ["--builder", "live-locator", "--db", join(this.data, "stillfail.db"), "--data", this.data, "--sep", sep], { engine: engineOfSelection(sel), fallbackMode: fallbackModeOf(sel.selection), breaker: breakerOfSelection(sel) }));
+    return this.listen(new MbProcess(sel.primaryBinary, ["--builder", "live-locator", "--db", join(this.data, "stillfail.db"), "--data", this.data, "--sep", sep], { engine: engineOfSelection(sel) }));
   }
 
   private listen(worker: Locating): Locating {
@@ -128,25 +128,10 @@ export class LiveLocator {
     if (this.worker === null && this.reference === undefined && this.waiting.length > 0 && this.active.size < IN_FLIGHT) {
       let sel;
       try {
-        sel = resolveReaderSelectionOrPending("live-locator", { config: this.readers, logAt: "live-locator" });
+        sel = resolveReaderSelection("live-locator", { config: this.readers, logAt: "live-locator" });
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         for (const req of this.waiting.splice(0)) this.finish(req, err);
-        return;
-      }
-      if (sel.pending) {
-        const pending = resolveReaderSelectionAsync("live-locator", { config: this.readers, logAt: "live-locator" }).then(
-          () => {
-            if (this.starting === pending) this.starting = null;
-            if (!this.closed && this.retiring === null && this.waiting.length > 0) this.pump();
-          },
-          (error) => {
-            if (this.starting === pending) this.starting = null;
-            const err = error instanceof Error ? error : new Error(String(error));
-            for (const req of this.waiting.splice(0)) this.finish(req, err);
-          },
-        );
-        this.starting = pending;
         return;
       }
       try {

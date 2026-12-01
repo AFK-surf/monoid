@@ -8,13 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Asker } from "../src/search/match.ts";
 import { Search } from "../src/search/search.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { Worker } from "node:worker_threads";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 function station() {
   const data = mkdtempSync(join(tmpdir(), "mb-search-"));

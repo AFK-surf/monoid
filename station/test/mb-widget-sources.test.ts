@@ -5,12 +5,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { WidgetSourcesBuilder } from "../src/read/widget-sources-builder.ts";
 import { installWidgetSources, widgetSourcesReady, widgetSourcesStep } from "./reference/backfill/widget-sources.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A station's database whose messages are from before the widgets' index: a long thread (600 messages, some with
 /// files, some with malformed attachments, some letters, and entries that are not messages) and a short one.

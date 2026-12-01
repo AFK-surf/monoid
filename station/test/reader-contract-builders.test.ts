@@ -1,7 +1,7 @@
 // Black-box contract tests for SQLite builders (`--builder archive-marks --db <file>`) against
 // any reader binary, spoken to over its stdio alone.
 //
-// By default this runs against the shipped MoonBit `stillfail-reader` (`mbReaderBinary()`). Set
+// By default this runs against the shipped MoonBit `stillfail-reader` (`pionBinary()`). Set
 // `STILLFAIL_READER_CANDIDATE=/path/to/stillfail-pion` to verify a candidate binary with zero edits
 // to this suite: a candidate named but empty, missing or not executable fails every test, never skips.
 // Set `STILLFAIL_REQUIRE_DUAL_READER=1` (used in CI `verify-linux`) to require BOTH a real MoonBit
@@ -25,7 +25,7 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { archiveMarksReady, archiveMarksStep, installArchiveMarkIndex } from "./reference/backfill/archive-mark-index.ts";
 
@@ -60,7 +60,7 @@ function resolveCandidate(): { binary: string } | { fail: string } | { skip: str
     }
     return { binary };
   }
-  const binary = mbReaderBinary();
+  const binary = pionBinary();
   if (binary !== null) return { binary: resolve(binary) };
   const why = "stillfail-reader is not built here; set STILLFAIL_READER_CANDIDATE or run via `node ../scripts/native.ts run reader -- ...`";
   return process.env.CI ? { fail: why } : { skip: why };
@@ -250,7 +250,7 @@ class BuilderProcess {
 
 test("archive-marks: cloned single-seed per-batch 0-diff parity (TS reference + candidate + MoonBit reader)", { skip }, async () => {
   const candBin = candidate();
-  const mbBinRaw = mbReaderBinary();
+  const mbBinRaw = pionBinary();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
 
   let mbBin: string | null = null;
@@ -263,7 +263,7 @@ test("archive-marks: cloned single-seed per-batch 0-diff parity (TS reference + 
       assert.fail(`STILLFAIL_REQUIRE_DUAL_READER=1 requires distinct MB and candidate binaries, but both resolved to ${candReal}`);
     }
   } else if (requireDual) {
-    assert.fail("STILLFAIL_REQUIRE_DUAL_READER=1 requires MoonBit reader binary (mbReaderBinary() returned null)");
+    assert.fail("STILLFAIL_REQUIRE_DUAL_READER=1 requires MoonBit reader binary (pionBinary() returned null)");
   }
 
   const { dir, seedPath } = createSeedSnapshot();

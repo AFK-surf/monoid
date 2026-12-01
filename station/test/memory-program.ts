@@ -5,11 +5,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import type { Rec } from "../src/share/memory.ts";
 import { MemoryProgram } from "../src/share/memory-mb.ts";
 
-export const binary = mbReaderBinary();
+export const binary = pionBinary();
 /// What a test of the program says where it is not built.
 export const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
 

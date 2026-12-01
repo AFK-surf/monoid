@@ -9,9 +9,9 @@ import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
 
 /// What a socket sends until it ends.

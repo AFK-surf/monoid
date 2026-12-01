@@ -8,13 +8,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { prepareLatestThreadStep } from "./reference/backfill/latest-thread-index.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 test("the MoonBit reader reads a look of the auto-archive as the worker does", { skip: binary === null ? "the MoonBit program is not built here" : false }, async () => {
   const data = mkdtempSync(join(tmpdir(), "mb-reader-archive-look-"));

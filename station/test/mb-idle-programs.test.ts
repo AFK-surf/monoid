@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mock, test } from "node:test";
 import { Effect, Layer } from "effect";
 import { wall } from "../src/ops/fibers.ts";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Search } from "../src/search/search.ts";
 import { Previous, Paths, ReaderConfig, Readers as ReadersService, ReadersAndStore } from "../src/services.ts";
@@ -24,7 +24,7 @@ import { initializePendingIndex } from "../src/vault/pending-index.ts";
 import { initializeReboxIndex } from "../src/vault/rebox-index.ts";
 import { initializeUseIndex, UseIndex } from "../src/vault/use-index.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program is not built here" : false;
 const IDLE_MS = 60_000;
 

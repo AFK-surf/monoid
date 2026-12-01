@@ -11,12 +11,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { Said, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { Said, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// What the program says for `ask`, its head and its body, read off its stdout as bytes.
 async function programAnswer(binary: string, data: string, ask: object): Promise<{ head: string; body: Buffer }> {

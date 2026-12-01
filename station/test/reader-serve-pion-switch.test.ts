@@ -15,13 +15,7 @@ import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
 import { withFront } from "../src/mesh/front.ts";
 import { loadMesh, type Endpoint, type Stream } from "../src/mesh/native.ts";
 import { SERVED_ROUTES, Served } from "../src/mesh/served.ts";
-import {
-  MbProcess,
-  mbReaderBinary,
-  pionBinary,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelectionAsync,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync } from "../src/read/mb-reader.ts";
 import { READS_PENDING } from "../src/read/pool.ts";
 import { Store, newMessage, LAST_KNOWN } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
@@ -32,7 +26,7 @@ const PIPE_FAILED = 0xfffffffd;
 const PIPE_MOST = 1048576;
 
 function resolveDualBinaries(): { mb: string; pion: string } | null {
-  const mb = mbReaderBinary();
+  const mb = pionBinary();
   const pion = pionBinary();
   if (!mb || !pion) {
     if (REQUIRE_DUAL) {

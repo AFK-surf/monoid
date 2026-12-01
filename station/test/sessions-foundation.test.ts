@@ -1,7 +1,7 @@
 // Wave 8 W8-0 Foundation tests (100% event/promise-driven, zero `setTimeout` polling):
 // - `config.readers.sessions` selection & `STILLFAIL_READER_SESSIONS` > `config` > `STILLFAIL_READER_ENGINE` > `mb`
 // - MB + Pion dual-install cold-start pending buffering (`post`, `hold`, single spawn, ready telemetry)
-// - Pion-only cold-start (`mbReaderBinary() === null`)
+// - Pion-only cold-start (`pionBinary() === null`)
 // - Old Pion without `sessions` in `--version` `modes:` falls back to MB and records fallback exactly once
 // - `STILLFAIL_REQUIRE_PION_SESSIONS=1` refuses both sync fallback and async cold-probe old capability set (0 MB spawns, `user.exited(1)`)
 // - Concurrent two users on same `data` (actor+agent sharing vs dual-actor hub isolation with two distinct ready PIDs)
@@ -25,14 +25,7 @@ import {
   sessionsBinaryAvailable,
   setSessionsSpawnObserverForTest,
 } from "../src/agents/mb-program.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-  setMbReaderBinaryOverrideForTest,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, setMbReaderBinaryOverrideForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { setReaderModeImplementedForTest } from "../src/read/reader-select.ts";
 import { readerTelemetry } from "../src/read/reader-telemetry.ts";
 import { ActorsProgram } from "../src/sessions/mb-actor.ts";
@@ -240,7 +233,7 @@ function requirePionOrSkip(t: { skip(msg?: string): void }): string | null {
     t.skip("stillfail-pion binary not built");
     return null;
   }
-  if (requireDualReader && mbReaderBinary() === null) {
+  if (requireDualReader && pionBinary() === null) {
     assert.fail("STILLFAIL_REQUIRE_DUAL_READER=1 requires MoonBit stillfail-reader binary (STILLFAIL_MB_READER)");
   }
   return pion;
@@ -308,7 +301,7 @@ test("W8-0: config.readers.sessions, env precedence, pending cold starts, dual-h
     await prog1.release(u1.user);
     unregister1();
 
-    // 2. Pion-only cold start (`mbReaderBinary() === null`)
+    // 2. Pion-only cold start (`pionBinary() === null`)
     resetReaderSelectionStateForTest();
     setMbReaderBinaryOverrideForTest(() => null);
     let resolveProbe2!: (modes: ReadonlySet<string> | null) => void;
@@ -397,7 +390,7 @@ test("W8-0: config.readers.sessions, env precedence, pending cold starts, dual-h
     unregister4();
 
     // 6. Old Pion without "sessions" falls back to MB and records fallback exactly once
-    if (mbReaderBinary() !== null) {
+    if (pionBinary() !== null) {
       resetReaderSelectionStateForTest();
       readerTelemetry.resetForTest();
       setPionProbeRunnerForTest(async () => new Set(["footprint", "packed", "memory"]));
@@ -422,7 +415,7 @@ test("W8-0: config.readers.sessions, env precedence, pending cold starts, dual-h
     }
 
     // 7. Env precedence: STILLFAIL_READER_SESSIONS=mb overrides config.readers.sessions=pion
-    if (mbReaderBinary() !== null) {
+    if (pionBinary() !== null) {
       resetReaderSelectionStateForTest();
       const tracker6 = createSpawnTracker();
       const data6 = makeTmp("sf-w8-prec-");

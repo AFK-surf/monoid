@@ -8,13 +8,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { legacyEditsMaintenanceStep, legacyMergedReadReady } from "./reference/backfill/legacy-edits-build.ts";
 import { hasLegacySaid, installLegacySaid, legacySaidMaintenanceStep, legacySaidScanReady, legacySaidStep } from "./reference/backfill/legacy-said-build.ts";
 import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// What the said worker did for each kind's ask (read/said-worker.ts before the program took it).
 const worker = {

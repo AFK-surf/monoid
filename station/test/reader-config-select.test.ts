@@ -15,20 +15,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
 import { ArchiveMarkBuilder } from "../src/read/archive-mark-builder.ts";
-import {
-  MbProcess,
-  fallbackModeOf,
-  invalidateMbReaderBinaryCache,
-  mbReaderBinary,
-  parsePionVersionModes,
-  pionBinary,
-  pionSupportedModes,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelection,
-  setPionProbeRunnerForTest,
-  setPionProbeSpawnerForTest,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, fallbackModeOf, invalidateMbReaderBinaryCache, pionBinary, parsePionVersionModes, pionSupportedModes, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection, setPionProbeRunnerForTest, setPionProbeSpawnerForTest } from "../src/read/mb-reader.ts";
 import { BREAKER_THRESHOLD, PionCircuitBreaker, pionBinaryStamp } from "../src/read/pion-breaker.ts";
 import { resolveReaderEngine } from "../src/read/reader-select.ts";
 import { RequestedBuilder } from "../src/read/requested-builder.ts";
@@ -1023,7 +1010,7 @@ test("W9-A5a R2: probe cache keyed by (path, stamp) re-probes on replacement and
   }
 });
 
-test("W9-A5a R2+R3: mbReaderBinary validates executable files, supports bare PATH lookup, caches hits, and self-heals on invalidation; deleted cached Pion falls back to MB", { skip: skipPosixStubs }, async () => {
+test("W9-A5a R2+R3: pionBinary validates executable files, supports bare PATH lookup, caches hits, and self-heals on invalidation; deleted cached Pion falls back to MB", { skip: skipPosixStubs }, async () => {
   const dir = freshDir("mb-exec-check-");
   const nonExec = join(dir, "nonexec-mb");
   writeFileSync(nonExec, "#!/bin/sh\nexit 0\n", "utf8");
@@ -1037,28 +1024,28 @@ test("W9-A5a R2+R3: mbReaderBinary validates executable files, supports bare PAT
 
   await withEnv({ STILLFAIL_MB_READER: dir }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), null, "directory must not pass as MB executable");
+    assert.equal(pionBinary(), null, "directory must not pass as MB executable");
   });
   await withEnv({ STILLFAIL_MB_READER: nonExec }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), null, "non-executable file must not pass as MB executable");
+    assert.equal(pionBinary(), null, "non-executable file must not pass as MB executable");
   });
   await withEnv({ STILLFAIL_MB_READER: "custom-bare-mb", PATH: `${dir}${delimiter}${process.env.PATH ?? ""}` }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), bareBin, "bare single-segment STILLFAIL_MB_READER resolves via PATH");
+    assert.equal(pionBinary(), bareBin, "bare single-segment STILLFAIL_MB_READER resolves via PATH");
   });
   await withEnv({ STILLFAIL_MB_READER: "definitely-missing-bare-mb-xyz" }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), null, "missing bare command fails closed to null");
+    assert.equal(pionBinary(), null, "missing bare command fails closed to null");
   });
   await withEnv({ STILLFAIL_MB_READER: deletable }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), deletable);
+    assert.equal(pionBinary(), deletable);
     rmSync(deletable);
     // Hot-path cache hit returns cached path until spawn ENOENT / invalidateMbReaderBinaryCache().
-    assert.equal(mbReaderBinary(), deletable);
+    assert.equal(pionBinary(), deletable);
     invalidateMbReaderBinaryCache();
-    assert.equal(mbReaderBinary(), null, "deleted cached MB binary fails closed after cache invalidation");
+    assert.equal(pionBinary(), null, "deleted cached MB binary fails closed after cache invalidation");
   });
 
   // Deleted cached Pion binary must invalidate cache and fall back to healthy MB, AND recover when restored at the same path (pion -> mb -> pion)!
@@ -1079,7 +1066,7 @@ test("W9-A5a R2+R3: mbReaderBinary validates executable files, supports bare PAT
     assert.equal(selRestored.primaryBinary, disappearingPion);
   });
 
-  // Wrapped (`background: true`) MbProcess failing with exit 127 invalidates mbReaderBinary cache so PATH fallback takes over.
+  // Wrapped (`background: true`) MbProcess failing with exit 127 invalidates pionBinary cache so PATH fallback takes over.
   const dir1 = freshDir("wrap-path-1-");
   const dir2 = freshDir("wrap-path-2-");
   const firstOnPath = join(dir1, "wrapped-mb-cmd");
@@ -1090,13 +1077,13 @@ test("W9-A5a R2+R3: mbReaderBinary validates executable files, supports bare PAT
   chmodSync(secondOnPath, 0o755);
   await withEnv({ STILLFAIL_MB_READER: "wrapped-mb-cmd", PATH: `${dir1}${delimiter}${dir2}${delimiter}${process.env.PATH ?? ""}` }, async () => {
     resetReaderSelectionStateForTest();
-    assert.equal(mbReaderBinary(), firstOnPath);
+    assert.equal(pionBinary(), firstOnPath);
     rmSync(firstOnPath);
     // Spawn wrapped background process targeting deleted firstOnPath -> nice/ionice exits 127 and invalidates cache.
     const proc = new MbProcess(firstOnPath, ["--builder", "footprint"], { background: true, engine: "mb", mode: "footprint" });
     proc.on("error", () => {});
     await new Promise<void>((res) => proc.once("exit", () => res()));
-    assert.equal(mbReaderBinary(), secondOnPath, "wrapper exit 127 must invalidate cached MB binary so second PATH entry takes over");
+    assert.equal(pionBinary(), secondOnPath, "wrapper exit 127 must invalidate cached MB binary so second PATH entry takes over");
   });
 });
 

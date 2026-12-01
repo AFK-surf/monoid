@@ -7,13 +7,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { SaidBuilder } from "../src/read/said-builder.ts";
 import { installLegacySaid, legacySaidStep } from "./reference/backfill/legacy-said-build.ts";
 import { saidScanStep, type SaidScan } from "./reference/backfill/said-state.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// Chats whose said state is from before it was kept: each an agent's message, then `length - 1` of one person's.
 function old(lengths: number[]) {

@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { addSessionTurns } from "../src/store/schema.ts";
 import { Store } from "../src/store/store.ts";
 
@@ -160,7 +160,7 @@ async function startActiveScanA(proc: RawLineProc, db: DatabaseSync): Promise<vo
 }
 
 test("Permit interleaving boundaries (10 cases) against real MB stillfail-reader --builder turn-counts", async (t) => {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   if (realMb === null) {
     if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
     t.skip("stillfail-reader not built here");
@@ -371,7 +371,7 @@ function seedSaidDb(dir: string, label: string): { path: string; store: Store; l
 }
 
 test("Permit classification on real MB stillfail-reader --builder said (empty/malformed/foreign immediate reject + mode-keyed null deferred)", async (t) => {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   if (realMb === null) {
     if (process.env.CI) assert.fail("stillfail-reader binary is required in CI");
     t.skip("stillfail-reader not built here");

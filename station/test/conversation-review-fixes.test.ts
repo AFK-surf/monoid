@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { StatementSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { ensureConversationChat } from "../src/sessions/lifecycle.ts";
 import { activeConversationMembers, birthThreadsOf } from "../src/store/conversations.ts";
 import { Store } from "../src/store/store.ts";
@@ -12,7 +12,7 @@ import { backfillConversationsStep } from "../src/sessions/conversation-backfill
 import { Rig } from "./hub-fakes.ts";
 import { readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 const counted = { rows: 0, calls: 0, on: false };
 const proto = StatementSync.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;

@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { CHAT_BYTES, CHAT_ENTRIES, CHAT_SESSIONS, CHAT_TEXT, readChatSoon } from "../src/replica/chat.ts";
 import { nothingTold } from "../src/replica/export.ts";
 import { Store } from "../src/store/store.ts";
@@ -15,7 +15,7 @@ import { InlineRunner } from "./reference/replica-work.ts";
 import { HOME, ORIGIN, chat, dataDir } from "./replica-fakes.ts";
 import { pinnedPion } from "./pion-pinned.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 /// Asked for Pion (`STILLFAIL_READER_REPLICA_CHAT` or `STILLFAIL_READER_ENGINE`), the readings go through the reader
 /// selection (no binary given), so they are the Pion program's; else the MoonBit program's.
 const viaSelection = (process.env.STILLFAIL_READER_REPLICA_CHAT ?? process.env.STILLFAIL_READER_ENGINE)?.trim() === "pion";

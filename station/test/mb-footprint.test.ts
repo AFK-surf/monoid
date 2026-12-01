@@ -9,13 +9,13 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { after, test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { platform } from "../src/platform/index.ts";
 import { measureRoom, measured, measuredUpTo } from "../src/sessions/footprint.ts";
 import { measureRoomReference, measuredReference, measuredUpToReference } from "./footprint-reference.ts";
 import { measuredMounted, noMounts } from "./footprint-mounts.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
 
 const dirs: string[] = [];

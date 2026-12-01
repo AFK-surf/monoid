@@ -6,11 +6,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { MbBackfill, MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbBackfill, MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { installSessionCounts, sessionCountsReady, sessionCountsStep } from "./reference/backfill/session-counts.ts";
 import { Store } from "../src/store/store.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 /// A store of 700 sessions (two beyond 2^53 by rowid) from before the counts, the index made over them, none counted.
 function old() {

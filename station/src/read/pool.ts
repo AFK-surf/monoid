@@ -42,10 +42,7 @@ import { OUTFLOW_CHATS_PENDING } from "./outflow.ts";
 import { LAST_MESSAGE_PENDING, LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LETTER_PENDING, REMOTE_RUNS_PENDING, SAID_PENDING, TURN_COUNT_PENDING, USAGE_CHATS_PENDING } from "./store.ts";
 import { HttpError } from "./views.ts";
 import { repairMergedEditLookup } from "../store/schema.ts";
-import { EventEmitter } from "node:events";
-import { type Answer, type Ask, type BackfillOptions, MbReader, type ReaderLike, type Ready, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "./mb-reader.ts";
-import { type PionBinaryStamp, pionCircuitBreaker } from "./pion-breaker.ts";
-import { resolveReaderEngine } from "./reader-select.ts";
+import { type Answer, type Ask, type BackfillOptions, MbReader, type ReaderLike, type Ready, engineOfSelection, resolveReaderSelection } from "./mb-reader.ts";
 import { type TelemetryEngine, readerTelemetry } from "./reader-telemetry.ts";
 import { wall } from "../ops/fibers.ts";
 import { roots as machineRoots } from "./machine.ts";
@@ -65,76 +62,7 @@ export const READS_PENDING = [LEGACY_EDITS_PENDING, LEGACY_SAID_PENDING, PAGE_LE
 const SLOW_MS = 2_000;
 
 /// `held`: the read it is answering, if any.
-/// `binary`: the resolved binary path spawned for this slot (used to retire idle slots on hot config change).
-type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; binary?: string; engine?: TelemetryEngine; spawnedAt?: number; pionStamp?: PionBinaryStamp | null };
-
-/// Deferred `ReaderLike` handle that reserves a pool `Slot` while a cold Pion `--version`
-/// capability probe is in flight, without calling `readerBinary()` synchronously.
-/// Handles `postMessage` queueing, `terminate()` during probe (zero orphan spawn), and probe failure.
-class DeferredMbReader extends EventEmitter implements ReaderLike {
-  #inner: MbReader | null = null;
-  #queued: Ask[] = [];
-  #terminated = false;
-  #exited = false;
-  readonly #onSpawned: (binary: string, engine: TelemetryEngine, spawnedAt: number, pionStamp: PionBinaryStamp | null | undefined) => void;
-
-  constructor(data: string, resolveSelection: () => Promise<ResolvedReaderSelection>, onSpawned: (binary: string, engine: TelemetryEngine, spawnedAt: number, pionStamp: PionBinaryStamp | null | undefined) => void) {
-    super();
-    this.#onSpawned = onSpawned;
-    void resolveSelection().then(
-      (resolved) => {
-        if (this.#terminated || this.#exited) return;
-        let child: MbReader;
-        const engine = engineOfSelection(resolved);
-        const spawnedAt = wall.now();
-        try {
-          child = new MbReader(resolved.primaryBinary, data, { engine, fallbackMode: fallbackModeOf(resolved.selection), breaker: breakerOfSelection(resolved) });
-        } catch (err) {
-          this.#exited = true;
-          this.emit("error", err instanceof Error ? err : new Error(String(err)));
-          this.emit("exit", 1);
-          return;
-        }
-        this.#inner = child;
-        this.#onSpawned(resolved.primaryBinary, child.engine, spawnedAt, resolved.pionStamp);
-        child.on("message", (msg) => this.emit("message", msg));
-        child.on("error", (err) => this.emit("error", err));
-        child.on("exit", (code) => {
-          this.#exited = true;
-          this.emit("exit", code);
-        });
-        for (const ask of this.#queued.splice(0)) child.postMessage(ask);
-      },
-      (err) => {
-        if (this.#terminated || this.#exited) return;
-        this.#exited = true;
-        this.emit("error", err instanceof Error ? err : new Error(String(err)));
-        this.emit("exit", 1);
-      },
-    );
-  }
-
-  postMessage(ask: Ask): void {
-    if (this.#terminated || this.#exited) return;
-    if (this.#inner !== null) this.#inner.postMessage(ask);
-    else this.#queued.push(ask);
-  }
-
-  terminate(): Promise<number> {
-    if (this.#inner !== null) return this.#inner.terminate();
-    this.#terminated = true;
-    this.#queued.length = 0;
-    if (!this.#exited) {
-      this.#exited = true;
-      queueMicrotask(() => this.emit("exit", 0));
-    }
-    return Promise.resolve(0);
-  }
-
-  getHeapStatistics(): Promise<{ used_heap_size: number }> {
-    return this.#inner !== null ? this.#inner.getHeapStatistics() : Promise.resolve({ used_heap_size: 0 });
-  }
-}
+type Slot = { worker: ReaderLike; held: Asked | null; idle?: () => void; retiring?: boolean; catalogVersion: number; engine?: TelemetryEngine; spawnedAt?: number };
 
 /// A read in line or being answered: when it was asked and when a reader took it, and the reader it is best read in (a
 /// session's history, where its reading stands in memory).
@@ -361,81 +289,12 @@ export class Readers {
     this.minutes.start();
   }
 
-  /// Current synchronous auto-selection state (`bypass` for explicit/reference, `binary`, `pending`, or `unavailable`).
-  #currentAutoSelection():
-    | { kind: "bypass" }
-    | { kind: "pending" }
-    | { kind: "unavailable" }
-    | { kind: "binary"; binary: string } {
-    if (this.#explicitOverride || this.reference !== undefined) return { kind: "bypass" };
-    try {
-      const sel = resolveReaderSelectionOrPending("data", { config: this.backfill.readers, logAt: "readers" });
-      return sel.pending ? { kind: "pending" } : { kind: "binary", binary: sel.primaryBinary };
-    } catch {
-      return { kind: "unavailable" };
-    }
-  }
-
-  /// Retire idle slots (including idle `kept` slots) whose spawned binary no longer matches the current
-  /// live `"data"` reader selection, or ALL idle slots when hot-switched to an unavailable/pending target.
-  /// In-flight slots finish cleanly; once idle they will be retired on the next pump before serving new reads.
-  retireMismatchedIdle(targetLine?: Line): number {
-    if (this.closed || this.#explicitOverride || this.reference !== undefined) return 0;
-    const lines = targetLine !== undefined ? [targetLine] : [this.asked, this.told, this.pages, this.tail, this.log, this.moved];
-    if (!lines.some((line) => line.slots.some((s) => s.held === null && !s.retiring))) return 0;
-    const config = typeof this.backfill.readers === "function" ? this.backfill.readers() : this.backfill.readers;
-    // Optimistically pass `hasPionBinary: true` to stay disk-free here; if the Pion binary is
-    // actually absent on disk, `pionBin === null` below falls through to `#currentAutoSelection()`.
-    const probe = resolveReaderEngine("data", { config, hasPionBinary: true });
-    const breaker = config?.breaker === null ? null : (config?.breaker ?? pionCircuitBreaker);
-    const mbBin = probe.engine === "mb" ? mbReaderBinary() : undefined;
-    const pionBin = probe.engine === "pion" ? pionBinary() : undefined;
-    let fallbackSelection:
-      | { kind: "bypass" }
-      | { kind: "pending" }
-      | { kind: "unavailable" }
-      | { kind: "binary"; binary: string }
-      | undefined;
-    const currentAuto = () => (fallbackSelection ??= this.#currentAutoSelection());
-    let retired = 0;
-    for (const line of lines) {
-      for (const slot of line.slots.filter((s) => {
-        if (s.held !== null || s.retiring) return false;
-        if (probe.engine === "mb") {
-          return mbBin === null || (s.binary !== undefined && s.binary !== mbBin);
-        }
-        // Steady-state Pion fast path: stay stat-free on the per-read pump hot path (only check
-        // in-memory config/path and breaker state), so warm idle Pion readers do not call `statSync`
-        // on every read nor get retired mid-auto-update while `<app>/` is being swapped.
-        if (probe.engine === "pion" && pionBin !== null && s.engine === "pion" && s.binary === pionBin) {
-          return probe.source === "default" && breaker !== null && breaker.isDemoted("data", s.pionStamp ?? null) && mbReaderBinary() !== null;
-        }
-        const cur = currentAuto();
-        if (cur.kind === "bypass") return false;
-        if (cur.kind === "unavailable") return true;
-        if (cur.kind === "pending") return s.binary !== undefined;
-        return s.binary !== undefined && s.binary !== cur.binary;
-      })) {
-        slot.idle?.();
-        slot.idle = undefined;
-        slot.retiring = true;
-        line.slots = line.slots.filter((s) => s !== slot);
-        void slot.worker.terminate();
-        retired++;
-      }
-    }
-    return retired;
-  }
-
   private start(line: Line): { slot: Slot } | { error: Error } {
     let worker: ReaderLike;
-    let spawnedBinary: string | undefined;
     let spawnedEngine: TelemetryEngine | undefined;
     let spawnedAt: number | undefined;
-    let spawnedStamp: PionBinaryStamp | null | undefined;
     if (this.#explicitOverride) {
       if (this.#explicitBinary !== null) {
-        spawnedBinary = this.#explicitBinary;
         spawnedAt = wall.now();
         const reader = new MbReader(this.#explicitBinary, this.data);
         spawnedEngine = reader.engine;
@@ -449,26 +308,16 @@ export class Readers {
       worker = this.reference(this.data);
     } else {
       try {
-        const sel = resolveReaderSelectionOrPending("data", { config: this.backfill.readers, logAt: "readers" });
-        if (sel.pending) {
-          worker = new DeferredMbReader(
-            this.data,
-            () => resolveReaderSelectionAsync("data", { config: this.backfill.readers, logAt: "readers" }),
-            (bin, eng, at, stamp) => { slot.binary = bin; slot.engine = eng; slot.spawnedAt = at; slot.pionStamp = stamp; },
-          );
-        } else {
-          spawnedBinary = sel.primaryBinary;
-          spawnedAt = wall.now();
-          spawnedStamp = sel.pionStamp;
-          const reader = new MbReader(sel.primaryBinary, this.data, { engine: engineOfSelection(sel), fallbackMode: fallbackModeOf(sel.selection), breaker: breakerOfSelection(sel) });
-          spawnedEngine = reader.engine;
-          worker = reader;
-        }
+        const sel = resolveReaderSelection("data", { config: this.backfill.readers, logAt: "readers" });
+        spawnedAt = wall.now();
+        const reader = new MbReader(sel.primaryBinary, this.data, { engine: engineOfSelection(sel) });
+        spawnedEngine = reader.engine;
+        worker = reader;
       } catch (err) {
         return { error: err instanceof Error ? err : new Error(String(err)) };
       }
     }
-    const slot: Slot = { worker, held: null, catalogVersion: 0, binary: spawnedBinary, engine: spawnedEngine, spawnedAt, pionStamp: spawnedStamp };
+    const slot: Slot = { worker, held: null, catalogVersion: 0, engine: spawnedEngine, spawnedAt };
     const slotEngine = (): TelemetryEngine | null => slot.engine ?? (slot.worker instanceof MbReader ? slot.worker.engine : null);
     const begun = wall.now();
     worker.on("message", (answer: Answer | Ready) => {
@@ -1125,7 +974,6 @@ export class Readers {
   /// read passes a waiting bulk read to the one left.
   private pump(line: Line) {
     if (this.closed) return;
-    this.retireMismatchedIdle(line);
     while (line.waiting.length > 0) {
       const bulkHeld = line.slots.filter((s) => s.held !== null && !interactive(s.held) && !s.held.background).length;
       const limited = line.room && line.size > 1 && bulkHeld >= line.size - 1;

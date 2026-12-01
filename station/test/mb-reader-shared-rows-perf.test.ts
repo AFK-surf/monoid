@@ -10,14 +10,14 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { digest } from "../../client/core-ts/src/digest.ts";
 import { wall } from "../src/ops/fibers.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { repairMergedEditLookup } from "../src/store/schema.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { readersOf } from "./reference.ts";
 import { installLegacyEdits, legacyEditStep } from "./reference/backfill/legacy-edits-build.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const here = dirname(fileURLToPath(import.meta.url));
 const sharedSqlPath = join(here, "..", "mb", "src", "readops", "shared_sql.mbt");
 

@@ -6,13 +6,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { mbReaderBinary, pionBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS, type ProfileHoursReadRequest } from "../src/store/profile-hours.ts";
 import { Store } from "../src/store/store.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const mb = mbReaderBinary();
+const mb = pionBinary();
 const pion = pionBinary();
 
 test("the readers read profile quota hours, spend hours, and speed quarters identically to the store", { skip: mb === null ? "the MoonBit program is not built here" : false }, async () => {

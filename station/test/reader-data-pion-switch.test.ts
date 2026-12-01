@@ -20,14 +20,7 @@ import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import {
-  MbProcess,
-  mbReaderBinary,
-  pionBinary,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelectionAsync,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary, resetReaderSelectionStateForTest, resolveReaderSelectionAsync, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import type { ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { LiveHub, OwnReader } from "../src/sessions/live.ts";
@@ -38,7 +31,7 @@ import { installRecentChatIndex, stepRecentChatIndex } from "./reference/chat-li
 const REQUIRE_DUAL = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
 
 function resolveDualBinaries(): { mb: string; pion: string } | null {
-  const mb = mbReaderBinary();
+  const mb = pionBinary();
   const pion = pionBinary();
   if (!mb || !pion) {
     if (REQUIRE_DUAL) {

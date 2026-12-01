@@ -11,7 +11,7 @@ import { Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import type { Pressure } from "../src/jobs/admit.ts";
 import { type NodeMemory, SelfMemoryGovernor, hardFrontOf, hardRssOf, softLimitOf } from "../src/ops/self-memory.ts";
-import { MbProcess, MbReader, STDIN_BEHIND, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, MbReader, STDIN_BEHIND, pionBinary } from "../src/read/mb-reader.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import { sep } from "node:path";
 import { frontIn, programsIn } from "../src/resources/module.ts";
@@ -21,7 +21,7 @@ import { readersOf } from "./reference.ts";
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;
 const unix = process.platform !== "win32";
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 const scopes: Scope.Closeable[] = [];
 after(async () => {

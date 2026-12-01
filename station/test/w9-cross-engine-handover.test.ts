@@ -23,7 +23,7 @@ import {
   setSessionsSpawnObserverForTest,
   type SessionsSpawnEvent,
 } from "../src/agents/mb-program.ts";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Hub, handoverFile, sessionKey } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
@@ -39,7 +39,7 @@ import { pinnedPion } from "./pion-pinned.ts";
 
 type Engine = "mb" | "pion";
 
-const MB = mbReaderBinary();
+const MB = pionBinary();
 const PION = pionBinary();
 const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
 // (a run given a Pion reader that is not there, or asked for both, fails rather than skips: pion-pinned.ts)

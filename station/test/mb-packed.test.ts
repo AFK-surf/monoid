@@ -34,7 +34,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import {
   emptyWorkspace,
   packFile,
@@ -50,7 +50,7 @@ import { IDLE_MS, PackedProgram } from "../src/sessions/packed-mb.ts";
 import { checksum, fileOf, gnuHeader, numberInto, packTree, padding, tarOfHeaders, unpackArchive } from "./reference/workspace-archive.ts";
 import { SEGMENT, framesOf, readSegments, seekTable, segmented, segmentedBytes, segmentedSoon, segmentsFrom, unpackedWhole } from "./reference/packed.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
 
 const dirs: string[] = [];

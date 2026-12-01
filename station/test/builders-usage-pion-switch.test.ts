@@ -17,12 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { after, test } from "node:test";
 import { zstdCompressSync } from "node:zlib";
-import {
-  mbReaderBinary,
-  pionBinary,
-  resetReaderSelectionStateForTest,
-  setPionProbeRunnerForTest,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
 import { Store } from "../src/store/store.ts";
 import { UsageCounter } from "../src/usage/counter.ts";
 import { testClock } from "./hub-fakes.ts";
@@ -42,7 +37,7 @@ function tempdir(prefix = "w6-usage-switch-"): string {
 }
 
 function resolveDualBinaries(t: { skip: (msg: string) => void }): { mb: string; pion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const requireDual = process.env.STILLFAIL_REQUIRE_DUAL_READER === "1";
   const realPion = pionBinary();

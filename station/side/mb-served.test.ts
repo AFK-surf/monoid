@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createZstdDecompress, zstdDecompressSync } from "node:zlib";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { withFront } from "../src/mesh/front.ts";
 import { SERVED_ROUTES, Served } from "../src/mesh/served.ts";
@@ -21,7 +21,7 @@ import { quotesOf } from "../src/api/routes/hub.ts";
 import { Admin } from "../src/api/admin.ts";
 import { REFERENCE, readersOf } from "../test/reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const skip = binary === null ? "the MoonBit program is not built here (station/mb/build.sh)" : false;
 const ALPN = Buffer.from("stillfail/test/served");
 const OTHER = Buffer.from("stillfail/test/other");

@@ -14,13 +14,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { learn } from "../src/accounts/catalog.ts";
 import { SOURCES } from "../src/agents/providers.ts";
-import { mbReaderBinary } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { Store, newMessage } from "../src/store/store.ts";
 import { installCompactUsage } from "../src/store/usage-compact.ts";
 import { REFERENCE, readersOf } from "./reference.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 const I64_MAX = "9223372036854775807";
 const DAY = 86_400_000;
 

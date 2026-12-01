@@ -8,12 +8,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { backfillPendingPreparation, initializePendingIndex } from "../src/vault/pending-index.ts";
 import { backfillReboxIndex, initializeReboxIndex } from "../src/vault/rebox-index.ts";
 import { backfillNextWorkspace, backfillUsePreparation, initializeUseIndex, tryReadUses, UseIndex } from "../src/vault/use-index.ts";
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 
 const fields = [
   '"vault":"v","at":20', '"vault":"wrong","vault":"v","at":21', '"vault":"v","at":99,"at":19', '"vault":"v","vault":"wrong","at":100',

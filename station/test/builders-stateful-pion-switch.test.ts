@@ -39,12 +39,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest } from "../src/read/mb-reader.ts";
 import { Readers } from "../src/read/pool.ts";
 import { type ReaderMode, readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { Store } from "../src/store/store.ts";
@@ -135,7 +130,7 @@ function normalizeErr(res: Record<string, unknown>): Record<string, unknown> {
 }
 
 function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
 

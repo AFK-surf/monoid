@@ -24,8 +24,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH } from "./format.ts";
 import { wall } from "../ops/fibers.ts";
-import { MbProcess, type ResolvedReaderSelection, breakerOfSelection, engineOfSelection, fallbackModeOf, mbReaderBinary, pionBinary, resolveReaderSelectionAsync, resolveReaderSelectionOrPending } from "../read/mb-reader.ts";
-import { type ReaderSelectConfig, resolveReaderEngine } from "../read/reader-select.ts";
+import { MbProcess, type ResolvedReaderSelection, engineOfSelection, resolveReaderSelection } from "../read/mb-reader.ts";
+import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { type TelemetryEngine, readerTelemetry } from "../read/reader-telemetry.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS } from "../sessions/agent-home.ts";
 
@@ -192,7 +192,7 @@ const OWN_SKILLS = [...BUILTIN_SKILLS, FEEDBACK_SKILL, ...RETIRED_SKILLS];
 /// cancel: "called off"). `binary`: the program (mbReaderBinary unless a test says). Settled only once the program has
 /// ended (it ends as it answers; a cancel kills it): what asked never goes on while it still runs (a test file's end
 /// found one so on Linux, setup-env.mjs's leftover, and failed the file).
-const MISSING_CARRY_BINARY_ERROR = "the station's MoonBit program (stillfail-reader) is not here: its files cannot be gathered or placed";
+const MISSING_CARRY_BINARY_ERROR = "the station's reader (stillfail-pion) is not here: its files cannot be gathered or placed";
 
 export function inProgram<T>(
   asked: Record<string, unknown> & { dataDir: string },
@@ -204,12 +204,12 @@ export function inProgram<T>(
     if (signal?.aborted) return reject(new Error("called off"));
     if (binary === null) return reject(new Error(MISSING_CARRY_BINARY_ERROR));
 
-    const spawnAndRun = (bin: string, engine?: TelemetryEngine, resolved?: ResolvedReaderSelection) => {
+    const spawnAndRun = (bin: string, engine?: TelemetryEngine) => {
       if (signal?.aborted) return reject(new Error("called off"));
       const startedAt = wall.now();
       let p: MbProcess;
       try {
-        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")], { engine, fallbackMode: resolved !== undefined ? fallbackModeOf(resolved.selection) : undefined, breaker: resolved !== undefined ? breakerOfSelection(resolved) : undefined });
+        p = new MbProcess(bin, ["--builder", "replica-carry", "--sep", sep, "--shell-dir", join(asked.dataDir, "shell")], { engine });
       } catch (e) {
         return reject(e instanceof Error ? e : new Error(String(e)));
       }
@@ -255,37 +255,13 @@ export function inProgram<T>(
       return;
     }
 
-    // Preserve exact missing-binary error message when mb is unavailable and pion isn't selected/present.
-    // Pion-first check matches `usage/counter.ts:96`: when Pion is selected and present, skip `mbReaderBinary()`.
-    const cfg = typeof readers === "function" ? readers() : readers;
-    const intent = resolveReaderEngine("replica-carry", { config: cfg, hasPionBinary: true });
-    const hasPion = intent.engine === "pion" && pionBinary() !== null;
-    if (!hasPion && mbReaderBinary() === null) {
+    let resolved: ResolvedReaderSelection;
+    try {
+      resolved = resolveReaderSelection("replica-carry", { config: readers, logAt: "replica" });
+    } catch {
       return reject(new Error(MISSING_CARRY_BINARY_ERROR));
     }
-
-    let sync;
-    try {
-      sync = resolveReaderSelectionOrPending("replica-carry", { config: readers, logAt: "replica" });
-    } catch (e) {
-      return reject(e instanceof Error ? e : new Error(String(e)));
-    }
-    if (!sync.pending) {
-      // Synchronous fast path: spawn in the same call stack as `inProgram()` (keeps mb-replica-carry.test.ts:495-502).
-      spawnAndRun(sync.primaryBinary, engineOfSelection(sync), sync);
-      return;
-    }
-
-    resolveReaderSelectionAsync("replica-carry", { config: readers, logAt: "replica" }, signal).then(
-      (resolved) => {
-        try {
-          spawnAndRun(resolved.primaryBinary, engineOfSelection(resolved), resolved);
-        } catch (err) {
-          reject(err instanceof Error ? err : new Error(String(err)));
-        }
-      },
-      (err) => reject(err instanceof Error ? err : new Error(String(err))),
-    );
+    spawnAndRun(resolved.primaryBinary, engineOfSelection(resolved));
   });
 }
 

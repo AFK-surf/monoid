@@ -19,13 +19,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { hearLines, type Line } from "../src/ops/log.ts";
 import { platform } from "../src/platform/index.ts";
-import {
-  mbReaderBinary,
-  pionBinary,
-  probePionSupportedModes,
-  resetReaderSelectionStateForTest,
-  resolveReaderSelection,
-} from "../src/read/mb-reader.ts";
+import { pionBinary, probePionSupportedModes, resetReaderSelectionStateForTest, resolveReaderSelection } from "../src/read/mb-reader.ts";
 import { readerModeEnvKey, type ReaderSelectConfig } from "../src/read/reader-select.ts";
 import { initializeVaultMembers } from "../src/vault/member-index.ts";
 import { initializePendingIndex } from "../src/vault/pending-index.ts";
@@ -113,7 +107,7 @@ async function withEnv<T>(overrides: Record<string, string | undefined>, fn: () 
 }
 
 function resolveBinaries(t: { skip: (msg: string) => void }): { realMb: string; realPion: string } | null {
-  const realMb = mbReaderBinary();
+  const realMb = pionBinary();
   const explicitPion = pinnedPion();
   const realPion = pionBinary();
 

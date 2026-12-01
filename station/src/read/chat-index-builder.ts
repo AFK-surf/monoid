@@ -7,11 +7,8 @@ import {
   type BackfillOptions,
   MbProcess,
   type ResolvedReaderSelection,
-  breakerOfSelection,
   engineOfSelection,
-  fallbackModeOf,
-  resolveReaderSelectionAsync,
-  resolveReaderSelectionOrPending,
+  resolveReaderSelection,
 } from "./mb-reader.ts";
 import { readerTelemetry } from "./reader-telemetry.ts";
 
@@ -27,7 +24,6 @@ let nextOwner = 0x50000000;
 /// permit for it around each batch (read/requested-builder.ts does the same).
 export class OutflowChatIndex {
   #worker: MbProcess | null = null;
-  #starting: AbortController | null = null;
   readonly #mb: string | undefined;
   #owner = 0;
   #holding = false;
@@ -82,7 +78,7 @@ export class OutflowChatIndex {
   }
 
   #pump(): void {
-    if (this.#closed || this.#current !== null || this.#retry !== null || this.#starting !== null) return;
+    if (this.#closed || this.#current !== null || this.#retry !== null) return;
     if (this.#waiting.size === 0) {
       if (this.#worker !== null && this.#idle === null) {
         const worker = this.#worker;
@@ -108,34 +104,7 @@ export class OutflowChatIndex {
     if (this.#worker === null) {
       const selOpts = { binary: this.#mb, config: this.#options.readers, logAt: "readers" } as const;
       try {
-        const sync = resolveReaderSelectionOrPending("outflow-chats", selOpts);
-        if (sync.pending) {
-          const abort = new AbortController();
-          this.#starting = abort;
-          resolveReaderSelectionAsync("outflow-chats", selOpts, abort.signal).then((resolved) => {
-            if (this.#starting === abort) this.#starting = null;
-            if (this.#closed || this.#waiting.size === 0 || this.#worker !== null) return;
-            this.#attachWorker(resolved);
-            try {
-              this.#dispatchNext();
-            } catch (error) {
-              const err = error instanceof Error ? error : new Error(String(error));
-              this.#current = null;
-              this.#askedAt = 0;
-              if (this.#holding) { this.#holding = false; giveBackfill(this.#priority(), this.#owner); }
-              log.warn("outflow", "the chat order builder could not dispatch", { mode: "outflow-chats", error: err.message });
-              this.#fail(err);
-              this.#pump();
-            }
-          }).catch((error: unknown) => {
-            if (this.#starting === abort) this.#starting = null;
-            if (this.#closed) return;
-            const err = error instanceof Error ? error : new Error(String(error));
-            log.warn("outflow", "the chat order builder could not start", { mode: "outflow-chats", error: err.message });
-            this.#fail(err);
-          });
-          return;
-        }
+        const sync = resolveReaderSelection("outflow-chats", selOpts);
         this.#attachWorker(sync);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
@@ -160,8 +129,6 @@ export class OutflowChatIndex {
   #attachWorker(sel: ResolvedReaderSelection): void {
     const mb = new MbProcess(sel.primaryBinary, ["--builder", "outflow-chats", "--db", this.#path], {
       engine: engineOfSelection(sel),
-      fallbackMode: fallbackModeOf(sel.selection),
-      breaker: breakerOfSelection(sel),
     });
     const owner = this.#owner = nextOwner++;
     this.#worker = mb;
@@ -239,8 +206,6 @@ export class OutflowChatIndex {
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
-    this.#starting?.abort();
-    this.#starting = null;
     if (this.#retry !== null) this.#retry();
     this.#retry = null;
     if (this.#idle !== null) this.#idle();
