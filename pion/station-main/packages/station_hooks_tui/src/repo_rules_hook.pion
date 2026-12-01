@@ -199,41 +199,10 @@ fn split_shell_words(cmd : String) -> Array[String] {
   words
 }
 
-fn str_contains(haystack : String, needle : String) -> Bool {
-  let hn = haystack.length()
-  let nn = needle.length()
-  if nn == 0 {
-    return true
-  }
-  if nn > hn {
-    return false
-  }
-  let last = hn - nn
-  for i in 0..<(last + 1) {
-    let mut ok = true
-    for j in 0..<nn {
-      if haystack.code_unit_at(i + j) != needle.code_unit_at(j) {
-        ok = false
-        break
-      }
-    }
-    if ok {
-      return true
-    }
-  }
-  false
-}
+fn str_contains(haystack : String, needle : String) -> Bool { needle == "" || haystack.contains(needle) }
 
 fn expand_leading_tilde(word : String, home : Option[String]) -> String {
-  if word.length() > 0 && word.code_unit_at(0) == 126 {
-    let prefix = match home {
-      Some(h) => h
-      None => "~"
-    }
-    prefix + word.slice(1, word.length())
-  } else {
-    word
-  }
+  if word.length() > 0 && word.code_unit_at(0) == 126 { home.unwrap_or("~") + word.slice(1, word.length()) } else { word }
 }
 
 fn extract_tool_paths(
@@ -347,43 +316,26 @@ fn rules_for(env : RepoRulesEnv, dir : String) -> Array[String] {
 }
 
 fn array_contains_str(arr : Array[String], target : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == target {
-      return true
-    }
-  }
+  for i in 0..<arr.length() { if arr[i] == target { return true } }
   false
 }
 
 fn find_waiting_index(line : Array[WaitingRule], file : String) -> Int {
-  for i in 0..<line.length() {
-    if line[i].file == file {
-      return i
-    }
-  }
+  for i in 0..<line.length() { if line[i].file == file { return i } }
   -1
 }
 
 fn remove_waiting_at(line : Array[WaitingRule], idx : Int) -> Array[WaitingRule] {
   let out : Array[WaitingRule] = []
-  for i in 0..<line.length() {
-    if i != idx {
-      out.push(line[i])
-    }
-  }
+  for i in 0..<line.length() { if i != idx { out.push(line[i]) } }
   out
 }
 
-fn remove_obj_key(
-  fields : Array[(String, base_codec::Json)],
-  key : String,
-) -> Array[(String, base_codec::Json)] {
+fn remove_obj_key(fields : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
   let out : Array[(String, base_codec::Json)] = []
   for i in 0..<fields.length() {
     let (k, v) = fields[i]
-    if k != key {
-      out.push((k, v))
-    }
+    if k != key { out.push((k, v)) }
   }
   out
 }

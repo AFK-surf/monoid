@@ -687,6 +687,7 @@ fn WholeSessionsHostBridge::finalize_handover_after_worker_exit(
   if st.replica.kept_log.entries.length() > 0 {
     let _ = st.replica.persist_kept_log()
   }
+  events_handover_export(ctx, st.core)
   st.handover_exported = true
   self.phase = SessionsHostPhase::Stopped
   ctx.finish_async_handover(Ok(()))

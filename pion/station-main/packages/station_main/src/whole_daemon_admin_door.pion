@@ -207,17 +207,8 @@ fn WholeDaemonRuntime::member_identity_for_conn(self : WholeDaemonRuntime, st : 
         None => (sess.role, None, None)
       }
       let is_home = sess.workspace == st.core.config.home_workspace
-      let viewer = station_api::Viewer::{
-        email: sess.email,
-        sub: sess.user_sub,
-        name: sess.email,
-        workspace: sess.workspace,
-        home: is_home,
-        role: eff_role,
-        device: Some(sess.device_id),
-        lock_base: lock_base,
-        lock_proof: lock_proof,
-      }
+      let mname = match st.member_names.get(conn_id) { Some(n) if n.length() > 0 => n; _ => sess.email }
+      let viewer = station_api::Viewer::{ email: sess.email, sub: sess.user_sub, name: mname, workspace: sess.workspace, home: is_home, role: eff_role, device: Some(sess.device_id), lock_base: lock_base, lock_proof: lock_proof }
       station_whole::PeerIdentity::AuthenticatedMember(viewer, "ed25519:" + remote_id)
     }
     None => station_whole::PeerIdentity::Unknown
@@ -1065,6 +1056,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
             aconn.effective_role = vm.session.role
             aconn.lock_base = vm.lock_base
             aconn.lock_proof = vm.lock_proof
+            st.member_names.set(aconn.conn_id, vm.name)
             record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
             let sockets = ctx.mesh_sockets()
             let ifaces = if sockets.length() > 0 {
@@ -1113,6 +1105,7 @@ fn WholeDaemonRuntime::process_admin_control_bytes(self : WholeDaemonRuntime, ct
             aconn.effective_role = vm.session.role
             aconn.lock_base = vm.lock_base
             aconn.lock_proof = vm.lock_proof
+            st.member_names.set(aconn.conn_id, vm.name)
             record_seen_member(st.seen_members, vm.session.workspace, vm.session.user_sub, seen_member_session_key(vm.sid_claim, aconn.conn_id), vm.session.email, vm.session.role, vm.iat, vm.sid_claim, vm.session.expires_unix)
             sync_conn_sse_role(st, aconn, vm.session)
             let reply = build_member_renew_reply(
@@ -1294,6 +1287,7 @@ fn WholeDaemonRuntime::on_admin_conn_open(self : WholeDaemonRuntime, _ctx : Daem
 fn WholeDaemonRuntime::on_admin_conn_close(self : WholeDaemonRuntime, ctx : DaemonCtx, conn_id : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
+      st.member_names.remove(conn_id)
       cleanup_admin_conn_state(
         st.serve,
         st.admin_conns,

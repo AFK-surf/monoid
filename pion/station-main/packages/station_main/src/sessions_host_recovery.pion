@@ -210,11 +210,7 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       return
     }
   }
-  let disk_runners = if open_turn_list.length() > 0 {
-    discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
-  } else {
-    []
-  }
+  let disk_runners = discover_live_runners(ctx.ops_fs, self.data_dir, self.sep)
   let live_cfg = ctx.cfg_raw
   let open_turn_keys : Map[String, Bool] = Map::new()
   let recovery_state : Array[Int] = [0, 0] // [pending_count, failed_count]
@@ -226,6 +222,34 @@ fn WholeSessionsHostBridge::enter_ready_and_sweep(
       return
     }
     ready_emitted[0] = true
+    // Preserve idle session-owned runners on cold start (without blocking future `node.open` adoption
+    // via `claimed_runner_ids`), then end unowned orphan runners (Node `hub.ts::takeUp`/`endOrphans`).
+    if disk_runners.length() > 0 {
+      let owned_rids : Map[String, Bool] = Map::new()
+      match sdb.db.all("SELECT key, runtime FROM sessions WHERE archived_at IS NULL", []) {
+        Ok(srows) => {
+          for si in 0..<srows.length() {
+            let sk = match srows[si].get("key") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            let rt = match srows[si].get("runtime") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+            match station_drivers::runtime_kind_from_str(rt) {
+              Some(rk) if rk != station_drivers::RuntimeKind::Codex && sk.length() > 0 => {
+                owned_rids.set(station_drivers::runner_id(rk, sk), true)
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      for di in 0..<disk_runners.length() {
+        let dr = disk_runners[di]
+        if !station_drivers::is_terminal_runner(dr.id)
+        && !self.claimed_runner_ids.contains(dr.id)
+        && !owned_rids.contains(dr.id) {
+          let _ = end_orphan_runner_os(dr, self.self_pid, ctx.ops_fs, self.data_dir, self.sep)
+        }
+      }
+    }
     self.phase = SessionsHostPhase::Ready
     ctx.log("[sessions-host] started in-process sessions host")
     let _ = self.kick_all_pending_deliveries(ctx, st)

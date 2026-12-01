@@ -612,6 +612,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let mcp_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
     self.handle_mcp_http(ctx, core, connects, copilot_door, managed_mcp, mcp_defer_capture, mcp_pending, mcp_srv, remote_connects, secret_runs, req)
   })
+  let status_srv = station_http::HttpServer::with_defaults(ctx.mux_door).with_tok_offset(200)
+  let status_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
+    match self.state_opt {
+      Some(st) => handle_status_sock_http(ctx, st, req)
+      None => station_http::HandlerAction::Respond(station_http::HttpResponse::json(503, "{\"error\":\"starting\"}"))
+    }
+  })
 
   // Defer `mcp_srv` bind & `control.serving("mcp", port)` until `on_predecessor_gone` succeeds
   // (after SQLite primary store open, handover restore, and `ctx.mark_role_ready()`), matching
@@ -686,10 +693,13 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     replica_before_store_ok: false,
     mcp_srv: mcp_srv,
     mcp_cb: mcp_cb,
+    status_srv: status_srv,
+    status_cb: status_cb,
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
     admin_conns: Map::new(),
+    member_names: Map::new(),
     seen_members: seen_members,
     seen_devices: seen_devices,
     admin_streams: Map::new(),
@@ -1137,6 +1147,11 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           })
           let adopt_wall_ms = host_shim::wall_ms()
           let adopt_now_ms = host_shim::now_ms()
+          events_handover_take_up(ctx, st.core)
+          if station_sys::os_name() != "windows" && !st.status_srv.is_listening() && !st.status_srv.is_listen_pending() {
+            let _ = (ctx.ops_fs.mkdir_p)(ctx.run_dir)
+            st.status_srv.listen_unix_mode(status_sock_path(ctx), 384)
+          }
           ctx.emit_taking()
           let _ = st.core.release_job_notices()
           st.memory_sync.start(st.core, ctx.cloud, MemoryRpcTransport::from_daemon(ctx), adopt_now_ms, adopt_wall_ms)

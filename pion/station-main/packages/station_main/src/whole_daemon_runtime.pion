@@ -508,8 +508,10 @@ fn WholeDaemonRuntime::on_extra_host_event(self : WholeDaemonRuntime, ctx : Daem
       match ev {
         DaemonExtraEvent::SysEvent(_, _) => ()
         DaemonExtraEvent::DoorDone(tok, d) => {
-          let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
-          flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          if !st.status_srv.handle_done(tok, d, st.status_cb) {
+            let _ = st.mcp_srv.handle_done(tok, d, st.mcp_cb)
+            flush_deferred_mcp_starts(ctx, st.core, st.core.agents.jobs.fs, st.mcp_srv, st.mcp_cb, st.mcp_pending, st.remote_outbox, st.peer_inbound)
+          }
         }
         DaemonExtraEvent::RoleDone(tok, d) => {
           if !copilot_stream_done(ctx, st, tok, d) { self.handle_proxy_role_done(ctx, st, tok, d) }
@@ -611,7 +613,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
         },
         on_runners=Some(fn(w_ms : Int64) -> Unit {
-          sweep_dead_runner_files_only(ctx, w_ms)
+          sweep_whole_runners_os(ctx, st, w_ms)
         }),
       )
       // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.
@@ -1023,6 +1025,8 @@ fn WholeDaemonRuntime::on_shutdown(self : WholeDaemonRuntime, ctx : DaemonCtx) -
       st.claude_probes.stop_all()
       st.admin_conns.clear()
       st.drive_rpc_puts.clear()
+      st.member_names.clear()
+      st.status_srv.close_with_callbacks(st.status_cb)
       st.mcp_srv.close_with_callbacks(st.mcp_cb)
       st.sessions_host.shutdown(ctx.shutdown_reason(), log=fn(m : String) -> Unit { ctx.log(m) })
 
