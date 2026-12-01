@@ -1,6 +1,6 @@
 // A new device asking for this one's code (the core's `lockPrompts`, views/pair.ts) puts up a panel over
 // whichever page is open. 接受 reveals the code for this request. Typing it on the new device starts approval.
-// 拒绝 invalidates the code (`lockPrompt.deny`). Closing the panel puts the prompt away (`lockPrompt.hide`).
+// 拒绝 invalidates the code (`lockPrompt.deny`). Closing before acceptance denies the request. After acceptance the code stays valid.
 
 ///|
 /// The asks put up here (`ask_of`), then turned away or closed: not put up again while the core
@@ -60,20 +60,25 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
   // (put up once: closed by hand or by the core's drop alike, not again)
   prompts_closed.push(ask)
   // A request from the same device may have replaced this one while the panel closes.
-  let hide = fn() {
-    if live() {
-      (core.call)("lockPrompt.hide", obj([("device", str(device))]), answer_unread)
+  let mut finished = false
+  let finish = fn(deny : Bool) {
+    if !finished && live() {
+      finished = true
+      let args = obj([("device", str(device))])
+      if deny {
+        act(core, tr("web-pages.security.denyDevice"), "lockPrompt.deny", args)
+      } else {
+        (core.call)("lockPrompt.hide", args, answer_unread)
+      }
     }
   }
   let foot = fn(v, close : () -> Unit) {
     @sf.button_node(v, fn() { tr("web-pages.security.pairDeny") }, fn() {
-      if live() {
-        act(core, tr("web-pages.security.denyDevice"), "lockPrompt.deny", obj([("device", str(device))]))
-      }
+      finish(true)
       close()
     })
     |> ignore
-    v.show(fn() { !accepted.get() }, fn(actions) {
+    @sf.foot_place_node(v, fn() { !accepted.get() }, fn(actions) {
       @sf.button_node(
         actions,
         fn() { tr("web-pages.security.pairAccept") },
@@ -88,7 +93,7 @@ fn pair_sheet(core : Core, r : Json) -> Unit {
       |> ignore
     })
   }
-  @sf.panel_nodes(tr("web-pages.security.pairTitle"), from=Unanchored, gone=hide, foot~, fn(v, close) {
+  @sf.panel_nodes(tr("web-pages.security.pairTitle"), from=Unanchored, gone=fn() { finish(!accepted.get()) }, foot~, fn(v, close) {
     // done or turned away on another device: gone here too, as the core says so; asked in one more workspace
     // meanwhile, named too (what it shows bound to the ask as the core holds it now, as it was put up till then)
     prompt_goes(v, now, close)

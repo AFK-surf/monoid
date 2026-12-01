@@ -1,6 +1,5 @@
 // A new device showing this one's code (settings/lock_prompts.mbt): put up over the page open,
-// whose and what it is, where it asks to be let in, the code after 接受; turned away (拒绝), or the panel closed by hand (the code
-// still good: lockPrompt.hide), not put up again.
+// whose and what it is, where it asks to be let in, the code after 接受; turned away (拒绝), or the panel closed after acceptance (the code stays valid), not put up again.
 
 ///|
 test "a new device waiting on this one's code: its panel over the page, where it asks in, the code; 拒绝 turns it away" {
@@ -218,19 +217,19 @@ test "with keyboard and mouse on a small window, and on a wide one (a dialog in 
 }
 
 ///|
-test "on a wide window: Escape and a press outside put it away, the code still good" {
+test "on a wide window: Escape and a press outside deny an unaccepted request" {
   let t = pair_asked(platform=0, wide=true)
   t.key(@ui.key_escape)
   t.draw()
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.presenting())
-  assert_eq(@settings.fixture_pair_ended(), "hide")
+  assert_eq(@settings.fixture_pair_ended(), "deny")
   let t = pair_asked(platform=0, wide=true)
   t.tap(20.0, 780.0)
   t.draw()
   t.run_for(@ui.move_most_ms)
   assert_false(@sf.presenting())
-  assert_eq(@settings.fixture_pair_ended(), "hide")
+  assert_eq(@settings.fixture_pair_ended(), "deny")
 }
 
 
@@ -240,9 +239,12 @@ test "where its words stand on each screen: whose and what, where it asks in, th
   for screen in [(2, false), (0, false), (0, true)] {
     let t = pair_asked(platform=screen.0, wide=screen.1)
     let about = "platform \{screen.0}, wide \{screen.1}"
-    let (deny_x, _, _, _) = t.get(Button, label="拒绝").rect
-    let (accept_x, _, _, _) = t.get(Button, label="接受").rect
+    let (deny_x, _, deny_width, _) = t.get(Button, label="拒绝").rect
+    let (accept_x, _, accept_width, _) = t.get(Button, label="接受").rect
     assert_true(deny_x < accept_x, msg=about)
+    if !screen.1 {
+      assert_true((deny_width - accept_width).abs() <= 1.0, msg=about)
+    }
     assert_true(t.find("482") is None, msg=about)
     assert_eq(t.audit(), [])
     pair_accept(t)
