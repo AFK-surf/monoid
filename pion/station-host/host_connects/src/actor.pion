@@ -65,19 +65,53 @@ fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
   if v.read_only { DriveCaller::read_only() } else { DriveCaller::member_rw() }
 }
 
-// Mounts Connects / Screens / Terminals list / Drive (trusted roots + full DriveCaller) /
-// sign_in routes onto `host_http::Routes`. Interactive PTY duplex streaming (`POST /admin/api/terminals/new/view`)
-// is served via `ConnectsHandle::serve_terminal_duplex` once `host_http` provides authenticated duplex handoff.
+fn is_valid_user_screen_id(id : String) -> Bool {
+  if id.length() != 14 || !id.starts_with("u_") { return false }
+  for i in 2..<14 {
+    let c = id.code_unit_at(i)
+    let hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70)
+    if !hex { return false }
+  }
+  true
+}
+
+// Mounts Connects / Screens / Terminals / Drive / sign_in / browser WS boundary routes onto `host_http::Routes`.
+// REST admin endpoints use `/admin-api/*`; interactive PTY duplex view uses `POST /admin/api/terminals/new/view`
+// (matching `station/src/terminals/terminals.ts`) via `host_http::Route::Hijack`.
 pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Routes) -> Unit {
   let h = self.handle
   let viewer_of = self.viewer_of
-  routes.get("/admin/api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.overviews_json() })
   }))
-  routes.get("/admin/api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.get("/admin-api/screens", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_screens_json() })
   }))
-  routes.get("/admin/api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/screens/browser", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
+      let url = match json::obj_get(v, "url") { Some(JStr(s)) => s.trim(); _ => "" }
+      if url == "" {
+        return host_http::Reply::{ status: 400, body: "{\"error\":\"url is required\"}" }
+      }
+      match json::obj_get(v, "id") {
+        Some(JStr(id)) if id != "" && !is_valid_user_screen_id(id) =>
+        return host_http::Reply::{ status: 400, body: "{\"error\":\"id must be u_ and 12 hex digits\"}" }
+        _ => ()
+      }
+      host_http::Reply::{ status: 501, body: "{\"error\":\"browser screen launch requires local browser host\"}" }
+    })
+  }))
+  routes.pattern("GET", "/browser/:session", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let upgrade = req.head.header("upgrade").unwrap_or("")
+    if upgrade != "websocket" && upgrade != "WebSocket" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "WebSocket upgrade required\n" })
+    }
+    if req.head.header("sec-websocket-key").unwrap_or("") == "" {
+      return host_http::Handler::Respond(host_http::Reply::{ status: 400, body: "missing Sec-WebSocket-Key\n" })
+    }
+    host_http::Handler::Respond(host_http::Reply::{ status: 503, body: "browser proxy unavailable\n" })
+  }))
+  routes.get("/admin-api/terminals", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let viewer = viewer_of(req)
     if viewer.workspace == "" {
       return host_http::Handler::Respond(host_http::Reply::{
@@ -87,7 +121,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     }
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: h.list_terminals_json(viewer.workspace) })
   }))
-  routes.add("POST", "/admin/api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/walk", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveWalkRequest::from_json(json::stringify(v)) {
@@ -99,7 +133,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/part", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/part", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DrivePartRequest::from_json(json::stringify(v)) {
@@ -111,7 +145,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/transfers", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/transfers", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_transfer_proto::DriveTransferPostRequest::from_json(json::stringify(v)) {
@@ -123,7 +157,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/drive/release", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/drive/release", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let caller = caller_for_viewer(viewer_of(req))
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match drive_io_proto::DriveReleaseRequest::from_json(json::stringify(v)) {
@@ -135,7 +169,7 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
       }
     })
   }))
-  routes.add("POST", "/admin/api/sign_in", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
+  routes.add("POST", "/admin-api/browser/sign-ins", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Json(fn(v : json::JsonValue) -> host_http::Reply {
       match signin_proto::SignInRequest::from_json(json::stringify(v)) {
         Ok(sreq) => match h.handle_sign_in(sreq) {

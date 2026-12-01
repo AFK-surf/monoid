@@ -101,7 +101,16 @@ fn call_devices_or_connects_tool(
     }
     return Some(match name {
       "browser" => match svc.handle_browser_json(with_session_field(args, session)) {
-        Ok(v) => text_result(v, false)
+        Ok(v) => {
+          let msg = match base_codec::json_parse(v) {
+            Ok(parsed) => {
+              let m = field(parsed, "message")
+              if m != "" { m } else { v }
+            }
+            Err(_) => v
+          }
+          text_result(msg, false)
+        }
         Err(e) => text_result(e, true)
       }
       "sign_in" => match svc.handle_sign_in_json(with_session_field(args, session)) {
