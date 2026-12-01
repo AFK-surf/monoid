@@ -28,7 +28,7 @@ pub fn lock_wait_node(
       if @settings.lock_needs_app(core, here.workspace) != "" {
         @sf.t("web-pages.security.needsAppTitle")
       } else if waits.get() is Some(_) {
-        @sf.t("web-pages.security.pairWaitConfirmation")
+        @sf.t("web-pages.security.confirmed")
       } else {
         match lock_me_text(core, here.workspace, "replacedTitleText") {
           "" => @sf.t("web-pages.security.waitingTitle")
