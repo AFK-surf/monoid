@@ -740,14 +740,18 @@ pub fn profiles_manage_node(
     }
   }, at_start=false)
   let filtered_rows = fn() { filtered_rows_now.get() }
+  let group_by_provider = fn() { @settings.pref(core, "profileProviderGroups") != "off" }
   let grouped_rows_now = @signals.computed(fn(_) { pm_grouped_rows(filtered_rows()) })
   let table_groups_now = @signals.computed(fn(_) {
     match sort_state.get() {
-      None => grouped_rows_now.get()
+      None => if group_by_provider() { grouped_rows_now.get() } else { [("", "", filtered_rows())] }
       Some(sort) => {
         let sts = if sort.col == "station" { stations_list() } else { [] }
-        // An active column sort uses one section without a provider heading.
-        [("", "", pm_sorted_rows(filtered_rows(), sort, sts))]
+        if group_by_provider() {
+          grouped_rows_now.get().map(fn(grp) { (grp.0, grp.1, pm_sorted_rows(grp.2, sort, sts)) })
+        } else {
+          [("", "", pm_sorted_rows(filtered_rows(), sort, sts))]
+        }
       }
     }
   })
@@ -1188,6 +1192,11 @@ pub fn profiles_manage_node(
         |> ignore
       })
       |> ignore
+      let label = fn() { @sf.t("web-pages.profiles.manage.groupByProvider") }
+      @sf.check_chip_node(bar, label, group_by_provider,
+        fn(on) { @settings.set_pref(core, "profileProviderGroups", if on { "" } else { "off" }) },
+        fn(chip) { @sf.words_node(chip, label, fn() { pm_station_words }) |> ignore },
+      ).min_height(By(fn() { Some(@sf.button_height()) })) |> ignore
     })
     |> ignore
   }

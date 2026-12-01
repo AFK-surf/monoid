@@ -1983,6 +1983,8 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Group the profile table by provider on this device unless set to off. */
+	profileProviderGroups?: string;
 	/**
 	 * The app's grounds on this device: `off` (white and greys in no hue, the accent alone coloured), or none for
 	 * grounds in the colour theme's hue.

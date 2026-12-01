@@ -3312,7 +3312,7 @@ test "批量管理 narrow rows keep policy button pinned on line 1 across long/s
 }
 
 ///|
-test "批量管理 sorts across providers and restores groups on the third click" {
+test "批量管理 sorts within or across providers on wide and narrow screens" {
   let row = fn(
     name : String,
     group : String,
@@ -3381,11 +3381,19 @@ test "批量管理 sorts across providers and restores groups on the third click
       columns.push(("Station", zeta, middle, alpha))
       columns.push(("状态", alpha, zeta, middle))
     }
+    t.click(Button, label="按 账号 排序")
+    t.run_for(@ui.move_most_ms)
+    expect_order(zeta, alpha, middle)
+    assert_true(t.find("Google") is Some(_))
+    t.click(Button, label="按 账号 排序")
+    t.click(Button, label="按 账号 排序")
+    t.click(Checkbox, label="按服务商分组")
+    t.run_for(@ui.move_most_ms)
     for column in columns {
       let (label, first, second, third) = column
       let button = "按 " + label + " 排序"
       expect_order(zeta, alpha, middle)
-      assert_true(t.find("Google") is Some(_))
+      assert_true(t.find("Google") is None)
       t.click(Button, label=button)
       t.run_for(@ui.move_most_ms)
       expect_order(first, second, third)
@@ -3396,7 +3404,7 @@ test "批量管理 sorts across providers and restores groups on the third click
       t.click(Button, label=button)
       t.run_for(@ui.move_most_ms)
       expect_order(zeta, alpha, middle)
-      assert_true(t.find("Google") is Some(_))
+      assert_true(t.find("Google") is None)
     }
     assert_eq(t.audit(), [])
   }
