@@ -1,11 +1,22 @@
-// Coalesced per-round overview broadcast emission for `EventsHub::flush_overviews`.
-//
-// Devices in the same round whose serialized `overview-patch` (or full `overview`) payload is
-// byte-identical share one monotonic `EventLog` sequence id and are delivered consecutively,
-// while devices with distinct payloads each allocate their own `next_seq()`.
+// Coalesced per-round overview broadcast emission and per-client slow-stream overview coalescing.
 
 import "base_codec"
 import "station_common"
+
+/// Format `{"set":{...},"del":[...]}` from already-serialized `key:value` set entries and sorted `del` keys.
+fn format_overview_patch_json(set_parts : Array[String], sorted_del : Array[String]) -> Option[String] {
+  if set_parts.length() == 0 && sorted_del.length() == 0 {
+    return None
+  }
+  let parts : Array[String] = []
+  if set_parts.length() > 0 {
+    parts.push("\"set\":{" + station_common::join_strings(set_parts, ",") + "}")
+  }
+  if sorted_del.length() > 0 {
+    parts.push("\"del\":" + base_codec::json_stringify(station_common::json_str_arr(sorted_del)))
+  }
+  Some("{" + station_common::join_strings(parts, ",") + "}")
+}
 
 /// Merge two consecutive top-level `overview-patch` JSON payloads (`{"set":{...},"del":[...]}`) into
 /// one patch equivalent to applying `prev_json` followed by `next_json`.
@@ -22,24 +33,21 @@ pub fn merge_overview_patch_json(prev_json : String, next_json : String) -> Opti
   let set_keys : Array[String] = []
   let del_map : Map[String, Bool] = Map::new()
   let del_keys : Array[String] = []
-  let apply_patch = fn(obj : base_codec::Json) -> Bool {
+  let apply = fn(obj : base_codec::Json) -> Bool {
     match obj {
       base_codec::Json::Obj(fields) => {
-        let mut i = 0
-        while i < fields.length() {
-          let (k, v) = fields[i]
+        for pair in fields {
+          let (k, v) = pair
           if k == "set" {
             match v {
               base_codec::Json::Obj(sf) => {
-                let mut j = 0
-                while j < sf.length() {
-                  let (sk, sv) = sf[j]
+                for sp in sf {
+                  let (sk, sv) = sp
                   if !set_map.contains(sk) {
                     set_keys.push(sk)
                   }
                   set_map.set(sk, sv)
                   del_map.remove(sk)
-                  j = j + 1
                 }
               }
               _ => ()
@@ -47,9 +55,8 @@ pub fn merge_overview_patch_json(prev_json : String, next_json : String) -> Opti
           } else if k == "del" {
             match v {
               base_codec::Json::Arr(df) => {
-                let mut j = 0
-                while j < df.length() {
-                  match df[j] {
+                for item in df {
+                  match item {
                     base_codec::Json::Str(dk) => {
                       set_map.remove(dk)
                       if !del_map.contains(dk) {
@@ -59,84 +66,40 @@ pub fn merge_overview_patch_json(prev_json : String, next_json : String) -> Opti
                     }
                     _ => ()
                   }
-                  j = j + 1
                 }
               }
               _ => ()
             }
           }
-          i = i + 1
         }
         true
       }
       _ => false
     }
   }
-  if !apply_patch(prev) || !apply_patch(next) {
+  if !apply(prev) || !apply(next) {
     return None
   }
   let active_set : Array[String] = []
-  let mut si = 0
-  while si < set_keys.length() {
-    let sk = set_keys[si]
+  for sk in set_keys {
     if set_map.contains(sk) && !station_common::str_array_contains(active_set, sk) {
       active_set.push(sk)
     }
-    si = si + 1
   }
-  let sorted_set = sort_strings_asc(active_set)
   let active_del : Array[String] = []
-  let mut di = 0
-  while di < del_keys.length() {
-    let dk = del_keys[di]
+  for dk in del_keys {
     if del_map.contains(dk) && !station_common::str_array_contains(active_del, dk) {
       active_del.push(dk)
     }
-    di = di + 1
   }
-  let sorted_del = sort_strings_asc(active_del)
-  if sorted_set.length() == 0 && sorted_del.length() == 0 {
-    return None
-  }
-  let sb = StringBuilder::new()
-  sb.write_string("{")
-  let mut wrote = false
-  if sorted_set.length() > 0 {
-    sb.write_string("\"set\":{")
-    let mut j = 0
-    while j < sorted_set.length() {
-      let sk = sorted_set[j]
-      match set_map.get(sk) {
-        Some(sv) => {
-          if j > 0 {
-            sb.write_string(",")
-          }
-          sb.write_string(base_codec::json_stringify(base_codec::json_str(sk)))
-          sb.write_string(":")
-          sb.write_string(base_codec::json_stringify(sv))
-        }
-        None => ()
-      }
-      j = j + 1
+  let set_parts : Array[String] = []
+  for sk in sort_strings_asc(active_set) {
+    match set_map.get(sk) {
+      Some(sv) => set_parts.push(base_codec::json_stringify(base_codec::json_str(sk)) + ":" + base_codec::json_stringify(sv))
+      None => ()
     }
-    sb.write_string("}")
-    wrote = true
   }
-  if sorted_del.length() > 0 {
-    if wrote {
-      sb.write_string(",")
-    }
-    let del_json : Array[base_codec::Json] = []
-    let mut dj = 0
-    while dj < sorted_del.length() {
-      del_json.push(base_codec::json_str(sorted_del[dj]))
-      dj = dj + 1
-    }
-    sb.write_string("\"del\":")
-    sb.write_string(base_codec::json_stringify(base_codec::json_arr(del_json)))
-  }
-  sb.write_string("}")
-  Some(sb.to_string())
+  format_overview_patch_json(set_parts, sort_strings_asc(active_del))
 }
 
 struct PreparedOverview {
@@ -186,9 +149,7 @@ fn EventsHub::emit_overview_batch(
   let mut pushed = 0
   let mut patched = 0
   let mut bytes = 0
-  let mut idx = 0
-  while idx < items.length() {
-    let item = items[idx]
+  for item in items {
     let memo_unchanged = match (self.overview_memo.get(item.ok), item.prev_memo) {
       (Some(cur), Some(pm)) => memos_equal(cur, pm)
       (None, None) => true
@@ -200,18 +161,14 @@ fn EventsHub::emit_overview_batch(
     let can_patch = memo_unchanged && !(item.prev_memo is None) && !(item.changed_keys is None)
     let patch_clients : Array[SseClient] = []
     let full_clients : Array[SseClient] = []
-    let mut i = 0
-    while i < self.clients.length() {
-      let c = self.clients[i]
+    for c in self.clients {
       if !c.closed && overview_key(c.viewer, c.lang) == item.ok && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
         let mut is_missed = false
-        let mut mi = 0
-        while mi < item.missed_ids.length() {
-          if item.missed_ids[mi] == c.id {
+        for mid in item.missed_ids {
+          if mid == c.id {
             is_missed = true
             break
           }
-          mi = mi + 1
         }
         if can_patch && c.overview_patch && !is_missed && !c.has_pending_full_overview() {
           patch_clients.push(c)
@@ -219,38 +176,23 @@ fn EventsHub::emit_overview_batch(
           full_clients.push(c)
         }
       }
-      i = i + 1
     }
     pushed = pushed + 1
     let mut device_patched = false
     if patch_clients.length() > 0 {
-      match (item.prev_memo, item.changed_keys) {
-        (Some(pm), Some(ck)) => {
-          match serialize_overview_patch(item.value, pm, item.next_memo, ck) {
-            Some(patch_json) => {
-              push_grouped_delivery(
-                patch_keys,
-                patch_groups,
-                patch_json,
-                OverviewDelivery::{ ok: item.ok, clients: patch_clients },
-              )
-              bytes = bytes + patch_json.to_bytes().length()
-              device_patched = true
-            }
-            None => {
-              let mut pi = 0
-              while pi < patch_clients.length() {
-                full_clients.push(patch_clients[pi])
-                pi = pi + 1
-              }
-            }
-          }
+      let maybe_patch = match (item.prev_memo, item.changed_keys) {
+        (Some(pm), Some(ck)) => serialize_overview_patch(item.value, pm, item.next_memo, ck)
+        _ => None
+      }
+      match maybe_patch {
+        Some(patch_json) => {
+          push_grouped_delivery(patch_keys, patch_groups, patch_json, OverviewDelivery::{ ok: item.ok, clients: patch_clients })
+          bytes = bytes + patch_json.to_bytes().length()
+          device_patched = true
         }
-        _ => {
-          let mut pi = 0
-          while pi < patch_clients.length() {
-            full_clients.push(patch_clients[pi])
-            pi = pi + 1
+        None => {
+          for c in patch_clients {
+            full_clients.push(c)
           }
         }
       }
@@ -260,73 +202,49 @@ fn EventsHub::emit_overview_batch(
     }
     if full_clients.length() > 0 {
       let raw_json = serialize_raw_overview(item.value, Some(item.next_memo))
-      push_grouped_delivery(
-        full_keys,
-        full_groups,
-        raw_json,
-        OverviewDelivery::{ ok: item.ok, clients: full_clients },
-      )
+      push_grouped_delivery(full_keys, full_groups, raw_json, OverviewDelivery::{ ok: item.ok, clients: full_clients })
       bytes = bytes + raw_json.to_bytes().length()
     }
     if !device_patched && full_clients.length() == 0 {
       empty_devices.push(item.ok)
     }
-    idx = idx + 1
   }
-  let mut pki = 0
-  while pki < patch_keys.length() {
-    let patch_json = patch_keys[pki]
+  for patch_json in patch_keys {
     match patch_groups.get(patch_json) {
       Some(group) => {
         let n = self.log.next_seq()
         let eid = self.log.run + "." + n.to_string()
         let patch_sse = "id: " + eid + "\nevent: overview-patch\ndata: " + patch_json + "\n\n"
-        let mut gi = 0
-        while gi < group.length() {
-          let d = group[gi]
+        for d in group {
           self.set_overview_told_seq(d.ok, n)
           self.clear_overview_counts_later(Some(d.ok))
-          let mut ci = 0
-          while ci < d.clients.length() {
-            d.clients[ci].push_overview(patch_sse, false, Some(patch_json), Some(eid))
-            ci = ci + 1
+          for c in d.clients {
+            c.push_overview(patch_sse, false, Some(patch_json), Some(eid))
           }
-          gi = gi + 1
         }
       }
       None => ()
     }
-    pki = pki + 1
   }
-  let mut fki = 0
-  while fki < full_keys.length() {
-    let raw_json = full_keys[fki]
+  for raw_json in full_keys {
     match full_groups.get(raw_json) {
       Some(group) => {
         let n = self.log.next_seq()
         let full_sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + raw_json + "\n\n"
-        let mut gi = 0
-        while gi < group.length() {
-          let d = group[gi]
+        for d in group {
           self.set_overview_told_seq(d.ok, n)
           self.overview_full_sent_at.set(d.ok, round_now)
           self.clear_overview_counts_later(Some(d.ok))
-          let mut ci = 0
-          while ci < d.clients.length() {
-            d.clients[ci].push_overview(full_sse, true)
-            ci = ci + 1
+          for c in d.clients {
+            c.push_overview(full_sse, true)
           }
-          gi = gi + 1
         }
       }
       None => ()
     }
-    fki = fki + 1
   }
-  let mut ei = 0
-  while ei < empty_devices.length() {
-    self.set_overview_told_seq(empty_devices[ei], self.log.next_seq())
-    ei = ei + 1
+  for ok in empty_devices {
+    self.set_overview_told_seq(ok, self.log.next_seq())
   }
   (pushed, patched, bytes)
 }
@@ -340,26 +258,20 @@ pub fn SseClient::has_outbox(self : SseClient) -> Bool {
 }
 
 fn SseClient::compact_outbox(self : SseClient, drop_mode : Int) -> Unit {
-  // drop_mode: 0 = keep all from outbox_head; 1 = drop patch (kind == 1); 2 = drop all overviews (kind != 0)
   let kept_frames : Array[String] = []
   let kept_kinds : Array[Int] = []
-  let mut i = self.outbox_head
-  while i < self.outbox.length() {
+  for i in self.outbox_head..<self.outbox.length() {
     let k = self.outbox_kind[i]
-    let drop = (drop_mode == 1 && k == 1) || (drop_mode == 2 && k != 0)
-    if !drop {
+    if !((drop_mode == 1 && k == 1) || (drop_mode == 2 && k != 0)) {
       kept_frames.push(self.outbox[i])
       kept_kinds.push(k)
     }
-    i = i + 1
   }
   self.outbox.clear()
   self.outbox_kind.clear()
-  let mut j = 0
-  while j < kept_frames.length() {
+  for j in 0..<kept_frames.length() {
     self.outbox.push(kept_frames[j])
     self.outbox_kind.push(kept_kinds[j])
-    j = j + 1
   }
   self.outbox_head = 0
 }
@@ -388,12 +300,8 @@ pub fn SseClient::push_overview(
   match (self.pending_patch_json, patch_json, event_id) {
     (Some(prev_p), Some(next_p), Some(eid)) => {
       self.compact_outbox(1)
-      let merged = match merge_overview_patch_json(prev_p, next_p) {
-        Some(m) => m
-        None => next_p
-      }
-      let merged_frame = "id: " + eid + "\nevent: overview-patch\ndata: " + merged + "\n\n"
-      self.outbox.push(project_sse_frame_opt(merged_frame, self.compat))
+      let merged = merge_overview_patch_json(prev_p, next_p).unwrap_or(next_p)
+      self.outbox.push(project_sse_frame_opt("id: " + eid + "\nevent: overview-patch\ndata: " + merged + "\n\n", self.compat))
       self.outbox_kind.push(1)
       self.pending_patch_json = Some(merged)
     }
@@ -438,10 +346,8 @@ pub fn SseClient::pop_outbox_head(self : SseClient) -> Option[String] {
 
 pub fn SseClient::drain_outbox(self : SseClient) -> Array[String] {
   let out : Array[String] = []
-  let mut i = self.outbox_head
-  while i < self.outbox.length() {
+  for i in self.outbox_head..<self.outbox.length() {
     out.push(self.outbox[i])
-    i = i + 1
   }
   self.clear_outbox()
   out

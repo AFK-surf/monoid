@@ -146,22 +146,8 @@ pub fn digits(s : String) -> Bool {
 
 /// Check if string matches `[+-]?[0-9]+`.
 pub fn signed_digits(s : String) -> Bool {
-  let b = s.to_bytes()
-  if b.length() == 0 {
-    return false
-  }
-  let c0 = b[0].to_int() & 0xFF
-  if c0 == 43 || c0 == 45 {
-    if b.length() <= 1 {
-      return false
-    }
-    for i in 1..<b.length() {
-      let c = b[i].to_int() & 0xFF
-      if c < 48 || c > 57 {
-        return false
-      }
-    }
-    true
+  if s.starts_with("+") || s.starts_with("-") {
+    digits(s.slice(1, s.length()))
   } else {
     digits(s)
   }
@@ -172,31 +158,17 @@ pub fn parse_double(s : String) -> Double {
   let b = s.to_bytes()
   let mut v = 0.0
   for i in 0..<b.length() {
-    let c = b[i].to_int() & 0xFF
-    v = v * 10.0 + (c - 48).to_double()
+    v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
   }
   v
 }
 
 /// Parse `[+-]?digits` as Double (exact 1:1 with `serve.mbt:687`).
 pub fn signed_number(s : String) -> Double {
-  let b = s.to_bytes()
-  if b.length() == 0 {
-    return 0.0
-  }
-  let c0 = b[0].to_int() & 0xFF
-  if c0 == 45 {
-    let mut v = 0.0
-    for i in 1..<b.length() {
-      v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
-    }
-    -v
-  } else if c0 == 43 {
-    let mut v = 0.0
-    for i in 1..<b.length() {
-      v = v * 10.0 + ((b[i].to_int() & 0xFF) - 48).to_double()
-    }
-    v
+  if s.starts_with("-") {
+    -parse_double(s.slice(1, s.length()))
+  } else if s.starts_with("+") {
+    parse_double(s.slice(1, s.length()))
   } else {
     parse_double(s)
   }
