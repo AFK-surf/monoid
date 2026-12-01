@@ -87,7 +87,7 @@ case "$PLATFORM" in
       invar_main JNI_OnLoad Java_dev_invar_Native_start \
       pion_stillfail_host_attach pion_core_runtime_start \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
-      mb_post mb_host_run mb_host_web_auth mb_host_app_scheme mb_stream_route_take mb_stream_route_acks \
+      mb_post mb_host_run mb_host_web_auth mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random
 
     "$NDK_CC" -O2 -fPIC -c "$RT_SRC" -o "$OUT_DIR/pion_rt.o"
