@@ -207,7 +207,14 @@ test("put on its person's own lock without its signer said there: confirmed, not
 });
 
 test("the root's person turns a moved workspace off and on again: offered at each step, both laws", async () => {
-  const w = await setUp({ early: true });
+  const w = await setUp({
+    early: true,
+    view: [
+      { sub: "s1", email: "a@x.com", role: "owner" },
+      { sub: "r2", email: "b@x.com", role: "admin" },
+      { sub: "r3", email: "c@x.com", role: "member" },
+    ],
+  });
   assert.equal((await w.hand()).error, undefined);
   const on = await lawfulOwner(w, "moved, on", true);
   assert.deepEqual([on.locked, on.rootText ?? null], [true, null]);
@@ -236,8 +243,15 @@ test("another owner of a workspace moved by the root's person: told who alone tu
   assert.equal(offPage.locked, false, JSON.stringify(offPage).slice(0, 300));
 });
 
-test("every station of a moved workspace reset on its machine (stillfail lock reset): the lock let go here, never brought back by a read, the cloud's copy dropped, and turned on again anew: both laws", async () => {
-  const w = await setUp({ early: true });
+test("every station of a moved workspace reset on its machine (stillfail lock reset): never brought back by a read, and confirmed moved lock stays preserved locally and on Cloud until station reset receipts land", async () => {
+  const w = await setUp({
+    early: true,
+    view: [
+      { sub: "s1", email: "a@x.com", role: "owner" },
+      { sub: "r2", email: "b@x.com", role: "admin" },
+      { sub: "r3", email: "c@x.com", role: "member" },
+    ],
+  });
   assert.equal((await w.hand()).error, undefined);
   await lawfulOwner(w, "moved, on", true);
   // Each station's lock gone from its machine: a station keeping none, its state as before.
@@ -247,17 +261,12 @@ test("every station of a moved workspace reset on its machine (stillfail lock re
     w.stations[name] = await MbLockStation.create(data, { origin: "https://stillfail.test", station: name === "A" ? w.A : w.B, workspace: "ws", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: w.g.keys, peers: [{ id: w.A, name: "A" }, { id: w.B, name: "B" }], revocations: [] }, () => w.r.host.nowMs());
     void was;
   }
-  const reset = await lawfulOwner(w, "every station reset");
-  assert.equal(reset.locked, false, "the lock let go here");
+  const reset = await lawfulOwner(w, "every station reset (fail-closed pending Wave 3 reset receipts)");
+  assert.equal(reset.locked, true, "confirmed moved lock preserved locally until station reset receipts land");
   await w.r.host.time.pass(5_000);
   for (const c of Object.values(w.stations)) assert.equal(await c.chain(null), null, "never brought back by a read");
-  assert.equal(w.r.cloud.chains.has("ws"), false, "the cloud's copy dropped");
-  // Turned on anew: a genesis of its own, the cloud's copy of before no `lock_exists` in its way; its stations, which
-  // keep none, are protected again by the owner's 保护 (lock.joinStation), each its own step.
-  const again = await ask(w, "lock.open", { workspace: "ws" });
-  assert.equal(again.error, undefined, again.error?.message);
-  assert.deepEqual(w.r.cloud.chains.get("ws")?.map((e) => e.kind), ["genesis"], "a genesis of its own at the cloud");
-  await lawfulOwner(w, "on anew");
+  assert.equal(w.r.cloud.chains.has("ws"), true, "the cloud's moved chain preserved");
+  assert.equal(w.r.cloud.chains.get("ws")?.at(-1)?.kind, "moved");
 });
 
 test("its lock of before replaced elsewhere, this device on it with no signer said there: the vaults' page offers no 验证 (nothing to confirm on a lock the workspace does not bind it by), it is not confirmed, with the way to 安全: all three laws", async () => {
