@@ -70,6 +70,12 @@ pub struct FarviewConfig {
   pub release : Option[FarviewRelease]
 }
 
+/// Deterministic 24-hex-char directory name for a session (`sha256(session)[0..24]`).
+pub fn chat_dir(session : String) -> String {
+  let hex = crypto::sha256_hex(session.to_bytes())
+  hex.to_bytes().slice(0, 24).to_string()
+}
+
 // ============================================================================
 // Farview Binary Agent Wire Codec (`farview-agent.ts`)
 // ============================================================================

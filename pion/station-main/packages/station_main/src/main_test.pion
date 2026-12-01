@@ -134,7 +134,7 @@ test "usage line mentions --version and run" {
   assert_true(usage_line().contains("run"), "usage mentions run")
 }
 
-test "parse_rig_run_args supports --data, --port, --app, and --control-fd" {
+test "parse_daemon_run_args supports --data, --port, --app, and --control-fd" {
   let argv = [
     "stillfail-station-pion",
     "run",
@@ -148,7 +148,7 @@ test "parse_rig_run_args supports --data, --port, --app, and --control-fd" {
     "7",
     "--launcher-heartbeat",
   ]
-  match parse_rig_run_args(argv, None, "/home/u") {
+  match parse_daemon_run_args(argv, None, "/home/u") {
     Ok(parsed) => {
       assert_str_eq(parsed.data, "/tmp/rig-data")
       match parsed.app {
@@ -2052,18 +2052,6 @@ test "resolve_authorized_profile refuses or moves existing sessions off disabled
 }
 
 // Test-only rig helpers moved out of `rig_helpers.pion`.
-
-fn parse_rig_run_args(
-  argv : Array[String],
-  env_data : Option[String],
-  home : String,
-  sep : String = "/",
-) -> Result[RigRunArgs, String] {
-  match parse_daemon_run_args(argv, env_data, home, sep=sep) {
-    Ok(a) => Ok(RigRunArgs::{ app: a.app, data: a.data, port: a.port, launcher: a.launcher })
-    Err(e) => Err(e)
-  }
-}
 
 fn format_hub_json(pid : Int) -> String {
   "{\"pid\":" + pid.to_string() + "}\n"

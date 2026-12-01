@@ -16,13 +16,6 @@ import "station_store"
 import "station_sys"
 import "station_vault"
 
-pub struct RigRunArgs {
-  pub app : Option[String]
-  pub data : String
-  pub port : Option[Int]
-  pub launcher : station_ops::LauncherArgs
-}
-
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
