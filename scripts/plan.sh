@@ -107,6 +107,10 @@ decide() {
   station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
   [ -n "$station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
   if has_but "$station_paths" "$station_paths_but" || has '^scripts/check\.sh$' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_tests=true; fi
+  # The Pion station-host ELF CLI/lifecycle tests against reader + reader-harness (check-station-host in pipeline.yml,
+  # gated on natives + natives-harness so it never races MoonBit reader builds across workflows).
+  station_host=false
+  if has '^(pion/station-host/|pion/station/scripts/ensure-pionc\.sh$|station/test/(mb-admin-cli|mb-station-e2e)\.test\.ts$|station/test/mb-harness\.ts$|scripts/native\.ts$)' || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$|cache-prune\.yml$|side\.yml$)'; then station_host=true; fi
   # The core's tests (check-core: scripts/check.sh's core-tests, in slices on Linux runners): for a change to what
   # they read, as check.sh says it (its core_test_paths, read from there), to the check itself, or to CI's own files.
   core_tests=false
@@ -152,6 +156,7 @@ print() {
     echo "comma_ui=$comma_ui"
     echo "sf_ui=$sf_ui"
     echo "station_tests=$station_tests"
+    echo "station_host=$station_host"
     echo "core_tests=$core_tests"
     echo "release_smoke=$release_smoke"
     echo "check_mac=$check_mac"

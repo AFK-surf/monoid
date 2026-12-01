@@ -108,18 +108,6 @@ jobs:
           pionc build pion/station-host/host_main -o "$binary"
           node pion/station-host/tests/events.mjs "$binary"
           timeout 20 node pion/station-host/tests/lifecycle.mjs "$binary"
-          echo "STILLFAIL_MB_STATION_BIN=$binary" >> "$GITHUB_ENV"
-      - name: Test the host CLI and lifecycle on the compiled ELF
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          pnpm --dir station install --frozen-lockfile --prefer-offline
-          set -o pipefail
-          # Enroll needs mesh. The combined lifecycle case also calls session MCP tools.
-          node scripts/native.ts run reader reader-harness -- node --test --test-reporter=tap \
-            --test-skip-pattern='^(enroll and --join|run: ready, serving)' \
-            station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
-          grep -Fx '# pass 13' "$RUNNER_TEMP/host.tap"
       - name: Warn if job exceeded 60s budget
         if: always()
         run: |
