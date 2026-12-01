@@ -13,7 +13,7 @@ import type { HostOf } from "../host-of.ts";
 import { CoreError } from "../error.ts";
 import { encodeComponent } from "../accounts.ts";
 import { base64, fromUtf8, isObject, utf8 } from "../util.ts";
-import { type UriRule, uriMatchOf } from "./site-match.ts";
+import { type Match, type UriRule, uriMatchOf } from "./site-match.ts";
 import {
   type KdfConfig,
   type SymmetricKey,
@@ -77,6 +77,9 @@ export type SyncResult = {
   readonly email: string;
   readonly items: BitwardenItem[];
   readonly folders: BitwardenFolder[];
+  /// Effective default URI match detection enforced by an enabled Bitwarden organization policy
+  /// (`PolicyType.UriMatchDefaults = 16`), or `null` when no such policy is active.
+  readonly policyDefaultMatch: Match | null;
 };
 
 function endpointNotFound(method: string, url: string): CoreError {
@@ -493,6 +496,20 @@ export function decryptSyncCiphers(rawCiphers: unknown[], userKey: SymmetricKey)
   return out;
 }
 
+/// Bitwarden `PolicyType.UriMatchDefaults = 16`: organization-enforced default URI match detection.
+const POLICY_TYPE_URI_MATCH_DEFAULTS = 16;
+
+function policyDefaultMatchOf(policies: unknown): Match | null {
+  if (!Array.isArray(policies)) return null;
+  for (const p of policies) {
+    if (!isObject(p) || p.type !== POLICY_TYPE_URI_MATCH_DEFAULTS || p.enabled !== true) continue;
+    if (!isObject(p.data)) continue;
+    const m = uriMatchOf(p.data.uriMatchDetection);
+    if (m !== null) return m;
+  }
+  return null;
+}
+
 /// Sync personal vault items from `/api/sync` and decrypt them with `userKey`.
 export function syncVault<M>(
   host: HostOf<M>,
@@ -531,7 +548,8 @@ export function syncVault<M>(
     const rawFolders = Array.isArray(body.folders) ? body.folders : [];
     const items = decryptSyncCiphers(rawCiphers, userKey);
     const folders = decryptSyncFolders(rawFolders, userKey);
-    return { protectedKey, email, items, folders };
+    const policyDefaultMatch = policyDefaultMatchOf(body.policies);
+    return { protectedKey, email, items, folders, policyDefaultMatch };
   });
 }
 

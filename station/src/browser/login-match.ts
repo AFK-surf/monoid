@@ -1,76 +1,69 @@
-// Whether a password manager's login may be typed into a page, decided by the station on the page's own address just
-// before typing (vault/signin.ts `fill-for`): the login's URIs with their match detection as Bitwarden's clients apply
-// them (https://bitwarden.com/help/uri-match-detection/), the person's app giving each rule with the account's default
-// already put in for one kept without its own. 0 base domain: the registrable domain of the public suffix list, its
-// private domains included (`alice.github.io` is not `mallory.github.io`), an address or `localhost` by its host; 1
-// host: the host and port; 2 starts with: the address begins with the URI; 3 exact: it is the URI; 4 regular
-// expression: the URI's, case-insensitive, over the whole address; 5 never.
+// Whether a password manager's login may be typed into a page, decided by the station on the page's own origin just
+// before typing (vault/signin.ts `fill-for`): only Base domain (0) and Host (1) are supported.
+// - 0 Base domain: same registrable domain of the public suffix list (private suffixes included, so `alice.github.io`
+//   is not `mallory.github.io`), honoring Bitwarden's shared `DomainMatchBlacklist` (e.g. `script.google.com` is
+//   excluded from `google.com`), and falling back to host equality for IPs / `localhost`.
+// - 1 Host: exact normalized host and port equality.
+import { isBitwardenDomainExcluded } from "../../../shared/bitwarden-match.ts";
 import { normalizeHost, registrableDomain } from "./psl.ts";
 
-export type LoginMatch = 0 | 1 | 2 | 3 | 4 | 5;
+export type LoginMatch = 0 | 1;
 export type LoginRule = { uri: string; match: LoginMatch };
 
-/// The most rules a login gives, and the longest URI (a regular expression's too).
-const RULES_MOST = 100;
 const URI_LONGEST = 2048;
 
-/// `v` as a login's rules (a list of `{uri, match}`); null where it is not one.
-export function loginRulesOf(v: unknown): LoginRule[] | null {
-  if (!Array.isArray(v) || v.length === 0 || v.length > RULES_MOST) return null;
-  const rules: LoginRule[] = [];
-  for (const r of v) {
-    if (r === null || typeof r !== "object") return null;
-    const { uri, match } = r as { uri?: unknown; match?: unknown };
-    if (typeof uri !== "string" || uri.trim() === "" || uri.length > URI_LONGEST) return null;
-    if (match !== 0 && match !== 1 && match !== 2 && match !== 3 && match !== 4 && match !== 5) return null;
-    rules.push({ uri: uri.trim(), match });
-  }
-  return rules;
-}
-
-/// A URI as Bitwarden reads one for its host: kept without a scheme (`example.com/login`), as http.
+/// Parse an http(s) URI (or bare `host[:port][/...]`) as Bitwarden reads one.
 function parsed(uri: string): URL | null {
+  const text = uri.trim();
+  if (text === "") return null;
+  let u: URL;
   try {
-    return new URL(/^[a-z][a-z0-9+.-]*:/i.test(uri) ? uri : `http://${uri}`);
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) {
+      u = new URL(text);
+    } else if (/^(?:\[[^\]]+\]|[^/:]+):\d+(?:[/?#]|$)/.test(text)) {
+      u = new URL(`https://${text}`);
+    } else if (/^[a-z][a-z0-9+.-]*:/i.test(text)) {
+      return null;
+    } else {
+      u = new URL(`https://${text}`);
+    }
   } catch {
     return null;
   }
+  return u.protocol === "http:" || u.protocol === "https:" ? u : null;
+}
+
+/// Validate `v` as a single `{ uri, match: 0 | 1 }` login rule; null otherwise.
+export function loginRuleOf(v: unknown): LoginRule | null {
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return null;
+  const { uri, match } = v as { uri?: unknown; match?: unknown };
+  if (typeof uri !== "string" || uri.trim() === "" || uri.length > URI_LONGEST) return null;
+  if (match !== 0 && match !== 1) return null;
+  const trimmed = uri.trim();
+  if (parsed(trimmed) === null) return null;
+  return { uri: trimmed, match };
 }
 
 const hostOf = (u: URL) => normalizeHost(u.hostname);
-const domainOf = (u: URL) => {
-  const h = hostOf(u);
-  return h === "" ? "" : (registrableDomain(h) ?? h);
-};
+const domainOf = (h: string) => (h === "" ? "" : (registrableDomain(h) ?? h));
 
-/// Whether the rule `r` lets its login be typed into the page at `page`.
+/// Whether `r` (Base domain 0 or Host 1) lets its login be typed into `page`.
 export function ruleMatches(r: LoginRule, page: URL): boolean {
-  switch (r.match) {
-    case 0: {
-      const u = parsed(r.uri);
-      return u !== null && domainOf(u) !== "" && domainOf(u) === domainOf(page);
-    }
-    case 1: {
-      const u = parsed(r.uri);
-      return u !== null && hostOf(u) !== "" && hostOf(u) === hostOf(page) && u.port === page.port;
-    }
-    case 2:
-      return page.href.startsWith(r.uri);
-    case 3:
-      return page.href === r.uri;
-    case 4:
-      try {
-        return new RegExp(r.uri, "i").test(page.href);
-      } catch {
-        return false;
-      }
-    default:
-      return false;
-  }
+  const u = parsed(r.uri);
+  if (u === null) return false;
+  const lh = hostOf(u);
+  const ph = hostOf(page);
+  if (lh === "" || ph === "") return false;
+  if (r.match === 1) return lh === ph && u.port === page.port;
+  if (lh === ph) return true;
+  const dl = domainOf(lh);
+  const dp = domainOf(ph);
+  if (dl === "" || dl !== dp) return false;
+  return !isBitwardenDomainExcluded(dp, ph, lh);
 }
 
-/// Whether any of a login's rules lets it be typed into the page at `url`.
-export function loginMatches(url: string, rules: readonly LoginRule[]): boolean {
+/// Whether `rule` lets its login be typed into the page at `url`.
+export function loginMatches(url: string, rule: LoginRule): boolean {
   let page: URL;
   try {
     page = new URL(url);
@@ -78,5 +71,5 @@ export function loginMatches(url: string, rules: readonly LoginRule[]): boolean 
     return false;
   }
   if (page.protocol !== "https:" && page.protocol !== "http:") return false;
-  return rules.some((r) => ruleMatches(r, page));
+  return ruleMatches(rule, page);
 }

@@ -163,7 +163,7 @@ pub fn dispatch_integration_route(
   if head == "browser" && m == "POST" && n == 4 && segs[1] == "sign-ins" &&
   (segs[3] == "fill" || segs[3] == "fill-for" || segs[3] == "self" || segs[3] == "deny") {
     let ask_id = segment_decode(segs[2])
-    let op = if segs[3] == "fill-for" { "fill" } else { segs[3] } // (fill-for: Node decides by its rules; 501 here first)
+    let op = if segs[3] == "fill-for" { "fill" } else { segs[3] } // (fill-for: Node decides by its rule; 501 here first)
     if op == "fill" {
       // Preflight BEFORE parsing any plaintext credential body: an unwired station answers an honest 501.
       match (host.call)("signins.fill.preflight", r, [ask_id], base_codec::json_null()) {

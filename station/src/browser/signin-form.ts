@@ -95,18 +95,18 @@ export const BUTTON_SCRIPT = `(() => {
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 })()`;
 
-/// Whether the page at `url` may take a sign-in to `site` (and, given a login's `rules`, that login): a secure
-/// address on the site, by the address the browser has (signin-form.ts's and farview-form.ts's one decision).
-export function onSite(url: string, site: string, rules?: readonly LoginRule[]): boolean {
+/// Whether the page at `url` may take a sign-in to `site` (and, given a matched login `rule`, that login): a secure
+/// address on the site, by the address the browser has.
+export function onSite(url: string, site: string, rule?: LoginRule): boolean {
   if (!isSecureAutofillUrl(url) || !sameSiteHost(hostOf(url), site)) return false;
-  return rules === undefined || loginMatches(url, rules);
+  return rule === undefined || loginMatches(url, rule);
 }
 
 /// A tab's sign-in form as it is filled (a Chrome tab's: TabForm; a chat's Farview tab's: farview-form.ts).
 export interface SignInForm {
   host(): Promise<string>;
   url(): Promise<string>;
-  on(site: string, rules?: readonly LoginRule[]): Promise<boolean>;
+  on(site: string, rule?: LoginRule): Promise<boolean>;
   look(): Promise<FormAsks>;
   type(kind: FormField, value: string): Promise<boolean>;
   enter(): Promise<void>;
@@ -143,11 +143,11 @@ export class TabForm implements SignInForm {
   }
 
   /// Whether the tab is on `site` (or a host under it without crossing a private PSL boundary) over a secure origin,
-  /// and, given a login's `rules`, one they let it be typed into: decided on its address read once, the origin it was
-  /// decided on locked (`#expectedOrigin`) for what is typed until the next.
-  async on(site: string, rules?: readonly LoginRule[]): Promise<boolean> {
+  /// and, given a login's matched `rule`, one it lets it be typed into: decided on its address read once, the origin it
+  /// was decided on locked (`#expectedOrigin`) for what is typed until the next.
+  async on(site: string, rule?: LoginRule): Promise<boolean> {
     const url = await this.url();
-    if (!onSite(url, site, rules)) {
+    if (!onSite(url, site, rule)) {
       this.#expectedOrigin = null;
       return false;
     }
@@ -254,11 +254,11 @@ const STEPS = 5;
 /// Goes through `site`'s sign-in on `form`'s tab with `values`: each step's fields typed (each of `used`, what an
 /// earlier fill typed, not again: asked again, the page refused it), the form sent, until the page leaves its sign-in,
 /// asks a code not given, or needs a person. `wait(ms)` waits (the station's time); what was typed is added to `used`.
-/// `rules`: a password manager's login's URI rules (login-match.ts), the page decided on by them at each step just
-/// before typing; one they do not let it into takes nothing.
-export async function drive(form: SignInForm, site: string, values: FormValues, used: Set<FormField>, wait: (ms: number) => Promise<void>, rules?: readonly LoginRule[]): Promise<Driven> {
+/// `rule`: a password manager's matched URI rule (login-match.ts), the page decided on by it at each step just before
+/// typing; one it does not let it into takes nothing.
+export async function drive(form: SignInForm, site: string, values: FormValues, used: Set<FormField>, wait: (ms: number) => Promise<void>, rule?: LoginRule): Promise<Driven> {
   for (let step = 0; step < STEPS; step++) {
-    if (!(await form.on(site, rules))) return step === 0 ? { state: "person", why: "elsewhere" } : { state: "left" };
+    if (!(await form.on(site, rule))) return step === 0 ? { state: "person", why: "elsewhere" } : { state: "left" };
     const asks = await form.look();
     if (asks.blocked) return { state: "person", why: "blocked" };
     if (!asks.username && !asks.password && !asks.code) return { state: "left" };

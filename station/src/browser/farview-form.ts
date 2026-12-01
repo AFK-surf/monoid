@@ -57,9 +57,15 @@ export class FarviewForm implements SignInForm {
   }
 
   /// As signin-form.ts TabForm's: decided on the address read once, its origin locked for what is typed until the next.
-  async on(site: string, rules?: readonly LoginRule[]): Promise<boolean> {
+  /// Bitwarden `fill-for` (which passes a `rule`) is refused on Farview because Farview's `act:type` cannot verify the
+  /// origin atomically with the write.
+  async on(site: string, rule?: LoginRule): Promise<boolean> {
+    if (rule !== undefined) {
+      this.#expectedOrigin = null;
+      return false;
+    }
     const url = await this.url();
-    if (!onSite(url, site, rules)) {
+    if (!onSite(url, site)) {
       this.#expectedOrigin = null;
       return false;
     }

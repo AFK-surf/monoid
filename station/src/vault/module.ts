@@ -99,14 +99,15 @@ export const VaultLive = Layer.effectDiscard(
             form.close();
           }
         },
-        drive: async (session, tab, site, values, used, rules) => {
+        drive: async (session, tab, site, values, used, rule) => {
           const form = await browsers.form(session, tab);
           try {
-            return await drive(form, site, values, used, (ms) => wall.sleep(ms), rules);
+            return await drive(form, site, values, used, (ms) => wall.sleep(ms), rule);
           } finally {
             form.close();
           }
         },
+        isFarview: (session) => browsers.isFarview(session),
       },
       vault: {
         listed: (session, site) => secrets.listings(session).find((l) => l.listing.kind === "browser" && covers(l.listing.hosts, site))?.item ?? null,

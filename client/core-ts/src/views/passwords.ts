@@ -72,7 +72,7 @@ import {
   signPasswordObject,
 } from "../passwords/crypto.ts";
 import { totpCode } from "../passwords/totp.ts";
-import { DEFAULT_MATCH, type Match, ruleMayFill, sentRules, uriMatchOf } from "../passwords/site-match.ts";
+import { DEFAULT_MATCH, type Match, type SentRule, matchSiteUri, uriMatchOf } from "../passwords/site-match.ts";
 import { type CorePasswordProvider, type PasswordProviderId, type ProviderMatchQuery } from "../passwords/provider.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -130,6 +130,7 @@ type MemState = {
   tokenExpiresAt: number;
   items: BitwardenItem[];
   folders: BitwardenFolder[];
+  policyDefaultMatch: Match | null;
   lastSyncAt: number;
   unlockUntil: number;
   lockGen: number;
@@ -160,6 +161,7 @@ function mem(inner: Inner): MemState {
       tokenExpiresAt: 0,
       items: [],
       folders: [],
+      policyDefaultMatch: null,
       lastSyncAt: 0,
       unlockUntil: 0,
       lockGen: 0,
@@ -319,6 +321,7 @@ function clearUnlockedMemory(inner: Inner): void {
   m.tokenExpiresAt = 0;
   m.items = [];
   m.folders = [];
+  m.policyDefaultMatch = null;
   m.lastSyncAt = 0;
 }
 
@@ -469,6 +472,7 @@ function syncUnlockedItems(
     }
     m.items = synced.items;
     m.folders = synced.folders;
+    m.policyDefaultMatch = synced.policyDefaultMatch;
     m.lastSyncAt = inner.host.nowMs();
     if (synced.protectedKey && synced.protectedKey !== config.protectedKey) {
       yield* saveConfig(inner, { ...m.config, protectedKey: synced.protectedKey });
@@ -762,11 +766,16 @@ export function passwordsView(inner: Inner, ws: string): Record<string, unknown>
 /// The personal logins of `items` (with a password) a sign-in card for `site` lists: those whose URI rules may fill a
 /// page of it (passwords/site-match.ts, a URI without its own match detection by `fallback`); the station decides on
 /// the page itself.
-function siteLogins(items: readonly BitwardenItem[], site: string, fallback: Match): BitwardenItem[] {
-  return items.filter((item) => item.cipherType === 1 && !!item.password && rulesOf(item, fallback).some((r) => ruleMayFill(r, site)));
+function effectiveDefaultMatch(m: MemState): Match {
+  return m.policyDefaultMatch ?? m.config?.defaultMatch ?? DEFAULT_MATCH;
 }
 
-const rulesOf = (item: BitwardenItem, fallback: Match) => sentRules(item.uriRules ?? item.uris.map((uri) => ({ uri, match: null })), fallback);
+const matchRuleOf = (item: BitwardenItem, site: string, fallback: Match): SentRule | null =>
+  matchSiteUri(site, item.uriRules ?? item.uris.map((uri) => ({ uri, match: null })), fallback);
+
+function siteLogins(items: readonly BitwardenItem[], site: string, fallback: Match): BitwardenItem[] {
+  return items.filter((item) => item.cipherType === 1 && !!item.password && matchRuleOf(item, site, fallback) !== null);
+}
 
 /// The name of the station at `address` as its workspace names it (else its id's start): who a sign-in's login goes to.
 function stationNameOf(inner: Inner, address: string): string {
@@ -1266,7 +1275,7 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         }
         const m = mem(inner);
         if (!m.config || !bitwardenProvider(m).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-        const fallback = m.config.defaultMatch ?? DEFAULT_MATCH;
+        const fallback = effectiveDefaultMatch(m);
         const logins = siteLogins(visibleItems(m), site, fallback);
         // (what the card lists: the station each pick goes to, by its address, and each login's account, a pick held to both)
         const listed = (of: readonly BitwardenItem[]) => ({
@@ -1299,11 +1308,13 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
         // its account changed by a sync meanwhile, not the one the person was shown: the list again)
         const m1 = mem(inner);
         if (!m1.enabled || !m1.config || !bitwardenProvider(m1).isUnlocked()) return yield* fail("password_locked", t("core-views.passwords.signinUnlock"));
-        const fallback1 = m1.config.defaultMatch ?? DEFAULT_MATCH;
+        const fallback1 = effectiveDefaultMatch(m1);
         const now = siteLogins(visibleItems(m1), site, fallback1);
         const item = now.find((it) => it.id === itemId);
         if (!item) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         if ((item.username ?? "") !== account) return listed(now);
+        const matchedRule = matchRuleOf(item, site, fallback1);
+        if (matchedRule === null) return yield* fail("password_no_match", t("core-views.passwords.signinNone", { host: site }));
         const code = item.totp ? totpCode(item.totp, nowS(inner)) : null;
         const body: Record<string, unknown> = {
           ...(item.username ? { username: item.username } : {}),
@@ -1311,15 +1322,18 @@ function runCall(inner: Inner, call: Of, ctx: SpanContext): Effect.Effect<unknow
           ...(code ? { code } : {}),
           ...(typeof p.keep === "boolean" ? { keep: p.keep } : {}),
           site,
-          rules: rulesOf(item, fallback1).slice(0, 100),
+          rule: matchedRule,
         };
-        // (to the route that decides by the rules: a station from before it has none and types nothing, said so; what a
-        // station said in refusing is not said on: told in fixed words, nothing of what was sent echoed)
+        // (to the route that decides by the matched rule: a station from before it has none and types nothing, said so;
+        // Farview refuses Bitwarden fill and points to Chrome or signing in on screen; other refusals are told in fixed
+        // words, nothing of what was sent echoed)
         yield* Effect.mapError(
           askStation(inner, station, "POST", `/browser/sign-ins/${encodeURIComponent(id)}/fill-for`, body, ctx),
           (e) => e.status === 404
             ? new CoreError("password_station_old", t("core-views.passwords.signinStationOld"))
-            : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
+            : e.code === "signin_farview_unsupported"
+              ? new CoreError("password_farview_unsupported", t("core-views.passwords.signinFarviewUnsupported"))
+              : new CoreError("password_fill_failed", t("core-views.passwords.signinFillFailed")),
         );
         if (m1.unlocked) armLockTimer(inner);
         return { filled: true, name: item.name };
