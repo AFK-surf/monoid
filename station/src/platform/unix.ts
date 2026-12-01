@@ -242,13 +242,13 @@ export type Bound = <A>(what: Promise<A>) => Promise<A>;
 /// One read at a time, each caller waiting at most what `bound` allows: a caller given up on is answered null, and the
 /// read it started is told so (`Scan.cancelled`) and kept, so the next caller waits on it rather than starting another
 /// beside it (64 more /proc reads, another `ps` stuck in `D` state). `{ value }` once read, null when it failed or took
-/// too long.
+/// too long, and for every caller of a read once given up on (what it read is stale by then).
 export function sharedBounded<A>(read: (scan: Scan) => Promise<A>, bound: Bound): () => Promise<{ value: A } | null> {
   let running: { promise: Promise<{ value: A } | null>; scan: Scan } | null = null;
   return async () => {
     if (running === null) {
       const scan: Scan = { cancelled: false };
-      const mine = { scan, promise: read(scan).then((value) => ({ value }), () => null) };
+      const mine = { scan, promise: read(scan).then((value) => (scan.cancelled ? null : { value }), () => null) };
       running = mine;
       void mine.promise.finally(() => {
         if (running === mine) running = null;

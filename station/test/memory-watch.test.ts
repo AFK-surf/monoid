@@ -237,6 +237,41 @@ test("a /proc scan given up on starts no further batch, and the next caller wait
   assert.equal(reads, 64 + 130);
 });
 
+test("a /proc scan given up on answers null to whoever waited on it too, stuck in its last batch or not", async () => {
+  const stat = (pid: string) => `${pid} (sh) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 1 3 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0`;
+  for (const count of [2, 130]) {
+    let pids = Array.from({ length: count }, (_, i) => String(123 + i));
+    const held: (() => void)[] = [];
+    let hold = true;
+    let reads = 0;
+    const io = {
+      list: async () => pids,
+      stat: (pid: string) => {
+        reads++;
+        return hold ? new Promise<string>((resolve) => void held.push(() => resolve(stat(pid)))) : Promise.resolve(stat(pid));
+      },
+      pageSize: async () => 4096,
+    };
+    const { bound, expire } = bounds();
+    const table = sharedBounded(procScanner(io), bound);
+    const first = table();
+    await flush();
+    expire();
+    assert.equal(await first, null);
+    // A second caller joins, not timed out; the stuck read then comes back.
+    const second = table();
+    await flush();
+    hold = false;
+    held.splice(0).forEach((f) => f());
+    assert.equal(await second, null, `${count} processes: no stale table, and no { value: null } that would start ps`);
+    assert.equal(reads, Math.min(count, 64), "no next batch");
+    // A fresh scan reads the table as it is now.
+    pids = ["999"];
+    const third = await table();
+    assert.deepEqual(third?.value?.map((p) => p.pid), [999]);
+  }
+});
+
 test("a command for the process table stuck past its signal answers null in time, and none is started beside it", async () => {
   let started = 0;
   const { bound, expire } = bounds();
