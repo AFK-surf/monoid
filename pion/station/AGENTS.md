@@ -9,6 +9,7 @@ Standalone Pion station workspace (`pion.toml`) with pinned `AFK-surf/pion` tool
 - Foreign threads in `packages/host_shim/native/station_host.c` never invoke Pion callbacks; they only enqueue native events and signal the single-threaded event loop. `sth_stop` drops only `STH_EV_SHELL_DONE` events and preserves queued stdin data and EOF.
 - Direct SQLite FFI in `packages/sqlite_ffi/native/station_sqlite.c` calls the `sqlite3_*` symbols bundled in `libstillfail_shell.a` without JSON serialization, behind generation-checked handle tables to prevent UAF on double-close or double-finalize.
 - `--smoke-rc-soak` verifies deterministic RC reclamation and bounded RSS plateau for **acyclic object graphs** only; Pion RC does not auto-collect strong reference cycles, so long-lived station workers must break cycles via owner IDs or explicit `close()`.
+- A comment naming station/mb (a `.mbt` file, a MoonBit package) means the MoonBit station this was ported from, deleted with the MoonBit reader (`git show fc47647ca^:station/mb/<path>`). It stays the reference for that format or protocol; keep such comments as they are.
 
 ## Packages and Scripts
 

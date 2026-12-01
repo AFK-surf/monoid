@@ -15,6 +15,7 @@ monoid (also built as still.fail, the same code under its other name: `client/i1
 - `web/`: web host for the mbui app, Preact pages, and `web/ui`. `apps/extension` sends browser pages to a chat.
 - `website/`: official site. `rules/`: shared MoonBit lock/vault rules built to JS. `scripts/`: checks, releases, CI plan. `vendor/`: patched upstream code (see its README).
 - `docs/`: build, run, and operate guides (`docs/development.md`, `docs/operations.md`, station setup notes) and release notes. Design lives in code comments and `AGENTS.md`. A comment naming another `docs/` file refers to a design doc deleted in #4614 (`git show ec9da461f6^:docs/<name>.md`), which stays its format or protocol spec.
+- A comment in `client/shell` naming station/mb or its front means the MoonBit station deleted with the MoonBit reader (`git show fc47647ca^:station/mb/<path>`), which stays the reference for that format or protocol.
 
 ## These files are kept true
 
