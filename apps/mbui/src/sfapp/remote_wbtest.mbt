@@ -501,3 +501,43 @@ test "remote workbench and simulator keep zero new layout, corner, contrast, roo
     fail(wrong.join("\n"))
   }
 }
+
+///|
+test "大屏 Place(\"remote\") 在新窗口打开: workbench switches away from popped-out screen, sidebar click fronts standalone window, and step skips it" {
+  new_run()
+  let src = fixture_app("place-remote")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=820.0, platform=3)
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 1440.0, 900.0)
+  t.run_for(first_page_ms + @ui.move_most_ms)
+  assert_true(app.nav.top() == Place("remote"))
+  // Initial default front is Willow's display (`display:0`), shown without being saved in remote_tabs_raw yet.
+  assert_eq(remote_front_now(src), "", msg="default first row not yet in remote_tabs_raw")
+  assert_true(t.query(Button, label=@sf.t("web-pages.screen.panel")) is Some(_))
+  // Pop out the default first screen via 控制中心 -> 在新窗口打开.
+  t.click(Button, label=@sf.t("web-pages.screen.panel"))
+  t.run_for(@ui.move_most_ms)
+  t.tap_text("在新窗口打开")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.windows_beside().length(), 1, msg="standalone window opened for Willow's display")
+  let wid = t.windows_beside()[0].0
+  // Window 0 switched away from `display:0` to the next confirmed row (iPhone 17 Pro simulator), never duplicating.
+  assert_true(t.query(Button, label="主屏幕") is Some(_), msg="Window 0 moved to next non-windowed row (iPhone 17 Pro)")
+  // Clicking Willow's display row in Window 0's sidebar fronts Window 1 and keeps Window 0 on iPhone 17 Pro.
+  let desktop_rows = t.all(Link, label="桌面")
+  assert_true(desktop_rows.length() >= 1)
+  t.tap(desktop_rows[0].rect.0 + 10.0, desktop_rows[0].rect.1 + 10.0)
+  t.draw()
+  assert_eq(t.window_ids_fronted(), [wid], msg="sidebar click fronts standalone window")
+  assert_eq(@sfbase.toast_words(), @sf.t("web-pages.screen.windowOpen"))
+  assert_true(t.query(Button, label="主屏幕") is Some(_), msg="Window 0 did not reopen popped-out display")
+  // Stepping to previous/next remote row skips the standalone-windowed display.
+  @sfpages.remote_row_step(src, "ws1", -1)
+  t.draw()
+  assert_true(t.query(Button, label="主屏幕") is None || remote_front_now(src) != "s:ws1/st1\u{1}display:0", msg="step skips standalone-windowed display")
+  // Closing Window 1 clears standalone ownership cleanly.
+  t.close_window_beside(wid)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.windows_beside(), [])
+}

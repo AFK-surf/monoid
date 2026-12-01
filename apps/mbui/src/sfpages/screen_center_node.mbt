@@ -17,6 +17,7 @@ fn center_node(
   from : @sf.Anchor,
   close : () -> Unit,
   done : () -> Unit,
+  on_window? : (() -> Unit)? = None,
 ) -> Unit {
   let src = s.src
   // (what reads the view's state reads it again as another is taken)
@@ -142,7 +143,10 @@ fn center_node(
               quick_tile_node(row, fn() { @sf.t("web-pages.screen.window") }, fn() { "external" }, fn() { false }, fn() {
                 done()
                 if @sfbase.open_window(alone) {
-                  close()
+                  match on_window {
+                    Some(handed) => handed()
+                    None => close()
+                  }
                 }
               })
           }

@@ -361,20 +361,37 @@ fn remote_rows_of(lines : Array[RemoteLine]) -> Array[RemoteRow] {
 }
 
 ///|
+/// Whether `tab` is currently shown in a standalone window of this run, so the workbench does not duplicate it.
+fn remote_tab_in_window(tab : @sfbase.RemoteTab) -> Bool {
+  match tab {
+    Screen(at) => @sfbase.window_has_screen(at.station, at.screen)
+    Terminal(at) => @sfbase.window_has_terminal(at.station, at.terminal)
+  }
+}
+
+///|
 /// What the workbench shows in workspace `ws` beside the list of `lines` (its key and tab): its tab in front, else (none
-/// in front yet, or the one in front closed) the list's first row's, so 远程 opens on a screen and never on nothing while
-/// there is a row to show.
+/// in front yet, or the one in front closed or handed to a standalone window) another open tab not in a standalone
+/// window, else the list's first confirmed row not in a standalone window, so 远程 opens on a screen and never
+/// duplicates a screen or terminal already open in its own window.
 fn remote_front_in(src : Source, ws : String, lines : Array[RemoteLine]) -> (String, @sfbase.RemoteTab)? {
   let (tabs, act) = @sfbase.remote_tabs_of(src, ws)
   for p in tabs {
-    if p.0 == act {
+    if p.0 == act && !remote_tab_in_window(p.1) {
+      return Some(p)
+    }
+  }
+  for p in tabs {
+    if !remote_tab_in_window(p.1) {
       return Some(p)
     }
   }
   for r in remote_rows_of(lines) {
     if remote_row_confirmed(src, r) {
       let tab = remote_row_tab(r)
-      return Some((tab.key(), tab))
+      if !remote_tab_in_window(tab) {
+        return Some((tab.key(), tab))
+      }
     }
   }
   None
@@ -420,6 +437,9 @@ fn remote_keep_front(src : Source, ws : String) -> Unit {
 ///|
 /// Tab `tab` brought to the front of workspace `ws`'s workbench (opened if it is not yet), what was shown kept behind.
 fn remote_tab_show(src : Source, ws : String, tab : @sfbase.RemoteTab) -> Unit {
+  if @sfbase.window_front(tab.page()) {
+    return
+  }
   remote_keep_front(src, ws)
   @sfbase.remote_tab_open(src, ws, tab) |> ignore
 }
@@ -431,7 +451,9 @@ pub fn remote_row_step(src : Source, ws : String, delta : Int) -> Unit {
   let asks_t = (src.asks_terminals)()
   let (rows, front) = @signals.untracked(fn() {
     let lines = remote_lines(src, ws, asks_t)
-    let confirmed = remote_rows_of(lines).filter(fn(r) { remote_row_confirmed(src, r) })
+    let confirmed = remote_rows_of(lines).filter(fn(r) {
+      remote_row_confirmed(src, r) && !remote_tab_in_window(remote_row_tab(r))
+    })
     (confirmed, remote_front_in(src, ws, lines))
   })
   guard !rows.is_empty() else { return }
@@ -1087,7 +1109,7 @@ pub fn remote_has_screen(src : Source, station : String, screen : String) -> Boo
     return true
   }
   let (tabs, _) = @signals.untracked(fn() { @sfbase.remote_tabs_raw(src, w.id) })
-  tabs.any(fn(k) { @sfbase.remote_tab_parse(k) is Some(t) && matches(t) })
+  tabs.any(fn(k) { @sfbase.remote_tab_parse(k) is Some(t) && !remote_tab_in_window(t) && matches(t) })
 }
 
 ///|
@@ -1234,10 +1256,23 @@ pub fn remote_workbench_node(
   v.pick(at_once=true, front_key, fn(body, key) {
     body.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_height(Is(Some(0.0))) |> ignore
     guard @sfbase.remote_tab_parse(key) is Some(tab) else {
-      // (nothing to show: none online, the stations' illustration and where to add one; else nothing till the
-      // stations say their screens)
+      // (nothing to show: none online, the stations' illustration and where to add one; else a quiet note while every
+      // confirmed row is in a window of its own, or nothing till the stations say their screens)
       body.lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
       body.show(fn() { remote_online_stations(src, ws()).is_empty() }, fn(e) { remote_empty_node(e, Whole) })
+      body.show(
+        fn() {
+          !remote_online_stations(src, ws()).is_empty() &&
+          remote_rows_of(lines.get()).any(fn(r) { remote_row_confirmed(src, r) && remote_tab_in_window(remote_row_tab(r)) })
+        },
+        fn(e) {
+          @sf.style_node(e, fn() { empty_first })
+          @sf.icon_node(e, "external", 24.0, By(fn() { @sf.theme().p.muted })) |> ignore
+          @sf.words_node(e, fn() { @sf.t("web-pages.screen.windowOpen") }, fn() { said_words })
+          .words_centered(Is(true))
+          |> ignore
+        },
+      )
       return
     }
     // (the tab's key as it is now: a new terminal's becomes its own as the station names it)
