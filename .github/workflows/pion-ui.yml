@@ -1289,10 +1289,12 @@ jobs:
           timeout 30 "$PIONC" fetch pion/app >/dev/null || timeout 30 "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           echo "Phase pionc fetch pion/app: $((T0 - TF0))s"
-          "$PIONC" build --release pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
+          # Use --jobs 1 for deep 36-package native-host builds on 4-vCPU Linux runners to avoid
+          # pion@b37d036617's parallel DAG worker hang while keeping total cold build ~45s.
+          "$PIONC" build --release --jobs 1 pion/app/packages/sffilm -o "$RUNNER_TEMP/sffilm_linux"
           TS1="$(date +%s)"
           echo "Phase sffilm Linux build: $((TS1 - T0))s"
-          "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
+          "$PIONC" build --release --jobs 1 --emit-staticlib "$RUNNER_TEMP/libstillfail_host_linux.a" pion/app/packages/stillfail_host
           T1="$(date +%s)"
           echo "Phase stillfail_host staticlib build: $((T1 - TS1))s (total $((T1 - T0))s)"
           ls -lh "$RUNNER_TEMP/sffilm_linux" "$RUNNER_TEMP/libstillfail_host_linux.a"
@@ -1322,8 +1324,8 @@ jobs:
           STUB
           cc -O2 -c "$RUNNER_TEMP/sf_shell_ci_stub.c" -o "$RUNNER_TEMP/sf_shell_ci_stub.o"
           ar rcs "$RUNNER_TEMP/libstillfail_shell.a" "$RUNNER_TEMP/sf_shell_ci_stub.o"
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
-          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=1 "$PIONC" test --release --jobs 1 --json -l stillfail_shell pion/app/packages/stillfail_host
+          LIBRARY_PATH="$RUNNER_TEMP" MBUI_READONLY=0 "$PIONC" test --release --jobs 1 --json -l stillfail_shell pion/app/packages/stillfail_host
           echo "OK: verified sffilm_linux link, libstillfail_host_linux.a symbols, and Linux stillfail_host MBUI_READONLY=1/0 tests"
 
       - name: Check host-build cache save budget (main / workflow_dispatch)
