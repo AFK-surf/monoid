@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
 | [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.87 | 133.74 |
 | [7e06550ad](https://github.com/AFK-surf/monoid/commit/7e06550ad07ed8359760ac794140d22b06494357) fix(station-pion): wire jobs preview/notices, conn | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
 | [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 3.03 | 4.15 | 17.67 | 40.16 | 62.81 | 35.28 | 72.04 | 121.87 | 142.64 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.54 | 130.08 |
-| [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 3.03 | 4.15 | 17.65 | 40.12 | 62.75 | 35.24 | 71.99 | 121.85 | 132.92 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0be27cadf](https://github.com/AFK-surf/monoid/commit/0be27cadf20be027ec45c116a46c398a84f37e0a) refactor(pion-station): remove confirmed zero-prod | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.08 |
 | [a8df58022](https://github.com/AFK-surf/monoid/commit/a8df58022571263805be122d615ffbe97bd59270) fix(mbui): the files tab's way on a Windows drive  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [7e06550ad](https://github.com/AFK-surf/monoid/commit/7e06550ad07ed8359760ac794140d22b06494357) fix(station-pion): wire jobs preview/notices, conn | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.02 |
 | [f9c57e407](https://github.com/AFK-surf/monoid/commit/f9c57e4078a831d1d34da93ccc0211c4ea650140) fix(pion/station-main): status.sock, orphan runner | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [2c7c1c4d0](https://github.com/AFK-surf/monoid/commit/2c7c1c4d0b220acf06dcb721a0b51b350620d950) refactor(pion-station): drop prod selftests, in-me | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
 | [b289ed131](https://github.com/AFK-surf/monoid/commit/b289ed1313eadf616df2d77f5caf561ac7e5c33f) chore(station-pion): add the size ratchet and stat | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 59.74 |
 | [2153b35c3](https://github.com/AFK-surf/monoid/commit/2153b35c3147f0f80012d5b752245cba5af0bec7) feat(pion-app): Wave 4B upgrade invar@ba17b288 + p | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.77 |
-| [dc383588d](https://github.com/AFK-surf/monoid/commit/dc383588d28e955c47124d90f863f41db353436c) fix(station-pion): close Wave A-1 rig auth, sessio | 0.61 | 0.8 | 3.09 | 4.13 | 7.67 | 2.28 | 6.44 | 58.98 |
