@@ -826,12 +826,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     station_http::HandlerAction::Defer => return
     station_http::HandlerAction::Respond(resp) => {
       if resp.status >= 200 && resp.status < 300 {
-        match extract_session_stop_key(head.method, head.path) {
+        match extract_session_stop_key(head.method, norm_path) {
           Some(stop_skey) => {
             let _ = st.sessions_host.stop_session(ctx, st, stop_skey)
           }
           None => {
-            st.sessions_host.on_admin_http_success(ctx, st, head.method, head.path, resp.body)
+            st.sessions_host.on_admin_http_success(ctx, st, head.method, norm_path, resp.body)
           }
         }
       }

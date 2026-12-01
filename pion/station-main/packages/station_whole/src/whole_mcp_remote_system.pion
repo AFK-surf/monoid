@@ -1457,10 +1457,7 @@ pub fn handle_remote_domain_tool(
             _ => ()
           }
         }
-        match (port.dispatch_remote_task)(caller_ws, session, peer.id, action, args) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, peer.id, action, args))
       }
       None => {
         let sbs = (port.list_sandboxes)()
@@ -1470,10 +1467,7 @@ pub fn handle_remote_domain_tool(
             if !sbs[i].available {
               return station_tools::error_reply("sandbox " + sbs[i].name + " is not available: " + sbs[i].detail)
             }
-            match (port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args) {
-              Ok(res) => return mcp_json_reply(res)
-              Err(e) => return station_tools::error_reply(e)
-            }
+            return mcp_result_reply((port.dispatch_remote_task)(caller_ws, session, "sandbox:" + sbs[i].name, action, args))
           }
         }
         return station_tools::error_reply("no station or sandbox " + target_name + " in this chat's workspace")
@@ -1544,10 +1538,7 @@ pub fn handle_remote_domain_tool(
     ) {
       return station_tools::text_reply("deferred")
     }
-    match (port.dispatch_remote_file)(caller_ws, session, peer.id, key, direction, remote_path, local_resolved) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply((port.dispatch_remote_file)(caller_ws, session, peer.id, key, direction, remote_path, local_resolved))
   }
 
   if tool == "station_use" {
@@ -1956,10 +1947,7 @@ fn handle_station_version_tool(
   if action == "wait" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("wait", None) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("wait", None))
       }
       None => {
         return station_tools::error_reply(
@@ -1971,10 +1959,7 @@ fn handle_station_version_tool(
   if action == "update" {
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("update", None) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("update", None))
       }
       None => {
         return station_tools::error_reply(
@@ -1990,10 +1975,7 @@ fn handle_station_version_tool(
     }
     match port.update_trigger {
       Some(trigger) => {
-        match trigger("back", Some(to_ver)) {
-          Ok(res) => return mcp_json_reply(res)
-          Err(e) => return station_tools::error_reply(e)
-        }
+        return mcp_result_reply(trigger("back", Some(to_ver)))
       }
       None => {
         return station_tools::error_reply(
@@ -2346,10 +2328,7 @@ fn handle_relays_tool(
     if !station_jobs::is_hex64(node) {
       return station_tools::error_reply("node must be a mesh relay public key from list")
     }
-    match revoke_fn(caller_ws, node) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply(revoke_fn(caller_ws, node))
   }
   if action == "enroll" {
     let enroll_fn = match port.relays_enroll {
@@ -2361,10 +2340,7 @@ fn handle_relays_tool(
       return station_tools::error_reply("name is required for mesh relay enrollment")
     }
     let by = session_chat_label(store_port, session)
-    match enroll_fn(caller_ws, name, by) {
-      Ok(res) => return mcp_json_reply(res)
-      Err(e) => return station_tools::error_reply(e)
-    }
+    return mcp_result_reply(enroll_fn(caller_ws, name, by))
   }
   if action == "add" {
     let raw = jstr_trim(args, "url")
