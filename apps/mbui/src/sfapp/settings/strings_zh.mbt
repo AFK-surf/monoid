@@ -1937,7 +1937,7 @@ let zh : Map[String, String] = {
   "web-pages.security.pairEnter": "输入你的受信任设备上显示的安全码",
   "web-pages.security.pairFinding": "正在联系你的受信任设备",
   "web-pages.security.pairGrantHead": "批准后将授予",
-  "web-pages.security.pairGrantSign": "成为你的受信任设备（可批准其他设备与审批操作）",
+  "web-pages.security.pairGrantSign": "成为申请人的受信任设备（可批准其他设备与审批操作）",
   "web-pages.security.pairGrantVaultPersonal": "个人密钥库「{name}」· {n} 条密钥",
   "web-pages.security.pairGrantVaultPersonal.one": "个人密钥库「{name}」· {n} 条密钥",
   "web-pages.security.pairGrantVaultPersonalIn": "个人密钥库「{name}」（{workspace}）· {n} 条密钥",

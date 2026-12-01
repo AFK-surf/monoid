@@ -354,7 +354,7 @@ test "pairing prompt with clarity metadata shows device code, build, willSign, a
     t.run_for(@ui.move_most_ms)
     let at = "\{w}×\{h} p=\{platform}"
     assert_true(@sf.presenting(), msg=at)
-    for words in ["K7M-4PX", "客户端版本 0.1.10587", "批准后将授予", "成为你的受信任设备", "个人密钥库「林的库」", "团队共享密钥库「Workspace 密钥库」"] {
+    for words in ["K7M-4PX", "客户端版本 0.1.10587", "批准后将授予", "成为申请人的受信任设备", "个人密钥库「林的库」", "团队共享密钥库「Workspace 密钥库」"] {
       assert_true(t.find(words) is Some(_), msg="\{at}: missing \{words}")
     }
     let faults = t.audit()
