@@ -362,6 +362,9 @@ export type MemoryOptions = {
   orphanRoots?: readonly string[] | (() => Promise<readonly string[]>);
   /// Reads the station's Linux cgroup v2 anonymous memory and member PIDs for unattributed-memory pressure diagnostics.
   cgroup?: () => Promise<CgroupMemory | null>;
+  /// Done once before the first look, which waits for it (its failure only logged): letting go what a station before
+  /// this one paused (`resumeSaved`) must end before this one pauses and writes down its own.
+  beforeFirstLook?: () => Promise<void>;
 };
 
 /// A process the kernel's OOM killer killed: its pid and its name as the kernel gives it (at most 15 characters).
@@ -402,10 +405,12 @@ export class MemoryWatch {
   #seenBefore = new Map<number, Unit>();
   #unhear: () => void = () => {};
   #inFlight: Promise<Pressure | null> | null = null;
+  #beforeFirstLook: (() => Promise<void>) | null;
 
   constructor(options: MemoryOptions) {
     this.#o = options;
     this.#fibers = new Fibers("memory", options.clock);
+    this.#beforeFirstLook = options.beforeFirstLook ?? null;
   }
 
   async #orphanRoots(): Promise<readonly string[]> {
@@ -461,6 +466,15 @@ export class MemoryWatch {
   }
 
   async #look(): Promise<Pressure | null> {
+    const before = this.#beforeFirstLook;
+    if (before !== null) {
+      this.#beforeFirstLook = null;
+      try {
+        await before();
+      } catch (error) {
+        log.warn("memory", "before the first look", { error: (error as Error).message });
+      }
+    }
     const pressure = await this.#o.pressure().catch(() => null);
     const pressed = pressure === "high" || pressure === "critical";
     const escalated = pressed && (this.#pressedLevel === null || (pressure === "critical" && this.#pressedLevel !== "critical"));
@@ -792,7 +806,7 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
     if (!found.has(dir)) found.set(dir, sessionIn(store.listSessions(), dir));
     return found.get(dir)!;
   };
-  // What a station before this one paused and wrote down goes on (it ended or restarted before it let them).
+  // What a station before this one paused and wrote down goes on before the first look (resumePausedBefore).
   const pausedFile = join(o.data, "run", "paused-commands.json");
   const watch = new MemoryWatch({
     clock: o.clock,
@@ -849,16 +863,27 @@ export function liveMemory(o: { data: string; store: Store; jobs: Jobs; notify: 
       if (pids.length === 0) await rm(pausedFile, { force: true });
       else await writeFile(pausedFile, JSON.stringify(pids));
     },
+    beforeFirstLook: () => resumePausedBefore(pausedFile, (pids) => watch.resumeSaved(pids)),
   });
-  void readFile(pausedFile, "utf8").then(
-    async (text) => {
-      const pids = JSON.parse(text) as unknown;
-      if (Array.isArray(pids)) watch.resumeSaved(pids.filter((pid): pid is number => Number.isInteger(pid) && pid > 1));
-      await rm(pausedFile, { force: true });
-    },
-    () => undefined,
-  ).catch((error) => log.warn("memory", "what was paused not read", { error: (error as Error).message }));
   return watch;
+}
+
+/// Lets go on what a station before this one paused and wrote down in `file` (it ended or restarted before it let
+/// them), then removes the file: before the first look, so it never lets go or removes what this station pauses.
+export async function resumePausedBefore(file: string, resume: (pids: number[]) => void): Promise<void> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch {
+    return;
+  }
+  try {
+    const pids = JSON.parse(text) as unknown;
+    if (Array.isArray(pids)) resume(pids.filter((pid): pid is number => Number.isInteger(pid) && pid > 1));
+  } catch (error) {
+    log.warn("memory", "what was paused not read", { error: (error as Error).message });
+  }
+  await rm(file, { force: true });
 }
 
 /// The processes the kernel kills for memory from now on, as it logs them (Linux's /dev/kmsg, read by `cat`: a read of

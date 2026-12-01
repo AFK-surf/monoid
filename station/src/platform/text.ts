@@ -159,6 +159,24 @@ export function parseProcStat(stat: string, pageSize: number): { pid: number; pp
   return { pid, ppid, pgid, bytes: rss * pageSize, command: stat.slice(open + 1, close) };
 }
 
+/// Whether `n` can be a memory page size: a power of two from 4 KiB to 1 GiB.
+export const isPageSize = (n: number | null): n is number => n !== null && Number.isInteger(n) && n >= 4096 && n <= 2 ** 30 && (n & (n - 1)) === 0;
+
+/// The memory page size (`AT_PAGESZ`, 6) in a Linux `/proc/<pid>/auxv`: (type, value) pairs of `wordBytes` words each,
+/// ended by `AT_NULL` (0). Null where it is absent or cut short, or no page size (`isPageSize`).
+export function parseAuxvPageSize(bytes: Uint8Array, wordBytes: 4 | 8, littleEndian: boolean): number | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const word = (at: number) => (wordBytes === 8 ? Number(view.getBigUint64(at, littleEndian)) : view.getUint32(at, littleEndian));
+  for (let at = 0; at + 2 * wordBytes <= bytes.byteLength; at += 2 * wordBytes) {
+    const type = word(at);
+    if (type === 0) return null;
+    if (type !== 6) continue;
+    const size = word(at + wordBytes);
+    return isPageSize(size) ? size : null;
+  }
+  return null;
+}
+
 /// `top -l 1 -stats pid,mem`: each process's footprint (bytes) as top says it (27M, 3056K, 1.2G, a + or - after it).
 export function parseTopMem(text: string): Map<number, number> {
   const out = new Map<number, number>();

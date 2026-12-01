@@ -2,7 +2,7 @@
 // differ in (how the machine reads: sysctl and vm_stat, or /proc; the keychain and QuickLook) is said here too.
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, readdirSync, readlinkSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { release, type as osType, userInfo } from "node:os";
+import { arch, endianness, release, type as osType, userInfo } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { access, chmod, copyFile, lstat, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { wall } from "../ops/fibers.ts";
 import type { Env, Found, Host, HostSample, Platform, ProcessInfo } from "./index.ts";
 import { holder, osCpuTicks } from "./processes.ts";
-import { elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isMonoidStationVm, parseF64, parseLsof, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
+import { elasticMemory, fieldOrNull, firstWord, idleOfIoreg, isDom0MemAnswer, isPageSize, isMonoidStationVm, parseF64, parseLsof, parseAuxvPageSize, parseMounts, parseProcStat, parsePs, parseTopMem, parseU64, pressureOfAvailable, pressureOfLevel, pressureOfMemoryPsi, pressureOfSwap, pressureOfSwaplessAnon, procStatTicks, swapoutsOf, swapUsedOf, trim, worsePressure } from "./text.ts";
 
 const MACOS = process.platform === "darwin";
 /// Names in the order people read them (numbers by value, case aside), as the drive sorts them.
@@ -233,35 +233,96 @@ const readElasticMemory = elasticMemoryReader();
 /// fork+exec stuck in `D` state, and the memory watch waits on the table before its next look.
 const PROCESS_TABLE_TIMEOUT_MS = 10_000;
 const PROC_STAT_BATCH = 64;
-let pageSizeFound: Promise<number> | null = null;
-const pageSize = () =>
-  (pageSizeFound ??= run("getconf", ["PAGESIZE"], { encoding: "utf8", timeout: 2000 })
-    .then((r) => parseU64(trim(r.stdout)) ?? 0)
-    .catch(() => 0)
-    .then((n) => (n > 0 ? n : 4096)));
 
-/// The process table from /proc itself (Linux): no child to start, so nothing to hang on while the machine thrashes.
-/// A process gone or hidden meanwhile is left out; null where /proc cannot be read or lists none (then `ps`).
-async function linuxProcessTable(): Promise<ProcessInfo[] | null> {
-  let names: string[];
-  try {
-    names = await readdir("/proc");
-  } catch {
-    return null;
-  }
-  const pids = names.filter((n) => /^[0-9]+$/.test(n));
-  if (pids.length === 0) return null;
-  const size = await pageSize();
-  const out: ProcessInfo[] = [];
-  for (let i = 0; i < pids.length; i += PROC_STAT_BATCH) {
-    const read = await Promise.all(pids.slice(i, i + PROC_STAT_BATCH).map((pid) => readFile(`/proc/${pid}/stat`, "utf8").catch(() => null)));
-    for (const stat of read) {
-      const p = stat === null ? null : parseProcStat(stat, size);
-      if (p !== null) out.push(p);
+/// A read given up on: `cancelled` once its caller stopped waiting, so it starts nothing more.
+export type Scan = { cancelled: boolean };
+/// `what`, rejected once it takes too long (`wall.within` in the station).
+export type Bound = <A>(what: Promise<A>) => Promise<A>;
+
+/// One read at a time, each caller waiting at most what `bound` allows: a caller given up on is answered null, and the
+/// read it started is told so (`Scan.cancelled`) and kept, so the next caller waits on it rather than starting another
+/// beside it (64 more /proc reads, another `ps` stuck in `D` state). `{ value }` once read, null when it failed or took
+/// too long.
+export function sharedBounded<A>(read: (scan: Scan) => Promise<A>, bound: Bound): () => Promise<{ value: A } | null> {
+  let running: { promise: Promise<{ value: A } | null>; scan: Scan } | null = null;
+  return async () => {
+    if (running === null) {
+      const scan: Scan = { cancelled: false };
+      const mine = { scan, promise: read(scan).then((value) => ({ value }), () => null) };
+      running = mine;
+      void mine.promise.finally(() => {
+        if (running === mine) running = null;
+      });
     }
-  }
-  return out.length === 0 ? null : out;
+    const { promise, scan } = running;
+    try {
+      return await bound(promise);
+    } catch {
+      scan.cancelled = true;
+      return null;
+    }
+  };
 }
+
+/// The process table from /proc itself (Linux): no child to start. A process gone or hidden meanwhile is left out;
+/// null where /proc cannot be read or lists none (then `ps`), or once the caller gave up (no batch starts after that).
+export function procScanner(io: { list(): Promise<string[]>; stat(pid: string): Promise<string>; pageSize(): Promise<number> }): (scan: Scan) => Promise<ProcessInfo[] | null> {
+  return async (scan) => {
+    let names: string[];
+    try {
+      names = await io.list();
+    } catch {
+      return null;
+    }
+    const pids = names.filter((n) => /^[0-9]+$/.test(n));
+    if (pids.length === 0) return null;
+    const size = await io.pageSize();
+    const out: ProcessInfo[] = [];
+    for (let i = 0; i < pids.length; i += PROC_STAT_BATCH) {
+      if (scan.cancelled) return null;
+      const read = await Promise.all(pids.slice(i, i + PROC_STAT_BATCH).map((pid) => io.stat(pid).catch(() => null)));
+      for (const stat of read) {
+        const p = stat === null ? null : parseProcStat(stat, size);
+        if (p !== null) out.push(p);
+      }
+    }
+    return out.length === 0 ? null : out;
+  };
+}
+
+/// The memory page size (Linux): the kernel's `AT_PAGESZ` in /proc/self/auxv (no child to start), else `getconf
+/// PAGESIZE`. Kept once known; 4096 meanwhile, asked again next time, so a failed read at startup does not count a
+/// 64 KiB-page machine's memory a sixteenth of what it is for good.
+export function pageSizeReader(io: { auxv(): Promise<Uint8Array>; getconf(): Promise<string> }, wordBytes: 4 | 8, littleEndian: boolean): () => Promise<number> {
+  let known: number | null = null;
+  const valid = (n: number | null) => (isPageSize(n) ? n : null);
+  return async () => {
+    if (known !== null) return known;
+    const found =
+      valid(await io.auxv().then((b) => parseAuxvPageSize(b, wordBytes, littleEndian), () => null)) ??
+      valid(await io.getconf().then((t) => parseU64(trim(t)), () => null));
+    if (found !== null) known = found;
+    return found ?? 4096;
+  };
+}
+
+const WORD_BYTES: 4 | 8 = ["x64", "arm64", "ppc64", "s390x", "riscv64", "loong64", "mips64el"].includes(arch()) ? 8 : 4;
+const tableBound: Bound = (what) => wall.within(PROCESS_TABLE_TIMEOUT_MS, what, "the process table took too long");
+const readTable = { timeout: PROCESS_TABLE_TIMEOUT_MS, killSignal: "SIGKILL" as const, maxBuffer: 16 << 20 };
+const procTable = sharedBounded(
+  procScanner({
+    list: () => readdir("/proc"),
+    stat: (pid) => readFile(`/proc/${pid}/stat`, "utf8"),
+    pageSize: pageSizeReader(
+      { auxv: () => readFile("/proc/self/auxv"), getconf: async () => (await run("getconf", ["PAGESIZE"], { encoding: "utf8", timeout: 2000 })).stdout },
+      WORD_BYTES,
+      endianness() === "LE",
+    ),
+  }),
+  tableBound,
+);
+const psTable = sharedBounded(async () => parsePs((await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], readTable)).stdout), tableBound);
+const topMem = sharedBounded(async () => parseTopMem((await run("top", ["-l", "1", "-stats", "pid,mem", "-n", "100000"], readTable)).stdout), tableBound);
 
 const host: Host = {
   /// On macOS the CPUs' user, system, idle and nice time (os.cpus, from the same counters as Mach's
@@ -827,27 +888,22 @@ export const unix: Platform = {
   async processTable(exact) {
     let table: ProcessInfo[] | null = null;
     if (!MACOS) {
-      try {
-        table = await wall.within(PROCESS_TABLE_TIMEOUT_MS, linuxProcessTable(), "/proc did not answer");
-      } catch {
-        // Stuck reading /proc: ps reads the same files.
-        return null;
-      }
+      const scanned = await procTable();
+      // Stuck reading /proc: ps reads the same files.
+      if (scanned === null) return null;
+      table = scanned.value;
     }
     if (table === null) {
-      try {
-        table = parsePs((await run("ps", ["-axo", "pid=,ppid=,pgid=,rss=,comm="], { maxBuffer: 16 << 20, timeout: PROCESS_TABLE_TIMEOUT_MS })).stdout);
-      } catch {
-        return null;
-      }
+      const listed = await psTable();
+      if (listed === null) return null;
+      // Copied: the same read may answer two callers, and the footprint below is written into it.
+      table = listed.value.map((p) => ({ ...p }));
     }
     // macOS: resident memory leaves out what is compressed or swapped out, which is most of a process that grew past
     // the memory there is; top's MEM is its footprint, as Activity Monitor says it.
     if (exact && MACOS) {
-      try {
-        const mem = parseTopMem((await run("top", ["-l", "1", "-stats", "pid,mem", "-n", "100000"], { maxBuffer: 16 << 20, timeout: PROCESS_TABLE_TIMEOUT_MS })).stdout);
-        for (const p of table) p.bytes = mem.get(p.pid) ?? p.bytes;
-      } catch {}
+      const mem = await topMem();
+      if (mem !== null) for (const p of table) p.bytes = mem.value.get(p.pid) ?? p.bytes;
     }
     return table;
   },

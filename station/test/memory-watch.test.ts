@@ -22,9 +22,15 @@ import {
 } from "../src/jobs/memory.ts";
 import { type Line, hearLines } from "../src/ops/log.ts";
 import type { ProcessInfo } from "../src/platform/index.ts";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { resumePausedBefore } from "../src/jobs/memory.ts";
 import { platform } from "../src/platform/index.ts";
+import { type Bound, pageSizeReader, procScanner, sharedBounded } from "../src/platform/unix.ts";
 import {
   fieldOrNull,
+  parseAuxvPageSize,
   parseProcStat,
   parsePs,
   parseTopMem,
@@ -182,6 +188,113 @@ test("the process table holds this process with its memory", { skip: process.pla
   assert.ok(self !== undefined, "this process is in it");
   assert.equal(self.ppid, process.ppid);
   assert.ok(self.bytes > 0);
+});
+
+/// A bound the test ends: each wait given up when `expire()` is called.
+function bounds() {
+  const waiting: (() => void)[] = [];
+  const bound: Bound = (what) => Promise.race([what, new Promise<never>((_, reject) => void waiting.push(() => reject(new Error("late"))))]);
+  return { bound, expire: () => waiting.splice(0).forEach((f) => f()) };
+}
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+test("a /proc scan given up on starts no further batch, and the next caller waits on it rather than reading /proc again", async () => {
+  const pids = Array.from({ length: 130 }, (_, i) => String(1000 + i));
+  const held: (() => void)[] = [];
+  let hold = true;
+  let reads = 0;
+  const stat = (pid: string) => `${pid} (sh) S 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 1 3 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0`;
+  const io = {
+    list: async () => [...pids, "self", "meminfo"],
+    stat: (pid: string) => {
+      reads++;
+      return hold ? new Promise<string>((resolve) => void held.push(() => resolve(stat(pid)))) : Promise.resolve(stat(pid));
+    },
+    pageSize: async () => 4096,
+  };
+  const { bound, expire } = bounds();
+  const table = sharedBounded(procScanner(io), bound);
+  const first = table();
+  await flush();
+  assert.equal(reads, 64, "one batch at a time");
+  expire();
+  assert.equal(await first, null);
+  const second = table();
+  await flush();
+  expire();
+  assert.equal(await second, null);
+  assert.equal(reads, 64, "the second caller started no read of its own");
+  // The stuck batch comes back: the scan was given up on, so no next batch starts.
+  hold = false;
+  held.splice(0).forEach((f) => f());
+  await flush();
+  assert.equal(reads, 64);
+  // Once it is over, a caller starts a scan of its own.
+  const third = await table();
+  assert.equal(third?.value?.length, 130);
+  assert.equal(reads, 64 + 130);
+});
+
+test("a command for the process table stuck past its signal answers null in time, and none is started beside it", async () => {
+  let started = 0;
+  const { bound, expire } = bounds();
+  const ps = sharedBounded(() => {
+    started++;
+    return new Promise<string>(() => {});
+  }, bound);
+  const first = ps();
+  expire();
+  assert.equal(await first, null);
+  const second = ps();
+  await flush();
+  expire();
+  assert.equal(await second, null);
+  assert.equal(started, 1);
+});
+
+test("the page size is read off /proc/self/auxv, and only a size read is kept", async () => {
+  const auxv = (pairs: [number, number][], word: 4 | 8, le: boolean) => {
+    const view = new DataView(new ArrayBuffer(pairs.length * 2 * word));
+    pairs.forEach(([type, value], i) => {
+      for (const [at, v] of [[i * 2 * word, type], [(i * 2 + 1) * word, value]] as const) {
+        if (word === 8) view.setBigUint64(at, BigInt(v), le);
+        else view.setUint32(at, v, le);
+      }
+    });
+    return new Uint8Array(view.buffer);
+  };
+  const real: [number, number][] = [[33, 0x7ffd0000], [16, 0xbfebfbff], [6, 4096], [17, 100], [0, 0]];
+  assert.equal(parseAuxvPageSize(auxv(real, 8, true), 8, true), 4096);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 16384], [0, 0]], 8, false), 8, false), 16384);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 65536], [0, 0]], 4, true), 4, true), 65536);
+  // Absent, after AT_NULL, cut short, or no page size: none.
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [0, 0], [6, 4096]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[16, 1], [6, 4096]], 8, true).slice(0, 28), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[6, 3000], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(auxv([[6, 2 ** 32], [0, 0]], 8, true), 8, true), null);
+  assert.equal(parseAuxvPageSize(new Uint8Array(0), 8, true), null);
+  // Nothing read: 4096 for now, asked again next time; once read, kept.
+  let auxvOk = false;
+  let asked = 0;
+  const size = pageSizeReader({
+    auxv: async () => {
+      asked++;
+      if (!auxvOk) throw new Error("EACCES");
+      return auxv([[6, 65536], [0, 0]], 8, true);
+    },
+    getconf: async () => "not a number\n",
+  }, 8, true);
+  assert.equal(await size(), 4096);
+  auxvOk = true;
+  assert.equal(await size(), 65536);
+  assert.equal(await size(), 65536);
+  assert.equal(asked, 2);
+  // getconf when auxv says nothing.
+  const viaGetconf = pageSizeReader({ auxv: async () => new Uint8Array(0), getconf: async () => "16384\n" }, 8, true);
+  assert.equal(await viaGetconf(), 16384);
 });
 
 test("what the machines say reads", () => {
@@ -493,6 +606,64 @@ test("a look asked for while one runs is that one: nothing is told or stopped tw
   await r.watch.look();
   assert.deepEqual(r.state.exact, [true, true]);
   assert.equal(r.told.length, told, "told once while the pressure lasts");
+});
+
+test("what a station before this one paused goes on before the first look pauses anything, and this one's record stays", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paused-"));
+  try {
+    const file = join(dir, "paused-commands.json");
+    await writeFile(file, JSON.stringify([777, 1, "x"]));
+    const events: string[] = [];
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const shell = (pid: number, gib: number) => [p(pid, 21, pid, 0.1, "zsh"), p(pid + 1, pid, pid, gib, "lean")];
+    const watch: MemoryWatch = new MemoryWatch({
+      pressure: async () => "high", table: async () => [p(21, 20, 20, 0.5, "claude"), ...shell(30, 6), ...shell(40, 5)], totalBytes: () => 64 * GiB,
+      cwds: async () => new Map(), jobs: () => [], agents: async () => [{ pid: 21, session: "s2" }],
+      sessionAt: () => null, tell: () => {}, stopJob: async () => {}, self: 10,
+      signal: (pid, signal) => void events.push(`${signal} ${pid}`),
+      savePaused: async (pids) => {
+        events.push(`save ${pids.join(",")}`);
+        await writeFile(file, JSON.stringify(pids));
+      },
+      beforeFirstLook: async () => {
+        await gate;
+        await resumePausedBefore(file, (pids) => watch.resumeSaved(pids));
+        events.push("resumed");
+      },
+    });
+    const look = watch.look();
+    await flush();
+    assert.equal(events.length, 0, "the first look waits for what was paused before");
+    release();
+    await look;
+    assert.equal(events[0], "SIGCONT 777");
+    assert.equal(events[1], "resumed");
+    assert.ok(events.slice(2).some((e) => e.startsWith("SIGSTOP")), "then this station pauses its own");
+    assert.ok(!events.slice(2).includes("SIGCONT 777"));
+    const kept = JSON.parse(await readFile(file, "utf8")) as number[];
+    assert.ok(kept.length > 0, "this station's record of what it paused is kept");
+    // Only before the first look.
+    await watch.look();
+    assert.equal(events.filter((e) => e === "resumed").length, 1);
+    await watch.close();
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a failure before the first look is only logged: the look goes on", async () => {
+  const r = rig();
+  const watch = new MemoryWatch({
+    pressure: async () => "normal", table: async (exact) => (r.state.exact.push(exact), []), totalBytes: () => 64 * GiB,
+    cwds: async () => new Map(), jobs: () => [], agents: async () => [], sessionAt: () => null, tell: () => {},
+    stopJob: async () => {}, signal: () => {}, self: 10,
+    beforeFirstLook: async () => {
+      throw new Error("unreadable");
+    },
+  });
+  assert.equal(await watch.look(), "normal");
+  assert.deepEqual(r.state.exact, [false]);
 });
 
 test("the kernel's log says whom its OOM killer killed, and when", () => {
