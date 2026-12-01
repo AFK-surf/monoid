@@ -76,6 +76,9 @@ export class Router implements Source {
   start(topic: Topic): void {
     const owner = this.owners.find((o) => o.owns(topic));
     if (owner?.start) timed(`${topic.topic}.start`, () => owner.start!(topic));
+    if (topic.topic === "loginSessions" && typeof topic.account === "string") {
+      this.#core.gitIdentity?.firstShow(topic.account);
+    }
     // Computed when it goes out: its first value now.
     this.#core.store.invalidate(topic);
   }
@@ -105,8 +108,16 @@ export class Router implements Source {
   compute(topic: Topic): Value | undefined {
     const core = this.#core;
     switch (topic.topic) {
-      case "accounts":
-        return { ok: core.accounts.list() };
+      case "accounts": {
+        const list = core.accounts.list();
+        if (!core.gitIdentity) return { ok: list };
+        return {
+          ok: list.map((a) => ({
+            ...a,
+            gitIdentity: core.gitIdentity.shown(a.sub),
+          })),
+        };
+      }
       case "workspaces":
         // What the accounts' `/v1/me` said, as held; nothing while no account's is.
         if (core.accounts.list().length > 0 && !core.accounts.list().some((a) => core.data.record("me", a.sub) !== undefined || core.cloudSync.mes.has(a.sub))) return undefined;

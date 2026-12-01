@@ -115,7 +115,7 @@ pub fn me_node(
       },
     )
   }
-  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, fn() { ["accounts", "sessions", "delete"] }, fn(
+  @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, fn() { ["accounts", "gitIdentity", "sessions", "delete"] }, fn(
     b,
     key,
   ) {
@@ -175,6 +175,7 @@ pub fn me_node(
             @sf.row_lead_mark_node(l, "plus")
           }))
         })
+      "gitIdentity" => account_git_identity_node(b, core, here, accounts)
       "sessions" =>
         @sf.section_node(
           b,

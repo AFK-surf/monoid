@@ -2252,6 +2252,11 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       match f.mode {
         "signin" => Some([])
         "home-accounts" => Some([account, { "sub": "u2", "email": "lin@work.example", "name": "林" }])
+        _ if f.mode.has_prefix("settings") =>
+          match @settings.fixture_topic(f.mode, name, params) {
+            Some(v) => Some(v)
+            None => Some([account])
+          }
         _ => Some([account])
       }
     // a chat's files downloaded (downloads_fixture.mbt)

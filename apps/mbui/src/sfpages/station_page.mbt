@@ -9,7 +9,6 @@ fn station_page_reset() -> Unit {
   env_forms_made.val = 0
   env_drafts.clear()
   station_env_open.clear()
-  git_identity_reset()
   rs_shown.clear()
 }
 

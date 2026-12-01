@@ -661,77 +661,36 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
+// kept across runs: fixture per-person Git commit identity (`accounts[].gitIdentity`); fixture_reset resets it
+let fx_git_identity : Ref[(String, String)] = Ref(("Lin", "lin@example.com"))
+
+///|
+// kept across runs: fixture outdated station names for Git commit identity screenshots; fixture_reset resets it
+let fx_git_outdated : Ref[Array[String]] = Ref([])
+
+///|
+// kept across runs: fixture sync error text for Git commit identity; fixture_reset resets it
+let fx_git_error : Ref[String] = Ref("")
+
+///|
+fn fx_git_identity_json() -> Json {
+  obj([
+    ("gitName", str(fx_git_identity.val.0)),
+    ("gitEmail", str(fx_git_identity.val.1)),
+    ("outdated", Json::array(fx_git_outdated.val.map(str))),
+    ("error", str(fx_git_error.val)),
+    ("seq", Json::number(1.0)),
+  ])
+}
+
+///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
-///|
-// kept across runs: fixture per-member Git commit identities (`gitIdentity.list/set/delete`); fixture_reset resets it
-let fx_git_identities : Map[String, (String, String)] = {
-  "lin@example.com": ("Lin", "lin@example.com"),
-  "ana@example.com": ("Ana Dev", "1024+ana@users.noreply.github.com"),
-  "zhou@example.com": ("Zhou", "zhou@example.com"),
-}
-
-///|
-// kept across runs: fixture workspace role override for station Git identity screenshots; fixture_reset resets it
-let fx_git_role : Ref[String] = Ref("")
-
-///|
-// kept across runs: fixture old-station 404 mode for Git identity screenshots; fixture_reset resets it
-let fx_git_unsupported : Ref[Bool] = Ref(false)
-
-///|
-fn fx_git_identities_reset() -> Unit {
-  fx_git_identities.clear()
-  fx_git_identities["lin@example.com"] = ("Lin", "lin@example.com")
-  fx_git_identities["ana@example.com"] = ("Ana Dev", "1024+ana@users.noreply.github.com")
-  fx_git_identities["zhou@example.com"] = ("Zhou", "zhou@example.com")
-  fx_git_role.val = ""
-  fx_git_unsupported.val = false
-}
-
-///|
-fn fx_git_identities_json() -> Json {
-  let emails : Array[String] = []
-  fx_git_identities.each(fn(k, _) { emails.push(k) })
-  emails.sort()
-  let members : Array[Json] = []
-  for em in emails {
-    match fx_git_identities.get(em) {
-      Some((gn, ge)) =>
-        members.push(
-          obj([
-            ("email", str(em)),
-            ("gitName", if gn == "" { Json::null() } else { str(gn) }),
-            ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
-            ("updatedAt", Json::number(1796000000000.0)),
-          ]),
-        )
-      None => ()
-    }
-  }
-  let me = match fx_git_identities.get("lin@example.com") {
-    Some((gn, ge)) =>
-      obj([
-        ("email", str("lin@example.com")),
-        ("gitName", if gn == "" { Json::null() } else { str(gn) }),
-        ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
-        ("updatedAt", Json::number(1796000000000.0)),
-      ])
-    None =>
-      obj([
-        ("email", str("lin@example.com")),
-        ("gitName", Json::null()),
-        ("gitEmail", Json::null()),
-        ("updatedAt", Json::null()),
-      ])
-  }
-  obj([("members", Json::array(members)), ("me", me)])
-}
-
-///|
 fn fixture_reset() -> Unit {
   fx_progress.val = (10.0, "require")
+  fx_git_identity.val = ("Lin", "lin@example.com")
+  fx_git_outdated.val = []
+  fx_git_error.val = ""
   fx.names.clear()
-  fx_git_identities_reset()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   rigs_fixture_reset()
@@ -1219,17 +1178,6 @@ pub fn fixture_page(mode : String) -> String {
     }
     // the page's 设置 (its variables' sheet up over it), its 软件与设备
     "settings-station-env" => station_parts["ws1/st1"] = "settings"
-    // its 设置 as a regular member (own Git commit identity row only) and on an older station (404 hides section)
-    "settings-station-git-member" => {
-      station_parts["ws1/st1"] = "settings"
-      fx_git_role.val = "member"
-      fx_git_identities.clear()
-      fx_git_identities["lin@example.com"] = ("Lin", "lin@example.com")
-    }
-    "settings-station-git-404" => {
-      station_parts["ws1/st1"] = "settings"
-      fx_git_unsupported.val = true
-    }
     // its 设置 while it is away: only what can be changed then
     "settings-stations-incompatible" => fx.willow_incompatible = true
     "settings-stations-tasks-theirs" => fx.willow_theirs = true
@@ -1692,6 +1640,8 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.val = "app"
     "settings-connects" => fx_connects_waiting.val = true
+    "settings-me-git-outdated" => fx_git_outdated.val = ["Maple"]
+    "settings-me-git-unset" => fx_git_identity.val = ("", "")
     _ => fx_connect_step.val = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -1705,7 +1655,7 @@ pub fn fixture_page(mode : String) -> String {
     _ if moves => "move:ws1/st1"
     "settings-backup" => "backup"
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-restore-s3" => "backup:ws1/st1"
-    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-git-member" | "settings-station-git-404" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
+    "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
       "station:ws1/st1"
     "settings-stations-add" | "settings-stations-existing" | "settings-stations-command" | "settings-first-station" =>
       "stations"
@@ -1776,7 +1726,7 @@ pub fn fixture_page(mode : String) -> String {
     // (an account on several stations by its key, and one station's profiles from its page)
     "settings-profile-account" => "profile-account:ws1/st1/cc"
     "settings-profiles-station" => "profiles:ws1/st1"
-    "settings-me-reading" => "me"
+    "settings-me-reading" | "settings-me-git-outdated" | "settings-me-git-unset" => "me"
     "settings-usage-details-pending" | "settings-usage-real" => "usage"
     // (its prices of the same workspace's: usage_real's)
     "settings-usage-real-prices" => "prices"
@@ -4490,7 +4440,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         obj([
           ("id", str("ws1")),
           ("name", str("星火工作室")),
-          ("role", str(if fx_git_role.val == "" { "owner" } else { fx_git_role.val })),
+          ("role", str("owner")),
           (
             "members",
             fx_members(me),
@@ -5419,6 +5369,15 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
         ),
       )
     "memory" => Some(fx_memory())
+    "accounts" if mode.has_prefix("settings") =>
+      Some([
+        obj([
+          ("sub", str("u1")),
+          ("email", str("lin@example.com")),
+          ("name", str("林")),
+          ("gitIdentity", fx_git_identity_json()),
+        ]),
+      ])
     // (settings-me-reading: where the account is signed in not read yet, its wait line shown)
     "loginSessions" if mode.has_prefix("settings-me-reading") => None
     "loginSessions" =>
@@ -5966,53 +5925,30 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "software.check" | "software.update" | "software.channel" | "search.setPersonal" | "permissions.request" =>
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
-    "gitIdentity.list" =>
-      if fx_git_unsupported.val {
-        Some(Err(obj([("code", str("http_404")), ("status", Json::number(404.0)), ("message", str("no route GET /git-identities"))])))
-      } else {
-        Some(Ok(fx_git_identities_json()))
-      }
-    "gitIdentity.set" => {
-      let em = match text(p, "email").trim(chars=" \t\r\n").to_owned().to_lower() {
-        "" => "lin@example.com"
-        s => s
-      }
-      let prev = fx_git_identities.get(em).unwrap_or(("", ""))
+    "gitIdentity.setMine" => {
       let gn = match field(p, "gitName") {
         Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
-        Some(Null) => ""
-        _ => prev.0
+        _ => ""
       }
       let ge = match field(p, "gitEmail") {
         Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
-        Some(Null) => ""
-        _ => prev.1
+        _ => ""
       }
-      fx_git_identities[em] = (gn, ge)
-      Some(
-        Ok(
-          obj([
-            (
-              "member",
-              obj([
-                ("email", str(em)),
-                ("gitName", if gn == "" { Json::null() } else { str(gn) }),
-                ("gitEmail", if ge == "" { Json::null() } else { str(ge) }),
-                ("updatedAt", Json::number(1796000001000.0)),
-              ]),
-            ),
-          ]),
-        ),
-      )
+      fx_git_identity.val = (gn, ge)
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
     }
-    "gitIdentity.delete" => {
-      let em = match text(p, "email").trim(chars=" \t\r\n").to_owned().to_lower() {
-        "" => "lin@example.com"
-        s => s
-      }
-      let removed = fx_git_identities.contains(em)
-      fx_git_identities.remove(em)
-      Some(Ok(obj([("email", str(em)), ("removed", Json::boolean(removed))])))
+    "gitIdentity.clearMine" => {
+      fx_git_identity.val = ("", "")
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "gitIdentity.retry" => {
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
     }
     // ChatGPT 团队's models named by hand, one taken off
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
