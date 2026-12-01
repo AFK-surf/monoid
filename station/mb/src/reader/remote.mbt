@@ -40,6 +40,7 @@ priv struct RemoteState {
   mut stopped : Bool
   mut dedup_unsupported : Bool
   mut dedup_running : Bool
+  mut dedup_preempted : Bool
 }
 
 ///|
@@ -64,6 +65,7 @@ fn RemoteState::new() -> RemoteState {
     stopped: false,
     dedup_unsupported: false,
     dedup_running: false,
+    dedup_preempted: false,
   }
 }
 

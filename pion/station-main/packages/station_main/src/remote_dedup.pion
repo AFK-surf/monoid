@@ -33,6 +33,7 @@ pub struct RemoteDedupController {
   pub ev_id : Int64
   pub mut inflight_ws : Option[String]
   pub mut inflight_roots : Array[String]
+  pub mut inflight_preempted : Bool
   pub mut unsupported : Bool
   pub mut next_allowed_ms : Int64
   pub mut queue : Array[(String, Array[String])]
@@ -45,6 +46,7 @@ pub fn RemoteDedupController::new(hooks : RemoteDedupHooks, ev_id : Int64 = REMO
     ev_id: ev_id,
     inflight_ws: None,
     inflight_roots: [],
+    inflight_preempted: false,
     unsupported: false,
     next_allowed_ms: 0L,
     queue: [],
@@ -59,6 +61,7 @@ pub fn is_dedup_preempting_method(method : String) -> Bool {
 pub fn RemoteDedupController::cancel_all(self : RemoteDedupController) -> Unit {
   self.queue = []
   if self.inflight_ws is Some(_) {
+    self.inflight_preempted = true
     let _ = (self.hooks.cancel)("")
   }
 }
@@ -70,6 +73,7 @@ pub fn RemoteDedupController::cancel_workspace(self : RemoteDedupController, ws 
   match self.inflight_ws {
     Some(cur) => {
       if cur == ws {
+        self.inflight_preempted = true
         let _ = (self.hooks.cancel)("ws:" + ws)
       }
     }
@@ -115,6 +119,7 @@ fn RemoteDedupController::launch_round(self : RemoteDedupController, ws : String
   if (self.hooks.run_async)(self.ev_id, base_codec::json_stringify(req)) {
     self.inflight_ws = Some(ws)
     self.inflight_roots = roots
+    self.inflight_preempted = false
     true
   } else {
     false
@@ -142,18 +147,29 @@ pub fn RemoteDedupController::on_sweep_or_pressure(
   low_disk : Bool,
   is_low_now : () -> Bool,
 ) -> Unit {
-  if low_disk || is_low_now() {
+  if low_disk {
     self.cancel_all()
     return
   }
-  if self.unsupported || self.inflight_ws is Some(_) || now_ms < self.next_allowed_ms {
+  if self.inflight_ws is Some(_) {
+    if is_low_now() {
+      self.cancel_all()
+    }
+    return
+  }
+  if self.unsupported || now_ms < self.next_allowed_ms {
+    return
+  }
+  // Advance throttle deadline BEFORE checking disk or scanning slots so empty/warm ticks are throttled.
+  self.next_allowed_ms = now_ms + DEDUP_SWEEP_INTERVAL_MS
+  if is_low_now() {
+    self.cancel_all()
     return
   }
   let groups = remote_mgr.quiet_dedup_roots_by_workspace(wall_ms)
   if groups.length() == 0 {
     return
   }
-  self.next_allowed_ms = now_ms + DEDUP_SWEEP_INTERVAL_MS
   self.queue = groups
   self.round_count = 0
   match self.pop_next_queued() {
@@ -181,8 +197,10 @@ pub fn RemoteDedupController::handle_sys_event(
     station_sys::SysEvent::DedupDone(report_json) => {
       let finished_ws = match self.inflight_ws { Some(w) => w; None => "" }
       let finished_roots = self.inflight_roots
+      let was_preempted = self.inflight_preempted
       self.inflight_ws = None
       self.inflight_roots = []
+      self.inflight_preempted = false
       match base_codec::json_parse(report_json) {
         base_codec::JsonParseResult::Ok(rep) => {
           let supported = match base_codec::json_get(rep, "supported") {
@@ -196,6 +214,11 @@ pub fn RemoteDedupController::handle_sys_event(
             log("remote mirror dedup unsupported: " + reason)
             return true
           }
+          let phase = station_common::json_str_field(rep, "phase").unwrap_or("")
+          if phase == "error" {
+            let reason = station_common::json_str_field(rep, "reason").unwrap_or("transient error")
+            log("remote mirror dedup transient error ws=" + finished_ws + ": " + reason)
+          }
           let done = match base_codec::json_get(rep, "done") {
             Some(base_codec::Json::Bool(b)) => b
             _ => true
@@ -208,10 +231,10 @@ pub fn RemoteDedupController::handle_sys_event(
           let db = match base_codec::json_get(rep, "extentsDedupedBytes") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
           let mb = match base_codec::json_get(rep, "matchedBytes") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
           let sd = match base_codec::json_get(rep, "skippedDiffers") { Some(base_codec::Json::Num(d, _)) => d.to_int64(); _ => 0L }
-          if df > 0L || mb > 0L || sd > 0L || cancelled {
-            log("remote mirror dedup ws=" + finished_ws + " done=" + done.to_string() + " files=" + df.to_string() + " bytes=" + db.to_string() + " matched=" + mb.to_string() + " differs=" + sd.to_string() + " cancelled=" + cancelled.to_string())
+          if df > 0L || mb > 0L || sd > 0L || cancelled || was_preempted {
+            log("remote mirror dedup ws=" + finished_ws + " done=" + done.to_string() + " files=" + df.to_string() + " bytes=" + db.to_string() + " matched=" + mb.to_string() + " differs=" + sd.to_string() + " cancelled=" + (cancelled || was_preempted).to_string())
           }
-          if cancelled || is_low_now() || remote_mgr.jobs.running_counts().remote_tasks > 0 {
+          if cancelled || was_preempted || is_low_now() || remote_mgr.jobs.running_counts().remote_tasks > 0 {
             self.queue = []
             return true
           }

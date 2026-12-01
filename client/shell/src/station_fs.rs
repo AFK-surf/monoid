@@ -777,11 +777,15 @@ pub unsafe extern "C" fn sts_dedup_run_async(event_id: u64, req_json: *const c_c
         DEDUP_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
         return 0;
     }
+    // Register this round's cancel handle synchronously BEFORE spawning so an immediate
+    // `sts_dedup_cancel` can never race ahead of worker thread startup.
+    let cancel_reg = crate::dedup::register_cancel(&req.session_key);
     worker_hook_begin();
     if std::thread::Builder::new()
         .name("sts-dedup".into())
         .spawn(move || {
-            let report = crate::dedup::run_round(&req);
+            let report = crate::dedup::run_round_with_cancel(&req, cancel_reg.flag());
+            drop(cancel_reg);
             let bytes = serde_json::to_vec(&report.to_json()).unwrap_or_else(|_| b"{}".to_vec());
             push_dedup_done(event_id, &bytes);
             DEDUP_INFLIGHT.fetch_sub(1, Ordering::AcqRel);

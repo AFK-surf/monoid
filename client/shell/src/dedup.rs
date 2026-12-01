@@ -18,7 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
@@ -33,6 +33,7 @@ const DEFAULT_MAX_TOTAL_ENTRIES: usize = 500_000;
 const DEFAULT_MAX_BYTES_HASHED: u64 = 256 * 1024 * 1024;
 const DEFAULT_MAX_DEDUP_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_MAX_MS: u64 = 4_000;
+#[cfg(target_os = "linux")]
 const MAX_SESSIONS: usize = 32;
 
 #[cfg(target_os = "linux")]
@@ -41,6 +42,7 @@ const HASH_CHUNK_BYTES: usize = 256 * 1024;
 const DEDUP_CHUNK_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) struct DedupRequest {
     pub(crate) session_key: String,
     pub(crate) roots: Vec<PathBuf>,
@@ -157,6 +159,51 @@ impl DedupReport {
         }
     }
 
+    fn cancelled_report(ms: u64) -> Self {
+        Self {
+            supported: true,
+            reason: None,
+            phase: "cancelled",
+            done: false,
+            scanned: 0,
+            candidate_buckets: 0,
+            matched_bytes: 0,
+            extents_deduped_files: 0,
+            extents_deduped_bytes: 0,
+            skipped_differs: 0,
+            skipped_unsupported: 0,
+            free_before_bytes: None,
+            free_after_bytes: None,
+            next_cursor: None,
+            cancelled: true,
+            truncated: false,
+            ms,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn transient_error(reason: &str, ms: u64) -> Self {
+        Self {
+            supported: true,
+            reason: Some(reason.to_string()),
+            phase: "error",
+            done: true,
+            scanned: 0,
+            candidate_buckets: 0,
+            matched_bytes: 0,
+            extents_deduped_files: 0,
+            extents_deduped_bytes: 0,
+            skipped_differs: 0,
+            skipped_unsupported: 0,
+            free_before_bytes: None,
+            free_after_bytes: None,
+            next_cursor: None,
+            cancelled: false,
+            truncated: false,
+            ms,
+        }
+    }
+
     pub(crate) fn to_json(&self) -> Value {
         json!({
             "supported": self.supported,
@@ -180,41 +227,58 @@ impl DedupReport {
     }
 }
 
-/// Lock-free cancel flags keyed by `sessionKey` so `cancel` never blocks on an active dedup worker.
-static CANCEL_FLAGS: LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+/// Per-round lock-free cancel flags registered BEFORE worker spawn so `cancel` can never miss
+/// a freshly submitted async round or have its signal cleared when the worker thread begins.
+static NEXT_CANCEL_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_CANCELS: LazyLock<Mutex<HashMap<u64, (String, Arc<AtomicBool>)>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-pub(crate) fn cancel_session(session_key: &str) -> bool {
-    let flags = CANCEL_FLAGS.lock().unwrap();
-    if let Some(flag) = flags.get(session_key) {
-        flag.store(true, Ordering::Release);
-        true
-    } else {
-        false
+pub(crate) struct CancelRegistration {
+    id: u64,
+    flag: Arc<AtomicBool>,
+}
+
+impl CancelRegistration {
+    pub(crate) fn flag(&self) -> &Arc<AtomicBool> {
+        &self.flag
     }
 }
 
+impl Drop for CancelRegistration {
+    fn drop(&mut self) {
+        let mut flags = ACTIVE_CANCELS.lock().unwrap();
+        flags.remove(&self.id);
+    }
+}
+
+pub(crate) fn register_cancel(session_key: &str) -> CancelRegistration {
+    let id = NEXT_CANCEL_ID.fetch_add(1, Ordering::Relaxed);
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut flags = ACTIVE_CANCELS.lock().unwrap();
+    flags.insert(id, (session_key.to_string(), flag.clone()));
+    CancelRegistration { id, flag }
+}
+
+pub(crate) fn cancel_session(session_key: &str) -> bool {
+    let flags = ACTIVE_CANCELS.lock().unwrap();
+    let mut matched = false;
+    for (k, flag) in flags.values() {
+        if k == session_key {
+            flag.store(true, Ordering::Release);
+            matched = true;
+        }
+    }
+    matched
+}
+
 pub(crate) fn cancel_all() -> usize {
-    let flags = CANCEL_FLAGS.lock().unwrap();
+    let flags = ACTIVE_CANCELS.lock().unwrap();
     let mut n = 0;
-    for flag in flags.values() {
+    for (_, flag) in flags.values() {
         flag.store(true, Ordering::Release);
         n += 1;
     }
     n
-}
-
-fn acquire_cancel_flag(session_key: &str) -> Arc<AtomicBool> {
-    let mut flags = CANCEL_FLAGS.lock().unwrap();
-    if flags.len() >= MAX_SESSIONS * 2 && !flags.contains_key(session_key) {
-        flags.retain(|_, v| Arc::strong_count(v) > 1);
-    }
-    let flag = flags
-        .entry(session_key.to_string())
-        .or_insert_with(|| Arc::new(AtomicBool::new(false)))
-        .clone();
-    flag.store(false, Ordering::Release);
-    flag
 }
 
 #[cfg(target_os = "linux")]
@@ -289,9 +353,46 @@ mod linux_impl {
         root_idx: usize,
         rel_dir: PathBuf,
         root_dev: u64,
-        names: Vec<Vec<u8>>,
-        next_idx: usize,
+        dir_ino: u64,
+        next_off: Option<libc::off_t>,
+        entries_seen: u64,
         subdirs: Vec<(usize, PathBuf, u64)>,
+    }
+
+    enum ProbeOutcome {
+        Supported,
+        DefiniteUnsupported,
+        TransientError(String),
+    }
+
+    /// Definite per-volume (`st_dev`) `FIDEDUPERANGE` support cache on Linux.
+    /// Transient probe errors (e.g., `ENOSPC`, `ENOENT`, `EACCES`, `EIO`) are NEVER cached here.
+    static VOLUME_SUPPORT: LazyLock<Mutex<HashMap<u64, bool>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    #[cfg(test)]
+    #[derive(Default, Clone, Copy, Debug)]
+    pub(super) struct TestCounters {
+        pub(super) probe_calls: u64,
+        pub(super) readdir_calls: u64,
+    }
+
+    #[cfg(test)]
+    pub(super) static TEST_COUNTERS: LazyLock<Mutex<HashMap<String, TestCounters>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    #[cfg(test)]
+    pub(super) static TEST_INJECT_PROBE_ERROR: LazyLock<Mutex<HashMap<String, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    #[cfg(test)]
+    pub(super) static TEST_READDIR_HOOKS: LazyLock<
+        Mutex<HashMap<String, Arc<dyn Fn(u64) + Send + Sync>>>,
+    > = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    #[cfg(test)]
+    pub(super) fn test_clear_volume_cache(dev: u64) {
+        VOLUME_SUPPORT.lock().unwrap().remove(&dev);
     }
 
     enum SessionPhase {
@@ -357,22 +458,72 @@ mod linux_impl {
         bs.max(4096)
     }
 
-    /// Probes whether `dir` resides on a filesystem supporting `FIDEDUPERANGE` by creating two
-    /// tiny temporary files in `dir` with identical 4 KiB content and issuing `FIDEDUPERANGE`.
-    /// Returns `Ok(true)` if supported, `Ok(false)` if explicitly unsupported (`EOPNOTSUPP`/etc.),
-    /// or `Err(reason)` if probe could not run.
-    fn probe_fideduperange(dir: &Path) -> Result<bool, String> {
+    /// Probes whether `dir`'s volume (`st_dev`) supports `FIDEDUPERANGE` by checking the definite
+    /// per-volume cache first, then creating two tiny temporary files in `dir` with identical block
+    /// content and issuing `FIDEDUPERANGE`.
+    /// - Definite `Supported` / `DefiniteUnsupported` results are cached per `st_dev`.
+    /// - Transient failures (`open`/`write`/`ENOSPC`/`ENOENT`/`EACCES`/etc.) return `TransientError`
+    ///   WITHOUT poisoning the volume cache or marking the station permanently unsupported.
+    fn probe_fideduperange(dir: &Path, session_key: &str) -> ProbeOutcome {
+        let Some(dir_c) = path_cstring(dir) else {
+            return ProbeOutcome::TransientError("invalid probe dir path".into());
+        };
+        let mut dir_st = MaybeUninit::<libc::stat>::uninit();
+        if unsafe { libc::lstat(dir_c.as_ptr(), dir_st.as_mut_ptr()) } != 0 {
+            return ProbeOutcome::TransientError(format!("probe lstat failed: errno={}", errno()));
+        }
+        let dir_st = unsafe { dir_st.assume_init() };
+        if (dir_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+            return ProbeOutcome::TransientError("probe root is not a directory".into());
+        }
+        let dev = dir_st.st_dev as u64;
+
+        #[cfg(test)]
+        {
+            if let Some(injected) = TEST_INJECT_PROBE_ERROR.lock().unwrap().remove(session_key) {
+                TEST_COUNTERS
+                    .lock()
+                    .unwrap()
+                    .entry(session_key.to_string())
+                    .or_default()
+                    .probe_calls += 1;
+                return ProbeOutcome::TransientError(injected);
+            }
+        }
+
+        if let Some(&cached) = VOLUME_SUPPORT.lock().unwrap().get(&dev) {
+            return if cached {
+                ProbeOutcome::Supported
+            } else {
+                ProbeOutcome::DefiniteUnsupported
+            };
+        }
+
+        #[cfg(test)]
+        {
+            TEST_COUNTERS
+                .lock()
+                .unwrap()
+                .entry(session_key.to_string())
+                .or_default()
+                .probe_calls += 1;
+        }
+        #[cfg(not(test))]
+        let _ = session_key;
+
         let mut rnd = [0u8; 8];
-        getrandom::fill(&mut rnd).map_err(|e| e.to_string())?;
+        if let Err(e) = getrandom::fill(&mut rnd) {
+            return ProbeOutcome::TransientError(e.to_string());
+        }
         let hex = hex::encode(rnd);
         let pid = unsafe { libc::getpid() };
         let pa = dir.join(format!(".sf-dedup-probe.{pid}.{hex}.a"));
         let pb = dir.join(format!(".sf-dedup-probe.{pid}.{hex}.b"));
         let Some(ca) = path_cstring(&pa) else {
-            return Err("invalid probe path".into());
+            return ProbeOutcome::TransientError("invalid probe path".into());
         };
         let Some(cb) = path_cstring(&pb) else {
-            return Err("invalid probe path".into());
+            return ProbeOutcome::TransientError("invalid probe path".into());
         };
 
         let block_sz = statvfs_block_size(dir).min(64 * 1024) as usize;
@@ -386,7 +537,7 @@ mod linux_impl {
             )
         };
         if fa < 0 {
-            return Err(format!("probe open a failed: errno={}", errno()));
+            return ProbeOutcome::TransientError(format!("probe open a failed: errno={}", errno()));
         }
         let mut written = 0usize;
         while written < payload.len() {
@@ -402,7 +553,10 @@ mod linux_impl {
                     libc::close(fa);
                     libc::unlink(ca.as_ptr());
                 }
-                return Err(format!("probe write a failed: errno={}", errno()));
+                return ProbeOutcome::TransientError(format!(
+                    "probe write a failed: errno={}",
+                    errno()
+                ));
             }
             written += n as usize;
         }
@@ -419,7 +573,7 @@ mod linux_impl {
                 libc::close(fa);
                 libc::unlink(ca.as_ptr());
             }
-            return Err(format!("probe open b failed: errno={}", errno()));
+            return ProbeOutcome::TransientError(format!("probe open b failed: errno={}", errno()));
         }
         written = 0;
         while written < payload.len() {
@@ -437,7 +591,10 @@ mod linux_impl {
                     libc::unlink(cb.as_ptr());
                     libc::unlink(ca.as_ptr());
                 }
-                return Err(format!("probe write b failed: errno={}", errno()));
+                return ProbeOutcome::TransientError(format!(
+                    "probe write b failed: errno={}",
+                    errno()
+                ));
             }
             written += n as usize;
         }
@@ -467,25 +624,28 @@ mod linux_impl {
         if rc == 0 {
             let st = req.info[0].status;
             if st == FILE_DEDUPE_RANGE_SAME || st == FILE_DEDUPE_RANGE_DIFFERS {
-                Ok(true)
+                VOLUME_SUPPORT.lock().unwrap().insert(dev, true);
+                ProbeOutcome::Supported
             } else {
                 let se = -st;
                 if matches!(
                     se,
                     libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV | libc::EINVAL | libc::ENOTTY
                 ) {
-                    Ok(false)
+                    VOLUME_SUPPORT.lock().unwrap().insert(dev, false);
+                    ProbeOutcome::DefiniteUnsupported
                 } else {
-                    Err(format!("probe dedupe info status={st}"))
+                    ProbeOutcome::TransientError(format!("probe dedupe info status={st}"))
                 }
             }
         } else if matches!(
             e,
             libc::EOPNOTSUPP | libc::ENOSYS | libc::EXDEV | libc::EINVAL | libc::ENOTTY
         ) {
-            Ok(false)
+            VOLUME_SUPPORT.lock().unwrap().insert(dev, false);
+            ProbeOutcome::DefiniteUnsupported
         } else {
-            Err(format!("probe ioctl failed: errno={e}"))
+            ProbeOutcome::TransientError(format!("probe ioctl failed: errno={e}"))
         }
     }
 
@@ -631,6 +791,9 @@ mod linux_impl {
 
     pub(crate) fn run_round(req: &DedupRequest, cancel: &Arc<AtomicBool>) -> DedupReport {
         let started = Instant::now();
+        if cancel.load(Ordering::Acquire) {
+            return DedupReport::cancelled_report(started.elapsed().as_millis() as u64);
+        }
         if req.roots.is_empty() {
             return DedupReport {
                 supported: true,
@@ -653,15 +816,44 @@ mod linux_impl {
             };
         }
 
-        // Probe support on first existing root directory before touching session state.
-        let mut probe_root: Option<&Path> = None;
+        // Probe per-volume support across existing root directories before touching session state.
+        // Definite results are cached per `st_dev`; transient failures never poison support.
+        let mut supported_root: Option<&Path> = None;
+        let mut first_transient: Option<String> = None;
+        let mut saw_definite_unsupported = false;
         for r in &req.roots {
-            if r.is_dir() {
-                probe_root = Some(r.as_path());
-                break;
+            if cancel.load(Ordering::Acquire) {
+                return DedupReport::cancelled_report(started.elapsed().as_millis() as u64);
+            }
+            if !r.is_dir() {
+                continue;
+            }
+            match probe_fideduperange(r.as_path(), &req.session_key) {
+                ProbeOutcome::Supported => {
+                    if supported_root.is_none() {
+                        supported_root = Some(r.as_path());
+                    }
+                }
+                ProbeOutcome::DefiniteUnsupported => {
+                    saw_definite_unsupported = true;
+                }
+                ProbeOutcome::TransientError(reason) => {
+                    if first_transient.is_none() {
+                        first_transient = Some(reason);
+                    }
+                }
             }
         }
-        let Some(first_root) = probe_root else {
+        let Some(first_root) = supported_root else {
+            if let Some(reason) = first_transient {
+                return DedupReport::transient_error(&reason, started.elapsed().as_millis() as u64);
+            }
+            if saw_definite_unsupported {
+                return DedupReport::unsupported(
+                    "fs-reflink-unsupported",
+                    started.elapsed().as_millis() as u64,
+                );
+            }
             return DedupReport {
                 supported: true,
                 reason: None,
@@ -682,19 +874,6 @@ mod linux_impl {
                 ms: started.elapsed().as_millis() as u64,
             };
         };
-
-        match probe_fideduperange(first_root) {
-            Ok(true) => {}
-            Ok(false) => {
-                return DedupReport::unsupported(
-                    "fs-reflink-unsupported",
-                    started.elapsed().as_millis() as u64,
-                );
-            }
-            Err(reason) => {
-                return DedupReport::unsupported(&reason, started.elapsed().as_millis() as u64);
-            }
-        }
 
         let free_before = statvfs_free_bytes(first_root);
         let block_size = statvfs_block_size(first_root);
@@ -772,8 +951,33 @@ mod linux_impl {
                     break;
                 }
 
-                let mut cur = match active_dir.take() {
-                    Some(pd) => pd,
+                let (mut cur, dfd) = match active_dir.take() {
+                    Some(pd) => {
+                        let Some(dfd) = open_dir_nofollow(&session.roots[pd.root_idx], &pd.rel_dir)
+                        else {
+                            continue;
+                        };
+                        let mut dst = MaybeUninit::<libc::stat>::uninit();
+                        if unsafe { libc::fstat(dfd, dst.as_mut_ptr()) } != 0 {
+                            unsafe { libc::close(dfd) };
+                            continue;
+                        }
+                        let dst = unsafe { dst.assume_init() };
+                        if (dst.st_mode & libc::S_IFMT) != libc::S_IFDIR
+                            || dst.st_dev as u64 != pd.root_dev
+                            || dst.st_ino as u64 != pd.dir_ino
+                        {
+                            unsafe { libc::close(dfd) };
+                            continue;
+                        }
+                        if let Some(off) = pd.next_off {
+                            if unsafe { libc::lseek(dfd, off, libc::SEEK_SET) } < 0 {
+                                unsafe { libc::close(dfd) };
+                                continue;
+                            }
+                        }
+                        (pd, dfd)
+                    }
                     None => {
                         let Some((root_idx, rel_dir, root_dev)) = pending_dirs.pop() else {
                             break;
@@ -781,42 +985,40 @@ mod linux_impl {
                         let Some(dfd) = open_dir_nofollow(&session.roots[root_idx], &rel_dir) else {
                             continue;
                         };
-                        let dirp = unsafe { libc::fdopendir(dfd) };
-                        if dirp.is_null() {
+                        let mut dst = MaybeUninit::<libc::stat>::uninit();
+                        if unsafe { libc::fstat(dfd, dst.as_mut_ptr()) } != 0 {
                             unsafe { libc::close(dfd) };
                             continue;
                         }
-                        let mut names: Vec<Vec<u8>> = Vec::new();
-                        loop {
-                            let ent = unsafe { libc::readdir(dirp) };
-                            if ent.is_null() {
-                                break;
-                            }
-                            let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
-                            let bytes = cname.to_bytes();
-                            if bytes == b"." || bytes == b".." || bytes == b".git" {
-                                continue;
-                            }
-                            names.push(bytes.to_vec());
+                        let dst = unsafe { dst.assume_init() };
+                        if (dst.st_mode & libc::S_IFMT) != libc::S_IFDIR
+                            || dst.st_dev as u64 != root_dev
+                        {
+                            unsafe { libc::close(dfd) };
+                            continue;
                         }
-                        unsafe { libc::closedir(dirp) };
-                        names.sort();
-                        PartialDir {
+                        let pd = PartialDir {
                             root_idx,
                             rel_dir,
                             root_dev,
-                            names,
-                            next_idx: 0,
+                            dir_ino: dst.st_ino as u64,
+                            next_off: None,
+                            entries_seen: 0,
                             subdirs: Vec::new(),
-                        }
+                        };
+                        (pd, dfd)
                     }
                 };
 
-                let Some(dfd) = open_dir_nofollow(&session.roots[cur.root_idx], &cur.rel_dir) else {
+                let dirp = unsafe { libc::fdopendir(dfd) };
+                if dirp.is_null() {
+                    unsafe { libc::close(dfd) };
                     continue;
-                };
+                }
+                let dir_fd = unsafe { libc::dirfd(dirp) };
                 let mut yielded_mid_dir = false;
-                while cur.next_idx < cur.names.len() {
+                let mut hit_total_cap = false;
+                loop {
                     if cancel.load(Ordering::Acquire) {
                         cancelled = true;
                         yielded_mid_dir = true;
@@ -828,33 +1030,74 @@ mod linux_impl {
                         yielded_mid_dir = true;
                         break;
                     }
-                    let name_bytes = &cur.names[cur.next_idx];
-                    cur.next_idx += 1;
-                    let Ok(cname) = CString::new(name_bytes.as_slice()) else {
+                    if *total_tracked >= req.max_total_entries {
+                        *truncated_walk = true;
+                        truncated = true;
+                        hit_total_cap = true;
+                        break;
+                    }
+                    let ent = unsafe { libc::readdir(dirp) };
+                    if ent.is_null() {
+                        break;
+                    }
+                    #[cfg(test)]
+                    {
+                        TEST_COUNTERS
+                            .lock()
+                            .unwrap()
+                            .entry(req.session_key.clone())
+                            .or_default()
+                            .readdir_calls += 1;
+                    }
+                    let d_off = unsafe { (*ent).d_off };
+                    cur.next_off = Some(d_off);
+                    cur.entries_seen += 1;
+                    let cname = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+                    let bytes = cname.to_bytes();
+                    if bytes == b"." || bytes == b".." || bytes == b".git" {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    {
+                        let hook_opt = TEST_READDIR_HOOKS
+                            .lock()
+                            .unwrap()
+                            .get(&req.session_key)
+                            .cloned();
+                        if let Some(hook) = hook_opt {
+                            hook(cur.entries_seen);
+                        }
+                    }
+                    let Ok(cname_owned) = CString::new(bytes) else {
                         continue;
                     };
                     let mut st = MaybeUninit::<libc::stat>::uninit();
                     let rc = unsafe {
                         libc::fstatat(
-                            dfd,
-                            cname.as_ptr(),
+                            dir_fd,
+                            cname_owned.as_ptr(),
                             st.as_mut_ptr(),
                             libc::AT_SYMLINK_NOFOLLOW,
                         )
                     };
+                    walked_this_round += 1;
+                    scanned += 1;
                     if rc != 0 {
                         continue;
                     }
                     let st = unsafe { st.assume_init() };
-                    walked_this_round += 1;
-                    scanned += 1;
                     if st.st_dev as u64 != cur.root_dev {
                         continue;
                     }
                     let mode = st.st_mode & libc::S_IFMT;
-                    let child_rel = cur.rel_dir.join(OsStr::from_bytes(name_bytes));
+                    let child_rel = cur.rel_dir.join(OsStr::from_bytes(bytes));
                     if mode == libc::S_IFDIR {
-                        cur.subdirs.push((cur.root_idx, child_rel, cur.root_dev));
+                        if pending_dirs.len() + cur.subdirs.len() < req.max_total_entries {
+                            cur.subdirs.push((cur.root_idx, child_rel, cur.root_dev));
+                        } else {
+                            *truncated_walk = true;
+                            truncated = true;
+                        }
                     } else if mode == libc::S_IFREG {
                         if st.st_nlink != 1 || st.st_size < 0 {
                             continue;
@@ -866,6 +1109,7 @@ mod linux_impl {
                         if *total_tracked >= req.max_total_entries {
                             *truncated_walk = true;
                             truncated = true;
+                            hit_total_cap = true;
                             break;
                         }
                         by_size.entry((cur.root_dev, sz)).or_default().push(FileEntry {
@@ -878,13 +1122,19 @@ mod linux_impl {
                         *total_tracked += 1;
                     }
                 }
-                unsafe { libc::close(dfd) };
+                unsafe { libc::closedir(dirp) };
 
+                if hit_total_cap {
+                    *active_dir = None;
+                    pending_dirs.clear();
+                    break;
+                }
                 if yielded_mid_dir {
                     *active_dir = Some(cur);
                     break;
                 }
                 // Push finished dir's subdirs in reverse sorted order so `.pop()` visits ascending.
+                cur.subdirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
                 for sd in cur.subdirs.into_iter().rev() {
                     pending_dirs.push(sd);
                 }
@@ -900,7 +1150,7 @@ mod linux_impl {
                         "walk:{}:{}#{}",
                         ad.root_idx,
                         ad.rel_dir.display(),
-                        ad.next_idx
+                        ad.entries_seen
                     ));
                 } else if let Some((ri, rd, _)) = pending_dirs.last() {
                     next_cursor = Some(format!("walk:{}:{}", ri, rd.display()));
@@ -931,8 +1181,10 @@ mod linux_impl {
                         continue;
                     }
                     entries.sort_by(|a, b| a.root_idx.cmp(&b.root_idx).then_with(|| a.rel.cmp(&b.rel)));
-                    let first_ino = entries[0].ino;
-                    if !entries.iter().any(|e| e.ino != first_ino) {
+                    // Deduplicate identical inodes if concurrent directory mutations shifted entries across walk rounds.
+                    let mut seen_inos = std::collections::HashSet::with_capacity(entries.len());
+                    entries.retain(|e| seen_inos.insert((e.dev, e.ino)));
+                    if entries.len() < 2 {
                         continue;
                     }
                     buckets.push(DedupBucket { size, entries });
@@ -1271,8 +1523,11 @@ mod linux_impl {
     }
 }
 
-pub(crate) fn run_round(req: &DedupRequest) -> DedupReport {
+pub(crate) fn run_round_with_cancel(req: &DedupRequest, cancel: &Arc<AtomicBool>) -> DedupReport {
     let started = Instant::now();
+    if cancel.load(Ordering::Acquire) {
+        return DedupReport::cancelled_report(started.elapsed().as_millis() as u64);
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = req;
@@ -1283,9 +1538,8 @@ pub(crate) fn run_round(req: &DedupRequest) -> DedupReport {
     }
     #[cfg(target_os = "linux")]
     {
-        let cancel = acquire_cancel_flag(&req.session_key);
         let _ = started;
-        return linux_impl::run_round(req, &cancel);
+        return linux_impl::run_round(req, cancel);
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
@@ -1295,6 +1549,11 @@ pub(crate) fn run_round(req: &DedupRequest) -> DedupReport {
             started.elapsed().as_millis() as u64,
         );
     }
+}
+
+pub(crate) fn run_round(req: &DedupRequest) -> DedupReport {
+    let cancel_reg = register_cancel(&req.session_key);
+    run_round_with_cancel(req, cancel_reg.flag())
 }
 
 pub(crate) fn run_json(a: &Value) -> Result<Value, String> {
@@ -1316,9 +1575,15 @@ pub(crate) fn cancel_json(a: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::RwLock;
+
+    /// Tests that invoke process-global `cancel_all()` or clear `VOLUME_SUPPORT` hold a write lock;
+    /// all other dedup tests hold a read lock so parallel `cargo test` runs never cancel each other.
+    static TEST_GLOBAL_LOCK: LazyLock<RwLock<()>> = LazyLock::new(|| RwLock::new(()));
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         let base = std::env::var("STILLFAIL_DEDUP_TEST_DIR")
@@ -1334,6 +1599,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_apfs_returns_inplace_unsupported_without_touching_files() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
         let dir = make_temp_dir("apfs");
         let a = dir.join("a.bin");
         let b = dir.join("b.bin");
@@ -1362,6 +1628,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_tmpfs_reports_reflink_unsupported() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
         let shm = Path::new("/dev/shm");
         if !shm.is_dir() {
             return;
@@ -1390,6 +1657,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_resumable_walk_and_oversized_pair_and_invariants() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
         use std::ffi::CString;
         use std::io::Read;
         use std::os::unix::ffi::OsStrExt;
@@ -1540,6 +1808,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_fideduperange_differs_and_cancel_safety() {
+        let _guard = TEST_GLOBAL_LOCK.write().unwrap();
         use std::os::fd::AsRawFd;
 
         let dir = make_temp_dir("differs-cancel");
@@ -1616,10 +1885,258 @@ mod tests {
         assert_eq!(fs::read(cdir.join("x.bin")).unwrap(), dup);
         assert_eq!(fs::read(cdir.join("y.bin")).unwrap(), dup);
 
-        // Also exercise cancel_session / cancel_all APIs.
-        let _ = acquire_cancel_flag("cancel-api");
+        // Also exercise register_cancel / cancel_session / cancel_all APIs.
+        let reg = register_cancel("cancel-api");
         assert!(cancel_session("cancel-api"));
+        assert!(reg.flag().load(Ordering::Acquire));
         assert!(cancel_all() >= 1);
+        drop(reg);
+        assert!(!cancel_session("cancel-api"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_submit_to_worker_cancel_barrier_zero_io_and_key_reuse() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
+        use std::sync::Barrier;
+
+        let dir = make_temp_dir("cancel-barrier");
+        let data = vec![0x33u8; 64 * 1024];
+        fs::write(dir.join("a.bin"), &data).unwrap();
+        fs::write(dir.join("b.bin"), &data).unwrap();
+
+        let key = "ws:cancel-barrier-race";
+        let req = DedupRequest::from_json(&json!({
+            "sessionKey": key,
+            "roots": [dir.to_string_lossy()],
+            "reset": true
+        }))
+        .unwrap();
+
+        // Test BOTH first submission for a brand-new key AND reuse of the same key:
+        // register_cancel happens before worker start; foreground cancel arrives while worker is
+        // parked at the pre-execution barrier; worker MUST observe cancel and perform 0 I/O.
+        for attempt in 0..2 {
+            linux_impl::TEST_COUNTERS.lock().unwrap().remove(key);
+            let reg = register_cancel(key);
+            let barrier = Arc::new(Barrier::new(2));
+            let b_worker = barrier.clone();
+            let req_worker = req.clone();
+            let worker = std::thread::spawn(move || {
+                b_worker.wait();
+                let rep = run_round_with_cancel(&req_worker, reg.flag());
+                drop(reg);
+                rep
+            });
+            // Foreground cancel fires BEFORE worker crosses barrier into run_round_with_cancel.
+            assert!(
+                cancel_session(key),
+                "attempt {attempt}: cancel_session must find pre-registered handle"
+            );
+            barrier.wait();
+            let rep = worker.join().expect("worker join");
+            assert!(rep.cancelled, "attempt {attempt}: worker must report cancelled");
+            assert!(!rep.done, "attempt {attempt}: cancelled round must not report done");
+            assert_eq!(rep.scanned, 0);
+            assert_eq!(rep.extents_deduped_files, 0);
+            let counters = linux_impl::TEST_COUNTERS
+                .lock()
+                .unwrap()
+                .get(key)
+                .copied()
+                .unwrap_or_default();
+            assert_eq!(
+                counters.probe_calls, 0,
+                "attempt {attempt}: pre-cancelled round must not issue probe I/O"
+            );
+            assert_eq!(
+                counters.readdir_calls, 0,
+                "attempt {attempt}: pre-cancelled round must not issue readdir I/O"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_wide_dir_streaming_readdir_budget_and_cancel() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
+        let dir = make_temp_dir("wide-dir");
+        let probe_rep = run_round(
+            &DedupRequest::from_json(&json!({
+                "sessionKey": "probe-wide-dir",
+                "roots": [dir.to_string_lossy()],
+                "reset": true
+            }))
+            .unwrap(),
+        );
+        if !probe_rep.supported {
+            assert!(
+                std::env::var("STILLFAIL_DEDUP_REQUIRE_REFLINK").ok().as_deref() != Some("1"),
+                "STILLFAIL_DEDUP_REQUIRE_REFLINK=1 but probe returned unsupported: {:?}",
+                probe_rep.reason
+            );
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        // Populate ONE flat wide directory with 4,000 tiny filler files plus 2 identical 64 KiB files.
+        let wide = dir.join("flat4000");
+        fs::create_dir_all(&wide).unwrap();
+        let dup = (0..64 * 1024).map(|i| ((i * 19 + 5) & 0xFF) as u8).collect::<Vec<u8>>();
+        fs::write(wide.join("0000_dup_a.bin"), &dup).unwrap();
+        for i in 0..4000usize {
+            fs::write(wide.join(format!("tiny_{i:04}.txt")), b"x").unwrap();
+        }
+        fs::write(wide.join("zzzz_dup_b.bin"), &dup).unwrap();
+
+        // 1. maxWalkEntries=1 MUST NOT enumerate the whole 4,002-entry directory in round 1.
+        let key_budget = "ws:wide-dir-budget-1";
+        linux_impl::TEST_COUNTERS.lock().unwrap().remove(key_budget);
+        let rep1 = run_round(
+            &DedupRequest::from_json(&json!({
+                "sessionKey": key_budget,
+                "roots": [wide.to_string_lossy()],
+                "reset": true,
+                "maxWalkEntries": 1
+            }))
+            .unwrap(),
+        );
+        let c1 = linux_impl::TEST_COUNTERS
+            .lock()
+            .unwrap()
+            .get(key_budget)
+            .copied()
+            .unwrap_or_default();
+        assert!(rep1.supported);
+        assert_eq!(rep1.phase, "walk");
+        assert!(!rep1.done);
+        assert_eq!(rep1.scanned, 1);
+        assert!(
+            c1.readdir_calls <= 4,
+            "maxWalkEntries=1 on 4002-entry dir must bound readdir calls (got {})",
+            c1.readdir_calls
+        );
+
+        // 2. Mid-directory cancel triggered via streaming readdir hook aborts immediately.
+        let key_cancel = "ws:wide-dir-mid-cancel";
+        linux_impl::TEST_COUNTERS.lock().unwrap().remove(key_cancel);
+        linux_impl::TEST_READDIR_HOOKS.lock().unwrap().insert(
+            key_cancel.to_string(),
+            Arc::new(move |seen| {
+                if seen >= 25 {
+                    let _ = cancel_session(key_cancel);
+                }
+            }),
+        );
+        let rep_cancel = run_round(
+            &DedupRequest::from_json(&json!({
+                "sessionKey": key_cancel,
+                "roots": [wide.to_string_lossy()],
+                "reset": true,
+                "maxWalkEntries": 50000
+            }))
+            .unwrap(),
+        );
+        linux_impl::TEST_READDIR_HOOKS.lock().unwrap().remove(key_cancel);
+        let c_cancel = linux_impl::TEST_COUNTERS
+            .lock()
+            .unwrap()
+            .get(key_cancel)
+            .copied()
+            .unwrap_or_default();
+        assert!(rep_cancel.cancelled, "mid-dir hook cancel must abort wide walk");
+        assert!(
+            c_cancel.readdir_calls <= 40,
+            "mid-dir cancel must stop readdir early (got {} out of 4002)",
+            c_cancel.readdir_calls
+        );
+
+        // 3. Multi-round streaming walk (maxWalkEntries=750) visits every entry without duplicates
+        // or misses and deduplicates both 64 KiB files.
+        let key_resume = "ws:wide-dir-resume";
+        let mut rounds = 0;
+        let mut total_scanned = 0;
+        let mut total_deduped_files = 0;
+        let mut total_deduped_bytes = 0;
+        loop {
+            rounds += 1;
+            assert!(rounds <= 20, "wide-dir streaming walk must converge");
+            let rep = run_round(
+                &DedupRequest::from_json(&json!({
+                    "sessionKey": key_resume,
+                    "roots": [wide.to_string_lossy()],
+                    "reset": rounds == 1,
+                    "maxWalkEntries": 750
+                }))
+                .unwrap(),
+            );
+            assert!(rep.supported);
+            total_scanned += rep.scanned;
+            total_deduped_files += rep.extents_deduped_files;
+            total_deduped_bytes += rep.extents_deduped_bytes;
+            if rep.done {
+                break;
+            }
+        }
+        assert!(rounds >= 5, "4002 entries at 750/round should span >= 5 rounds, took {rounds}");
+        assert_eq!(total_scanned, 4002, "streaming walk must visit all 4002 entries exactly once");
+        assert_eq!(total_deduped_files, 1);
+        assert_eq!(total_deduped_bytes, dup.len() as u64);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_transient_probe_error_recovers_without_poisoning_support() {
+        let _guard = TEST_GLOBAL_LOCK.write().unwrap();
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = make_temp_dir("probe-recover");
+        let data = (0..64 * 1024).map(|i| ((i * 23 + 1) & 0xFF) as u8).collect::<Vec<u8>>();
+        fs::write(dir.join("p1.bin"), &data).unwrap();
+        fs::write(dir.join("p2.bin"), &data).unwrap();
+
+        let dev = fs::metadata(&dir).unwrap().dev();
+        let key = "ws:probe-transient-recover";
+        linux_impl::test_clear_volume_cache(dev);
+        linux_impl::TEST_INJECT_PROBE_ERROR
+            .lock()
+            .unwrap()
+            .insert(key.to_string(), "probe write a failed: errno=28".to_string());
+
+        let req = DedupRequest::from_json(&json!({
+            "sessionKey": key,
+            "roots": [dir.to_string_lossy()],
+            "reset": true
+        }))
+        .unwrap();
+
+        // Round 1: transient probe error MUST NOT return supported=false or poison volume cache.
+        let rep1 = run_round(&req);
+        assert!(rep1.supported, "transient probe error must keep supported=true");
+        assert_eq!(rep1.phase, "error");
+        assert!(rep1.done);
+        assert!(rep1.reason.as_deref().unwrap_or("").contains("errno=28"));
+        assert_eq!(rep1.extents_deduped_files, 0);
+
+        // Round 2: transient condition clears; subsequent round probes cleanly and succeeds.
+        let rep2 = run_round(&req);
+        if !rep2.supported {
+            assert!(
+                std::env::var("STILLFAIL_DEDUP_REQUIRE_REFLINK").ok().as_deref() != Some("1"),
+                "STILLFAIL_DEDUP_REQUIRE_REFLINK=1 but round 2 returned unsupported: {:?}",
+                rep2.reason
+            );
+        } else {
+            assert!(rep2.done);
+            assert_eq!(rep2.extents_deduped_files, 1);
+            assert_eq!(rep2.extents_deduped_bytes, data.len() as u64);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1627,6 +2144,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_scale_50001_entries_and_200mib_pair_bench() {
+        let _guard = TEST_GLOBAL_LOCK.read().unwrap();
         if std::env::var("STILLFAIL_DEDUP_BENCH").ok().as_deref() != Some("1") {
             return;
         }

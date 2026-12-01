@@ -4,13 +4,14 @@
 import "station_jobs"
 import "station_sys"
 
-fn make_dedup_mem_fs() -> station_jobs::FsPort {
+fn make_dedup_mem_fs(lstat_calls : Array[Int]) -> station_jobs::FsPort {
   let dirs : Map[String, Bool] = Map::new()
   let files : Map[String, String] = Map::new()
   let base = test_noop_fs()
   station_jobs::FsPort::{
     sep: "/",
     lstat: fn(p : String) -> Option[station_jobs::FsStat] {
+      lstat_calls[0] = lstat_calls[0] + 1
       if dirs.contains(p) {
         Some(station_jobs::FsStat::{ kind: "dir", size: 0L, executable: true, mode: 493, mtime_ms: 1000L, dev: 1L, ino: 1L })
       } else if files.contains(p) {
@@ -53,8 +54,9 @@ fn make_dedup_mem_fs() -> station_jobs::FsPort {
   }
 }
 
-fn make_dedup_test_env() -> (station_jobs::RemoteManager, Array[(Int64, String)], Array[String], RemoteDedupController) {
-  let fs = make_dedup_mem_fs()
+fn make_dedup_test_env() -> (station_jobs::RemoteManager, Array[(Int64, String)], Array[String], RemoteDedupController, Array[Int]) {
+  let lstat_calls = [0]
+  let fs = make_dedup_mem_fs(lstat_calls)
   let jobs = station_jobs::JobManager::new(
     "/data",
     fs,
@@ -76,7 +78,7 @@ fn make_dedup_test_env() -> (station_jobs::RemoteManager, Array[(Int64, String)]
       1
     },
   })
-  (rm, launched, cancelled, ctrl)
+  (rm, launched, cancelled, ctrl, lstat_calls)
 }
 
 fn seed_idle_mirror(rm : station_jobs::RemoteManager, ws : String, peer : String, sess : String, key : String, dir : String, at_ms : Int64) -> Unit {
@@ -96,18 +98,18 @@ fn seed_idle_mirror(rm : station_jobs::RemoteManager, ws : String, peer : String
 }
 
 test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC preemption, sticky unsupported, and multi-round convergence" {
-  let (rm, launched, cancelled, ctrl) = make_dedup_test_env()
+  let (rm, launched, cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
   let t0 = 1000000L
   seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
   seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
 
-  // Before 5-minute quiet window: nothing launched.
+  // Before 5-minute quiet window: nothing launched (and throttle deadline advances).
   ctrl.on_sweep_or_pressure(rm, 100L, t0 + 60000L, false, fn() -> Bool { false })
   assert(launched.length() == 0)
 
-  // After 5-minute quiet window: launches workspace batch with both roots.
+  // After 5-minute quiet window + throttle elapsed: launches workspace batch with both roots.
   let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
-  ctrl.on_sweep_or_pressure(rm, 200L, t_quiet, false, fn() -> Bool { false })
+  ctrl.on_sweep_or_pressure(rm, 300200L, t_quiet, false, fn() -> Bool { false })
   assert(launched.length() == 1)
   assert(ctrl.inflight_ws == Some("ws-a"))
 
@@ -116,7 +118,7 @@ test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC
   assert(cancelled.length() == 1 && cancelled[0] == "ws:ws-a")
 
   // Hard low disk immediately cancels all in-flight dedup (absolute priority for #9655 deletion).
-  ctrl.on_sweep_or_pressure(rm, 300L, t_quiet, true, fn() -> Bool { true })
+  ctrl.on_sweep_or_pressure(rm, 300300L, t_quiet, true, fn() -> Bool { true })
   assert(cancelled.length() == 2 && cancelled[1] == "")
 
   // Simulate cancelled completion event: does not continue next round.
@@ -133,7 +135,7 @@ test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC
   assert(launched.length() == 1)
 
   // Multi-round convergence when done=false and station remains quiet & not low-disk.
-  ctrl.on_sweep_or_pressure(rm, 400000L, t_quiet + 400000L, false, fn() -> Bool { false })
+  ctrl.on_sweep_or_pressure(rm, 700000L, t_quiet + 400000L, false, fn() -> Bool { false })
   assert(launched.length() == 2)
   let _ = ctrl.handle_sys_event(
     REMOTE_DEDUP_EV_ID,
@@ -153,6 +155,95 @@ test "RemoteDedupController enforces quiet window, hard low disk preemption, RPC
     fn(m : String) -> Unit { logs.push(m) },
   )
   assert(ctrl.unsupported)
-  ctrl.on_sweep_or_pressure(rm, 900000L, t_quiet + 900000L, false, fn() -> Bool { false })
+  ctrl.on_sweep_or_pressure(rm, 1200000L, t_quiet + 900000L, false, fn() -> Bool { false })
   assert(launched.length() == 3)
+}
+
+test "RemoteDedupController throttles consecutive empty or warm ticks without rescanning lstat" {
+  let (rm, launched, _cancelled, ctrl, lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  // Single warm mirror => 0 eligible workspace dedup groups.
+  seed_idle_mirror(rm, "ws-warm", "st1", "s1", "k1", "/src/repo-warm", t0)
+  let base_lstat = lstat_calls[0]
+  let low_calls = [0]
+  let is_low = fn() -> Bool {
+    low_calls[0] = low_calls[0] + 1
+    false
+  }
+
+  // First tick scans once and advances next_allowed_ms even with 0 eligible groups.
+  ctrl.on_sweep_or_pressure(rm, 1000L, t0 + 1000L, false, is_low)
+  let after_first_lstat = lstat_calls[0]
+  assert(after_first_lstat >= base_lstat)
+  assert(low_calls[0] == 1)
+  assert(launched.length() == 0)
+
+  // Next 10 consecutive ticks inside the 5-minute throttle window MUST do zero lstat and zero disk checks.
+  for i in 1..<11 {
+    ctrl.on_sweep_or_pressure(rm, 1000L + i.to_int64() * 1000L, t0 + 1000L + i.to_int64() * 1000L, false, is_low)
+  }
+  assert(lstat_calls[0] == after_first_lstat)
+  assert(low_calls[0] == 1)
+
+  // Once the 5-minute window elapses, scanning resumes.
+  ctrl.on_sweep_or_pressure(rm, 1000L + 300000L, t0 + 301000L, false, is_low)
+  assert(low_calls[0] == 2)
+}
+
+test "RemoteDedupController does not continue round when preempted after worker report before event delivery" {
+  let (rm, launched, cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+
+  // Worker already finished round 1 with done=false, cancelled=false (queued in event channel),
+  // then foreground task.start arrives BEFORE controller consumes DedupDone.
+  ctrl.preempt_for_rpc_line("{\"workspace\":\"ws-a\",\"request\":{\"method\":\"task.start\"}}")
+  assert(cancelled.length() == 1)
+  assert(ctrl.inflight_preempted)
+
+  let logs : Array[String] = []
+  let handled = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"done\":false,\"cancelled\":false,\"extentsDedupedFiles\":0,\"extentsDedupedBytes\":0,\"matchedBytes\":0,\"skippedDiffers\":0}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(handled)
+  assert(ctrl.inflight_ws is None)
+  assert(!ctrl.inflight_preempted)
+  // MUST NOT launch round 2 from the stale non-cancelled report!
+  assert(launched.length() == 1)
+}
+
+test "RemoteDedupController recovers after transient probe error without locking unsupported" {
+  let (rm, launched, _cancelled, ctrl, _lstat_calls) = make_dedup_test_env()
+  let t0 = 1000000L
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k1", "/src/repo-a", t0)
+  seed_idle_mirror(rm, "ws-a", "st1", "s1", "k2", "/src/repo-b", t0)
+  let t_quiet = t0 + station_jobs::DEDUP_QUIET_MS + 1000L
+
+  ctrl.on_sweep_or_pressure(rm, 1000L, t_quiet, false, fn() -> Bool { false })
+  assert(launched.length() == 1)
+
+  // Transient probe error reports supported=true, phase="error", done=true.
+  let logs : Array[String] = []
+  let _ = ctrl.handle_sys_event(
+    REMOTE_DEDUP_EV_ID,
+    station_sys::SysEvent::DedupDone("{\"supported\":true,\"phase\":\"error\",\"reason\":\"probe write a failed: errno=28\",\"done\":true}"),
+    rm,
+    fn() -> Bool { false },
+    fn(m : String) -> Unit { logs.push(m) },
+  )
+  assert(!ctrl.unsupported)
+  assert(ctrl.inflight_ws is None)
+
+  // Next scheduled sweep retries cleanly instead of staying permanently disabled.
+  ctrl.on_sweep_or_pressure(rm, 400000L, t_quiet + 400000L, false, fn() -> Bool { false })
+  assert(launched.length() == 2)
 }

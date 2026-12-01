@@ -130,6 +130,7 @@ pub struct RemoteState {
   pub mut stopped : Bool
   pub mut dedup_unsupported : Bool
   pub mut dedup_running : Bool
+  pub mut dedup_preempted : Bool
   pub mut next_gen : Int64
   pub json_text : (base_codec::Json) -> String
 }
@@ -171,6 +172,7 @@ pub fn RemoteState::new_with_json_text(json_text : (base_codec::Json) -> String)
     stopped: false,
     dedup_unsupported: false,
     dedup_running: false,
+    dedup_preempted: false,
     next_gen: 0.to_int64(),
     json_text: json_text,
   }
