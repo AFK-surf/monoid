@@ -96,7 +96,7 @@ fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> String
 /// Claim a downward touch on the Home button. The panel owns the rows for this drag.
 pub fn workspace_pull_node(button : @view.View, src : Source) -> Unit {
   let active : Ref[WorkspaceDrag?] = Ref(None)
-  button.claims(fn(dx, dy) { @ui.pointing() is Finger && dy > @ui.touch_slop() && dy > dx.abs() })
+  button.claims(@sf.menu_pull_down)
   .on_drag(fn(d) {
     match d.kind {
       Down => {

@@ -1,0 +1,5 @@
+///|
+/// Whether the active finger has moved far enough down to open a menu.
+pub fn menu_pull_down(dx : Double, dy : Double) -> Bool {
+  @ui.pointing() is Finger && dy > @ui.touch_slop() && dy > dx.abs()
+}
