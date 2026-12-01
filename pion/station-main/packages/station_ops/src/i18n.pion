@@ -1,7 +1,7 @@
 import "station_common"
 
 // 1:1 port of `station/src/ops/i18n.ts` and `client/i18n/brand.ts`.
-// Uses generated `i18n_catalog.pion` (`catalog_zh`, `catalog_en`, `stillfail_product`, `branded_products`).
+// Uses generated `i18n_catalog.pion` (`catalog_entries`, `stillfail_product`, `branded_products`).
 
 pub enum Lang {
   Zh
@@ -326,6 +326,27 @@ pub fn set_station_lang(language : Option[String]) -> Lang {
   l
 }
 
+struct ProductCell {
+  pub mut current : Product
+}
+
+let g_station_product : ProductCell = ProductCell::{ current: stillfail_product() }
+
+/// Current process-wide station brand product (updated by `I18nState::set_station_cloud`
+/// and `set_station_cloud`).
+pub fn station_product() -> Product {
+  g_station_product.current
+}
+
+pub fn set_station_cloud(origin : Option[String]) -> Product {
+  let p = match origin {
+    Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
+    None => stillfail_product()
+  }
+  g_station_product.current = p
+  p
+}
+
 pub struct I18nState {
   pub mut lang : Lang
   pub mut product : Product
@@ -341,10 +362,7 @@ pub fn I18nState::set_station_lang(self : I18nState, language : Option[String]) 
 }
 
 pub fn I18nState::set_station_cloud(self : I18nState, origin : Option[String]) -> Product {
-  self.product = match origin {
-    Some(o) => if o == "" { stillfail_product() } else { product_of(o) }
-    None => stillfail_product()
-  }
+  self.product = set_station_cloud(origin)
   self.product
 }
 
@@ -354,30 +372,16 @@ pub fn tr_with_product(
   key : String,
   args : Array[(String, String)] = [],
 ) -> String {
-  let entry = match lang {
-    Lang::Zh => catalog_zh(key)
-    Lang::ZhTw => match catalog_zh_tw(key) {
-      Some(e) => Some(e)
-      None => catalog_zh(key)
-    }
-    Lang::En => match catalog_en(key) {
-      Some(e) => Some(e)
-      None => catalog_zh(key)
-    }
-    Lang::Ja => match catalog_ja(key) {
-      Some(e) => Some(e)
-      None => match catalog_en(key) {
-        Some(e) => Some(e)
-        None => catalog_zh(key)
-      }
-    }
-    Lang::Ko => match catalog_ko(key) {
-      Some(e) => Some(e)
-      None => match catalog_en(key) {
-        Some(e) => Some(e)
-        None => catalog_zh(key)
-      }
-    }
+  // Every key holds all five languages (`catalog_entries`; the generator refuses drifted key sets).
+  let entry = match catalog_entries(key) {
+    Some(e) => Some(match lang {
+      Lang::Zh => e.zh
+      Lang::ZhTw => e.zh_tw
+      Lang::En => e.en
+      Lang::Ja => e.ja
+      Lang::Ko => e.ko
+    })
+    None => None
   }
   let text = match entry {
     Some(CatalogEntry::Plain(s)) => s
@@ -411,5 +415,5 @@ pub fn I18nState::tr(
 }
 
 pub fn tr(lang : Lang, key : String, args : Array[(String, String)] = []) -> String {
-  tr_with_product(lang, stillfail_product(), key, args)
+  tr_with_product(lang, g_station_product.current, key, args)
 }

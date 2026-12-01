@@ -27,7 +27,7 @@ import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Store } f
 import { Agents } from "../sessions/agents.ts";
 import type { Json } from "../store/store.ts";
 import { RigAdds } from "./adds.ts";
-import { Refused, type RigRequest, RigRequests, lasting, said } from "./requests.ts";
+import { Refused, type RigRequest, RigRequests, endedWhy, lasting, said } from "./requests.ts";
 import { rigTools } from "./tool.ts";
 
 /// What a rig says of itself (rig/module.ts `described`): who may use it.
@@ -49,8 +49,9 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_outbox (
 );
 CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 
-/// How a rig said a grant ended, in the chat's words.
-const ENDED: Record<string, string> = { expired: "授权已到期", idle: "闲置超时", revoked: "所有者已收回", released: "agent 已交还", closed: "所有者已关闭免批准" };
+/// How a rig said a grant ended (its `why`), in the chat's words: the station's language.
+const ENDED = new Set(["expired", "idle", "revoked", "released", "closed"]);
+const endedWords = (why: unknown): string => endedWhy(ENDED.has(String(why)) ? (String(why) as "expired") : "over");
 /// A rig asked how it is answers within this, or is shown as not reached (as station_list's stations: jobs/remote.ts).
 const ASK_MS = 5000;
 /// Maximum concurrent initial `meet` (`rig.proof` / `rig.describe`) dials across all workspaces so large rig rosters
@@ -264,13 +265,13 @@ export const RigsLive = Layer.effectDiscard(
       const d = describedOf(answer);
       heard.set(key(ws, rig), { workspace: ws, rig: d, load: answer?.load ?? null, at: wall.now(), reached: true });
       const ended = answer?.ended;
-      if (ended !== null && typeof ended === "object" && typeof ended.request === "string" && ended.station === self()) requests.endedThere(ended.request, ENDED[String(ended.why)] ?? "已结束");
+      if (ended !== null && typeof ended === "object" && typeof ended.request === "string" && ended.station === self()) requests.endedThere(ended.request, endedWords(ended.why));
       if (d !== null) {
         const mine = new Map(d.grants.filter((g) => g.station === self()).map((g) => [g.request, g]));
         for (const r of requests.ofRig(ws, rig)) {
           if (r.status !== "granted") continue;
           const there = mine.get(r.id);
-          if (r.delivered === true && there === undefined) requests.endedThere(r.id, "已结束");
+          if (r.delivered === true && there === undefined) requests.endedThere(r.id, endedWords("over"));
           else if (r.delivered === true && there !== undefined) requests.heldThere(r.id, there.until);
         }
       }

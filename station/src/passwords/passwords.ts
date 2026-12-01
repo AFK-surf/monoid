@@ -6,6 +6,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { resolve, sep } from "node:path";
 import type { LockState } from "../../../shared/lock.ts";
 import { postCard } from "../sessions/card-place.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import type { SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -379,7 +380,7 @@ export class Passwords {
         },
       };
       const label = uri && name ? `${name} (${uri})` : query;
-      const posted = await postCard(this.#d.hub, session, latest, `请求使用密码管理器条目「${label}」：${reason}`, card, null);
+      const posted = await postCard(this.#d.hub, session, latest, tr(stationLang(), "station.password.card.title", { label, reason }), card, null);
       if (posted !== null) {
         req.thread = latest.thread.id;
         req.cardTs = posted;

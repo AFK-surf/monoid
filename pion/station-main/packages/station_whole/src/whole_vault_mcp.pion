@@ -21,6 +21,7 @@ import "lock"
 import "nodepath"
 import "sql_db"
 import "station_api"
+import "station_ops"
 import "station_rules_bridge"
 import "station_store"
 import "station_sys"
@@ -1175,44 +1176,36 @@ fn vault_emit_req_sse(
   }
 }
 
+/// A card word in the station's language (catalog `station.vault.*`).
+fn vault_tr(key : String, args : Array[(String, String)] = []) -> String {
+  station_ops::tr(station_ops::station_lang(), key, args)
+}
+
 fn vault_how_words(mode : String, hosts : Array[String]) -> String {
-  if mode == "proxy" {
-    "代理（限 " + station_common::join_strings(hosts, ", ") + "）"
-  } else if mode == "ssh" {
-    "ssh-agent（私钥不出 station）"
-  } else if mode == "file" {
-    "文件（命令运行时临时写出，可读取内容）"
-  } else if mode == "browser" {
-    "放进这个对话的浏览器（限 " + station_common::join_strings(hosts, ", ") + "，到期取出）"
-  } else {
-    "环境变量（命令可读取明文）"
+  let key = match mode {
+    "proxy" | "ssh" | "file" | "browser" => mode
+    _ => "env"
   }
+  vault_tr("station.vault.how." + key, [("hosts", station_common::join_strings(hosts, ", "))])
 }
 
 fn vault_kind_words(kind : String) -> String {
-  if kind == "token" {
-    "Token"
-  } else if kind == "login" {
-    "登录"
-  } else if kind == "ssh_key" {
-    "SSH 密钥"
-  } else if kind == "file" {
-    "文件"
-  } else if kind == "browser" {
-    "登录态"
-  } else {
-    kind
+  match kind {
+    "token" | "login" | "file" | "browser" => vault_tr("station.vault.kind." + kind)
+    "ssh_key" => vault_tr("station.vault.kind.sshKey")
+    _ => kind
   }
 }
 
 fn vault_scope_option(g_scope : String, recommended : Bool) -> base_codec::Json {
-  let (label, detail) = if g_scope == "once" {
-    ("仅本次", "只给这一条命令用，下次还要再批准")
+  let key = if g_scope == "once" {
+    "scopeOnce"
   } else if g_scope == "hour" {
-    ("本对话 1 小时内", "1 小时内这个对话可以反复使用，不用再批准")
+    "scopeHour"
   } else {
-    ("本对话直到归档", "这个对话归档或删除前都能用，最长 30 天")
+    "scopeChat"
   }
+  let (label, detail) = (vault_tr("station.vault.card." + key), vault_tr("station.vault.card." + key + "Detail"))
   let fs : Array[(String, base_codec::Json)] = [
     ("label", base_codec::json_str(label)),
     ("detail", base_codec::json_str(detail)),
@@ -1266,10 +1259,11 @@ fn vault_lasts_of(
   }
 }
 
+/// An option of a card, its words the catalog's `station.vault.card.<label>` and `<detail>`.
 fn vault_card_opt(label : String, detail : String, recommended : Bool = false) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [
-    ("label", base_codec::json_str(label)),
-    ("detail", base_codec::json_str(detail)),
+    ("label", base_codec::json_str(vault_tr("station.vault.card." + label))),
+    ("detail", base_codec::json_str(vault_tr("station.vault.card." + detail))),
   ]
   if recommended {
     fs.push(("recommended", base_codec::json_bool(true)))
@@ -1319,31 +1313,33 @@ fn vault_build_use_card_and_text(
     Some(ro) => station_common::json_str_field(ro, "name")
     None => None
   }
-  let cross_suffix = match cross_ws_name {
-    Some(wn) if wn.length() > 0 => "（来自「" + wn + "」）"
-    _ => ""
-  }
-  let parts : Array[String] = ["申请使用「" + lname + "」" + cross_suffix + "：" + reason]
+  let parts : Array[String] = [
+    match cross_ws_name {
+      Some(wn) if wn.length() > 0 =>
+      vault_tr("station.vault.card.requestTitleCross", [("name", lname), ("workspace", wn), ("reason", reason)])
+      _ => vault_tr("station.vault.card.requestTitle", [("name", lname), ("reason", reason)])
+    },
+  ]
   match cmd_opt {
-    Some(c) if c.length() > 0 => parts.push("命令：`" + c + "`")
+    Some(c) if c.length() > 0 => parts.push(vault_tr("station.vault.card.command", [("command", c)]))
     _ => ()
   }
-  parts.push("方式：" + vault_how_words(mode, hosts))
+  parts.push(vault_tr("station.vault.card.how", [("how", vault_how_words(mode, hosts))]))
   match run_on_name {
-    Some(rn) if rn.length() > 0 => parts.push("运行在：" + rn)
+    Some(rn) if rn.length() > 0 => parts.push(vault_tr("station.vault.card.runOn", [("station", rn)]))
     _ => ()
   }
   match base_codec::json_get(req_body, "timeout") {
     Some(t_obj) => {
       let tk = station_common::json_str_field(t_obj, "kind").unwrap_or("idle")
       let ts = vd_safe_int64(t_obj, "seconds").unwrap_or(3600L)
-      let kind_w = if tk == "idle" { "闲置" } else { "固定" }
-      parts.push("申请时限：" + kind_w + " " + (ts / 60L).to_string() + " 分钟")
+      let kind_w = vault_tr(if tk == "idle" { "station.vault.card.timeoutIdle" } else { "station.vault.card.timeoutFixed" })
+      parts.push(vault_tr("station.vault.card.timeout", [("kind", kind_w), ("minutes", (ts / 60L).to_string())]))
     }
     None => ()
   }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let lasts = vault_lasts_of(whole_store, st, ws, vault_id, decider_opt, listing, vault_lasts_opt)
@@ -1358,7 +1354,7 @@ fn vault_build_use_card_and_text(
   for i in 0..<allowed_scopes.length() {
     options.push(vault_scope_option(allowed_scopes[i], i == allowed_scopes.length() - 1))
   }
-  options.push(vault_card_opt("拒绝", "通知 agent 已拒绝"))
+  options.push(vault_card_opt("deny", "denyDetail"))
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
     ("name", base_codec::json_str(lname)),
@@ -1394,16 +1390,15 @@ fn vault_build_save_card_and_text(
     Some(u) if u.length() > 0 => " · " + u
     _ => match s_file { Some(f) if f.length() > 0 => " · " + f, _ => "" }
   }
-  let kind_str = "（" + vault_kind_words(s_kind) + extra_meta + "）"
-  let lead = if s_typed {
-    "请填入「" + s_name + "」" + kind_str + "并存入密钥库：" + reason
-  } else {
-    "申请将「" + s_name + "」存入密钥库" + kind_str + "：" + reason
-  }
+  let kind_str = vault_tr("station.vault.card.saveKind", [("kind", vault_kind_words(s_kind)), ("extra", extra_meta)])
+  let lead = vault_tr(
+    if s_typed { "station.vault.card.saveTyped" } else { "station.vault.card.saveAsk" },
+    [("name", s_name), ("kind", kind_str), ("reason", reason)],
+  )
   let parts : Array[String] = [lead]
-  match s_about { Some(ab) if ab.length() > 0 => parts.push("说明：" + ab), _ => () }
+  match s_about { Some(ab) if ab.length() > 0 => parts.push(vault_tr("station.vault.card.about", [("about", ab)])), _ => () }
   if !is_stillfail {
-    let hint = if s_typed { "请在 still.fail 客户端的「密钥」中填写并存入。" } else { "请在 still.fail 客户端的「密钥」中批准。" }
+    let hint = vault_tr(if s_typed { "station.vault.card.hintFill" } else { "station.vault.card.hintApprove" })
     parts.push(hint)
     return (station_common::join_strings(parts, "\n\n"), None)
   }
@@ -1421,8 +1416,8 @@ fn vault_build_save_card_and_text(
   ]
   jpush_nonempty(v_fs, "about", s_about)
   let opts = [
-    vault_card_opt("存入密钥库", "agent 之后每次使用仍需你批准", recommended=true),
-    vault_card_opt("拒绝", "不保存，通知 agent"),
+    vault_card_opt("saveYes", "saveYesDetail", recommended=true),
+    vault_card_opt("deny", "saveNoDetail"),
   ]
   (station_common::join_strings(parts, "\n\n"), Some(vault_make_card(opts, v_fs, Some(owner))))
 }
@@ -1441,23 +1436,27 @@ fn vault_build_describe_card_and_text(
   let was_obj = jobj_field(d_obj, "was")
   let was_name = station_common::json_str_field(was_obj, "name").unwrap_or("")
   let was_about = station_common::json_str_field(was_obj, "about").unwrap_or("")
-  let what = if name != was_name && about != was_about {
-    "名称与说明"
-  } else if name != was_name {
-    "名称"
-  } else {
-    "说明"
+  let what = vault_tr(
+    if name != was_name && about != was_about {
+      "station.vault.card.describeBoth"
+    } else if name != was_name {
+      "station.vault.card.describeName"
+    } else {
+      "station.vault.card.describeAbout"
+    },
+  )
+  let parts : Array[String] = [vault_tr("station.vault.card.describeTitle", [("name", was_name), ("what", what), ("reason", reason)])]
+  if name != was_name { parts.push(vault_tr("station.vault.card.nameTo", [("name", name)])) }
+  if about != was_about {
+    parts.push(if about.length() == 0 { vault_tr("station.vault.card.aboutCleared") } else { vault_tr("station.vault.card.aboutTo", [("about", about)]) })
   }
-  let parts : Array[String] = ["申请修改密钥「" + was_name + "」的" + what + "：" + reason]
-  if name != was_name { parts.push("名称改为：" + name) }
-  if about != was_about { parts.push(if about.length() == 0 { "清除说明" } else { "说明改为：" + about }) }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("确认修改", "按以上内容修改名称与说明", recommended=true),
-    vault_card_opt("保持不变", "不作修改，通知 agent"),
+    vault_card_opt("describeYes", "describeYesDetail", recommended=true),
+    vault_card_opt("describeNo", "describeNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
@@ -1486,14 +1485,14 @@ fn vault_build_remove_card_and_text(
   let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
   let mode = station_common::json_str_field(req_body, "mode").unwrap_or("env")
   let name = station_common::json_str_field(jobj_field(req_body, "remove"), "name").unwrap_or("")
-  let parts : Array[String] = ["申请删除密钥「" + name + "」：" + reason]
+  let parts : Array[String] = [vault_tr("station.vault.card.removeTitle", [("name", name), ("reason", reason)])]
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("删除", "从密钥库删除这条密钥", recommended=true),
-    vault_card_opt("保留", "不删除，通知 agent"),
+    vault_card_opt("removeYes", "removeYesDetail", recommended=true),
+    vault_card_opt("removeNo", "removeNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
@@ -1514,22 +1513,22 @@ fn vault_build_browse_card_and_text(
   let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
   let owner = station_common::json_str_field(req_body, "owner").unwrap_or("")
   let b_obj = jobj_field(req_body, "browse")
-  let parts : Array[String] = ["申请查看你在其它工作区的个人密钥列表：" + reason]
+  let parts : Array[String] = [vault_tr("station.vault.card.browseTitle", [("reason", reason)])]
   match station_common::json_str_field(b_obj, "workspace") {
-    Some(h) if h.length() > 0 => parts.push("目标工作区：" + h)
+    Some(h) if h.length() > 0 => parts.push(vault_tr("station.vault.card.browseWorkspace", [("workspace", h)]))
     _ => ()
   }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("允许查看", "仅向本对话提供名称与说明，不含密钥明文", recommended=true),
-    vault_card_opt("拒绝", "不提供，通知 agent"),
+    vault_card_opt("browseYes", "browseYesDetail", recommended=true),
+    vault_card_opt("deny", "browseNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
-    ("name", base_codec::json_str("其它工作区的个人密钥")),
+    ("name", base_codec::json_str(vault_tr("station.vault.card.browseName"))),
     ("reason", base_codec::json_str(reason)),
     ("mode", base_codec::json_str("browse")),
     ("hosts", base_codec::json_arr([])),

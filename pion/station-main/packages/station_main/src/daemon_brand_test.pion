@@ -1,0 +1,48 @@
+fn brand_test_cloud_state(origin : String) -> station_cloud::CloudState {
+  station_cloud::CloudState::{
+    provider: None,
+    origin: origin,
+    station: "st-brand",
+    workspace: "ws-brand",
+    workspace_name: "Brand WS",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "brand-box",
+    relay_url: "https://relay.example.com",
+    relay_urls: ["https://relay.example.com"],
+    stillfail_relays: Some(["https://relay.example.com"]),
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_obj([("keys", base_codec::json_arr([]))]),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  }
+}
+
+test "daemon_core: sync_station_cloud_brand tracks monoid origin on startup and reload" {
+  let i18n = station_ops::I18nState::new()
+  let p_monoid = sync_station_cloud_brand(i18n, Some(brand_test_cloud_state("https://app.monoid.build")))
+  let global_id_monoid = station_ops::station_product().id
+  let branded_en = station_ops::tr(station_ops::Lang::En, "station.vault.card.hintApprove")
+  let p_empty = sync_station_cloud_brand(i18n, Some(brand_test_cloud_state("")))
+  let p_none = sync_station_cloud_brand(i18n, None)
+  let restored_id = station_ops::station_product().id
+  assert_true(p_monoid.id == "monoid", "monoid origin sets i18n product")
+  assert_true(global_id_monoid == "monoid", "monoid origin updates process-wide product")
+  assert_true(branded_en.contains("monoid"), "free tr() applies monoid brand")
+  assert_true(!branded_en.contains("still.fail"), "free tr() replaces still.fail")
+  assert_true(p_empty.id == "stillfail", "empty origin resets brand")
+  assert_true(p_none.id == "stillfail", "None cloud state resets brand")
+  assert_true(restored_id == "stillfail", "process-wide brand restored")
+}

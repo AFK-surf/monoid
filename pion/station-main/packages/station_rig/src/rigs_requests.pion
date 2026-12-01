@@ -6,7 +6,13 @@
 
 import "form"
 import "station_common"
+import "station_ops"
 import "jscase"
+
+/// Why a grant ended, in the station's language (`station.rig.ended.*`; Node `rigs/requests.ts` `endedWhy`).
+pub fn rig_ended(why : String) -> String {
+  station_ops::tr(station_ops::station_lang(), "station.rig.ended." + why)
+}
 
 pub let rig_request_signed_max : Int = 524288 // 512 * 1024
 pub let rig_request_pending_secs : Int64 = 86400.to_int64()
@@ -132,7 +138,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
   match r.status {
     RequestStatus::Pending => {
       if now - r.at >= rig_request_pending_secs {
-        self.end_req(r, "一天内无人处理", false, true, None)
+        self.end_req(r, rig_ended("unattended"), false, true, None)
         return false
       }
       true
@@ -141,7 +147,7 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
       match r.signed {
         Some(s) => {
           if s.body.exp <= now {
-            self.end_req(r, "授权已到期", false, true, None)
+            self.end_req(r, rig_ended("expired"), false, true, None)
             return false
           }
         }
@@ -365,7 +371,7 @@ pub fn RigRequests::deliver(self : RigRequests, id : String) -> Unit {
           match now_r.status {
             RequestStatus::Granted => {
               if !now_r.delivered {
-                now_r.why = Some("这台 station 拒绝了这份授权：" + msg)
+                now_r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
                 now_r.signed = None
                 now_r.signed_json = None
                 now_r.chain = None
@@ -415,7 +421,7 @@ pub fn RigRequests::revoke(
   }
   match r.status {
     RequestStatus::Pending => {
-      r.why = Some("所有者已拒绝")
+      r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.ownerDenied"))
       self.settle(r, RequestStatus::Denied, true)
       return None
     }
@@ -434,7 +440,7 @@ pub fn RigRequests::revoke(
   if b.sub != sub || b.ws != r.ws || b.rig != r.rig || b.request != r.id {
     return Some("signed for something else than this grant")
   }
-  self.end_req(r, "所有者已收回", false, true, Some((s, signed_val, chain)))
+  self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain)))
   None
 }
 
@@ -476,7 +482,7 @@ pub fn RigRequests::release(
       }
     }
     if rig_ok && dev_ok && self.live(r) {
-      self.end_req(r, "agent 已交还", true, false, None)
+      self.end_req(r, rig_ended("released"), true, false, None)
       ended.push(r)
     }
     i = i + 1

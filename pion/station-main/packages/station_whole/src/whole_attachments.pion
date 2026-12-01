@@ -349,7 +349,7 @@ pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_co
         Some(other) => att_truncate_chars(base_codec::json_stringify(other), max_c)
       }
     }
-    let author = read_str("author", "消息", 100)
+    let author = read_str("author", station_ops::tr(station_ops::station_lang(), "station.quote.author"), 100)
     let text = read_str("text", "", 4000)
     let comment = read_str("comment", "", 4000)
     if text.trim().length() == 0 {

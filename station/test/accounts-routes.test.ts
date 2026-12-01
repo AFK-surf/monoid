@@ -18,7 +18,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
-import { DEFAULT_POLICY } from "../src/sessions/archive-policy.ts";
+import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
 import { approval, exe, fakeBrowser, fakeLogin, machine as fakeMachine, provider, script, temp, until, upon } from "./accounts-fakes.ts";
@@ -1545,7 +1545,9 @@ describe("the accounts routes", { concurrency: true }, () => {
     // Pages from before the policy list the checks one by one.
     assert.deepEqual(view.recent.map((r: any) => [r.title, r.label]), [["old", "已做完 · 推荐归档"], ["loose", "检查失败"], ["修登录页", "已落地 · 推荐归档"], ["修登录页", "等人看结果 · 不推荐"]]);
     const policy = view.policy;
-    assert.equal(policy.text, DEFAULT_POLICY.policy);
+    assert.equal(policy.text, defaultPolicy().policy);
+    assert.match(policy.text, /^agent 说做完了以后，看这个 chat 里用户要的东西现在怎么样了。/);
+    assert.deepEqual(policy.options.map((o: any) => o.name), ["已回答", "已落地", "不要了", "agent 还有活", "等人看结果", "等人回答", "等人去做", "看不出来"]);
     assert.equal(policy.edited, false);
     assert.equal(policy.change, null);
     assert.deepEqual([policy.checked, policy.failed], [3, 1]);
@@ -1555,14 +1557,14 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.deepEqual(landed.chats.map((c: any) => [c.title, c.recommended]), [["修登录页", true]]);
     assert.equal(policy.options.find((o: any) => o.id === "awaiting_review").count, 0);
     // Changed by a manager: kept by who, with what changed; a member is refused, and so is a policy that cannot be.
-    const options = DEFAULT_POLICY.options.filter((o) => o.id !== "uncertain");
+    const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
     assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options }, member), [403, { error: "只有 workspace 管理员能改归档策略" }]);
     assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options: options.map((o) => ({ ...o, archive: true })) }), [400, { error: "至少要有一个不推荐的选项" }]);
     const [status, overview] = await t.call("PUT", "/automatic-decisions/policy", { policy: "只看用户最初要的东西", options });
     assert.equal(status, 200);
     const after = overview.automaticDecisions.policy;
     assert.equal(after.text, "只看用户最初要的东西");
-    assert.equal(after.options.length, DEFAULT_POLICY.options.length - 1);
+    assert.equal(after.options.length, defaultPolicy().options.length - 1);
     assert.deepEqual(after.change.by, { kind: "person", email: "owner@example.com", name: null });
     assert.equal(after.change.summary, "改了策略，删了「看不出来」");
     await t.close();
@@ -1658,7 +1660,7 @@ test("an overview names only the visible chats once when it makes the archive po
     t.store.recordDecision("b1", decision);
     for (let i = 0; i < 30; i++) t.store.recordDecision("w", decision);
     t.store.recordDecision("b2", decision);
-    t.store.setArchivePolicy(DEFAULT_POLICY, { kind: "agent", session: "b2" }, "edit", "B");
+    t.store.setArchivePolicy(defaultPolicy(), { kind: "agent", session: "b2" }, "edit", "B");
 
     const named: string[] = [];
     let policies = 0;

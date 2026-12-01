@@ -10,6 +10,12 @@
 
 import "base_codec"
 import "station_common"
+import "station_ops"
+
+/// Why a phone grant ended, in the station's language (`station.adb.ended.*`; Node `adb/grants.ts` `endedWhy`).
+fn adb_ended(why : String) -> String {
+  station_ops::tr(station_ops::station_lang(), "station.adb.ended." + why)
+}
 
 // ── AdbActivity (`station/src/adb/activity.ts`) ──
 
@@ -246,7 +252,7 @@ fn PhoneGrants::is_live(self : PhoneGrants, r : PhoneRequest, now_ms : Int64, se
     None => 0.to_int64()
   }
   if exp <= now_secs || session_archived {
-    r.why = Some(if exp <= now_secs { "授权已到期" } else { "对话已归档" })
+    r.why = Some(adb_ended(if exp <= now_secs { "expired" } else { "archived" }))
     r.status = PhoneGrantStatus::Ended
     r.last_used_ms = None
     return false
@@ -258,7 +264,7 @@ fn PhoneGrants::is_live(self : PhoneGrants, r : PhoneRequest, now_ms : Int64, se
         None => (exp - phone_scope_lasts_secs(PhoneScope::Idle)) * 1000.to_int64()
       }
       if base_ms + PHONE_IDLE_FOR_MS <= now_ms {
-        r.why = Some("闲置超时")
+        r.why = Some(adb_ended("idle"))
         r.status = PhoneGrantStatus::Ended
         r.last_used_ms = None
         return false
@@ -380,7 +386,7 @@ pub fn PhoneGrants::revoke(self : PhoneGrants, email : String, id : String, work
   if r.status != PhoneGrantStatus::Granted && r.status != PhoneGrantStatus::Pending {
     return Some("the request is already ended")
   }
-  r.why = Some("已收回")
+  r.why = Some(adb_ended("revoked"))
   r.status = if r.status == PhoneGrantStatus::Pending { PhoneGrantStatus::Denied } else { PhoneGrantStatus::Ended }
   r.last_used_ms = None
   None
@@ -391,7 +397,7 @@ pub fn PhoneGrants::release(self : PhoneGrants, session : String, now_ms : Int64
   for i in 0..<self.requests.length() {
     let r = self.requests[i]
     if r.session == session && (r.status == PhoneGrantStatus::Pending || r.status == PhoneGrantStatus::Granted) && self.is_live(r, now_ms, false) {
-      r.why = Some("agent 已交还")
+      r.why = Some(adb_ended("released"))
       r.status = if r.status == PhoneGrantStatus::Pending { PhoneGrantStatus::Denied } else { PhoneGrantStatus::Ended }
       r.last_used_ms = None
       ended.push(r)
