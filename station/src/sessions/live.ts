@@ -485,7 +485,6 @@ const briefOfRead = (e: Json): TimelineEntry => e[BRIEF] ?? wholeOf(e);
 export class OwnReader {
   #dir: Promise<string> | null = null;
   #reader: MbReader | null = null;
-  #starting: Promise<MbReader> | null = null;
   /// What is asked and not answered yet, of which process.
   readonly #waiting = new Map<number, { reader: MbReader; resolve: (answer: Json) => void; reject: (error: Error) => void; at: number }>();
   #next = 0;
@@ -502,8 +501,7 @@ export class OwnReader {
     if (this.#closed) throw new Error("the live view is closed");
     const dir = await (this.#dir ??= this.#made());
     if (this.#closed) throw new Error("the live view is closed");
-    const reader = this.#reader ?? (await (this.#starting ??= this.#startAsync(dir)));
-    if (this.#closed) throw new Error("the live view is closed");
+    const reader = this.#reader ??= this.#start(readerBinary(), dir);
     const id = ++this.#next;
     const at = wall.now();
     const answered = new Promise<Json>((resolve, reject) => this.#waiting.set(id, { reader, resolve, reject, at }));
@@ -515,19 +513,6 @@ export class OwnReader {
     const dir = await mkdtemp(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "live-reader-"));
     await writeFile(join(dir, "stillfail.db"), "");
     return dir;
-  }
-
-  async #startAsync(dir: string): Promise<MbReader> {
-    try {
-      const sel = readerBinary();
-      if (this.#closed) throw new Error("the live view is closed");
-      if (this.#reader !== null) return this.#reader;
-      const reader = this.#start(sel, dir);
-      this.#reader = reader;
-      return reader;
-    } finally {
-      this.#starting = null;
-    }
   }
 
   #start(binary: string, dir: string): MbReader {
