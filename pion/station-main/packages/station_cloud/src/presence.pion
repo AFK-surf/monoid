@@ -188,10 +188,7 @@ pub fn plane_on_chain(store : CloudStore, ws : Option[String], seq : Int64) -> B
 
 fn plane_parted(store : CloudStore, ws : Option[String], out : Array[base_codec::Json]) -> Unit {
   let key = opt_ws_key(ws)
-  let hash = match store.plane_lock_hashes.get(key) {
-    Some(h) => h
-    None => ""
-  }
+  let hash = store.plane_lock_hashes.get(key).unwrap_or("")
   let chain = store.lock_after(-1.to_int64(), ws=ws)
   let head_h = if chain.length() == 0 { "" } else { hash_of_entry(chain[chain.length() - 1]) }
   let both = hash + ">" + head_h
@@ -626,10 +623,7 @@ pub fn apply_frame(
   if typ == "state" {
     let now_f = now_secs.to_double()
     let incoming_joined = parse_joined(base_codec::json_get(body, "workspaces"))
-    let body_ws = match base_codec::json_get(body, "workspace") {
-      Some(base_codec::Json::Str(w)) => Some(w)
-      _ => None
-    }
+    let body_ws = station_common::json_str_field(body, "workspace")
     let was_ws = match store.state {
       Some(s) => s.workspace
       None => ""
@@ -652,10 +646,7 @@ pub fn apply_frame(
             i = i + 1
           }
           if old_still_in {
-            took = match store.succeed(new_ws, demote_old_home=true) {
-              Ok(b) => b
-              Err(_) => false
-            }
+            took = store.succeed(new_ws, demote_old_home=true).unwrap_or(false)
           } else {
             let mut was_joined = false
             match store.state {
@@ -682,10 +673,7 @@ pub fn apply_frame(
               Some(_) => false
             }
             if kept_there || was_joined {
-              took = match store.succeed(new_ws, demote_old_home=false) {
-                Ok(b) => b
-                Err(_) => false
-              }
+              took = store.succeed(new_ws, demote_old_home=false).unwrap_or(false)
             }
           }
         }
@@ -1132,10 +1120,7 @@ pub fn apply_frame(
       Some(rev) => {
         match store.state {
           Some(st) => {
-            let named_ws = match base_codec::json_get(body, "workspace") {
-              Some(base_codec::Json::Str(w)) => Some(w)
-              _ => None
-            }
+            let named_ws = station_common::json_str_field(body, "workspace")
             let elsewhere = match named_ws {
               Some(w) => w != st.workspace
               None => false
@@ -1313,10 +1298,7 @@ pub fn PresenceClient::prepare_connect(
   }
   let prov = self.store.provider()
   let spec = spec_of(prov)
-  let headers = match connect_ws_headers(spec, st.origin, st.station, version, now_secs, self.key) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
+  let headers = connect_ws_headers(spec, st.origin, st.station, version, now_secs, self.key)?
   let url = http_to_ws_origin(st.origin) + spec.connect_path
   self.phase = PresencePhase::Connecting
   self.backoff.on_connect_start(now_ms)

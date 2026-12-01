@@ -1,5 +1,6 @@
 // Control plane `CloudSaid` frame parsing (`station/src/cloud/plane.ts`).
 
+import "station_common"
 import "base_codec"
 
 pub enum CloudSaid {
@@ -14,10 +15,7 @@ pub fn parse_cloud_said(frame : base_codec::Json) -> Option[CloudSaid] {
       if t == "release" {
         Some(CloudSaid::Release)
       } else if t == "models" {
-        let etag = match base_codec::json_get(frame, "etag") {
-          Some(base_codec::Json::Str(e)) => Some(e)
-          _ => None
-        }
+        let etag = station_common::json_str_field(frame, "etag")
         Some(CloudSaid::Models(etag))
       } else {
         None

@@ -135,10 +135,7 @@ fn record_settings_floor(k : KeptState, ws : String, person : String, seq : Int6
 }
 
 fn get_settings_floor(k : KeptState, ws : String, person : String) -> Int64 {
-  match om2_get(k.settings_floors, ws, person) {
-    Some(v) => v
-    None => 0L
-  }
+  om2_get(k.settings_floors, ws, person).unwrap_or(0L)
 }
 
 fn set_settings_floor_exact(k : KeptState, ws : String, person : String, seq : Int64) -> Unit {
@@ -160,10 +157,7 @@ fn record_device_settings_floor(k : KeptState, ws : String, person : String, dev
 }
 
 fn get_device_settings_floor(k : KeptState, ws : String, person : String, dev_id : String) -> Int64 {
-  match om3_get(k.device_settings_floors, ws, person, dev_id) {
-    Some(v) => v
-    None => 0L
-  }
+  om3_get(k.device_settings_floors, ws, person, dev_id).unwrap_or(0L)
 }
 
 fn set_device_settings_floor_exact(
@@ -485,10 +479,7 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
           form::Json::Obj(gs) => {
             for i in 0..<gs.length() {
               let outer_req = gs[i].0
-              let live = match parse_grant_entry("scopedGrants." + outer_ws + "." + outer_req, gs[i].1) {
-                Ok(g) => g
-                Err(e) => return Err(e)
-              }
+              let live = parse_grant_entry("scopedGrants." + outer_ws + "." + outer_req, gs[i].1)?
               if live.signed.body.ws != outer_ws || live.signed.body.request != outer_req {
                 return Err("corrupt rig grants field `scopedGrants." + outer_ws + "." + outer_req + "`: key mismatch")
               }
@@ -507,10 +498,7 @@ fn parse_kept_strict(text : String, lc : lock::Crypto) -> Result[KeptState, Stri
     Some(form::Json::Obj(gs)) => {
       for i in 0..<gs.length() {
         let outer_key = gs[i].0
-        let live = match parse_grant_entry("grants." + outer_key, gs[i].1) {
-          Ok(g) => g
-          Err(e) => return Err(e)
-        }
+        let live = parse_grant_entry("grants." + outer_key, gs[i].1)?
         if !has_scoped_grants {
           let compat = live.signed.body.ws + "\u{0000}" + live.signed.body.request
           if outer_key == live.signed.body.request || outer_key == compat {

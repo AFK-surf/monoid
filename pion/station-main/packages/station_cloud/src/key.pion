@@ -171,14 +171,8 @@ pub fn load_key(data : String, fs : KeyFs, sep : String = "/") -> Result[Station
   match (fs.read_bytes)(path) {
     Ok(Some(existing)) => StationKey::from_seed(existing)
     Ok(None) => {
-      let seed = match (fs.random_bytes)(32) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
-      let key = match StationKey::from_seed(seed) {
-        Ok(k) => k
-        Err(e) => return Err(e)
-      }
+      let seed = (fs.random_bytes)(32)?
+      let key = StationKey::from_seed(seed)?
       match (fs.write_private)(path, seed) {
         Ok(_) => Ok(key)
         Err(e) => Err(e)

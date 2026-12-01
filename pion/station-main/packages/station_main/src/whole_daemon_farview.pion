@@ -54,10 +54,7 @@ fn farview_resolve_config(ctx : DaemonCtx) -> Option[station_browser::FarviewCon
     None => ()
   }
   let target = farview_host_target()
-  let rel = match station_browser::farview_release_for(target) {
-    Some(r) => r
-    None => return None
-  }
+  let rel = station_browser::farview_release_for(target)?
   let cache = farview_native_cache(ctx.sep)
   let dir = station_browser::farview_cache_dir(ctx.sep, cache, target, rel)
   Some(station_browser::FarviewConfig::{

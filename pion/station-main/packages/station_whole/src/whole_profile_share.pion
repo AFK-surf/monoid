@@ -131,10 +131,7 @@ pub fn compute_allow_among(
     shown.set(among[i], true)
   }
   let yes : Map[String, Bool] = Map::new()
-  let yes_src = match allow {
-    Some(a) => a
-    None => among
-  }
+  let yes_src = allow.unwrap_or(among)
   for i in 0..<yes_src.length() {
     yes.set(yes_src[i], true)
   }

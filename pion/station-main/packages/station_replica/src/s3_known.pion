@@ -92,10 +92,7 @@ pub struct S3ListPage {
 pub fn parse_s3_list_page(xml : String) -> Result[S3ListPage, String] {
   if !xml_has_element(xml, "ListBucketResult") {
     if xml_has_element(xml, "Error") {
-      let code = match extract_xml_tag(xml, "Code") {
-        Some(c) => c
-        None => ""
-      }
+      let code = extract_xml_tag(xml, "Code").unwrap_or("")
       return Err("S3 ListObjectsV2 error " + code)
     }
     return Err("S3 ListObjectsV2 answered no ListBucketResult")
@@ -167,10 +164,7 @@ pub fn S3KnownListing::add_key(self : S3KnownListing, full_key : String) -> Unit
 
 /// Take one page's body: its keys, and the token to ask next with (`None`: whole, or stopped at a cap).
 pub fn S3KnownListing::take_page(self : S3KnownListing, xml : String) -> Result[Option[String], String] {
-  let page = match parse_s3_list_page(xml) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let page = parse_s3_list_page(xml)?
   self.pages = self.pages + 1
   for i in 0..<page.keys.length() {
     self.add_key(page.keys[i])
