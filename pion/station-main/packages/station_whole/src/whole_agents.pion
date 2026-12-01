@@ -184,6 +184,7 @@ pub struct WholeAgents {
   pub mcp : station_tools::McpServer
   pub mcp_asks : station_tools::ManagedMcpAsks
   pub jobs : station_jobs::JobManager
+  pub managed_profiles : ManagedProfiles
   pub mut bound_to_workspace : Bool
   pub mut dynamic_tools_fn : () -> Array[station_tools::ToolDecl]
   pub mut managed_mcp_config_raw_fn : () -> base_codec::Json
@@ -276,6 +277,7 @@ pub fn WholeAgents::new_with_deps(
     mcp: station_tools::McpServer::new(),
     mcp_asks: mcp_asks,
     jobs: jobs,
+    managed_profiles: ManagedProfiles::new(config.data_dir, sep=if config.data_dir.contains("\\") { "\\" } else { "/" }),
     bound_to_workspace: true,
     dynamic_tools_fn: fn() -> Array[station_tools::ToolDecl] { [] },
     managed_mcp_config_raw_fn: fn() -> base_codec::Json { base_codec::json_obj([]) },
@@ -773,6 +775,7 @@ pub fn parse_profiles_from_config(
       withheld: withheld,
       max_concurrent_sessions: max_conc,
       direct_quota: station_common::json_bool_field(p, "directQuota").unwrap_or(false),
+      managed: station_common::json_bool_field(p, "managed").unwrap_or(false),
     })
   }
   out
@@ -856,7 +859,7 @@ pub fn pick_profile_id_from_config(
 }
 
 pub fn WholeAgents::read_live_config_raw(self : WholeAgents) -> base_codec::Json {
-  match self.config_file {
+  let raw = match self.config_file {
     Some(cf) => cf.raw()
     None => {
       let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
@@ -870,6 +873,7 @@ pub fn WholeAgents::read_live_config_raw(self : WholeAgents) -> base_codec::Json
       }
     }
   }
+  self.managed_profiles.merge_into_config(raw)
 }
 
 pub fn WholeAgents::resolve_profile_for_create(
@@ -1392,6 +1396,7 @@ pub fn WholeAgents::build_driver_launch_spec(
   model : Option[String] = None,
   effort : Option[String] = None,
   external_token : Option[String] = None,
+  git_identity : Option[station_drivers::SessionGitIdentity] = None,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let mut sdk : Option[String] = None
@@ -1476,6 +1481,7 @@ pub fn WholeAgents::build_driver_launch_spec(
     resume=resume,
     model=model,
     effort=effort,
+    git_identity=git_identity,
   )
   build_os_driver_launch(runtime, opts)
 }
@@ -4404,7 +4410,7 @@ pub fn WholeAgents::build_domain_handlers(
       for i in 0..<list.length() {
         out.push(list[i].to_json())
       }
-      return mcp_json_reply(base_codec::json_obj([("jobs", base_codec::json_arr(out))]))
+      return if out.length() == 0 { station_tools::text_reply("No jobs.") } else { mcp_json_reply(base_codec::json_arr(out)) }
     }
     if tool == "job_stop" || tool == "job_log" {
       let id = match station_common::json_str_field(args, "id") {

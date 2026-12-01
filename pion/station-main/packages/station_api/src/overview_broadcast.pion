@@ -1,0 +1,198 @@
+// Coalesced per-round overview broadcast emission for `EventsHub::flush_overviews`.
+//
+// Devices in the same round whose serialized `overview-patch` (or full `overview`) payload is
+// byte-identical share one monotonic `EventLog` sequence id and are delivered consecutively,
+// while devices with distinct payloads each allocate their own `next_seq()`.
+
+import "base_codec"
+
+struct PreparedOverview {
+  value : base_codec::Json
+  prev_memo : Option[OverviewKeyMemo]
+  next_memo : OverviewKeyMemo
+  changed_keys : Option[Array[String]]
+  ok : String
+  vk : String
+  device : String
+  missed_ids : Array[Int]
+}
+
+struct OverviewDelivery {
+  ok : String
+  clients : Array[SseClient]
+}
+
+fn push_grouped_delivery(
+  keys : Array[String],
+  groups : Map[String, Array[OverviewDelivery]],
+  payload : String,
+  delivery : OverviewDelivery,
+) -> Unit {
+  match groups.get(payload) {
+    Some(arr) => arr.push(delivery)
+    None => {
+      keys.push(payload)
+      groups.set(payload, [delivery])
+    }
+  }
+}
+
+fn EventsHub::emit_overview_batch(
+  self : EventsHub,
+  items : Array[PreparedOverview],
+  round_now : Int64,
+) -> (Int, Int, Int) {
+  if !self.in_use() || self.handed || items.length() == 0 {
+    return (0, 0, 0)
+  }
+  let patch_keys : Array[String] = []
+  let patch_groups : Map[String, Array[OverviewDelivery]] = Map::new()
+  let full_keys : Array[String] = []
+  let full_groups : Map[String, Array[OverviewDelivery]] = Map::new()
+  let empty_devices : Array[String] = []
+  let mut pushed = 0
+  let mut patched = 0
+  let mut bytes = 0
+  let mut idx = 0
+  while idx < items.length() {
+    let item = items[idx]
+    let memo_unchanged = match (self.overview_memo.get(item.ok), item.prev_memo) {
+      (Some(cur), Some(pm)) => memos_equal(cur, pm)
+      (None, None) => true
+      _ => false
+    }
+    self.set_overview_memo(item.ok, item.next_memo)
+    self.delete_overview_told(item.ok)
+    let to = EventTarget::{ ..EventTarget::everyone(), viewer: Some(item.vk), device: Some(item.device) }
+    let can_patch = memo_unchanged && !(item.prev_memo is None) && !(item.changed_keys is None)
+    let patch_clients : Array[SseClient] = []
+    let full_clients : Array[SseClient] = []
+    let mut i = 0
+    while i < self.clients.length() {
+      let c = self.clients[i]
+      if !c.closed && overview_key(c.viewer, c.lang) == item.ok && is_event_for(to, c.viewer, c.lang, self.seen_store, self.in_vault) {
+        let mut is_missed = false
+        let mut mi = 0
+        while mi < item.missed_ids.length() {
+          if item.missed_ids[mi] == c.id {
+            is_missed = true
+            break
+          }
+          mi = mi + 1
+        }
+        if can_patch && c.overview_patch && !is_missed {
+          patch_clients.push(c)
+        } else {
+          full_clients.push(c)
+        }
+      }
+      i = i + 1
+    }
+    pushed = pushed + 1
+    let mut device_patched = false
+    if patch_clients.length() > 0 {
+      match (item.prev_memo, item.changed_keys) {
+        (Some(pm), Some(ck)) => {
+          match serialize_overview_patch(item.value, pm, item.next_memo, ck) {
+            Some(patch_json) => {
+              push_grouped_delivery(
+                patch_keys,
+                patch_groups,
+                patch_json,
+                OverviewDelivery::{ ok: item.ok, clients: patch_clients },
+              )
+              bytes = bytes + patch_json.to_bytes().length()
+              device_patched = true
+            }
+            None => {
+              let mut pi = 0
+              while pi < patch_clients.length() {
+                full_clients.push(patch_clients[pi])
+                pi = pi + 1
+              }
+            }
+          }
+        }
+        _ => {
+          let mut pi = 0
+          while pi < patch_clients.length() {
+            full_clients.push(patch_clients[pi])
+            pi = pi + 1
+          }
+        }
+      }
+    }
+    if device_patched {
+      patched = patched + 1
+    }
+    if full_clients.length() > 0 {
+      let raw_json = serialize_raw_overview(item.value, Some(item.next_memo))
+      push_grouped_delivery(
+        full_keys,
+        full_groups,
+        raw_json,
+        OverviewDelivery::{ ok: item.ok, clients: full_clients },
+      )
+      bytes = bytes + raw_json.to_bytes().length()
+    }
+    if !device_patched && full_clients.length() == 0 {
+      empty_devices.push(item.ok)
+    }
+    idx = idx + 1
+  }
+  let mut pki = 0
+  while pki < patch_keys.length() {
+    let patch_json = patch_keys[pki]
+    match patch_groups.get(patch_json) {
+      Some(group) => {
+        let n = self.log.next_seq()
+        let patch_sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview-patch\ndata: " + patch_json + "\n\n"
+        let mut gi = 0
+        while gi < group.length() {
+          let d = group[gi]
+          self.set_overview_told_seq(d.ok, n)
+          self.clear_overview_counts_later(Some(d.ok))
+          let mut ci = 0
+          while ci < d.clients.length() {
+            d.clients[ci].push_raw(patch_sse)
+            ci = ci + 1
+          }
+          gi = gi + 1
+        }
+      }
+      None => ()
+    }
+    pki = pki + 1
+  }
+  let mut fki = 0
+  while fki < full_keys.length() {
+    let raw_json = full_keys[fki]
+    match full_groups.get(raw_json) {
+      Some(group) => {
+        let n = self.log.next_seq()
+        let full_sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + raw_json + "\n\n"
+        let mut gi = 0
+        while gi < group.length() {
+          let d = group[gi]
+          self.set_overview_told_seq(d.ok, n)
+          self.overview_full_sent_at.set(d.ok, round_now)
+          self.clear_overview_counts_later(Some(d.ok))
+          let mut ci = 0
+          while ci < d.clients.length() {
+            d.clients[ci].push_raw(full_sse)
+            ci = ci + 1
+          }
+          gi = gi + 1
+        }
+      }
+      None => ()
+    }
+    fki = fki + 1
+  }
+  let mut ei = 0
+  while ei < empty_devices.length() {
+    self.set_overview_told_seq(empty_devices[ei], self.log.next_seq())
+    ei = ei + 1
+  }
+  (pushed, patched, bytes)
+}

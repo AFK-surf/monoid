@@ -32,15 +32,9 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     match peer_id {
       station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
         let req_len = match norm_query.get("length") {
-          Some(s) => match base_codec::parse_int64_str(s) {
-            Some(n) => n
-            None => 65536L
-          }
+          Some(s) => base_codec::parse_int64_str(s).unwrap_or(65536L)
           None => match norm_query.get("len") {
-            Some(s) => match base_codec::parse_int64_str(s) {
-              Some(n) => n
-              None => 65536L
-            }
+            Some(s) => base_codec::parse_int64_str(s).unwrap_or(65536L)
             None => 65536L
           }
         }
@@ -66,10 +60,7 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             }
           }
           let start_off = match norm_query.get("offset") {
-            Some(s) => match base_codec::parse_int64_str(s) {
-              Some(n) => n
-              None => 0L
-            }
+            Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L)
             None => 0L
           }
           let ws_drive = st.core.api.drive_for_workspace(v.workspace)
@@ -552,6 +543,21 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
               self.send_admin_resp_and_finish(ctx, astream.sid, resp)
               return
             }
+          }
+        }
+        if accounts_async_route.is_some() {
+          let mp = st.core.agents.managed_profiles
+          match station_whole::managed_profiles_check_mutation(mp.opt_in_enabled(), fn(pid : String) -> Bool { mp.is_managed_id(pid) }, head.method, norm_path) {
+            Some(station_http::HandlerAction::Respond(resp)) => {
+              match idem_claim {
+                Some((sk, ik)) => st.core.api.admin.complete_async_idempotency(sk, ik, v, head.method, norm_path, resp, now_w)
+                None => ()
+              }
+              astream.mode = AdminStreamMode::Done
+              self.send_admin_resp_and_finish(ctx, astream.sid, resp)
+              return
+            }
+            _ => ()
           }
         }
         let intercepted = if accounts_async_route.is_some() {

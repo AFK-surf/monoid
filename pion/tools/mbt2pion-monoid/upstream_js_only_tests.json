@@ -1,0 +1,45 @@
+{
+  "description": "Explicitly audited MoonBit JS-only (`targets: [\"js\"]`) upstream tests in `apps/mbui/src` that use `extern \"js\"` browser hooks (tracked for Wave 5 Wasm32/browser host cutover; `core_js_test.mbt` also has a native parity test in `pion/app/packages/core/src/no_engine_native_test.pion`).",
+  "tests": [
+    {
+      "source_file": "apps/mbui/src/core/core_js_test.mbt",
+      "name": "no engine given by the page: start says so",
+      "pion_parity": "pion/app/packages/core/src/no_engine_native_test.pion"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "UI fault reporting uses fixed categories even for unknown text",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "a UI fault on a host without its own reporter reaches the core once",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "a Field conflict reports its kind without editor paths or filenames",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "a core failing on a host without its own reporter reaches the core started after it",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "with hello == 1 and reporting == 1, mirrors ui_fault, core_failed, severe hang, crash_pending, and bar_switch to core",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "with hello == 1 and reporting == 0, all core telemetry mirroring stays silent",
+      "pion_parity": "wave5-browser-host"
+    },
+    {
+      "source_file": "apps/mbui/src/stillfail/reports_js_wbtest.mbt",
+      "name": "with __mbreports installed, reports_start routes bar_switch and faults to the web host",
+      "pion_parity": "wave5-browser-host"
+    }
+  ]
+}

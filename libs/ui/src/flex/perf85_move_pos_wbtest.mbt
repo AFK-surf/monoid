@@ -1,0 +1,18 @@
+///|
+test "perf85: move_pos_at is bit-identical to move_path.0 across boundary and mid-flight samples" {
+  let cases = [
+    (120.0, 0.0, 300.0),
+    (-240.0, 1.5, 450.0),
+    (64.0, -0.8, 200.0),
+    (0.0, 0.4, 250.0),
+    (50.0, 0.0, 0.0),
+    (50.0, 0.2, -10.0),
+  ]
+  let times = [-5.0, 0.0, 0.5, 16.6666666667, 50.0, 150.0, 299.9, 300.0, 500.0]
+  for c in cases {
+    let (d, v, dur) = c
+    for t in times {
+      assert_eq(move_pos_at(d, v, t, dur), move_path(d, v, t, dur).0)
+    }
+  }
+}

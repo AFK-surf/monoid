@@ -346,16 +346,14 @@ pub fn codex_host_args(profile : Profile) -> Array[String] {
   args
 }
 
-/// Per-session `thread/start` (or `thread/resume`) JSON params aligned 1:1 with `codex.ts:1205-1264`:
+/// Per-session `thread/start` and `thread/resume` JSON params.
 /// - `approvalPolicy`, `sandbox`, `developerInstructions`, `model` at top level (not inside `config`).
-/// - `config` carries `mcp_servers.stillfail.*`, `hooks` (`PostToolUse` + `PostCompact` using `hook_node()`),
-///   `bypass_hook_trust: true`, `skills.config`, `model_reasoning_effort`, `model_auto_compact_token_limit`.
-/// - `textOnly` disables all tool/feature flags, sets `sandbox: "read-only"`, `ephemeral: true`,
-///   `environments: []`, and disables every configured MCP server (`{ enabled: false }`).
+/// - `config` carries MCP, hook, skill, reasoning effort, and context settings.
+/// For text-only sessions, the apps flag removes the synthetic `codex_apps` server.
 pub fn codex_thread_start_params_json(
   opts : OpenOptions,
   host_skills_off : Array[String],
-  existing_mcp_servers : Array[String],
+  existing_mcp_servers : Array[(String, Option[String])],
 ) -> String {
   let config_entries : Array[(String, base_codec::Json)] = []
   if opts.text_only {
@@ -372,7 +370,10 @@ pub fn codex_thread_start_params_json(
     config_entries.push(("web_search", base_codec::json_str("disabled")))
     let disabled_mcps : Array[(String, base_codec::Json)] = []
     for i in 0..<existing_mcp_servers.length() {
-      disabled_mcps.push((existing_mcp_servers[i], base_codec::json_obj([("enabled", base_codec::json_bool(false))])))
+      let (name, runtime_status) = existing_mcp_servers[i]
+      if name != "codex_apps" || runtime_status is Some(_) {
+        disabled_mcps.push((name, base_codec::json_obj([("enabled", base_codec::json_bool(false))])))
+      }
     }
     config_entries.push(("mcp_servers", base_codec::json_obj(disabled_mcps)))
   } else {
@@ -656,7 +657,7 @@ pub fn build_agy_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] 
     env: env,
     cwd: opts.cwd,
     bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
@@ -1379,7 +1380,7 @@ pub fn build_devin_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String
     env: env,
     cwd: opts.cwd,
     bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
@@ -1477,7 +1478,7 @@ pub fn build_grok_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String]
     env: env,
     cwd: opts.cwd,
     bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,
@@ -1644,7 +1645,7 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     env: env,
     cwd: opts.cwd,
     bridge_script: None,
-    mcp_config_json: Some(acp_mcp_servers_json(opts.mcp_url, opts.mcp_token)),
+    mcp_config_json: Some(if opts.probe || opts.text_only || opts.mcp_url == "" { "[]" } else { acp_mcp_servers_json(opts.mcp_url, opts.mcp_token) }),
     settings_json: None,
     setup_json: None,
     patch_yaml: None,

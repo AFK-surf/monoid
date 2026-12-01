@@ -356,10 +356,7 @@ pub fn personal_vault_lock(
   let members : form::OrderedMap[lock::Member] = form::OrderedMap::new()
   let ensure_member = fn(sub : String) -> Unit {
     if !members.contains(sub) {
-      let email = match sources.member_emails.get(sub) {
-        Some(e) => e
-        None => ""
-      }
+      let email = sources.member_emails.get(sub).unwrap_or("")
       let role = normalize_role(sources.member_roles.get(sub))
       members.set(sub, lock::Member::{ sub: sub, email: email, role: role })
     }

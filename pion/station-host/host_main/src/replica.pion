@@ -1,0 +1,58 @@
+import "json"
+import "proc"
+import "host_http"
+import "host_runtime"
+
+fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64) -> Result[Unit,String] {
+  let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
+  if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
+  let buf = StringBuilder()
+  let end = clock_monotonic_us() + 5000000L
+  while true {
+    let left = end - clock_monotonic_us()
+    if left <= 0L { return Err("replica exporter did not answer") }
+    match proc::child_read_stdout_timeout(w,worker,8192,((left+999L)/1000L).to_int())? {
+      Data(bytes) => {
+        buf.write_string(bytes.to_string())
+        let text = buf.to_string()
+        if text.length() > 65536 { return Err("oversized replica exporter reply") }
+        if text.contains("\n") {
+          let m = json::parse(text.trim())?
+          if json::as_int(field_value(m,"id")) != Some(id) || json::obj_get(m,"answer").is_none() { return Err("replica exporter refused " + string_field(message,"type") + ": " + string_field(m,"failed") + string_field(m,"error")) }
+          return Ok(())
+        }
+      }
+      _ => return Err("replica exporter did not answer")
+    }
+  }
+  Err("replica exporter disconnected")
+}
+
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, pid : AtomicInt) -> Result[Unit,String] {
+  if !fs_exists(w,reader) {
+    return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
+  }
+  let state = state_file(w,data + "/mesh/cloud.json")?
+  let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
+  let worker = proc::child_spawn(w,argv,proc::spawn_options())?
+  pid.store(proc::child_pid(worker))
+  // The mesh actor will supply admitted memberships. A cloud.json entry alone
+  // cannot authorize exporting a workspace (removed stations and rigs have one).
+  let places = obj([json::field("home",json::JsonValue::JNull),json::field("workspaces",json::JsonValue::JArr([]))])
+  let init = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("places")),json::field("places",places)]),1L)
+  let result = match init {
+    Ok(_) => supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
+    Err(e) => Err(e)
+  }
+  io_eprintln(w,"stopping replica exporter")
+  host_runtime::cancel(token)
+  let closed = exporter_ask(w,worker,obj([json::field("type",json::JsonValue::JStr("close"))]),2L)
+  proc::child_close_stdin(w,worker)
+  if closed.is_err() { let _ = proc::child_kill_tree(w,worker) }
+  pid.store(0)
+  let exit = proc::child_wait(w,worker)
+  proc::child_close(w,worker)
+  result?
+  closed?
+  match exit? { Exited(0) => Ok(()); _ => Err("replica exporter exited with an error") }
+}

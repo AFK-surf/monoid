@@ -991,6 +991,8 @@ export interface Profile {
 	 * only), as its home's managers set it (`profile.put` `input.workspaces`); to a member of a joined one, that one.
 	 */
 	workspaces?: string[];
+	/** Workspaces (home or joined) where this profile is disabled on this station (`profile.put` `input.withheld`). */
+	withheld?: string[];
 	/**
 	 * The chats of the viewer's workspace may run on it (absent: a station of before it, which says so in `workspaces`
 	 * of joined ones only): a copy of another station's serves only the workspaces that station shares it in.
@@ -1621,6 +1623,8 @@ export interface Overview {
 	 * than it: checkboxes stay read-only with an update note.
 	 */
 	profileDisabledModels?: boolean;
+	/** An owned profile can be disabled per workspace (`profile.put` `withheld`), including the station's home workspace. Absent from a station older than it. */
+	profileWithheld?: boolean;
 	/** The station's and its runtimes' versions, and whether newer ones are out (none from a station older than them). */
 	updates?: SoftwareVersion[];
 	/** Its agents' processes, in a line. */
@@ -2653,8 +2657,12 @@ export interface PasswordAsk {
 export interface SignInAsk {
 	/** Its id (`signin.fill`, `signin.self`, `signin.deny`). */
 	id: string;
-	/** The site, its host (github.com): the logins of the password manager asked for are this site's. */
+	/** The site's host (github.com), as on `main`, used by 1Password and system autofill. */
 	site: string;
+	/** The tab's exact secure origin (`https://github.com`, `https://www.example.com:8443`) for Bitwarden sign-in, absent on non-loopback HTTP or older cards. */
+	origin?: string;
+	/** Whether the chat's browser is Farview (absent on older cards is also treated as not offering Bitwarden). */
+	farview?: boolean;
 	reason: string;
 	/** The chat's tab it is signed in on, as a screen of the chat's station (browser:<id>), for the person to open. */
 	screen: string;

@@ -235,19 +235,13 @@ pub fn mem_rec_to_json(r : MemRec) -> base_codec::Json {
 /// and rejecting any non-string or non-hex64 entry in `prev`).
 pub fn mem_rec_from_json(raw : base_codec::Json) -> Option[MemRec] {
   match raw { base_codec::Json::Obj(_) => (), _ => return None }
-  let hash = match station_common::json_str_field(raw, "hash") {
-    Some(v) => v
-    None => return None
-  }
+  let hash = station_common::json_str_field(raw, "hash")?
   if hash.length() > 0 && !station_jobs::is_hex64(hash) { return None }
   let at = match station_common::json_strict_int64_field(raw, "at") {
     Some(v) => if v >= 0L && v <= MEMORY_MAX_SAFE_INT { v } else { return None }
     None => return None
   }
-  let by = match station_common::json_str_field(raw, "by") {
-    Some(v) => v
-    None => return None
-  }
+  let by = station_common::json_str_field(raw, "by")?
   if !station_jobs::is_hex64(by) { return None }
   let prev : Array[String] = []
   match base_codec::json_get(raw, "prev") {
@@ -326,6 +320,8 @@ pub struct MemKeptState {
   pub files : Map[String, MemRec]
   pub owned_blobs : Map[String, Bool]
   pub fresh : Bool
+  /// Where the files were last looked at (`whole_memory_place.pion`); None in a `ws.json` from before it was kept.
+  pub mut dir : Option[String]
 }
 
 fn mem_blob_exists_on_disk(cfg : MemFsConfig, ops : MemFsOps, hash : String) -> Bool {
@@ -388,14 +384,9 @@ fn mem_backup_corrupt_copy(
   let _ = (ops.write_file_atomic)(bak, bytes, 384)
 }
 
-/// Fail-closed loader for `<data>/share/memory/<ws>.json`:
-/// - Only `ENOENT` (`-2`) produces `fresh = true` empty state.
-/// - Transient I/O errors (`EACCES`, `EIO`, `EMFILE`) return `Err` without overwriting disk.
-/// - Whole-file corrupt JSON or invalid root/clock/files-map copies `<ws>.json` to
-///   `<ws>.json.corrupt-<now_ms>`, leaves `<ws>.json` in place, and returns `Err` so subsequent
-///   loads remain fail-closed and never silently wipe state as `fresh = true`.
-/// - Single invalid record inside `files` copies a backup once, drops only that invalid entry,
-///   and preserves all remaining valid records (aligned with `station/src/share/memory.ts:221-224`).
+/// Fail-closed loader for `<data>/share/memory/<ws>.json`: only `ENOENT` is `fresh`; an I/O error or a corrupt file
+/// (copied to `<ws>.json.corrupt-<now_ms>`, left in place) is `Err`; an invalid record alone is dropped (memory.ts
+/// `#state`).
 pub fn mem_load_kept_with(
   cfg : MemFsConfig,
   ops : MemFsOps,
@@ -405,7 +396,7 @@ pub fn mem_load_kept_with(
   let path = mem_state_path_cfg(cfg, ws)
   match (ops.read_file)(path) {
     Err(-2) => {
-      return Ok(MemKeptState::{ clock: 0L, files: Map::new(), owned_blobs: Map::new(), fresh: true })
+      return Ok(MemKeptState::{ clock: 0L, files: Map::new(), owned_blobs: Map::new(), fresh: true, dir: None })
     }
     Err(code) => {
       return Err("failed to read memory state for " + ws + " (err=" + code.to_string() + ")")
@@ -490,7 +481,8 @@ pub fn mem_load_kept_with(
           }
         }
       }
-      Ok(MemKeptState::{ clock: clock, files: files, owned_blobs: owned_blobs, fresh: false })
+      let dir = station_common::json_str_field(parsed, "dir")
+      Ok(MemKeptState::{ clock: clock, files: files, owned_blobs: owned_blobs, fresh: false, dir: dir })
     }
   }
 }
@@ -559,6 +551,7 @@ pub fn mem_save_kept_with(
       ("clock", base_codec::json_int64(safe_clock)),
       ("files", base_codec::json_obj(entries)),
       ("owned_blobs", base_codec::json_arr(owned_arr)),
+      ("dir", base_codec::json_str(mem_dir_of(ps_ws_rel_prefix_checked(ws, cfg.home_workspace)?))),
     ]),
   )
   if !(ops.write_file_atomic)(mem_state_path_cfg(cfg, ws), body.to_bytes(), 384) {
@@ -646,6 +639,11 @@ fn mem_after_prev(rec : MemRec) -> Array[String] {
     }
   }
   out
+}
+
+/// Whether `a` came after `b` itself (memory.ts `descends`).
+fn mem_descends(a : MemRec, b : MemRec) -> Bool {
+  station_replica::mem_rec_descends(mem_to_decide_rec(a), mem_to_decide_rec(b))
 }
 
 fn mem_to_decide_rec(r : MemRec) -> station_replica::MemDecideRec {
@@ -883,13 +881,9 @@ enum MemWriteOutcome {
   Failed(String)
 }
 
-/// Unified guarded write/delete primitive (1:1 with `station/src/share/memory.ts:390-445` `#write`,
-/// fixing P0-1 & P1-8):
-/// - Refuses to overwrite or delete any path in `held`.
-/// - Preserves symlinked skill directories (updates metadata record without touching disk).
-/// - Refuses to overwrite or delete symlinks or `0600` private non-`MEMORY.md` files (including sidecars).
-/// - Re-reads and hashes current disk file before mutating; if modified since last scan, returns
-///   `DirtySkip` (preserving TS empty `MEMORY.md` exception) so concurrent agent edits are never clobbered.
+/// Guarded write/delete (memory.ts `#write`): never a held path, a symlink or a private non-`MEMORY.md` file (a
+/// symlinked skill keeps only its record); `DirtySkip` when the file changed since the last scan, so an edit not yet
+/// looked at is never clobbered.
 fn mem_write_if_unchanged(
   cfg : MemFsConfig,
   ops : MemFsOps,
@@ -1100,7 +1094,7 @@ fn mem_mend_with(
             if !fp.starts_with(prefix) { continue }
             match kept.files.get(fp) {
               Some(r) if r.hash.length() > 0 => {
-                kept.clock = mem_tick_clock(kept.clock, now_ms)
+                kept.clock = mem_tick_clock(kept.clock, if now_ms > r.at { now_ms } else { r.at + 1L })
                 let tomb = MemRec::{ hash: "", at: kept.clock, by: me, prev: mem_after_prev(r), size: 0, mode: r.mode, origin: false }
                 match mem_write_if_unchanged(cfg, ops, ws_home, ws_rel, fp, tomb, None, kept.files, kept.owned_blobs, held) {
                   MemWriteOutcome::Applied(_) => changed = true
@@ -1131,18 +1125,9 @@ pub fn mem_scan_workspace_with(
   let sep = cfg.sep
   let home_ws = cfg.home_workspace
   let agent_home = cfg.agent_home
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let kept = match mem_load_kept_with(cfg, ops, ws, now_ms=now_ms) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let ws_home = station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws))?
+  let ws_rel = ps_ws_rel_prefix_checked(ws, home_ws)?
+  let kept = mem_load_kept_with(cfg, ops, ws, now_ms=now_ms)?
   let files = kept.files
   let owned_blobs = kept.owned_blobs
   let me = if station_jobs::is_hex64(cfg.station_id) {
@@ -1241,6 +1226,11 @@ pub fn mem_scan_workspace_with(
     }
   }
 
+  // 2b. Its files where another workspace's were (its home changed): brought here, then looked at anew.
+  if mem_place_with(cfg, ops, ws, ws_home, ws_rel, kept, candidates, held, now_ms)? {
+    return mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names)
+  }
+
   // 3. Read, hash, and record changed files; transient read failures hold the path instead of tombstoning.
   let mut changed = false
   let mut projects_changed = false
@@ -1275,7 +1265,7 @@ pub fn mem_scan_workspace_with(
               Ok(kh) => owned_blobs.set(kh, true)
               Err(e) => return Err(e)
             }
-            kept.clock = mem_tick_clock(kept.clock, now_ms)
+            kept.clock = mem_tick_clock(kept.clock, if now_ms > prev_rec.at { now_ms } else { prev_rec.at + 1L })
             let next_prev = mem_after_prev(prev_rec)
             files.set(
               rel,
@@ -1314,7 +1304,7 @@ pub fn mem_scan_workspace_with(
     match files.get(k) {
       Some(prev_rec) => {
         if prev_rec.hash.length() == 0 { continue }
-        kept.clock = mem_tick_clock(kept.clock, now_ms)
+        kept.clock = mem_tick_clock(kept.clock, if now_ms > prev_rec.at { now_ms } else { prev_rec.at + 1L })
         let next_prev = mem_after_prev(prev_rec)
         files.set(
           k,
@@ -1584,11 +1574,8 @@ fn mem_apart_with(
   (changed, incomplete)
 }
 
-/// Single source of truth for applying peer memory records (used by BOTH inbound `memory.put`
-/// and active outbound pull after `memory.get`/`memory.blobs`).
-/// Runs `mem_scan_workspace_with`, `#apart`, `station_replica::decide_records_pure` (preserving
-/// full `prev` ancestry!), guarded `mem_write_if_unchanged` per path (single-file failure resilient),
-/// and persists `ws.json` ONCE atomically at the end of the batch.
+/// Peer records applied (inbound `memory.put` and the outbound pull alike, memory.ts `#take`): a scan, `#apart`,
+/// `decide_records_pure` and a guarded write per path, `ws.json` persisted once at the end.
 pub fn apply_memory_records_with(
   cfg : MemFsConfig,
   ops : MemFsOps,
@@ -1598,10 +1585,7 @@ pub fn apply_memory_records_with(
   peer_names : Map[String, String],
   now_ms : Int64,
 ) -> Result[MemApplyResult, String] {
-  let scan_res = match mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  let scan_res = mem_scan_workspace_with(cfg, ops, ws, now_ms, peer_names=peer_names)?
   let mut clock = scan_res.clock
   let files = scan_res.files
   let owned_blobs = scan_res.owned_blobs
@@ -1615,14 +1599,8 @@ pub fn apply_memory_records_with(
   let sep = cfg.sep
   let home_ws = cfg.home_workspace
   let agent_home = cfg.agent_home
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
-  let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
+  let ws_home = station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws))?
+  let ws_rel = ps_ws_rel_prefix_checked(ws, home_ws)?
   let me = if station_jobs::is_hex64(cfg.station_id) {
     cfg.station_id
   } else {
@@ -1708,11 +1686,7 @@ pub fn apply_memory_records_with(
   for i in 0..<theirs.length() {
     let (path, trec) = theirs[i]
     if !is_valid_memory_path(path) || theirs_skip.contains(path) { continue }
-    // Preserve full `trec.prev` ancestry (NEVER strip prev hashes — fixes P0-2!).
-    // Run `decide_records_pure` BEFORE checking `held` (fixes P1-B & P1-C):
-    // - `Keep` or `Take` with same hash requires no disk write -> never blocks leveling.
-    // - Symlinked skill directories store the record without touching disk -> never blocks leveling.
-    // - Only actual disk writes/deletes blocked by `held` mark `incomplete = true`.
+    // Decided before `held` is checked: only a write or delete it blocks marks `incomplete`; `trec.prev` kept whole.
     let mine_opt = files.get(path)
     if trec.by.length() > 0 && !decide_names.contains(trec.by) {
       decide_names.set(trec.by, mem_name_of(trec.by, peer_names))
@@ -1731,7 +1705,7 @@ pub fn apply_memory_records_with(
     if need_blob {
       // Still allow `Keep` if mine already supersedes theirs; otherwise mark incomplete and skip.
       let mine_supersedes = match mine_opt {
-        Some(m) => m.hash == trec.hash || mem_str_in(m.prev, trec.hash)
+        Some(m) => m.hash == trec.hash || mem_descends(m, trec)
         None => false
       }
       if !mine_supersedes {
@@ -2121,7 +2095,7 @@ pub fn mem_compute_wanted_blobs(
     let mine_opt = mine.get(path)
     match mine_opt {
       Some(m) => {
-        if m.hash == rec.hash || mem_str_in(m.prev, rec.hash) { continue }
+        if m.hash == rec.hash || mem_descends(m, rec) { continue }
       }
       None => ()
     }
@@ -2131,7 +2105,7 @@ pub fn mem_compute_wanted_blobs(
     }
     match mine_opt {
       Some(m) => {
-        if m.hash.length() > 0 && !mem_str_in(rec.prev, m.hash) {
+        if m.hash.length() > 0 && !mem_descends(rec, m) {
           let mh = mem_history(m)
           let th = mem_history(rec)
           for hi in 0..<mh.length() {
@@ -2189,7 +2163,7 @@ pub fn mem_compute_push_entries(
         if r.size > MEMORY_FILE_MOST { continue }
         if path == MEMORY_PROJECTS_PATH && !peer_supports_projects { continue }
         let peer_has = match theirs.get(path) {
-          Some(tr) => tr.hash == r.hash || (r.hash.length() > 0 && mem_str_in(tr.prev, r.hash))
+          Some(tr) => tr.hash == r.hash || mem_descends(tr, r)
           None => false
         }
         if !peer_has {

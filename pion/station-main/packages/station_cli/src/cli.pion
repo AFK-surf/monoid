@@ -356,10 +356,7 @@ pub fn resolve_i18n(data : String, env : Map[String, String], ports : CliPorts) 
 }
 
 pub fn cli_platform_id(os : station_ops::PlatformOs, arch : String) -> Option[String] {
-  let build_os = match station_ops::platform_build_os(os) {
-    Some(o) => o
-    None => return None
-  }
+  let build_os = station_ops::platform_build_os(os)?
   let norm_arch = if arch == "arm64" || arch == "aarch64" {
     "arm64"
   } else if arch == "x64" || arch == "x86_64" || arch == "amd64" {

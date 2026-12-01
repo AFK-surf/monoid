@@ -120,6 +120,19 @@ pub let FRONT_FRAME_END : Int64 = 4294967294L // 0xFFFFFFFE
 pub let FRONT_FRAME_FAILED : Int64 = 4294967293L // 0xFFFFFFFD
 pub let FRONT_FRAME_MOST : Int = 65536
 
+/// Sync `config_file.i18n` and the process-wide `station_ops` brand product from `cloud.state`.
+/// Mirrors Node `station/src/cloud/state.ts` (`setStationCloud` on startup, reload, and origin updates).
+pub fn sync_station_cloud_brand(
+  i18n : station_ops::I18nState,
+  state : Option[station_cloud::CloudState],
+) -> station_ops::Product {
+  let origin_opt : Option[String] = match state {
+    Some(s) if s.origin.length() > 0 => Some(s.origin)
+    _ => None
+  }
+  i18n.set_station_cloud(origin_opt)
+}
+
 pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) -> Int {
   let sep = if station_sys::os_name() == "win32" { "\\" } else { "/" }
   let home = station_sys::homedir()
@@ -272,6 +285,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     sep=sep,
     verify_fn=verify_fn,
   )
+  let _ = sync_station_cloud_brand(config_file.i18n, cloud.state)
   let rig_adds = make_cloud_rig_adds(
     cloud,
     fn() -> Int64 { host_shim::wall_ms() / 1000L },
@@ -772,6 +786,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
+    send_presence_text_fn: fn(text : String) -> Bool { lp.send_presence_text_now(text) },
     device_tools: lp.device_tools,
     bg_sync: lp.bg_sync,
     on_bg_release_feed: None,

@@ -469,6 +469,9 @@ pub fn ActorsHost::actor_adopt(self : ActorsHost, a : ActorShell, snap : base_co
 pub fn ActorsHost::actor_cancel_retry(self : ActorsHost, a : ActorShell, thread : Int, seq : Int, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
   self.call_actor(a, "cancelRetry", [base_codec::json_int(thread), base_codec::json_int(seq)], on_done)
 }
+pub fn ActorsHost::actor_changed(self : ActorsHost, a : ActorShell, restart : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
+  self.call_actor(a, "changed", [base_codec::json_bool(restart)], on_done)
+}
 pub fn ActorsHost::actor_clear(self : ActorsHost, a : ActorShell, say : Bool, read_back : Bool, on_done : (Result[base_codec::Json, String]) -> Unit) -> Int {
   self.call_actor(a, "clear", [base_codec::json_bool(say), base_codec::json_bool(read_back)], on_done)
 }

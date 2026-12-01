@@ -104,10 +104,7 @@ pub fn rep_write_binary_atomic(dst_path : String, data : Bytes) -> Result[Unit, 
   if !station_sys::mkdir_p(parent) {
     return Err("mkdir_p failed for " + parent)
   }
-  let tmp = match rep_unique_tmp_path(dst_path) {
-    Ok(t) => t
-    Err(e) => return Err(e)
-  }
+  let tmp = rep_unique_tmp_path(dst_path)?
   let mut off = 0L
   if data.length() == 0 {
     match station_sys::write_at(tmp, 0L, Bytes::new(0), true, None, Some(0L), true) {
@@ -289,10 +286,7 @@ pub fn ReplicaOsRuntime::take_back_soon(
         "takeback:" + module_id + ":" + item_id,
         base_codec::json_stringify(base_codec::json_str(from_station)),
       )
-      match self.persist_kept_log() {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = self.persist_kept_log()?
       self.clear_moving(module_id, item_id)
       self.hook_events.push(
         MoveWriteHookEvent::{
@@ -318,10 +312,7 @@ pub fn ReplicaOsRuntime::before_store(
   let key = module_id + ":" + item_id
   match self.in_flight_moves.get(key) {
     Some(dest_station) => {
-      match self.take_back_soon(ws, dest_station, module_id, item_id) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = self.take_back_soon(ws, dest_station, module_id, item_id)?
     }
     None => ()
   }

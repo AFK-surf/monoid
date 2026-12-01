@@ -1373,6 +1373,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         let w_ms = host_shim::wall_ms()
         let w_s = w_ms / 1000L
         let res = presence.on_text_frame(txt, w_s)
+        let _ = sync_station_cloud_brand(ctx.config_file.i18n, ctx.cloud.state)
         if cloud.reached {
           self.lapse_due_ms = 0L
         }
@@ -1390,6 +1391,7 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         for oi in 0..<res.outbound.length() {
           let _ = ws_client.send_text_async(owner_id, base_codec::json_stringify(res.outbound[oi]))
         }
+        match (res.control_frame, hooks.on_control_frame) { (Some((ctyp, cfj)), Some(on_cf)) => on_cf(ctx, ctyp, cfj, w_ms), _ => () }
         self.evict_revoked_outbound_conns(w_s.to_double())
         (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
         let _ = ws_client.recv_async(owner_id)

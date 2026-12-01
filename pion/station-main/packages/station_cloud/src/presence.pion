@@ -188,10 +188,7 @@ pub fn plane_on_chain(store : CloudStore, ws : Option[String], seq : Int64) -> B
 
 fn plane_parted(store : CloudStore, ws : Option[String], out : Array[base_codec::Json]) -> Unit {
   let key = opt_ws_key(ws)
-  let hash = match store.plane_lock_hashes.get(key) {
-    Some(h) => h
-    None => ""
-  }
+  let hash = store.plane_lock_hashes.get(key).unwrap_or("")
   let chain = store.lock_after(-1.to_int64(), ws=ws)
   let head_h = if chain.length() == 0 { "" } else { hash_of_entry(chain[chain.length() - 1]) }
   let both = hash + ">" + head_h
@@ -576,30 +573,27 @@ pub struct ApplyFrameResult {
   pub outbound : Array[base_codec::Json]
   pub cloud_said : Option[CloudSaid]
   pub tool_call : Option[(String, base_codec::Json)]
+  pub control_frame : Option[(String, base_codec::Json)]
 }
 
-pub fn apply_frame(
-  store : CloudStore,
-  body : base_codec::Json,
-  now_secs : Int64,
-) -> ApplyFrameResult {
+pub fn apply_frame(store : CloudStore, body : base_codec::Json, now_secs : Int64) -> ApplyFrameResult {
   let out : Array[base_codec::Json] = []
   match parse_cloud_said(body) {
-    Some(said) => return ApplyFrameResult::{ outbound: out, cloud_said: Some(said), tool_call: None }
+    Some(said) => return ApplyFrameResult::{ outbound: out, cloud_said: Some(said), tool_call: None, control_frame: None }
     None => ()
   }
   let typ = match base_codec::json_get(body, "type") {
     Some(base_codec::Json::Str(t)) => t
-    _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+    _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
+  }
+  if is_control_frame_type(typ) {
+    return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: apply_control_frame(store, typ, body, now_secs, out) }
   }
   if typ == "tool" {
     match base_codec::json_get(body, "id") {
       Some(base_codec::Json::Str(id)) => {
         let now_f = now_secs.to_double()
-        let allowed = spec_of(store.provider()).tools && match store.locked(now_f, ws=None) {
-          None => true
-          Some(_) => false
-        }
+        let allowed = spec_of(store.provider()).tools && match store.locked(now_f, ws=None) { None => true, Some(_) => false }
         if !allowed {
           out.push(base_codec::json_obj([
             ("type", base_codec::json_str("tool_result")),
@@ -612,24 +606,18 @@ pub fn apply_frame(
               ])),
             ])),
           ]))
-          return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+          return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
         }
-        let req = match base_codec::json_get(body, "request") {
-          Some(r) => r
-          None => base_codec::json_null()
-        }
-        return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: Some((id, req)) }
+        let req = match base_codec::json_get(body, "request") { Some(r) => r, None => base_codec::json_null() }
+        return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: Some((id, req)), control_frame: None }
       }
-      _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+      _ => return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
     }
   }
   if typ == "state" {
     let now_f = now_secs.to_double()
     let incoming_joined = parse_joined(base_codec::json_get(body, "workspaces"))
-    let body_ws = match base_codec::json_get(body, "workspace") {
-      Some(base_codec::Json::Str(w)) => Some(w)
-      _ => None
-    }
+    let body_ws = station_common::json_str_field(body, "workspace")
     let was_ws = match store.state {
       Some(s) => s.workspace
       None => ""
@@ -652,10 +640,7 @@ pub fn apply_frame(
             i = i + 1
           }
           if old_still_in {
-            took = match store.succeed(new_ws, demote_old_home=true) {
-              Ok(b) => b
-              Err(_) => false
-            }
+            took = store.succeed(new_ws, demote_old_home=true).unwrap_or(false)
           } else {
             let mut was_joined = false
             match store.state {
@@ -682,10 +667,7 @@ pub fn apply_frame(
               Some(_) => false
             }
             if kept_there || was_joined {
-              took = match store.succeed(new_ws, demote_old_home=false) {
-                Ok(b) => b
-                Err(_) => false
-              }
+              took = store.succeed(new_ws, demote_old_home=false).unwrap_or(false)
             }
           }
         }
@@ -1132,10 +1114,7 @@ pub fn apply_frame(
       Some(rev) => {
         match store.state {
           Some(st) => {
-            let named_ws = match base_codec::json_get(body, "workspace") {
-              Some(base_codec::Json::Str(w)) => Some(w)
-              _ => None
-            }
+            let named_ws = station_common::json_str_field(body, "workspace")
             let elsewhere = match named_ws {
               Some(w) => w != st.workspace
               None => false
@@ -1213,7 +1192,7 @@ pub fn apply_frame(
       _ => ()
     }
   }
-  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
 }
 
 /// Apply a raw text frame, parsing `type == "lock"` directly via lossless WTF-8 `form::parse_json`
@@ -1244,7 +1223,7 @@ pub fn apply_text_frame(
               }
               _ => ()
             }
-            return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None }
+            return ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None }
           }
         }
         _ => ()
@@ -1254,7 +1233,7 @@ pub fn apply_text_frame(
   }
   match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(body) => apply_frame(store, body, now_secs)
-    base_codec::JsonParseResult::Err(_) => ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None }
+    base_codec::JsonParseResult::Err(_) => ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
   }
 }
 
@@ -1313,10 +1292,7 @@ pub fn PresenceClient::prepare_connect(
   }
   let prov = self.store.provider()
   let spec = spec_of(prov)
-  let headers = match connect_ws_headers(spec, st.origin, st.station, version, now_secs, self.key) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
+  let headers = connect_ws_headers(spec, st.origin, st.station, version, now_secs, self.key)?
   let url = http_to_ws_origin(st.origin) + spec.connect_path
   self.phase = PresencePhase::Connecting
   self.backoff.on_connect_start(now_ms)
@@ -1381,7 +1357,7 @@ pub fn PresenceClient::on_text_frame(
         _ => ()
       }
     }
-    return ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None }
+    return ApplyFrameResult::{ outbound: [], cloud_said: None, tool_call: None, control_frame: None }
   }
   apply_text_frame(self.store, text, now_secs)
 }

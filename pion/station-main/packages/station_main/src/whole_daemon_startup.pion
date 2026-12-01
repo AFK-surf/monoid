@@ -114,6 +114,7 @@ pub fn BgSidAllocator::next(self : BgSidAllocator) -> Int64 {
 
 struct WholeRuntimeState {
   copilot : CopilotDoorState
+  control_plane : ControlPlaneState
   core : station_whole::WholeCore
   replica : station_whole::ReplicaOsRuntime
   replica_rpc : station_whole::ReplicaRpcState
@@ -159,6 +160,8 @@ struct WholeRuntimeState {
   status_cb : station_http::ServerCallbacks
   status_watch : StatusWatchState
   device_builds : DeviceBuildsCache
+  local_profile_checks : Map[Int64, (Int, Int64)]
+  local_events : Map[Int, (Int, Int64)]
   local_previews : LocalPreviewState
   mcp_pending : station_whole::McpPendingTable
   remote_outbox : station_whole::RemoteTaskOutbox
@@ -196,6 +199,8 @@ struct WholeRuntimeState {
   rig_meet_tracker : RigMeetTracker
   rig_reqs : station_rig::RigRequests
   rig_req_cards : Map[String, (Int64, String)]
+  /// What could not be brought to a rig, tried again with a backoff on the tick (FB-100).
+  rig_retries : station_rig::RigRetries
   sessions_host : WholeSessionsHostBridge
 }
 

@@ -1,0 +1,70 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sessions"
+
+fn candidate_health(db : sql_db::Db, id : String) -> station_drivers::ProfileHealth {
+  let saved = match db.first("SELECT check_json,quota_json FROM profile_status WHERE profile=?",[base_codec::json_str(id)]) { Ok(Some(row)) => row; _ => Map::new() }
+  let check = match base_codec::json_parse(text_column(saved,"check_json")) {
+    Ok(j) => Some(station_drivers::ProfileCheck::{state:field(j,"state"),detail:"",models:string_items(prop(j,"models")),checked_at:0L})
+    _ => None
+  }
+  station_drivers::ProfileHealth::{check:check,quota:station_drivers::parse_stored_profile_quota(text_column(saved,"quota_json")),spent:false,host_unreachable:false}
+}
+
+fn fallback_profile(w : World, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], run : Running) -> Option[String] {
+  if !(sql_db::row_val(row,"profile_pinned") is Num(n,_) && n==0.0) || run.tried.length()>=station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return None }
+  let listed = match sql_db::row_val(row,"profiles") { Str(s) => match base_codec::json_parse(s) { Ok(Arr(items)) => string_items(base_codec::json_arr(items)); _ => return None }; Null => []; _ => return None }
+  let runtime = text_column(row,"runtime")
+  let model = optional(text_column(row,"model"))
+  let ws = optional(text_column(row,"ws"))
+  let home = home_workspace(w,owner.data)
+  if home.is_none() { return None }
+  let profile = select_profile(w,db,owner,runtime,model,ws,listed,run.tried,true)
+  match profile { Ok(p) => Some(p.id); Err(_) => None }
+}
+
+fn select_profile(w : World, db : sql_db::Db, owner : TurnOwner, runtime : String, model : Option[String], ws : Option[String], listed : Array[String], tried : Array[String], strict : Bool) -> Result[station_drivers::Profile,String] {
+  let cfg = disk_json(w,owner.data+"/config.json")?
+  let home = home_workspace(w,owner.data)
+  let raw = match prop(cfg,"profiles") { Arr(v) => v; _ => return Err("no station profiles") }
+  let candidates : Array[station_drivers::Profile] = []
+  let active : Map[String,Int] = Map::new()
+  let caps : Map[String,Int] = Map::new()
+  for key in owner.active.keys() { let id = owner.active[key].profile; active.set(id,active.get(id).unwrap_or(0)+1) }
+  for entry in raw {
+    let id = field(entry,"id")
+    if id=="" || has_name(tried,id) || (listed.length()>0 && !has_name(listed,id)) { continue }
+    let prof = match profile_config(w,owner.data,id,runtime) { Ok(p) => p; Err(_) => continue }
+    if !station_drivers::allowed_in(prof,ws,home) || (strict && !station_drivers::profile_serves_model(prof,model)) { continue }
+    if station_drivers::is_session_capped(prof,prof.max_concurrent_sessions,active.get(id).unwrap_or(0)) { continue }
+    let health=candidate_health(db,id)
+    match health.check {
+      Some(check) if check.state=="login" || check.state=="failed" => continue
+      Some(check) if check.models.length()>0 && model.is_some() && !has_name(check.models,model.unwrap_or("")) => continue
+      _ => ()
+    }
+    if station_drivers::quota_unavailable(health) || station_drivers::quota_used_max(health.quota,clock_now_ms(w))>=100 { continue }
+    match prof.max_concurrent_sessions { Some(maximum) => caps.set(id,maximum); None => () }
+    candidates.push(prof)
+  }
+  let signals=station_drivers::PoolSignals::{now_ms:clock_now_ms(w),health_fn:fn(id : String) -> station_drivers::ProfileHealth { candidate_health(db,id) },
+    load_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },local_active_fn:fn(id : String) -> Int { active.get(id).unwrap_or(0) },
+    remote_active_fn:fn(_ : String) -> Int { 0 },last_picked_fn:fn(_ : String) -> Int64 { 0L },max_sessions_fn:fn(id : String) -> Option[Int] { caps.get(id) }}
+  station_drivers::pick_profile(candidates,model,signals,strict)
+}
+
+fn switch_unsupported(w : World, group : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, run : Running) -> Bool {
+  let target = base_codec::json_str(key)
+  let row = match db.first("SELECT * FROM sessions WHERE key=? AND archived_at IS NULL AND profile_pinned=0",[target]) { Ok(Some(r)) => r; _ => return false }
+  let next = match fallback_profile(w,db,owner,row,run) { Some(id) => id; None => return false }
+  let changed = db.run("UPDATE sessions SET profile=?1,runtime_session_id=NULL WHERE key=?2 AND profile=?3 AND profile_pinned=0 AND archived_at IS NULL",[base_codec::json_str(next),target,base_codec::json_str(run.profile)])
+  match changed { Ok(1) => (); _ => return false }
+  row.set("profile",base_codec::json_str(next))
+  row.set("runtime_session_id",base_codec::json_null())
+  let _ = turn_notice(w,db,key,run.turn,"The account does not support this model. Retrying on "+next+".")
+  match start_runner(w,group,engine,db,owner,row,key,run.turn,run.prompt,false,run.tried) {
+    Ok(_) => true
+    Err(err) => { let _=turn_notice(w,db,key,run.turn,err); false }
+  }
+}

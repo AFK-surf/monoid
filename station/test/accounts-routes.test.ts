@@ -18,7 +18,7 @@ import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { profileEnv } from "../src/agents/profiles.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
-import { DEFAULT_POLICY } from "../src/sessions/archive-policy.ts";
+import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { Store } from "../src/store/store.ts";
 import { SessionChatPreparation, sessionChatReady } from "./reference/backfill/session-chat-index.ts";
 import { approval, exe, fakeBrowser, fakeLogin, machine as fakeMachine, provider, script, temp, until, upon } from "./accounts-fakes.ts";
@@ -236,6 +236,54 @@ describe("the accounts routes", { concurrency: true }, () => {
       assert.deepEqual(t.accounts.profilesView(at("W2")).map((p) => [p.id, p.serves]), [["cc", false], ["cx", true], ["sh-cue", true]]);
       assert.deepEqual(t.accounts.profilesView(at("W3")).map((p) => p.id), ["cc", "cx"]);
       assert.deepEqual(t.accounts.profilesView().map((p) => p.id), ["cc", "cx", "sh-cue"]);
+    } finally { await t.close(); }
+  });
+
+  test("PUT /profiles/:id withheld edits affect owned profiles in home or joined workspaces and leave borrowed copies to the host", async () => {
+    const data = temp("routes");
+    writeFileSync(join(data, "config.json"), JSON.stringify({
+      profiles: [
+        { id: "cc", runtime: "claude", home: "homes/cc" },
+        { id: "sh-cue", runtime: "claude", access: { kind: "subscription" }, home: "homes/sh-cue", share: { id: "sh-cue", borrowed: true, host: "6".repeat(64), email: "cue@example.com", workspaces: ["W1", "W2"] } },
+      ],
+      connects: [],
+    }));
+    const gone: Array<[string, readonly string[] | undefined]> = [];
+    const t = await rig({
+      data,
+      workspaces: ["W1", "W2", "W3"],
+      hub: { accounts: { setHealth: () => {}, healthOf: () => ({}) }, profileGone: async (id: string, ws?: readonly string[]) => { gone.push([id, ws]); } },
+    });
+    try {
+      const homeOwner = { ...owner, workspace: "W1", home: true };
+      const joinedAdmin = { ...viewer("guest@example.com", "admin"), workspace: "W2", home: false };
+      const joinedMember = { ...viewer("mem@example.com", "member"), workspace: "W2", home: false };
+      // Validation and permissions
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, joinedMember))[0], 403);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["../bad"] }, homeOwner))[0], 400);
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"], workspaces: ["W2"] }, homeOwner))[0], 400);
+      // Withhold home workspace W1 on owned profile cc
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: ["W1"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1"]);
+      assert.deepEqual(gone, [["cc", ["W1"]]]);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, false);
+      assert.deepEqual(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.withheld, ["W1"]);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "cc")?.serves, true);
+      // Non-manager viewer only sees their own workspace in withheld
+      assert.equal(t.accounts.profilesView(joinedMember).find((p) => p.id === "cc")?.withheld, undefined);
+      // Legacy workspaces edit preserves home W1 in withheld
+      assert.equal((await t.call("PUT", "/profiles/cc", { workspaces: ["W3"] }, homeOwner))[0], 200);
+      assert.deepEqual(t.profile("cc")?.withheld, ["W1", "W2"]);
+      assert.deepEqual(gone[1], ["cc", ["W2"]]);
+      // Re-enable all with withheld: []
+      assert.equal((await t.call("PUT", "/profiles/cc", { withheld: [] }, homeOwner))[0], 200);
+      assert.equal(t.profile("cc")?.withheld, undefined);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "cc")?.serves, true);
+      assert.equal((await t.call("PUT", "/profiles/sh-cue", { withheld: ["W2"] }, joinedAdmin))[0], 409);
+      assert.equal(t.profile("sh-cue")?.withheld, undefined);
+      assert.equal(gone.length, 2);
+      assert.equal(t.accounts.profilesView(joinedAdmin).find((p) => p.id === "sh-cue")?.serves, true);
+      assert.equal(t.accounts.profilesView(homeOwner).find((p) => p.id === "sh-cue")?.serves, true);
     } finally { await t.close(); }
   });
 
@@ -1545,7 +1593,9 @@ describe("the accounts routes", { concurrency: true }, () => {
     // Pages from before the policy list the checks one by one.
     assert.deepEqual(view.recent.map((r: any) => [r.title, r.label]), [["old", "已做完 · 推荐归档"], ["loose", "检查失败"], ["修登录页", "已落地 · 推荐归档"], ["修登录页", "等人看结果 · 不推荐"]]);
     const policy = view.policy;
-    assert.equal(policy.text, DEFAULT_POLICY.policy);
+    assert.equal(policy.text, defaultPolicy().policy);
+    assert.match(policy.text, /^agent 说做完了以后，看这个 chat 里用户要的东西现在怎么样了。/);
+    assert.deepEqual(policy.options.map((o: any) => o.name), ["已回答", "已落地", "不要了", "agent 还有活", "等人看结果", "等人回答", "等人去做", "看不出来"]);
     assert.equal(policy.edited, false);
     assert.equal(policy.change, null);
     assert.deepEqual([policy.checked, policy.failed], [3, 1]);
@@ -1555,14 +1605,14 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.deepEqual(landed.chats.map((c: any) => [c.title, c.recommended]), [["修登录页", true]]);
     assert.equal(policy.options.find((o: any) => o.id === "awaiting_review").count, 0);
     // Changed by a manager: kept by who, with what changed; a member is refused, and so is a policy that cannot be.
-    const options = DEFAULT_POLICY.options.filter((o) => o.id !== "uncertain");
+    const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
     assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options }, member), [403, { error: "只有 workspace 管理员能改归档策略" }]);
     assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options: options.map((o) => ({ ...o, archive: true })) }), [400, { error: "至少要有一个不推荐的选项" }]);
     const [status, overview] = await t.call("PUT", "/automatic-decisions/policy", { policy: "只看用户最初要的东西", options });
     assert.equal(status, 200);
     const after = overview.automaticDecisions.policy;
     assert.equal(after.text, "只看用户最初要的东西");
-    assert.equal(after.options.length, DEFAULT_POLICY.options.length - 1);
+    assert.equal(after.options.length, defaultPolicy().options.length - 1);
     assert.deepEqual(after.change.by, { kind: "person", email: "owner@example.com", name: null });
     assert.equal(after.change.summary, "改了策略，删了「看不出来」");
     await t.close();
@@ -1658,7 +1708,7 @@ test("an overview names only the visible chats once when it makes the archive po
     t.store.recordDecision("b1", decision);
     for (let i = 0; i < 30; i++) t.store.recordDecision("w", decision);
     t.store.recordDecision("b2", decision);
-    t.store.setArchivePolicy(DEFAULT_POLICY, { kind: "agent", session: "b2" }, "edit", "B");
+    t.store.setArchivePolicy(defaultPolicy(), { kind: "agent", session: "b2" }, "edit", "B");
 
     const named: string[] = [];
     let policies = 0;
@@ -2408,12 +2458,17 @@ test("borrowed subscription keeps previous ok check during transient host outage
     await settle();
     assert.equal(t.accounts.health("ba").check?.state, "ok", "still ok 5 min into second outage");
 
-    // Past 10 min grace: background check marks failed AND preserves models/efforts metadata.
-    await time.adjust(5 * 60_000);
+    // Even long past 10 min: background checks keep ok so active sessions on valid lent tokens are not evicted.
+    await time.adjust(60 * 60_000);
     await t.accounts.refreshQuota("ba");
     await settle();
+    assert.equal(t.accounts.health("ba").check?.state, "ok", "background refresh keeps ok even during extended host outage");
+    assert.deepEqual(t.accounts.health("ba").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
+
+    // Actual lend failure (markBorrowUnavailable) marks failed immediately AND preserves models/efforts metadata.
+    t.accounts.markBorrowUnavailable("ba");
     const failed = t.accounts.health("ba").check;
-    assert.equal(failed?.state, "failed", "marks failed once grace period expires");
+    assert.equal(failed?.state, "failed", "real lend failure marks failed immediately");
     assert.deepEqual(failed?.models, ["gemini-4-neon", "gemini-4-pro"], "preserves models when marked failed");
     assert.deepEqual(failed?.modelEfforts, hostCheck.modelEfforts);
     assert.deepEqual(failed?.modelEffortDefaults, hostCheck.modelEffortDefaults);
@@ -2425,7 +2480,7 @@ test("borrowed subscription keeps previous ok check during transient host outage
     hostUp = false;
     const [status, manual] = await t.call("POST", "/profiles/ba/check");
     assert.equal(status, 200);
-    assert.equal(manual.state, "failed", "manual check fails immediately without grace");
+    assert.equal(manual.state, "failed", "manual check fails immediately");
     assert.deepEqual(manual.models, ["gemini-4-neon", "gemini-4-pro"], "manual check still preserves models");
     assert.ok(statusCalls >= 8);
   } finally {

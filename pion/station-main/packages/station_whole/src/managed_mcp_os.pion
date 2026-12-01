@@ -587,10 +587,7 @@ pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> O
     Some(p) => Some(p)
     None => env_get_either_case(agent_env, "ALL_PROXY")
   }
-  let proxy_url = match proxy_opt {
-    Some(p) => p
-    None => return None
-  }
+  let proxy_url = proxy_opt?
   let (host, port) = extract_url_host_port_lower(url)
   let no_proxy = env_get_either_case(agent_env, "NO_PROXY").unwrap_or("")
   if host_matches_no_proxy(host, port, no_proxy) {
@@ -655,10 +652,7 @@ fn encode_mcp_tool_rpc_reply(
   if reply.is_error {
     res_fields.push(("isError", base_codec::json_bool(true)))
   } else if reply.ends_turn {
-    match ended_meta {
-      Some(m) => res_fields.push(("_meta", m))
-      None => ()
-    }
+    jpush_opt_json(res_fields, "_meta", ended_meta)
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("jsonrpc", base_codec::json_str("2.0")),
@@ -838,6 +832,7 @@ pub struct ManagedMcpRuntime {
   pending_kills : Map[Int64, PendingStdioKill]
   delete_mux_calls : Map[Int64, Bool]
   mut exposed : Array[ExposedManagedTool]
+  pub mut sign_request_fn : Option[(String, String, String, Int64) -> Result[Array[(String, String)], String]]
 }
 
 pub fn ManagedMcpRuntime::new(io : ManagedMcpIo) -> ManagedMcpRuntime {
@@ -856,6 +851,7 @@ pub fn ManagedMcpRuntime::new(io : ManagedMcpIo) -> ManagedMcpRuntime {
     pending_kills: Map::new(),
     delete_mux_calls: Map::new(),
     exposed: [],
+    sign_request_fn: None,
   }
 }
 
@@ -1213,30 +1209,39 @@ fn ManagedMcpRuntime::send_stdio_line(self : ManagedMcpRuntime, s : ManagedServe
   }
 }
 
-fn ManagedMcpRuntime::send_remote_post(
-  self : ManagedMcpRuntime,
-  s : ManagedServerState,
-  tok_kind : Int,
-  tag : Int64,
-  body : String,
-  timeout_ms : Int64,
-) -> Int64 {
-  let url = match s.cfg.transport {
-    station_tools::ManagedTransport::Sse => s.sse_endpoint.unwrap_or(s.cfg.url)
-    _ => s.cfg.url
+pub fn ManagedMcpRuntime::server_config_for_tool(self : ManagedMcpRuntime, exported_name : String) -> Option[station_tools::ManagedServerConfig] {
+  match self.lookup_exposed_tool(exported_name) {
+    Some((sname, _)) => match self.servers.get(sname) { Some(st) => Some(st.cfg), None => None }
+    None => None
   }
-  let args = build_mcp_stream_open_args(
-    "POST",
-    url,
-    server_remote_headers(s, false),
-    timeout_ms,
-    resolve_mcp_proxy(url, self.latest_agent_env),
-  )
-  (self.io.stream_open)(
-    builders_core::MuxToken::Tagged(s.id, tok_kind, tag),
-    args,
-    Some(body.to_bytes()),
-  )
+}
+
+pub fn ManagedMcpRuntime::managed_server_names(self : ManagedMcpRuntime) -> Array[String] {
+  let out : Array[String] = []
+  let ks = self.servers.keys()
+  for i in 0..<ks.length() {
+    match self.servers.get(ks[i]) { Some(st) if st.cfg.managed => out.push(ks[i]), _ => () }
+  }
+  out
+}
+
+fn ManagedMcpRuntime::signed_remote_headers(self : ManagedMcpRuntime, s : ManagedServerState, url : String, body : String, now_ms : Int64) -> Result[Array[(String, String)], String] {
+  let hdrs = server_remote_headers(s, false)
+  if s.cfg.auth != "station_ed25519" { return Ok(hdrs) }
+  let signer = match self.sign_request_fn { Some(f) => f, None => return Err("station_ed25519 signer is not configured for MCP server " + s.name) }
+  let signed = signer(url, s.cfg.auth_scope, body, now_ms)?
+  for i in 0..<signed.length() { if station_common::ascii_lower(signed[i].0) != "content-type" { hdrs.push(signed[i]) } }
+  Ok(hdrs)
+}
+
+fn ManagedMcpRuntime::send_remote_post(self : ManagedMcpRuntime, s : ManagedServerState, tok_kind : Int, tag : Int64, body : String, timeout_ms : Int64, now_ms~ : Int64 = 0L) -> Int64 {
+  let url = match s.cfg.transport { station_tools::ManagedTransport::Sse => s.sse_endpoint.unwrap_or(s.cfg.url), _ => s.cfg.url }
+  let hdrs = match self.signed_remote_headers(s, url, body, now_ms) {
+    Ok(h) => h
+    Err(e) => { self.on_unexpected_failure(s, s.generation, e, now_ms); return 0L }
+  }
+  let args = build_mcp_stream_open_args("POST", url, hdrs, timeout_ms, resolve_mcp_proxy(url, self.latest_agent_env))
+  (self.io.stream_open)(builders_core::MuxToken::Tagged(s.id, tok_kind, tag), args, Some(body.to_bytes()))
 }
 
 fn ManagedMcpRuntime::start_initialize(self : ManagedMcpRuntime, s : ManagedServerState, now_ms : Int64) -> Unit {
@@ -1262,14 +1267,14 @@ fn ManagedMcpRuntime::start_initialize(self : ManagedMcpRuntime, s : ManagedServ
     }
     station_tools::ManagedTransport::Http => {
       self.close_handshake_io(s)
-      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS, now_ms=now_ms)
       if cid > 0L {
         s.handshake_mux_calls.set(cid, true)
       }
     }
     station_tools::ManagedTransport::Sse => {
       // Negative tag identifies handshake POST (distinct from positive call_id for tools/call).
-      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS, now_ms=now_ms)
       if cid > 0L {
         s.handshake_mux_calls.set(cid, true)
       }
@@ -1287,13 +1292,7 @@ fn ManagedMcpRuntime::send_initialized_notification(self : ManagedMcpRuntime, s 
     station_tools::ManagedTransport::Http | station_tools::ManagedTransport::Sse => {
       // Serialize `notifications/initialized` BEFORE first `tools/list` (required by Python MCP SDK).
       s.phase = ServerPhase::Notifying(now_ms + MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
-      s.notify_mux_call_id = self.send_remote_post(
-        s,
-        MANAGED_MCP_TOK_NOTIFY_OPEN,
-        s.generation.to_int64(),
-        payload,
-        MANAGED_MCP_HANDSHAKE_TIMEOUT_MS,
-      )
+      s.notify_mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_NOTIFY_OPEN, s.generation.to_int64(), payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS, now_ms=now_ms)
     }
   }
 }
@@ -1334,13 +1333,13 @@ fn ManagedMcpRuntime::start_list_tools(
     }
     station_tools::ManagedTransport::Http => {
       self.close_handshake_io(s)
-      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_HTTP_OPEN, tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS, now_ms=now_ms)
       if cid > 0L {
         s.handshake_mux_calls.set(cid, true)
       }
     }
     station_tools::ManagedTransport::Sse => {
-      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS)
+      let cid = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, -tag, payload, MANAGED_MCP_HANDSHAKE_TIMEOUT_MS, now_ms=now_ms)
       if cid > 0L {
         s.handshake_mux_calls.set(cid, true)
       }
@@ -1818,6 +1817,7 @@ pub fn ManagedMcpRuntime::start_tool_call(
   ended_meta : Option[base_codec::Json],
   now_ms : Int64,
   on_done : Option[(station_tools::ToolReply) -> Unit],
+  meta~ : Option[base_codec::Json] = None,
 ) -> Result[Int64, station_tools::ToolReply] {
   let (server_name, orig_name) = match self.lookup_exposed_tool(exported_name) {
     Some(pair) => pair
@@ -1854,14 +1854,9 @@ pub fn ManagedMcpRuntime::start_tool_call(
     http_total: 0,
     http_sse: SseFrameParser::new(),
   }
-  let payload = build_jsonrpc_request(
-    rpc_id,
-    "tools/call",
-    base_codec::json_obj([
-      ("name", base_codec::json_str(orig_name)),
-      ("arguments", args),
-    ]),
-  )
+  let call_params : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(orig_name)), ("arguments", args)]
+  match meta { Some(m) => call_params.push(("_meta", m)), None => () }
+  let payload = build_jsonrpc_request(rpc_id, "tools/call", base_codec::json_obj(call_params))
   match s.cfg.transport {
     station_tools::ManagedTransport::Stdio => {
       if !self.send_stdio_line(s, payload) {
@@ -1871,27 +1866,16 @@ pub fn ManagedMcpRuntime::start_tool_call(
       Ok(call_id)
     }
     station_tools::ManagedTransport::Http => {
+      let hdrs = match self.signed_remote_headers(s, s.cfg.url, payload, now_ms) { Ok(h) => h, Err(e) => return Err(station_tools::error_reply(e)) }
       self.pending_calls.set(call_id, call)
-      let open_args = build_mcp_stream_open_args(
-        "POST",
-        s.cfg.url,
-        server_remote_headers(s, false),
-        MANAGED_MCP_CALL_TIMEOUT_MS,
-        resolve_mcp_proxy(s.cfg.url, self.latest_agent_env),
-      )
-      call.mux_call_id = (self.io.stream_open)(
-        builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_CALL_OPEN, call_id),
-        open_args,
-        Some(payload.to_bytes()),
-      )
+      let open_args = build_mcp_stream_open_args("POST", s.cfg.url, hdrs, MANAGED_MCP_CALL_TIMEOUT_MS, resolve_mcp_proxy(s.cfg.url, self.latest_agent_env))
+      call.mux_call_id = (self.io.stream_open)(builders_core::MuxToken::Tagged(s.id, MANAGED_MCP_TOK_CALL_OPEN, call_id), open_args, Some(payload.to_bytes()))
       Ok(call_id)
     }
     station_tools::ManagedTransport::Sse => {
-      if s.sse_endpoint.is_none() {
-        return Err(station_tools::error_reply("SSE server " + server_name + " has no endpoint"))
-      }
+      if s.sse_endpoint.is_none() { return Err(station_tools::error_reply("SSE server " + server_name + " has no endpoint")) }
       self.pending_calls.set(call_id, call)
-      call.mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, call_id, payload, MANAGED_MCP_CALL_TIMEOUT_MS)
+      call.mux_call_id = self.send_remote_post(s, MANAGED_MCP_TOK_SSE_POST_OPEN, call_id, payload, MANAGED_MCP_CALL_TIMEOUT_MS, now_ms=now_ms)
       Ok(call_id)
     }
   }
@@ -2340,10 +2324,7 @@ pub fn ManagedMcpRuntime::handle_role_done(
       return true
     }
     let gen = s.generation
-    let is_refresh = match s.phase {
-      ServerPhase::RefreshingTools(_, _, _, _) => true
-      _ => false
-    }
+    let is_refresh = s.phase is ServerPhase::RefreshingTools(_, _, _, _)
     if kind == MANAGED_MCP_TOK_HTTP_OPEN {
       match station_http::decode_stream_open_done(done) {
         Err(e) => {

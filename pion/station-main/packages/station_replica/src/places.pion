@@ -35,10 +35,7 @@ pub fn partial_head(head : Head, held_files : Map[String, Bool], resolved_tf : O
       let keys = m.keys()
       for i in 0..<keys.length() {
         let h = keys[i]
-        let is_held = match held_files.get(h) {
-          Some(true) => true
-          _ => false
-        }
+        let is_held = held_files.get(h) is Some(true)
         let in_chat = match head.files.get(h) {
           Some(_) => true
           None => false

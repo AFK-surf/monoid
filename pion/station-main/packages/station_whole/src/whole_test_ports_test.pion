@@ -365,7 +365,7 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
     unarchive_session: fn(_k : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     update_session_field: fn(_k : String, _col : String, _v : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     archive_thread: fn(_tid : Int64, _arch : Bool, _now : Int64) -> Result[Unit, station_api::ApiError] { Ok(()) },
-    set_thread_title: fn(_tid : Int64, _title : String) -> Unit { () },
+    set_thread_title: fn(_tid : Int64, _title : String) -> Result[Bool, station_api::ApiError] { Ok(true) },
     read_adopted_output: fn(_key : String) -> Array[String] { [] },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
       match stars_mem.get(ws + "|" + sub) {
@@ -1632,6 +1632,8 @@ pub fn WholeApi::new_with_ports(
     host_cache: station_api::HostCache::new(),
     cpu_window: station_api::CpuWindow::new(),
     read_only_handover: true,
+    managed_profiles_active_fn: None,
+    managed_profiles_is_managed_fn: None,
     edge_status_fn: None,
     health_status_fn: None,
     hooks: WholeApiRuntimeHooks::new(),
@@ -1714,7 +1716,7 @@ fn test_profile_minimal(id : String, runtime : String, label : String, status : 
     api_key: None, refresh_token: None, quota: None, check: None, login: None,
     runtimes: if runtime.length() > 0 { [runtime] } else { [] },
     access_kind: "subscription", access_provider: None, access_endpoint: None, access_protocol: None,
-    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, login_command: "",
+    access_login: false, enabled: true, machine: false, model: None, home: "homes/" + id, serves: true, withheld: [], login_command: "",
   }
 }
 

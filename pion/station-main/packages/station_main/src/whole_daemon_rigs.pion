@@ -21,6 +21,7 @@ pub fn build_daemon_rig_requests(
   ctx : DaemonCtx,
   core : station_whole::WholeCore,
   rig_req_cards : Map[String, (Int64, String)],
+  retries : station_rig::RigRetries,
 ) -> station_rig::RigRequests {
   station_rig::RigRequests::new(station_rig::RequestsDeps::{
     self_station: fn() -> String { ctx.station_key.id },
@@ -83,6 +84,8 @@ pub fn build_daemon_rig_requests(
     bring: fn(_r : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] {
       Err(station_rig::BringError::Unavailable("async"))
     },
+    // (brought on the next tick by `rig_carry_due`, asynchronously: a chat asking again wants it now)
+    unreached: fn(r : station_rig::RigRequest) -> Unit { retries.soon(r.ws, r.rig, host_shim::now_ms()) },
     release_remote: fn(r : station_rig::RigRequest, rev : Option[(station_rig::Signed[station_rig::RevokeBody], form::Json, Option[Array[form::Json]])]) -> Unit {
       let rpc_req = match rev {
         Some((_, sj, ch_opt)) => {
@@ -315,6 +318,13 @@ fn dispatch_rig_admin_routes(
 }
 
 fn build_rigs_list_resp(ctx : DaemonCtx, ws : String, now_s : Double) -> station_http::HttpResponse {
+  station_api::json_status(200, base_codec::json_obj([
+    ("workspace", base_codec::json_str(ws)),
+    ("rigs", overview_rigs(ctx, ws, now_s)),
+  ]))
+}
+
+fn overview_rigs(ctx : DaemonCtx, ws : String, now_s : Double) -> base_codec::Json {
   let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
   let rigs_arr : Array[base_codec::Json] = []
   match roster.membership(ws) {
@@ -354,10 +364,7 @@ fn build_rigs_list_resp(ctx : DaemonCtx, ws : String, now_s : Double) -> station
     }
     None => ()
   }
-  station_api::json_status(200, base_codec::json_obj([
-    ("workspace", base_codec::json_str(ws)),
-    ("rigs", base_codec::json_arr(rigs_arr)),
-  ]))
+  base_codec::json_arr(rigs_arr)
 }
 
 fn handle_post_mode(
@@ -449,15 +456,42 @@ fn handle_rig_request_decide(
     }
     return
   }
-  let signed_b = match base_codec::json_get(op, "signed") { Some(sj) => sj; None => base_codec::json_null() }
-  let chain_b = match base_codec::json_get(op, "chain") { Some(cj) => cj; None => base_codec::json_null() }
+  deliver_rig_grant(ctx, st, r, fn(saved : Result[Unit, String]) -> Unit {
+    match saved {
+      Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
+      Err(e) => {
+        r.status = station_rig::RequestStatus::Pending
+        reply(station_api::json_error(500, e))
+      }
+    }
+  })
+}
+
+/// A granted request brought to its rig (`rig.grant`), its outcome saved: taken, refused there (it ends refused), or
+/// not reached (brought again later, `rig_carry_due`). One being brought already is not asked twice at once.
+fn deliver_rig_grant(ctx : DaemonCtx, st : WholeRuntimeState, r : station_rig::RigRequest, on_done : (Result[Unit, String]) -> Unit) -> Unit {
+  if !st.rig_retries.begin(r.id) {
+    on_done(Ok(()))
+    return
+  }
+  let card_opt = st.rig_req_cards.get(r.id)
+  let signed_b = match r.signed_json { Some(sj) => station_rules_bridge::form_to_base(sj); None => base_codec::json_null() }
+  let chain_b = match r.chain {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<xs.length() { arr.push(station_rules_bridge::form_to_base(xs[i])) }
+      base_codec::json_arr(arr)
+    }
+    None => base_codec::json_null()
+  }
   let rpc_req = base_codec::json_obj([
     ("method", base_codec::json_str("rig.grant")),
-    ("workspace", base_codec::json_str(ws)),
+    ("workspace", base_codec::json_str(r.ws)),
     ("signed", signed_b),
     ("chain", chain_b),
   ])
-  let _ = ctx.ask_peer_rpc_outcome(r.rig, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+  let _ = ctx.ask_peer_rpc_outcome(r.rig, r.ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
+    st.rig_retries.done(r.id)
     let now_done = host_shim::wall_ms()
     match outcome {
       PeerAskOutcome::Ok(res) => {
@@ -466,13 +500,6 @@ fn handle_rig_request_decide(
           Some(base_codec::Json::Num(u, _)) => r.until = Some(u.to_int64())
           _ => ()
         }
-        match station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done) {
-          Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-          Err(e) => {
-            r.status = station_rig::RequestStatus::Pending
-            reply(station_api::json_error(500, e))
-          }
-        }
       }
       PeerAskOutcome::Refused(msg) => {
         r.status = station_rig::RequestStatus::Denied
@@ -480,15 +507,44 @@ fn handle_rig_request_decide(
         r.signed = None
         r.signed_json = None
         r.chain = None
-        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
-        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
       }
-      PeerAskOutcome::Transport(_) => {
-        let _ = station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done)
-        reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
-      }
+      PeerAskOutcome::Transport(_) => st.rig_retries.later(r.ws, r.rig, host_shim::now_ms())
     }
+    if st.rig_reqs.undelivered(r.ws, r.rig).length() == 0 && !rig_outbox_waits(st, r.ws, r.rig) {
+      st.rig_retries.clear(r.ws, r.rig)
+    }
+    on_done(station_whole::save_rig_req_with_outcome(st.core, r, card_opt, now_done))
   })
+}
+
+fn rig_outbox_waits(st : WholeRuntimeState, ws : String, rig : String) -> Bool {
+  match st.core.store.require_open() {
+    Ok(sdb) => sdb.peek_rig_outbox(ws, rig) is Ok(Some(_))
+    Err(_) => false
+  }
+}
+
+/// What waits for a rig whose retry is due brought again (FB-100: a rig that stayed on says no `rig.hello`): what its
+/// person signed first (`rig_outbox`), the grants it has not taken once that is through.
+fn rig_carry_due(ctx : DaemonCtx, st : WholeRuntimeState, now_mono : Int64) -> Unit {
+  let due = st.rig_retries.due(now_mono)
+  for i in 0..<due.length() {
+    let (ws, rig) = due[i]
+    let grants = st.rig_reqs.undelivered(ws, rig)
+    if rig_outbox_waits(st, ws, rig) {
+      rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx, st.rig_retries)
+      // (the grants after it: brought on the next try, once what was signed before them got there)
+      if grants.length() > 0 { st.rig_retries.later(ws, rig, now_mono) }
+      continue
+    }
+    if grants.length() == 0 {
+      st.rig_retries.clear(ws, rig)
+      continue
+    }
+    for gi in 0..<grants.length() {
+      deliver_rig_grant(ctx, st, grants[gi], fn(_saved : Result[Unit, String]) -> Unit { () })
+    }
+  }
 }
 
 fn dispatch_local_rig_admin_http(
@@ -762,7 +818,7 @@ fn handle_station_list_all_deferred(
 
 fn on_rig_store_ready(st : WholeRuntimeState, ctx : DaemonCtx) -> Unit {
   rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
-  rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+  rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx, st.rig_retries)
   match st.core.store.require_open() {
     Ok(sdb) => station_whole::ensure_rig_requests_schema(sdb.db)
     Err(_) => ()

@@ -455,9 +455,8 @@ pub fn SpringPath::at(self : SpringPath, now : Double) -> (Double, Double) {
 }
 
 ///|
-/// Where it is at `now` (what is being built from it, built again each frame till it rests: kept_part.mbt).
-pub fn SpringPath::value(self : SpringPath, now : Double) -> Double {
-  g().shows_motion(self.id, now < self.end)
+/// Position-only counterpart of `SpringPath::at` (no velocity computation or tuple allocation).
+pub fn SpringPath::pos_at(self : SpringPath, now : Double) -> Double {
   if now >= self.end {
     return self.to
   }
@@ -465,10 +464,16 @@ pub fn SpringPath::value(self : SpringPath, now : Double) -> Double {
     return self.x0
   }
   if self.moves {
-    let (d, _) = move_path(self.x0 - self.to, self.v0 / 1000.0, dmax(0.0, @flex.time_gone(now, self.t0)), self.dur)
-    return self.to + d
+    return self.to + @flex.move_pos_at(self.x0 - self.to, self.v0 / 1000.0, dmax(0.0, @flex.time_gone(now, self.t0)), self.dur)
   }
   self.to + spring_pos_at(self.x0 - self.to, self.v0, self.k, self.c, dmax(0.0, @flex.time_gone(now, self.t0)) / 1000.0)
+}
+
+///|
+/// Where it is at `now` (what is being built from it, built again each frame till it rests: kept_part.mbt).
+pub fn SpringPath::value(self : SpringPath, now : Double) -> Double {
+  g().shows_motion(self.id, now < self.end)
+  self.pos_at(now)
 }
 
 ///|

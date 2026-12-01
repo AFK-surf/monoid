@@ -244,11 +244,17 @@ fn picker_here() -> String {
 }
 
 ///|
+/// The station cleans the current path before returning it, while home can keep its original spelling.
+fn picker_at_home(path : String, home : String) -> Bool {
+  home != "" && (path == home || favorite_same_path(path, "", home, ""))
+}
+
+///|
 /// The folder shown's name: the home's 主目录, else its own (its way's last step).
 fn picker_here_name() -> String {
   let v = dialogs.value.get()
   let path = text(v, "path")
-  if path != "" && path == text(v, "home") {
+  if picker_at_home(path, text(v, "home")) {
     return @sf.t("web-pages.drive.home")
   }
   match v {
@@ -340,8 +346,7 @@ fn picker_rows() -> Array[String] {
   let wanted = picker_wanted()
   let has = fn(e : PickerEntry) { wanted == "" || e.name.to_lower().contains(wanted) }
   let rows = picker_entries(v, "entries").filter(has).map(fn(e) { "e\n" + e.path })
-  let path = text(v, "path")
-  if path != "" && path == text(v, "home") {
+  if picker_at_home(text(v, "path"), text(v, "home")) {
     let disks = picker_entries(v, "places").filter(fn(e) { e.disk && has(e) })
     if disks.length() > 0 {
       rows.push("h")
@@ -606,16 +611,39 @@ fn way_of(here : Json) -> Array[(String, String)] {
   }
   let path = text(h, "path")
   let home_path = text(h, "home")
-  let home = @sfbase.dv_trim_root(home_path)
-  let under = home != "" && (path == home_path || path.has_prefix(home + "/"))
-  let way : Array[(String, String)] = [if under { (@sf.t("web-pages.drive.home"), home_path) } else { ("/", "/") }]
-  let mut at = if under { home } else { "" }
-  let rest = if under { path.exact_view(start=home.length()).to_owned() } else { path }
-  for part in rest.split("/") {
-    if part != "" {
-      at = at + "/" + part.to_owned()
-      way.push((part.to_owned(), at))
-    }
+  if picker_at_home(path, home_path) {
+    return [(@sf.t("web-pages.drive.home"), home_path)]
+  }
+  let windows = @sfbase.dv_windows_path(path)
+  let separated = if windows { path.replace_all(old="\\", new="/") } else { path }
+  let parts = separated.split("/").filter(fn(part) { part != "" }).to_array()
+  let home = favorite_path(home_path, "").trim_end(chars="/").to_owned()
+  let under = home != "" && favorite_path(path, "").has_prefix(home + "/")
+  // Count components so case folding never changes an offset into the station's path.
+  let root_parts = if under {
+    home.split("/").filter(fn(part) { part != "" }).count()
+  } else if windows && separated.has_prefix("//") {
+    2 // UNC server and share
+  } else if windows && separated.find(":") == Some(1) {
+    1 // drive letter
+  } else {
+    0
+  }
+  let first = if under {
+    (@sf.t("web-pages.drive.home"), home_path)
+  } else if root_parts > 0 && parts.length() >= root_parts {
+    let last = parts[root_parts - 1]
+    let end = last.start_offset() + last.length()
+    let root = path.exact_view(end=if end < path.length() { end + 1 } else { end }).to_owned()
+    (root, root)
+  } else {
+    ("/", "/")
+  }
+  let way = [first]
+  for i = root_parts; i < parts.length(); i = i + 1 {
+    let part = parts[i]
+    let target = if i == parts.length() - 1 { path } else { path.exact_view(end=part.start_offset() + part.length()).to_owned() }
+    way.push((part.to_owned(), target))
   }
   way
 }

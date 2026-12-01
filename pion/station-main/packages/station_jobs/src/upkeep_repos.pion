@@ -14,10 +14,7 @@ pub fn prune_expired_repo_bundles(
   now_ms : Int64,
   max_age_ms : Int64 = REPO_BUNDLE_MS,
 ) -> Array[String] {
-  let real_data = match (fs.realpath)(data_dir) {
-    Some(r) => r
-    None => data_dir
-  }
+  let real_data = (fs.realpath)(data_dir).unwrap_or(data_dir)
   let bundles_dir = nodepath::join(fs.sep, [real_data, "repo-bundles"])
   match (fs.lstat)(bundles_dir) {
     Some(st) => {

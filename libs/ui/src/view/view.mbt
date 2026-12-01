@@ -1189,6 +1189,7 @@ pub struct Tree {
   mut modals_due : Bool
   /// the node a finger is held on (View::on_drag), from its down till it is let go, called off or the node goes
   mut held : NodeId?
+  mut drag_destination : NodeId?
   /// whether a gesture's finger let go was its tap (View::gesture: not moved past its slop, not held, not called off),
   /// as the event being taken told it: the host's, to tell the window's taps by (Tree::tapped)
   mut gesture_tapped : Bool
@@ -1322,6 +1323,8 @@ pub struct Tree {
   mut gone : Bool
   /// the nodes said to go beside another (View::beside), as said (each let go is passed over, and dropped as placed)
   besides_at : Array[Int]
+  /// Floating margin items grouped by the view that owns the column.
+  priv margin_items : Map[NodeId, MarginItem]
   /// how wide each of them that is as wide as its anchor was made, by its index (View::beside's `Anchor`:
   /// Tree::beside_widened): the layout's own, never read by a binding; only those so in it
   beside_widths : Map[Int, Double]
@@ -1917,6 +1920,7 @@ pub fn Tree::new(
     afters: [],
     modals_due: false,
     held: None,
+    drag_destination: None,
     gesture_tapped: false,
     held_tracks: {},
     through: None,
@@ -1970,6 +1974,7 @@ pub fn Tree::new(
     point_stop: None,
     gone: false,
     besides_at: [],
+    margin_items: {},
     beside_widths: {},
     withins_at: [],
     withins_passing: false,
@@ -2839,6 +2844,18 @@ pub fn View::drawn_while(self : View, goes : (Double) -> Bool) -> Double {
 }
 
 ///|
+/// The moment what is drawn is drawn at while the logic's moment is before `until` (`View::drawn_while(fn(t) { t < until })`
+/// without allocating a predicate closure), followed; once at or past `until`, +inf, the clock no longer followed.
+pub fn View::drawn_until(self : View, until : Double) -> Double {
+  if self.tree.logic_said() < until {
+    self.tree.clock_read_now = true
+    self.tree.clock.get()
+  } else {
+    @double.infinity
+  }
+}
+
+///|
 // kept across runs: per-Tree side table + 1-slot MRU cache for `View::cycle` readers, cleared on `Tree::dispose`
 let tree_cycle_readers : Ref[Array[(Tree, Map[Int, (Int, Double)])]] = Ref([])
 
@@ -3289,16 +3306,30 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool = false) -> Unit {
   if beat {
     self.beat.set(ms)
   }
-  if self.drawn_marks.length() > 0 {
-    let keep = []
-    for m in self.drawn_marks {
+  let marks = self.drawn_marks
+  let old_len = marks.length()
+  if old_len > 0 {
+    let mut w = 0
+    for i in 0..<old_len {
+      let m = marks.unsafe_get(i)
       if self.alive_id(m.0) && m.2.watched() {
-        keep.push(m)
+        if w != i {
+          marks.unsafe_set(w, m)
+        }
+        w = w + 1
       }
     }
-    self.drawn_marks.clear()
-    self.drawn_marks.append(keep)
-    for m in keep {
+    if w < old_len {
+      if w == 0 {
+        marks.clear()
+        marks.shrink_to_fit()
+      } else {
+        marks.truncate(w)
+        marks.release_unused(placeholder=marks.unsafe_get(0))
+      }
+    }
+    for i in 0..<w {
+      let m = marks.unsafe_get(i)
       m.2.set(ms >= m.1)
     }
   }
@@ -3315,12 +3346,21 @@ fn Tree::clock_to(self : Tree, ms : Double, beat? : Bool = false) -> Unit {
 pub fn View::drawn_past(self : View, t : Double) -> Bool {
   guard self.live() is Some(_) else { return false }
   let id = self.id()
-  let cell = match self.tree.drawn_marks.iter().find_first(fn(m) { m.0 == id && m.1 == t }) {
-    Some(m) => m.2
+  let marks = self.tree.drawn_marks
+  let mut found : @signals.Signal[Bool]? = None
+  for i in 0..<marks.length() {
+    let m = marks.unsafe_get(i)
+    if m.0 == id && m.1 == t {
+      found = Some(m.2)
+      break
+    }
+  }
+  let cell = match found {
+    Some(c) => c
     None => {
       let now = self.tree.clock.untracked()
       let c = @signals.signal(now >= t, same=fn(a, b) { a == b })
-      self.tree.drawn_marks.push((id, t, c))
+      marks.push((id, t, c))
       c
     }
   }
@@ -3813,9 +3853,17 @@ fn Tree::place_marked_at(self : Tree, at : Int, hits? : Bool = true) -> Unit {
   }
   // (where it is drawn off in what holds it, as it changes, whatever else of its place was told before: the middle of
   // what each that holds it draws, not its own)
-  let off = (n.look.dx + n.moved.0 + n.flip_across.0, n.look.dy + n.moved.1 + n.flip_in.0, n.look.sx, n.look.sy)
-  if n.drawn_off != off {
-    n.drawn_off = off
+  let ox = n.look.dx + n.moved.0 + n.flip_across.0
+  let oy = n.look.dy + n.moved.1 + n.flip_in.0
+  let sx = n.look.sx
+  let sy = n.look.sy
+  let prev = n.drawn_off
+  if prev.0 != ox || prev.1 != oy || prev.2 != sx || prev.3 != sy {
+    n.drawn_off = if ox == 0.0 && oy == 0.0 && sx == 0.0 && sy == 0.0 {
+      zero_quad_d
+    } else {
+      (ox, oy, sx, sy)
+    }
     self.drawn_stale_from(n.parent)
   }
 }
@@ -5279,9 +5327,12 @@ fn[T : Eq] View::bind(
           }
           let work = tree.work
           work.bound = work.bound + 1
-          if last.val == Some(v) {
-            work.same = work.same + 1
-            return
+          match last.val {
+            Some(prev) if prev == v => {
+              work.same = work.same + 1
+              return
+            }
+            _ => ()
           }
           last.val = Some(v)
           apply(v)
@@ -7576,7 +7627,7 @@ pub fn Tree::ground_drawn_of(self : Tree, id : NodeId) -> GroundShape {
   if self.alive_id(id) {
     let n = self.nodes.unsafe_get(id.at)
     // (by how tall the one it follows shows, given it where it is drawn: View::shown_by)
-    let g = if self.shown_bys.is_empty() {
+    let g = if !self.paint_map_has(id.at, PAINT_MAP_SHOWN_BY) {
       n.look.ground_drawn
     } else {
       match self.shown_bys.get(id.at) {
@@ -8615,13 +8666,27 @@ fn Tree::withins_restored(self : Tree) -> Unit {
 }
 
 ///|
+/// Let the finger held on the opener finish its drag into this panel.
+pub fn View::continue_drag_from(self : View, opener : View) -> Unit {
+  if physical_equal(self.tree, opener.tree) && self.tree.held == Some(opener.id()) {
+    self.tree.drag_destination = Some(self.id())
+  }
+}
+
+///|
+fn Tree::drag_continues(self : Tree) -> Bool {
+  self.drag_destination is Some(to) && self.modal_top() is Some(layer) &&
+    self.holds(layer, to) && self.allows(to)
+}
+
+///|
 fn Tree::modals_now(self : Tree) -> Unit {
   // (the layers that give the focus: given back from those gone, then to the topmost of those opened, what had it kept
   // first, before what a modal layer keeps from the focus lets it go)
   self.layers_focus_told()
   if !self.modals.is_empty() {
     match self.held {
-      Some(h) if !self.allows(h) => self.hold_lost_in(0)
+      Some(h) if !self.allows(h) && !self.drag_continues() => self.hold_lost_in(0)
       _ => ()
     }
     match self.focused {
@@ -10001,7 +10066,7 @@ pub fn Tree::drag_at(
             told(Off, g, drag_still)
           }
         }
-        if self.pressless_at(id.at) {
+        if self.pressless_own_at(id.at) || (!self.allows(id) && !(holding && self.drag_continues())) {
           if holding {
             off()
           }
@@ -15955,6 +16020,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
       }
     }
     self.besides_placed()
+    if !self.margin_items.is_empty() {
+      self.margins_placed()
+    }
   }
   // (what changed of its look alone: its content, nothing else)
   for at in self.looks_due {
@@ -17699,25 +17767,31 @@ fn Tree::each_drawn_in_order(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  let order = self.order
+  let order_holder = self.order_holder
+  let order_end = self.order_end
+  let has_stickies = !self.stickies.is_empty()
+  let has_sec_stickies = !self.section_stickies.is_empty()
+  let has_reveals = !self.reveals.is_empty()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
     // (the tree let go of from inside `f`: nothing more of it walked, as it went before)
-    if i >= self.order.length() {
+    if i >= order.length() {
       break
     }
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
-    let at = self.order.unsafe_get(i)
+    let at = order.unsafe_get(i)
     let n = self.nodes.unsafe_get(at)
-    let h = self.order_holder.unsafe_get(i)
+    let h = order_holder.unsafe_get(i)
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
-      i = self.order_end.unsafe_get(i)
+      i = order_end.unsafe_get(i)
       continue
     }
-    if passing && h > 0 && nd.unsafe_get(i) >= self.order_end.unsafe_get(i) {
-      i = self.order_end.unsafe_get(i)
+    if passing && h > 0 && nd.unsafe_get(i) >= order_end.unsafe_get(i) {
+      i = order_end.unsafe_get(i)
       continue
     }
     // (where it is in what holds it, drawn as big as that is; its own scale about its point: its origin drawn in as far
@@ -17728,15 +17802,20 @@ fn Tree::each_drawn_in_order(
     let mut oy = n.look.drawn_off.1
     // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
     // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if g > 0.0 && !n.look.drawn_exact && (ox != 0.0 || oy != 0.0) {
+    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
       ox = (ox * g).round() / g
       oy = (oy * g).round() / g
     }
     // (numbers each its own, no tuple of them made for each node)
-    let mut x = n.lx + ox + (1.0 - n.ls) * n.lpx
-    let mut y = n.ly + oy + (1.0 - n.ls) * n.lpy
-    let mut a = n.la
     let mut s = n.ls
+    let mut x = n.lx + ox
+    let mut y = n.ly + oy
+    if s != 1.0 {
+      let d = 1.0 - s
+      x = x + d * n.lpx
+      y = y + d * n.lpy
+    }
+    let mut a = n.la
     // (and were nothing grown or shrunk nor drawn off: its words set on the pixels there, then drawn off by whole
     // pixels, as an old view's are painted where they are laid out and then moved by its look)
     let mut lx = n.lx
@@ -17818,13 +17897,13 @@ fn Tree::each_drawn_in_order(
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
     // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if !self.stickies.is_empty() && self.stickies.contains(at) {
+    if has_stickies && self.stickies.contains(at) {
       let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
       if dy != 0.0 {
         y = y + dy
         ly = ly + dy
       }
-    } else if !self.section_stickies.is_empty() && self.section_stickies.contains(at) {
+    } else if has_sec_stickies && self.section_stickies.contains(at) {
       let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
       if dy != 0.0 {
         y = y + dy
@@ -17833,7 +17912,7 @@ fn Tree::each_drawn_in_order(
     }
     // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
     // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if !self.reveals.is_empty() && self.reveal_waits(at, n.gen) {
+    if has_reveals && self.reveal_waits(at, n.gen) {
       a = 0.0
     }
     wx.unsafe_set(i, x)
@@ -17845,7 +17924,7 @@ fn Tree::each_drawn_in_order(
     match n.content {
       Some(c) => if f(i, c, x, y, a, s, lx, ly) {
         // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = self.order_end.unsafe_get(i)
+        i = order_end.unsafe_get(i)
         continue
       }
       None => ()
@@ -19508,6 +19587,7 @@ fn Tree::held_to(self : Tree, h : NodeId?, immediate? : Bool = false) -> Unit {
     _ => ()
   }
   if was != h {
+    self.drag_destination = None
     self.pressing = h
     self.hand_told(was, fn(n) { n.pressed_cell }, false)
     self.hand_told(h, fn(n) { n.pressed_cell }, true)
@@ -20116,6 +20196,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
     return
   }
   self.hand_ends.insert(at)
+  self.hand_ends_add(at)
   let live = Ref(true)
   self.timeline.push(
     Once(
@@ -20123,11 +20204,12 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
         at,
         f: fn() {
           self.hand_ends.remove(at)
+          let rem_max = self.hand_ends_remove(at)
           if at > self.hand_ends_done {
             self.hand_ends_done = at
           }
           // (worked out once all that goes then is at rest: a later end still to come does it then)
-          if self.hand_ends.iter().any(fn(e) { e > at }) {
+          if rem_max > at {
             return
           }
           self.hand_owed = true
@@ -20154,13 +20236,7 @@ pub fn Tree::hand_at_end(self : Tree, at : Double) -> Unit {
 /// ui's tester_focus_off.mbt), never an app's: what is built or done reads no motion's state (the app's AGENTS.md:
 /// no logic reads whether a motion runs).
 pub fn Tree::ways_end(self : Tree) -> Double {
-  let mut end = -1.0
-  for e in self.hand_ends {
-    if e > end {
-      end = e
-    }
-  }
-  end
+  self.hand_ends_max()
 }
 
 ///|

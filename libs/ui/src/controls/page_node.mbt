@@ -1614,8 +1614,10 @@ fn link_row_made(
     if goes {
       hover_ground_node(r, on=fn() { !off() })
       // (busy: pressed none)
-      let pressed = pressed_by(r)
+      // Install the row's tap and ripple before an opener sets its drag handler.
+      let mut pressed = fn() {  }
       pressed_node(r, fn() { if !off() { pressed() } }, Is(corner), Link, title)
+      pressed = pressed_by(r)
       // (bound only where it can be busy: every other row's press as pressed_node's, nothing more bound)
       if busy is Some(_) {
         r.presses(By(fn() { !off() })).focusable(By(fn() { !off() })) |> ignore

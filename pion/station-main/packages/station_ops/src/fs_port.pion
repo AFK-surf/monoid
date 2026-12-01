@@ -175,10 +175,7 @@ fn shell_meta_of(v : base_codec::Json) -> Result[FileMeta, FsErr] {
   match v {
     base_codec::Json::Null => Err(FsErr::NotFound)
     base_codec::Json::Obj(_) => {
-      let kind = match base_codec::json_get(v, "kind") {
-        Some(base_codec::Json::Str(k)) => k
-        _ => ""
-      }
+      let kind = station_common::json_str_field(v, "kind").unwrap_or("")
       Ok(FileMeta::{
         size: json_i64_field(v, "size"),
         mtime_ms: json_i64_field(v, "mtimeMs"),

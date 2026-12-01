@@ -37,3 +37,30 @@ test "sin/cos/tan/atan scratch reuse keeps exact values across all quadrants and
   assert_eq(@dmath.atan(1.0), @dmath.atan2(1.0, 1.0))
   assert_eq(@dmath.atan(-1.0), -@dmath.atan(1.0))
 }
+
+///|
+test "exp scalar-constant path matches fdlibm across tiny, medium, large, subnormal, Inf, and NaN" {
+  inspect(@dmath.exp(0.0), content="1")
+  inspect(@dmath.exp(-0.0), content="1")
+  inspect(@dmath.exp(1.0), content="2.718281828459045")
+  inspect(@dmath.exp(-1.0), content="0.36787944117144233")
+  inspect(@dmath.exp(0.5), content="1.6487212707001282")
+  inspect(@dmath.exp(-0.5), content="0.6065306597126334")
+  inspect(@dmath.exp(-7.4), content="0.0006112527611295723")
+  inspect(@dmath.exp(10.0), content="22026.465794806718")
+  inspect(@dmath.exp(-10.0), content="0.00004539992976248485")
+  inspect(@dmath.exp(1.0e-10), content="1.0000000001")
+  inspect(@dmath.exp(-1.0e-10), content="0.9999999999")
+  inspect(@dmath.exp(709.0), content="8.218407461554972e+307")
+  inspect(@dmath.exp(-710.0), content="4.47628622567513e-309")
+  assert_eq(@dmath.exp(1000.0), @double.infinity)
+  assert_eq(@dmath.exp(-1000.0), 0.0)
+  assert_eq(@dmath.exp(@double.infinity), @double.infinity)
+  assert_eq(@dmath.exp(-@double.infinity), 0.0)
+  assert_true(@dmath.exp(@double.not_a_number).is_nan())
+  // Round-trip consistency with ln across positive/negative values.
+  for x in [-12.5, -2.3, -0.4, -0.01, 0.01, 0.4, 2.3, 12.5] {
+    let e = @dmath.exp(x)
+    assert_true((@dmath.ln(e) - x).abs() < 1.0e-12)
+  }
+}

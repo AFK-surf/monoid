@@ -52,6 +52,7 @@ import { AWAKE_JOBS, REMOTE_QUEUE_JOBS, RUNNING_LIMIT, RUNNING_JOB_SESSIONS, RUN
 import { activeRemoteJobsAvailable, REMOTE_QUEUE_PREPARED } from "./active-jobs-upgrade.ts";
 import { installJobEnds, type JobEnd, jobEndsReady, JOBS_ENDS, JOBS_ENDS_BEFORE_BACKFILL, readJobsEnds } from "./job-ends.ts";
 import { installJobEndedTime } from "./job-ended-time.ts";
+import { installUsageFilesSession } from "./usage-files-session.ts";
 import { installWorkspaceActivity, workspaceActivityReady, WORKSPACE_ACTIVITY } from "./workspace-activity.ts";
 import { installRecoverWaits, recoverWaitsReady, RECOVER_AWAKE_WAITS, RECOVER_WAITS } from "./recover-waits.ts";
 import { AWAKE_WAIT_STATUS, awakeWaitsReady, exactAwakeTime } from "./awake-waits.ts";
@@ -897,6 +898,7 @@ export class Store {
       installOtherActiveJobs(db);
       installJobEnds(db);
       installJobEndedTime(db);
+      installUsageFilesSession(db);
       installRemoteQueueIndex(db);
       addQueueColumns(db);
       addSizeColumn(db);

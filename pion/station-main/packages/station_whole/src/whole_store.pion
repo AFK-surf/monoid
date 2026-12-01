@@ -287,10 +287,7 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(e) => return Err("invalid handover snapshot JSON: " + e)
   }
-  let version = match json_strict_int(j, "version") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let version = json_strict_int(j, "version")?
   if version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + version.to_string())
   }
@@ -321,18 +318,9 @@ pub fn WholeHandoverSnapshot::from_json(raw : String) -> Result[WholeHandoverSna
     }
     Some(_) => return Err("invalid non-array sessions in handover snapshot")
   }
-  let active_job_ids = match parse_str_array_field_strict(j, "activeJobIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let active_vault_grant_ids = match parse_str_array_field_strict(j, "activeVaultGrantIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
-  let handed_station_ids = match parse_str_array_field_strict(j, "handedStationIds") {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
+  let active_job_ids = parse_str_array_field_strict(j, "activeJobIds")?
+  let active_vault_grant_ids = parse_str_array_field_strict(j, "activeVaultGrantIds")?
+  let handed_station_ids = parse_str_array_field_strict(j, "handedStationIds")?
   Ok(WholeHandoverSnapshot::{
     version: version,
     exported_at: exported_at,
@@ -510,10 +498,7 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
   wait_ms : Int = 5000,
   now_ms : Int64 = 0L,
 ) -> Result[Unit, String] {
-  let should_open = match self.check_open_guard(predecessor_gone, before_store) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let should_open = self.check_open_guard(predecessor_gone, before_store)?
   if !should_open {
     return Ok(())
   }
@@ -545,10 +530,15 @@ pub fn WholeStore::open_primary_after_predecessor_gone(
       self.vault_store = Some(vs)
       self.workload_db_hooks = Some(WorkloadDbHooks::{
         backfill_step: fn(lim : Int) -> Bool {
-          match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
+          let jobs_done = match station_store::backfill_job_ended_time_step(db_ref, limit=lim) {
             Ok((done, _)) => done
             Err(_) => false
           }
+          let uf_done = match station_store::backfill_usage_files_session_step(db_ref, limit=lim) {
+            Ok((done, _)) => done
+            Err(_) => false
+          }
+          jobs_done && uf_done
         },
         has_active: fn() -> Bool { station_store::has_active_workload(db_ref) },
         drain_host_15m: fn(acc : station_store::HostWorkloadAccumulator, at_ms : Int64) -> Bool {
@@ -778,10 +768,7 @@ pub fn WholeStore::persist_job(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::insert_job(st.db, job_record_to_store(rec)) {
     Ok(_) => Ok(())
     Err(e) => Err("persist_job failed: " + e.message)
@@ -793,10 +780,7 @@ pub fn WholeStore::update_job_state(
   self : WholeStore,
   rec : station_jobs::JobRecord,
 ) -> Result[Unit, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::update_job_state(
     st.db,
     rec.id,
@@ -1028,10 +1012,7 @@ pub fn WholeStore::load_active_jobs(
   self : WholeStore,
   jobs : station_jobs::JobManager,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let running = match station_store::list_adoptable_jobs(st.db) {
     Ok(rows) => rows
     Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
@@ -1052,10 +1033,7 @@ pub fn WholeStore::adopt_active_jobs(
   jobs : station_jobs::JobManager,
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let running = match station_store::list_adoptable_jobs(st.db) {
     Ok(rows) => rows
     Err(e) => return Err("list_adoptable_jobs failed: " + e.message)
@@ -1094,10 +1072,7 @@ pub fn WholeStore::adopt_active_jobs(
 }
 
 pub fn WholeStore::handed_stations(self : WholeStore) -> Result[Array[String], String] {
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   match station_store::handed_stations(st.db) {
     Ok(list) => Ok(list)
     Err(e) => Err("handed_stations failed: " + e.message)
@@ -1139,10 +1114,7 @@ pub fn WholeStore::apply_handover_restore(
   if snap.version != HANDOVER_SNAPSHOT_VERSION {
     return Err("unsupported handover snapshot version: " + snap.version.to_string())
   }
-  let st = match self.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = self.require_open()?
   let snap_json = base_codec::json_stringify(snap.to_json())
   match station_store::save_handover_in(st.db, "whole-core-last", snap_json) {
     Ok(_) => ()

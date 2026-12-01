@@ -137,10 +137,7 @@ pub fn build_notice_report(input : NoticeReportInput) -> base_codec::Json {
   } else {
     said
   }
-  let sk = match input.session_key {
-    Some(k) => k
-    None => ""
-  }
+  let sk = input.session_key.unwrap_or("")
   let key_seed = "notice\n" + sk + "\n" + input.thread_id.to_string() + "\n" + input.entry_n.to_string()
   let digest = crypto::sha256(key_seed.to_bytes())
   let key_hex = base_codec::hex_encode(digest.slice(0, 16))

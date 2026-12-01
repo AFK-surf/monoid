@@ -54,7 +54,7 @@ pub struct WholeApiRuntimePort {
   pub unarchive_session : (String) -> Result[Unit, station_api::ApiError]
   pub update_session_field : (String, String, String) -> Result[Unit, station_api::ApiError]
   pub archive_thread : (Int64, Bool, Int64) -> Result[Unit, station_api::ApiError]
-  pub set_thread_title : (Int64, String) -> Unit
+  pub set_thread_title : (Int64, String) -> Result[Bool, station_api::ApiError]
   pub read_adopted_output : (String) -> Array[String]
   pub get_stars : (String, String) -> Result[base_codec::Json, station_api::ApiError]
   pub put_stars : (String, String, base_codec::Json) -> Result[Unit, station_api::ApiError]
@@ -262,11 +262,8 @@ pub fn WholeApiRuntimePort::production(
         port_run_sql(whole_store, "UPDATE threads SET archived_at = NULL WHERE id = ?1", [sql_db::int64_to_json(tid)])
       }
     },
-    set_thread_title: fn(tid : Int64, title : String) -> Unit {
-      match whole_store.require_open() {
-        Ok(st) => { let _ = st.update_thread_metadata(tid, Some(title), None, None, None, manual_title=true) }
-        Err(_) => ()
-      }
+    set_thread_title: fn(tid : Int64, title : String) -> Result[Bool, station_api::ApiError] {
+      update_thread_title(whole_store, tid, title)
     },
     read_adopted_output: fn(_key : String) -> Array[String] { [] },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
@@ -1323,7 +1320,6 @@ pub fn dispatch_extra_call_op(
   port : WholeApiRuntimePort,
   now_ms : Int64,
 ) -> Option[Result[base_codec::Json, station_api::ApiError]] {
-  let _ = drive
   let _ = screens
   // 0. Wave 17C-3B Admin/Accounts/MCP/Connects/Settings/Copies/Updates/Vault-Plain/Screens/Logins/Signins
   match dispatch_admin_ops(
@@ -1828,12 +1824,16 @@ pub fn dispatch_extra_call_op(
     if hooks.read_only_handover_cell[0] {
       return Some(Err(api_unavail("station is in read-only handover mode")))
     }
-    let (tid, tid_i) = match require_seen_thread(seen_store, req.viewer, params[0]) {
+    let (tid, _) = match require_seen_thread(seen_store, req.viewer, params[0]) {
       Ok(pair) => pair
       Err(e) => return Some(Err(e))
     }
     let title = station_common::json_str_field(body, "title").unwrap_or("")
-    (port.set_thread_title)(tid, title)
+    match (port.set_thread_title)(tid, title) {
+      Ok(true) => emit_thread_change_sse(events, req.viewer.workspace, tid, None, now_ms)
+      Ok(false) => return Some(Err(api_not_found("unknown thread")))
+      Err(e) => return Some(Err(e))
+    }
     return Some(Ok(base_codec::json_obj([("thread", base_codec::json_int64(tid)), ("title", base_codec::json_str(title))])))
   }
   if (op == "marks.session.pin.PUT" || op == "marks.session.pin.DELETE") && params.length() >= 1 {
@@ -2184,6 +2184,70 @@ pub fn dispatch_extra_call_op(
         Ok(_) => return Some(Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))])))
         Err(e) => return Some(Err(e))
       }
+    }
+  }
+
+  // 8. Per-workspace, per-member Git commit identities (`<data>/git-identities.json`)
+  if op == "git_identities.get" || op == "git_identities.put" || op == "git_identities.delete" {
+    let raw = match (fs.read_file)(nodepath::join(fs.sep, [data_dir, "git-identities.json"])) {
+      Some(s) => s
+      None => ""
+    }
+    if op == "git_identities.get" {
+      return Some(Ok(station_drivers::git_identities_get_response(raw, req.viewer.workspace, req.viewer.email)))
+    }
+    if req.viewer.is_read_only() {
+      return Some(Err(api_forbid("read-only")))
+    }
+    let ws = match station_drivers::normalize_git_workspace(req.viewer.workspace) {
+      Some(w) => w
+      None => return Some(Err(api_bad("workspace is required")))
+    }
+    let viewer_email = station_drivers::normalize_member_email(req.viewer.email)
+    let raw_target = if op == "git_identities.delete" && params.length() > 0 && params[0].length() > 0 {
+      params[0]
+    } else {
+      match station_common::json_str_field(body, "email") {
+        Some(e) if e.trim().length() > 0 => e
+        _ => req.viewer.email
+      }
+    }
+    let target = match station_drivers::normalize_member_email(raw_target) {
+      Some(e) => e
+      None => return Some(Err(api_bad("invalid member email")))
+    }
+    if viewer_email != Some(target) && !req.viewer.manages_station() {
+      return Some(Err(api_forbid("only a station admin may change another member's Git identity")))
+    }
+    if op == "git_identities.put" {
+      match station_drivers::git_identities_set_json(raw, ws, target, body, now_ms) {
+        Ok((next_doc, member_status)) => match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
+          Ok(_) => {
+            match hooks.on_git_identity_changed {
+              Some(f) => f(target, ws)
+              None => ()
+            }
+            return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("member", member_status)])))
+          }
+          Err(e) => return Some(Err(e))
+        }
+        Err(msg) => return Some(Err(api_bad(msg)))
+      }
+    }
+    match station_drivers::git_identities_delete_json(raw, ws, target) {
+      Ok((next_doc, removed)) => {
+        if removed {
+          match write_data_json_file(fs, data_dir, "git-identities.json", next_doc) {
+            Ok(_) => match hooks.on_git_identity_changed {
+              Some(f) => f(target, ws)
+              None => ()
+            }
+            Err(e) => return Some(Err(e))
+          }
+        }
+        return Some(Ok(base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("email", base_codec::json_str(target)), ("removed", base_codec::json_bool(removed))])))
+      }
+      Err(msg) => return Some(Err(api_bad(msg)))
     }
   }
 

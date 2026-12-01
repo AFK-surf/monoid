@@ -587,10 +587,7 @@ pub fn parse_device(v : form::Json) -> Result[Device, String] {
 
 ///| What is signed for a statement of `kind`: its tag, a NUL byte, then the SHA-256 of its body's canonical JSON.
 pub fn signed_bytes(kind : Kind, body : form::Json) -> Result[Bytes, String] {
-  let canon = match form::canonical(body) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let canon = form::canonical(body)?
   let tag_bytes = (kind_tag(kind) + "\u{0000}").to_bytes()
   let digest = crypto::sha256(canon.to_bytes())
   let out = Bytes::new(tag_bytes.length() + digest.length())
@@ -616,18 +613,9 @@ fn parse_sig_envelope(signed : form::Json) -> Option[(Array[(String, form::Json)
     Some(form::Json::Obj(m)) => m
     _ => return None
   }
-  let key = match text_max(form::json_obj_get(sig_entries, "key"), 200) {
-    Some(s) => s
-    None => return None
-  }
-  let sig = match text_max(form::json_obj_get(sig_entries, "sig"), 200) {
-    Some(s) => s
-    None => return None
-  }
-  let body_val = match form::json_obj_get(root, "body") {
-    Some(v) => v
-    None => return None
-  }
+  let key = text_max(form::json_obj_get(sig_entries, "key"), 200)?
+  let sig = text_max(form::json_obj_get(sig_entries, "sig"), 200)?
+  let body_val = form::json_obj_get(root, "body")?
   let body_entries = match body_val {
     form::Json::Obj(m) => m
     _ => return None
@@ -655,10 +643,7 @@ fn parse_common(body_entries : Array[(String, form::Json)]) -> Option[(String, S
     Some(form::Json::Str(s)) => if is_hex32(s) { s } else { return None }
     _ => return None
   }
-  let at = match safe_nonneg_int(form::json_obj_get(body_entries, "at")) {
-    Some(n) => n
-    None => return None
-  }
+  let at = safe_nonneg_int(form::json_obj_get(body_entries, "at"))?
   Some((sub, ws, rig, at))
 }
 
@@ -819,10 +804,7 @@ pub fn default_verify_raw(key_id : String, sig : Bytes, msg : Bytes) -> Bool {
 }
 
 fn lock_entry_signed_bytes(hash_hex : String) -> Option[Bytes] {
-  let hbytes = match crypto::hex_to_bytes(hash_hex) {
-    Some(b) => b
-    None => return None
-  }
+  let hbytes = crypto::hex_to_bytes(hash_hex)?
   Some(concat_bytes("stillfail-lock/1 sig\u{0000}".to_bytes(), hbytes))
 }
 

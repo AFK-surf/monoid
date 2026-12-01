@@ -3,7 +3,6 @@ import "station_common"
 // built on the shared `daemon_core` transport & lifecycle core and assembling `station_store`,
 // `station_rules_bridge`, `station_jobs`, `station_vault`, and `station_rig` aligned with
 // `station/src/rig/main.ts`.
-
 import "base64"
 import "base_codec"
 import "form"
@@ -638,10 +637,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           let kept_form = cloud.lock_kept(ws=ws_opt)
           let kept_items : Array[station_mesh::LockEntryItem] = []
           for i in 0..<kept_form.length() {
-            let h = match lock::entry_hash(kept_form[i], lock_crypto) {
-              Ok(hh) => hh
-              Err(_) => ""
-            }
+            let h = lock::entry_hash(kept_form[i], lock_crypto).unwrap_or("")
             let raw_b = station_rules_bridge::form_to_base(kept_form[i])
             let s_n = match base_codec::json_get(raw_b, "seq") {
               Some(base_codec::Json::Num(d, _)) => d.to_int()
@@ -839,10 +835,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok"))
         }
         if req.method == "POST" && req.path == "/jobs/notify" {
-          let auth = match req.header("authorization") {
-            Some(a) => a
-            None => ""
-          }
+          let auth = req.header("authorization").unwrap_or("")
           let now_w = host_shim::wall_ms()
           let rep = job_mgr.handle_notify(auth, req.body, now_w)
           if rep.status == 200 {
@@ -860,10 +853,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           )
         }
         if req.method == "POST" && req.path == "/jobs/screen" {
-          let auth = match req.header("authorization") {
-            Some(a) => a
-            None => ""
-          }
+          let auth = req.header("authorization").unwrap_or("")
           let body_str = bytes_to_str_local(req.body, req.body.length())
           let rep = job_mgr.handle_screen(auth, body_str, host_shim::wall_ms())
           return station_http::HandlerAction::Respond(
@@ -1325,7 +1315,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             None,
             fn(w_ms : Int64, low_disk : Bool, disk_total : Int64) -> Unit {
               let _ = st.job_mgr.upkeep(w_ms)
-              let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total))
+              let _ = st.remote_mgr.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
             },
             on_runners=Some(fn(w_ms : Int64) -> Unit {
               if ctx.is_role_ready() {
@@ -1434,6 +1424,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         None => ()
       }
     },
+    on_control_frame: None,
     on_carried: fn(_ctx : DaemonCtx, _v : base_codec::Json) -> Unit { () },
     on_handover_start: fn(_ctx : DaemonCtx) -> Result[Unit, String] { Ok(()) },
     on_shutdown: fn(ctx : DaemonCtx) -> Unit {

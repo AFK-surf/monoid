@@ -42,24 +42,30 @@ UNAME_S="$(uname -s)"
 UNAME_M="$(uname -m)"
 LINK_LIBS="-lm -lpthread"
 STRIP_CMD="strip --strip-unneeded"
+AR_FLAGS="rcsD"
 SEED_OBJ=0
 STAGE1_TARGET=""
+RT_PROBE_FLAGS=""
 case "$UNAME_S:$UNAME_M" in
   Darwin:arm64)
     CC="${CC:-clang}"
     RT_FLAGS="-O2 -fno-asynchronous-unwind-tables"
+    RT_PROBE_FLAGS="-mno-outline -fno-jump-tables"
     STRIP_CMD="strip -x"
+    AR_FLAGS="rcs"
     QBE_TARGET="arm64_apple"
     ;;
   Linux:x86_64)
     CC="${CC:-cc}"
     RT_FLAGS="-O2 -fPIC -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident"
+    RT_PROBE_FLAGS="-fno-semantic-interposition -fno-jump-tables -falign-functions=1 -falign-jumps=1 -falign-loops=1"
     QBE_TARGET="amd64_sysv"
     SEED_OBJ=1
     ;;
   Linux:aarch64|Linux:arm64)
     CC="${CC:-cc}"
     RT_FLAGS="-Os -mbranch-protection=none -fno-stack-protector -fPIC -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-ident"
+    RT_PROBE_FLAGS="-fno-semantic-interposition -fno-jump-tables"
     QBE_TARGET="arm64"
     STAGE1_TARGET="arm64"
     ;;
@@ -68,6 +74,12 @@ case "$UNAME_S:$UNAME_M" in
     exit 1
     ;;
 esac
+
+for _rt_flag in $RT_PROBE_FLAGS; do
+  if printf 'int x;\n' | "$CC" -Werror "$_rt_flag" -x c -c - -o /dev/null 2>/dev/null; then
+    RT_FLAGS="$RT_FLAGS $_rt_flag"
+  fi
+done
 
 if [ ! -x "$PREFIX/bin/pionc" ]; then
   OUT_DIR="$PION_SRC/out"
@@ -91,7 +103,7 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
       $STRIP_CMD "$OUT_DIR/pion_rt.o"
     fi
     rm -f "$RT_LIB"
-    ar rcs "$RT_LIB" "$OUT_DIR/pion_rt.o"
+    ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_LIB" "$OUT_DIR/pion_rt.o"
     LIB_SIZE="$(wc -c < "$RT_LIB" | tr -d ' ')"
     if [ "$LIB_SIZE" -ge 65536 ]; then
       echo "FAIL: libpionrt.a (${LIB_SIZE} bytes) exceeds 65536-byte budget" >&2
@@ -116,7 +128,7 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
     exit 1
   fi
   rm -f "$RT_CLI_LIB"
-  ar rcs "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+  ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
 
   # 2. Seed -> pionc_seed
   SEED_BIN="$TMP_DIR/pionc_seed"

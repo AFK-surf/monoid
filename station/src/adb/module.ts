@@ -6,6 +6,7 @@ import { readOnly } from "../mesh/credential.ts";
 import { Agents } from "../sessions/agents.ts";
 import type { Json } from "../store/store.ts";
 import { wall } from "../ops/fibers.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import { AndroidScreens } from "../screens/android.ts";
 import { createHash } from "node:crypto";
 import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Paths, Previous, ScreenRegistry, Store } from "../services.ts";
@@ -23,6 +24,9 @@ import { grantChatTitle } from "./title.ts";
 import { PHONE_SEND, adbTools, phoneTools, reached } from "./tool.ts";
 import { fetchOnPhone, staged } from "./send.ts";
 import { Shares, adbPath, adbPathAsync, answerAdb } from "./link.ts";
+
+/// A member's phone as the lists name it, in the station's language ("<owner> 的 <device>"; the device's own name, else "手机").
+const deviceName = (owner: string, device: unknown): string => tr(stationLang(), "station.adb.deviceName", { owner, device: String(device || tr(stationLang(), "station.adb.defaultDevice")) });
 
 export const AdbLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -191,7 +195,7 @@ export const AdbLive = Layer.effectDiscard(
         const shared = grants.grantedOfOwner(email).length === 0;
         const pending = grants.ofOwner(email).find((r) => r.session === session && r.status === "pending");
         return {
-          id: phoneId(email, String(p.serial)), name: `${p.owner?.name || email} 的 ${p.device || "手机"}`, kind: "adb", target: String(p.serial),
+          id: phoneId(email, String(p.serial)), name: deviceName(p.owner?.name || email, p.device), kind: "adb", target: String(p.serial),
           via: "phone", station: self, stationName: "", owner: email, ownerEmail: email, ownerName: String(p.owner?.name ?? ""), online: p.adb === "connected",
           thisChat: mine !== undefined ? `granted to this chat (${scopeSaid(mine.scope)}): device_use gives it`
             : pending !== undefined ? `asked: waits for ${email} to approve request ${pending.id} on the card in your chat`
@@ -214,13 +218,13 @@ export const AdbLive = Layer.effectDiscard(
         if (r.status === "granted") return await reach(r.owner, r.id);
         return said(r);
       },
-      done: (_ws, session, e) => grants.release(session, e === null ? undefined : e.ownerEmail).map((r) => `${r.owner} 的手机`),
+      done: (_ws, session, e) => grants.release(session, e === null ? undefined : e.ownerEmail).map((r) => tr(stationLang(), "station.adb.phoneOf", { owner: r.owner })),
       // What the members are shown: each phone lent here, whose, and the chats of this workspace that hold it.
       shown: (ws) => lent.list().map((p) => {
         const email = String(p.owner?.email ?? "").toLowerCase();
         const held = grants.ofOwner(email, ws).filter((r) => r.status === "granted");
         return {
-          id: phoneId(email, String(p.serial)), name: `${p.owner?.name || email} 的 ${p.device || "手机"}`, target: String(p.serial), ownerEmail: email,
+          id: phoneId(email, String(p.serial)), name: deviceName(p.owner?.name || email, p.device), target: String(p.serial), ownerEmail: email,
           ownerName: String(p.owner?.name ?? ""), online: p.adb === "connected", open: grants.grantedOfOwner(email).length === 0,
           grants: held.map((r) => ({
             request: r.id, session: r.session, chat: r.chat, title: r.chatTitle ?? "", by: grants.starter(r.session) ?? "",

@@ -280,6 +280,7 @@ pub struct ProfileOverviewInput {
   pub model : Option[String]
   pub home : String
   pub serves : Bool
+  pub withheld : Array[String]
   pub login_command : String
 }
 
@@ -377,6 +378,9 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
     ]
     if p.disabled_models.length() > 0 {
       fields.push(("disabledModels", station_common::json_str_arr(p.disabled_models)))
+    }
+    if p.withheld.length() > 0 {
+      fields.push(("withheld", station_common::json_str_arr(p.withheld)))
     }
     if has_key {
       fields.push(("keyHint", base_codec::json_str(masked_key)))
@@ -810,6 +814,7 @@ pub fn build_overview_in_round(
     ("claudeTui", base_codec::json_bool(true)),
     ("claudeTokenSignIn", base_codec::json_bool(true)),
     ("profileDisabledModels", base_codec::json_bool(true)),
+    ("profileWithheld", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
     ("counts", counts_json),
     ("archiving", archiving_json),

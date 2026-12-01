@@ -24,7 +24,8 @@ import { Store } from "../src/store/store.ts";
 const binary = mbStationBinary();
 /// (the tests' program, its harness: the station's own commands are the reader's)
 const harnessProgram = mbHarnessBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : harnessProgram === null ? "the tests' MoonBit program (stillfail-reader-harness) is not built here" : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
+const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : process.platform === "win32" ? "the launcher's descriptors are Unix's" : false;
+const harnessSkip = skip || (harnessProgram === null ? "the tests' MoonBit program (stillfail-reader-harness) is not built here" : false);
 
 const dirs: string[] = [];
 // (short: a Unix socket's path is at most 104 bytes on macOS)
@@ -151,7 +152,7 @@ test("enroll and --join: the proof the plane is asked for is the station's own E
   assert.ok(signedBy(id, `stillfail-station-enroll-v1:${p.origin}:t2:${id}`, join_.body.signature), "its join's proof is the station's");
 });
 
-test("the parts' registry (parts.mbt): tools offered, what is carried over and taken up, door places, cards, streams", { skip }, async () => {
+test("the parts' registry (parts.mbt): tools offered, what is carried over and taken up, door places, cards, streams", { skip: harnessSkip }, async () => {
   assert.deepEqual(await ok("parts"), {
     tools: ["always", "offered"],
     toolsOff: ["always"],
@@ -190,7 +191,7 @@ test("channel: said, set on the config when no station takes the ask, said again
   assert.equal(run(["update", "--data", data]).code, 2);
 });
 
-test("the program's times in ISO 8601, as Date says them", { skip }, async () => {
+test("the program's times in ISO 8601, as Date says them", { skip: harnessSkip }, async () => {
   for (const ms of [0, 1_794_925_142_744, 951_782_400_000, -86_400_001]) assert.equal(await ok("iso", { ms }), new Date(ms).toISOString());
 });
 
@@ -233,7 +234,7 @@ function png(w: number, h: number, clear = false): Buffer {
   return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw, { level: 0 })), chunk("IEND", Buffer.alloc(0))]);
 }
 
-test("the program's previews: none for a small image, a JPEG of a large one kept and asked again, a kept WebP taken", { skip }, async () => {
+test("the program's previews: none for a small image, a JPEG of a large one kept and asked again, a kept WebP taken", { skip: harnessSkip }, async () => {
   const dir = fresh("thumbs");
   const size = (b: Buffer) => (b[0] === 0x89 ? [b.readUInt32BE(16), b.readUInt32BE(20)] : jpegSize(b));
   // preview: <= 300 KiB returns null; large PNG makes <id>.p.jpg and hits cache; pre-existing <id>.p.webp hits cache
@@ -277,7 +278,7 @@ function jpegSize(b: Buffer): [number, number] {
 
 // ── the machine ──
 
-test("what sys.c says of the machine, as node:os says it", { skip }, async () => {
+test("what sys.c says of the machine, as node:os says it", { skip: harnessSkip }, async () => {
   const m = await ok("machine");
   assert.equal(m.cpus.length, os.cpus().length);
   assert.equal(m.totalmem, os.totalmem());
@@ -306,7 +307,7 @@ test("what sys.c says of the machine, as node:os says it", { skip }, async () =>
   assert.equal(usage[1], null);
 });
 
-test("children started, followed to their end, given input and signals; a lock of a file held between two processes", { skip }, async () => {
+test("children started, followed to their end, given input and signals; a lock of a file held between two processes", { skip: harnessSkip }, async () => {
   const dir = fresh("procs");
   const echo = await ok("spawn", { program: "/bin/sh", args: ["-c", 'printf "%s|%s" "$SF_X" "$(pwd)"; printf err >&2; exit 3'], env: { SF_X: "x 值" }, cwd: dir });
   assert.deepEqual([echo.code, echo.signal, echo.stdout, echo.stderr], [3, null, `x 值|${(await import("node:fs")).realpathSync(dir)}`, "err"]);
@@ -359,7 +360,7 @@ test("children started, followed to their end, given input and signals; a lock o
   assert.equal((readFileSync(lock).length), 0, "never written");
 });
 
-test("stdin writes are non-blocking, drain multi-chunk input, and kill stalled children past STILLFAIL_STDIN_MOST", { skip }, async () => {
+test("stdin writes are non-blocking, drain multi-chunk input, and kill stalled children past STILLFAIL_STDIN_MOST", { skip: harnessSkip }, async () => {
   const r = await ok("stdinBackpressure");
   assert.equal(r.catOk, true, "multi-chunk write to cat drains cleanly and closes with EOF");
   assert.equal(r.rejected, true, "writing past STILLFAIL_STDIN_MOST returns false");
@@ -373,7 +374,7 @@ test("stdin writes are non-blocking, drain multi-chunk input, and kill stalled c
   assert.equal(r.lateWrite, false, "exited child without end_input cleans up stdin handle");
 });
 
-test("flooding child stdout stays backpressured and respects @effect.timeout", { skip }, async () => {
+test("flooding child stdout stays backpressured and respects @effect.timeout", { skip: harnessSkip }, async () => {
   const r = await ok("stdoutBackpressure");
   assert.equal(r.timedOut, true, `expected timeout, got ${JSON.stringify(r)}`);
   assert.equal(r.truncated, true, `expected truncated output, got ${JSON.stringify(r)}`);

@@ -25,6 +25,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
   pub mut on_mcp_sync : Option[() -> Unit]
   pub mut mcp_servers_view : Option[() -> Array[base_codec::Json]]
+  pub mut managed_mcp_names : Option[() -> Array[String]]
   pub mut mcp_servers_overview : Option[() -> Array[station_api::McpServerOverviewInput]]
   pub mut on_mcp_card_notify : Option[(String, String) -> Unit]
   pub mut on_s3_test : Option[(station_replica::NormalizedS3Target) -> Result[Unit, String]]
@@ -33,6 +34,8 @@ pub struct WholeApiRuntimeHooks {
   pub mut is_update_override_present : Option[() -> Bool]
   pub mut resolved_update_channel : Option[() -> String]
   pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
+  pub mut machine_logins : Option[(station_api::Lang) -> base_codec::Json]
+  pub mut rigs_for : Option[(String) -> base_codec::Json]
   pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
   pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
   pub mut on_profile_live_op : Option[(String, Array[String], base_codec::Json, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
@@ -51,6 +54,7 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_session_clear : Option[(String, Bool) -> Result[Unit, station_api::ApiError]]
   pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
   pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
+  pub mut on_git_identity_changed : Option[(String, String) -> Unit]
   pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_vault_decision_notify : Option[(String, String) -> Unit]
@@ -77,6 +81,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_mcp_reload: None,
     on_mcp_sync: None,
     mcp_servers_view: None,
+    managed_mcp_names: None,
     mcp_servers_overview: None,
     on_mcp_card_notify: None,
     on_s3_test: None,
@@ -85,6 +90,8 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     is_update_override_present: None,
     resolved_update_channel: None,
     on_copies_restore: None,
+    machine_logins: None,
+    rigs_for: None,
     copies_restoring_json: None,
     on_xshare_reconcile: None,
     on_profile_live_op: None,
@@ -103,6 +110,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_session_clear: None,
     on_sessions_resume_interrupted: None,
     on_sessions_dismiss_interrupted: None,
+    on_git_identity_changed: None,
     on_thread_regenerate_title: None,
     on_project_rename_merge: None,
     on_vault_decision_notify: None,

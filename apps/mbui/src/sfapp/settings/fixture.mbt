@@ -56,6 +56,9 @@ priv struct SettingsFixture {
   mut claude_token : Bool
   /// Whether the station advertises `profileDisabledModels` (false on settings-profile-old-models for older-station UI).
   mut profile_disabled_models : Bool
+  /// Whether the station advertises `profileWithheld` and has 2 full workspaces (settings-profile-workspaces*).
+  mut profile_withheld : Bool
+  mut profile_joined_tasks : Bool
   /// …and its subscription's allowance is what its turns told, when they were last seen (quota `seenAt`;
   /// settings-claude-token-seen)
   mut claude_token_seen : Bool
@@ -119,6 +122,8 @@ priv struct SettingsFixture {
   models_added : Array[String]
   /// the models disabled per profile (`profile.put` `disabledModels`)
   models_disabled : Map[String, Array[String]]
+  /// the workspaces withheld per profile (`profile.put` `withheld`)
+  profiles_withheld : Map[String, Array[String]]
   /// Whether the example API key is enabled.
   mut key_enabled : Bool
   /// Whether Claude 主账号 is enabled.
@@ -270,6 +275,8 @@ let fx : SettingsFixture = {
   new_login: false,
   claude_token: false,
   profile_disabled_models: true,
+  profile_withheld: false,
+  profile_joined_tasks: false,
   claude_token_seen: false,
   claude_token_unread: false,
   new_key: false,
@@ -296,6 +303,7 @@ let fx : SettingsFixture = {
   fable_used: false,
   models_added: [],
   models_disabled: {},
+  profiles_withheld: {},
   key_enabled: true,
   cc_enabled: true,
   cc_max_sessions: Json::number(8.0),
@@ -661,9 +669,41 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
+// kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
+let fx_git_identities : Map[String, (String, String)] = {
+  "ws1": ("Lin", "lin@spark.example.com"),
+  "ws2": ("Lin", "lin@personal.example.com"),
+}
+
+///|
+// kept across runs: fixture outdated station names for Git commit identity screenshots; fixture_reset resets it
+let fx_git_outdated : Ref[Array[String]] = Ref([])
+
+///|
+// kept across runs: fixture sync error text for Git commit identity; fixture_reset resets it
+let fx_git_error : Ref[String] = Ref("")
+
+///|
+fn fx_git_identity_json(ws : String) -> Json {
+  let pair = fx_git_identities.get(ws).unwrap_or(("", ""))
+  obj([
+    ("gitName", str(pair.0)),
+    ("gitEmail", str(pair.1)),
+    ("outdated", Json::array(fx_git_outdated.val.map(str))),
+    ("error", str(fx_git_error.val)),
+    ("seq", Json::number(1.0)),
+  ])
+}
+
+///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
   fx_progress.val = (10.0, "require")
+  fx_git_identities.clear()
+  fx_git_identities["ws1"] = ("Lin", "lin@spark.example.com")
+  fx_git_identities["ws2"] = ("Lin", "lin@personal.example.com")
+  fx_git_outdated.val = []
+  fx_git_error.val = ""
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
@@ -690,6 +730,7 @@ fn fixture_reset() -> Unit {
   fx.fable_used = false
   fx.models_added.clear()
   fx.models_disabled.clear()
+  fx.profiles_withheld.clear()
   fx.key_enabled = true
   fx.cc_enabled = true
   fx.cc_max_sessions = Json::number(8.0)
@@ -721,6 +762,8 @@ fn fixture_reset() -> Unit {
   fx.new_login = false
   fx.claude_token = false
   fx.profile_disabled_models = true
+  fx.profile_withheld = false
+  fx.profile_joined_tasks = false
   fx.claude_token_seen = false
   fx.claude_token_unread = false
   fx.new_key = false
@@ -1327,6 +1370,21 @@ pub fn fixture_page(mode : String) -> String {
       fx.profile_disabled_models = false
       up("", "settings/profile/ws1/st1/cc", 0)
     }
+    "settings-profile-workspaces" => {
+      fx.profile_withheld = true
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
+    "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" => {
+      fx.profile_withheld = true
+      fx.profile_joined_tasks = m == "settings-profile-workspaces-off-home-only"
+      fx.profiles_withheld["cc"] = ["ws1"]
+      up("", "settings/profile/ws1/st1/cc", 0)
+    }
+    "settings-profile-copy-workspaces" => {
+      fx.profile_withheld = true
+      fx.copy_shown = true
+      up("", "settings/profile/ws1/st1/bx", 0)
+    }
     "settings-profile-login-station" => {
       fx.login = "needs_code"
       fx.login_station = true
@@ -1596,6 +1654,21 @@ pub fn fixture_page(mode : String) -> String {
     // trusted here by the workspace's lock, its person's own lock begun on another device not naming it: 完成此设备的批准
     // offered on its security page, nothing waiting in front of the app (views/lock.ts `confirmedOffOwn`, FB-45)
     "settings-security-own-outside" => fx.lock_case = "own-outside"
+    // safe mode off, its person's own lock begun on another device not naming this one: 安全 offers what joins it
+    // (views/lock.ts `ownStep`, FB-99), none of their devices known to ask (发送批准请求 and 我的其它设备都不在了 at once),
+    // or their devices set up again elsewhere; adding a station that only runs tasks there sends them to it
+    "settings-security-own-off" | "settings-stations-tasks-outside" => {
+      fx.vault_own = "outside"
+      fx.lock_case = "own-off"
+      fx_adb.val = "lock-outside-none"
+    }
+    // (safe mode off, to an owner whose device is on their own lock: 开启安全模式 at the card's foot)
+    "settings-security-off-owner" => fx.vault_own = "off"
+    "settings-security-own-off-replaced" => {
+      fx.vault_own = "outside"
+      fx.lock_case = "own-off"
+      fx_adb.val = "lock-replaced"
+    }
     "settings-workspace-legacy" => fx.lock_case = "legacy"
     // what the upgrade of safe mode waits for (security.mbt upgrade_keys): a station this person may update, one they
     // may not, a member, a device, more than six, a station of another workspace, a station updating
@@ -1614,6 +1687,8 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.val = "app"
     "settings-connects" => fx_connects_waiting.val = true
+    "settings-workspace-git-outdated" => fx_git_outdated.val = ["Maple"]
+    "settings-workspace-git-unset" => fx_git_identities["ws1"] = ("", "")
     _ => fx_connect_step.val = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -1663,7 +1738,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" => "workspace"
+    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
       "stations"
     "settings-connects-motion" => "connects"
@@ -1671,7 +1746,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-local-fonts" | "settings-fonts-advanced" => "fonts"
     "settings-security-join" | "settings-security-off" | "settings-security-protecting" | "settings-security-pending"
     | "settings-security-confirm" | "settings-security-root" | "settings-security-root-off" | "settings-security-again"
-    | "settings-security-own-outside" => "security"
+    | "settings-security-own-outside" | "settings-security-own-off" | "settings-security-own-off-replaced" | "settings-security-off-owner" => "security"
     m if m.has_prefix("settings-security-upgrade-") => "security"
     "settings-stations-tasks" | "settings-stations-tasks-outside" | "settings-stations-tasks-theirs" | "settings-stations-tasks-doing" | "settings-stations-devices" => "stations"
     "settings-station-devices" => "station:ws1/st1"
@@ -1686,13 +1761,13 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-offline" => "station:ws1/st2"
     "settings-memory" => "memory:ws1/st1"
     "settings-memory-doc" => "memory-doc:ws1/st1#发布流程"
-    "settings-profile" | "settings-profile-old-models" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
+    "settings-profile" | "settings-profile-old-models" | "settings-profile-workspaces" | "settings-profile-workspaces-off" | "settings-profile-workspaces-off-home-only" | "settings-profile-hosts" | "settings-profile-hosts-one" | "settings-profile-hosts-away" | "settings-profile-hosts-pending" | "settings-profile-hosts-cutoff" | "settings-profile-quota-failed" | "settings-profile-verify" | "settings-profile-blocked" | "settings-profile-signin" | "settings-profile-fable" | "settings-profile-own3" | "settings-profile-week-fable" =>
       "profile:ws1/st1#cc"
     "settings-profile-key" | "settings-profile-move-key" => "profile:ws1/st1#k2"
     "settings-profile-colab" => "profile:ws1/st1#colab"
     "settings-profile-google" | "settings-profile-google-direct" => "profile:ws1/st1#gp"
     "settings-profile-move" => "profile:ws1/st1#cx"
-    "settings-profile-copy" => "profile:ws1/st1#bx"
+    "settings-profile-copy" | "settings-profile-copy-workspaces" => "profile:ws1/st1#bx"
     "settings-profile-quota" | "settings-profile-quota-login" | "settings-profile-quota-expiry" | "settings-profile-unshareable" => "profile:ws1/st1#cx"
     "settings-profile-quota-kinds" => "profile:ws1/st1#cc"
     // (an account on several stations by its key, and one station's profiles from its page)
@@ -1815,6 +1890,8 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
       if en == all.length() { "\{all.length()} 个模型" } else { "\{en} / \{all.length()} 个模型" }
     },
     "disabledModels": Json::array(fx.models_disabled.get(id).unwrap_or([]).map(str)),
+    "withheld": Json::array(fx.profiles_withheld.get(id).unwrap_or([]).map(str)),
+    "serves": Json::boolean(!fx.profiles_withheld.get(id).unwrap_or([]).contains("ws1")),
     "available": ["claude-opus-5-5", "claude-sonnet-5", "claude-haiku-5"],
     "usesText": "Claude Code",
     "check": obj([("state", str("ok")), ("detail", str("可用，订阅有效")), ("checkedAt", Json::number(0.0)), ("time", obj([("checkedAt", stamp_of("5 分钟前"))]))]),
@@ -2055,7 +2132,15 @@ fn fx_profiles() -> Array[Json] {
     profiles.push(
       fx_profile("bx", "maple@example.com", "subscription", if fx.copy_enabled { "green" } else { "neutral" }, if fx.copy_enabled { "可用" } else { "已停用" }, "claude", "Claude 订阅", [
         ("email", str("maple@example.com")),
-        ("share", obj([("id", str("sh2")), ("role", str("user")), ("host", str("st2")), ("allow", Json::null()), ("reachable", Json::boolean(true)), ("pausable", Json::boolean(true))])),
+        ("share", obj([
+          ("id", str("sh2")),
+          ("role", str("user")),
+          ("host", str("st2")),
+          ("allow", Json::null()),
+          ("reachable", Json::boolean(true)),
+          ("pausable", Json::boolean(true)),
+          ..if fx.profile_withheld { [("workspaces", Json::array([str("ws1"), str("ws2")]))] } else { [] },
+        ])),
         ("enabled", Json::boolean(fx.copy_enabled)),
         ("usedBy", []),
       ]),
@@ -3404,6 +3489,7 @@ fn fx_station(address : String) -> Json {
           ("sharing", Json::boolean(true)),
           ("shareAllowAuto", Json::boolean(true)),
           ..if fx.profile_disabled_models { [("profileDisabledModels", Json::boolean(true))] } else { [] },
+          ..if fx.profile_withheld { [("profileWithheld", Json::boolean(true))] } else { [] },
           // (absent from a station older than it)
           ..if fx.claude_token { [("claudeTokenSignIn", Json::boolean(true))] } else { [] },
           (
@@ -4407,45 +4493,71 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("statusText", str("等你在浏览器里登录")),
         ]),
       )
-    "workspace" =>
-      Some(
-        obj([
-          ("id", str("ws1")),
-          ("name", str("星火工作室")),
-          ("role", str("owner")),
-          (
-            "members",
-            fx_members(me),
-          ),
-          (
-            "stations",
-            if rigs_fixture_made() {
-              [obj([("id", str("st2")), ("name", str("Maple"))])]
-            } else {
-              [obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])]
-            },
-          ),
-          ("rigs", rigs_fixture_listed(mode)),
-          ("invitations", [obj([("id", str("i1")), ("role", str("member")), ("email", str("qin@example.com")), ("time", obj([("expires_at", stamp_of("", until="6 天后"))]))])]),
-          ("added", [obj([("email", str("he@example.com")), ("role", str("member"))])]),
-          (
-            "relays",
-            Json::array(
-              fx.relays.map(fn(u) {
-                let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
-                let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
-                obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
-              }),
+    "workspace" => {
+      let personal = mode == "settings-workspace-personal" || params.get("workspace") is Some(String("ws2"))
+      if personal {
+        Some(
+          obj([
+            ("id", str("ws2")),
+            ("name", str("个人")),
+            ("role", str("owner")),
+            ("members", [obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])]),
+            ("stations", [obj([("id", str("st9")), ("name", str("家里的 mini"))])]),
+            ("rigs", []),
+            ("invitations", []),
+            ("added", []),
+            ("relays", []),
+          ]),
+        )
+      } else {
+        Some(
+          obj([
+            ("id", str("ws1")),
+            ("name", str("星火工作室")),
+            ("role", str("owner")),
+            (
+              "members",
+              fx_members(me),
             ),
-          ),
-        ]),
-      )
+            (
+              "stations",
+              if rigs_fixture_made() {
+                [obj([("id", str("st2")), ("name", str("Maple"))])]
+              } else {
+                [obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])]
+              },
+            ),
+            ("rigs", rigs_fixture_listed(mode)),
+            ("invitations", [obj([("id", str("i1")), ("role", str("member")), ("email", str("qin@example.com")), ("time", obj([("expires_at", stamp_of("", until="6 天后"))]))])]),
+            ("added", [obj([("email", str("he@example.com")), ("role", str("member"))])]),
+            (
+              "relays",
+              Json::array(
+                fx.relays.map(fn(u) {
+                  let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
+                  let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
+                  obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
+                }),
+              ),
+            ),
+          ]),
+        )
+      }
+    }
     // the workspace's stations that only run tasks (rigs_fixture.mbt)
     "rigs" if rigs_fixture_mode(mode) => Some(rigs_fixture_topic(mode))
     // the workspace's devices (devices_fixture.mbt)
     "devices" if devices_fixture_mode(mode) => Some(devices_fixture_topic())
     // every way its devices reach its stations (the core's views/ways.ts), the punched path turned off
     "workspaceWays" => {
+      let ws_id = if mode == "settings-workspace-personal" {
+        "ws2"
+      } else {
+        match params.get("workspace") {
+          Some(String(w)) if w != "" => w
+          _ => "ws1"
+        }
+      }
       let own = fx.relays.map(fn(u) {
         let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
         let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
@@ -4466,6 +4578,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("ways", Json::array(ways)),
           ("off", Json::number(off.to_double())),
           ("offLabel", str("已关闭 \{off} 项")),
+          ("gitIdentity", fx_git_identity_json(ws_id)),
         ]),
       )
     }
@@ -4715,7 +4828,14 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             "workspaces",
             [
               obj([("id", str("ws1")), ("workspace", str("ws1")), ("home", Json::boolean(true)), ("name", str("星火工作室")), ("mode", str("full")), ("line", str("主 workspace"))]),
-              obj([("id", str("ws2")), ("workspace", str("ws2")), ("home", Json::boolean(false)), ("name", str("个人")), ("mode", str("tasks")), ("line", str("加入的 workspace · 只执行任务"))]),
+              obj([
+                ("id", str("ws2")),
+                ("workspace", str("ws2")),
+                ("home", Json::boolean(false)),
+                ("name", str("个人")),
+                ("mode", str(if fx.profile_withheld && !fx.profile_joined_tasks { "full" } else { "tasks" })),
+                ("line", str(if fx.profile_withheld && !fx.profile_joined_tasks { "加入的 workspace" } else { "加入的 workspace · 只执行任务" })),
+              ]),
             ],
           ),
         ]),
@@ -5446,7 +5566,7 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
   }
   // (验证 on a device whose person's lock was begun anew elsewhere: refused, as the core did before it offered none)
   if name == "lock.confirmSigner" && fx.lock_case == "replaced-was" {
-    return Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备上发送批准请求，输入你的受信任设备上显示的安全码"))])))
+    return Some(Err(obj([("code", str("personal_outside")), ("message", str("此设备尚未获批：先在这台设备的「设置 › 安全」发送批准请求，输入你的受信任设备上显示的安全码"))])))
   }
   if name == "progress.set" {
     let (minutes, strength) = fx_progress.val
@@ -5888,7 +6008,47 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "software.check" | "software.update" | "software.channel" | "search.setPersonal" | "permissions.request" =>
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
+    "gitIdentity.setMine" => {
+      let ws_id = match field(p, "workspace") {
+        Some(String(w)) if w != "" => w
+        _ => "ws1"
+      }
+      let gn = match field(p, "gitName") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        _ => ""
+      }
+      let ge = match field(p, "gitEmail") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        _ => ""
+      }
+      fx_git_identities[ws_id] = (gn, ge)
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "gitIdentity.clearMine" => {
+      let ws_id = match field(p, "workspace") {
+        Some(String(w)) if w != "" => w
+        _ => "ws1"
+      }
+      fx_git_identities[ws_id] = ("", "")
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "gitIdentity.retry" => {
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
     // ChatGPT 团队's models named by hand, one taken off
+    "profile.put" if field(field(p, "input"), "withheld") is Some(Array(_)) => {
+      let pid = text(p, "id")
+      let wh = items(field(p, "input"), "withheld").filter_map(fn(w) { if w is String(w) { Some(w) } else { None } })
+      fx.profiles_withheld[pid] = wh
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
       (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_))) => {
       let pid = text(p, "id")
@@ -7217,6 +7377,11 @@ fn fx_adb_share() -> Json {
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(true)), ("pair", obj([("state", str("checking")), ("devices", Json::number(1.0)), ("untilText", str("14:05 前有效")), ("checkingText", str("请在显示安全码的设备上完成身份验证")), ("showing", Json::array([str("MacBook Pro")]))]))])])),
       ])
+    // (none of their devices known to ask: 发送批准请求 and 我的其它设备都不在了 at once, the core's `personal_unheld`)
+    "lock-outside-none" =>
+      lent("connected", [
+        ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", Json::array([]))])])),
+      ])
     "lock-outside" =>
       lent("connected", [
         ("personal", Json::array([obj([("sub", str("s")), ("email", str("lin@example.com")), ("standing", str("outside")), ("devices", Json::array([])), ("approvers", personal_lock_approvers(false))])])),
@@ -7981,6 +8146,25 @@ fn fx_lock_case_fields() -> Array[(String, Json)] {
     "root" | "root-off" => [("rootText", str(root))]
     "again" => [("onAgainText", str("重新开启安全模式"))]
     "legacy" => [("legacyOrigin", str("https://app.still.fail"))]
+    // (safe mode off, this app off its person's own lock: the step that joins it offered, `adbShare` saying it)
+    // (a member, as whoever met it adding a station that only runs tasks: no 开启安全模式 of theirs)
+    "own-off" =>
+      [
+        ("role", str("member")),
+        ("manages", Json::boolean(false)),
+        ("owner", Json::boolean(false)),
+        (
+          "me",
+          obj([
+            ("device", str("d1")),
+            ("code", str("Q4K-7PM")),
+            ("kind", str("app")),
+            ("confirmed", Json::boolean(false)),
+            ("waiting", Json::boolean(false)),
+            ("ownStep", Json::boolean(true)),
+          ]),
+        ),
+      ]
     // (confirmed and signing here; its own lock to join, the ask as the page that waits has it, a code typed as the
     // made-up core takes it: fixture_pair_typed)
     "own-outside" => {

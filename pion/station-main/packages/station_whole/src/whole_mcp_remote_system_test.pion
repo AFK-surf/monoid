@@ -305,6 +305,7 @@ test "w17e2a station_task and station_use rig grant gating and cross-workspace r
       chat_title: fn(_s : String, _c : String) -> Option[String] { Some("WS1 Chat") },
       next_id: fn() -> String { "rr_1" },
       bring: fn(_r : station_rig::RigRequest) -> Result[Int64, station_rig::BringError] { Ok(999999L) },
+      unreached: fn(_r : station_rig::RigRequest) -> Unit { () },
       release_remote: fn(_r : station_rig::RigRequest, _rev) -> Unit { () },
       notify: fn(_s : String, _t : String) -> Unit { () },
       told: fn(_r : station_rig::RigRequest) -> Unit { () },

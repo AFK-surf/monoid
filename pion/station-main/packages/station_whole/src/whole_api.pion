@@ -406,8 +406,10 @@ pub fn build_overview_with_counts(
   path_sep : String = "/",
   os_name : String = "",
   connect_status_of : Option[(String) -> Option[(String, Option[String])]] = None,
+  managed_profiles : Option[ManagedProfiles] = None,
 ) -> base_codec::Json {
-  let raw_cfg = read_config_raw(cfg_opt)
+  let base_cfg = read_config_raw(cfg_opt)
+  let raw_cfg = match managed_profiles { Some(mp) => mp.merge_into_config(base_cfg), None => base_cfg }
   let raw_profiles = jarr_field(raw_cfg, "profiles")
   let profile_inputs : Array[station_api::ProfileOverviewInput] = []
   let manages = viewer.manages_station()
@@ -420,9 +422,10 @@ pub fn build_overview_with_counts(
   }
   for pi in 0..<raw_profiles.length() {
     let pe = raw_profiles[pi]
-    if !live_profile_allowed_in_ws(pe, viewer.workspace, home_opt) {
-      continue
-    }
+    let pserves = live_profile_allowed_in_ws(pe, viewer.workspace, home_opt)
+    if is_profile_borrowed(pe) && !pserves { continue }
+    let raw_wh = if is_profile_borrowed(pe) { [] } else { station_common::json_str_list(pe, "withheld") }
+    let pwithheld : Array[String] = if manages { raw_wh } else if raw_wh.contains(viewer.workspace) { [viewer.workspace] } else { [] }
     let pid = station_common::json_str_field(pe, "id").unwrap_or("")
     if pid.length() == 0 {
       continue
@@ -541,7 +544,8 @@ pub fn build_overview_with_counts(
       machine: pmachine,
       model: pmodel,
       home: phome,
-      serves: true,
+      serves: pserves,
+      withheld: pwithheld,
       login_command: plogin_cmd,
     })
   }
@@ -592,116 +596,6 @@ pub fn build_overview_with_counts(
   }
   let _ = home_ws_str
   station_api::build_overview(input, viewer, lang)
-}
-
-fn build_whole_overview(
-  whole_store : WholeStore,
-  agents : WholeAgents,
-  station_id_str : String,
-  home_ws_str : String,
-  viewer_drive_roots : Array[String],
-  cfg_opt : Option[station_ops::ConfigFile],
-  hooks : WholeApiRuntimeHooks,
-  viewer : station_api::Viewer,
-  lang : station_api::Lang,
-) -> Result[base_codec::Json, station_api::ApiError] {
-  let mut total_sess = 0
-  let mut running_sess = 0
-  let mut warm_sess = 0
-  match whole_store.require_open() {
-    Ok(st) => {
-      match st.db.all(
-        "SELECT key, running FROM sessions WHERE archived_at IS NULL AND COALESCE(ws, ?1) = ?2",
-        [base_codec::json_str(home_ws_str), base_codec::json_str(viewer.workspace)],
-      ) {
-        Ok(rows) => {
-          total_sess = rows.length()
-          for i in 0..<rows.length() {
-            let k = sql_row_str(rows[i], "key")
-            let is_run = match rows[i].get("running") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
-            if is_run {
-              running_sess = running_sess + 1
-            } else if agents.hub.actors.get(k).is_some() {
-              warm_sess = warm_sess + 1
-            }
-          }
-        }
-        Err(e) => return Err(api_internal("overview query failed: " + e.message))
-      }
-    }
-    Err(_) => ()
-  }
-  let mcp_servers_in = match hooks.mcp_servers_overview {
-    Some(f) => f()
-    None => []
-  }
-  let profile_quotas = load_all_profile_quotas_sql(whole_store)
-  let profile_checks = load_all_profile_checks_sql(whole_store)
-  let profile_checked_models = load_all_profile_checked_models_sql(whole_store)
-  let profile_allowed_models = load_all_profile_allowed_models_sql(whole_store)
-  let drive_root_views : Array[station_api::DriveRootOverviewInput] = []
-  for ri in 0..<viewer_drive_roots.length() {
-    drive_root_views.push(probe_drive_root_view(viewer_drive_roots[ri]))
-  }
-  let disk_parsed = match station_sys::disk_of_json(whole_store.data_dir) {
-    Some(s) => station_jobs::parse_disk_of(s)
-    None => station_jobs::ParsedDisk::{ free: None, total: None }
-  }
-  let os_name = station_sys::os_name()
-  let path_sep = if os_name == "win32" { "\\" } else { "/" }
-  let base_ov = build_overview_with_counts(
-    station_id_str,
-    home_ws_str,
-    viewer_drive_roots,
-    cfg_opt,
-    agents.disabled_runtimes,
-    total_sess,
-    running_sess,
-    warm_sess,
-    viewer,
-    lang,
-    mcp_servers_in=mcp_servers_in,
-    profile_quotas=profile_quotas,
-    profile_checks=profile_checks,
-    profile_checked_models=profile_checked_models,
-    profile_allowed_models=profile_allowed_models,
-    profile_login_of=hooks.profile_login_of,
-    drive_root_views=Some(drive_root_views),
-    drive_home=station_sys::homedir(),
-    disk_free_bytes=disk_parsed.free,
-    disk_total_bytes=disk_parsed.total,
-    path_sep=path_sep,
-    os_name=os_name,
-    connect_status_of=hooks.connect_status_of,
-  )
-  let ov_out = match hooks.copies_restoring_json {
-    Some(f) => match f(viewer.workspace) {
-      Some(extra_copies) => match base_codec::json_get(base_ov, "copies") {
-        Some(base_codec::Json::Obj(cfs)) => {
-          let merged_cfs : Array[(String, base_codec::Json)] = []
-          for i in 0..<cfs.length() {
-            let k = cfs[i].0
-            if k != "restoring" && k != "restored" {
-              merged_cfs.push(cfs[i])
-            }
-          }
-          match extra_copies {
-            base_codec::Json::Obj(efs) => {
-              for i in 0..<efs.length() {
-                merged_cfs.push(efs[i])
-              }
-            }
-            _ => ()
-          }
-          json_obj_set(base_ov, "copies", Some(base_codec::json_obj(merged_cfs)))
-        }
-        _ => json_obj_set(base_ov, "copies", Some(extra_copies))
-      }
-      None => base_ov
-    }
-    None => base_ov
-  }
-  Ok(ov_out)
 }
 
 /// Authenticated caller identity established by the transport/mesh layer.
@@ -900,34 +794,19 @@ fn profile_allowed_in_ws(prof : base_codec::Json, ws : Option[String], home_ws :
     Some(share) => {
       let is_borrowed = station_common::json_bool_field(share, "borrowed").unwrap_or(false)
       if is_borrowed {
-        match base_codec::json_get(share, "workspaces") {
-          Some(base_codec::Json::Arr(only)) => {
-            match eff_ws {
-              Some(at) => if !json_str_arr_has(only, at) { return false }
-              None => ()
-            }
-          }
-          _ => ()
+        return match (eff_ws, base_codec::json_get(share, "workspaces")) {
+          (Some(at), Some(base_codec::Json::Arr(only))) => json_str_arr_has(only, at)
+          _ => true
         }
       }
     }
     None => ()
   }
-  let ws_str = match ws {
-    Some(w) => if w.length() > 0 { Some(w) } else { None }
-    None => None
-  }
-  match (ws_str, home_ws) {
-    (None, _) => true
-    (_, None) => true
-    (Some(w), Some(h)) => {
-      if w == h {
-        return true
-      }
-      match base_codec::json_get(prof, "withheld") {
-        Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, w)
-        _ => true
-      }
+  match eff_ws {
+    None => true
+    Some(at) => match base_codec::json_get(prof, "withheld") {
+      Some(base_codec::Json::Arr(wh)) => !json_str_arr_has(wh, at)
+      _ => true
     }
   }
 }
@@ -1383,6 +1262,8 @@ pub struct WholeApi {
   pub host_cache : station_api::HostCache
   pub cpu_window : station_api::CpuWindow
   pub mut read_only_handover : Bool
+  pub mut managed_profiles_active_fn : Option[() -> Bool]
+  pub mut managed_profiles_is_managed_fn : Option[(String) -> Bool]
   pub mut edge_status_fn : Option[() -> base_codec::Json]
   pub mut health_status_fn : Option[() -> station_api::HealthStatus]
   pub hooks : WholeApiRuntimeHooks
@@ -1491,12 +1372,14 @@ pub fn WholeApi::new(
       None => false
     }
   }
+  let run = station_sys::random_hex(16).unwrap_or(host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string())
   let events = station_api::EventsHub::with_visibility(
-    auth_policy.station_id,
+    run,
     station_api::EventKeeps::default(),
     Some(seen_store),
     Some(in_vault_fn),
   )
+  events.shared_read = Some(shared_event_reader(whole_store, agents))
   let get_home_ws = fn() -> String { auth_policy.home_workspace }
   let station_id_str = auth_policy.station_id
   let request_now_cell : Array[Int64] = [0L]
@@ -1683,6 +1566,10 @@ pub fn WholeApi::new(
     body : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let now_ms = request_now_cell[0]
+    if op == "devices.add" || op == "devices.list" {
+      let name = station_common::json_str_field(read_config_raw(config_file), "name").unwrap_or(station_id_str)
+      return devices_admin_op(whole_store, events, op, req.viewer, body, station_id_str, name, host_shim::wall_ms())
+    }
     if op == "projects.info.get" {
       let st = match whole_store.require_open() {
         Ok(s) => s
@@ -2019,7 +1906,7 @@ pub fn WholeApi::new(
         req.viewer,
         req.lang,
         fn(v : station_api::Viewer, l : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
-          build_whole_overview(whole_store, agents, station_id_str, get_home_ws(), drive_roots, config_file, hooks, v, l)
+          build_whole_overview(whole_store, agents, station_id_str, get_home_ws(), drive_roots, config_file, eff_updates, hooks, v, l)
         },
       )
     }
@@ -2074,7 +1961,7 @@ pub fn WholeApi::new(
     } else {
       ws_roots.get(viewer.workspace).unwrap_or([])
     }
-    build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, hooks, viewer, lang)
+    build_whole_overview(whole_store, agents, station_id_str, cur_home, viewer_drive_roots, config_file, eff_updates, hooks, viewer, lang)
   }
 
   let host_cache = station_api::HostCache::new()
@@ -2285,6 +2172,8 @@ pub fn WholeApi::new(
     host_cache: host_cache,
     cpu_window: cpu_window,
     read_only_handover: true,
+    managed_profiles_active_fn: Some(fn() -> Bool { agents.managed_profiles.opt_in_enabled() }),
+    managed_profiles_is_managed_fn: Some(fn(pid : String) -> Bool { agents.managed_profiles.is_managed_id(pid) }),
     edge_status_fn: None,
     health_status_fn: None,
     hooks: hooks,
@@ -2523,6 +2412,13 @@ pub fn WholeApi::handle_authenticated_api_with_status(
     return station_http::HandlerAction::Respond(
       station_api::json_error(403, "station is in read-only handover mode"),
     )
+  }
+  match self.managed_profiles_active_fn {
+    Some(f) => {
+      let is_m = match self.managed_profiles_is_managed_fn { Some(g) => g, None => fn(_s : String) -> Bool { false } }
+      match managed_profiles_check_mutation(f(), is_m, method, norm_path) { Some(a) => return a, None => () }
+    }
+    None => ()
   }
 
   // 3. `GET /status` (or `/api/status`): workspace-scoped `LocalStatus` gated by `OLDEST_CORE`.

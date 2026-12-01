@@ -200,6 +200,14 @@ test("a session runs on the profiles allowed in its workspace (all but those wit
   const connect = { ...rig.config.connects[0]!, workspace: W2 };
   assert.deepEqual(profilesFor(rig.config, connect, W1).map((p) => p.id), ["cc2"]);
   assert.deepEqual(profilesFor(rig.config, rig.config.connects[0]!, W1).map((p) => p.id), ["cc", "cc2"]);
+  // Withholding the home workspace W1 blocks W1 sessions and connects while keeping W2 working.
+  rig.edit((raw) => {
+    raw.profiles[0].withheld = [W1];
+    raw.profiles[1 + 1].withheld = [];
+  });
+  await assert.rejects(async () => await newSession(rig.hub, { runtime: "claude", createdBy: "a@x", ws: W1, profile: "cc" }, "en"), /isn't available to this workspace/);
+  assert.deepEqual(profilesFor(rig.config, rig.config.connects[0]!, W1).map((p) => p.id), ["cc2"]);
+  assert.deepEqual(profilesFor(rig.config, connect, W1).map((p) => p.id), ["cc", "cc2"]);
 }));
 
 test("each workspace has its own memory and skills: a session gets its workspace's, the pages the viewer's", () => withTwo(async (t) => {

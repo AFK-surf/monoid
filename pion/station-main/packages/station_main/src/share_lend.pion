@@ -277,10 +277,7 @@ pub fn share_lend_authorize_host(
         let heard_opt : Option[Bool] = match auto_peers.get(peer) {
           Some(b) => Some(b)
           None => match base_codec::json_get(copilot_json_file(fs.read_file, nodepath::join(fs.sep, [dir, "share", "state.json"])), "autoPeers") {
-            Some(peers) => match base_codec::json_get(peers, peer) {
-              Some(base_codec::Json::Bool(b)) => Some(b)
-              _ => None
-            }
+            Some(peers) => station_common::json_bool_field(peers, peer)
             None => None
           }
         }
@@ -298,7 +295,7 @@ pub fn share_lend_authorize_host(
       }
     }
     // Check workspace scope (`withheld`).
-    if ws != home_ws && copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
+    if copilot_list_has(base_codec::json_get(p, "withheld"), ws) {
       return Err(SHARE_NOT_THERE)
     }
     // Refuse disabled profiles only after permission/workspace checks (1:1 with Node).
@@ -652,19 +649,13 @@ pub fn apply_share_lend_reply(
         let eff_host = if host.length() > 0 {
           host
         } else {
-          match profile.share_host {
-            Some(h) => h
-            None => ""
-          }
+          profile.share_host.unwrap_or("")
         }
         lent_claude.set(profile.id, LentClaudeToken::{ token: tok, expires_at_ms: exp, share_id: share_id, host: eff_host })
         Ok(Some(tok))
       }
       station_drivers::RuntimeKind::Codex => {
-        let content = match codex_lent_auth_json(got, now_ms) {
-          Ok(s) => s
-          Err(e) => return Err(e)
-        }
+        let content = codex_lent_auth_json(got, now_ms)?
         let _ = mkdir_p_fn(profile.home)
         let auth_path = nodepath::join(sep, [profile.home, "auth.json"])
         if !write_private_fn(auth_path, content.to_bytes()) {
@@ -673,10 +664,7 @@ pub fn apply_share_lend_reply(
         Ok(None)
       }
       station_drivers::RuntimeKind::Agy => {
-        let content = match agy_lent_file_json(got) {
-          Ok(s) => s
-          Err(e) => return Err(e)
-        }
+        let content = agy_lent_file_json(got)?
         let tok_path = agy_token_path(profile.home, sep)
         let tok_dir = nodepath::dirname(sep, tok_path)
         let _ = mkdir_p_fn(tok_dir)

@@ -76,7 +76,7 @@ import { Devices } from "./devices.ts";
 import { Signer } from "./lock.ts";
 import { EarlyReads, PersonalLock } from "./personal-lock.ts";
 import { answersOf, asked, bindPerson, enrolled, inForceOf, keepToPerson, lockSeen, movedBySelf, movedHere, ownLockEnv, ownLockFor, personStations, personalStations, pinHash, refusedAgain, safeNow, signerKnown, signerOf, signsAs, takeOffBound, tellStations, tookOrRefused, withBound } from "./views/lock.ts";
-import { personalBegin, personalCancel, personalPairState, personalProve } from "./views/pair.ts";
+import { personalBegin, personalCancel, personalDialled, personalPairState, personalProve, personalUnverified } from "./views/pair.ts";
 import { envOf, Views } from "./views/views.ts";
 import * as xshare from "./views/xshare.ts";
 import * as memberships from "./views/memberships.ts";
@@ -91,6 +91,7 @@ import * as presetCalls from "./views/presets.ts";
 import * as projectCalls from "./views/projects.ts";
 import * as boardDraftCalls from "./views/board-drafts.ts";
 import * as progressCalls from "./views/progress.ts";
+import * as gitIdentityCalls from "./views/git-identity.ts";
 import * as movedChats from "./views/moved.ts";
 import { MOVED } from "./station/requests.ts";
 import * as transferCalls from "./views/transfers.ts";
@@ -202,6 +203,8 @@ export class Inner {
   boardDrafts!: boardDraftCalls.BoardDraftViews;
   /// How a person's agents are asked for progress, as their devices carry it (views/progress.ts).
   progress!: progressCalls.ProgressViews;
+  /// A person's own Git commit identity carried across all stations of their workspaces (views/git-identity.ts).
+  gitIdentity!: gitIdentityCalls.GitIdentityViews;
   changelog!: Changelog;
   forms!: Forms;
   adb!: Adb;
@@ -513,6 +516,7 @@ export class Core {
       projectCalls.install(inner);
       inner.boardDrafts = boardDraftCalls.install(inner);
       inner.progress = progressCalls.install(inner);
+      inner.gitIdentity = gitIdentityCalls.install(inner);
       movedChats.install(inner);
       transferCalls.install(inner);
       browseCalls.install(inner);
@@ -598,6 +602,8 @@ export class Core {
           code: (typed) => personalProve(inner, typed),
           cancel: () => personalCancel(inner),
           state: (sub) => personalPairState(inner, sub),
+          dialled: (sub) => personalDialled(inner, sub),
+          unverified: (sub) => personalUnverified(inner, sub),
         },
       });
       inner.cloudSync.onPersonalLock = (sub, head) => inner.adb.personal().cloudNotified(sub, head);
@@ -1296,6 +1302,7 @@ export class Core {
     try {
       // (the trees read and not yet written, and what is written and not yet committed: kept for the core that follows)
       this.inner.sendTrace.close();
+      this.inner.stations?.flushLastSeen();
       data.closing();
       liveMeError = this.inner.cloudSync.flushLiveMe();
     } catch (e) {

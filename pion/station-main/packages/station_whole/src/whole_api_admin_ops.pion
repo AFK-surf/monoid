@@ -144,46 +144,7 @@ fn parse_managed_mcp_entries(raw_cfg : base_codec::Json) -> Array[(String, stati
           }
           ps
         }
-        match base_codec::json_get(entry, "type") {
-          Some(base_codec::Json::Str(t)) if t == "http" || t == "sse" => {
-            let url = station_common::json_str_field(entry, "url").unwrap_or("")
-            out.push((name, station_tools::ManagedServerConfig::{
-              transport: if t == "http" { station_tools::ManagedTransport::Http } else { station_tools::ManagedTransport::Sse },
-              command: "",
-              args: [],
-              env: [],
-              url: url,
-              headers: extract_pairs("headers"),
-              enabled: enabled,
-              shared: shared,
-            }))
-          }
-          _ => {
-            let cmd = station_common::json_str_field(entry, "command").unwrap_or("")
-            let args : Array[String] = []
-            match base_codec::json_get(entry, "args") {
-              Some(base_codec::Json::Arr(xs)) => {
-                for ai in 0..<xs.length() {
-                  match xs[ai] {
-                    base_codec::Json::Str(a) => args.push(a)
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-            out.push((name, station_tools::ManagedServerConfig::{
-              transport: station_tools::ManagedTransport::Stdio,
-              command: cmd,
-              args: args,
-              env: extract_pairs("env"),
-              url: "",
-              headers: [],
-              enabled: enabled,
-              shared: shared,
-            }))
-          }
-        }
+        out.push((name, station_tools::normalize_server_entry(entry)))
       }
       Err(_) => ()
     }
@@ -236,9 +197,9 @@ fn dispatch_mcp_servers_op(
     let mut final_entries : Array[(String, station_tools::ManagedServerConfig)] = []
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let before = parse_managed_mcp_entries(raw)
-      let next = match station_tools::merge_managed_mcp_patch(before, patch) {
+      let next = match station_tools::merge_managed_mcp_patch(before, patch, protected_names=match hooks.managed_mcp_names { Some(f) => f(), None => [] }) {
         Ok(n) => n
-        Err(msg) => return Err(api_bad(msg))
+        Err(msg) => return Err(if msg.starts_with("managed_by_platform") { api_forbid(msg) } else { api_bad(msg) })
       }
       final_entries = next
       if next.length() == 0 {
@@ -448,22 +409,8 @@ fn dispatch_accounts_op(
         return Err(api_not_found("unknown profile " + id))
       }
       let mut entry = cur[idx]
-      if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
-        return Err(api_bad("a machine login cannot be paused here"))
-      }
       let borrowed = is_borrowed_profile(entry)
-      if borrowed {
-        match body {
-          base_codec::Json::Obj(bfs) => {
-            for bi in 0..<bfs.length() {
-              if bfs[bi].0 != "enabled" {
-                return Err(station_api::ApiError::new(409, "shared profile can only toggle enabled"))
-              }
-            }
-          }
-          _ => return Err(api_bad("body must be an object"))
-        }
-      }
+      if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
         Some(base_codec::Json::Str(n)) => {
@@ -503,9 +450,7 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "maxConcurrentSessions", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 || n > 1000 {
-            return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000"))
-          }
+          if n.to_double() != d || n < 0 || n > 1000 { return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000")) }
           entry = json_obj_set(entry, "maxConcurrentSessions", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("maxConcurrentSessions must be an integer or null"))
@@ -515,16 +460,18 @@ fn dispatch_accounts_op(
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "priority", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 {
-            return Err(api_bad("priority must be a non-negative integer or null"))
-          }
+          if n.to_double() != d || n < 0 { return Err(api_bad("priority must be a non-negative integer or null")) }
           entry = json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
         }
         Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
       }
-      let mfields = ["models", "disabledModels"]
-      for mfi in 0..<mfields.length() {
-        let mf = mfields[mfi]
+      if base_codec::json_get(body, "withheld") is Some(value) {
+        match normalized_profile_withheld(value) {
+          Ok(withheld) => entry = json_obj_set(entry, "withheld", withheld)
+          Err(err) => return Err(err)
+        }
+      }
+      for mf in ["models", "disabledModels"] {
         match base_codec::json_get(body, mf) {
           None => ()
           Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)
@@ -2672,10 +2619,7 @@ fn dispatch_vault_requests_and_plain_op(
         None => now_sec
       }
       let r_vault = station_common::json_str_field(r_json, "vault").unwrap_or("")
-      let sess_ended = match (vd.is_session_ended)(r_sess) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let sess_ended = (vd.is_session_ended)(r_sess)?
       let needs_held = match base_codec::json_get(r_json, "save") {
         Some(base_codec::Json::Obj(fs)) => {
           let s_obj = base_codec::json_obj(fs)

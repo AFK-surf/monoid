@@ -1012,11 +1012,11 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
 
   // Periodic launcher heartbeat (`--launcher-heartbeat`) + `<data>/run/health.json` (10s window).
   if now >= self.next_heartbeat_ms {
+    self.last_loop_lag = Some(loop_lag_hist.snapshot(now - self.loop_lag_window_start_ms))
+    self.write_health_if_allowed()
     if parsed.launcher.heartbeats {
       let _ = control.heartbeat()
     }
-    self.last_loop_lag = Some(loop_lag_hist.snapshot(now - self.loop_lag_window_start_ms))
-    self.write_health_if_allowed()
     self.held_max_ms = 0L
     loop_lag_hist.reset()
     self.loop_lag_window_start_ms = now
@@ -1420,6 +1420,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
                   _ => false
                 }
                 if cloud_changed || lock_changed {
+                  let _ = sync_station_cloud_brand(ctx.config_file.i18n, cloud.state)
                   let next_id = cloud_connection_identity(cloud.state)
                   let (next_origin, _, _, next_removed) = next_id
                   if cloud.peers_current {
@@ -1479,5 +1480,12 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
       }
       return true
     }
+  }
+}
+
+fn DaemonLoop::send_presence_text_now(self : DaemonLoop, text : String) -> Bool {
+  match self.ws_guard.handle {
+    Some(wid) => self.ws_client.send_text_async(wid, text) > 0L
+    None => false
   }
 }

@@ -3071,6 +3071,7 @@ pub fn SpringPath::go(Self, Double, Double, v? : Double, what? : String, loc~ : 
 pub fn SpringPath::go_at(Self, Ctx, Double, v? : Double, loc~ : SourceLoc) -> Unit
 pub fn SpringPath::moved(Double) -> Self
 pub fn SpringPath::new(Double, k~ : Double, c~ : Double, rest? : Double) -> Self
+pub fn SpringPath::pos_at(Self, Double) -> Double
 pub fn SpringPath::put(Self, Double) -> Unit
 pub fn SpringPath::target(Self) -> Double
 pub fn SpringPath::value(Self, Double) -> Double
@@ -3905,6 +3906,7 @@ pub struct WordsPicked {
   within : @view.NodeId
   strays : Int32
   ends_in : @view.NodeId
+  first_in : @view.NodeId?
   ends_at_start : Bool
   first_at : Int32
   last_at : Int32

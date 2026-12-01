@@ -6,6 +6,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { resolve, sep } from "node:path";
 import type { LockState } from "../../../shared/lock.ts";
 import { postCard } from "../sessions/card-place.ts";
+import { starterOf } from "../sessions/starter.ts";
+import { stationLang, tr } from "../ops/i18n.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import type { SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -89,6 +91,8 @@ export type PasswordsDeps = {
     chat(connect: string): { post(where: { channel: string; threadTs: string }, text: string, files: never[]): Promise<string> };
     shared(thread: number, n: number, session: string, text: string): void;
     notify(session: string, text: string): void;
+    /// The email a platform said of a session's starter (hub.ts `memberEmailOf`, sessions/starter.ts).
+    memberEmailOf?(session: string): string | null;
   };
   title?: (session: string) => string | null;
 };
@@ -276,7 +280,7 @@ export class Passwords {
   /// The person a request is for: `person` (an email) when named, someone who wrote in this chat from still.fail;
   /// else whoever started the chat (matches `station/src/vault/secrets.ts` `#personFor`).
   #personFor(session: string, person: string | undefined): string {
-    const starter = (this.#d.hub.store.starter(session) ?? "").trim().toLowerCase();
+    const starter = (starterOf(this.#d.hub, session) ?? "").trim().toLowerCase();
     const named = (person ?? "").trim().toLowerCase();
     if (named === "" || (starter !== "" && named === starter)) {
       if (starter === "" || !starter.includes("@")) {
@@ -379,7 +383,7 @@ export class Passwords {
         },
       };
       const label = uri && name ? `${name} (${uri})` : query;
-      const posted = await postCard(this.#d.hub, session, latest, `请求使用密码管理器条目「${label}」：${reason}`, card, null);
+      const posted = await postCard(this.#d.hub, session, latest, tr(stationLang(), "station.password.card.title", { label, reason }), card, null);
       if (posted !== null) {
         req.thread = latest.thread.id;
         req.cardTs = posted;

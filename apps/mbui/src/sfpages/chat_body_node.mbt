@@ -780,6 +780,7 @@ fn chat_body_node(
 ) -> @view.View {
   // (its rows move only for a cause said: chat_page_body_node's, @view.transition)
   v.transitions_only() |> ignore
+  v.lends(intent_note_margin, v) |> ignore
   let jump = ChatJump::new()
   // (the list's top: the bar and the room under it, its head; where it opens, where a go-to puts a message and the
   // unread line are counted from it, as before the bar's own edge was told the list)
@@ -1955,7 +1956,7 @@ fn chat_body_node(
       // (over the list: a passage a mouse picked in a message quoted by its pill)
       chat_quote_node(v, src, r, here, list)
       // (experimental: pinned selection-intent replies floating at the top-right of the chat)
-      pinned_intents_node(v, src, r.station + ":" + r.session)
+      pinned_intents_node(v, src, here, r.station + ":" + r.session)
       // (a picture's 复制图片 chosen in its menu: read whole and put on the clipboard)
       menus_image_node(v)
       // something sent from here into the chat (words, an answer picked on a card: sfbase's sent_here_told), read up
@@ -2304,15 +2305,7 @@ fn chat_body_row(
     let flash = chat_flash_way(p, whole_key, jump)
     let flash_lit = chat_passage_lit(p, whole_key, jump, flash)
     let lit = flash_lit
-    // (the words each 戳一下 of it was asked of lit as they are kept, all of them, its notes beside them in the margin at
-    // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
-    // so only in a chat with notes)
-    if with_notes {
-      p.lends(@sf.md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
-      let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
-      p.padding(By(fn() { (0.0, 0.0, note_room(), 0.0) })) |> ignore
-      intent_notes_node(p, src, notes_of, fn() { if slice() > 0 { "" } else { whole_key() } }, note_room, top, stick_top?)
-    }
+    p.lends(intent_note_row, (p, slice)) |> ignore
     let m0 = match @signals.untracked(entry) {
       Said(m) => m
       _ => chat_body_none
@@ -2322,6 +2315,14 @@ fn chat_body_row(
         Said(m) => m
         _ => m0
       }
+    }
+    // (the words each 戳一下 of it was asked of lit as they are kept, all of them, its notes beside them in the margin at
+    // its right: intent_note_lits, as what its words' nodes mark of what they are in (md_lits), intent_notes_node; made
+    // so only in a chat with notes)
+    if with_notes {
+      p.lends(@sf.md_lits, fn() { intent_note_lits(notes_of, whole_key()) }) |> ignore
+      let note_room = fn() { intent_note_room(notes_of, (here.width)()) }
+      p.padding(By(fn() { (0.0, 0.0, note_room(), 0.0) })) |> ignore
     }
     let frame = fn(body : (@view.View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
@@ -2404,17 +2405,7 @@ fn chat_body_row(
         }, tracks_of=fn(b) {
           // (its columns measured once for all its pieces, by the message it is of now as its scroll is)
           Some(chat_table_kept(keeps.tables, whole_key(), b).1)
-        }, code=fn(lang) {
-          let tag = (match lang.find(" ") {
-            Some(i) => lang.clamped_view(end=i).to_owned()
-            None => lang
-          }).to_lower()
-          if tag == "mermaid" {
-            Some(fn(b, code) { @sfbase.viz_mermaid_node(b, src, here.station, code, fn() { @sf.theme().p.subtle }, here.tips) })
-          } else {
-            None
-          }
-        }) |> ignore
+        }, code=fn(lang) { chat_code_block(src, here, lang) }) |> ignore
       KSent => {
         let s0 = match @signals.untracked(entry) {
           Sent(s) => s
@@ -2482,6 +2473,9 @@ fn chat_body_row(
       }
       KArchived => frame(fn(b) { chat_archived_node(b, src, here) })
       KFeedback => frame(fn(b) { chat_feedback_node(b, src, here, to, feedback_report) })
+    }
+    if with_notes {
+      intent_notes_node(p, src, here, m, notes_of, whole_key, slice, top)
     }
   })
 }
@@ -2630,4 +2624,17 @@ let chat_sent_unseen_looked : Int = 24
 fn chat_sent_unseen_said(listed : Bool, row : Bool, staged : Bool, held : Bool, sending : Bool) -> String {
   let b = fn(x : Bool) { if x { "1" } else { "0" } }
   "chat sent unseen: listed=\{b(listed)} row=\{b(row)} staged=\{b(staged)} held=\{b(held)} sending=\{b(sending)}"
+}
+
+///|
+fn chat_code_block(src : Source, here : MessageNodeHere, lang : String) -> ((@view.View, () -> String) -> Unit)? {
+  let tag = (match lang.find(" ") {
+    Some(i) => lang.clamped_view(end=i).to_owned()
+    None => lang
+  }).to_lower()
+  if tag == "mermaid" {
+    Some(fn(b, code) { @sfbase.viz_mermaid_node(b, src, here.station, code, fn() { @sf.theme().p.subtle }, here.tips) })
+  } else {
+    None
+  }
 }

@@ -749,18 +749,57 @@ export class Hub {
     return by.startsWith("slack:") ? (this.#emails.get(by) ?? null) : null;
   }
 
+  /// Asks the platform who started session `key` (`slack:<connect>:<user>`) for their email: kept in `#emails`; a
+  /// miss kept for STARTER_EMAIL_MISS_TTL_MS; one ask shared by everyone who wants it meanwhile.
+  async #askStarterEmail(key: string): Promise<string | null> {
+    // (`slack:<connect>:<user>`: a platform's person, each platform's the same)
+    const by = this.store.getSession(key)?.createdBy ?? "";
+    const on = /^slack:([^:]+):(.+)$/.exec(by);
+    if (on === null) return null;
+    const known = this.#emails.get(by);
+    if (known !== undefined) return known;
+    const missed = this.#emailMisses.get(by);
+    if (missed !== undefined && this.now() < missed) return null;
+    const asking = this.#emailAsks.get(by);
+    if (asking !== undefined) return asking;
+    let asked: Promise<string | null> | undefined;
+    try {
+      asked = this.chatOf(on[1]!)?.userEmail?.(on[2]!);
+    } catch {
+      asked = Promise.resolve(null);
+    }
+    if (asked === undefined) return null;
+    // (a wake waits on it: not on a platform, or a station its connect is on, that does not answer)
+    const ask = within(this.clock, STARTER_EMAIL_MS, asked, () => new Error("the platform did not say who started the chat"))
+      .catch(() => null)
+      .then((email) => {
+        if (email !== null) this.#emails.set(by, email);
+        else this.#emailMisses.set(by, this.now() + STARTER_EMAIL_MISS_TTL_MS);
+        return email;
+      })
+      .finally(() => this.#emailAsks.delete(by));
+    this.#emailAsks.set(by, ask);
+    return ask;
+  }
+
   /// The member email associated with session `key` (direct starter email or cached platform identity), or null.
   memberEmailOf(key: string): string | null {
     const by = this.store.getSession(key)?.createdBy ?? "";
-    return resolveMemberEmail(by, () => this.#knownStarterEmail(key));
+    const email = resolveMemberEmail(by, () => this.#knownStarterEmail(key));
+    // (not known here: a station that started since, or took the chat over, has not asked; asked now, one ask shared
+    // and a miss kept as `starterEmail` keeps it, so the next look finds it)
+    if (email === null && by.startsWith("slack:")) void this.#askStarterEmail(key).catch(() => null);
+    return email;
   }
 
-  /// Refreshes live runtime sessions owned by `email` after their per-member Git commit identity changes.
-  refreshMemberGitIdentity(email: string): void {
+  /// Refreshes live runtime sessions owned by `email` (in `workspace` when given) after their Git commit identity changes.
+  refreshMemberGitIdentity(email: string, workspace?: string | null): void {
     const normalized = normalizeMemberEmail(email);
     if (normalized === null) return;
     for (const [key, actor] of [...this.actors.entries()]) {
-      if (this.memberEmailOf(key) === normalized) void actor.changed(true).catch(() => {});
+      if (this.memberEmailOf(key) !== normalized) continue;
+      if (workspace != null && this.wsOf(key) !== workspace) continue;
+      void actor.changed(true).catch(() => {});
     }
   }
 
@@ -2404,9 +2443,15 @@ export class Hub {
   /// Slack and group threads among them).
   /// A chat handed to another station as this one is retired is left as it is: it goes on there, and its account moving
   /// away from here (share/index.ts `moveProfile`) says nothing in it.
-  async profileGone(id: string) {
+  async profileGone(id: string, workspaces?: readonly string[]) {
+    const wsSet = workspaces ? new Set(workspaces) : null;
+    const home = this.workspaces()[0] ?? null;
     for (const row of this.store.listSessions()) {
       if (row.profile !== id || this.handedOver(row.key)) continue;
+      if (wsSet !== null) {
+        const ws = this.wsOf(row.key) ?? home;
+        if (ws === null || !wsSet.has(ws)) continue;
+      }
       const actor = this.actors.get(row.key);
       const state = actor?.processState() ?? "cold";
       if (!actor || state === "cold") continue;
@@ -3230,37 +3275,8 @@ export class Hub {
       moveOn: () => this.options.moveOn?.() ?? true,
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),
-      starterEmail: async (key) => {
-        // (`slack:<connect>:<user>`: a platform's person, each platform's the same)
-        const by = this.store.getSession(key)?.createdBy ?? "";
-        const on = /^slack:([^:]+):(.+)$/.exec(by);
-        if (on === null) return null;
-        const known = this.#emails.get(by);
-        if (known !== undefined) return known;
-        const missed = this.#emailMisses.get(by);
-        if (missed !== undefined && this.now() < missed) return null;
-        const asking = this.#emailAsks.get(by);
-        if (asking !== undefined) return asking;
-        let asked: Promise<string | null> | undefined;
-        try {
-          asked = this.chatOf(on[1]!)?.userEmail?.(on[2]!);
-        } catch {
-          asked = Promise.resolve(null);
-        }
-        if (asked === undefined) return null;
-        // (a wake waits on it: not on a platform, or a station its connect is on, that does not answer)
-        const ask = within(this.clock, STARTER_EMAIL_MS, asked, () => new Error("the platform did not say who started the chat"))
-          .catch(() => null)
-          .then((email) => {
-            if (email !== null) this.#emails.set(by, email);
-            else this.#emailMisses.set(by, this.now() + STARTER_EMAIL_MISS_TTL_MS);
-            return email;
-          })
-          .finally(() => this.#emailAsks.delete(by));
-        this.#emailAsks.set(by, ask);
-        return ask;
-      },
-      gitIdentity: (person) => resolveSessionGitIdentity(this.config().dataDir, person),
+      starterEmail: (key) => this.#askStarterEmail(key),
+      gitIdentity: (person, key) => resolveSessionGitIdentity(this.config().dataDir, this.wsOf(key ?? null), person),
       untoldProjects: (key) => formatWorkspaceProjectsDelta(this, key, this.projectsTold),
       ownName: () => {
         const me = this.options.station?.() ?? null;

@@ -351,26 +351,41 @@ export class Served {
     }
   }
 
-  /// What is to be told each program, in order, till the turn ends: a piece told several of its streams in a row is
-  /// the one text, given once with them all (`pieces`); `null`, a stream's end.
-  readonly #queued = new Map<Server, { text: string | null; to: number[] }[]>();
+  /// What is to be told each program, in order, till the turn ends: identical pieces sent to distinct streams in the
+  /// same turn coalesce into one `{ pieces, to }` write (preserving strict per-stream order whenever a stream gets
+  /// more than one piece in the turn); `null`, a stream's end.
+  readonly #queued = new Map<Server, { items: { text: string | null; to: number[] }[]; byText: Map<string, { text: string | null; to: number[] }>; seen: Set<number> }>();
 
   #piece(server: Server, n: number, text: string | null) {
-    let pending = this.#queued.get(server);
-    if (pending === undefined) {
-      this.#queued.set(server, (pending = []));
+    let batch = this.#queued.get(server);
+    if (batch === undefined) {
+      this.#queued.set(server, (batch = { items: [], byText: new Map(), seen: new Set() }));
       queueMicrotask(() => {
         this.#queued.delete(server);
-        for (const p of pending!) {
+        for (const p of batch!.items) {
           if (p.text === null) for (const k of p.to) server.process.postMessage({ done: k });
           else if (p.to.length === 1) server.process.postMessage({ chunk: p.to[0], text: p.text });
           else server.process.postMessage({ pieces: p.text, to: p.to });
         }
       });
     }
-    const last = pending.at(-1);
+    if (text !== null && !batch.seen.has(n)) {
+      const existing = batch.byText.get(text);
+      if (existing !== undefined) {
+        existing.to.push(n);
+        batch.seen.add(n);
+        return;
+      }
+      const entry = { text, to: [n] };
+      batch.items.push(entry);
+      batch.byText.set(text, entry);
+      batch.seen.add(n);
+      return;
+    }
+    const last = batch.items.at(-1);
     if (last !== undefined && last.text === text && text !== null) last.to.push(n);
-    else pending.push({ text, to: [n] });
+    else batch.items.push({ text, to: [n] });
+    batch.seen.add(n);
   }
 
   async #claim(server: Server, said: { claim: number; conn: number; path: string; key?: string | null; lang?: string }) {

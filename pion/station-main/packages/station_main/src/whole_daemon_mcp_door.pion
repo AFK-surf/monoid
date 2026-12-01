@@ -371,6 +371,9 @@ fn WholeDaemonRuntime::handle_local_admin_http(
     return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
   }
   let local_id = local_owner_identity(ctx, core)
+  if self.state_opt is Some(st) && local_id is station_whole::PeerIdentity::LocalOwner(viewer) {
+    if self.local_profile_check(ctx, st, viewer, req, sub_target) is Some(action) { return action }
+  }
   match self.state_opt {
     Some(st) => match dispatch_local_rig_admin_http(ctx, st, local_id, req, sub_target, host_shim::wall_ms()) {
       Some(act) => return act
@@ -426,22 +429,62 @@ fn WholeDaemonRuntime::handle_local_admin_http(
       }
       station_http::HandlerAction::Respond(resp)
     }
-    station_http::HandlerAction::UpgradeSse(_) => match core.api.events.take_last_opened() {
-      Some(opened) => {
-        let body_sb = StringBuilder::new()
-        for fi in 0..<opened.initial_frames.length() { body_sb.write_string(opened.initial_frames[fi]) }
-        station_http::HandlerAction::Respond(station_http::HttpResponse::{
-          status: 200,
-          reason: "OK",
-          headers: opened.headers,
-          body: body_sb.to_string().to_bytes(),
-          chunked: false,
-          close_after: true,
-        })
+    station_http::HandlerAction::UpgradeSse(headers) => match (self.state_opt, core.api.events.take_last_opened()) {
+      (Some(st), Some(opened)) => {
+        st.local_events.set(req.conn_id, (opened.client_id, host_shim::now_ms()))
+        match core.api.events.get_client(opened.client_id) {
+          Some(client) => {
+            for frame in opened.initial_frames { client.push_raw(frame) }
+          }
+          None => ()
+        }
+        station_http::HandlerAction::StartChunked(200, headers)
       }
-      None => station_http::HandlerAction::Respond(station_api::json_error(500, "events subscription missing"))
+      _ => station_http::HandlerAction::Respond(station_api::json_error(500, "events subscription missing"))
     }
     _ => station_http::HandlerAction::Respond(station_api::json_error(501, "unsupported local admin action"))
+  }
+}
+
+fn disconnect_local_events(st : WholeRuntimeState, conn : Int) -> Unit {
+  match st.local_events.get(conn) {
+    Some((id, _)) => {
+      st.local_events.remove(conn)
+      let _ = st.core.api.events.disconnect(id)
+    }
+    None => ()
+  }
+}
+
+fn flush_local_events(st : WholeRuntimeState, now : Int64) -> Unit {
+  for conn in st.local_events.keys() {
+    match st.local_events.get(conn) {
+      Some((id, last)) => match st.core.api.events.get_client(id) {
+        Some(client) => {
+          let frames = client.drain_outbox()
+          if frames.length() == 0 && now - last >= 15000L {
+            frames.push(": ping\n\n")
+          }
+          if frames.length() > 0 {
+            st.local_events.set(conn, (id, now))
+            for frame in frames {
+              if !st.mcp_srv.send_chunk(conn, frame.to_bytes()) {
+                disconnect_local_events(st, conn)
+                if st.mcp_srv.connection_generation(conn) is Some(gen) {
+                  st.mcp_srv.abort_response(conn, gen, st.mcp_cb)
+                }
+                break
+              }
+            }
+          }
+        }
+        None => {
+          st.local_events.remove(conn)
+          let _ = st.mcp_srv.finish_chunked_with_callbacks(conn, [], st.mcp_cb)
+        }
+      }
+      None => ()
+    }
   }
 }
 
@@ -522,6 +565,9 @@ fn WholeDaemonRuntime::handle_mcp_http(
   secret_runs : SecretRunManager,
   req : station_http::HttpRequest,
 ) -> station_http::HandlerAction {
+  if req.method == "GET" && req.path == "/health" {
+    return station_http::HandlerAction::Respond(station_api::json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
+  }
   if req.method == "GET" && req.path == "/healthz" {
     return station_http::HandlerAction::Respond(station_http::HttpResponse::text(200, "ok"))
   }
@@ -615,9 +661,18 @@ fn WholeDaemonRuntime::handle_mcp_http(
                         )
                         None => ()
                       }
+                      let cp_meta = match self.state_opt {
+                        Some(st) => match control_plane_mcp_call_guard_and_meta(ctx, st, session_key, tname, host_shim::wall_ms()) {
+                          Ok(m) => m
+                          Err(refusal) => return station_http::HandlerAction::Respond(
+                            station_http::HttpResponse::json(200, encode_mcp_tool_rpc_result(rpc_id_v, refusal, true)),
+                          )
+                        }
+                        None => None
+                      }
                       let prev_h = core.agents.mcp.heard(session_key)
                       core.agents.mcp.heard_by.set(session_key, prev_h + 1)
-                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None) {
+                      match managed_mcp.start_tool_call(tname, coerced_args, req.conn_id, rpc_id_v, None, host_shim::now_ms(), None, meta=cp_meta) {
                         Ok(_) => return station_http::HandlerAction::Defer
                         Err(err_reply) => {
                           let c_arr : Array[base_codec::Json] = []
@@ -655,6 +710,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let mut is_chat_state = false
     let mut is_chat_create = false
     let mut post_to_raw = ""
+    let mut post_text_raw = ""
     match parsed_rpc_opt {
       Some(j) if json_str_field(j, "method") == "tools/call" => {
         rpc_id_opt = base_codec::json_get(j, "id")
@@ -668,6 +724,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
               match base_codec::json_get(p, "arguments") {
                 Some(a) => {
                   post_to_raw = json_str_field(a, "to").trim()
+                  post_text_raw = json_str_field(a, "text")
                   post_kind_opt = json_opt_str_field(a, "kind")
                   post_for_opt = json_opt_str_field(a, "for")
                   let rt = json_str_field(a, "reply_to").trim()
@@ -933,6 +990,37 @@ fn WholeDaemonRuntime::handle_mcp_http(
                             if tid > 0L {
                               st.sessions_host.notify_thread_delivered(ctx, st, tid)
                               st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
+                              let is_held = station_common::json_bool_field(pj, "held").unwrap_or(false)
+                              if is_chat_post && !is_held {
+                                match core.store.require_open() {
+                                  Ok(st_db) => match st_db.db.first("SELECT home FROM threads WHERE id = ?1 LIMIT 1", [sql_db::int64_to_json(tid)]) {
+                                    Ok(Some(row)) => match row.get("home") {
+                                      Some(base_codec::Json::Str(home_key)) => {
+                                        let fallback_ts = host_shim::wall_ms().to_string()
+                                        let ts_q = station_common::json_str_field(pj, "ts").unwrap_or(fallback_ts)
+                                        let stored_text = if post_text_raw.length() > 0 {
+                                          ""
+                                        } else {
+                                          match st_db.db.first(
+                                            "SELECT text FROM entries WHERE thread = ?1 AND ts = ?2 LIMIT 1",
+                                            [sql_db::int64_to_json(tid), base_codec::json_str(ts_q)],
+                                          ) {
+                                            Ok(Some(erow)) => match erow.get("text") { Some(base_codec::Json::Str(t)) => t, _ => "" }
+                                            _ => ""
+                                          }
+                                        }
+                                        match cp_resolve_channel_outbound(pj, post_text_raw, stored_text, fallback_ts) {
+                                          Some((msg_id, out_text)) => control_plane_on_channel_chat_post(ctx, st, home_key, tid.to_string() + ":" + msg_id, out_text)
+                                          None => ()
+                                        }
+                                      }
+                                      _ => ()
+                                    }
+                                    _ => ()
+                                  }
+                                  Err(_) => ()
+                                }
+                              }
                             }
                             if is_chat_create {
                               let skey = station_common::json_str_field(pj, "key").unwrap_or("")
@@ -1012,5 +1100,5 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let rep = core.agents.jobs.handle_screen(auth, req.body_text(), host_shim::wall_ms())
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)))
   }
-  station_http::HandlerAction::Respond(station_http::HttpResponse::text(404, "not found"))
+  station_http::HandlerAction::Respond(station_api::json_error(404, "not found"))
 }

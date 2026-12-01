@@ -3421,6 +3421,11 @@ export function lockView(inner: Inner, ws: string): J {
   // None of its person's devices on their own lock answered (or there are none to dial): it may begin their lock anew,
   // this device their only trusted one (`lock.restartOwn`).
   const canRestart = (own || confirmedOffOwn) && standing === "outside" && pair !== null && (pair.state === "none" || pair.state === "failed");
+  // Safe mode off, an app its person's own lock (begun on another device, or begun anew elsewhere since) does not name
+  // (`ownStep`): 安全 offers what joins it there, as 密钥 does, the pairing itself the `adbShare` topic's, read by the page
+  // only then. What is signed for its person alone (a rig's command, grants: rigs.ts `#person`) sends them there, and
+  // the page offered nothing (FB-99).
+  const ownStep = !locked && inner.host.appKeys === true && sub !== null && (standing === "outside" || standing === "replaced");
   // The devices its try dials here, as people know them (which machine, a phone or a computer), the most lately used
   // first, those showing a code before them: the person opens still.fail on one of those (2026-11-05: "到底是哪个设备会
   // 弹出来呀？", a web page of theirs, or an app not approved, shows nothing). Each a row of the page's list, its name
@@ -3431,7 +3436,7 @@ export function lockView(inner: Inner, ws: string): J {
       .map((a: J) => {
         // (one on its person's own lock alone, which the state here does not name, as that lock says it: a moved
         // workspace's state is given no device not let in, and a device lost stays on their lock)
-        const on = sub === null ? undefined : inner.adb.personal().approvers(sub).find((x) => x.id === a.id);
+        const on = sub === null ? undefined : pairs.dialled(inner, sub).find((x) => x.id === a.id);
         const d = f.devices.get(a.id) ?? (on === undefined ? undefined : { id: a.id, sub, kind: "app", label: on.label });
         const v = d === undefined ? null : device(d);
         const { group } = prefs.deviceParts(v?.label ?? "");
@@ -3450,6 +3455,9 @@ export function lockView(inner: Inner, ws: string): J {
         };
       })
       .sort((a: J, b: J) => Number(b.showing) - Number(a.showing) || (b.lastSeen ?? -1) - (a.lastSeen ?? -1));
+    // (of those, ones the state here does not name, the stations alone naming them as the try began: said so, as the
+    // code step says it, views/pair.ts `Trying`'s `unverified`)
+    if (sub !== null && pairs.unverified(inner, sub) && pair.approvers.some((a: J) => !f.devices.has(a.id))) pair.approversUnverifiedText = t("core-misc.personal.elsewhereUnverified");
   }
   const upgrade = upgradeOf(inner, ws);
   // (what the state in force, the handover's plan and the chain's check stand for; when chains are handed over by
@@ -3488,6 +3496,7 @@ export function lockView(inner: Inner, ws: string): J {
       ...(unsigned ? { unsigned: true } : {}),
       // (its person's own lock is what it joins: the pair below is that one's)
       ...(!needsApp && !rebound && !replaced && ((own && (mine === undefined || unsigned)) || confirmedOffOwn) ? { ownLock: true } : {}),
+      ...(ownStep ? { ownStep: true } : {}),
       // Its try to be approved face to face (views/pair.ts), once it began.
       pair,
       // Its person taken out of a moved workspace: by whom and when, and whom to ask (`outText`).
@@ -3586,7 +3595,11 @@ export const pairs: {
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
   /// own entry (views/pair.ts `waitingIn`): one asked with the person's own lock then (`begin`'s `personal`).
   waiting(inner: Inner): boolean;
-} = { shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), waiting: () => false };
+  /// Whom this device's try dials, or would, for its person's own lock, and whether the stations alone name them
+  /// (views/pair.ts `personalDialled`, `personalUnverified`).
+  dialled(inner: Inner, sub: string): readonly PersonDevice[];
+  unverified(inner: Inner, sub: string): boolean;
+} = { dialled: (inner, sub) => inner.adb.personal().approvers(sub), unverified: () => false, shown: () => [], mine: () => null, deny: () => {}, hide: () => {}, moved: () => {}, reading: () => {}, run: () => Effect.fail(CoreError.invalid("no face-to-face approval here")), waiting: () => false };
 
 /// The draft of turning it on: the devices that came to the stations (that asked the cloud for credentials, where no
 /// station says), the stations asked whether they understand a lock (GET /lock: one from before answers 404).
