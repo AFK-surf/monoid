@@ -22,8 +22,10 @@
   "var guard=next.then(function(){},function(){});"                                                                  \
   "Q.set(c,guard);guard.then(function(){if(Q.get(c)===guard)Q.delete(c);});"                                         \
   "return next;}"                                                                                                    \
-  "function rawSus(c){var p=Object.getPrototypeOf(c),o=p&&acOrig.get(p);return o&&o.sus||c.suspend;}"                \
-  "function rawRes(c){var p=Object.getPrototypeOf(c),o=p&&acOrig.get(p);return o&&o.res||c.resume;}"                 \
+  "function findOrig(c){for(var p=Object.getPrototypeOf(c);p;p=Object.getPrototypeOf(p)){"                           \
+  "var o=acOrig.get(p);if(o)return o;}return null;}"                                                                 \
+  "function rawSus(c){var o=findOrig(c);return o&&o.sus||null;}"                                                     \
+  "function rawRes(c){var o=findOrig(c);return o&&o.res||null;}"                                                     \
   "function wrap(k){var O=window[k];if(!O)return;"                                                                   \
   "if(seen.has(O)){try{window[k]=seen.get(O);}catch(_){}return;}"                                                    \
   "var p=O.prototype,oRes=p&&p.resume,oSus=p&&p.suspend;"                                                            \

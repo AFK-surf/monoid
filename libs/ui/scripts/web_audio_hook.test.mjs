@@ -277,3 +277,67 @@ test("detached new Audio() and user-paused media behave correctly across suspend
   await audio.play();
   assert.equal(audio.paused, true);
 });
+
+test("AudioContext subclass suspends and resumes without deadlocking the per-context queue", async () => {
+  const { win, token, pending } = makeEnv();
+  class SubAudioContext extends win.AudioContext {
+    suspend() {
+      return super.suspend();
+    }
+    resume() {
+      return super.resume();
+    }
+  }
+  const ac = new SubAudioContext();
+
+  // Hide -> suspend settles.
+  win.__mbuiAudio("suspend", token);
+  await flushMicrotasks();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].op, "suspend");
+  pending.shift().finish();
+  await flushMicrotasks();
+  assert.equal(ac.state, "suspended");
+
+  // Show -> resume settles (would deadlock if rawRes fell back to wrapped c.resume).
+  win.__mbuiAudio("resume", token);
+  await flushMicrotasks();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].op, "resume");
+  pending.shift().finish();
+  await flushMicrotasks();
+  assert.equal(ac.state, "running");
+
+  // Rapid hide -> show -> hide on subclass also converges cleanly.
+  win.__mbuiAudio("suspend", token);
+  await flushMicrotasks();
+  pending.shift().finish();
+  await flushMicrotasks();
+  win.__mbuiAudio("resume", token);
+  await flushMicrotasks();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].op, "resume");
+  win.__mbuiAudio("suspend", token);
+  await flushMicrotasks();
+  pending.shift().finish();
+  await flushMicrotasks();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].op, "suspend");
+  pending.shift().finish();
+  await flushMicrotasks();
+  assert.equal(ac.state, "suspended");
+});
+
+test("detached prototype AudioContext fails open instead of deadlocking", async () => {
+  const { win, token, pending } = makeEnv();
+  const ac = new win.AudioContext();
+  Object.setPrototypeOf(ac, null);
+
+  win.__mbuiAudio("suspend", token);
+  await flushMicrotasks();
+  assert.equal(pending.length, 0);
+
+  win.__mbuiAudio("resume", token);
+  await flushMicrotasks();
+  assert.equal(pending.length, 0);
+});
