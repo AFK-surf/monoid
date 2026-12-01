@@ -362,12 +362,12 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                   sending,
                   fn() { field.composed_said().trim(chars=" ").to_owned() == "" || busy_end() },
                 ),
-                button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Plain, never, denying),
+                button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Ghost, never, denying),
               ]
             Person =>
               [
                 button(fn() { @sf.t("android-misc.signin.openScreen") }, screen, Primary, never, denying),
-                button(fn() { @sf.t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, Plain, never, denying),
+                button(fn() { @sf.t("android-misc.signin.doneSelf") }, fn() { signin_self(core, station, now(), true) }, Ghost, never, denying),
               ]
             Choosing =>
               [
@@ -377,7 +377,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                     signin_stop(now().id)
                     signin_self(core, station, now(), false)
                   },
-                  Plain,
+                  Ghost,
                   never,
                   busy_end,
                 ),
@@ -408,7 +408,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                   button(
                     fn() { @sf.t(if @hostapi.passwords() { "android-misc.signin.withOp" } else { "android-misc.signin.withAuto" }) },
                     fn() { signin_start(core, station, now()) },
-                    if bitwarden { Plain } else { Primary },
+                    if bitwarden { Ghost } else { Primary },
                     asking,
                     fn() { asking() || asking_bitwarden() || denying() },
                   ),
@@ -423,7 +423,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                       signin_stop(now().id)
                       signin_self(core, station, now(), false)
                     },
-                    Plain,
+                    Ghost,
                     never,
                     busy_end,
                   ),
@@ -448,8 +448,8 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
             |> ignore
           } else {
             // (the first that has the room whole: keep_chooser across from the buttons at the card's end corner,
-            // concentric with it as phone_ask_node and vault_ask_node do; else on its own line over the buttons, with
-            // two pills filling the bottom width cleanly across both foot corners, or stacked when even tighter)
+            // concentric with it as phone_ask_node and vault_ask_node do; else on its own line over the buttons. Only
+            // the first button is solid, the rest plain words, as a rig's 拒绝: rig_ask_node)
             col.box(fn(r) {
               r.width_share(Is(1.0)).row(Is(true)).one_of(Is(true)) |> ignore
               r.box(fn(f) {
@@ -465,31 +465,6 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                 keep_chooser(f)
               })
               |> ignore
-              if parts.length() == 2 {
-                r.box(fn(w) {
-                  // Let one_of measure both buttons before it chooses this row.
-                  w.box(fn(o) {
-                    @sf.style_node(o, fn() { signin_over_keep_plain })
-                    keep_over_chooser(o)
-                  })
-                  |> ignore
-                  w.box(fn(f) {
-                    @sf.style_node(f, fn() { @sf.ask_foot.then(@sf.foot_reach(@sf.button_height())).then(signin_foot_fill) })
-                    f.box(fn(cell) {
-                      cell.grow(Is(1.0)) |> ignore
-                      (parts[0])(cell, true)
-                    })
-                    |> ignore
-                    f.box(fn(cell) {
-                      cell.grow(Is(1.0)) |> ignore
-                      (parts[1])(cell, true)
-                    })
-                    |> ignore
-                  })
-                  |> ignore
-                })
-                |> ignore
-              }
               r.box(fn(w) {
                 w.width_share(Is(1.0)) |> ignore
                 w.box(fn(o) {
@@ -566,10 +541,6 @@ fn signin_cancel_node(
   })
   @sf.tip_node(tips, box, label) |> ignore
 }
-
-///|
-// kept across runs: a value (no field of it changes)
-let signin_foot_fill : @ui.Style = @ui.css("w=Full")
 
 ///|
 /// The keep chooser above the buttons on a narrow card: its label aligned directly with the card's title (offset left by
