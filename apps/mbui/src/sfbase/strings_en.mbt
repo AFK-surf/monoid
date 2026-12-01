@@ -806,6 +806,8 @@ let en : Map[String, String] = {
   "core-logic.decisions.you": "You",
   "core-logic.format.ago.now": "just now",
   "core-misc.auth.stale": "Authorization or lock state changed; please retry",
+  "core-misc.personal.elsewhereNotMine": "Not mine",
+  "core-misc.personal.elsewhereUndo": "Undo",
   "core-views.new_chat": "New chat",
   "core-views.present.done": "Done",
   "core-views.screen.control": "Controlling",

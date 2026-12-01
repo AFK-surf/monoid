@@ -12,6 +12,10 @@
 // unifying `reader-layout` onto the standard sheet header (made 669 -> 690 +21/+3.1%, laid 534 -> 542 +8/+1.5%,
 // measured 82 -> 65 -17/-20.7%).
 
+// Lowered, 2026-11-30: the workspace of real size's `vaults` topic now tells of devices its stations keep beside this
+// device's (client/core-ts/test/real-size-asked.ts `elsewhereRoots`, at its most): wide `settings-vault*` screens show that
+// notice's card over the library, which leaves less of the library made, laid out and measured on open.
+
 // Raised once, 2026-11-27: tall auto-height phone sheets (`>= 75%` of window height) now dock full-width on open
 // (`libs/ui/src/controls/sheet_node.mbt`); the stepped connect wizard (`settings-new-connect-group`) opens directly on
 // its tall step-3 form, measuring once at floating width (`348pt`) before docking to full width (`360pt`, +14 measured,
@@ -802,7 +806,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-me-reading": (616, 477, 74),
   "wide settings-workspace": (764, 572, 110),
   "wide settings-security": (666, 514, 76),
-  "wide settings-vault": (795, 587, 103),
+  "wide settings-vault": (769, 566, 93),
   "wide settings-vault-items": (796, 608, 82),
   "wide settings-vault-item": (507, 401, 52),
   "wide settings-stations": (822, 593, 103),
@@ -905,11 +909,11 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-archive": (829, 607, 96),
   "wide settings-kept": (627, 503, 75),
   "wide settings-kept-many": (738, 571, 83),
-  "wide settings-vault-off": (795, 587, 103),
-  "wide settings-vault-plain": (795, 587, 103),
-  "wide settings-vault-waits": (795, 587, 103),
-  "wide settings-vault-syncing": (795, 587, 103),
-  "wide settings-vault-confirm": (795, 587, 103),
+  "wide settings-vault-off": (769, 566, 93),
+  "wide settings-vault-plain": (769, 566, 93),
+  "wide settings-vault-waits": (769, 566, 93),
+  "wide settings-vault-syncing": (769, 566, 93),
+  "wide settings-vault-confirm": (769, 566, 93),
   "wide settings-vault-words": (628, 521, 113),
   "wide settings-vault-add": (891, 683, 115),
   "wide settings-vault-editor": (902, 693, 111),

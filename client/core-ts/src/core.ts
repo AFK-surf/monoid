@@ -594,7 +594,7 @@ export class Core {
         stationsOf: (sub) => personStations(inner, sub).map(String),
         subs: () => inner.accounts.list().map((a) => ({ sub: a.sub, email: a.email })),
         pair: {
-          begin: (subs) => personalBegin(inner, subs),
+          begin: (subs, elsewhere) => personalBegin(inner, subs, elsewhere),
           code: (typed) => personalProve(inner, typed),
           cancel: () => personalCancel(inner),
           state: (sub) => personalPairState(inner, sub),
