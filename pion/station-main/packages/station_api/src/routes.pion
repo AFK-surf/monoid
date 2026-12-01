@@ -114,10 +114,7 @@ fn parse_count_param(raw : Option[String], fallback : Int) -> Int {
       if s.length() == 0 || s.length() > 4 {
         return fallback
       }
-      match parse_uint_str(s) {
-        Some(v) => v
-        None => fallback
-      }
+      parse_uint_str(s).unwrap_or(fallback)
     }
   }
 }
@@ -265,6 +262,18 @@ pub fn dispatch_core_route(
   if m == "GET" && n == 1 && segs[0] == "memory" {
     return Some(call_read(host, "memory", r, base_codec::json_obj([])))
   }
+  if n == 1 && segs[0] == "git-identities" {
+    if m == "GET" {
+      return Some(call_with_json(host, "git_identities.get", r, []))
+    }
+    if m == "PUT" {
+      return Some(call_with_json(host, "git_identities.put", r, []))
+    }
+    if m == "DELETE" {
+      let email_q = r.param("email").unwrap_or("")
+      return Some(call_with_json(host, "git_identities.delete", r, [email_q]))
+    }
+  }
   if m == "GET" && n == 1 && segs[0] == "moved" {
     return Some(call_with_json(host, "hub.moved", r, []))
   }
@@ -289,10 +298,7 @@ pub fn dispatch_core_route(
 
   // GET /search & PUT /search/settings
   if m == "GET" && n == 1 && segs[0] == "search" {
-    let q = match r.param("q") {
-      Some(v) => v
-      None => ""
-    }
+    let q = r.param("q").unwrap_or("")
     if utf16_len(q) > SEARCH_MAX_QUERY_UTF16 {
       return Some(RouteResult::err(ApiError::new(400, "a search is at most 200 characters")))
     }

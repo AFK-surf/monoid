@@ -568,10 +568,7 @@ pub fn SocketMachine::new(kind : String, policy : ReconnectPolicy) -> SocketMach
 }
 
 pub fn SocketMachine::is_connected(self : SocketMachine) -> Bool {
-  match self.state {
-    SocketState::Connected(_) => true
-    _ => false
-  }
+  self.state is SocketState::Connected(_)
 }
 
 pub fn SocketMachine::begin_connect(self : SocketMachine, now_ms : Int64) -> Unit {

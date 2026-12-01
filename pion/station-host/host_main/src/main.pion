@@ -1,0 +1,158 @@
+import "net"
+import "host_http"
+import "host_runtime"
+import "sqlite_ffi"
+import "json"
+
+extern "C" fn host_move_admin_history(old : Ptr, dest : Ptr) -> Int
+extern "C" fn host_local_mode() -> Int
+extern "C" fn host_signal_fd() -> Int
+extern "C" fn host_run_lock(path : Ptr) -> Int
+extern "C" fn host_status_listener(path : Ptr) -> Int
+extern "C" fn host_is_loop_listener(fd : Int) -> Int
+extern "C" fn kill(pid : Int, sig : Int) -> Int
+extern "C" fn getpid() -> Int
+
+fn opt(args : Array[String], key : String) -> Option[String] {
+  for i in 2..<args.length() {
+    if args[i] == key && i + 1 < args.length() { return Some(args[i+1]) }
+  }
+  None
+}
+
+fn error(w : World, msg : String) -> Int { io_eprintln(w, msg); 1 }
+
+pub fn main(w : World) -> Int {
+  let _ = host_local_mode()
+  let args = world_args(w)
+  if args.length() >= 2 && args[1] == "admin" { return admin(w, args) }
+  if args.length() < 2 { return error(w,"Usage: stillfail-station-host COMMAND --data DIR") }
+  let data = opt(args,"--data-dir").unwrap_or(opt(args,"--data").unwrap_or(""))
+  if data == "" { return error(w,"missing station data directory") }
+  if args[1] != "run" { return cli(w,args,data) }
+  let dir = data + "/run"
+  if !fs_mkdir_p(w,dir) { return error(w,"cannot create run directory") }
+  match run(w,args,data,dir) {
+    Ok(code) => code
+    Err(e) => error(w,e)
+  }
+}
+
+fn version(w : World, args : Array[String]) -> String {
+  let build = fs_read(w, opt(args, "--app").unwrap_or(".") + "/BUILD").unwrap_or("0").trim()
+  if build == "" { return "0.1.0" }
+  for i in 0..<build.length() {
+    let c = build.code_unit_at(i)
+    if c < 48 || c > 57 { return "0.1.0" }
+  }
+  "0.1." + build
+}
+
+fn run(w : World, args : Array[String], data : String, dir : String) -> Result[Int, String] {
+  let launch = opt(args, "--launcher-fds")
+  let fds = match launch { Some(v) => v.split(","); None => [] }
+  if launch != None && fds.length() != 3 { return Err("expected three launcher descriptors") }
+  let inherited = fds.length() == 3
+  let mut mcp = -1
+  let mut api = -1
+  let mut control = -1
+  if inherited {
+    mcp = decimal_fd(fds[0])
+    api = decimal_fd(fds[1])
+    control = decimal_fd(fds[2])
+    if mcp == api || mcp == control || api == control || control < 3 || host_is_loop_listener(mcp) == 0 || host_is_loop_listener(api) == 0 { return Err("invalid launcher descriptors") }
+  } else {
+    mcp = tcp_listen(w, "127.0.0.1", 0)
+    api = tcp_listen(w, "127.0.0.1", 0)
+  }
+  let signals = host_signal_fd()
+  let watch = host_watch_dir(dir.as_cstr())
+  let channel = Launcher::{fd:control, ready:false, pending:"", carried:obj([])}
+  let ver = version(w,args)
+  let result = if mcp < 0 || api < 0 || signals < 0 || watch < 0 { Err("cannot open station listeners") } else {
+    let lock = acquire(w,dir,ver,channel,signals,watch)
+    match lock {
+      Ok(fd) if fd >= 0 => {
+        let path = dir + "/status.sock"
+        let status = host_status_listener(path.as_cstr())
+        let reader = env_get(w,"STILLFAIL_MB_READER").unwrap_or(opt(args,"--app").unwrap_or(".") + "/station/stillfail-reader")
+        let served = if status < 0 { Err("cannot open status socket") } else {
+          serve_station(w,data,dir,ver,mcp,api,status,channel,signals,watch,reader)
+        }
+        if status >= 0 { tcp_close(w,status); let _ = fs_remove(w,path) }
+        for name in ["ports.json","mcp.json","hub.json","health.json"] { let _ = fs_remove(w,dir + "/" + name) }
+        tcp_close(w,fd)
+        match served { Ok(_) => Ok(0); Err(e) => Err(e) }
+      }
+      Ok(-2) => { io_eprintln(w,"station data directory is in use"); Ok(3) }
+      Ok(_) => Ok(0)
+      Err(e) => Err(e)
+    }
+  }
+  for fd in [mcp,api,signals,watch] { if fd >= 0 { tcp_close(w,fd) } }
+  result
+}
+
+fn decimal_fd(s : String) -> Int {
+  if s.length() == 0 || s.length() > 7 { return -1 }
+  let mut n = 0
+  for i in 0..<s.length() {
+    let d = s.code_unit_at(i) - 48
+    if d < 0 || d > 9 { return -1 }
+    n = n * 10 + d
+  }
+  if n < 3 { -1 } else { n }
+}
+
+fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, status : Int, control : Launcher, signals : Int, watch : Int, reader : String) -> Result[Unit, String] {
+  let history = dir + "/admin-events.json"
+  if host_move_admin_history((dir + "/events.json").as_cstr(),history.as_cstr()) < 0 { return Err("cannot move admin event history") }
+  open_schema(w,data + "/stillfail.db")?
+  let db = match sqlite_ffi::Db::open(data + "/stillfail.db", sqlite_ffi::default_rw_flags()) {
+    Ok(db) => db
+    Err(err) => return Err(err.message)
+  }
+  let boxes : Array[host_runtime::Mailbox[host_http::Publication]] = []
+  for i in 0..<3 {
+    let opened : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(32)
+    match opened { Ok(b) => boxes.push(b); Err(e) => { for b in boxes { b.release(w) }; let _ = db.close(); return Err(e) } }
+  }
+  let token = host_runtime::CancelToken::new()
+  let failed = AtomicInt::new(0)
+  let ready : Channel[Bool] = Channel::new(3)
+  scope(w, fn(s : Scope) -> Unit {
+    for i in 0..<3 {
+      let (fd, door) = if i == 0 { (mcp, host_http::Door::Agents) } else if i == 1 { (api, host_http::Door::Admin) } else { (status, host_http::Door::LocalStatus) }
+      let box = boxes[i]
+      let carry = if i == 1 { Some(history) } else { None }
+      spawn(s, fn() -> Unit {
+        let report = fn() -> String {
+          station_status(w,db,data,ver)
+        }
+        let result = host_http::serve(w, carry, token, fd, door, box, report, ready)
+        match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }
+        box.stop()
+
+      })
+    }
+    let mut ok = true
+    for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
+    if ok {
+      match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader) {
+        Err(e) => { io_eprintln(w, e); failed.store(1) }
+        Ok(_) => ()
+      }
+    } else { failed.store(1) }
+    host_runtime::cancel(token)
+  })
+  for b in boxes { b.release(w) }
+  let _ = db.close()
+  if failed.load() != 0 { Err("station actor failed") } else { Ok(()) }
+}
+
+extern "C" fn host_open_fds() -> Int
+extern "C" fn host_rss_bytes() -> Int64
+
+fn health(w : World, pid : String, ver : String) -> String {
+  "{\"version\":\"" + ver + "\",\"pid\":" + pid + ",\"updatedAt\":" + clock_now_ms(w).to_string() + ",\"openFds\":" + host_open_fds().to_string() + ",\"rssBytes\":" + host_rss_bytes().to_string() + "}"
+}

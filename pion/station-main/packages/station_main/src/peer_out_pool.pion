@@ -272,10 +272,7 @@ pub fn PeerOutboundPool::leave_dial(
   peer : String,
   oid : Int64,
 ) -> Option[DialCancelTarget] {
-  let dial = match self.peer_out_dials.get(peer) {
-    Some(d) => d
-    None => return None
-  }
+  let dial = self.peer_out_dials.get(peer)?
   let kept : Array[Int64] = []
   let mut removed = false
   for i in 0..<dial.waiter_oids.length() {

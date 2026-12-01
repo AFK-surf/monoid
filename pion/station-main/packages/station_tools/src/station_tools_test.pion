@@ -624,7 +624,7 @@ test "managed_mcp: validation, masking, exported names, truncation, and confirma
   assert_true(asks.may_decide("owner", Some("ws1"), ask_id, 7, "ts-1").is_none(), "owner allowed")
 
   // Approve applies patch
-  match asks.choose("owner@example.com", ask_id, MCP_CONFIRM_LABEL, 7, "ts-1", cfg2) {
+  match asks.choose("owner@example.com", ask_id, mcp_confirm_label(), 7, "ts-1", cfg2) {
     McpChoiceOutcome::ApprovedPatch(sess, next_cfg, _notice) => {
       assert_eq_str(sess, "s1", "session matches")
       assert_eq_int(next_cfg.length(), 2, "demo + docs")
@@ -750,7 +750,7 @@ test "managed_mcp: remove/reload card gates, decline flow, canonical_json, and e
     Some(base_codec::Json::Str(id)) => id
     _ => panic("missing rem ask id")
   }
-  match asks.choose("admin@example.com", rem_id, MCP_DECLINE_LABEL, 9, "ts-9", cfg) {
+  match asks.choose("admin@example.com", rem_id, mcp_decline_label(), 9, "ts-9", cfg) {
     McpChoiceOutcome::Declined(sess, _msg) => assert_eq_str(sess, "s1", "declined session")
     _ => panic("expected Declined")
   }
@@ -764,7 +764,7 @@ test "managed_mcp: remove/reload card gates, decline flow, canonical_json, and e
     Some(base_codec::Json::Str(id)) => id
     _ => panic("missing rel ask id")
   }
-  match asks.choose("admin@example.com", rel_id, MCP_CONFIRM_LABEL, 9, "ts-9", cfg) {
+  match asks.choose("admin@example.com", rel_id, mcp_confirm_label(), 9, "ts-9", cfg) {
     McpChoiceOutcome::ApprovedReload(sess, name_opt, _msg) => {
       assert_eq_str(sess, "s1", "reload session")
       assert_true(name_opt.is_none(), "reload all has None name")

@@ -62,6 +62,24 @@ test("inferSelectionIntent uses haiku text-only Claude without disturbing a runn
   }
 });
 
+test("Poke uses the chat model when the Claude profile lists no Haiku model", async () => {
+  const r = new Rig();
+  try {
+    const model = "claude-sonnet-5";
+    r.edit((raw) => { raw.profiles = [{ id: "cc", runtime: "claude", home: "homes/cc", models: [model] }]; });
+    const [key, thread] = await newSession(r.hub, { runtime: "claude", model, createdBy: "a@x" });
+    const pending = inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "port" });
+    await settle();
+    const helper = r.claude.last();
+    helper.says("A network endpoint.");
+    helper.complete();
+    assert.equal((await pending).model, model);
+    assert.equal(helper.options.model, model);
+  } finally {
+    await r.close();
+  }
+});
+
 test("inferSelectionIntent prefers a station Claude haiku profile even for a Codex chat", async () => {
   const r = new Rig();
   try {

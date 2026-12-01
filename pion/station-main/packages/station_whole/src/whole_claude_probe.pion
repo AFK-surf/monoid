@@ -297,10 +297,7 @@ pub fn ClaudeTokenQuotas::settle_probe(
     _ => ()
   }
   ClaudeProbeSettled::NotTold(
-    match probe {
-      ClaudeProbe::Failed => true
-      _ => false
-    },
+    probe is ClaudeProbe::Failed,
   )
 }
 

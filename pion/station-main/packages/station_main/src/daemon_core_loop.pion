@@ -1420,6 +1420,7 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
                   _ => false
                 }
                 if cloud_changed || lock_changed {
+                  let _ = sync_station_cloud_brand(ctx.config_file.i18n, cloud.state)
                   let next_id = cloud_connection_identity(cloud.state)
                   let (next_origin, _, _, next_removed) = next_id
                   if cloud.peers_current {

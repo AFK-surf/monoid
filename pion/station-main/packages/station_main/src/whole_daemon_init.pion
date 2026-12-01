@@ -739,6 +739,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   st_made.core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
     st_made.sessions_host.dismiss_interrupted_sessions(ctx, st_made, keys)
   })
+  st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
+    let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
+  })
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
   // order, cancelling remaining uploads on failure, and returning immediate JSON on sync errors.

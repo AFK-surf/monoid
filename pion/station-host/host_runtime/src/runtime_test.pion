@@ -1,0 +1,36 @@
+import "net"
+
+extern "C" fn close(fd : Int) -> Int
+
+test "cancellation wakes early and late subscribers exactly once" {
+  let t = CancelToken::new()
+  let early = subscribe(t)
+  debug_assert(early >= 0 && host_mail_take(early) == 0, "open")
+  cancel(t)
+  cancel(t)
+  let late = subscribe(t)
+  debug_assert(cancelled(t) && host_mail_take(early) == 1 && host_mail_take(early) == 0, "early wake")
+  debug_assert(host_mail_take(late) == 1, "late wake")
+  let _ = close(early)
+  let _ = close(late)
+}
+
+test "bounded mailbox closes with its accepted messages in FIFO order" {
+  let opened : Result[Mailbox[Int], String] = Mailbox::new(2)
+  let box = match opened {Ok(v) => v; Err(e) => { debug_assert(false,e); return }}
+  debug_assert(box.send(3) && box.send(7), "accepted")
+  box.stop()
+  debug_assert(box.receive() == Some(3) && box.receive() == Some(7), "drained")
+  debug_assert(box.receive() == None && !box.send(11), "closed")
+  let _ = close(box.fd)
+}
+
+test "stream bounds output and keeps high-water backpressure until drain" {
+  let s = Stream::new(-1)
+  let chunk = StringBuilder()
+  for i in 0..<1024 { chunk.write_string("x") }
+  for i in 0..<64 { debug_assert(s.enqueue(chunk.to_string()), "fits") }
+  debug_assert(s.pending() == 65536 && !s.enqueue("x"), "high water")
+  net::wq_advance(s.queue, 1)
+  debug_assert(!s.enqueue("x"), "still paused above low water")
+}

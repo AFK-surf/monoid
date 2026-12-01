@@ -111,10 +111,7 @@ pub fn build_thread_entry_json(
     base_codec::json_str(eff_ts)
   }
   let fields : Array[(String, base_codec::Json)] = []
-  match agent_identity {
-    Some(id_j) => fields.push(("agentIdentity", id_j))
-    None => ()
-  }
+  jpush_opt_json(fields, "agentIdentity", agent_identity)
   fields.push(("thread", base_codec::json_int64(tid)))
   fields.push(("n", base_codec::json_int64(n)))
   fields.push(("kind", base_codec::json_str(kind)))
@@ -145,19 +142,10 @@ pub fn build_thread_entry_json(
     Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
     None => ()
   }
-  match options {
-    Some(o) => fields.push(("options", o))
-    None => ()
-  }
-  match card {
-    Some(c) => fields.push(("card", c))
-    None => ()
-  }
+  jpush_opt_json(fields, "options", options)
+  jpush_opt_json(fields, "card", card)
   fields.push(("at", base_codec::json_int64(at)))
-  match proposal {
-    Some(p) => fields.push(("proposal", p))
-    None => ()
-  }
+  jpush_opt_json(fields, "proposal", proposal)
   base_codec::json_obj(fields)
 }
 
@@ -361,7 +349,7 @@ pub fn parse_quotes_from_json(given : Option[base_codec::Json]) -> Array[base_co
         Some(other) => att_truncate_chars(base_codec::json_stringify(other), max_c)
       }
     }
-    let author = read_str("author", "消息", 100)
+    let author = read_str("author", station_ops::tr(station_ops::station_lang(), "station.quote.author"), 100)
     let text = read_str("text", "", 4000)
     let comment = read_str("comment", "", 4000)
     if text.trim().length() == 0 {
@@ -854,10 +842,7 @@ pub fn attach_agent_files(
     let mut h_opt : Option[Int] = None
     match fs.clone_file {
       Some(cloner) => {
-        let src_path = match (fs.realpath)(full) {
-          Some(rp) => rp
-          None => full
-        }
+        let src_path = (fs.realpath)(full).unwrap_or(full)
         let mut cloned_ok = false
         let mut attempt = 0
         while attempt < 8 {

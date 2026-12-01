@@ -329,14 +329,8 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
 }
 
 fn require_peer_session_and_key(params : form::Json) -> Result[(String, String), String] {
-  let session = match require_peer_session_form(params) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let key = match require_peer_key_form(params) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let session = require_peer_session_form(params)?
+  let key = require_peer_key_form(params)?
   Ok((session, key))
 }
 

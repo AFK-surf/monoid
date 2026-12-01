@@ -406,10 +406,7 @@ pub fn resolve_vault_lock_for_ws(
   if !is_full_membership_ws(cloud, ws, now_secs) {
     return None
   }
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(eff) => {
@@ -449,10 +446,7 @@ pub fn resolve_vault_chains_for_ws(
   if !is_full_membership_ws(cloud, ws, now_secs) {
     return form::Json::Obj([])
   }
-  let home_ws = match cloud.home() {
-    Some(h) => h
-    None => ""
-  }
+  let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(_) => form::Json::Obj([])

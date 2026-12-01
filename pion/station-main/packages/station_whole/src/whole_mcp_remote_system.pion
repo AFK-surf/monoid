@@ -981,10 +981,7 @@ pub fn resolve_session_local_file(
   } else {
     trimmed
   }
-  let resolved = match station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let resolved = station_jobs::safe_transfer_path(fs, session_ws_root, relative, create_parent=is_download)?
   if is_download {
     match (fs.lstat)(resolved) {
       Some(_) => return Err("local file already exists: downloads never overwrite an existing local file")
@@ -2244,10 +2241,7 @@ fn handle_login_tool(
         }
       }
     }
-    let view = match (logins_rt.get)(id_str) {
-      Some(v) => v
-      None => existing
-    }
+    let view = (logins_rt.get)(id_str).unwrap_or(existing)
     let screen = (logins_rt.screen)(id_str)
     let link = (port.login_link)(session, id_str)
     return station_tools::text_reply(station_devices::login_told(view, screen, link))

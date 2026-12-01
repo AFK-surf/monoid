@@ -44,11 +44,10 @@ pub fn exp(x : Double) -> Double {
   let ori_x = x
   let mut x = x
   let one = 1.0
-  let halF = [0.5, -0.5]
   let o_threshold = 7.09782712893383973096e+02
   let u_threshold = -7.45133219101941108420e+02
-  let ln2HI = [6.93147180369123816490e-01, -6.93147180369123816490e-01]
-  let ln2LO = [1.90821492927058770002e-10, -1.90821492927058770002e-10]
+  let ln2_hi = 6.93147180369123816490e-01
+  let ln2_lo = 1.90821492927058770002e-10
   let invln2 = 1.44269504088896338700e+00
   let p1 = 1.66666666666666019037e-01
   let p2 = -2.77777777770155933842e-03
@@ -88,14 +87,14 @@ pub fn exp(x : Double) -> Double {
       if ori_x == 1.0 {
         return e
       }
-      hi = ori_x - ln2HI[xsb]
-      lo = ln2LO[xsb]
+      hi = if xsb == 0 { ori_x - ln2_hi } else { ori_x + ln2_hi }
+      lo = if xsb == 0 { ln2_lo } else { -ln2_lo }
       k = 1 - xsb - xsb
     } else {
-      k = (invln2 * ori_x + halF[xsb]).to_int()
+      k = (invln2 * ori_x + (if xsb == 0 { 0.5 } else { -0.5 })).to_int()
       let t = k.to_double()
-      hi = ori_x - t * ln2HI[0]
-      lo = t * ln2LO[0]
+      hi = ori_x - t * ln2_hi
+      lo = t * ln2_lo
     }
     x = hi - lo
   } else if hx < 0x3E300000 {

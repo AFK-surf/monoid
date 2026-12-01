@@ -1,0 +1,35 @@
+# Station host
+
+Each subsystem owns its typed mailbox, OS thread and mutable state. The main
+package starts the actors in a scope, closes their inputs and joins them before
+releasing shared resources. Keep packages and files small (600–800 lines per
+file at most). Pass cancellation through blocking operations.
+
+Build on the standard network poller and write queue. Keep bounded buffering,
+read deadlines and write half-close in host_runtime. Keep HTTP wire parsing
+and event replay in host_http. Business packages register typed routes and
+call station libraries directly in process. Do not introduce role-number
+tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
+
+Keep every listener local. Check the request authority and Origin before
+dispatch on TCP. Report readiness only after the advertised resource exists.
+
+## Linux checks
+
+Use the Pion revision pinned for `std/net` in `pion.lock`. Install the
+development headers for libcurl, SQLite, and OpenSSL. From the repository root:
+
+```sh
+pionc fmt --check pion/station-host
+pionc check --json pion/station-host
+pionc test --json pion/station-host
+pionc run pion/station-host/tests/streams
+pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
+```
+
+The native stream contract uses small socket buffers, real OS threads and a
+child process group. Run it with assertions enabled. Set
+`STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when
+running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
+reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
+`station-host` job provides); only the harness cases need the MoonBit harness.

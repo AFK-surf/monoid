@@ -82,7 +82,11 @@ export class WasmSql implements Sql {
       const oldestKey = this.#statements.keys().next().value as string;
       const oldest = this.#statements.get(oldestKey)!;
       this.#statements.delete(oldestKey);
-      oldest.finalize();
+      try {
+        oldest.finalize();
+      } catch {
+        // An errored statement can report its prior error on finalize; eviction must still finish.
+      }
     }
     this.#statements.set(sql, s);
     return s;
@@ -98,37 +102,59 @@ export class WasmSql implements Sql {
 
   run(sql: string, params: readonly SqlValue[] = []): number {
     const s = this.#prepare(sql);
+    let failed = false;
     try {
       if (params.length > 0) s.bind(params);
       s.step();
       return this.#db.changes();
     } catch (e) {
+      failed = true;
       throw webSqlError(e);
     } finally {
-      s.reset(true);
+      try {
+        s.reset(true);
+      } catch (e) {
+        if (!failed) throw webSqlError(e);
+      }
     }
   }
 
   all(sql: string, params: readonly SqlValue[] = []): SqlRow[] {
     const s = this.#prepare(sql);
     const rows: SqlRow[] = [];
+    let failed = false;
     try {
       if (params.length > 0) s.bind(params);
       while (s.step()) rows.push(s.get([]) as SqlRow);
       return rows;
     } catch (e) {
+      failed = true;
       throw webSqlError(e);
     } finally {
-      s.reset(true);
+      try {
+        s.reset(true);
+      } catch (e) {
+        if (!failed) throw webSqlError(e);
+      }
     }
   }
 
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    for (const s of this.#statements.values()) s.finalize();
+    for (const s of this.#statements.values()) {
+      try {
+        s.finalize();
+      } catch {
+        // Ignore finalize errors so remaining statements and the db handle are still closed.
+      }
+    }
     this.#statements.clear();
-    this.#db.close();
+    try {
+      this.#db.close();
+    } catch {
+      // Closing a damaged or already-closed handle must not leak a raw SQLite3Error.
+    }
   }
 }
 
@@ -405,15 +431,22 @@ export class WebHost implements Host {
         const sqlite = await this.#load();
         await sqlite.reserve(2);
         const db = sqlite.open(`/${name}.sqlite3`);
-        // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
-        // Cap page cache to 4 MiB so WASM linear memory stays bounded.
-        db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -4096;");
+        try {
+          // One worker holds the pool's files (worker.ts): the lock is ours alone; no WAL (no shared memory here).
+          // Cap page cache to 4 MiB so WASM linear memory stays bounded.
+          db.exec("PRAGMA locking_mode = EXCLUSIVE; PRAGMA journal_mode = TRUNCATE; PRAGMA synchronous = NORMAL; PRAGMA cache_size = -4096;");
+        } catch (e) {
+          try {
+            db.close();
+          } catch {}
+          throw e;
+        }
         const sql = new WasmSql(db);
         this.#open.get(name)?.close();
         this.#open.set(name, sql);
         return sql as Sql;
       },
-      catch: (e) => sqlError(e),
+      catch: (e) => webSqlError(e),
     });
   }
 

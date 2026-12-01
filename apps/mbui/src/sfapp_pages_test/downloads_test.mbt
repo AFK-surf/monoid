@@ -616,7 +616,7 @@ test "downloads: unsupported file preview shows reveal button after download and
   assert_true(t3.find("已保存到「下载」") is Some(_))
   assert_eq(t3.all(Button, label=finder).length(), 0, msg="no reveal buttons when reveals_files is false")
 
-  // 4) An already-saved APK keeps 安装 primary with 在访达中显示 and 下载 below it, zero audit faults.
+  // 4) Off Android (macOS), an already-saved APK omits 安装 and shows 在访达中显示 and 下载, zero audit faults.
   new_run()
   let apk_base = fixture("chat-download")
   let apk_src : Source = {
@@ -635,7 +635,7 @@ test "downloads: unsupported file preview shows reveal button after download and
   t4.run_for(@ui.move_most_ms)
   @sfbase.open_preview("ws1/st1", "s-c1", @sfbase.attachment_of({ "name": "测试版.apk", "path": "work/s-c1/测试版.apk", "size": 8192.0 }), beside=false)
   t4.run_for(@ui.move_most_ms)
-  assert_true(t4.find(tr("android-chat.file.install")) is Some(_))
+  assert_eq(t4.all(Button, label=tr("android-chat.file.install")).length(), 0, msg="macOS saved APK must not show 安装")
   assert_eq(t4.all(Button, label=finder).length(), 2, msg="saved APK should show reveal in bar and preview facts")
   assert_true(t4.all(Button, label=tr("web-main.preview.download")).length() >= 1, msg="saved APK should keep download button")
   assert_eq(t4.audit(), [], msg="saved APK preview audit faults")

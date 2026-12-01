@@ -11,7 +11,7 @@ import { describe, test } from "node:test";
 import { LOOK_MS } from "./reference/admit.ts";
 import { STOP_LOOK_MS } from "../src/jobs/jobs.ts";
 import { RAW, blobId } from "../src/jobs/dirsync.ts";
-import { MIRROR_IDLE_MS, MIRROR_RECENT_MS, hash, readJson, written } from "../src/jobs/remote.ts";
+import { MIRROR_IDLE_MS, MIRROR_LOW_RECENT_MS, MIRROR_RECENT_MS, hash, readJson, written } from "../src/jobs/remote.ts";
 import { writeJson } from "./remote-records.ts";
 import { DISK_LOW_BYTES } from "../src/ops/disk.ts";
 import { withBytes } from "../src/mesh/bus.ts";
@@ -593,6 +593,56 @@ describe("dirsync", { concurrency: true }, () => {
     await p.b.remote.relieve(now);
     assert.deepEqual(left(), ["recent", "busy"]);
     await p.use("station_task", { key: "busy-2", action: "stop" });
+  });
+
+  test("under critical low disk relieve evicts idle mirrors older than 2 minutes in LRU order and then idle session rooms", async () => {
+    const p = await pair();
+    const mOlder = dirOf("m-older", { "f.txt": "older\n" });
+    const mNewer = dirOf("m-newer", { "f.txt": "newer\n" });
+    const mFresh = dirOf("m-fresh", { "f.txt": "fresh\n" });
+    const mBusy = dirOf("m-busy", { "f.txt": "busy\n" });
+    await p.run("r1", mOlder, "true");
+    await p.run("r2", mNewer, "true");
+    await p.run("r3", mFresh, "true");
+    await p.run("r4", mBusy, "true");
+    await p.use("station_task", { key: "busy-keep", action: "prepare", command: FOREVER, dir: mBusy });
+    await p.use("station_task", { key: "busy-keep", action: "start" });
+
+    // Non-mirror artifact in the session's room (outside mirrors).
+    const room = p.b.remote.room("ws", p.A, "s1");
+    writeFileSync(join(room, "work", "big.bin"), "x".repeat(64));
+
+    const now = Date.now() + 10 * 60_000;
+    await usedAt(p, {
+      "m-older": now - 5 * 60_000,
+      "m-newer": now - 3 * 60_000,
+      "m-fresh": now - 30_000,
+    });
+    const left = () => ["m-older", "m-newer", "m-fresh", "m-busy"].filter((n) => existsSync(p.mirror(n)));
+
+    // Soft pass (1 h recent window) leaves all four mirrors intact.
+    p.disk.free = () => DISK_LOW_BYTES - 1;
+    await p.b.remote.relieve(now, DISK_LOW_BYTES);
+    assert.deepEqual(left(), ["m-older", "m-newer", "m-fresh", "m-busy"]);
+
+    // Critical pass stops after removing the oldest >2 min mirror once space recovers.
+    p.disk.free = () => (existsSync(p.mirror("m-older")) ? DISK_LOW_BYTES - 1 : DISK_LOW_BYTES);
+    await p.b.remote.relieve(now, DISK_LOW_BYTES, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+    assert.deepEqual(left(), ["m-newer", "m-fresh", "m-busy"], "oldest >2 min mirror evicted first");
+    assert.ok(existsSync(room), "room stays once space recovered");
+
+    // Still critically low: evicts m-newer (>2 min), keeps m-fresh (<2 min) and m-busy (running task), and keeps room while task runs.
+    p.disk.free = () => DISK_LOW_BYTES - 1;
+    await p.b.remote.relieve(now, DISK_LOW_BYTES, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+    assert.deepEqual(left(), ["m-fresh", "m-busy"], "fresh (<2 min) and busy mirrors stay");
+    assert.ok(existsSync(room), "room with a running task stays even under critical low disk");
+
+    // Once the running task stops and the room has been idle past MIRROR_LOW_RECENT_MS, critical low disk evicts the room too.
+    await p.use("station_task", { key: "busy-keep", action: "stop" });
+    const later = Date.now() + 20 * 60_000;
+    await usedAt(p, { "m-fresh": later - 3 * 60_000, "m-busy": later - 3 * 60_000 });
+    await p.b.remote.relieve(later, DISK_LOW_BYTES, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
+    assert.ok(!existsSync(room), "idle remote session room is evicted when disk stays critically low");
   });
 
   test("regular files and symlinks with identical hash never cross-reuse; exec bit changes reuse regular files", async () => {

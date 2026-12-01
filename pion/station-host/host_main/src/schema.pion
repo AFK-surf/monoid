@@ -1,0 +1,18 @@
+import "sql_db"
+import "station_store"
+
+// A current station can still have a backfill holding a write transaction
+// when the next process starts. Initializing an empty store needs a writer.
+fn open_schema(w : World, path : String) -> Result[Unit,String] {
+  let db = match sql_db::Db::create(path) {
+    Ok(db) => db
+    Err(e) => return Err(e.message)
+  }
+  let check = match station_store::user_version(db) {
+    Ok(v) if v >= station_store::SCHEMA_VERSION => Ok(v)
+    Ok(_) => station_store::init_schema(db,now_ms=clock_now_ms(w))
+    Err(e) => Err(e)
+  }
+  db.close()
+  match check { Ok(_) => Ok(()); Err(e) => Err(e.message) }
+}

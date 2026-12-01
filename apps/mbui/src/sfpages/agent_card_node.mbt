@@ -214,11 +214,7 @@ fn agent_card_head_node(
           n.show(tiered, fn(t) { @sf.row_tag_node(t, plan) })
         }
         let chips = fn(c : @view.View) {
-          c.show(fn() { windows().length() > 0 }, fn(q) {
-            q.pick(fn() { windows().length() > 1 }, fn(m, marked) {
-              @sfbase.quota_chips_node(m, quota, small=true, marked~, gap=agent_card_chips_gap.px(), tips~, tips_within=true)
-            })
-          })
+          @sfbase.quota_chips_node(c, quota, small=true, gap=agent_card_chips_gap.px(), tips~, tips_within=true, localized_marks=true)
         }
         ways.box(fn(o) {
           @sf.style_node(o, fn() { agent_card_account }, in_row=true)

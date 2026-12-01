@@ -92,6 +92,7 @@ test "ride_put interior clip fast-path matches unconditional inst_cut_to_uncheck
       has_band: false,
       has_glass: false,
       has_outer_clip: with_outer,
+      round_clip: -1,
     }
   }
   for with_outer in [false, true] {

@@ -143,10 +143,7 @@ pub fn LockBodies::take(
       }
       None => ()
     }
-    let stored = match form::parse_json(text) {
-      Ok(parsed) => parsed
-      Err(_) => b
-    }
+    let stored = form::parse_json(text).unwrap_or(b)
     staged.push((h, stored))
     staged_set.set(h, true)
     i = i + 1
@@ -162,14 +159,8 @@ pub fn LockBodies::take(
           si = si + 1
         }
         let serialized = form::json_stringify(form::Json::Obj([("bodies", form::Json::Arr(next_vals))]))
-        match (cfs.mkdir_p)(nodepath::dirname(sep, p)) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match (cfs.write_private_text)(p, serialized) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        let _ = (cfs.mkdir_p)(nodepath::dirname(sep, p))?
+        let _ = (cfs.write_private_text)(p, serialized)?
       }
       _ => ()
     }

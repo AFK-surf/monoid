@@ -199,10 +199,7 @@ pub fn authorize_preview_port_with(
     if !matched_port {
       continue
     }
-    let is_active = match j.state {
-      station_jobs::JobState::Running => true
-      _ => false
-    }
+    let is_active = j.state is station_jobs::JobState::Running
     if !is_active {
       continue
     }

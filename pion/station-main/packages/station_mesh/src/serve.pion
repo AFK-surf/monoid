@@ -222,10 +222,7 @@ pub fn ServeEndpoint::accept_member_stream(
     Some(d) => d
     None => return [mesh_door::DoorAction::ResetStream(stream_id, 0)]
   }
-  let remote_id = match self.remotes.get(conn_id) {
-    Some(r) => r
-    None => ""
-  }
+  let remote_id = self.remotes.get(conn_id).unwrap_or("")
   let sess_opt = self.members.get(conn_id)
   let acts = door.accept_request_stream(
     stream_id,
@@ -254,10 +251,7 @@ pub fn ServeEndpoint::poll_member_deadlines(
     Some(d) => d
     None => return []
   }
-  let remote_id = match self.remotes.get(conn_id) {
-    Some(r) => r
-    None => ""
-  }
+  let remote_id = self.remotes.get(conn_id).unwrap_or("")
   let sess_opt = self.members.get(conn_id)
   let acts = door.poll_deadlines(
     now_ms,

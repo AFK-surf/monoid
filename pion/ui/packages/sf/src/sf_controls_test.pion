@@ -84,4 +84,5 @@ test "sf controls: register_icons bridges directly into transpiled icons.pion::i
   check_sf_ctrl(icon_path("wave2_probe") == "M 2 12 L 22 12", "transpiled icons.pion reads registered icon_data")
   reset_assets()
   check_sf_ctrl(icon_path("wave2_probe") == "", "reset_assets clears icon_data and icon_read cache")
+  let _ = register_sf_wbtest_assets()
 }

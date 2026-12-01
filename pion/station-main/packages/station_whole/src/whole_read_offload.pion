@@ -173,10 +173,7 @@ fn offload_error(e : station_api::ApiError) -> String {
     ("message", base_codec::json_str(e.message)),
     ("noCache", base_codec::json_bool(e.no_cache)),
   ]
-  match e.raw_body {
-    Some(b) => fields.push(("raw", b))
-    None => ()
-  }
+  jpush_opt_json(fields, "raw", e.raw_body)
   "e" + base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -208,10 +205,7 @@ pub fn offload_read_later(
   if !offload.waiting {
     return None
   }
-  let submit = match offload.submit {
-    Some(f) => f
-    None => return None
-  }
+  let submit = offload.submit?
   offload.arm()
   let res = read_op(op, req, args)
   offload.disarm()

@@ -93,15 +93,21 @@ pub fn moved(files : Files, path : String, from : String, to : String) -> String
   if from == "" || from == to {
     return path
   }
-  let f = if from.has_suffix(files.sep) { from.view(end_offset=from.length() - files.sep.length()).to_string() } else { from }
+  let f = if from.has_suffix("/") || from.has_suffix("\\") {
+    from.view(end_offset=from.length() - 1).to_string()
+  } else {
+    from
+  }
   if path == f {
     return to
   }
-  if path.has_prefix(f + files.sep) || path.has_prefix(f + "/") {
-    files.join([to, path.view(start_offset=f.length() + 1).to_string()])
-  } else {
-    path
+  let back = path.has_prefix(f + "\\")
+  if !back && !path.has_prefix(f + "/") {
+    return path
   }
+  let raw = path.view(start_offset=f.length() + 1).to_string()
+  let rest = if back || from.contains("\\") { raw.replace_all(old="\\", new="/") } else { raw }
+  files.join([to, rest])
 }
 
 ///|
