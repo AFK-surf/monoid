@@ -32,6 +32,7 @@ case "$*" in
   'hermes apple')
     [ ! -e "$RUNNER_TEMP/mac-prebuild/packages-pending" ] || exit 11
     [ "${FAIL_HBC:-0}" = 0 ] || exit 9
+    printf '%s\n' "${PNPM_STORE:-}" > "$RUNNER_TEMP/bytecode-pnpm-store"
     touch "$RUNNER_TEMP/bytecode-built"
     ;;
   *) exit 10 ;;
@@ -51,13 +52,23 @@ set -eu
 [ "$APP" = stillfail ] && [ "$MODE" = release ]
 [ "$MOON_HOME" = "$RUNNER_TOOL_CACHE/moon-ci" ]
 touch "$RUNNER_TEMP/app-built"
+[ ! -p "$RUNNER_TEMP/app-started" ] || printf 'started\n' > "$RUNNER_TEMP/app-started"
+printf '%s\n' "${MBC_PASS_WAIT_SECS:-}" > "$RUNNER_TEMP/pass-wait-secs"
+if [ "${FAIL_BEFORE_RELINK:-0}" = 1 ] && [ -f "$A/src/stillfail/core_engine.m" ] && [ -f "$A/_build/native/release/build/stillfail/stillfail/stillfail.exe" ] \
+  && [ ! "$A/src/stillfail/core_engine.m" -nt "$A/_build/native/release/build/stillfail/stillfail/stillfail.exe" ]; then
+  echo "simulated stale-stub ABI link failure" >&2
+  exit 8
+fi
 [ "${FAIL_APP:-0}" = 0 ] || exit 8
 [ "${SAY_NEWER:-0}" = 0 ] || echo "ld: warning: object file (x.o) was built for newer macOS version (15.0) than being linked (12.0)"
-# (the app, with libghostty-vt's calls unless NO_GHOSTTY: the app's mac.sh fails one without them)
+# (the app, with libghostty-vt's calls unless NO_GHOSTTY: the app's mac.sh fails one without them;
+# keep an existing app untouched when core_engine.m is not newer, as incremental moon build does)
 exe="$A/_build/native/release/build/stillfail/stillfail/stillfail.exe"
 mkdir -p "$(dirname "$exe")"
-if [ "${NO_GHOSTTY:-0}" = 0 ]; then c='int ghostty_terminal_new(void) { return 0; } int main(void) { return 0; }'; else c='int main(void) { return 0; }'; fi
-printf '%s\n' "$c" | cc -x c - -o "$exe"
+if [ ! -f "$exe" ] || [ "$A/src/stillfail/core_engine.m" -nt "$exe" ]; then
+  if [ "${NO_GHOSTTY:-0}" = 0 ]; then c='int ghostty_terminal_new(void) { return 0; } int main(void) { return 0; }'; else c='int main(void) { return 0; }'; fi
+  printf '%s\n' "$c" | cc -x c - -o "$exe"
+fi
 EOF
 }
 case_dir exit_race
@@ -82,17 +93,21 @@ if bash "$script" wait; then echo 'a worker that exited without a result was not
 
 case_dir order
 echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
-mkfifo "$RUNNER_TEMP/core-signal"
+mkfifo "$RUNNER_TEMP/app-started"
 bash "$script" start
-read -r ready < "$RUNNER_TEMP/core-signal"
-[ "$ready" = ready ]
-[ -f "$RUNNER_TEMP/core-finished" ] && [ ! -e "$RUNNER_TEMP/app-built" ]
-bash "$script" ready
-bash "$script" packages
+read -r started < "$RUNNER_TEMP/app-started"
+[ "$started" = started ]
+# Moon's build starts immediately without waiting for `native`, while `native-pending` still exists.
+[ -f "$RUNNER_TEMP/app-built" ] && [ ! -e "$RUNNER_TEMP/core-finished" ] && [ -e "$RUNNER_TEMP/mac-prebuild/native-pending" ]
+bash "$script" store
+bash "$script" native > "$root/native.out"
+grep -Eq '^Mac prebuild: apple-native in [0-9]+ s$' "$root/native.out" || { echo "the core native parts' time was not said" >&2; exit 1; }
+[ ! -e "$RUNNER_TEMP/mac-prebuild/native-pending" ]
+PNPM_STORE="$RUNNER_TEMP/late-pnpm-store" bash "$script" packages
 bash "$script" wait > "$root/order.out"
-grep -Eq '^Mac prebuild: apple-native in [0-9]+ s$' "$root/order.out" || { echo "the core native parts' time was not said" >&2; exit 1; }
 [ -f "$RUNNER_TEMP/app-built" ]
 [ -f "$RUNNER_TEMP/bytecode-built" ] || { echo 'core bytecode was not prepared before packaging' >&2; exit 1; }
+[ "$(cat "$RUNNER_TEMP/bytecode-pnpm-store")" = "$RUNNER_TEMP/late-pnpm-store" ] || { echo 'packages env did not reach core bytecode build' >&2; exit 1; }
 [ -f "$RUNNER_TEMP/mac-prebuild/built" ] || { echo 'a whole build did not say built (MBUI_BUILT)' >&2; exit 1; }
 [ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 1 ] || { echo 'the core native parts were made more than once' >&2; exit 1; }
 
@@ -118,7 +133,8 @@ build_relink() {
   # (the engine made again, newer than the app)
   echo "engine archive $1" > "$o/libmbui_core.a"
   bash "$script" start
-  bash "$script" ready
+  bash "$script" store
+  bash "$script" native > /dev/null
   bash "$script" packages
   bash "$script" wait > /dev/null
 }
@@ -141,19 +157,30 @@ echo 'shell two' > "$o/libstillfail_shell.a"
 build_relink 4
 relinked || { echo "the app was not linked again for the shell's archive changed" >&2; exit 1; }
 [ "$(cat "$exe.native-libs")" != "$second" ] || { echo "the mark did not follow the shell's archive" >&2; exit 1; }
-[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 4 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
+# When a native ABI change causes the first overlapped link to fail with a stale stub, mac.sh touches core_engine.m
+# after native-pending clears and retries once so the build recovers cleanly.
+echo 'engine three' > "$A/src/host/apple_core.mm"
+third=$(cat "$exe.native-libs")
+export FAIL_BEFORE_RELINK=1
+JOB_END=$(( $(date +%s) + 500 )) build_relink 5
+unset FAIL_BEFORE_RELINK
+relinked || { echo "a failed first link with changed native libs did not touch core_engine.m and retry" >&2; exit 1; }
+[ "$(cat "$exe.native-libs")" != "$third" ] || { echo "the mark did not update after ABI relink retry" >&2; exit 1; }
+[ "$(cat "$RUNNER_TEMP/pass-wait-secs")" -gt 400 ] || { echo "MBC_PASS_WAIT_SECS was not derived from JOB_END" >&2; exit 1; }
+[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 5 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
 export PATH=$saved_path
-unset A o exe saved_path first second
+unset A o exe saved_path first second third
 
 # No Moon build for this macOS restored (none, or another's): what was built for another goes, the marker is written,
-# the core just built is kept, and the app is built here all the same.
+# the core built beside it is kept, and the app is built here all the same.
 for before in none 11.0; do
   case_dir "uncached-$before"
   mkdir -p "$GITHUB_WORKSPACE/apps/mbui/out/mbc"
   touch "$GITHUB_WORKSPACE/apps/mbui/_build/old-unit" "$GITHUB_WORKSPACE/apps/mbui/out/mbc/old-object"
   [ "$before" = none ] || echo "$before" > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
   bash "$script" start
-  bash "$script" ready
+  bash "$script" store
+  bash "$script" native > /dev/null
   bash "$script" packages
   bash "$script" wait
   [ "$(cat "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min")" = 12.0 ] || { echo "uncached-$before: no marker for 12.0" >&2; exit 1; }
@@ -163,16 +190,21 @@ for before in none 11.0; do
 done
 
 case_dir core_failure
+echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
 export FAIL_CORE=1
 bash "$script" start
-if bash "$script" wait; then echo 'native failure was not reported' >&2; exit 1; fi
+bash "$script" store
+if bash "$script" native; then echo 'native failure was not reported' >&2; exit 1; fi
+[ -e "$RUNNER_TEMP/mac-prebuild/native-pending.failed" ] && [ ! -e "$RUNNER_TEMP/mac-prebuild/native-pending" ]
+if bash "$script" wait; then echo 'worker did not fail fast after native failure' >&2; exit 1; fi
 unset FAIL_CORE
 
 case_dir app_failure
 echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
 export FAIL_APP=1
 bash "$script" start
-bash "$script" ready
+bash "$script" store
+bash "$script" native > /dev/null
 bash "$script" packages
 if bash "$script" wait; then echo 'app failure was not reported' >&2; exit 1; fi
 [ ! -e "$RUNNER_TEMP/mac-prebuild/built" ] || { echo 'a failed build said built' >&2; exit 1; }
@@ -182,7 +214,8 @@ case_dir newer_macos
 echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
 export SAY_NEWER=1
 bash "$script" start
-bash "$script" ready
+bash "$script" store
+bash "$script" native > /dev/null
 bash "$script" packages
 if bash "$script" wait; then echo 'a build for a newer macOS was not reported' >&2; exit 1; fi
 [ ! -e "$RUNNER_TEMP/mac-prebuild/built" ] || { echo 'a build for a newer macOS said built' >&2; exit 1; }
@@ -192,7 +225,8 @@ case_dir no_terminal
 echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
 export NO_GHOSTTY=1
 bash "$script" start
-bash "$script" ready
+bash "$script" store
+bash "$script" native > /dev/null
 bash "$script" packages
 if bash "$script" wait; then echo 'an app without libghostty-vt was not reported' >&2; exit 1; fi
 unset NO_GHOSTTY
@@ -201,7 +235,8 @@ case_dir bytecode_failure
 echo 12.0 > "$GITHUB_WORKSPACE/apps/mbui/_build/.macos-min"
 export FAIL_HBC=1
 bash "$script" start
-bash "$script" ready
+bash "$script" store
+bash "$script" native > /dev/null
 bash "$script" packages
 if bash "$script" wait; then echo 'bytecode failure was not reported' >&2; exit 1; fi
 unset FAIL_HBC

@@ -14,6 +14,7 @@ import { UNDECIDED, threadAddress } from "../agents/instructions.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
+import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
 import type { Driven, FormAsks, FormField, FormValues } from "../browser/signin-form.ts";
@@ -79,6 +80,8 @@ export type SignInDeps = {
     chat(connect: string): { post(where: { channel: string; threadTs: string }, text: string, files: never[]): Promise<string> };
     shared(thread: number, n: number, session: string, text: string): void;
     notify(session: string, text: string): void;
+    /// The email a platform said of a session's starter (hub.ts `memberEmailOf`, sessions/starter.ts).
+    memberEmailOf?(session: string): string | null;
   };
   /// The chat's browser: its tabs, a tab's sign-in form.
   browser: {
@@ -185,7 +188,7 @@ export class SignIns {
 
   /// The person a session works for: whoever started its chat.
   #starter(session: string): string | null {
-    return this.#d.hub.store.starter(session);
+    return starterOf(this.#d.hub, session);
   }
 
   #tell(session: string, text: string) {
@@ -283,6 +286,7 @@ export class SignIns {
     }
     const owner = this.#starter(session);
     if (owner === null) throw new Refused("No one started this chat: there is nobody to sign in.");
+    if (isPlatformName(owner)) throw new Refused(PLATFORM_STARTER_UNKNOWN);
     const prepare = this.#d.hub.prepareLatestThreads;
     const ready = this.#d.hub.store.latestThreadIfReady;
     let thread: SessionThread | null;

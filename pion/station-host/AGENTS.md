@@ -14,6 +14,10 @@ tables, Port/Effect/Whole/Daemon wrappers or a sessions subprocess protocol.
 Keep every listener local. Check the request authority and Origin before
 dispatch on TCP. Report readiness only after the advertised resource exists.
 
+host_native compiles the station shell shim and SQLite shim once. Sessions
+owns the completion queue. Synchronous search users acquire the shared shell
+for the same data directory and release it when their scan ends.
+
 ## Linux checks
 
 Use the Pion revision pinned for `std/net` in `pion.lock`. Install the

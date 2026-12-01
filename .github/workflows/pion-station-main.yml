@@ -80,13 +80,16 @@ jobs:
       - uses: ./.github/actions/setup
       - name: Install host development headers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          if ! pkg-config --exists libcurl sqlite3 openssl; then
+            sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+            sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev
+          fi
       - name: Restore pinned host compiler
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
           key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
       - name: Install the native station shell for SessionsApp
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +110,10 @@ jobs:
           fi
           export PATH="$(dirname "$compiler"):$PATH"
           PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
+          export CODECGEN="$RUNNER_TEMP/host-codecgen"
+          pionc build pion/tools/codecgen -o "$CODECGEN"
+          "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_mesh --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
+          sh pion/station-host/host_upkeep/codecs.sh check
           pionc fmt --check pion/station-host
           pionc check --json pion/station-host
           pionc test --json pion/station-host
@@ -146,14 +153,15 @@ jobs:
           PY
           } > "$exporter"
           chmod +x "$exporter"
+          STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-          # (enroll needs mesh; the combined lifecycle case calls session MCP tools; the 7 frozen
+          # (the combined lifecycle case needs additional MCP tools; the 7 frozen
           # MoonBit reader-harness cases skip via harnessSkip when STILLFAIL_MB_HARNESS is unset).
           # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
           STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-            --test-skip-pattern='^(enroll and --join|run: ready, serving)' \
+            --test-skip-pattern='^run: ready, serving' \
             station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
-          grep -Fx '# pass 6' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# pass 7' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 7' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
       - name: Warn if job exceeded 60s budget

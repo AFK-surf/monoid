@@ -786,6 +786,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     current_front_and_online_fn: fn() -> (station_ops::FrontLink, Bool) { (lp.current_front_link(), cloud.reached) },
     relay_load_fn: fn() -> Option[station_jobs::RelayLoad] { net_relay.seen() },
     reconnect_presence_fn: fn(reason : String) -> Unit { lp.reconnect_presence_now(reason) },
+    send_presence_text_fn: fn(text : String) -> Bool { lp.send_presence_text_now(text) },
     device_tools: lp.device_tools,
     bg_sync: lp.bg_sync,
     on_bg_release_feed: None,

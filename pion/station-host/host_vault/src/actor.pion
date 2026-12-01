@@ -40,7 +40,13 @@ fn write_indexes(path : String, queue : Channel[Prepare], ready : Channel[Bool])
   let installed = ensure_vault_use_index_schema(db).is_ok()
   let _ = ready.send(installed)
   if installed {
-    let mut checked_triggers = false
+    // Hot startup may overlap the previous host's WAL writer. Probe after
+    // readiness and retry a busy upgrade on the next preparation request.
+    let mut checked_triggers = match has_legacy_lookup_triggers(db) {
+      Ok(false) => true
+      Ok(true) => db.tx(upgrade_lookup_triggers).is_ok()
+      Err(_) => false
+    }
     while true {
       let req = match queue.recv() {
         None => break

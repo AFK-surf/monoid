@@ -21,6 +21,8 @@ pub struct WordsPicked {
   /// the node of the tree's whose words it ends in (where the pointer let it go: dragged down, its last; dragged up,
   /// its first), as it was shown when that paragraph was last found (picked_end_piece: where in it)
   ends_in : @view.NodeId
+  /// First selected paragraph in reading order, when it is still visible.
+  first_in : @view.NodeId?
   /// the pointer let go at the start of what is picked, rather than its end
   ends_at_start : Bool
   /// where in its first paragraph's words (in the page's order) what is picked begins, and where in its last it ends:
@@ -245,6 +247,7 @@ fn picked_now_worked() -> WordsPicked? {
     within,
     strays,
     ends_in,
+    first_in: picked_shown.get(spans[0].0).filter(fn(e) { e.2 == within && picked_end_live(e.0, spans[0].0, within) }).map(fn(e) { e.0 }),
     ends_at_start: spot_cmp(from, to) > 0,
     first_at: spans[0].1.a,
     first_before: spans[0].1.text.clamped_view(end=spans[0].1.a).to_owned(),

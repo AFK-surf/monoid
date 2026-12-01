@@ -1,0 +1,40 @@
+import "host_mesh"
+import "host_runtime"
+import "host_vault"
+import "host_upkeep"
+
+struct Actors {
+  mesh : host_mesh::MeshHandle
+  vault : host_vault::VaultActor
+  upkeep : host_upkeep::UpkeepHandle
+}
+
+fn with_actors(w : World, data : String, id : String, use : (Actors) -> Unit) -> Result[Unit,String] {
+  let path = data + "/stillfail.db"
+  let cfg = host_mesh::MeshConfig::default(id)
+  let mesh = host_mesh::open_mesh_handle(cfg,host_runtime::CancelToken::new())?
+  let ready : Channel[Bool] = Channel::new(1)
+  let result : Channel[Result[Unit,String]] = Channel::new(1)
+  scope(w,fn(s : Scope) -> Unit {
+    spawn(s,fn() -> Unit {
+      match host_mesh::run_mesh_actor(w,cfg,mesh,ready) { Err(e) => io_eprintln(w,e); Ok(_) => () }
+    })
+    let started = if ready.recv() != Some(true) { Err("cannot start mesh actor") } else {
+      let upkeep = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None,patrol:None}
+      match host_upkeep::UpkeepHandle::start(w,s,upkeep) {
+        Err(e) => Err(e)
+        Ok(h) => {
+          let served = host_vault::with_vault(w,path,fn(v : host_vault::VaultActor) -> Unit {
+            use(Actors::{mesh:mesh,vault:v,upkeep:h})
+          })
+          h.stop()
+          served
+        }
+      }
+    }
+    mesh.stop()
+    let _ = result.send(started)
+  })
+  mesh.release(w)
+  result.recv().unwrap_or(Err("host stopped before serving"))
+}

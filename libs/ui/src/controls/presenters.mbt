@@ -520,7 +520,7 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
       return
     }
     // (a short pick, the same: a page of that sheet, as its menu's further levels are)
-    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices, search) &&
+    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices.length(), search) &&
       menu_can_push_sheet(old) => {
       let serial = old.serial
       let page = sheet_nodes_panel(title, 0.0, fn(col, close) {
@@ -564,7 +564,7 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
       menu_push(old, items, title, gone)
       return
     }
-    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices, search) &&
+    (Some(old), Pick(title, choices, chosen, choose, _, _, search)) if pick_menu_of(choices.length(), search) &&
       menu_can_push_popover(old) => {
       menu_push(old, pick_menu_items(choices, chosen, choose), title, gone, extras=pick_menu_extras(choices))
       return
@@ -1760,18 +1760,27 @@ fn anchor_center_y(from : Anchor) -> Double? {
 let small_popover_menu_most : Int = 12
 
 ///|
+fn small_popover_anchor(from : Anchor, win_h : Double) -> Bool {
+  win_h > 0.0 && anchor_center_y(from) is Some(cy) && cy < win_h * small_upper_share
+}
+
+///|
+fn small_menu_popover(from : Anchor, win_h : Double, count : Int) -> Bool {
+  count <= small_popover_menu_most && small_popover_anchor(from, win_h)
+}
+
+///|
 /// Whether `shows` opened from `from` on Small uses a popover beside its trigger instead of a bottom sheet:
 /// anchored short `Menu` (<= `small_popover_menu_most` items), short non-searchable `Pick`, and anchored
 /// non-stage/non-form/non-steps/non-growing `Panel` explicitly opting in via `popover=true`, triggered in the upper half.
 fn small_as_popover(shows : Shows, from : Anchor, held : Bool, win_h : Double) -> Bool {
-  guard !held && win_h > 0.0 else { return false }
-  guard anchor_center_y(from) is Some(cy) && cy < win_h * small_upper_share else { return false }
+  guard !held else { return false }
   match shows {
     Menu(items, _, _, _) =>
-      items.iter().filter(fn(x) { x is Some(_) }).count() <= small_popover_menu_most
+      small_menu_popover(from, win_h, items.iter().filter(fn(x) { x is Some(_) }).count())
     Pick(_, choices, _, _, _, _, search) =>
-      choices.length() <= small_popover_menu_most && pick_menu_of(choices, search)
-    Panel(x) => x.popover && !x.stage && !x.form && !x.nodes.steps && !x.grows && from != Unanchored
+      pick_menu_of(choices.length(), search) && small_menu_popover(from, win_h, choices.length())
+    Panel(x) => x.popover && !x.stage && !x.form && !x.nodes.steps && !x.grows && small_popover_anchor(from, win_h)
     Confirm(_, _, _, _, _, _, _, _, _) | Ask(_, _, _, _, _, _, _, _) => false
   }
 }

@@ -418,6 +418,7 @@ priv struct BarModel {
   ball_scale : Glide
   /// each slot's place drawn ("bar:<place>"): how lit
   tints : Map[String, Glide]
+  tint_entries : Array[(String, Glide)]
   /// the ball: where across, on iOS 27.0 calibrated springs (zeta 0.85)
   ball_x : Spr
   /// closed-form clear glass droplet lift/unlift pair during cross-tab tap flight (`tap_lens_up - tap_lens_dn`), and
@@ -727,6 +728,7 @@ let bar : BarModel = {
   ball_alpha: glide(1.0),
   ball_scale: glide(1.0),
   tints: {},
+  tint_entries: [],
   ball_x: spr(0.0, ball_tap_k, ball_damping(ball_tap_k), "bar/ball-x", rest=ball_rest_within),
   tap_lens_up: @motion.Way::new(0.0),
   tap_lens_dn: @motion.Way::new(0.0),
@@ -797,6 +799,7 @@ fn bar_reset() -> Unit {
   back_glide(bar.ball_alpha, 1.0)
   back_glide(bar.ball_scale, 1.0)
   bar.tints.clear()
+  bar.tint_entries.clear()
   bar.ball_x.back(0.0, ball_tap_k, ball_damping(ball_tap_k))
   bar.tap_lens_up.put(0.0)
   bar.tap_lens_dn.put(0.0)
@@ -850,8 +853,9 @@ fn BarModel::rest(self : BarModel) -> Double {
   let mut e = dmax(-1.0, dmax(self.k.end(), self.ball_x.end()))
   e = dmax(e, dmax(self.vis.end(), self.ball_alpha.end()))
   e = dmax(e, dmax(self.ball_scale.end(), self.icon_swap.end()))
-  for _, g in self.tints {
-    e = dmax(e, g.end())
+  let tints = self.tint_entries
+  for i = 0; i < tints.length(); i = i + 1 {
+    e = dmax(e, tints.unsafe_get(i).1.end())
   }
   e = dmax(e, dmax(self.ball_held_ends_at(), self.tap_lens_ends_at()))
   e = dmax(e, dmax(self.ball_pill_dn.ends_at(), self.tap_pill_dn.ends_at()))
@@ -898,7 +902,9 @@ fn BarModel::jump(self : BarModel) -> Unit {
   self.ball_alpha.snap(self.ball_alpha.target)
   self.ball_scale.snap(self.ball_scale.target)
   self.icon_swap.snap(self.icon_swap.target)
-  for _, g in self.tints {
+  let tints = self.tint_entries
+  for i = 0; i < tints.length(); i = i + 1 {
+    let g = tints.unsafe_get(i).1
     g.snap(g.target)
   }
   self.bond_merge.put(self.bond_merge.target())
@@ -1926,7 +1932,11 @@ fn bar_tell(told : BarTold, at : Double) -> Unit {
     let on = if lit { 1.0 } else { 0.0 }
     match m.tints.get(id) {
       Some(g) => g.go(on, tint_ms, Out, at~)
-      None => m.tints[id] = glide(on)
+      None => {
+        let g = glide(on)
+        m.tints[id] = g
+        m.tint_entries.push((id, g))
+      }
     }
   }
   // the ball shown where a slot of the bar is its place's

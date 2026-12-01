@@ -952,7 +952,7 @@ pub fn dispatch_live_accounts_op(
 
   // 3. `accounts.profiles.pace` (`GET /profiles/pace`, v1 + v2 with `sinceRev` delta/unchanged)
   if op == "accounts.profiles.pace" {
-    let raw_profiles = jarr_field(read_config_raw(cfg_opt), "profiles")
+    let raw_profiles = jarr_field(agents.managed_profiles.merge_into_config(read_config_raw(cfg_opt)), "profiles")
     let visible : Array[String] = []
     let home_opt = live_viewer_home_ws(req.viewer)
     for i in 0..<raw_profiles.length() {
@@ -978,7 +978,7 @@ pub fn dispatch_live_accounts_op(
   let find_visible_profile = fn(id : String) -> Result[base_codec::Json, station_api::ApiError] {
     let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     let idx = find_profile_index(cur, id)
-    if idx < 0 || !live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer)) {
+    if idx < 0 || (is_profile_borrowed(cur[idx]) && !live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer))) {
       return Err(api_not_found("unknown profile " + id))
     }
     Ok(cur[idx])
@@ -1183,7 +1183,7 @@ pub fn dispatch_live_accounts_op(
     let id = params[0]
     let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     let idx = find_profile_index(cur, id)
-    let entry : Option[base_codec::Json] = if idx >= 0 && live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer)) {
+    let entry : Option[base_codec::Json] = if idx >= 0 && (!is_profile_borrowed(cur[idx]) || live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer))) {
       Some(cur[idx])
     } else {
       None
