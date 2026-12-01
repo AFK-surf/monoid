@@ -96,19 +96,25 @@ static inline int pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m) {
 }
 
 // `until` is an absolute `CLOCK_MONOTONIC` time.
+// The kernel counts the wait in timer ticks, not on QPC, so SleepConditionVariableSRW can time out up
+// to a tick before the deadline: wait again for what is left, and say ETIMEDOUT only once QPC is past it.
 static inline int pthread_cond_timedwait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *until) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int64_t left_ns = ((int64_t)until->tv_sec - (int64_t)now.tv_sec) * 1000000000LL + (until->tv_nsec - now.tv_nsec);
-    if (left_ns <= 0) {
-        return ETIMEDOUT;
+    for (;;) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int64_t left_ns = ((int64_t)until->tv_sec - (int64_t)now.tv_sec) * 1000000000LL + (until->tv_nsec - now.tv_nsec);
+        if (left_ns <= 0) {
+            return ETIMEDOUT;
+        }
+        int64_t ms = (left_ns + 999999) / 1000000; // round up to whole milliseconds
+        DWORD wait = ms >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)ms;
+        if (SleepConditionVariableSRW(c, m, wait, 0)) {
+            return 0;
+        }
+        if (GetLastError() != ERROR_TIMEOUT) {
+            return EINVAL;
+        }
     }
-    int64_t ms = (left_ns + 999999) / 1000000; // round up: never wake before the deadline
-    DWORD wait = ms >= (int64_t)INFINITE ? INFINITE - 1 : (DWORD)ms;
-    if (SleepConditionVariableSRW(c, m, wait, 0)) {
-        return 0;
-    }
-    return GetLastError() == ERROR_TIMEOUT ? ETIMEDOUT : EINVAL;
 }
 
 static inline int pthread_cond_signal(pthread_cond_t *c) {
