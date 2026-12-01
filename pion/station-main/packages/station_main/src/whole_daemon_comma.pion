@@ -1235,57 +1235,6 @@ fn wdc_tools_err(code : String, msg : String) -> base_codec::Json {
   ])
 }
 
-/// Reads `tools.access` from config JSON (1:1 with `station/src/device/tools.ts:27-30`).
-/// Defaults to `"off"` when unset or unrecognized.
-pub fn comma_tools_access_of(cfg_raw : base_codec::Json) -> String {
-  match base_codec::json_get(cfg_raw, "tools") {
-    Some(tools_obj) => {
-      let said = wdc_str(tools_obj, "access")
-      if said == "off" || said == "read" || said == "full" {
-        said
-      } else {
-        "off"
-      }
-    }
-    None => "off"
-  }
-}
-
-/// Known `comma/tools/1` device tool ops (1:1 with `station/src/device/tools.ts:36-40`).
-pub fn comma_tools_op_known(op : String) -> Bool {
-  op == "exec"
-  || op == "fs.read"
-  || op == "fs.write"
-  || op == "fs.list"
-  || op == "fs.stat"
-  || op == "process.start"
-  || op == "process.write"
-  || op == "process.tail"
-  || op == "process.stop"
-  || op == "process.list"
-  || op == "runtime.probe"
-  || op == "session.start"
-  || op == "session.say"
-  || op == "session.status"
-}
-
-/// Checks whether `op` is permitted under `access` (1:1 with `station/src/device/tools.ts:34-44`).
-pub fn comma_tools_op_permitted(access : String, op : String) -> Bool {
-  if access == "full" {
-    return true
-  }
-  if access == "read" {
-    return op == "fs.read"
-    || op == "fs.list"
-    || op == "fs.stat"
-    || op == "runtime.probe"
-    || op == "process.list"
-    || op == "process.tail"
-    || op == "session.status"
-  }
-  false
-}
-
 /// Validates `comma/tools/1` (`TOOLS_ALPN`) admission (gateway key, not removed, valid op,
 /// workspace match, `tools.access` policy) via shared `validate_device_tools_admission`.
 pub fn validate_tools_alpn_admission(

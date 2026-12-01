@@ -204,24 +204,33 @@ pub fn DeviceTools::dispatch_process_op(
     if cmd.length() == 0 {
       return Some(station_devices::dt_err("invalid_request", "command is required"))
     }
-    let mut running_count = 0
+    let kept_entries : Array[(String, Bool, Int64)] = []
     let ks = self.procs.keys()
     for i in 0..<ks.length() {
       match self.procs.get(ks[i]) {
-        Some(p) if !p.exited => running_count = running_count + 1
-        _ => ()
+        Some(p) => kept_entries.push((p.id, p.exited, p.started_at_ms))
+        None => ()
       }
     }
-    if running_count >= station_devices::DEVICE_TOOL_MAX_PROCESSES {
-      return Some(
-        station_devices::dt_err(
-          "too_many_processes",
-          station_devices::DEVICE_TOOL_MAX_PROCESSES.to_string() + " processes are already running; stop one first",
-        ),
-      )
+    match station_devices::dt_pick_eviction_candidate(kept_entries) {
+      Err(err_j) => return Some(err_j)
+      Ok(Some(evict_id)) => {
+        match self.procs.get(evict_id) {
+          Some(old_p) => {
+            if !old_p.closed {
+              let _ = old_p.child.close()
+              old_p.closed = true
+            }
+            let _ = self.by_ev.remove(old_p.ev_id)
+          }
+          None => ()
+        }
+        let _ = self.procs.remove(evict_id)
+      }
+      Ok(None) => ()
     }
     let cwd_raw = station_common::json_str_field(args, "cwd").unwrap_or("").trim()
-    let cwd = if cwd_raw.length() > 0 { cwd_raw } else { self.home_dir }
+    let cwd = station_devices::dt_resolve_cwd(cwd_raw, self.home_dir, self.sep)
     if device_tool_path_protected(cwd, self.data_dir, self.home_dir, self.sep) {
       return Some(
         station_devices::dt_err(
@@ -287,7 +296,7 @@ pub fn DeviceTools::dispatch_process_op(
     }
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
     }
     if p.exited {
       return Some(station_devices::dt_err("exited", "process " + pid_str + " has exited"))
@@ -315,27 +324,28 @@ pub fn DeviceTools::dispatch_process_op(
     }
     return Some(station_devices::dt_ok(base_codec::json_obj([("written", base_codec::json_int(bytes.length()))])))
   }
-  if op == "process.kill" || op == "process.stop" {
+  if op == "process.stop" {
     let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
+    if pid_str.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
+    }
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
     }
     if !p.exited {
-      let _ = p.child.kill(station_sys::SIG_KILL, true)
-      p.exited = true
+      let _ = p.child.kill(station_sys::SIG_TERM, true)
     }
-    if !p.closed {
-      let _ = p.child.close()
-      p.closed = true
-    }
-    return Some(station_devices::dt_ok(base_codec::json_obj([("killed", base_codec::json_bool(true))])))
+    return Some(station_devices::dt_stop_result(p.id, p.exited))
   }
   if op == "process.tail" {
     let pid_str = station_common::json_str_field(args, "process_id").unwrap_or("").trim()
+    if pid_str.length() == 0 {
+      return Some(station_devices::dt_err("invalid_request", "process_id is required"))
+    }
     let p = match self.procs.get(pid_str) {
       Some(v) => v
-      None => return Some(station_devices::dt_err("not_found", "unknown process " + pid_str))
+      None => return Some(station_devices::dt_err("not_found", "no process " + pid_str))
     }
     let since_raw = match station_common::json_int_field(args, "since") {
       Some(n) if n >= 0 => n

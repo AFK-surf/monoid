@@ -154,7 +154,6 @@ pub fn device_tool_op_known(op : String) -> Bool {
   op == "process.write" ||
   op == "process.tail" ||
   op == "process.stop" ||
-  op == "process.kill" ||
   op == "process.list" ||
   op == "runtime.probe" ||
   op == "session.start" ||
@@ -297,13 +296,13 @@ pub fn dt_process_list_item(
 
 pub fn dt_tail_result(
   data_b64 : String,
-  next_offset : Int,
+  next : Int,
   exited : Bool,
   exit_code : Option[Int],
 ) -> base_codec::Json {
   let out_fields : Array[(String, base_codec::Json)] = [
     ("data_base64", base_codec::json_str(data_b64)),
-    ("next_offset", base_codec::json_int(next_offset)),
+    ("next", base_codec::json_int(next)),
     ("exited", base_codec::json_bool(exited)),
   ]
   if exited {
@@ -314,4 +313,63 @@ pub fn dt_tail_result(
     out_fields.push(("exit_code", exit_j))
   }
   dt_ok(base_codec::json_obj(out_fields))
+}
+
+pub fn dt_stop_result(id : String, exited : Bool) -> base_codec::Json {
+  dt_ok(
+    base_codec::json_obj([
+      ("process_id", base_codec::json_str(id)),
+      ("exited", base_codec::json_bool(exited)),
+    ]),
+  )
+}
+
+/// Resolve `process.start` `cwd`: empty -> `home_dir`, relative -> joined onto `home_dir`, absolute -> unchanged.
+pub fn dt_resolve_cwd(cwd_raw : String, home_dir : String, sep : String) -> String {
+  if cwd_raw.length() == 0 {
+    return home_dir
+  }
+  if cwd_raw.starts_with("/") || cwd_raw.starts_with("\\") || (cwd_raw.length() >= 2 && cwd_raw.code_unit_at(1) == 58) {
+    return cwd_raw
+  }
+  if home_dir.length() == 0 {
+    return cwd_raw
+  }
+  dt_join_one(home_dir, sep, cwd_raw)
+}
+
+/// Enforce the `DEVICE_TOOL_MAX_PROCESSES` (32) cap across all kept processes (including exited ones):
+/// when at capacity, evicts the earliest-started exited process; rejects only if all 32 are still running.
+pub fn dt_pick_eviction_candidate(
+  entries : Array[(String, Bool, Int64)],
+) -> Result[Option[String], base_codec::Json] {
+  if entries.length() < DEVICE_TOOL_MAX_PROCESSES {
+    return Ok(None)
+  }
+  let mut best_id : Option[String] = None
+  let mut best_started : Int64 = 0L
+  for i in 0..<entries.length() {
+    let (id, exited, started_at) = entries[i]
+    if exited {
+      match best_id {
+        None => {
+          best_id = Some(id)
+          best_started = started_at
+        }
+        Some(_) => if started_at < best_started {
+          best_id = Some(id)
+          best_started = started_at
+        }
+      }
+    }
+  }
+  match best_id {
+    Some(id) => Ok(Some(id))
+    None => Err(
+      dt_err(
+        "too_many_processes",
+        DEVICE_TOOL_MAX_PROCESSES.to_string() + " processes are already running; stop one first",
+      ),
+    )
+  }
 }
