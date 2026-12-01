@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [96818ac6a](https://github.com/AFK-surf/monoid/commit/96818ac6ac8e6303ab450d72c033d79336ca99fd) feat(station): add host_http Hijack primitive and  | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [d518d00a6](https://github.com/AFK-surf/monoid/commit/d518d00a619fbc5d2141f9fd1a78ccd8114f2d9d) fix(ci): hand off mbui-check test binaries via R2  | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
-| [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.84 |
 | [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.28 |
 | [96818ac6a](https://github.com/AFK-surf/monoid/commit/96818ac6ac8e6303ab450d72c033d79336ca99fd) feat(station): add host_http Hijack primitive and  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.29 |
 | [d518d00a6](https://github.com/AFK-surf/monoid/commit/d518d00a619fbc5d2141f9fd1a78ccd8114f2d9d) fix(ci): hand off mbui-check test binaries via R2  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.97 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a9300af9e](https://github.com/AFK-surf/monoid/commit/a9300af9e169e6dd324b0fa27b0531e054653c43) fix(station): keep sessions on account when quota  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.84 |
 | [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.89 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
-| [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
