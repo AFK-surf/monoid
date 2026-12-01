@@ -24,6 +24,7 @@ import "mesh_door"
 import "nodepath"
 import "station_cli"
 import "station_cloud"
+import "station_common"
 import "station_http"
 import "station_jobs"
 import "station_mesh"
@@ -791,7 +792,7 @@ pub fn run_daemon(argv : Array[String], hooks : DaemonRoleHooks, world : World) 
     match cli_ops_fs.read_text(ask_path) {
       Ok(raw_ask) => {
         let _ = (cli_ops_fs.remove)(ask_path)
-        let trimmed = station_cli::cli_trim(raw_ask)
+        let trimmed = station_common::trim_ascii(raw_ask)
         let answer = match station_cli::channel_of_id(trimmed) {
           Some(ch) => {
             match station_ops::ConfigFile::open(

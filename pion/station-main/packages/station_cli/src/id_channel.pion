@@ -2,6 +2,7 @@
 // 1:1 with `station/src/cli.ts` (`id`) and `station/src/updates/channel.ts` + `versions.ts`.
 
 import "base_codec"
+import "station_common"
 import "nodepath"
 import "station_cloud"
 import "station_ops"
@@ -11,7 +12,7 @@ pub let CHANNEL_ANSWER : String = "channel-answer"
 
 /// Parse `"stable"` or `"beta"` (trimmed); `None` otherwise.
 pub fn channel_of_id(id : String) -> Option[String] {
-  let t = cli_trim(id)
+  let t = station_common::trim_ascii(id)
   if t == "stable" || t == "beta" {
     Some(t)
   } else {
@@ -161,7 +162,7 @@ pub fn set_channel(
   match (ports.wait_for_file)(answer_path, wait_ms) {
     Some(text) => {
       let _ = (ports.fs.remove)(answer_path)
-      let t = cli_trim(text)
+      let t = station_common::trim_ascii(text)
       if t.starts_with("ok") {
         Ok(())
       } else if t.starts_with("error ") {

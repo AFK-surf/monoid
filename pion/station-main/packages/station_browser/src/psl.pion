@@ -4,13 +4,9 @@
 // lookup, and `hostOf`/`rpFor` in `view.ts`).
 
 import "base_codec"
+import "station_common"
 import "flate"
 import "url"
-
-pub enum PslSection {
-  Icann
-  Private
-}
 
 pub struct PslParsed {
   pub host : String
@@ -36,40 +32,8 @@ struct PslCacheCell {
 
 let STD_PSL_CACHE : PslCacheCell = PslCacheCell::{ engine: None }
 
-fn ascii_lower(s : String) -> String {
-  let b = s.to_bytes()
-  let sb = StringBuilder::with_capacity(b.length())
-  let mut i = 0
-  while i < b.length() {
-    let c = b[i].to_int() & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32).to_byte())
-    } else {
-      sb.write_byte(b[i])
-    }
-    i = i + 1
-  }
-  sb.to_string()
-}
-
 fn is_ascii_space(c : Int) -> Bool {
   c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
-}
-
-fn trim_ascii(s : String) -> String {
-  let b = s.to_bytes()
-  let mut start = 0
-  let mut end = b.length()
-  while start < end && is_ascii_space(b[start].to_int() & 0xFF) {
-    start = start + 1
-  }
-  while end > start && is_ascii_space(b[end - 1].to_int() & 0xFF) {
-    end = end - 1
-  }
-  if start == 0 && end == b.length() {
-    return s
-  }
-  b.slice(start, end).to_string()
 }
 
 fn strip_leading_dots(s : String) -> String {
@@ -324,7 +288,7 @@ fn ends_in_number(h : String) -> Bool {
 /// into lowercase ASCII form. Rejects strings containing URL delimiters, credentials,
 /// whitespace, or non-IPv6 colons. Returns `""` when invalid.
 pub fn normalize_host(host : String) -> String {
-  let stripped = strip_trailing_dots(strip_leading_dots(ascii_lower(trim_ascii(host))))
+  let stripped = strip_trailing_dots(strip_leading_dots(station_common::ascii_lower(station_common::trim_ascii(host))))
   if stripped.length() == 0 || has_forbidden_host_char(stripped) {
     return ""
   }
@@ -363,22 +327,8 @@ pub fn normalize_host(host : String) -> String {
 /// The host of a URL (lowercase ASCII, no trailing dot); `""` for URLs without a host (e.g. `about:blank`).
 pub fn host_of(raw_url : String) -> String {
   match url::Url::parse(raw_url) {
-    Ok(u) => strip_trailing_dots(ascii_lower(u.hostname()))
+    Ok(u) => strip_trailing_dots(station_common::ascii_lower(u.hostname()))
     Err(_) => ""
-  }
-}
-
-/// The canonical ASCII origin (`scheme://host[:port]`) of an `http:` or `https:` URL.
-pub fn origin_of_url(raw_url : String) -> Option[String] {
-  match url::Url::parse(raw_url) {
-    Ok(u) => {
-      let scheme = u.scheme()
-      if (scheme != "http" && scheme != "https") || u.hostname().length() == 0 {
-        return None
-      }
-      Some(scheme + "://" + ascii_lower(u.host_and_port()))
-    }
-    Err(_) => None
   }
 }
 
@@ -388,71 +338,6 @@ fn add_rule_entry(map : Map[String, Int], key : String, flag : Int) -> Unit {
     None => 0
   }
   map.set(key, prev | flag)
-}
-
-fn add_raw_rule(
-  rules : Map[String, Int],
-  exceptions : Map[String, Int],
-  line : String,
-  flag : Int,
-) -> Unit {
-  let trimmed = trim_ascii(line)
-  if trimmed.length() == 0 || trimmed.starts_with("//") {
-    return
-  }
-  let mut is_exc = false
-  let mut body = trimmed
-  if body.starts_with("!") {
-    is_exc = true
-    let b = body.to_bytes()
-    body = b.slice(1, b.length()).to_string()
-  }
-  let raw_labels = split_dots(ascii_lower(body))
-  let sb = StringBuilder::with_capacity(body.length())
-  let mut i = 0
-  while i < raw_labels.length() {
-    let lbl = raw_labels[i]
-    if lbl.length() == 0 {
-      return
-    }
-    if i > 0 {
-      sb.write_string(".")
-    }
-    if lbl == "*" {
-      sb.write_string("*")
-    } else {
-      match url::domain_to_ascii(lbl) {
-        Ok(asc) => sb.write_string(ascii_lower(asc))
-        Err(_) => sb.write_string(lbl)
-      }
-    }
-    i = i + 1
-  }
-  let norm = sb.to_string()
-  if norm.length() == 0 {
-    return
-  }
-  if is_exc {
-    add_rule_entry(exceptions, norm, flag)
-  } else {
-    add_rule_entry(rules, norm, flag)
-  }
-}
-
-pub fn PslEngine::from_rules(icann : Array[String], private_rules : Array[String]) -> PslEngine {
-  let rules : Map[String, Int] = Map::new()
-  let exceptions : Map[String, Int] = Map::new()
-  let mut i = 0
-  while i < icann.length() {
-    add_raw_rule(rules, exceptions, icann[i], PSL_FLAG_ICANN)
-    i = i + 1
-  }
-  let mut j = 0
-  while j < private_rules.length() {
-    add_raw_rule(rules, exceptions, private_rules[j], PSL_FLAG_PRIVATE)
-    j = j + 1
-  }
-  PslEngine::{ rules: rules, exceptions: exceptions }
 }
 
 fn load_standard_psl() -> PslEngine {
@@ -682,26 +567,6 @@ pub fn PslEngine::same_site_host(self : PslEngine, host : String, site : String)
   }
 }
 
-/// Whether a page on `host` may ask for a passkey of relying party `rp_id`:
-/// the host itself, or a registrable parent domain under the PSL (including private suffixes).
-pub fn PslEngine::rp_for(self : PslEngine, rp_id : String, host : String) -> Bool {
-  let rp = normalize_host(rp_id)
-  let h = normalize_host(host)
-  if rp.length() == 0 || h.length() == 0 || self.is_public_suffix(rp) {
-    return false
-  }
-  if rp == h {
-    return true
-  }
-  if !h.ends_with("." + rp) {
-    return false
-  }
-  match self.registrable_domain(h) {
-    Some(reg) => rp == reg || rp.ends_with("." + reg)
-    None => rp.index_of(".") >= 0
-  }
-}
-
 /// Whether `host` is a public suffix (ICANN or private PSL entry such as `co.uk` or `github.io`).
 pub fn is_public_suffix(host : String) -> Bool {
   PslEngine::standard().is_public_suffix(host)
@@ -715,33 +580,4 @@ pub fn registrable_domain(host : String) -> Option[String] {
 /// Whether `host` belongs to `site` (exact host or subdomain) without crossing a nested private PSL boundary.
 pub fn same_site_host(host : String, site : String) -> Bool {
   PslEngine::standard().same_site_host(host, site)
-}
-
-/// Whether a page on `host` may ask for a passkey of relying party `rp_id`.
-pub fn rp_for(rp_id : String, host : String) -> Bool {
-  PslEngine::standard().rp_for(rp_id, host)
-}
-
-/// Whether `host` is a local loopback host (`localhost`, `127.0.0.1`, or `[::1]` / `::1`).
-pub fn is_loopback_host(host : String) -> Bool {
-  let h = normalize_host(host)
-  h == "localhost" || h == "127.0.0.1" || h == "[::1]"
-}
-
-/// Whether `raw_url` is a secure origin eligible for autofill, login prompts, and WebAuthn:
-/// `https:` or loopback `http:`.
-pub fn is_secure_autofill_url(raw_url : String) -> Bool {
-  match url::Url::parse(raw_url) {
-    Ok(u) => {
-      let scheme = u.scheme()
-      if scheme == "https" {
-        u.hostname().length() > 0
-      } else if scheme == "http" {
-        is_loopback_host(u.hostname())
-      } else {
-        false
-      }
-    }
-    Err(_) => false
-  }
 }

@@ -6,15 +6,7 @@ import "base_codec"
 import "station_ops"
 
 pub let WATCH_HELD_MS : Int64 = 90_000.to_int64()
-pub let ADDRESS_MOST : Int = 2048
 pub let HUB_EVENTS_MAX : Int = 1024
-
-pub fn address_shown(address : Option[String]) -> Option[String] {
-  match address {
-    Some(s) => if s != "" && s.length() <= ADDRESS_MOST { Some(s) } else { None }
-    None => None
-  }
-}
 
 pub struct ScreenRefused {
   pub status : Int
@@ -214,12 +206,6 @@ pub struct PeopleState {
   pub views : Array[ViewShown]
 }
 
-pub struct DriveGrantResult {
-  pub control : Bool
-  pub took : Array[String]
-  pub taken_token : Option[Int]
-}
-
 pub struct JoinParams {
   pub name : String
   pub control : Bool
@@ -315,15 +301,6 @@ fn ScreenHub::push_event(self : ScreenHub, ev : HubEvent) -> Unit {
     }
   }
   self.events.push(ev)
-}
-
-pub fn ScreenHub::drain_events(self : ScreenHub) -> Array[HubEvent] {
-  let out : Array[HubEvent] = []
-  for i in 0..<self.events.length() {
-    out.push(self.events[i])
-  }
-  while self.events.length() > 0 { let _ = self.events.pop() }
-  out
 }
 
 pub fn ScreenHub::prune_held(self : ScreenHub, now : Int64) -> Int {
@@ -485,77 +462,6 @@ pub fn ScreenHub::join(self : ScreenHub, id : String, params : JoinParams, now :
   view_id
 }
 
-pub fn ScreenHub::leave(self : ScreenHub, id : String, view_id : String) -> Bool {
-  let list = match self.views.get(id) {
-    Some(existing) => existing
-    None => return false
-  }
-  let kept : Array[WatcherEntry] = []
-  let mut removed = false
-  for i in 0..<list.length() {
-    let w = list[i]
-    if w.view_id == view_id {
-      removed = true
-      let released_pads : Array[Int] = []
-      for j in 0..<w.driven_gamepads.length() { released_pads.push(w.driven_gamepads[j]) }
-      let stopped_mic = w.watching_mic
-      if released_pads.length() > 0 || stopped_mic {
-        self.push_event(HubEvent::{
-          kind: "leave",
-          screen_id: id,
-          view_id: view_id,
-          by: None,
-          released_gamepads: released_pads,
-          stopped_mic: stopped_mic,
-        })
-      }
-    } else {
-      kept.push(w)
-    }
-  }
-  if kept.length() == 0 {
-    self.views.remove(id)
-  } else {
-    self.views.set(id, kept)
-  }
-  removed
-}
-
-pub fn ScreenHub::record_view_gamepad(self : ScreenHub, id : String, view_id : String, slot : Int) -> Bool {
-  match self.views.get(id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        let w = list[i]
-        if w.view_id == view_id && w.control && !w.ended {
-          array_add_int(w.driven_gamepads, slot)
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
-pub fn ScreenHub::set_view_watching_mic(self : ScreenHub, id : String, view_id : String, watching : Bool) -> Bool {
-  match self.views.get(id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        let w = list[i]
-        if w.view_id == view_id && !w.ended {
-          if watching && !w.control {
-            return false
-          }
-          w.watching_mic = watching
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
 fn hold_key(device : String, id : String) -> String {
   device + "\n" + id
 }
@@ -600,118 +506,6 @@ fn ScreenHub::look_only_entry(
     released_gamepads: released_pads,
     stopped_mic: stopped_mic,
   })
-}
-
-pub fn ScreenHub::may_drive(self : ScreenHub, id : String, device : String, taken : Bool, now : Int64) -> Bool {
-  let _ = self.prune_held(now)
-  let key = hold_key(device, id)
-  match self.held.get(key) {
-    None => true
-    Some(until) => {
-      if taken || until <= now {
-        self.held.remove(key)
-        true
-      } else {
-        false
-      }
-    }
-  }
-}
-
-/// Exclusive driving negotiation (`hub.ts` `drive`):
-/// One human view drives a screen at a time; `taken = true` demotes all other human drivers to watch-only.
-pub fn ScreenHub::drive(
-  self : ScreenHub,
-  id : String,
-  device : String,
-  taken : Bool,
-  by : String,
-  now : Int64,
-) -> DriveGrantResult {
-  if !self.may_drive(id, device, taken, now) {
-    return DriveGrantResult::{ control: false, took: [], taken_token: None }
-  }
-  let others : Array[WatcherEntry] = []
-  match self.views.get(id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        let w = list[i]
-        let same_dev = match w.device {
-          Some(d) => d == device
-          None => false
-        }
-        if !w.ended && w.control && !w.agent && !same_dev {
-          others.push(w)
-        }
-      }
-    }
-    None => ()
-  }
-  if others.length() == 0 {
-    let tok = if device != "" && taken {
-      self.token_seq = self.token_seq + 1
-      self.taking.set(self.token_seq, hold_key(device, id))
-      Some(self.token_seq)
-    } else {
-      None
-    }
-    return DriveGrantResult::{ control: true, took: [], taken_token: tok }
-  }
-  if !taken {
-    return DriveGrantResult::{ control: false, took: [], taken_token: None }
-  }
-  let took : Array[String] = []
-  for i in 0..<others.length() {
-    let w = others[i]
-    self.look_only_entry(id, w, Some(by), true, now)
-    if !array_has_str(took, w.name) {
-      took.push(w.name)
-    }
-  }
-  let tok = if device != "" {
-    self.token_seq = self.token_seq + 1
-    self.taking.set(self.token_seq, hold_key(device, id))
-    Some(self.token_seq)
-  } else {
-    None
-  }
-  DriveGrantResult::{ control: true, took: took, taken_token: tok }
-}
-
-pub fn ScreenHub::release_taken_token(self : ScreenHub, token : Int) -> Unit {
-  self.taking.remove(token)
-}
-
-pub fn ScreenHub::has_taken_view(self : ScreenHub, id : String) -> Bool {
-  match self.views.get(id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        let w = list[i]
-        if !w.ended && w.control && !w.agent && w.taken {
-          return true
-        }
-      }
-      false
-    }
-    None => false
-  }
-}
-
-pub fn ScreenHub::yield_to_agent(self : ScreenHub, id : String, by : String, now : Int64) -> Int {
-  let mut count = 0
-  match self.views.get(id) {
-    Some(list) => {
-      for i in 0..<list.length() {
-        let w = list[i]
-        if !w.ended && w.control && !w.agent && !w.taken && w.can_watch_only {
-          self.look_only_entry(id, w, Some(by), false, now)
-          count = count + 1
-        }
-      }
-    }
-    None => ()
-  }
-  count
 }
 
 pub fn ScreenHub::take_control(self : ScreenHub, id : String, by : Option[String], now : Int64) -> Result[Int, ScreenRefused] {
@@ -828,63 +622,6 @@ pub fn ScreenHub::end_views(self : ScreenHub, id : String, by : String) -> Resul
     None => ()
   }
   Ok(count)
-}
-
-/// Validates and registers an agent computer-use view (`openAs`):
-/// - Refuses `user_tab` with 403 `station.screen.userOnly`.
-/// - Enforces workspace isolation when `agent_workspace` is provided.
-/// - Forces `options.agent = true` (never uses privileged Windows screen service).
-pub fn ScreenHub::open_as_agent(
-  self : ScreenHub,
-  id : String,
-  options : ViewOptions,
-  who_name : String,
-  control : Bool,
-  agent_workspace : Option[String],
-  now : Int64,
-) -> Result[(String, ViewOptions), ScreenRefused] {
-  let source = match self.get_for_workspace(id, agent_workspace) {
-    Some(s) => s
-    None => return Err(ScreenRefused::new(404, "station.screen.notFound"))
-  }
-  if source.user_tab {
-    return Err(ScreenRefused::new(403, "station.screen.userOnly"))
-  }
-  let safe_opts = ViewOptions::{
-    max_width: options.max_width,
-    max_height: options.max_height,
-    codecs: options.codecs,
-    peek: options.peek,
-    agent: true,
-    bitrate: options.bitrate,
-    fps: options.fps,
-    fit: options.fit,
-    audio: options.audio,
-    opus: options.opus,
-    gamut_p3: options.gamut_p3,
-    passkeys: options.passkeys,
-    chroma_444: options.chroma_444,
-    quality: options.quality,
-    gamepad_mouse: options.gamepad_mouse,
-  }
-  let view_id = self.join(
-    id,
-    JoinParams::{
-      name: who_name,
-      control: control,
-      device: None,
-      self_id: None,
-      client: None,
-      app: None,
-      agent: true,
-      taken: false,
-      taken_token: None,
-      can_end: false,
-      can_watch_only: false,
-    },
-    now,
-  )
-  Ok((view_id, safe_opts))
 }
 
 /// JSON projection for `GET /admin/api/screens` scoped to `viewer_workspace`.
