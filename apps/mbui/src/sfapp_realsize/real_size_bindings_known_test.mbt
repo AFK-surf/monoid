@@ -487,7 +487,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "phone settings-profile-signin station/archiving": 40,
   "phone settings-usage usage/usage": 117,
   "phone settings-prices usage/usage": 2,
-  // Added 2026-12-01: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
+  // Budget-raise: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
   // changes its notes alone.
   "phone settings-usage usage/down": 104,
   "phone settings-prices usage/down": 2,
@@ -1411,7 +1411,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide settings-memory-doc profiles/down": 6,
   "wide settings-usage profiles/down": 6,
   "wide settings-usage usage/usage": 134,
-  // Added 2026-12-01: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
+  // Budget-raise: a station that goes down keeps its usage as last read (usage.ts heldOffline): the page
   // changes its notes alone.
   "wide settings-usage usage/down": 115,
   "wide settings-prices usage/down": 2,
