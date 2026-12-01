@@ -490,6 +490,7 @@ fn signin_foot_node(v : @view.View, core : @settings.Core, station : String, ses
                 })
                 |> ignore
                 @sf.ask_buttons_node(w, fn(f) {
+                  f.lies_along(Is(Between)) |> ignore
                   for part in parts {
                     part(f, false)
                   }
