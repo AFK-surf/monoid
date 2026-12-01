@@ -1201,6 +1201,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // when `was` is already disabled, where the disable entry itself is being mirrored and must not race DELETE)
         if (was?.head) {
           letPinnedGo(inner, ws);
+          keepResetGenesis(inner, ws, was.head.genesis);
           if (!off && get(view(inner, ws), "role") === "owner") {
             inner.runner.fork(Effect.ignore(inner.provider.request(sub, "DELETE", `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}`, null, null)));
           }
@@ -1489,6 +1490,7 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
     const head = now.head;
     const same = was !== null && (was.head?.hash ?? null) === (head?.hash ?? null) && was.entries === now.entries && equal(was.aside ?? [], now.aside) && equal(was.seen ?? null, seen ?? null);
     if (!same) inner.data.put("lock", ws, { head, entries: now.entries, ...(now.aside.length > 0 ? { aside: now.aside } : {}), ...(seen ? { seen } : {}) });
+    if (head !== null) clearResetGenesis(inner, ws);
     // What was pending and is on the chain now (a station took it, from this device or from another that carried it):
     // pending no more, and the cloud sent it now, as what a station took is (`Lock.append`).
     const pending = pendingHeld(inner, ws);
@@ -2687,34 +2689,53 @@ function bodyStations(inner: Inner, ws: string, bodies: readonly unknown[]): str
 }
 
 /// The bodies of statements this device signed in `ws`, kept beside its lock as they are signed (`lockBodies`): it
-/// keeps what it said, so the state made here counts each as soon as its entry is on the chain pinned.
-function keepMine(inner: Inner, ws: string, bodies: readonly unknown[]): void {
+/// keeps what it said, so the state made here counts each as soon as its entry is on the chain pinned. Returns ONLY the
+/// hashes newly added to `lockBodies` (never hashes that already existed).
+function keepMine(inner: Inner, ws: string, bodies: readonly unknown[]): Set<string> {
   const kept = bodiesHeld(inner, ws);
   const have = new Set(kept.map((b) => bodyHash(b)));
+  const added = new Set<string>();
   const taken = bodies.filter((b) => {
     const h = bodyHash(b);
     if (h === null || have.has(h)) return false;
     have.add(h);
+    added.add(h);
     return true;
   });
   if (taken.length > 0) inner.data.put("lockBodies", ws, { bodies: [...kept, ...taken] });
+  return added;
 }
 
-/// Durably persists `bodies` into `lockBodies` and waits for the account SQLite commit before returning, so posting
-/// salted `{ t, h }` commitments to Cloud CAS cannot lose plaintext bodies on a mid-request crash.
-function keepMineDurable(inner: Inner, ws: string, bodies: readonly unknown[]): Effect.Effect<void> {
-  return Effect.suspend(() => {
-    keepMine(inner, ws, bodies);
-    return inner.data.written;
+/// Durably persists `bodies` into `lockBodies`, awaits a real SQLite commit (failing on rollback / disk full), and
+/// verifies readback from storage before returning ONLY the newly added hashes — so posting salted `{ t, h }`
+/// commitments to Cloud CAS can never proceed if local persistence failed.
+function keepMineDurable(inner: Inner, ws: string, bodies: readonly unknown[]): Effect.Effect<ReadonlySet<string>, CoreError> {
+  return Effect.gen(function* () {
+    const wanted = bodies.map((b) => bodyHash(b)).filter((h): h is string => h !== null);
+    const added = keepMine(inner, ws, bodies);
+    yield* Effect.mapError(inner.data.writtenDurableForWorkspace(ws), (e) => new CoreError("storage", e.message));
+    const stored = new Set(bodiesHeld(inner, ws).map((b) => bodyHash(b)));
+    if (wanted.some((h) => !stored.has(h))) {
+      return yield* Effect.fail(new CoreError("storage", "failed to persist statement bodies to local storage"));
+    }
+    return added;
   });
 }
 
-/// Removes uncommitted statement bodies after Cloud definitely rejected the statement (never called on uncertain
-/// transport errors or crashes).
+/// Removes uncommitted newly-added statement bodies after Cloud definitely rejected the statement, NEVER deleting any
+/// body hash still referenced by an entry on any kept log (never called on uncertain transport errors or crashes).
 function dropMine(inner: Inner, ws: string, hashes: ReadonlySet<string>): void {
   if (hashes.size === 0) return;
+  const referenced = new Set<string>();
+  for (const entries of logsOf(inner, ws, true).values()) {
+    for (const e of entries) {
+      if (e.kind === "ws" && typeof get(e.body, "h") === "string") referenced.add(get(e.body, "h") as string);
+    }
+  }
+  const removable = new Set([...hashes].filter((h) => !referenced.has(h)));
+  if (removable.size === 0) return;
   const kept = bodiesHeld(inner, ws);
-  const left = kept.filter((b) => !hashes.has(bodyHash(b) ?? ""));
+  const left = kept.filter((b) => !removable.has(bodyHash(b) ?? ""));
   if (left.length !== kept.length) inner.data.put("lockBodies", ws, { bodies: left });
 }
 
@@ -4180,6 +4201,24 @@ function letPinnedGo(inner: Inner, ws: string): void {
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
+/// Genesis hash of a workspace lock that THIS device actually observed held and then reset across all named stations
+/// (`readLockOnce`), kept beside `lockServes` so `open()` can distinguish a missed `stillfail lock reset` DELETE from a
+/// concurrent device's brand-new in-flight `open()` whose stations have not yet received the genesis.
+function resetGenesisHeld(inner: Inner, ws: string): string | null {
+  const g = get(inner.data.record(SERVES, ws), "resetGenesis");
+  return typeof g === "string" && g.length > 0 ? g : null;
+}
+function keepResetGenesis(inner: Inner, ws: string, genesis: string): void {
+  if (resetGenesisHeld(inner, ws) === genesis) return;
+  const r = inner.data.record(SERVES, ws);
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: genesis });
+}
+function clearResetGenesis(inner: Inner, ws: string): void {
+  const r = inner.data.record(SERVES, ws);
+  if (!isObject(r) || r.resetGenesis === undefined) return;
+  const { resetGenesis: _, ...rest } = r;
+  inner.data.put(SERVES, ws, rest);
+}
 /// Whether a removal of the root's person said here names the root's log (lock-statements.ts `cancelsOf`): only where
 /// every station the state in force names said `rootout` (a reader from before reads it as nothing, so one of them
 /// would make another state); else it names what it named before, the act as it was (refused: it would not do what
@@ -5042,9 +5081,10 @@ export class Lock {
   /// - Conditional reset recovery (`seq === 0`): on `409 lock_exists`, if Cloud's verified chain names stations and
   ///   EVERY named station explicitly answers `head === null`, deletes ONLY that exact genesis (`DELETE /lock?genesis=...`)
   ///   and retries `POST /lock` once; otherwise holds Cloud's verified chain and fails closed.
-  #commitToCloud(chain: Entry[], adding: Entry[]): Effect.Effect<"ok" | { conflict: true; error: CoreError }, CoreError> {
+  #commitToCloud(chain: Entry[], adding: Entry[], opts?: { signerId?: string }): Effect.Effect<"ok" | { conflict: true; error: CoreError }, CoreError> {
     const self = this;
     const inner = this.#inner;
+    const prefixLen = adding[0]!.seq;
     const allPresent = (entries: readonly Entry[], wanted: readonly Entry[] = adding) =>
       wanted.every((a) => entries[a.seq] !== undefined && entryHash(entries[a.seq]!) === entryHash(a));
     const isConflict = (e: CoreError) => e.code === "lock_exists" || e.code === "lock_fork" || e.code === "lock_does_not_follow" || e.code === "lock_refused";
@@ -5085,17 +5125,20 @@ export class Lock {
       const remConflict = yield* remaining();
       let cloudEntries = yield* self.#cloudConflictEntries(err, Math.min(ASKED_MS, Math.max(1, remConflict)));
       const was = held(inner, self.ws);
-      // Rolling upgrade / stale-Cloud catch-up (only for `seq > 0` on the same genesis when Cloud is strictly behind).
+      // Rolling upgrade / stale-Cloud catch-up: when the missing historical prefix + `adding` fits in one POST, send
+      // them together in 1 RTT; otherwise chunk ONLY the historical prefix (`< prefixLen`) and submit `adding` as one
+      // atomic CAS POST so multi-entry writes never split across chunks.
       if (
         adding[0]!.seq > 0
         && cloudEntries !== null
         && was?.head != null
-        && cloudEntries.length < was.entries.length
-        && cloudEntries.every((c, i) => entryHash(c) === entryHash(was.entries[i]!))
+        && cloudEntries.length < prefixLen
+        && cloudEntries.every((c, i) => entryHash(c) === entryHash(chain[i]!))
       ) {
-        const chunks = chunkLockEntries(chain.slice(cloudEntries.length));
-        let caughtUp = true;
-        for (const chunk of chunks) {
+        const combined = chunkLockEntries(chain.slice(cloudEntries.length));
+        const catchupChunks = combined.length <= 1 ? combined : [...chunkLockEntries(chain.slice(cloudEntries.length, prefixLen)), adding];
+        let catchupOk = true;
+        for (const chunk of catchupChunks) {
           const step = yield* Effect.result(post(chunk, ASKED_MS));
           if (step._tag === "Success") continue;
           err = step.failure;
@@ -5105,23 +5148,29 @@ export class Lock {
           }
           const remStep = yield* remaining();
           cloudEntries = yield* self.#cloudConflictEntries(err, Math.min(ASKED_MS, Math.max(1, remStep)));
-          caughtUp = false;
+          catchupOk = false;
           break;
         }
-        if (caughtUp) return "ok" as const;
+        if (catchupOk) return "ok" as const;
       }
       if (cloudEntries === null || !verifiedWorkspaceChain(self.ws, cloudEntries, now(inner))) return yield* Effect.fail(err);
       const cloudHead: Head = { seq: cloudEntries.length - 1, hash: entryHash(cloudEntries.at(-1)!), genesis: entryHash(cloudEntries[0]!) };
       if (adding[0]!.seq === 0) {
-        // If every station named by Cloud's verified chain explicitly answers `head === null` (all stations were reset
-        // via `stillfail lock reset` while Cloud kept a stale copy), conditionally clear ONLY that exact genesis and
-        // retry `POST /lock` once; otherwise hold Cloud's verified chain and fail closed.
+        // Only conditionally delete Cloud's lock on `409 lock_exists` when we have POSITIVE prior evidence that this
+        // exact genesis was held and reset across all stations (`resetGenesisHeld === cloudHead.genesis`) OR it is our
+        // own device's single-entry unfinished genesis (`sig.key === opts.signerId`) AND every named station currently
+        // confirms `head === null`. This guarantees a concurrent `open()` from another device whose genesis is still
+        // in-flight to stations is NEVER deleted (zero DELETEs, single winning root).
+        const wasResetHere =
+          resetGenesisHeld(inner, self.ws) === cloudHead.genesis
+          || (cloudEntries.length === 1 && opts?.signerId !== undefined && cloudEntries[0]!.sig?.key === opts.signerId);
         const remReset = yield* remaining();
-        if (remReset > 1_000 && (yield* self.#allCloudNamedReset(cloudEntries, remReset))) {
+        if (wasResetHere && remReset > 1_000 && (yield* self.#allCloudNamedReset(cloudEntries, remReset))) {
           const del = yield* Effect.result(
             Effect.timeoutOption(self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}`), Math.min(ASKED_MS, yield* remaining())),
           );
           if (del._tag === "Success" && del.success._tag === "Some") {
+            clearResetGenesis(inner, self.ws);
             const retry = yield* Effect.result(post(adding, ASKED_MS));
             if (retry._tag === "Success") return "ok" as const;
             const rErr = retry.failure;
@@ -5209,7 +5258,7 @@ export class Lock {
         // Workspace lock genesis MUST pass Cloud linear CAS BEFORE any station sees it so concurrent owners/devices
         // cannot fork two competing roots across stations. Deliver to probed stations BEFORE calling `#taken` (`hold`),
         // and mark `p.freshOpened` only while zero stations have confirmed holding this genesis in this run.
-        yield* self.#commitToCloud([genesis], [genesis]);
+        yield* self.#commitToCloud([genesis], [genesis], { signerId: signer.id });
         p.freshOpened = head.genesis;
         const pinned = yield* self.#bring([genesis], stations.map((s) => s.key));
         const pinnedIds = Object.entries(pinned).filter(([, v]) => readHead(v) !== null).map(([id]) => id);

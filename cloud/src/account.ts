@@ -3,13 +3,15 @@ import { header } from "./compat";
 import { EVENTS_PROTOCOLS, sockets, type Delivery } from "./directory";
 import type { Env } from "./env";
 import { noted, type SpanNotes } from "./tracing";
-import { coordinatePersonal, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "./personal-lock";
+import { coordinatePersonal, extendReplacedRevoke, personalHead, PersonalLockRefused, type PersonalEntry, type PersonalState } from "./personal-lock";
 import type { LockHead } from "./types";
 import { ACCESS_TTL_SEC, REFRESH_RETRY_SEC, SESSION_IDLE_SEC, SESSION_TTL_SEC, bearerToken, denied, digest, limited, nowSeconds, randomSecret, readJson, reply, seal, signToken, unseal, validId, verifyToken, type Claims, type Identity, type Tokens } from "./auth";
 
 const LIMITS = { sessions: 16, requestsPerMinute: 120, credentialsPerMinute: 360 };
 /** What of an account moves into another cloud (moveExport). */
-const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "beta"];
+const MOVED_KEYS = ["account", "personal-lock", "personal-lock-strict", "personal-lock-replaced", "beta"];
+/** Maximum number of archived replaced personal-lock roots retained for linear old-root `device.remove` coordination. */
+const REPLACED_ROOTS_MAX = 8;
 /** The minutes requests are counted in (`charge`). */
 type Quota = "quota" | "quota-lock" | "quota-credential";
 type Retry = { hash: string; request: string; until: number; response: string };
@@ -132,10 +134,32 @@ export class Account extends DurableObject<Env> {
     return this.ctx.storage.kv.get<PersonalEntry[]>("personal-lock") ?? [];
   }
 
-  /** The person's own lock head and entries. */
-  personalLockState(): { head: LockHead | null; entries: PersonalEntry[] } {
+  /** The person's own lock head and entries (or an archived replaced root's chain when `root` is requested). */
+  personalLockState(root?: string): { head: LockHead | null; entries: PersonalEntry[] } {
     const entries = this.personalLock();
-    return { head: personalHead(entries), entries };
+    const head = personalHead(entries);
+    if (typeof root === "string" && root.length > 0 && head?.genesis !== root) {
+      const archived = this.#replacedPersonalLocks()[root];
+      if (Array.isArray(archived) && archived.length > 0) {
+        return { head: personalHead(archived), entries: archived };
+      }
+    }
+    return { head, entries };
+  }
+
+  #replacedPersonalLocks(): Record<string, PersonalEntry[]> {
+    return this.ctx.storage.kv.get<Record<string, PersonalEntry[]>>("personal-lock-replaced") ?? {};
+  }
+
+  #putReplacedPersonalLock(root: string, entries: PersonalEntry[]): void {
+    const cur = { ...this.#replacedPersonalLocks() };
+    delete cur[root];
+    cur[root] = entries;
+    const keys = Object.keys(cur);
+    while (keys.length > REPLACED_ROOTS_MAX) {
+      delete cur[keys.shift()!];
+    }
+    this.ctx.storage.kv.put("personal-lock-replaced", cur);
   }
 
   #personalState(): PersonalState {
@@ -146,19 +170,50 @@ export class Account extends DurableObject<Env> {
   }
 
   /**
-   * Coordinates entries for the person's own lock (`coordinatePersonal`).
+   * Coordinates entries for the person's own lock (`coordinatePersonal`), or linearly coordinates pure `device.remove`
+   * revocations on an archived replaced root (`opts.root`) without altering the active root.
    * Once `cas: true` or `replace` is sent, latches this account into strict linear CAS mode (conflicting writes return
    * 409 + `current` `{ head, entries }`). Broadcasts `personal_lock` on `/v1/events` whenever the active head changes.
    */
   appendPersonalLock(
     sub: string,
     entries: unknown,
-    opts?: { cas?: boolean; replace?: string },
-  ): { head: LockHead | null; entries: PersonalEntry[]; changed: boolean } | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
+    opts?: { cas?: boolean; replace?: string; root?: string },
+  ):
+    | { head: LockHead | null; entries: PersonalEntry[]; changed: boolean; replacedRoot?: true }
+    | { refused: string; status: number; current?: { head: LockHead | null; entries: PersonalEntry[] } } {
     const state = this.#personalState();
+    const activeHead = personalHead(state.entries);
+    if (typeof opts?.root === "string" && opts.root.length > 0 && activeHead?.genesis !== opts.root) {
+      const archived = this.#replacedPersonalLocks()[opts.root];
+      if (!Array.isArray(archived) || archived.length === 0) {
+        return {
+          refused: "lock_conflict",
+          status: 409,
+          current: { head: activeHead, entries: state.entries },
+        };
+      }
+      try {
+        const next = extendReplacedRevoke(sub, archived, entries);
+        if (next.changed) this.#putReplacedPersonalLock(opts.root, next.entries);
+        return { head: personalHead(next.entries), entries: next.entries, changed: next.changed, replacedRoot: true };
+      } catch (error) {
+        if (error instanceof PersonalLockRefused) {
+          return {
+            refused: error.code,
+            status: error.status,
+            ...(error.conflict ? { current: { head: personalHead(archived), entries: archived } } : {}),
+          };
+        }
+        return { refused: (error as Error).message, status: 409 };
+      }
+    }
     try {
       const next = coordinatePersonal(sub, state, entries, opts);
       if (next.changed || next.strict !== state.strict) {
+        if (next.replaced && activeHead !== null && state.entries.length > 0) {
+          this.#putReplacedPersonalLock(activeHead.genesis, state.entries);
+        }
         this.ctx.storage.kv.put("personal-lock", next.entries);
         if (next.strict) this.ctx.storage.kv.put("personal-lock-strict", true);
         // Clean up any legacy off-chain aside once coordinated linearly.

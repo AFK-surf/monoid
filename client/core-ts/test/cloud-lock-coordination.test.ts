@@ -7,13 +7,14 @@ import { test } from "node:test";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { Effect } from "effect";
 import { CoreError, HostError } from "../src/error.ts";
+import { SqlError } from "../src/host.ts";
 import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
 import { PersonalLock, checkChain } from "../src/personal-lock.ts";
 import { Runner } from "../src/runtime.ts";
 import { FakeHost } from "../src/testing.ts";
 import { hex } from "../src/util.ts";
 import { held, pendingHeld, read } from "../src/views/lock.ts";
-import { ME, PHONE, genesis as wsGenesis, grant, rig } from "./lock-rig.ts";
+import { ME, PHONE, elsewhere, genesis as wsGenesis, grant, rig } from "./lock-rig.ts";
 import { Status, stationReplies } from "./station-fixture.ts";
 
 const SUB = "s1";
@@ -21,22 +22,64 @@ const STATION = "ws/st";
 
 function strictPersonalCloud() {
   let entries: Entry[] = [];
-  const say = { down: false, gets: 0, posts: 0, tamper: null as ((es: Entry[]) => Entry[]) | null };
+  const replaced = new Map<string, Entry[]>();
+  const say = { down: false, gets: 0, posts: 0, tamper: null as ((es: Entry[]) => Entry[]) | null, postSizes: [] as number[] };
   const headOf = (es: Entry[]): Head | null =>
     es.length === 0 ? null : { seq: es.length - 1, hash: entryHash(es.at(-1)!), genesis: entryHash(es[0]!) };
-  const call = (_sub: string, method: string, _path: string, body: unknown): Effect.Effect<unknown, CoreError> =>
+  const linearExtend = (base: Entry[], adding: Entry[]): { ok: true; next: Entry[] } | { ok: false } => {
+    const next = [...base];
+    for (const e of adding) {
+      if (e.seq < next.length) {
+        if (entryHash(next[e.seq]!) !== entryHash(e)) return { ok: false };
+      } else if (e.seq === next.length && e.prev === (next.length > 0 ? entryHash(next.at(-1)!) : null)) {
+        next.push(e);
+      } else {
+        return { ok: false };
+      }
+    }
+    return { ok: true, next };
+  };
+  const call = (_sub: string, method: string, path: string, body: unknown): Effect.Effect<unknown, CoreError> =>
     Effect.suspend(() => {
       if (say.down) return Effect.fail(new CoreError("network", "cloud unreachable", 503));
       if (method === "GET") {
         say.gets++;
-        const out = say.tamper ? say.tamper([...entries]) : [...entries];
+        const rootParam = new URL(`https://cloud.test${path}`).searchParams.get("root");
+        const target = rootParam && (entries.length === 0 || entryHash(entries[0]!) !== rootParam) && replaced.has(rootParam)
+          ? replaced.get(rootParam)!
+          : entries;
+        const out = say.tamper ? say.tamper([...target]) : [...target];
         return Effect.succeed({ head: headOf(out), entries: out });
       }
       say.posts++;
-      const b = body as { entries?: Entry[]; cas?: boolean; replace?: string };
+      const b = body as { entries?: Entry[]; cas?: boolean; replace?: string; root?: string };
       assert.equal(b.cas, true, "Wave 2 client must always send cas: true on personal-lock writes");
       const adding = b.entries ?? [];
+      say.postSizes.push(adding.length);
       if (adding.length === 0) return Effect.succeed({ head: headOf(entries), entries: [...entries] });
+      // Per-root linear revocation coordination on an archived replaced root (mirrors cloud/src/account.ts).
+      if (typeof b.root === "string" && (entries.length === 0 || entryHash(entries[0]!) !== b.root)) {
+        const archived = replaced.get(b.root);
+        if (!archived) {
+          const err = new CoreError("lock_conflict", "personal lock conflict", 409);
+          err.data = { head: headOf(entries), entries: [...entries] };
+          return Effect.fail(err);
+        }
+        const fresh = adding.slice(Math.max(0, archived.length - adding[0]!.seq));
+        if (fresh.some((e) => e.kind !== "device.remove")) {
+          const err = new CoreError("lock_refused", "only device.remove allowed on replaced root", 409);
+          err.data = { head: headOf(archived), entries: [...archived] };
+          return Effect.fail(err);
+        }
+        const ext = linearExtend(archived, adding);
+        if (!ext.ok) {
+          const err = new CoreError("lock_conflict", "replaced root conflict", 409);
+          err.data = { head: headOf(archived), entries: [...archived] };
+          return Effect.fail(err);
+        }
+        replaced.set(b.root, ext.next);
+        return Effect.succeed({ head: headOf(ext.next), entries: [...ext.next] });
+      }
       if (adding[0]!.seq === 0) {
         if (entries.length > 0 && entryHash(entries[0]!) !== entryHash(adding[0]!)) {
           if (b.replace !== entryHash(entries[0]!)) {
@@ -45,34 +88,30 @@ function strictPersonalCloud() {
             err.data = { head: headOf(out), entries: out };
             return Effect.fail(err);
           }
+          replaced.set(entryHash(entries[0]!), [...entries]);
         }
         entries = [...adding];
         return Effect.succeed({ head: headOf(entries), entries: [...entries] });
       }
-      const next = [...entries];
-      for (const e of adding) {
-        if (e.seq < next.length) {
-          if (entryHash(next[e.seq]!) !== entryHash(e)) {
-            const out = say.tamper ? say.tamper([...entries]) : [...entries];
-            const err = new CoreError("lock_conflict", "personal lock conflict", 409);
-            err.data = { head: headOf(out), entries: out };
-            return Effect.fail(err);
-          }
-        } else if (e.seq === next.length && e.prev === (next.length > 0 ? entryHash(next.at(-1)!) : null)) {
-          next.push(e);
-        } else {
-          const out = say.tamper ? say.tamper([...entries]) : [...entries];
-          const err = new CoreError("lock_conflict", "personal lock conflict", 409);
-          err.data = { head: headOf(out), entries: out };
-          return Effect.fail(err);
-        }
+      const ext = linearExtend(entries, adding);
+      if (!ext.ok) {
+        const out = say.tamper ? say.tamper([...entries]) : [...entries];
+        const err = new CoreError("lock_conflict", "personal lock conflict", 409);
+        err.data = { head: headOf(out), entries: out };
+        return Effect.fail(err);
       }
-      entries = next;
+      entries = ext.next;
       return Effect.succeed({ head: headOf(entries), entries: [...entries] });
     });
   return {
     get entries() { return entries; },
-    set entries(v: Entry[]) { entries = v; },
+    set entries(v: Entry[]) {
+      if (entries.length > 0 && (v.length === 0 || entryHash(v[0]!) !== entryHash(entries[0]!))) {
+        replaced.set(entryHash(entries[0]!), [...entries]);
+      }
+      entries = v;
+    },
+    replaced,
     head: () => headOf(entries),
     say,
     call,
@@ -122,7 +161,7 @@ function makeDevice(c: ReturnType<typeof strictPersonalCloud>, st: ReturnType<ty
 }
 
 function otherDev(n: number) {
-  const h = n.toString(16).padStart(2, "0").repeat(32);
+  const h = n.toString(16).padStart(4, "0").repeat(16);
   return { key: `ed25519:${h}`, id: h, label: `dev-${n}` };
 }
 
@@ -258,13 +297,22 @@ test("malicious Cloud: forgery, rollback, and foreign-root replacement are rejec
       assert.equal(a.lock.standing(SUB), "member", "failed mutation must not overwrite pin");
       assert.deepEqual(a.lock.entries(SUB).map(entryHash), goodChain.map(entryHash));
 
-      // 4) Emergency revocation resilience (Astra P1 #5): even after a malicious Cloud `replace`, pure monotonic
-      // `device.remove` still delivers directly to `oldRoot`-pinning stations so a stolen Cloud login cannot block
-      // revoking a compromised device!
-      const rem = await a.runner.run(Effect.result(a.lock.removeDevice(SUB, dev62.key, "revoke compromised under replace")));
-      assert.equal(rem._tag, "Success", `revocation must succeed via oldRoot station: ${rem._tag === "Failure" ? rem.failure.message : ""}`);
-      assert.equal(a.lock.chain(SUB)?.devices.has(dev62.key), false, "compromised device revoked locally");
-      assert.equal(st.kept.get(goodRoot)?.length, 4, "oldRoot station received signed device.remove directly");
+      // 4) Per-root linearized old-root revocation (Astra P1 #3): even after a malicious Cloud `replace`, TWO old-root
+      // devices concurrently revoking two different devices serialize linearly via Cloud CAS on `root: goodRoot` with
+      // ZERO forks (never altering active `evilRoot`), while `addDevice` remains strictly blocked!
+      const bDev = makeDevice(c, makeStation(), "Phone B", 0x67);
+      try {
+        // Pair bDev onto goodRoot before replace by simulating bDev already pinned to goodChain? Use dev62 + dev63:
+        // First revoke dev62 from A -> Cloud linearizes seq 3 on archived `goodRoot` without touching active `evilRoot`.
+        const rem1 = await a.runner.run(Effect.result(a.lock.removeDevice(SUB, dev62.key, "revoke dev62 under replace")));
+        assert.equal(rem1._tag, "Success", `revocation 1 must serialize on Cloud oldRoot: ${rem1._tag === "Failure" ? rem1.failure.message : ""}`);
+        assert.equal(a.lock.chain(SUB)?.devices.has(dev62.key), false, "dev62 revoked locally");
+        assert.equal(c.replaced.get(goodRoot)?.length, 4, "Cloud linearized seq 3 on archived goodRoot");
+        assert.equal(entryHash(c.entries[0]!), evilRoot, "active Cloud root remains untouched");
+        assert.equal(st.kept.get(goodRoot)?.length, 4, "oldRoot station received linearized chain");
+      } finally {
+        bDev.runner.shutdown();
+      }
     } finally {
       evilDev.runner.shutdown();
     }
@@ -615,6 +663,161 @@ test("personal lock cloudNotified and #syncFromCloud handle shorter same-root wi
   } finally {
     a.runner.shutdown();
     b.runner.shutdown();
+  }
+});
+
+test("concurrent workspace lock open(): pausing first device's station delivery never lets second device DELETE the winning genesis (Astra P1 #1)", async () => {
+  const g = grant();
+  const ST = "aa".repeat(32);
+  const deviceA = elsewhere();
+  // Device A already committed genesis_A (naming station ST) to Cloud CAS, while delivery to ST is still paused
+  // so ST honestly returns head: null.
+  const genesisA = wsGenesis("ws", deviceA, true, [{ key: ST, name: "studio" }], g.keys, "ef".repeat(32));
+  const rB = await rig(() => ({}), undefined, ST);
+  const innerB = rB.core.inner;
+  // Station ST has NOT yet received genesisA -> answers head: null!
+  innerB.stations.requests.call = (addr, method, path) => {
+    if (addr.station === ST && method === "GET" && path.startsWith("/lock")) {
+      return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  let deletes = 0;
+  rB.cloud.chains.set("ws", [genesisA]);
+  stationReplies(rB.host, (req) => {
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes++;
+      return { ok: true };
+    }
+    return rB.cloud.reply(req);
+  });
+  await assert.rejects(
+    rB.ask("lock.open", { workspace: "ws" }),
+    (e: unknown) => (e as { code?: string })?.code === "lock_exists",
+  );
+  assert.equal(deletes, 0, "Device B MUST send 0 DELETEs against Device A's in-flight genesis");
+  assert.equal(held(innerB, "ws")?.head?.genesis, entryHash(genesisA), "single winning root held on Device B");
+  assert.equal(entryHash(rB.cloud.chains.get("ws")![0]!), entryHash(genesisA), "Cloud retains single winning root");
+});
+
+test("moved-workspace statement body persistence fails closed on SQLite disk-full rollback with 0 Cloud POSTs (Astra P1 #2)", async () => {
+  let failCommit = false;
+  let cloudPosts = 0;
+  const r = await rig(() => ({}));
+  const inner = r.core.inner;
+  for (const sql of r.host.sqls.values()) {
+    const origExec = sql.exec.bind(sql);
+    sql.exec = (stmt: string) => {
+      if (failCommit && stmt === "COMMIT") throw new SqlError("database or disk is full", "full");
+      return origExec(stmt);
+    };
+  }
+  const personal = inner.adb.personal();
+  // Seed Cloud + personal lock genesis cleanly before injecting disk full.
+  const personalCloud = strictPersonalCloud();
+  stationReplies(r.host, (req) => {
+    if (/\/v1\/me\/personal-lock/.test(req.url)) {
+      if (req.method === "POST") cloudPosts++;
+      const body = req.body ? JSON.parse(new TextDecoder().decode(req.body)) : null;
+      const res = Effect.runSync(Effect.result(personalCloud.call("s1", req.method, new URL(req.url).pathname + new URL(req.url).search, body)));
+      if (res._tag === "Success") return res.success;
+      return new Status(res.failure.status ?? 409, { error: res.failure.code, ...(res.failure.data ?? {}) });
+    }
+    return r.cloud.reply(req);
+  });
+  await inner.runner.run(personal.refresh("s1"));
+  await inner.runner.run(personal.begin("s1", "init"));
+  cloudPosts = 0;
+  // Inject SQLite disk-full COMMIT failure: `keepMineDurable` MUST fail and prevent ANY Cloud POST!
+  failCommit = true;
+  const res = await inner.runner.run(
+    Effect.result(
+      personal.say("s1", "ws", () => ({
+        bodies: [{ ws: "ws", kind: "member", sub: "s9", email: "diskfull@example.com", role: "member", prev: null, salt: "aabbccdd".repeat(4) }],
+        shown: [{ act: "addMember", name: "diskfull@example.com" }],
+      }), "disk full test"),
+    ),
+  );
+  failCommit = false;
+  assert.equal(res._tag, "Failure", "say() MUST fail when SQLite COMMIT rolls back");
+  assert.equal(res._tag === "Failure" ? res.failure.code : "", "storage");
+  assert.equal(cloudPosts, 0, "ZERO Cloud POSTs may be sent when body persistence failed");
+});
+
+test("personal lock chunked catch-up sends historical prefix chunks separately and keeps atomic multi-key removal intact (Astra P1 #4)", async () => {
+  const c = strictPersonalCloud();
+  const st = makeStation();
+  const a = makeDevice(c, st, "Mac A", 0xa1);
+  try {
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.begin(SUB, "init"));
+    // Add 125 devices + 2 sibling keys sharing one device id (total 128 entries: seq 0..127 -> 127 lagging behind seq 0!).
+    for (let i = 1; i <= 125; i++) {
+      await a.runner.run(a.lock.addDevice(SUB, otherDev(i + 0x100), `dev-${i}`));
+    }
+    const sharedId = "ab".repeat(32);
+    const sib1 = { key: `ed25519:${"b1".repeat(32)}`, id: sharedId, label: "Sib 1" };
+    const sib2 = { key: `ed25519:${"b2".repeat(32)}`, id: sharedId, label: "Sib 2" };
+    await a.runner.run(a.lock.addDevice(SUB, sib1, "add sib1"));
+    await a.runner.run(a.lock.addDevice(SUB, sib2, "add sib2"));
+    assert.equal(a.lock.entries(SUB).length, 128);
+    // Rewind Cloud to genesis ONLY (127 lagging historical entries!), then remove sharedId (2 atomic device.remove entries!).
+    c.entries = c.entries.slice(0, 1);
+    c.say.postSizes.length = 0;
+    const rem = await a.runner.run(a.lock.removeDevice(SUB, sib1.key, "atomic sibling revoke"));
+    assert.equal(rem, null);
+    assert.equal(c.entries.length, 130, "all 127 historical entries + 2 atomic removals committed");
+    // Expected POST sequence: [2 (initial atomic adding -> 409), 127 (historical prefix chunk ONLY), 2 (final atomic adding together)]!
+    assert.deepEqual(c.say.postSizes, [2, 127, 2], `atomic adding must NEVER be split across historical prefix chunks: ${c.say.postSizes}`);
+  } finally {
+    a.runner.shutdown();
+  }
+});
+
+test("two old-root devices concurrently revoking after malicious Cloud replace serialize linearly with zero forks (Astra P1 #3)", async () => {
+  const c = strictPersonalCloud();
+  const st = makeStation();
+  const a = makeDevice(c, st, "Mac A", 0xb1);
+  const b = makeDevice(c, st, "Phone B", 0xb2);
+  const evil = makeDevice(strictPersonalCloud(), makeStation(), "Attacker", 0xb9);
+  try {
+    await a.runner.run(a.lock.refresh(SUB));
+    await a.runner.run(a.lock.begin(SUB, "init"));
+    const bKey = await b.runner.run(b.lock.makeKey());
+    const stolen1 = otherDev(0xb3);
+    const stolen2 = otherDev(0xb4);
+    await a.runner.run(a.lock.addDevice(SUB, { key: bKey, id: b.id, label: "Phone B" }, "pair B"));
+    await a.runner.run(a.lock.addDevice(SUB, stolen1, "add stolen1"));
+    const whole = await a.runner.run(a.lock.addDevice(SUB, stolen2, "add stolen2"));
+    const oldRoot = entryHash(whole[0]!);
+    await b.runner.run(b.lock.joined(SUB, whole));
+    assert.equal(a.lock.entries(SUB).length, 4);
+    assert.equal(b.lock.entries(SUB).length, 4);
+
+    // Stolen Cloud login replaces active root on Cloud with evilRoot (archiving oldRoot in Cloud).
+    await evil.runner.run(evil.lock.begin(SUB, "evil"));
+    c.entries = [...evil.lock.entries(SUB)];
+    const evilRoot = entryHash(c.entries[0]!);
+    assert.notEqual(evilRoot, oldRoot);
+
+    // Device A revokes stolen1 (seq 4), Device B concurrently revokes stolen2 (also initially signs seq 4 -> hits 409
+    // with oldRoot's seq 4 -> verifies, advances pin, re-signs seq 5 -> commits linearly!).
+    const [rA, rB] = await Promise.all([
+      a.runner.run(Effect.result(a.lock.removeDevice(SUB, stolen1.key, "revoke stolen1"))),
+      b.runner.run(Effect.result(b.lock.removeDevice(SUB, stolen2.key, "revoke stolen2"))),
+    ]);
+    assert.equal(rA._tag, "Success", `A revoke failed: ${rA._tag === "Failure" ? rA.failure.message : ""}`);
+    assert.equal(rB._tag, "Success", `B revoke failed: ${rB._tag === "Failure" ? rB.failure.message : ""}`);
+    const linearized = c.replaced.get(oldRoot)!;
+    assert.equal(linearized.length, 6, "both revocations serialized linearly (seq 4 & seq 5) with ZERO forks");
+    const folded = checkChain(linearized, SUB)!;
+    assert.equal(folded.devices.has(stolen1.key), false, "stolen1 revoked");
+    assert.equal(folded.devices.has(stolen2.key), false, "stolen2 revoked");
+    assert.equal(entryHash(c.entries[0]!), evilRoot, "active Cloud root was never silently overwritten");
+  } finally {
+    a.runner.shutdown();
+    b.runner.shutdown();
+    evil.runner.shutdown();
   }
 });
 

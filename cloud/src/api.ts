@@ -415,10 +415,14 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).
   if (path === "/v1/me/personal-lock") {
     const lock = env.ACCOUNTS.getByName(sub);
-    if (method === "GET") return reply(await lock.personalLockState());
+    if (method === "GET") {
+      const root = url.searchParams.get("root") ?? undefined;
+      return reply(await lock.personalLockState(root));
+    }
     if (method === "POST") {
       const replace = typeof input.replace === "string" ? input.replace : undefined;
-      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace });
+      const root = typeof input.root === "string" ? input.root : undefined;
+      const said = await lock.appendPersonalLock(sub, input.entries, { cas: input.cas === true, replace, root });
       if ("refused" in said) {
         return said.current
           ? reply({ error: said.refused, head: said.current.head, entries: said.current.entries }, said.status)
@@ -427,7 +431,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       // Wake member stations on state change, or on idempotent `cas: true` retries (to self-heal a dropped wakeup)
       // without amplifying routine non-CAS mirrors (`#bringPinned` / `#pin`).
       if (said.head !== null && (said.changed || input.cas === true)) {
-        await dir.personalLockChanged(sub, said.head, said.changed);
+        await dir.personalLockChanged(sub, said.head, said.changed && !said.replacedRoot);
       }
       return reply({ head: said.head, entries: said.entries });
     }
