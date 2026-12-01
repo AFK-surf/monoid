@@ -118,7 +118,7 @@ fn mcp(w : World, workers : Scope, db : sql_db::Db, jobs : station_jobs::JobMana
             }
             "peer_forward" => {
               let rid=base_codec::json_stringify(id)
-              remoting.forward(session,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[String,String]) -> Unit {
+              remoting.forward(session,workspace,c.arguments.unwrap_or(base_codec::json_obj([])),fn(r : Result[String,String]) -> Unit {
                 let body=match r { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
                 let rpc=RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
                 let _=done.send(reply(200,rpc.to_json()))

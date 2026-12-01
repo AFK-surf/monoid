@@ -110,7 +110,7 @@ fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status :
     let buf = StringBuilder()
     let n = tcp_read_nb(w, fd, buf, 4096)
     if n == 0 { c.read_eof = true }
-    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
+    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || ((c.answered || c.held != 0L) && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
       if c.body.is_some() {
         self.serial = self.serial + 1L

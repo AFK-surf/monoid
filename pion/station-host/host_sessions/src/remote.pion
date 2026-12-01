@@ -189,9 +189,11 @@ fn Remoting::archived(self : Remoting, session : String) -> Unit {
 }
 
 // peer_forward (tools/forward.ts): its text, as the tool answers.
-fn Remoting::forward(self : Remoting, session : String, args : base_codec::Json, done : (Result[String,String]) -> Unit) -> Unit {
+fn Remoting::forward(self : Remoting, session : String, workspace : Option[String], args : base_codec::Json, done : (Result[String,String]) -> Unit) -> Unit {
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh yet; try again shortly")); return } }
   let fields : Array[(String,base_codec::Json)] = [("session",base_codec::json_str(session))]
+  // (the session's workspace: its stations alone are reached, the home's for a session of none)
+  match workspace { Some(ws) if ws!="" => fields.push(("workspace",base_codec::json_str(ws))); _ => () }
   for k in ["station","port","close","local_port"] { match base_codec::json_get(args,k) { Some(v) => fields.push((k,v)); None => () } }
   for k in ["port","close","local_port"] {
     match base_codec::json_get(args,k) { Some(Num(n,_)) if n<1.0 || n>65535.0 || n!=n.to_int().to_double() => { done(Err(k+": a port, 1 to 65535")); return }; Some(Null) | None | Some(Num(_,_)) => (); _ => { done(Err(k+": a port, 1 to 65535")); return } }

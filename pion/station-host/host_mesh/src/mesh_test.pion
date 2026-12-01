@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_common"
 
 fn hex64(ch : String) -> String {
   let sb = StringBuilder()
@@ -409,4 +410,20 @@ test "path containment rejects traversal, .staging, and malformed inputs" {
   for bad in ["", "/etc/passwd", "../secret", "a/../b", "a/./b", "a\\b", "a//b", ".staging/x"] {
     debug_assert(safe_rel_path(bad).is_err(), "reject " + bad)
   }
+}
+
+test "a stream's frames from the front: whole across reads, an end, and a bad length failing the stream" {
+  let s = Sock::{handle:0L,conn:0L,chunks:[],head:Bytes::new(0),left:0,over:false,failed:"",reading:false,waiting:0L}
+  let frame = station_common::bytes_concat_all([be32(5), "hello".to_bytes(), be32(2), "!!".to_bytes()])
+  s.frames(frame.slice(0,3))
+  s.frames(frame.slice(3,frame.length()))
+  debug_assert(station_common::bytes_concat_all(s.chunks).to_string() == "hello!!", "frames joined across reads")
+  s.frames(be32(-2))
+  debug_assert(s.over && s.failed == "", "its end")
+  let bad = Sock::{handle:0L,conn:0L,chunks:[],head:Bytes::new(0),left:0,over:false,failed:"",reading:false,waiting:0L}
+  bad.frames(station_common::bytes_concat_all([be32(-3), be32(-7)]))
+  debug_assert(bad.over && bad.failed != "", "a failure's bad length fails the stream")
+  let huge = Sock::{handle:0L,conn:0L,chunks:[],head:Bytes::new(0),left:0,over:false,failed:"",reading:false,waiting:0L}
+  huge.frames(be32(2000000))
+  debug_assert(huge.over && huge.failed != "", "a frame past the most fails the stream")
 }

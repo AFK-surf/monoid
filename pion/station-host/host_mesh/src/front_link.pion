@@ -40,6 +40,10 @@ struct FrontLink {
   mut next : Int64
   mut line : Bytes
   mut writing : Bool
+  // A `unix.open` of the control socket under way, and when to try it again after the front ended.
+  mut opening : Bool
+  mut again_at : Int64
+  mut wait : Int64
   queue : Array[String]
   // What waits for the control socket to open.
   held : Array[String]
@@ -62,7 +66,7 @@ fn FrontLink::new(path : String, pid : Int) -> FrontLink {
   let mut cut=-1
   for i in 0..<path.length() { if path.code_unit_at(i)==47 { cut=i } }
   let dir=if cut>=0 { path.slice(0,cut) } else { "." }
-  FrontLink::{path:path,streams:dir+"/mesh-"+pid.to_string()+"-host.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir+"/mesh-"+pid.to_string()+"-host.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -167,7 +171,8 @@ fn Plane::front_issue(self : Plane, serial : Int64, call : mesh_door::ShellEnvel
       self.front_ask(serial,"bind",[("streams",base_codec::json_str(f.streams)),("key",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("options",options)])
     }
     "iroh.accept" => self.front_ask(serial,"accept",[])
-    "iroh.close" => self.front_ask(serial,"close",[])
+    // An endpoint gone with its link is not closed on the next one: `close` there would end the new link's client.
+    "iroh.close" => if f.control<0L { self.deliver(serial,"",base_codec::json_obj([]),None) } else { self.front_ask(serial,"close",[]) }
     "iroh.connect" => self.front_ask(serial,"connect",[("addr",base_codec::json_get(call.args,"addr").unwrap_or(base_codec::json_null())),("alpn",base_codec::json_str(hex_bytes(call.bytes.unwrap_or(Bytes::new(0))))),("additional",base_codec::json_get(call.args,"additional").unwrap_or(base_codec::json_arr([])))])
     "conn.openBi" => self.front_ask(serial,"openBi",[("conn",base_codec::json_int64(id))])
     "conn.close" => {
@@ -249,6 +254,40 @@ fn Plane::sock_close(self : Plane, sid : Int64) -> Unit {
   }
 }
 
+// The link gone (the front ended or is not reached): what waited on it fails, its streams and control socket are
+// closed, and it is opened anew a while later (front.ts `#watch`), the endpoint bound again on it.
+fn Plane::front_lost(self : Plane, why : String) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  if f.control>=0L { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(f.control))],None) }
+  f.control=-1L
+  f.writing=false
+  f.queue.clear()
+  f.held.clear()
+  f.line=Bytes::new(0)
+  for a in f.asks.keys() { let asked=f.asks[a]; self.deliver(asked.serial,why,base_codec::json_obj([]),None) }
+  f.asks.clear()
+  for conn in f.takers.keys() { for serial in f.takers[conn] { self.deliver(serial,why,base_codec::json_obj([]),None) } }
+  f.takers.clear()
+  for sid in f.wanted.keys() { self.deliver(f.wanted[sid],why,base_codec::json_obj([]),None) }
+  f.wanted.clear()
+  for sid in f.socks.keys() { self.sock_close(sid) }
+  f.incoming.clear()
+  f.came.clear()
+  f.remotes.clear()
+  f.alpns.clear()
+  // timer: a retry after a failure, with a backoff
+  f.again_at=clock_monotonic_us()/1000L+f.wait
+  f.wait=if f.wait*2L>8000L { 8000L } else { f.wait*2L }
+}
+
+// The control socket opened again once its retry is due.
+fn Plane::front_tick(self : Plane, now : Int64) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  if f.control>=0L || f.opening || f.listener<0L || now<f.again_at { return }
+  f.opening=true
+  self.link_issue(LinkOpen,"unix.open",[("path",base_codec::json_str(f.path))],None)
+}
+
 // A read waiting on `sid` given what came, its end, or what failed it; else the socket read on.
 fn Plane::sock_give(self : Plane, sid : Int64, s : Sock) -> Unit {
   if s.waiting!=0L {
@@ -290,12 +329,16 @@ fn Sock::frames(self : Sock, data : Bytes) -> Unit {
     let n=read_be32(head,0)
     if n==END { self.head=Bytes::new(0); self.over=true; return }
     if n==FAILED {
-      if head.length()<8 || head.length()<8+read_be32(head,4) { self.head=head; return }
+      if head.length()<8 { self.head=head; return }
+      let len=read_be32(head,4)
+      if len<0 || len>FRAME_MOST { self.failed="the front sent an invalid frame"; self.head=Bytes::new(0); self.over=true; return }
+      if head.length()<8+len { self.head=head; return }
       self.failed=head.slice(8,8+read_be32(head,4)).to_string()
       self.head=Bytes::new(0)
       self.over=true
       return
     }
+    if n<0 || n>FRAME_MOST { self.failed="the front sent an invalid frame"; self.head=Bytes::new(0); self.over=true; return }
     self.head=Bytes::new(0)
     self.left=n
     d=head.slice(4,head.length())
@@ -371,11 +414,14 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
       if d.error!="" { f.listener=-1L; return true }
       f.listener=id_of(value)
       self.link_issue(LinkAccept,"tcp.accept",[("id",base_codec::json_int64(f.listener))],None)
+      f.opening=true
       self.link_issue(LinkOpen,"unix.open",[("path",base_codec::json_str(f.path))],None)
     }
     LinkOpen => {
-      if d.error!="" { for a in f.asks.keys() { let asked=f.asks[a]; self.deliver(asked.serial,"the mesh front is not reached: "+d.error,base_codec::json_obj([]),None) }; f.asks.clear(); f.held.clear(); return true }
+      f.opening=false
+      if d.error!="" { self.front_lost("the mesh front is not reached: "+d.error); return true }
       f.control=id_of(value)
+      f.wait=250L
       for l in f.held { f.queue.push(l) }
       f.held.clear()
       self.front_flush()
@@ -393,12 +439,7 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
           f.line=all.slice(start,all.length())
           self.link_issue(ControlRead,"tcp.read",[("id",base_codec::json_int64(f.control))],None)
         }
-        _ => {
-          // The front ended: what waited on it fails; the endpoint is bound again on a link made anew.
-          for a in f.asks.keys() { let asked=f.asks[a]; self.deliver(asked.serial,"the mesh front is gone",base_codec::json_obj([]),None) }
-          f.asks.clear()
-          f.control=-1L
-        }
+        _ => self.front_lost("the mesh front is gone")
       }
     }
     LinkAccept => {

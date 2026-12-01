@@ -231,6 +231,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     self.end_exchange(q,Err("peer request timed out"))
   }
   self.forwards_tick(now)
+  self.front_tick(now)
   for token in net.waiting.keys() {
     let q=net.waiting[token]
     if q.deadline>now { continue }
