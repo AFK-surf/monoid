@@ -1,0 +1,411 @@
+// Rig command handlers executed on the serial `DevicesActor` thread (never blocking on network dial).
+import "base_codec"
+import "host_runtime"
+import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
+
+fn handle_reload_rig_grants(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  now_secs : Int64,
+  rig_id : String,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
+    Some(r) => r
+  }
+  let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
+    Err(e) => {
+      rig.held = true
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(rs) => rs
+  }
+  // Re-verify persisted owner-signed grants WITH their persisted personal lock `chain` (`rigs/requests.ts:30`).
+  // On any verification error, keep `rig.held = true` without dropping already-verified valid grants.
+  let mut verify_err = ""
+  for r in rows {
+    if r.rig != rig.rig_id {
+      continue
+    }
+    let s_json = match r.signed {
+      Some(v) => v
+      None => {
+        if verify_err.length() == 0 { verify_err = "stored granted rig_request missing signed grant: " + r.id }
+        continue
+      }
+    }
+    let sg = match rig_signed_proto::SignedRigGrant::from_json_value(s_json) {
+      Ok(s) => s
+      Err(e) => {
+        if verify_err.length() == 0 { verify_err = "stored signed grant decode failed for " + r.id + ": " + e }
+        continue
+      }
+    }
+    let chain_opt : Option[String] = match r.chain {
+      Some(c_json) => Some(base_codec::json_stringify(c_json))
+      None => None
+    }
+    let st = r.station.unwrap_or(sg.body.station)
+    match rig.apply_signed_grant(st, sg, chain_opt, now_secs) {
+      Ok(_) => ()
+      Err(e) => {
+        if verify_err.length() == 0 { verify_err = "stored grant verify failed for " + r.id + ": " + e }
+      }
+    }
+  }
+  if verify_err.length() > 0 {
+    rig.held = true
+    rig.rev = rig.rev + 1L
+    let _ = reply.send(Err(verify_err))
+    return
+  }
+  rig.held = false
+  rig.rev = rig.rev + 1L
+  let _ = reply.send(Ok(()))
+}
+
+fn handle_get_rigs(
+  rigs : Map[String, RigState],
+  now_secs : Int64,
+  workspace : String,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  let list : Array[rig_proto::RigSummary] = []
+  for k in rigs.keys() {
+    match rigs.get(k) {
+      Some(rig) => if rig.workspace == workspace { list.push(build_rig_summary(rig, now_secs)) }
+      None => ()
+    }
+  }
+  let resp = rig_proto::RigsListResponse::{ rigs: list }
+  let _ = reply.send(Ok(resp.to_json()))
+}
+
+fn handle_ask_station_use(
+  store : DevicesStore,
+  seq : Int64,
+  now_secs : Int64,
+  req : rig_use_proto::StationUseRequest,
+  owner : String,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  let rec = rig_use_proto::StationUseRecord::{
+    id: random_id("rigreq_", seq),
+    ws: req.workspace,
+    session: req.session,
+    chat: Some(req.session),
+    station: Some(req.station),
+    rig: req.rig_id,
+    rig_name: Some(req.rig_id),
+    owner: owner,
+    owner_email: None,
+    reason: req.reason,
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "fixed", seconds: req.timeout_secs }),
+    status: rig_use_proto::UseStatus::Pending,
+    at: now_secs,
+    exp: Some(now_secs + req.timeout_secs),
+    until: None,
+    delivered: Some(false),
+    device: req.device_id,
+    why: None,
+    signed: None,
+    chain: None,
+  }
+  match store.create_rig_request(rec) {
+    Ok(_) => { let _ = reply.send(Ok(own_str(rec.to_json()))) }
+    Err(e) => { let _ = reply.send(Err(e)) }
+  }
+}
+
+fn handle_decide_station_use(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  now_ms : Int64,
+  now_secs : Int64,
+  dec : rig_use_proto::StationUseDecision,
+  _owner : String,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  let existing = match store.get_rig_request(dec.request_id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  match existing.status {
+    rig_use_proto::UseStatus::Pending => ()
+    _ => { let _ = reply.send(Err("station_use request is no longer pending")); return }
+  }
+  if existing.ws != dec.workspace {
+    let _ = reply.send(Err("cross-workspace station_use decision denied"))
+    return
+  }
+  let mut chain_val : Option[base_codec::Json] = None
+  if dec.approve {
+    // P0: MUST verify owner's cryptographic signature + personal lock chain before authorizing!
+    let sg_json = match dec.signed_grant {
+      Some(s) => s
+      None => { let _ = reply.send(Err("rig approval requires owner-signed grant")); return }
+    }
+    let sg = match rig_signed_proto::SignedRigGrant::from_json_value(sg_json) {
+      Ok(s) => s
+      Err(e) => { let _ = reply.send(Err("invalid signed grant: " + e)); return }
+    }
+    if sg.body.request != existing.id {
+      let _ = reply.send(Err("signed grant request id mismatch"))
+      return
+    }
+    let rig = match rigs.get(existing.rig) {
+      Some(r) => r
+      None => { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
+    }
+    match dec.chain_json {
+      Some(cj) => {
+        match base_codec::json_parse(cj) {
+          base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
+          base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
+        }
+      }
+      None => ()
+    }
+    let peer_station = existing.station.unwrap_or(sg.body.station)
+    match rig.apply_signed_grant(peer_station, sg, dec.chain_json, now_secs) {
+      Err(e) => { let _ = reply.send(Err(e)); return }
+      Ok(_) => ()
+    }
+  }
+  let updated = rig_use_proto::StationUseRecord::{
+    id: existing.id,
+    ws: existing.ws,
+    session: existing.session,
+    chat: existing.chat,
+    station: existing.station,
+    rig: existing.rig,
+    rig_name: existing.rig_name,
+    owner: existing.owner,
+    owner_email: existing.owner_email,
+    reason: existing.reason,
+    timeout: existing.timeout,
+    status: if dec.approve { rig_use_proto::UseStatus::Granted } else { rig_use_proto::UseStatus::Denied },
+    at: existing.at,
+    exp: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
+    until: if dec.approve { Some(dec.exp.unwrap_or(existing.exp.unwrap_or(now_secs + 3600L))) } else { None },
+    delivered: Some(dec.approve),
+    device: existing.device,
+    why: if dec.approve { None } else { Some("denied") },
+    signed: if dec.approve { dec.signed_grant } else { None },
+    chain: if dec.approve { chain_val } else { None },
+  }
+  let card = match (dec.thread, dec.card_n) {
+    (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.viewer, at: now_ms })
+    _ => None
+  }
+  match store.decide_rig_request_atomic(updated, card) {
+    Ok(_) => { let _ = reply.send(Ok(own_str(updated.to_json()))) }
+    Err(e) => {
+      if dec.approve {
+        match rigs.get(existing.rig) {
+          Some(rig) => { let _ = rig.verified_grants.remove(existing.id) }
+          None => ()
+        }
+      }
+      let _ = reply.send(Err(e))
+    }
+  }
+}
+
+// Re-authorizes affected tunnels against remaining valid grants (`station/src/rig/module.ts:218`):
+// does NOT kill a tunnel if the same session still holds another valid grant (e.g. whole-rig grant).
+fn handle_revoke_station_use(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  now_secs : Int64,
+  request_id : String,
+  workspace : String,
+  _owner : String,
+  reply : Channel[Result[Int, String]],
+) -> Unit {
+  let existing = match store.get_rig_request(request_id) {
+    Ok(Some(r)) => r
+    Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
+    Err(e) => { let _ = reply.send(Err(e)); return }
+  }
+  if existing.ws != workspace {
+    let _ = reply.send(Err("cross-workspace revoke denied"))
+    return
+  }
+  let ended = rig_use_proto::StationUseRecord::{
+    id: existing.id,
+    ws: existing.ws,
+    session: existing.session,
+    chat: existing.chat,
+    station: existing.station,
+    rig: existing.rig,
+    rig_name: existing.rig_name,
+    owner: existing.owner,
+    owner_email: existing.owner_email,
+    reason: existing.reason,
+    timeout: existing.timeout,
+    status: rig_use_proto::UseStatus::Ended,
+    at: existing.at,
+    exp: existing.exp,
+    until: existing.until,
+    delivered: existing.delivered,
+    device: existing.device,
+    why: Some("revoked"),
+    signed: existing.signed,
+    chain: existing.chain,
+  }
+  match store.end_rig_request_atomic(ended) {
+    Err(e) => { let _ = reply.send(Err(e)) }
+    Ok(_) => {
+      match rigs.get(existing.rig) {
+        Some(rig) => rig.revoke_grant_id(request_id, existing.exp.unwrap_or(now_secs + 3600L))
+        None => ()
+      }
+      let cut_ids : Array[Int64] = []
+      let dead_ids : Array[Int64] = []
+      for tid in rig_tunnels.keys() {
+        match rig_tunnels.get(tid) {
+          Some(t) => {
+            if t.alive.load() == 0 {
+              dead_ids.push(tid)
+              continue
+            }
+            if t.workspace != workspace || t.rig_id != existing.rig || t.session != existing.session {
+              continue
+            }
+            let still_allowed = match rigs.get(t.rig_id) {
+              Some(rig) => rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_ok()
+              None => false
+            }
+            if !still_allowed {
+              host_runtime::cancel(t.token)
+              cut_ids.push(tid)
+            }
+          }
+          None => ()
+        }
+      }
+      for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+      for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+      let _ = reply.send(Ok(cut_ids.length()))
+    }
+  }
+}
+
+fn handle_prepare_rig_tunnel(
+  rigs : Map[String, RigState],
+  now_secs : Int64,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  device_id : String,
+  reply : Channel[Result[(String, Int), RigTunnelError]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    Some(r) => r
+    None => {
+      let _ = reply.send(Err(RigTunnelError::{ status: 404, message: "unknown rig" }))
+      return
+    }
+  }
+  let res = rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true)
+  let _ = reply.send(res)
+}
+
+fn handle_attach_rig_tunnel(
+  w : World,
+  s : Scope,
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  seq : Int64,
+  now_secs : Int64,
+  workspace : String,
+  rig_id : String,
+  station : String,
+  session : String,
+  device_id : String,
+  client_fd : Int,
+  target_fd : Int,
+  timeout_ms : Int,
+  reply : Channel[Result[Int64, RigTunnelError]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    Some(r) => r
+    None => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(RigTunnelError::{ status: 404, message: "unknown rig" }))
+      return
+    }
+  }
+  match rig_check_device_access(rig, workspace, station, session, device_id, now_secs, true) {
+    Err(e) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(e))
+      return
+    }
+    Ok(_) => ()
+  }
+  let tun_token = host_runtime::CancelToken::new()
+  let alive = AtomicInt::new(1)
+  let tid = seq
+  rig_tunnels.set(tid, ActiveRigTunnel::{
+    tunnel_id: tid,
+    workspace: workspace,
+    rig_id: rig_id,
+    device_id: device_id,
+    station: station,
+    session: session,
+    token: tun_token,
+    alive: alive,
+  })
+  let _ = reply.send(Ok(tid))
+  spawn(s, fn() -> Unit {
+    let _ = bridge_rig_device_tunnel(w, client_fd, target_fd, tun_token, timeout_ms)
+    alive.store(0)
+  })
+}
+
+fn handle_post_mode(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  req : rig_proto::ModeSwitchRequest,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  for k in rigs.keys() {
+    match rigs.get(k) {
+      Some(rig) => {
+        if rig.workspace == req.workspace {
+          rig.mode = req.mode
+          rig.rev = rig.rev + 1L
+        }
+      }
+      None => ()
+    }
+  }
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == req.workspace {
+          host_runtime::cancel(t.token)
+          cut_ids.push(tid)
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+  let resp = rig_proto::ModeSwitchResponse::{ workspace: req.workspace, mode: req.mode, tunnels_cut: cut_ids.length() }
+  let _ = reply.send(Ok(resp.to_json()))
+}

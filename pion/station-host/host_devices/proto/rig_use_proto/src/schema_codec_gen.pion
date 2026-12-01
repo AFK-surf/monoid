@@ -378,6 +378,10 @@ pub fn StationUseRecord::to_json_value(self : StationUseRecord) -> base_codec::J
     Some(_v) => _fields.push(("signed", _v))
     None => ()
   }
+  match self.chain {
+    Some(_v) => _fields.push(("chain", _v))
+    None => ()
+  }
   base_codec::json_obj(_fields)
 }
 
@@ -553,6 +557,15 @@ fn StationUseRecord::_from_json_at(v : base_codec::Json, path : String) -> Resul
       Err(e) => return Err(e)
     }
   }
+  let f_chain = match base_codec::json_obj_get(_fs, "chain") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match Ok(_raw) {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(StationUseRecord::{
     id: f_id,
     ws: f_ws,
@@ -573,6 +586,7 @@ fn StationUseRecord::_from_json_at(v : base_codec::Json, path : String) -> Resul
     device: f_device,
     why: f_why,
     signed: f_signed,
+    chain: f_chain,
   })
 }
 

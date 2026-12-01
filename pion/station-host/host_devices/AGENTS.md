@@ -16,7 +16,7 @@ Self-contained flat 2-layer Actor/CSP package for ADB / Phone sharing, local pro
 Use the toolchain locked in `pion/station-host/pion.lock` (`eb21eeb966`):
 
 ```sh
-for p in adb_proto grant_proto rig_proto rig_signed_proto rig_use_proto; do
+for p in adb_proto adb_wire_proto grant_proto rig_proto rig_signed_proto rig_use_proto; do
   "$PIONC" run pion/tools/codecgen -- check \
     --pkg "pion/station-host/host_devices/proto/$p" \
     --out "pion/station-host/host_devices/proto/$p/src/schema_codec_gen.pion" \
@@ -26,8 +26,11 @@ done
 cc -std=c11 -O2 -Wall -Wextra -Werror -fsyntax-only pion/station-host/host_devices/native/devices_os.c
 "$PIONC" fmt --check pion/station-host/host_devices
 "$PIONC" fmt --check pion/station-host/host_devices/tests/integration
+"$PIONC" fmt --check pion/station-host/host_devices/tests/rig_interop_check
 "$PIONC" check --json pion/station-host/host_devices
 "$PIONC" check --json pion/station-host/host_devices/tests/integration
+"$PIONC" check --json pion/station-host/host_devices/tests/rig_interop_check
 "$PIONC" test --json pion/station-host/host_devices
+PIONC="$PIONC" node pion/station-host/host_devices/tests/node_rig_interop.mjs
 "$PIONC" run pion/station-host/host_devices/tests/integration
 ```

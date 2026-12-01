@@ -4,7 +4,7 @@ extern "C" fn hd_self_pid() -> Int
 extern "C" fn hd_self_pgid() -> Int
 extern "C" fn hd_local_port(fd : Int) -> Int
 extern "C" fn hd_peer_port(fd : Int) -> Int
-extern "C" fn hd_tcp_conn_pids(server_local_port : Int, client_peer_port : Int, out_pids : Ptr, cap : Int) -> Int
+extern "C" fn hd_tcp_fd_pids(accepted_fd : Int, out_pids : Ptr, cap : Int) -> Int
 extern "C" fn hd_proc_ppid(pid : Int) -> Int
 extern "C" fn hd_proc_pgid(pid : Int) -> Int
 extern "C" fn hd_proc_cwd(pid : Int, out_buf : Ptr, cap : Int) -> Int
@@ -15,15 +15,16 @@ pub fn os_self_pgid() -> Int { hd_self_pgid() }
 pub fn os_local_port(fd : Int) -> Int { hd_local_port(fd) }
 pub fn os_peer_port(fd : Int) -> Int { hd_peer_port(fd) }
 
-// Fail-closed 4-tuple loopback process lookup: matches `(server_local_port, client_peer_port)`
-// in `/proc/net/tcp{,6}` on Linux; returns Err on non-Linux or probe failure.
-pub fn os_tcp_conn_pids(server_local_port : Int, client_peer_port : Int) -> Result[Array[Int], String] {
+// Fail-closed exact-family 4-tuple process lookup via getsockname/getpeername on `accepted_fd`:
+// scans ONLY `/proc/net/tcp` (AF_INET) or `/proc/net/tcp6` (AF_INET6) matching full local & peer address bytes;
+// returns Err on non-Linux or probe failure.
+pub fn os_tcp_fd_pids(accepted_fd : Int) -> Result[Array[Int], String] {
   let cap = 64
   let buf = ptr_alloc((cap * 4).to_int64())
-  let n = hd_tcp_conn_pids(server_local_port, client_peer_port, buf, cap)
+  let n = hd_tcp_fd_pids(accepted_fd, buf, cap)
   if n < 0 {
     sqlite_ffi::free_ptr(buf)
-    return Err("process 4-tuple port probe unavailable on this platform")
+    return Err("process 4-tuple socket probe unavailable on this platform")
   }
   let out : Array[Int] = []
   for i in 0..<n {
@@ -168,6 +169,7 @@ pub fn gate_check(
       }
     }
     if ppid == ctx.self_pid && !in_any_job {
+      let _ = store.touch_phone_grant(grant_id, now_ms)
       return Ok(())
     }
     let mut cur_pid = pid
@@ -176,10 +178,12 @@ pub fn gate_check(
     let mut step = 0
     while cur_pid > 0 && step < 256 {
       if array_contains_int(runners, cur_pid) {
+        let _ = store.touch_phone_grant(grant_id, now_ms)
         return Ok(())
       }
       for j in jobs {
         if j.pgid == cur_pgid && j.session_key == grant.session {
+          let _ = store.touch_phone_grant(grant_id, now_ms)
           return Ok(())
         }
       }
@@ -209,7 +213,10 @@ pub fn gate_check(
   }
   for pid in holders {
     match os_proc_cwd(pid) {
-      Ok(cwd) => if dir_inside(cwd, own) { return Ok(()) }
+      Ok(cwd) => if dir_inside(cwd, own) {
+        let _ = store.touch_phone_grant(grant_id, now_ms)
+        return Ok(())
+      }
       Err(_) => ()
     }
   }
@@ -219,22 +226,21 @@ pub fn gate_check(
 // Fail-closed phone port owner check matching Node `adb/servers.ts owner()` + `adb/link.ts:485`:
 // - Checks ALL live grants of `owner_email` across ALL workspaces (not just `expected_workspace`).
 // - Returns `Ok(None)` ONLY when the owner has ZERO live grants anywhere (legacy switch-only lending).
-// - If ANY live grant exists (even in another workspace!), requires an exact 4-tuple `(local_port, peer_port)`
-//   PID match against a registered grant server in `expected_workspace`; otherwise returns `Err(...)`.
+// - If ANY live grant exists (even in another workspace!), requires an exact address-family + 4-tuple
+//   PID match on `accepted_fd` against a registered grant server in `expected_workspace`; otherwise returns `Err(...)`.
 pub fn phone_port_owner(
   store : DevicesStore,
   owner_email : String,
   expected_workspace : String,
   grant_server_pids : Map[String, Int],
-  server_local_port : Int,
-  client_peer_port : Int,
+  accepted_fd : Int,
   now_ms : Int64,
 ) -> Result[Option[String], String] {
   let all_grants = store.load_live_phone_grants(owner_email, now_ms)?
   if all_grants.length() == 0 {
     return Ok(None)
   }
-  let holders = os_tcp_conn_pids(server_local_port, client_peer_port)?
+  let holders = os_tcp_fd_pids(accepted_fd)?
   for g in all_grants {
     let ws = match store.session_workspace(g.session)? {
       Some(w) => w
@@ -246,6 +252,7 @@ pub fn phone_port_owner(
     match grant_server_pids.get(g.id) {
       Some(spid) => {
         if array_contains_int(holders, spid) {
+          let _ = store.touch_phone_grant(g.id, now_ms)
           return Ok(Some(g.id))
         }
       }

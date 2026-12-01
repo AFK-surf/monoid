@@ -1,4 +1,5 @@
 import "adb_proto"
+import "adb_wire_proto"
 import "host_runtime"
 import "net"
 import "sqlite_ffi"
@@ -6,6 +7,7 @@ import "sqlite_ffi"
 extern "C" fn hd_tcp_write_nosig(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn hd_tcp_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_poll_write_broken(fd : Int) -> Int
+extern "C" fn hd_shutdown_wr(fd : Int) -> Int
 
 pub enum PhoneTransport {
   // Real TCP endpoint representing the phone's adbd tunnel endpoint (host, port).
@@ -311,9 +313,178 @@ pub fn run_phone_share_connection(
 
   sqlite_ffi::free_ptr(read_buf)
   reactor.close(w)
+  // Cancel share_token when status stream exits on its own so the independent listener exits too.
+  host_runtime::cancel(token)
   let _ = hd_shutdown_wr(conn_fd)
   tcp_close(w, conn_fd)
   alive.store(0)
+}
+
+// Reads one `\n`-terminated NDJSON line from `fd` with `CancelToken` and returns `(line, carry_bytes)`.
+pub fn read_ndjson_line_with_carry(
+  w : World,
+  fd : Int,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[(String, Bytes), String] {
+  let _ = tcp_set_nonblock(w, fd, true)
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(e) => return Err("reactor open failed: " + e)
+  }
+  if !reactor.add(w, fd, 1, net::EV_READ) {
+    reactor.close(w)
+    return Err("reactor add failed")
+  }
+  let deadline = clock_now_ms(w) + timeout_ms.to_int64()
+  let acc : Array[Byte] = []
+  let tmp = ptr_alloc(4096L)
+  let mut line_end = -1
+  let mut err_msg = ""
+  while !host_runtime::cancelled(token) {
+    let rem = (deadline - clock_now_ms(w)).to_int()
+    if rem <= 0 {
+      err_msg = "timed out waiting for peer NDJSON line"
+      break
+    }
+    let batch = match reactor.wait(w, rem) {
+      Ok(b) => b
+      Err(e) => {
+        err_msg = "reactor wait failed: " + e
+        break
+      }
+    }
+    let mut stop = false
+    for ready in batch {
+      match ready {
+        host_runtime::Ready::Cancelled => {
+          err_msg = "cancelled"
+          stop = true
+        }
+        host_runtime::Ready::Timeout => {
+          err_msg = "timed out waiting for peer NDJSON line"
+          stop = true
+        }
+        host_runtime::Ready::Source(_, _) => {
+          let n = hd_tcp_read_nb(fd, tmp, 4096)
+          if n == 0 {
+            err_msg = "peer closed stream before line"
+            stop = true
+          } else if n > 0 {
+            let chunk = bytes_from_ptr(tmp, n)
+            for i in 0..<chunk.length() {
+              let b = chunk[i]
+              acc.push(b)
+              if line_end < 0 && b.to_int() == 10 {
+                line_end = acc.length() - 1
+              }
+            }
+            if line_end >= 0 {
+              stop = true
+            } else if acc.length() > 65536 {
+              err_msg = "NDJSON line exceeded 64 KiB"
+              stop = true
+            }
+          } else if n != -2 {
+            err_msg = "read error waiting for NDJSON line"
+            stop = true
+          }
+        }
+      }
+      if stop { break }
+    }
+    if stop { break }
+  }
+  sqlite_ffi::free_ptr(tmp)
+  reactor.close(w)
+  if line_end < 0 {
+    return Err(if err_msg.length() > 0 { err_msg } else { "cancelled" })
+  }
+  let line_bytes = Bytes::new(line_end)
+  for i in 0..<line_end {
+    line_bytes[i] = acc[i]
+  }
+  let carry_len = acc.length() - (line_end + 1)
+  let carry = Bytes::new(carry_len)
+  for j in 0..<carry_len {
+    carry[j] = acc[line_end + 1 + j]
+  }
+  Ok((line_bytes.to_string(), carry))
+}
+
+fn write_bytes_all_nosig(
+  w : World,
+  fd : Int,
+  data : Bytes,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Unit, String] {
+  if data.length() == 0 { return Ok(()) }
+  write_all_nosig(w, fd, data.to_string(), token, timeout_ms)
+}
+
+// Performs the Node `station/src/adb/link.ts:582` phone tunnel handshake:
+// sends `{"tunnel":"connect"}\n`, reads 1 NDJSON answer line, rejects on `error`, forwards any carry bytes,
+// and bridges client <-> phone via `host_runtime::io_copy_duplex`.
+fn run_phone_tunnel_handshake_and_bridge(
+  w : World,
+  client_fd : Int,
+  thost : String,
+  transport_port : Int,
+  child_tok : host_runtime::CancelToken,
+) -> Unit {
+  let phone_fd = tcp_connect(w, thost, transport_port)
+  if phone_fd < 0 {
+    tcp_close(w, client_fd)
+    return
+  }
+  let open_line = adb_wire_proto::AdbTunnelOpen::{ tunnel: "connect" }.to_json() + "\n"
+  if write_all_nosig(w, phone_fd, open_line, child_tok, 10000).is_err() {
+    tcp_close(w, client_fd)
+    tcp_close(w, phone_fd)
+    return
+  }
+  let (ans_line, carry) = match read_ndjson_line_with_carry(w, phone_fd, child_tok, 10000) {
+    Ok(pair) => pair
+    Err(_) => {
+      tcp_close(w, client_fd)
+      tcp_close(w, phone_fd)
+      return
+    }
+  }
+  let ans = match adb_wire_proto::AdbTunnelAnswer::from_json(ans_line) {
+    Ok(a) => a
+    Err(_) => {
+      tcp_close(w, client_fd)
+      tcp_close(w, phone_fd)
+      return
+    }
+  }
+  match ans.error {
+    Some(_) => {
+      tcp_close(w, client_fd)
+      tcp_close(w, phone_fd)
+      return
+    }
+    None => ()
+  }
+  if carry.length() > 0 {
+    if write_bytes_all_nosig(w, client_fd, carry, child_tok, 5000).is_err() {
+      tcp_close(w, client_fd)
+      tcp_close(w, phone_fd)
+      return
+    }
+  }
+  let _ = host_runtime::io_copy_duplex(
+    w,
+    child_tok,
+    host_runtime::Stream::new(client_fd),
+    host_runtime::Stream::new(phone_fd),
+    60000,
+  )
+  tcp_close(w, client_fd)
+  tcp_close(w, phone_fd)
 }
 
 // Production listener for a shared phone's local loopback port (`station/src/adb/link.ts:480`):
@@ -345,7 +516,6 @@ pub fn run_phone_listener_loop(
     }
   }
   let _ = reactor.add(w, listen_fd, 1, net::EV_READ)
-  let local_port = tcp_local_port(w, listen_fd)
   let local_children : Array[host_runtime::CancelToken] = []
   scope(w, fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(share_token) {
@@ -362,7 +532,6 @@ pub fn run_phone_listener_loop(
             while !host_runtime::cancelled(share_token) {
               let client_fd = tcp_accept(w, listen_fd)
               if client_fd < 0 { break }
-              let peer_port = os_peer_port(client_fd)
               let now_ms = clock_now_ms(w)
               let snap_pids : Map[String, Int] = Map::new()
               let locked = grant_server_pids.lock()
@@ -385,8 +554,7 @@ pub fn run_phone_listener_loop(
                 owner_email,
                 expected_workspace,
                 snap_pids,
-                local_port,
-                peer_port,
+                client_fd,
                 now_ms,
               )
               store.close()
@@ -409,20 +577,7 @@ pub fn run_phone_listener_loop(
               tunnel_tokens.unlock()
               let thost = transport_host.slice(0, transport_host.length())
               spawn(s, fn() -> Unit {
-                let phone_fd = tcp_connect(w, thost, transport_port)
-                if phone_fd < 0 {
-                  tcp_close(w, client_fd)
-                  return
-                }
-                let _ = host_runtime::io_copy_duplex(
-                  w,
-                  child_tok,
-                  host_runtime::Stream::new(client_fd),
-                  host_runtime::Stream::new(phone_fd),
-                  60000,
-                )
-                tcp_close(w, client_fd)
-                tcp_close(w, phone_fd)
+                run_phone_tunnel_handshake_and_bridge(w, client_fd, thost, transport_port, child_tok)
               })
             }
           }
@@ -493,7 +648,6 @@ pub fn run_grant_door_loop(
     }
   }
   let _ = reactor.add(w, listen_fd, 1, net::EV_READ)
-  let local_port = tcp_local_port(w, listen_fd)
   let child_tokens : Array[host_runtime::CancelToken] = []
   scope(w, fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(grant_token) {
@@ -510,7 +664,6 @@ pub fn run_grant_door_loop(
             while !host_runtime::cancelled(grant_token) {
               let client_fd = tcp_accept(w, listen_fd)
               if client_fd < 0 { break }
-              let peer_port = os_peer_port(client_fd)
               let now_ms = clock_now_ms(w)
               let admit_res = admit_door_connection(
                 db_path,
@@ -519,8 +672,7 @@ pub fn run_grant_door_loop(
                 expected_workspace,
                 self_pid,
                 runners,
-                local_port,
-                peer_port,
+                client_fd,
                 now_ms,
               )
               match admit_res {
@@ -574,14 +726,10 @@ fn admit_door_connection(
   expected_workspace : String,
   self_pid : Int,
   runners : Array[Int],
-  server_local_port : Int,
-  peer_port : Int,
+  accepted_fd : Int,
   now_ms : Int64,
 ) -> Result[Unit, String] {
-  if peer_port <= 0 {
-    return Err("could not determine peer port")
-  }
-  let holders = os_tcp_conn_pids(server_local_port, peer_port)?
+  let holders = os_tcp_fd_pids(accepted_fd)?
   let store = DevicesStore::open(db_path, home_workspace)?
   let ctx = GateContext::new(self_pid)
   let grant_opt = match store.get_phone_request(grant_id) {

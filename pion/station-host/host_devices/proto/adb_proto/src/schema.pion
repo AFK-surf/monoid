@@ -49,15 +49,3 @@ pub struct AdbListedPhone {
   pub adb : String
   pub message : String
 }
-
-// @json(rename_all = "camelCase")
-pub struct PhoneFetchMeta {
-  pub key : String
-  pub name : String
-  pub size : Int64
-}
-
-// @json(rename_all = "camelCase")
-pub struct PhoneFetchEnvelope {
-  pub fetch : PhoneFetchMeta
-}

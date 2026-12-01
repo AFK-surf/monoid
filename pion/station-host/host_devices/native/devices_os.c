@@ -120,6 +120,79 @@ int hd_read_fd(int fd, void *buf, int cap) {
   return (int)n;
 }
 
+int hd_pread_fd(int fd, void *buf, int cap, int64_t offset) {
+  if (cap <= 0 || offset < 0) return 0;
+  ssize_t n;
+  do {
+    n = pread(fd, buf, (size_t)cap, (off_t)offset);
+  } while (n < 0 && errno == EINTR);
+  if (n < 0) return -1;
+  return (int)n;
+}
+
+int hd_mkdir_p(const char *dir) {
+  if (!dir || dir[0] == '\0') return -1;
+  char tmp[PATH_MAX];
+  size_t len = strlen(dir);
+  if (len >= sizeof(tmp)) return -1;
+  memcpy(tmp, dir, len + 1);
+  for (size_t i = 1; i < len; i++) {
+    if (tmp[i] == '/') {
+      tmp[i] = '\0';
+      if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+      tmp[i] = '/';
+    }
+  }
+  if (mkdir(tmp, 0755) != 0 && errno != EEXIST) return -1;
+  return 0;
+}
+
+int hd_copy_file_atomic(const char *src_path, const char *dst_path) {
+  if (!src_path || !dst_path) return -1;
+  char part_path[PATH_MAX];
+  if (snprintf(part_path, sizeof(part_path), "%s.part", dst_path) >= (int)sizeof(part_path)) return -1;
+  int in_fd = open(src_path, O_RDONLY | O_CLOEXEC);
+  if (in_fd < 0) return -1;
+  int out_fd = open(part_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (out_fd < 0) {
+    close(in_fd);
+    return -1;
+  }
+  unsigned char buf[16384];
+  int ok = 1;
+  for (;;) {
+    ssize_t n = read(in_fd, buf, sizeof(buf));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      ok = 0;
+      break;
+    }
+    if (n == 0) break;
+    ssize_t off = 0;
+    while (off < n) {
+      ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+      if (w < 0) {
+        if (errno == EINTR) continue;
+        ok = 0;
+        break;
+      }
+      off += w;
+    }
+    if (!ok) break;
+  }
+  close(in_fd);
+  if (close(out_fd) != 0) ok = 0;
+  if (!ok) {
+    unlink(part_path);
+    return -1;
+  }
+  if (rename(part_path, dst_path) != 0) {
+    unlink(part_path);
+    return -1;
+  }
+  return 0;
+}
+
 int hd_close_fd(int fd) {
   if (fd < 0) return 0;
   return close(fd);
@@ -217,29 +290,17 @@ int hd_proc_cwd(int pid, char *out_buf, int cap) {
   return hd_realpath(linkbuf, out_buf, cap);
 }
 
-static int is_loopback_hex(const char *addr_hex, int is_v6) {
-  if (!is_v6) {
-    // 127.0.0.1 in little-endian /proc/net/tcp is "0100007F" (big-endian: "7F000001")
-    return strcasecmp(addr_hex, "0100007F") == 0 || strcasecmp(addr_hex, "7F000001") == 0;
-  }
-  // ::1 or ::ffff:127.0.0.1
-  return strcasecmp(addr_hex, "00000000000000000000000001000000") == 0 ||
-         strcasecmp(addr_hex, "00000000000000000000000000000001") == 0 ||
-         strcasecmp(addr_hex, "0000000000000000FFFF00000100007F") == 0;
-}
-
-// Matches exact loopback 4-tuple for the client end of an accepted connection:
-// client_local == loopback:client_peer_port AND client_remote == loopback:server_local_port.
-static int collect_inodes_for_conn(
+// Matches exact 4-tuple for the client end of an accepted connection in /proc/net/tcp or /proc/net/tcp6:
+// client_local == want_client_local AND client_remote == want_client_rem.
+static int collect_inodes_exact(
     const char *proc_net_path,
-    int is_v6,
-    int server_local_port,
-    int client_peer_port,
+    const char *want_client_local,
+    const char *want_client_rem,
     uint64_t *inodes,
     int count,
     int cap) {
   FILE *f = fopen(proc_net_path, "r");
-  if (!f) return count;
+  if (!f) return -1;
   char line[512];
   if (!fgets(line, sizeof(line), f)) {
     fclose(f);
@@ -253,20 +314,8 @@ static int collect_inodes_for_conn(
     unsigned long long inode = 0;
     int matched = sscanf(line, " %u: %127s %127s %x %*s %*s %*s %*u %*u %llu", &slot, local_addr, rem_addr, &st, &inode);
     if (matched < 5 || inode == 0) continue;
-    char *lcolon = strrchr(local_addr, ':');
-    char *rcolon = strrchr(rem_addr, ':');
-    if (!lcolon || !rcolon) continue;
-    *lcolon = '\0';
-    *rcolon = '\0';
-    unsigned int lport = 0;
-    unsigned int rport = 0;
-    if (sscanf(lcolon + 1, "%x", &lport) != 1) continue;
-    if (sscanf(rcolon + 1, "%x", &rport) != 1) continue;
-    if ((int)lport != client_peer_port) continue;
-    if (server_local_port > 0) {
-      if ((int)rport != server_local_port) continue;
-      if (!is_loopback_hex(local_addr, is_v6) || !is_loopback_hex(rem_addr, is_v6)) continue;
-    }
+    if (strcasecmp(local_addr, want_client_local) != 0) continue;
+    if (strcasecmp(rem_addr, want_client_rem) != 0) continue;
     int dup = 0;
     for (int i = 0; i < count; i++) {
       if (inodes[i] == (uint64_t)inode) {
@@ -287,17 +336,8 @@ static int has_inode(const uint64_t *inodes, int n, uint64_t target) {
   return 0;
 }
 
-// Returns number of PIDs holding the client socket of loopback 4-tuple (server_local_port, client_peer_port),
-// or -1 on OS probe failure.
-int hd_tcp_conn_pids(int server_local_port, int client_peer_port, int *out_pids, int cap) {
-  if (client_peer_port <= 0 || client_peer_port > 65535 || !out_pids || cap <= 0) return -1;
-  if (server_local_port < 0 || server_local_port > 65535) return -1;
-  uint64_t inodes[32];
-  int ninodes = 0;
-  ninodes = collect_inodes_for_conn("/proc/net/tcp", 0, server_local_port, client_peer_port, inodes, ninodes, 32);
-  ninodes = collect_inodes_for_conn("/proc/net/tcp6", 1, server_local_port, client_peer_port, inodes, ninodes, 32);
-  if (ninodes == 0) return 0;
-
+static int pids_for_inodes(const uint64_t *inodes, int ninodes, int *out_pids, int cap) {
+  if (ninodes <= 0) return 0;
   DIR *proc = opendir("/proc");
   if (!proc) return -1;
   int found = 0;
@@ -335,14 +375,68 @@ int hd_tcp_conn_pids(int server_local_port, int client_peer_port, int *out_pids,
   return found;
 }
 
+// Inspects the accepted socket's exact address family and full local/peer addresses via
+// getsockname/getpeername, scans ONLY the matching /proc/net/tcp or /proc/net/tcp6 table,
+// and returns PIDs holding the peer socket inode, or -1 on OS probe failure.
+int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
+  if (accepted_fd < 0 || !out_pids || cap <= 0) return -1;
+  struct sockaddr_storage local_sa;
+  struct sockaddr_storage peer_sa;
+  socklen_t local_len = sizeof(local_sa);
+  socklen_t peer_len = sizeof(peer_sa);
+  if (getsockname(accepted_fd, (struct sockaddr *)&local_sa, &local_len) != 0) return -1;
+  if (getpeername(accepted_fd, (struct sockaddr *)&peer_sa, &peer_len) != 0) return -1;
+  if (local_sa.ss_family != peer_sa.ss_family) return -1;
+
+  char want_client_local[64];
+  char want_client_rem[64];
+  const char *table_path = NULL;
+
+  if (local_sa.ss_family == AF_INET) {
+    const struct sockaddr_in *l4 = (const struct sockaddr_in *)&local_sa;
+    const struct sockaddr_in *p4 = (const struct sockaddr_in *)&peer_sa;
+    uint32_t laddr = l4->sin_addr.s_addr;
+    uint32_t paddr = p4->sin_addr.s_addr;
+    snprintf(want_client_local, sizeof(want_client_local), "%08X:%04X", paddr, (unsigned int)ntohs(p4->sin_port));
+    snprintf(want_client_rem, sizeof(want_client_rem), "%08X:%04X", laddr, (unsigned int)ntohs(l4->sin_port));
+    table_path = "/proc/net/tcp";
+  } else if (local_sa.ss_family == AF_INET6) {
+    const struct sockaddr_in6 *l6 = (const struct sockaddr_in6 *)&local_sa;
+    const struct sockaddr_in6 *p6 = (const struct sockaddr_in6 *)&peer_sa;
+    uint32_t lw[4];
+    uint32_t pw[4];
+    memcpy(lw, l6->sin6_addr.s6_addr, 16);
+    memcpy(pw, p6->sin6_addr.s6_addr, 16);
+    snprintf(
+        want_client_local,
+        sizeof(want_client_local),
+        "%08X%08X%08X%08X:%04X",
+        pw[0], pw[1], pw[2], pw[3],
+        (unsigned int)ntohs(p6->sin6_port));
+    snprintf(
+        want_client_rem,
+        sizeof(want_client_rem),
+        "%08X%08X%08X%08X:%04X",
+        lw[0], lw[1], lw[2], lw[3],
+        (unsigned int)ntohs(l6->sin6_port));
+    table_path = "/proc/net/tcp6";
+  } else {
+    return -1;
+  }
+
+  uint64_t inodes[32];
+  int ninodes = collect_inodes_exact(table_path, want_client_local, want_client_rem, inodes, 0, 32);
+  if (ninodes < 0) return -1;
+  return pids_for_inodes(inodes, ninodes, out_pids, cap);
+}
+
 #else
 
 int hd_proc_ppid(int pid) { (void)pid; return -1; }
 int hd_proc_pgid(int pid) { (void)pid; return -1; }
 int hd_proc_cwd(int pid, char *out_buf, int cap) { (void)pid; (void)out_buf; (void)cap; return -1; }
-int hd_tcp_conn_pids(int server_local_port, int client_peer_port, int *out_pids, int cap) {
-  (void)server_local_port;
-  (void)client_peer_port;
+int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
+  (void)accepted_fd;
   (void)out_pids;
   (void)cap;
   return -1;

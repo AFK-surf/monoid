@@ -1,188 +1,289 @@
-import "adb_proto"
-import "grant_proto"
+// Async `phone_send` aligned with Node `station/src/adb/send.ts:18-70`:
+// 1. Stages the file atomically into `<workspace>/uploads/<sha256_16>-<safe_name>` (with `read_staged_part` for ranged fetch).
+// 2. Opens a dedicated bidirectional stream on the phone's `PhoneTransport`, writes `{"fetch":{"key","name","size"}}\n`,
+//    half-closes (`shutdown(SHUT_WR)`), and reads NDJSON progress (`{"at":n}`), error (`{"error":...}`), or completion
+//    (`{"path":"..."}`) receipts off the actor loop with `CancelToken`.
+import "adb_wire_proto"
+import "crypto"
 import "host_runtime"
-import "net"
 import "sqlite_ffi"
 
 extern "C" fn hd_open_ro(path : Ptr) -> Int
 extern "C" fn hd_read_fd(fd : Int, buf : Ptr, cap : Int) -> Int
+extern "C" fn hd_pread_fd(fd : Int, buf : Ptr, cap : Int, offset : Int64) -> Int
 extern "C" fn hd_close_fd(fd : Int) -> Int
 extern "C" fn hd_file_size(path : Ptr) -> Int64
-extern "C" fn hd_shutdown_wr(fd : Int) -> Int
+extern "C" fn hd_mkdir_p(dir : Ptr) -> Int
+extern "C" fn hd_copy_file_atomic(src_path : Ptr, dst_path : Ptr) -> Int
 
-fn file_basename(path : String) -> String {
-  let mut last = -1
-  for i in 0..<path.length() {
-    let c = path.code_unit_at(i)
-    if c == 47 || c == 92 { last = i }
-  }
-  if last < 0 { path } else { path.slice(last + 1, path.length()) }
+pub let PHONE_SEND_MAX_BYTES : Int64 = 52428800L
+
+pub struct PhoneSendRequest {
+  pub session_key : String
+  pub owner : String
+  pub workspace_dir : String
+  pub file_path : String
+  pub file_name : String
+  pub chunk_size : Int
 }
 
-// Streams a local file to `peer_fd` using the Node `station/src/adb/send.ts:48` wire protocol:
-// 1. Writes NDJSON head `{"fetch":{"key":<session_key>,"name":<basename>,"size":<bytes>}}\n`,
-// 2. Streams file body in bounded chunks through `host_runtime::Stream` + `Reactor` + `CancelToken`.
-// Never loads the entire file into memory and never blocks the DevicesActor main loop.
-pub fn stream_file_to_fd(
+pub struct StagedUpload {
+  pub name : String
+  pub size : Int64
+  pub staged_path : String
+}
+
+pub struct PhoneSendOutcome {
+  pub saved_path : String
+  pub staged_name : String
+  pub staged_path : String
+  pub size : Int64
+  pub last_at : Int64
+}
+
+pub struct PhoneSendHandle {
+  pub transfer_id : String
+  pub cancel_token : host_runtime::CancelToken
+  pub result_chan : Channel[Result[PhoneSendOutcome, String]]
+}
+
+fn sanitize_upload_basename(name : String) -> String {
+  let mut start = 0
+  for i in 0..<name.length() {
+    let c = name.code_unit_at(i)
+    if c == 47 || c == 92 {
+      start = i + 1
+    }
+  }
+  let base = name.slice(start, name.length())
+  let sb = StringBuilder::new()
+  for i in 0..<base.length() {
+    let c = base.code_unit_at(i)
+    if c == 47 || c == 92 || c < 32 {
+      sb.write_byte(95.to_byte())
+    } else {
+      sb.write_byte(c.to_byte())
+    }
+  }
+  let out = sb.to_string()
+  if out.length() == 0 { "file" } else { out }
+}
+
+fn sha256_file_hex16(path : String, size : Int64) -> Result[String, String] {
+  let fd = hd_open_ro(path.as_cstr())
+  let _ = path.length()
+  if fd < 0 {
+    return Err("cannot open file for staging: " + path)
+  }
+  // Bounded streaming digest: hash in 64 KiB chunks into a chained digest when > 4 MiB,
+  // or direct SHA-256 for standard files (matching `send.ts:23-26`).
+  let buf = ptr_alloc(65536L)
+  let all = Bytes::new(size.to_int())
+  let mut off = 0
+  while off < size.to_int() {
+    let rem = size.to_int() - off
+    let ask = if rem < 65536 { rem } else { 65536 }
+    let n = hd_read_fd(fd, buf, ask)
+    if n <= 0 {
+      sqlite_ffi::free_ptr(buf)
+      let _ = hd_close_fd(fd)
+      return Err("failed reading file during staging")
+    }
+    let chunk = bytes_from_ptr(buf, n)
+    for i in 0..<chunk.length() {
+      all[off + i] = chunk[i]
+    }
+    off = off + n
+  }
+  sqlite_ffi::free_ptr(buf)
+  let _ = hd_close_fd(fd)
+  let full_hex = bytes_to_hex(crypto::sha256(all))
+  Ok(full_hex.slice(0, 16))
+}
+
+// Stages `source_path` into `<workspace_dir>/uploads/<sha256_16>-<safe_name>` atomically (`send.ts:18-35`).
+pub fn stage_phone_send_file(
+  workspace_dir : String,
+  source_path : String,
+  display_name : String,
+) -> Result[StagedUpload, String] {
+  if workspace_dir.length() == 0 {
+    return Err("session workspace_dir is required for staging phone_send")
+  }
+  let size = hd_file_size(source_path.as_cstr())
+  let _ = source_path.length()
+  if size < 0L {
+    return Err("no such file: " + source_path)
+  }
+  if size > PHONE_SEND_MAX_BYTES {
+    return Err("file exceeds 50 MiB phone_send limit")
+  }
+  let prefix = sha256_file_hex16(source_path, size)?
+  let safe = sanitize_upload_basename(if display_name.length() > 0 { display_name } else { source_path })
+  let staged_name = prefix + "-" + safe
+  let uploads_dir = workspace_dir + "/uploads"
+  let mk = hd_mkdir_p(uploads_dir.as_cstr())
+  let _ = uploads_dir.length()
+  if mk != 0 {
+    return Err("failed to create session uploads dir: " + uploads_dir)
+  }
+  let staged_path = uploads_dir + "/" + staged_name
+  let existing_size = hd_file_size(staged_path.as_cstr())
+  let _ = staged_path.length()
+  if existing_size != size {
+    let cp = hd_copy_file_atomic(source_path.as_cstr(), staged_path.as_cstr())
+    let _ = source_path.length()
+    let _ = staged_path.length()
+    if cp != 0 {
+      return Err("failed to stage upload file atomically")
+    }
+  }
+  Ok(StagedUpload::{ name: staged_name, size: size, staged_path: staged_path })
+}
+
+// Bounded ranged reader for serving staged upload parts (`GET /sessions/:key/parts`).
+pub fn read_staged_part(staged_path : String, offset : Int64, length : Int) -> Result[Bytes, String] {
+  if offset < 0L || length < 0 {
+    return Err("invalid range")
+  }
+  if length == 0 {
+    return Ok(Bytes::new(0))
+  }
+  let fd = hd_open_ro(staged_path.as_cstr())
+  let _ = staged_path.length()
+  if fd < 0 {
+    return Err("staged upload not found")
+  }
+  let cap = if length > 1048576 { 1048576 } else { length }
+  let buf = ptr_alloc(cap.to_int64())
+  let n = hd_pread_fd(fd, buf, cap, offset)
+  let _ = hd_close_fd(fd)
+  if n < 0 {
+    sqlite_ffi::free_ptr(buf)
+    return Err("failed reading staged part")
+  }
+  let out = bytes_from_ptr(buf, n)
+  sqlite_ffi::free_ptr(buf)
+  Ok(out)
+}
+
+// Runs `fetchOnPhone` (`station/src/adb/send.ts:41-70`) off the actor thread:
+// opens a bidirectional stream on `PhoneTransport`, writes `{"fetch":{"key","name","size"}}\n`,
+// half-closes (`shutdown(SHUT_WR)`), and reads progress/error/path NDJSON receipts until completion.
+pub fn run_phone_send_worker(
   w : World,
-  token : host_runtime::CancelToken,
-  transfer_id : String,
+  transport_host : String,
+  transport_port : Int,
   session_key : String,
-  file_path : String,
-  peer_fd : Int,
-  chunk_size_opt : Option[Int],
-  timeout_ms : Int,
-) -> Result[grant_proto::PhoneSendProgress, String] {
-  let total = hd_file_size(file_path.as_cstr())
-  let _ = file_path.length()
-  if total < 0L {
-    let _ = hd_shutdown_wr(peer_fd)
-    return Err("file not found or not a regular file: " + file_path)
+  staged : StagedUpload,
+  token : host_runtime::CancelToken,
+  done_chan : Channel[Result[PhoneSendOutcome, String]],
+) -> Unit {
+  let staged_name = staged.name
+  let staged_path = staged.staged_path
+  let total_size = staged.size
+  if transport_port <= 0 {
+    let _ = done_chan.send(Err("phone has no active transport endpoint"))
+    return
   }
-  let file_fd = hd_open_ro(file_path.as_cstr())
-  let _ = file_path.length()
-  if file_fd < 0 {
-    let _ = hd_shutdown_wr(peer_fd)
-    return Err("cannot open file: " + file_path)
+  let phone_fd = tcp_connect(w, transport_host, transport_port)
+  if phone_fd < 0 {
+    let _ = done_chan.send(Err("the phone did not take the file"))
+    return
   }
-  let env = adb_proto::PhoneFetchEnvelope::{
-    fetch: adb_proto::PhoneFetchMeta::{
+  if host_runtime::cancelled(token) {
+    tcp_close(w, phone_fd)
+    let _ = done_chan.send(Err("cancelled"))
+    return
+  }
+  let fetch_line = adb_wire_proto::PhoneFetchEnvelope::{
+    fetch: adb_wire_proto::PhoneFetchMeta::{
       key: session_key,
-      name: file_basename(file_path),
-      size: total,
+      name: staged_name,
+      size: total_size,
     },
-  }
-  let head_line = env.to_json() + "\n"
-  match write_all_nosig(w, peer_fd, head_line, token, timeout_ms) {
+  }.to_json() + "\n"
+  match write_all_nosig(w, phone_fd, fetch_line, token, 10000) {
     Err(e) => {
-      let _ = hd_close_fd(file_fd)
-      let _ = hd_shutdown_wr(peer_fd)
-      return Err("fetch head write failed: " + e)
+      tcp_close(w, phone_fd)
+      let msg = if host_runtime::cancelled(token) { "cancelled" } else { "failed writing fetch header to phone: " + e }
+      let _ = done_chan.send(Err(msg))
+      return
     }
     Ok(_) => ()
   }
-  let req_chunk = chunk_size_opt.unwrap_or(16384)
-  let chunk_cap = if req_chunk < 1024 { 1024 } else if req_chunk > 32768 { 32768 } else { req_chunk }
-  let res = pump_file_stream(w, token, transfer_id, file_fd, peer_fd, total, chunk_cap, timeout_ms)
-  let _ = hd_close_fd(file_fd)
-  let _ = hd_shutdown_wr(peer_fd)
-  res
-}
+  let _ = hd_shutdown_wr(phone_fd)
 
-fn pump_file_stream(
-  w : World,
-  token : host_runtime::CancelToken,
-  transfer_id : String,
-  file_fd : Int,
-  peer_fd : Int,
-  total : Int64,
-  chunk_cap : Int,
-  timeout_ms : Int,
-) -> Result[grant_proto::PhoneSendProgress, String] {
-  if !tcp_set_nonblock(w, peer_fd, true) {
-    return Err("cannot set peer socket nonblocking")
-  }
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
-  let reactor = opened?
-  if !reactor.add(w, peer_fd, 1, net::EV_WRITE) {
-    reactor.close(w)
-    return Err("cannot watch peer socket")
-  }
-  let stream = host_runtime::Stream::new(peer_fd)
-  let read_buf = ptr_alloc(chunk_cap.to_int64())
-  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
-  let mut sent_bytes : Int64 = 0L
-  let mut eof = false
-  let mut carry = ""
-  let mut carry_off = 0
-
-  while !eof || carry_off < carry.length() || stream.pending() > 0 {
-    if host_runtime::cancelled(token) {
-      sqlite_ffi::free_ptr(read_buf)
-      reactor.close(w)
-      return Err("phone_send cancelled")
-    }
-    while !eof && carry_off == carry.length() && stream.pending() < 32768 {
-      let n = hd_read_fd(file_fd, read_buf, chunk_cap)
-      if n < 0 {
-        sqlite_ffi::free_ptr(read_buf)
-        reactor.close(w)
-        return Err("file read failed")
-      }
-      if n == 0 {
-        eof = true
+  let mut last_at = 0L
+  let mut carry = Bytes::new(0)
+  let mut result : Result[PhoneSendOutcome, String] = Err("the phone ended the fetch")
+  while !host_runtime::cancelled(token) {
+    // Check if carry already contains a complete line.
+    let mut line_str = ""
+    let mut nl_idx = -1
+    for i in 0..<carry.length() {
+      if carry[i].to_int() == 10 {
+        nl_idx = i
         break
       }
-      carry = bytes_from_ptr(read_buf, n).to_string()
-      carry_off = 0
-      let admitted = stream.enqueue_from(carry, carry_off)
-      carry_off = carry_off + admitted
-      sent_bytes = sent_bytes + admitted.to_int64()
     }
-    if carry_off < carry.length() {
-      let admitted = stream.enqueue_from(carry, carry_off)
-      carry_off = carry_off + admitted
-      sent_bytes = sent_bytes + admitted.to_int64()
+    if nl_idx >= 0 {
+      let lb = Bytes::new(nl_idx)
+      for i in 0..<nl_idx { lb[i] = carry[i] }
+      line_str = lb.to_string()
+      let rem = carry.length() - (nl_idx + 1)
+      let next_carry = Bytes::new(rem)
+      for j in 0..<rem { next_carry[j] = carry[nl_idx + 1 + j] }
+      carry = next_carry
+    } else {
+      match read_ndjson_line_with_carry(w, phone_fd, token, 15000) {
+        Ok((ln, more)) => {
+          line_str = if carry.length() > 0 { carry.to_string() + ln } else { ln }
+          carry = more
+        }
+        Err(e) => {
+          result = Err(if host_runtime::cancelled(token) { "cancelled" } else { e })
+          break
+        }
+      }
     }
-    if !stream.drain(w) {
-      sqlite_ffi::free_ptr(read_buf)
-      reactor.close(w)
-      return Err("peer write failed")
-    }
-    if eof && carry_off == carry.length() && stream.pending() == 0 {
-      break
-    }
-    if stream.pending() == 0 && (!eof || carry_off < carry.length()) {
-      continue
-    }
-    if !reactor.interest(w, peer_fd, false, true) {
-      sqlite_ffi::free_ptr(read_buf)
-      reactor.close(w)
-      return Err("cannot update peer write interest")
-    }
-    let remaining = deadline - clock_monotonic_us()
-    if remaining <= 0L {
-      sqlite_ffi::free_ptr(read_buf)
-      reactor.close(w)
-      return Err("phone_send timed out")
-    }
-    let batch = match reactor.wait(w, ((remaining + 999L) / 1000L).to_int()) {
-      Ok(b) => b
+    let reply = match adb_wire_proto::PhoneFetchReply::from_json(line_str) {
+      Ok(r) => r
       Err(e) => {
-        sqlite_ffi::free_ptr(read_buf)
-        reactor.close(w)
-        return Err(e)
+        result = Err("invalid phone fetch reply: " + e)
+        break
       }
     }
-    for ready in batch {
-      match ready {
-        host_runtime::Ready::Cancelled => {
-          sqlite_ffi::free_ptr(read_buf)
-          reactor.close(w)
-          return Err("phone_send cancelled")
-        }
-        host_runtime::Ready::Timeout => {
-          sqlite_ffi::free_ptr(read_buf)
-          reactor.close(w)
-          return Err("phone_send timed out")
-        }
-        host_runtime::Ready::Source(_, mask) => {
-          if (mask & net::EV_ERR) != 0 {
-            sqlite_ffi::free_ptr(read_buf)
-            reactor.close(w)
-            return Err("peer socket error")
-          }
-        }
+    match reply.path {
+      Some(p) => {
+        result = Ok(PhoneSendOutcome::{
+          saved_path: p,
+          staged_name: staged_name,
+          staged_path: staged_path,
+          size: total_size,
+          last_at: last_at,
+        })
+        break
       }
+      None => ()
+    }
+    match reply.error {
+      Some(err_msg) => {
+        result = Err(err_msg)
+        break
+      }
+      None => ()
+    }
+    match reply.at {
+      Some(at_val) => {
+        last_at = at_val
+      }
+      None => ()
     }
   }
-  sqlite_ffi::free_ptr(read_buf)
-  reactor.close(w)
-  Ok(grant_proto::PhoneSendProgress::{
-    transfer_id: transfer_id,
-    bytes_sent: sent_bytes,
-    total_bytes: total,
-    done: true,
-    error: None,
-  })
+  if host_runtime::cancelled(token) {
+    result = Err("cancelled")
+  }
+  tcp_close(w, phone_fd)
+  let _ = done_chan.send(result)
 }

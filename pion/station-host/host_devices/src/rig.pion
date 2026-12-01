@@ -2,6 +2,21 @@ import "rig_proto"
 import "rig_signed_proto"
 import "host_runtime"
 
+pub struct VerifiedRigGrant {
+  pub signed : rig_signed_proto::SignedRigGrant
+  pub mut last_used_at_secs : Int64
+}
+
+pub fn rig_grant_until_secs(v : VerifiedRigGrant) -> Int64 {
+  let b = v.signed.body
+  if b.timeout.kind == "idle" {
+    let idle_end = v.last_used_at_secs + b.timeout.seconds
+    if idle_end < b.exp { idle_end } else { b.exp }
+  } else {
+    b.exp
+  }
+}
+
 pub struct RigState {
   pub rig_id : String
   pub workspace : String
@@ -12,10 +27,10 @@ pub struct RigState {
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
   pub devices : Map[String, rig_proto::RigDeviceSpec]
-  // Verified active owner signing keys from the pinned personal lock chain (`rig.person`).
-  pub mut owner_keys : Array[String]
-  // Authoritative cryptographically-verified signed grants (`request_id -> rig_signed_proto::SignedRigGrant`).
-  pub verified_grants : Map[String, rig_signed_proto::SignedRigGrant]
+  // Monotonically-verified personal lock chain (`rig.person`), never rolled back to an older head.
+  pub mut owner_chain : Option[VerifiedPersonChain]
+  // Authoritative cryptographically-verified signed grants (`request_id -> VerifiedRigGrant`).
+  pub verified_grants : Map[String, VerifiedRigGrant]
   // Revoked grant request IDs (`request_id -> exp`), preventing replay.
   pub revoked_grants : Map[String, Int64]
 }
@@ -38,7 +53,7 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
-    owner_keys: [],
+    owner_chain: None,
     verified_grants: Map::new(),
     revoked_grants: Map::new(),
   }
@@ -49,10 +64,17 @@ pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec)
   self.rev = self.rev + 1L
 }
 
-// Loads and verifies the owner's personal lock chain against `self.person` and `self.owner`.
+pub fn RigState::owner_keys(self : RigState) -> Array[String] {
+  match self.owner_chain {
+    Some(c) => c.keys
+    None => []
+  }
+}
+
+// Monotonically merges and verifies the owner's personal lock chain against `self.person` and `self.owner`.
 pub fn RigState::take_person_chain(self : RigState, chain_json : String) -> Result[Unit, String] {
-  let keys = verify_person_lock_chain(chain_json, self.person, self.owner)?
-  self.owner_keys = keys
+  let merged = merge_person_lock_chain(self.owner_chain, chain_json, self.owner, self.person)?
+  self.owner_chain = Some(merged)
   Ok(())
 }
 
@@ -68,7 +90,8 @@ pub fn RigState::apply_signed_grant(
     Some(cj) => self.take_person_chain(cj)?
     None => ()
   }
-  if self.owner_keys.length() == 0 {
+  let keys = self.owner_keys()
+  if keys.length() == 0 {
     return Err("rig has no verified personal lock chain for owner")
   }
   match self.revoked_grants.get(signed.body.request) {
@@ -84,8 +107,12 @@ pub fn RigState::apply_signed_grant(
     }
     None => ()
   }
-  verify_signed_rig_grant(self.rig_id, self.workspace, self.owner, self.owner_keys, peer_station, signed, now_secs)?
-  self.verified_grants.set(signed.body.request, signed)
+  verify_signed_rig_grant(signed, self.workspace, self.rig_id, self.owner, keys, peer_station, now_secs)?
+  let used_at = match self.verified_grants.get(signed.body.request) {
+    Some(prev) => prev.last_used_at_secs
+    None => now_secs
+  }
+  self.verified_grants.set(signed.body.request, VerifiedRigGrant::{ signed: signed, last_used_at_secs: used_at })
   self.rev = self.rev + 1L
   Ok(())
 }
@@ -159,6 +186,7 @@ pub fn rig_check_device_access(
   session : String,
   device_id : String,
   now_secs : Int64,
+  touch : Bool,
 ) -> Result[(String, Int), RigTunnelError] {
   if rig.held {
     return Err(RigTunnelError::{ status: 503, message: "the rig is starting" })
@@ -183,12 +211,20 @@ pub fn rig_check_device_access(
   }
   for req_id in rig.verified_grants.keys() {
     match rig.verified_grants.get(req_id) {
-      Some(sg) => {
-        let b = sg.body
-        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.exp > now_secs {
-          match b.device {
-            None => return Ok(dialed)
-            Some(did) => if did == device_id { return Ok(dialed) }
+      Some(vg) => {
+        let b = vg.signed.body
+        let until_secs = rig_grant_until_secs(vg)
+        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && until_secs > now_secs {
+          let matches = match b.device {
+            None => true
+            Some(did) => did == device_id
+          }
+          if matches {
+            if touch {
+              vg.last_used_at_secs = now_secs
+              rig.verified_grants.set(req_id, vg)
+            }
+            return Ok(dialed)
           }
         }
       }
@@ -205,9 +241,10 @@ pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSumm
   let grant_summaries : Array[rig_proto::RigGrantSummary] = []
   for req_id in rig.verified_grants.keys() {
     match rig.verified_grants.get(req_id) {
-      Some(sg) => {
-        let b = sg.body
-        if b.exp > now_secs {
+      Some(vg) => {
+        let b = vg.signed.body
+        let until_secs = rig_grant_until_secs(vg)
+        if until_secs > now_secs {
           grant_summaries.push(rig_proto::RigGrantSummary::{
             request: b.request,
             station: b.station,
@@ -216,7 +253,7 @@ pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSumm
             title: b.title,
             by: b.by,
             exp: b.exp,
-            until: b.exp,
+            until: until_secs,
             device: b.device,
           })
         }

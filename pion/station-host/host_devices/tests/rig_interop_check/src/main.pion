@@ -1,0 +1,145 @@
+import "host_devices"
+import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
+import "base_codec"
+import "sqlite_ffi"
+import "host_runtime"
+
+fn read_text(w : World, path : String) -> String {
+  match fs_read(w, path) {
+    Ok(s) => s
+    Err(_) => {
+      io_println(w, "FAIL read " + path)
+      debug_assert(false, "read_text failed")
+      ""
+    }
+  }
+}
+
+fn main(w : World) -> Unit {
+  let dir = match env_get(w, "INTEROP_DIR") {
+    Some(d) => d
+    None => {
+      io_println(w, "missing INTEROP_DIR env")
+      debug_assert(false, "missing INTEROP_DIR")
+      return
+    }
+  }
+  let meta_str = read_text(w, dir + "/meta.json")
+  let meta = match base_codec::json_parse(meta_str) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => { debug_assert(false, "meta parse: " + e); return }
+  }
+  let get_s = fn(k : String) -> String {
+    match base_codec::json_get(meta, k) {
+      Some(base_codec::Json::Str(s)) => s
+      _ => ""
+    }
+  }
+  let ws = get_s("ws")
+  let rig_id = get_s("rig")
+  let station_id = get_s("station")
+  let owner_sub = get_s("sub")
+  let genesis = get_s("genesis")
+  let dev_id = get_s("device")
+  let now_secs = clock_now_ms(w) / 1000L
+
+  let chain2 = read_text(w, dir + "/chain2.json")
+  let chain3 = read_text(w, dir + "/chain3.json")
+  let fork_chain = read_text(w, dir + "/fork_chain.json")
+  let grant_a_str = read_text(w, dir + "/grant_a.json")
+  let grant_b_str = read_text(w, dir + "/grant_b.json")
+
+  let grant_a = match rig_signed_proto::SignedRigGrant::from_json(grant_a_str) {
+    Ok(g) => g
+    Err(e) => { debug_assert(false, "grant_a decode: " + e); return }
+  }
+  let grant_b = match rig_signed_proto::SignedRigGrant::from_json(grant_b_str) {
+    Ok(g) => g
+    Err(e) => { debug_assert(false, "grant_b decode: " + e); return }
+  }
+
+  let rig = host_devices::RigState::new(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, false)
+  rig.attach_device(rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L })
+
+  // 1. Accept production chain2 (genesis A + device B) and verify grant signed by B.
+  match rig.take_person_chain(chain2) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, "chain2 rejected: " + e); return }
+  }
+  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, "grant_b rejected under chain2: " + e); return }
+  }
+
+  // 2. Advance to chain3 (device.remove B): B's grant must now be rejected!
+  let _ = rig.verified_grants.remove(grant_b.body.request)
+  match rig.take_person_chain(chain3) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, "chain3 rejected: " + e); return }
+  }
+  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
+    Ok(_) => { debug_assert(false, "grant_b MUST be rejected after device.remove"); return }
+    Err(_) => ()
+  }
+
+  // 3. Monotonicity: replaying stale shorter chain2 must NOT roll back chain3 or restore B!
+  match rig.take_person_chain(chain2) {
+    Ok(_) => ()
+    Err(e) => { debug_assert(false, "valid prefix chain2 should be accepted as no-op: " + e); return }
+  }
+  match rig.apply_signed_grant(station_id, grant_b, None, now_secs) {
+    Ok(_) => { debug_assert(false, "stale chain2 MUST NOT restore removed device B"); return }
+    Err(_) => ()
+  }
+
+  // 4. Forked chain (different entry at seq 1) MUST be rejected with "at odds"!
+  match rig.take_person_chain(fork_chain) {
+    Ok(_) => { debug_assert(false, "forked chain MUST be rejected"); return }
+    Err(e) => debug_assert(e.contains("at odds"), "expected 'at odds' error, got: " + e)
+  }
+
+  // 5. Cold-start SQLite reload with Node-persisted `chain` + `signed` (grant_a signed by A)!
+  let db_path = dir + "/cold_reload.db"
+  let store = match host_devices::DevicesStore::open(db_path, ws) {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, "open db: " + e); return }
+  }
+  store.close()
+  let raw_db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags(), 5000) {
+    Ok(d) => d
+    Err(_) => { debug_assert(false, "open raw_db"); return }
+  }
+  let node_row = "{\"id\":\"" + grant_a.body.request + "\",\"ws\":\"" + ws + "\",\"session\":\"sess-cold\",\"chat\":\"CHAT/1\",\"station\":\"" + station_id + "\",\"rig\":\"" + rig_id + "\",\"rigName\":\"build-box\",\"owner\":\"" + owner_sub + "\",\"ownerEmail\":\"lin@example.com\",\"reason\":\"cold\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"status\":\"granted\",\"at\":" + (now_secs - 10L).to_string() + ",\"exp\":" + (now_secs + 3600L).to_string() + ",\"until\":" + (now_secs + 3600L).to_string() + ",\"delivered\":true,\"device\":\"" + dev_id + "\",\"signed\":" + grant_a_str + ",\"chain\":" + chain3 + "}"
+  let ins = "INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('" + grant_a.body.request + "', '" + ws + "', 'sess-cold', '" + rig_id + "', '" + owner_sub + "', 'granted', '" + node_row + "');"
+  debug_assert(raw_db.exec(ins).is_ok(), "insert cold row")
+  let _ = raw_db.close()
+
+  let tok = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    let svc = match host_devices::DevicesService::start(
+      w,
+      s,
+      host_devices::DevicesConfig::{ db_path: db_path, home_workspace: ws, self_pid: host_devices::os_self_pid() },
+      tok,
+    ) {
+      Ok(sv) => sv
+      Err(e) => { debug_assert(false, "start svc: " + e); return }
+    }
+    debug_assert(svc.register_rig(rig_id, ws, owner_sub, genesis, rig_proto::StationMode::Tasks, true).is_ok(), "register rig held")
+    debug_assert(svc.attach_rig_device(rig_id, rig_proto::RigDeviceSpec::{ id: dev_id, name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L }).is_ok(), "attach dev")
+    match svc.reload_rig_grants(rig_id) {
+      Ok(_) => ()
+      Err(e) => { debug_assert(false, "cold reload_rig_grants failed: " + e); return }
+    }
+    let rigs_json = match svc.get_rigs(ws) {
+      Ok(j) => j
+      Err(e) => { debug_assert(false, "get_rigs: " + e); return }
+    }
+    debug_assert(rigs_json.contains("\"held\":false") && rigs_json.contains(grant_a.body.request), "cold reload must unhold and expose verified grant_a")
+    svc.stop()
+  })
+
+  io_println(w, "PASS: Node<->Pion real lock chain & SignedRigGrant interop")
+}

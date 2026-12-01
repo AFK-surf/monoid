@@ -1,391 +1,319 @@
-import "base_codec"
+// Cryptographic verification for Rig owner personal lock chains and SignedRigGrant records.
+// Reuses `pion/rules/packages/lock` (`lock::fold_person`, `lock::entry_hash`) and `form`
+// for 100% wire compatibility with Node `shared/lock.ts::personFold` and `client/core-ts/src/rig-form.ts`.
 import "crypto"
+import "form"
+import "lock"
+import "base_codec"
 import "rig_signed_proto"
 
-fn hex_val(c : Int) -> Int {
-  if c >= 48 && c <= 57 { return c - 48 }
-  if c >= 97 && c <= 102 { return c - 87 }
-  if c >= 65 && c <= 70 { return c - 55 }
-  -1
+pub struct VerifiedPersonChain {
+  pub genesis : String
+  pub entries : Array[String]
+  pub keys : Array[String]
 }
 
-pub fn decode_hex_bytes(hex : String) -> Result[Bytes, String] {
-  let n = hex.length()
-  if n == 0 || (n % 2) != 0 {
-    return Err("invalid hex length")
+fn ra_hex_nibble(c : Int) -> Int {
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+}
+
+pub fn hex_decode(s : String) -> Option[Bytes] {
+  let n = s.length()
+  if n % 2 != 0 {
+    return None
   }
   let out = Bytes::new(n / 2)
-  for i in 0..<(n / 2) {
-    let hi = hex_val(hex.code_unit_at(i * 2))
-    let lo = hex_val(hex.code_unit_at(i * 2 + 1))
+  let mut i = 0
+  while i < n {
+    let hi = ra_hex_nibble(s.code_unit_at(i))
+    let lo = ra_hex_nibble(s.code_unit_at(i + 1))
     if hi < 0 || lo < 0 {
-      return Err("invalid hex character")
+      return None
     }
-    out[i] = ((hi << 4) | lo).to_byte()
+    out[i / 2] = ((hi << 4) | lo).to_byte()
+    i = i + 2
   }
-  Ok(out)
+  Some(out)
+}
+
+pub fn bytes_to_hex(b : Bytes) -> String {
+  let hex = "0123456789abcdef"
+  let sb = StringBuilder::new()
+  for i in 0..<b.length() {
+    let v = b[i].to_int() & 0xff
+    sb.write_byte(hex.code_unit_at((v >> 4) & 0xf).to_byte())
+    sb.write_byte(hex.code_unit_at(v & 0xf).to_byte())
+  }
+  sb.to_string()
+}
+
+pub fn is_hex_lower(s : String, expected_len : Int) -> Bool {
+  if s.length() != expected_len {
+    return false
+  }
+  for i in 0..<expected_len {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+pub fn ed25519_pubkey_from_key_id(key_id : String) -> Option[Bytes] {
+  if !key_id.starts_with("ed25519:") {
+    return None
+  }
+  let hex = key_id.slice(8, key_id.length())
+  if !is_hex_lower(hex, 64) {
+    return None
+  }
+  hex_decode(hex)
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
   let out = Bytes::new(a.length() + b.length())
-  for i in 0..<a.length() { out[i] = a[i] }
-  for i in 0..<b.length() { out[a.length() + i] = b[i] }
-  out
-}
-
-fn str_less(a : String, b : String) -> Bool {
-  let n = if a.length() < b.length() { a.length() } else { b.length() }
-  for i in 0..<n {
-    let ca = a.code_unit_at(i)
-    let cb = b.code_unit_at(i)
-    if ca != cb { return ca < cb }
+  for i in 0..<a.length() {
+    out[i] = a[i]
   }
-  a.length() < b.length()
-}
-
-fn sort_strings(xs : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for x in xs { out.push(x) }
-  let n = out.length()
-  for i in 1..<n {
-    let key = out[i]
-    let mut j = i - 1
-    while j >= 0 && str_less(key, out[j]) {
-      out[j + 1] = out[j]
-      j = j - 1
-    }
-    out[j + 1] = key
+  for j in 0..<b.length() {
+    out[a.length() + j] = b[j]
   }
   out
 }
 
-// Canonical JSON matching `client/core-ts/src/lock-form.ts` `canonical()`:
-// sorted object keys, no whitespace.
-pub fn canonical_json(v : base_codec::Json) -> String {
-  match v {
-    base_codec::Json::Null => "null"
-    base_codec::Json::Bool(b) => if b { "true" } else { "false" }
-    base_codec::Json::Num(_, repr) => repr
-    base_codec::Json::Str(_) => base_codec::json_stringify(v)
-    base_codec::Json::Arr(items) => {
-      let sb = StringBuilder()
-      sb.write_string("[")
-      for i in 0..<items.length() {
-        if i > 0 { sb.write_string(",") }
-        sb.write_string(canonical_json(items[i]))
+fn str_to_bytes_with_nul(prefix : String) -> Bytes {
+  let raw = prefix.to_bytes()
+  let out = Bytes::new(raw.length() + 1)
+  for i in 0..<raw.length() {
+    out[i] = raw[i]
+  }
+  out[raw.length()] = 0.to_byte()
+  out
+}
+
+fn verify_lock_entry_sig(sig_json : form::Json, hash : String) -> Bool {
+  let alg = match form::json_field(Some(sig_json), "alg") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  if alg != "Ed25519" {
+    return false
+  }
+  let key_id = match form::json_field(Some(sig_json), "key") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let sig_hex = match form::json_field(Some(sig_json), "sig") {
+    Some(form::Json::Str(s)) => s
+    _ => return false
+  }
+  let pubkey = match ed25519_pubkey_from_key_id(key_id) {
+    Some(pk) => pk
+    None => return false
+  }
+  if !is_hex_lower(sig_hex, 128) {
+    return false
+  }
+  let sig_bytes = match hex_decode(sig_hex) {
+    Some(sb) => sb
+    None => return false
+  }
+  let hash_bytes = match hex_decode(hash) {
+    Some(hb) => hb
+    None => return false
+  }
+  if hash_bytes.length() != 32 {
+    return false
+  }
+  // Matches shared/lock.ts::signedBytes: Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), Buffer.from(hash, "hex")])
+  let msg = concat_bytes(str_to_bytes_with_nul("stillfail-lock/1 sig"), hash_bytes)
+  crypto::ed25519_verify(pubkey, msg, sig_bytes)
+}
+
+fn make_lock_crypto() -> lock::Crypto {
+  lock::Crypto::{
+    sha256_hex: fn(text : String) -> String { bytes_to_hex(crypto::sha256(text.to_bytes())) },
+    sig_valid: fn(sig_json : form::Json, hash : String, _origins : Array[String], _rp : String, _pk : Bool) -> Bool {
+      verify_lock_entry_sig(sig_json, hash)
+    },
+    valid_key_id: fn(id : String) -> Bool {
+      match ed25519_pubkey_from_key_id(id) {
+        Some(_) => true
+        None => false
       }
-      sb.write_string("]")
-      sb.to_string()
+    },
+    endpoint_proof: fn(_ws : String, _base : String, _ep : String, _proof : String) -> Bool { false },
+    tagged_sig_valid: fn(_key : String, _sig : String, _tag : String, _dig : String) -> Bool { false },
+  }
+}
+
+// Verifies a personal lock chain JSON array using `lock::fold_person` (matching Node `shared/lock.ts::personFold`)
+// and enforces monotonic extension over any previously accepted chain head (`station/src/rig/grants.ts:243-267`).
+// An older/shorter chain can NEVER overwrite a newer chain (so a `device.remove` cannot be rolled back).
+pub fn merge_person_lock_chain(
+  kept : Option[VerifiedPersonChain],
+  brought_json : String,
+  owner_sub : String,
+  expected_genesis : String,
+) -> Result[VerifiedPersonChain, String] {
+  if !is_hex_lower(expected_genesis, 64) {
+    return Err("expected person genesis hash must be 64 lowercase hex chars")
+  }
+  let parsed = match form::parse_json(brought_json) {
+    Ok(j) => j
+    Err(e) => return Err("the lock brought is malformed: " + e)
+  }
+  let entries = match parsed {
+    form::Json::Arr(arr) => arr
+    _ => return Err("the lock brought must be a JSON array")
+  }
+  if entries.length() == 0 {
+    return Err("the lock brought is empty")
+  }
+  let c = make_lock_crypto()
+  let genesis = match lock::entry_hash(entries[0], c) {
+    Ok(h) => h
+    Err(e) => return Err("the lock brought is malformed: " + lock::error_msg(e))
+  }
+  if genesis != expected_genesis {
+    return Err("the lock brought is not the one this rig's person pinned on it")
+  }
+  let brought_canon : Array[String] = []
+  for i in 0..<entries.length() {
+    match form::canonical(entries[i]) {
+      Ok(cs) => brought_canon.push(cs)
+      Err(e) => return Err("the lock brought is malformed: " + e)
     }
-    base_codec::Json::Obj(fields) => {
-      let keys : Array[String] = []
-      let by_key : Map[String, base_codec::Json] = Map::new()
-      for f in fields {
-        let (k, item_v) = f
-        keys.push(k)
-        by_key.set(k, item_v)
+  }
+  match kept {
+    Some(prev) => {
+      if brought_canon.length() <= prev.entries.length() {
+        for i in 0..<brought_canon.length() {
+          if brought_canon[i] != prev.entries[i] {
+            return Err("the lock brought is at odds with the one this rig has of its person")
+          }
+        }
+        return Ok(prev)
       }
-      let sorted = sort_strings(keys)
-      let sb = StringBuilder()
-      sb.write_string("{")
-      for i in 0..<sorted.length() {
-        let k = sorted[i]
-        if i > 0 { sb.write_string(",") }
-        sb.write_string(base_codec::json_stringify(base_codec::Json::Str(k)))
-        sb.write_string(":")
-        match by_key.get(k) {
-          Some(item_v) => sb.write_string(canonical_json(item_v))
-          None => sb.write_string("null")
+      for i in 0..<prev.entries.length() {
+        if brought_canon[i] != prev.entries[i] {
+          return Err("the lock brought is at odds with the one this rig has of its person")
         }
       }
-      sb.write_string("}")
-      sb.to_string()
     }
+    None => ()
+  }
+  let person = match lock::fold_person(entries, owner_sub, c) {
+    Ok(p) => p
+    Err(e) => return Err("the lock brought does not hold: " + lock::error_msg(e))
+  }
+  Ok(VerifiedPersonChain::{
+    genesis: genesis,
+    entries: brought_canon,
+    keys: person.devices.keys(),
+  })
+}
+
+pub fn verify_person_lock_chain(
+  chain_json : String,
+  owner_sub : String,
+  expected_genesis : String,
+) -> Result[Array[String], String] {
+  match merge_person_lock_chain(None, chain_json, owner_sub, expected_genesis) {
+    Ok(c) => Ok(c.keys)
+    Err(e) => Err(e)
   }
 }
 
-pub fn ed25519_pubkey_from_id(key_id : String) -> Result[Bytes, String] {
-  if !key_id.starts_with("ed25519:") {
-    return Err("unsupported key kind (expected ed25519:<64hex>)")
+// Computes exact signed bytes matching `client/core-ts/src/rig-form.ts::signedBytes`:
+// `stillfail-rig-<kind>/1\0 || sha256(utf8(canonical(body)))`.
+pub fn rig_signed_bytes(kind : String, body_json : base_codec::Json) -> Result[Bytes, String] {
+  let encoded = base_codec::json_stringify(body_json)
+  let fj = match form::parse_json(encoded) {
+    Ok(v) => v
+    Err(e) => return Err("canonical parse error: " + e)
   }
-  let hex = key_id.slice(8, key_id.length())
-  if hex.length() != 64 {
-    return Err("ed25519 key must be 64 hex chars")
+  let canon = match form::canonical(fj) {
+    Ok(s) => s
+    Err(e) => return Err("canonical error: " + e)
   }
-  decode_hex_bytes(hex)
+  let digest = crypto::sha256(canon.to_bytes())
+  let prefix = str_to_bytes_with_nul("stillfail-rig-" + kind + "/1")
+  Ok(concat_bytes(prefix, digest))
 }
 
-pub fn verify_ed25519_hex(key_id : String, sig_hex : String, message : Bytes) -> Bool {
-  let pk = match ed25519_pubkey_from_id(key_id) {
-    Ok(b) => b
-    Err(_) => return false
-  }
-  let sig = match decode_hex_bytes(sig_hex) {
-    Ok(b) => b
-    Err(_) => return false
-  }
-  if sig.length() != 64 { return false }
-  crypto::ed25519_verify(pk, message, sig)
-}
-
-// Matches `client/core-ts/src/rig-form.ts:81` `signedBytes(kind, body, sha256)`:
-// `<tag>\0 || sha256(canonical(body))`.
-pub fn rig_signed_bytes(kind : String, body : base_codec::Json) -> Result[Bytes, String] {
-  let tag = if kind == "grant" {
-    "stillfail-rig-grant/1"
-  } else if kind == "revoke" {
-    "stillfail-rig-revoke/1"
-  } else if kind == "settings" {
-    "stillfail-rig-settings/1"
-  } else if kind == "device" {
-    "stillfail-rig-device/1"
-  } else {
-    return Err("unknown rig statement kind: " + kind)
-  }
-  let tag_bytes = tag.to_bytes()
-  let nul = Bytes::new(1)
-  nul[0] = 0.to_byte()
-  let canon = canonical_json(body).to_bytes()
-  let digest = crypto::sha256(canon)
-  Ok(concat_bytes(concat_bytes(tag_bytes, nul), digest))
-}
-
-fn json_str_field(obj : base_codec::Json, key : String) -> Result[String, String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Str(s)) => Ok(s)
-    _ => Err("missing string field " + key)
-  }
-}
-
-fn json_int_field(obj : base_codec::Json, key : String) -> Result[Int64, String] {
-  match base_codec::json_get(obj, key) {
-    Some(base_codec::Json::Num(_, repr)) => {
-      let mut n = 0L
-      if repr.length() == 0 { return Err("empty number " + key) }
-      for i in 0..<repr.length() {
-        let d = repr.code_unit_at(i) - 48
-        if d < 0 || d > 9 { return Err("non-integer " + key) }
-        n = n * 10L + d.to_int64()
-      }
-      Ok(n)
+fn str_array_contains(arr : Array[String], needle : String) -> Bool {
+  for i in 0..<arr.length() {
+    if arr[i] == needle {
+      return true
     }
-    _ => Err("missing integer field " + key)
-  }
-}
-
-// Computes `entryHash(e)` matching `shared/lock.ts:79` + `client/core-ts/src/lock-form.ts:24`:
-// `sha256_hex("stillfail-lock/1\n" + canonical({v, ws, seq, prev, at, kind, body}))`.
-pub fn lock_entry_hash(entry : base_codec::Json) -> Result[String, String] {
-  let v = match base_codec::json_get(entry, "v") {
-    Some(x) => x
-    None => return Err("lock entry missing v")
-  }
-  let ws = match base_codec::json_get(entry, "ws") {
-    Some(x) => x
-    None => return Err("lock entry missing ws")
-  }
-  let seq = match base_codec::json_get(entry, "seq") {
-    Some(x) => x
-    None => return Err("lock entry missing seq")
-  }
-  let prev = match base_codec::json_get(entry, "prev") {
-    Some(x) => x
-    None => return Err("lock entry missing prev")
-  }
-  let at = match base_codec::json_get(entry, "at") {
-    Some(x) => x
-    None => return Err("lock entry missing at")
-  }
-  let kind = match base_codec::json_get(entry, "kind") {
-    Some(x) => x
-    None => return Err("lock entry missing kind")
-  }
-  let body = match base_codec::json_get(entry, "body") {
-    Some(x) => x
-    None => return Err("lock entry missing body")
-  }
-  let hashed = base_codec::Json::Obj([
-    ("at", at),
-    ("body", body),
-    ("kind", kind),
-    ("prev", prev),
-    ("seq", seq),
-    ("v", v),
-    ("ws", ws),
-  ])
-  let text = "stillfail-lock/1\n" + canonical_json(hashed)
-  Ok(crypto::sha256_hex(text.to_bytes()))
-}
-
-fn lock_entry_signed_bytes(hash_hex : String) -> Result[Bytes, String] {
-  let tag = "stillfail-lock/1 sig".to_bytes()
-  let nul = Bytes::new(1)
-  nul[0] = 0.to_byte()
-  let hbytes = decode_hex_bytes(hash_hex)?
-  Ok(concat_bytes(concat_bytes(tag, nul), hbytes))
-}
-
-fn str_array_contains(xs : Array[String], target : String) -> Bool {
-  for x in xs {
-    if x == target { return true }
   }
   false
 }
 
-fn str_array_remove(xs : Array[String], target : String) -> Array[String] {
-  let out : Array[String] = []
-  for x in xs {
-    if x != target { out.push(x) }
-  }
-  out
-}
-
-// Verifies a personal lock chain JSON array against pinned `expected_genesis` and `owner_sub`.
-// Returns the set of active owner signing keys (`ed25519:<64hex>`).
-// Matches `shared/lock.ts` + `station/src/rig/grants.ts:243-277`.
-pub fn verify_person_lock_chain(
-  chain_json : String,
-  expected_genesis : String,
-  owner_sub : String,
-) -> Result[Array[String], String] {
-  let parsed = match base_codec::json_parse(chain_json) {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => return Err("malformed lock chain JSON: " + e)
-  }
-  let entries = match parsed {
-    base_codec::Json::Arr(xs) => xs
-    _ => return Err("lock chain must be a JSON array")
-  }
-  if entries.length() == 0 {
-    return Err("lock chain is empty")
-  }
-  let mut active_keys : Array[String] = []
-  let mut prev_hash = ""
-  for i in 0..<entries.length() {
-    let e = entries[i]
-    let seq = json_int_field(e, "seq")?
-    if seq != i.to_int64() {
-      return Err("lock entry seq mismatch at index " + i.to_string())
-    }
-    let prev_ok = match base_codec::json_get(e, "prev") {
-      Some(base_codec::Json::Null) => i == 0
-      Some(base_codec::Json::Str(p)) => i > 0 && p == prev_hash
-      _ => false
-    }
-    if !prev_ok {
-      return Err("lock entry prev hash mismatch at seq " + i.to_string())
-    }
-    let hash_hex = lock_entry_hash(e)?
-    if i == 0 && hash_hex != expected_genesis {
-      return Err("the lock brought is not the one this rig's person pinned on it")
-    }
-    let sig_obj = match base_codec::json_get(e, "sig") {
-      Some(s) => s
-      None => return Err("lock entry missing sig")
-    }
-    let sig_key = json_str_field(sig_obj, "key")?
-    let sig_alg = json_str_field(sig_obj, "alg")?
-    let sig_hex = json_str_field(sig_obj, "sig")?
-    if sig_alg != "Ed25519" {
-      return Err("unsupported lock entry signature alg: " + sig_alg)
-    }
-    let msg = lock_entry_signed_bytes(hash_hex)?
-    if !verify_ed25519_hex(sig_key, sig_hex, msg) {
-      return Err("lock entry signature invalid at seq " + i.to_string())
-    }
-    let kind = json_str_field(e, "kind")?
-    let body = match base_codec::json_get(e, "body") {
-      Some(b) => b
-      None => return Err("lock entry missing body")
-    }
-    if i == 0 {
-      if kind != "genesis" {
-        return Err("first lock entry must be genesis")
-      }
-      let sub = json_str_field(body, "sub")?
-      if sub != owner_sub {
-        return Err("lock genesis owner does not match rig owner")
-      }
-      // Collect initial device signing keys from genesis `devices` array (or `key` field).
-      match base_codec::json_get(body, "devices") {
-        Some(base_codec::Json::Arr(devs)) => {
-          for d in devs {
-            match base_codec::json_get(d, "key") {
-              Some(base_codec::Json::Str(k)) => if !str_array_contains(active_keys, k) { active_keys.push(k) }
-              _ => ()
-            }
-          }
-        }
-        _ => ()
-      }
-      match base_codec::json_get(body, "key") {
-        Some(base_codec::Json::Str(k)) => if !str_array_contains(active_keys, k) { active_keys.push(k) }
-        _ => ()
-      }
-      if !str_array_contains(active_keys, sig_key) {
-        return Err("genesis signer key is not listed in genesis devices")
-      }
-    } else {
-      if !str_array_contains(active_keys, sig_key) {
-        return Err("lock entry signed by non-member key at seq " + i.to_string())
-      }
-      if kind == "device_add" || kind == "add_device" {
-        let k = json_str_field(body, "key")?
-        if !str_array_contains(active_keys, k) { active_keys.push(k) }
-      } else if kind == "device_remove" || kind == "remove_device" {
-        let k = json_str_field(body, "key")?
-        active_keys = str_array_remove(active_keys, k)
-      }
-    }
-    prev_hash = hash_hex
-  }
-  if active_keys.length() == 0 {
-    return Err("lock chain has no active signing keys")
-  }
-  Ok(active_keys)
-}
-
-// Verifies a `SignedRigGrant` against the rig's pinned workspace, rig_id, owner, active lock keys,
-// peer station, and wall clock. Matches `station/src/rig/grants.ts:279-306`.
+// Cryptographically verifies a `SignedRigGrant` matching `station/src/rig/grants.ts::#checked` + `grant()`.
 pub fn verify_signed_rig_grant(
-  rig_id : String,
-  workspace : String,
-  owner : String,
-  active_keys : Array[String],
-  peer_station : String,
   signed : rig_signed_proto::SignedRigGrant,
+  expected_ws : String,
+  expected_rig : String,
+  expected_owner_sub : String,
+  owner_keys : Array[String],
+  expected_station : String,
   now_secs : Int64,
 ) -> Result[Unit, String] {
   let b = signed.body
-  if b.v != 1 { return Err("unsupported grant version") }
-  if b.rig != rig_id || b.ws != workspace {
+  if b.v != 1 {
+    return Err("not a rig's grant: unsupported version")
+  }
+  if b.ws != expected_ws || b.rig != expected_rig {
     return Err("signed for another rig or workspace")
   }
-  if b.sub != owner {
+  if b.sub != expected_owner_sub {
     return Err("not signed by this rig's person")
   }
-  if b.station != peer_station {
+  if expected_station.length() > 0 && b.station != expected_station {
     return Err("a grant is brought by its chat's own station")
   }
   if b.exp <= now_secs {
     return Err("the grant has expired")
   }
-  if b.exp <= b.at || b.exp - b.at > 30L * 86400L {
-    return Err("invalid grant expiration window")
-  }
   if b.timeout.kind != "idle" && b.timeout.kind != "fixed" {
-    return Err("invalid grant timeout kind")
+    return Err("invalid rig grant timeout kind")
   }
-  if b.timeout.seconds < 60L || b.timeout.seconds > 30L * 86400L || (b.timeout.seconds % 60L) != 0L {
-    return Err("invalid grant timeout seconds")
+  if b.timeout.seconds <= 0L {
+    return Err("invalid rig grant timeout seconds")
   }
-  if !str_array_contains(active_keys, signed.sig.key) {
+  if !str_array_contains(owner_keys, signed.sig.key) {
     return Err("signed by a key that is not on this rig's person's own lock")
   }
-  let body_json = b.to_json_value()
-  let msg = rig_signed_bytes("grant", body_json)?
-  if !verify_ed25519_hex(signed.sig.key, signed.sig.sig, msg) {
-    return Err("the signature does not hold")
+  let pubkey = match ed25519_pubkey_from_key_id(signed.sig.key) {
+    Some(pk) => pk
+    None => return Err("invalid ed25519 key id on grant")
   }
-  Ok(())
+  if !is_hex_lower(signed.sig.sig, 128) {
+    return Err("invalid grant signature hex")
+  }
+  let sig_bytes = match hex_decode(signed.sig.sig) {
+    Some(sb) => sb
+    None => return Err("invalid grant signature bytes")
+  }
+  let msg = match rig_signed_bytes("grant", b.to_json_value()) {
+    Ok(m) => m
+    Err(e) => return Err(e)
+  }
+  if crypto::ed25519_verify(pubkey, msg, sig_bytes) {
+    Ok(())
+  } else {
+    Err("the signature does not hold")
+  }
 }

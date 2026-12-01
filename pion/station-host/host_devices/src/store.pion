@@ -270,19 +270,57 @@ pub fn DevicesStore::session_workspace(self : DevicesStore, session_key : String
   }
 }
 
-fn save_phone_request_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
-  let body = req.to_json()
+fn insert_pending_phone_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+  let pending_req = grant_proto::PhoneRequestRecord::{
+    id: req.id,
+    session: req.session,
+    chat: req.chat,
+    owner: req.owner,
+    reason: req.reason,
+    at: req.at,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: req.grant_scope,
+    exp: None,
+    thread: req.thread,
+    card_ts: req.card_ts,
+    why: None,
+    last_used_at: None,
+    link: req.link,
+    told_link: req.told_link,
+  }
+  let body = pending_req.to_json()
   let stmt = match db.prepare(
-    "INSERT INTO adb_requests (id, session, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE SET status = excluded.status, body = excluded.body",
+    "INSERT OR IGNORE INTO adb_requests (id, session, owner, status, body) VALUES (?1, ?2, ?3, 'pending', ?4)",
   ) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, req.id)
-  let _ = stmt.bind_text(2, req.session)
-  let _ = stmt.bind_text(3, req.owner)
-  let _ = stmt.bind_text(4, status_to_sql(req.status))
-  let _ = stmt.bind_text(5, body)
+  let _ = stmt.bind_text(1, pending_req.id)
+  let _ = stmt.bind_text(2, pending_req.session)
+  let _ = stmt.bind_text(3, pending_req.owner)
+  let _ = stmt.bind_text(4, body)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("create_phone_request failed: " + db.errmsg())
+  }
+  if db.changes() != 1 {
+    return Err("phone request id already exists: " + pending_req.id)
+  }
+  Ok(())
+}
+
+fn save_phone_request_in_tx(db : sqlite_ffi::Db, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
+  let body = req.to_json()
+  let stmt = match db.prepare(
+    "UPDATE adb_requests SET status = ?1, body = ?2 WHERE id = ?3",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, status_to_sql(req.status))
+  let _ = stmt.bind_text(2, body)
+  let _ = stmt.bind_text(3, req.id)
   let rc = stmt.step()
   let _ = stmt.finalize()
   if rc != sqlite_ffi::SQLITE_DONE {
@@ -334,7 +372,52 @@ fn insert_closed_card_in_tx(db : sqlite_ffi::Db, card : ClosedCard) -> Result[Un
 }
 
 pub fn DevicesStore::create_phone_request(self : DevicesStore, req : grant_proto::PhoneRequestRecord) -> Result[Unit, String] {
-  self.with_immediate_tx(fn() -> Result[Unit, String] { save_phone_request_in_tx(self.db, req) })
+  self.with_immediate_tx(fn() -> Result[Unit, String] { insert_pending_phone_in_tx(self.db, req) })
+}
+
+// Refreshes `lastUsedAt` on an active `granted` phone grant (`station/src/adb/grants.ts:220`).
+pub fn DevicesStore::touch_phone_grant(self : DevicesStore, id : String, now_ms : Int64) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    let rec_opt = self.get_phone_request(id)?
+    let rec = match rec_opt {
+      Some(r) => r
+      None => return Ok(())
+    }
+    match rec.status {
+      grant_proto::GrantStatus::Granted => ()
+      _ => return Ok(())
+    }
+    let updated = grant_proto::PhoneRequestRecord::{
+      id: rec.id,
+      session: rec.session,
+      chat: rec.chat,
+      owner: rec.owner,
+      reason: rec.reason,
+      at: rec.at,
+      status: rec.status,
+      grant_scope: rec.grant_scope,
+      exp: rec.exp,
+      thread: rec.thread,
+      card_ts: rec.card_ts,
+      why: rec.why,
+      last_used_at: Some(now_ms),
+      link: rec.link,
+      told_link: rec.told_link,
+    }
+    let body = updated.to_json()
+    let stmt = match self.db.prepare("UPDATE adb_requests SET body = ?1 WHERE id = ?2 AND status = 'granted'") {
+      Ok(s) => s
+      Err(e) => return Err(sql_err(e))
+    }
+    let _ = stmt.bind_text(1, body)
+    let _ = stmt.bind_text(2, id)
+    let rc = stmt.step()
+    let _ = stmt.finalize()
+    if rc != sqlite_ffi::SQLITE_DONE {
+      return Err("touch_phone_grant failed: " + self.db.errmsg())
+    }
+    Ok(())
+  })
 }
 
 // Atomically transitions a pending adb_requests row (`WHERE status = 'pending'`) AND inserts closed_cards.
@@ -472,21 +555,64 @@ pub fn use_status_to_sql(st : rig_use_proto::UseStatus) -> String {
   }
 }
 
-fn save_rig_request_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
-  let body = req.to_json()
+fn insert_pending_rig_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
+  let pending_req = rig_use_proto::StationUseRecord::{
+    id: req.id,
+    ws: req.ws,
+    session: req.session,
+    chat: req.chat,
+    station: req.station,
+    rig: req.rig,
+    rig_name: req.rig_name,
+    owner: req.owner,
+    owner_email: req.owner_email,
+    reason: req.reason,
+    timeout: req.timeout,
+    status: rig_use_proto::UseStatus::Pending,
+    at: req.at,
+    exp: None,
+    until: None,
+    delivered: None,
+    device: req.device,
+    why: None,
+    signed: None,
+    chain: None,
+  }
+  let body = pending_req.to_json()
   let stmt = match db.prepare(
-    "INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(id) DO UPDATE SET status = excluded.status, body = excluded.body",
+    "INSERT OR IGNORE INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
   ) {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, req.id)
-  let _ = stmt.bind_text(2, req.ws)
-  let _ = stmt.bind_text(3, req.session)
-  let _ = stmt.bind_text(4, req.rig)
-  let _ = stmt.bind_text(5, req.owner)
-  let _ = stmt.bind_text(6, use_status_to_sql(req.status))
-  let _ = stmt.bind_text(7, body)
+  let _ = stmt.bind_text(1, pending_req.id)
+  let _ = stmt.bind_text(2, pending_req.ws)
+  let _ = stmt.bind_text(3, pending_req.session)
+  let _ = stmt.bind_text(4, pending_req.rig)
+  let _ = stmt.bind_text(5, pending_req.owner)
+  let _ = stmt.bind_text(6, body)
+  let rc = stmt.step()
+  let _ = stmt.finalize()
+  if rc != sqlite_ffi::SQLITE_DONE {
+    return Err("create_rig_request failed: " + db.errmsg())
+  }
+  if db.changes() != 1 {
+    return Err("rig request id already exists: " + pending_req.id)
+  }
+  Ok(())
+}
+
+fn save_rig_request_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
+  let body = req.to_json()
+  let stmt = match db.prepare(
+    "UPDATE rig_requests SET status = ?1, body = ?2 WHERE id = ?3",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = stmt.bind_text(1, use_status_to_sql(req.status))
+  let _ = stmt.bind_text(2, body)
+  let _ = stmt.bind_text(3, req.id)
   let rc = stmt.step()
   let _ = stmt.finalize()
   if rc != sqlite_ffi::SQLITE_DONE {
@@ -518,7 +644,7 @@ fn decide_pending_rig_in_tx(db : sqlite_ffi::Db, req : rig_use_proto::StationUse
 }
 
 pub fn DevicesStore::create_rig_request(self : DevicesStore, req : rig_use_proto::StationUseRecord) -> Result[Unit, String] {
-  self.with_immediate_tx(fn() -> Result[Unit, String] { save_rig_request_in_tx(self.db, req) })
+  self.with_immediate_tx(fn() -> Result[Unit, String] { insert_pending_rig_in_tx(self.db, req) })
 }
 
 // Irreversible atomic approval (`WHERE status = 'pending'`) + `closed_cards` insert.
