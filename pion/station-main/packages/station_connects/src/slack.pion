@@ -169,10 +169,7 @@ pub fn parse_slack_api_response(method : String, resp : HttpResponse) -> SlackAp
 /// Extracts `shares.{public,private}[channel][0].ts` from a Slack file object,
 /// matching `station/src/slack/surface.ts` `sharedTs`.
 pub fn slack_file_shared_ts(file_obj : base_codec::Json, channel : String) -> Option[String] {
-  let shares = match base_codec::json_get(file_obj, "shares") {
-    Some(s) => s
-    None => return None
-  }
+  let shares = base_codec::json_get(file_obj, "shares")?
   let scopes = ["public", "private"]
   for i in 0..<scopes.length() {
     match base_codec::json_get(shares, scopes[i]) {
@@ -489,10 +486,7 @@ fn slack_files_of(m : base_codec::Json) -> Array[InboundFile] {
         let n1 = json_str_or(f, "name")
         let n2 = json_str_or(f, "title")
         let name = if n1 != "" { n1 } else if n2 != "" { n2 } else { id }
-        let size = match station_common::json_int64_field(f, "size") {
-          Some(s) => s
-          None => 0.to_int64()
-        }
+        let size = station_common::json_int64_field(f, "size").unwrap_or(0.to_int64())
         out.push(
           InboundFile::{
             id: id,
@@ -542,10 +536,7 @@ pub fn slack_to_event(
   }
 
   if kind == "message" && subtype == "message_changed" {
-    let changed = match base_codec::json_get(event, "message") {
-      Some(m) => m
-      None => return None
-    }
+    let changed = base_codec::json_get(event, "message")?
     let ts = json_str_or(changed, "ts")
     if ts == "" || is_own_slack_event(changed, bot_user_id, bot_id) {
       return None

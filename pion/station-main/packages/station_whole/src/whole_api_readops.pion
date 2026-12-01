@@ -514,10 +514,7 @@ fn ro_ensure_session_list_index(db : sql_db::Db, budget : RoStepBudget) -> Resul
   if !has {
     let tx_res = db.tx_err(
       fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let already = match t.has_schema("table", "session_list_meta") {
-          Ok(b) => b
-          Err(e) => return Err(e)
-        }
+        let already = t.has_schema("table", "session_list_meta")?
         if already {
           return Ok(())
         }
@@ -556,10 +553,7 @@ fn ro_ensure_session_binding_index(db : sql_db::Db, budget : RoStepBudget) -> Re
   if !has {
     let tx_res = db.tx_err(
       fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let already = match t.has_schema("table", "session_binding_meta") {
-          Ok(b) => b
-          Err(e) => return Err(e)
-        }
+        let already = t.has_schema("table", "session_binding_meta")?
         if already {
           return Ok(())
         }
@@ -789,24 +783,15 @@ fn ro_trigger_sql(db : sql_db::Db, name : String) -> Result[String, sql_db::SqlE
 
 fn ro_said_state_current(db : sql_db::Db, legacy : Bool) -> Result[Bool, sql_db::SqlError] {
   let source = if legacy { "said_write_probe" } else { "entries_said" }
-  let s1 = match ro_trigger_sql(db, "said_state_before_insert") {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let s1 = ro_trigger_sql(db, "said_state_before_insert")?
   if !s1.contains(source) || !s1.contains("said_after_insert_v2") {
     return Ok(false)
   }
-  let s2 = match ro_trigger_sql(db, "thread_state_add") {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let s2 = ro_trigger_sql(db, "thread_state_add")?
   if !s2.contains(source) || !s2.contains("said_after_insert_v2") {
     return Ok(false)
   }
-  let s3 = match ro_trigger_sql(db, "said_state_before_update") {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let s3 = ro_trigger_sql(db, "said_state_before_update")?
   Ok(s3.contains("said_rowid_v2"))
 }
 
@@ -828,15 +813,9 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "said_state_guard") {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let already = t.has_schema("table", "said_state_guard")?
       let is_current = if already {
-        match ro_said_state_current(t, legacy) {
-          Ok(b) => b
-          Err(e) => return Err(e)
-        }
+        ro_said_state_current(t, legacy)?
       } else {
         false
       }
@@ -844,10 +823,7 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
         return Ok(())
       }
       if !already {
-        let cols = match t.all("PRAGMA table_info(thread_state)", []) {
-          Ok(rs) => rs
-          Err(e) => return Err(e)
-        }
+        let cols = t.all("PRAGMA table_info(thread_state)", [])?
         let mut has_other_n = false
         let mut has_other_known = false
         for i in 0..<cols.length() {
@@ -858,26 +834,14 @@ fn ro_ensure_said_state_index(db : sql_db::Db) -> Result[Unit, station_api::ApiE
           }
         }
         if !has_other_n {
-          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER") {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = t.exec("ALTER TABLE thread_state ADD COLUMN said_other_n INTEGER")?
         }
         if !has_other_known {
-          match t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0") {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = t.exec("ALTER TABLE thread_state ADD COLUMN said_other_known INTEGER NOT NULL DEFAULT 0")?
         }
-        match t.exec("CREATE TABLE said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;") {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        let _ = t.exec("CREATE TABLE said_state_guard(thread INTEGER PRIMARY KEY, token TEXT NOT NULL, author TEXT, other_n INTEGER, ready INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;")?
       }
-      match t.exec("DROP TRIGGER IF EXISTS thread_state_add; DROP TRIGGER IF EXISTS said_state_before_insert; DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;") {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = t.exec("DROP TRIGGER IF EXISTS thread_state_add; DROP TRIGGER IF EXISTS said_state_before_insert; DROP TRIGGER IF EXISTS said_state_before_delete; DROP TRIGGER IF EXISTS said_state_before_update;")?
       t.exec(ro_said_state_triggers_ddl(legacy))
     },
     fn(e : sql_db::SqlError) -> sql_db::SqlError { e },
@@ -895,10 +859,7 @@ fn ro_ensure_card_post_index(db : sql_db::Db) -> Result[Unit, station_api::ApiEr
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "card_post_meta") {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let already = t.has_schema("table", "card_post_meta")?
       if already {
         return Ok(())
       }
@@ -932,10 +893,7 @@ fn ro_ensure_cc_index(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   }
   let tx_res = db.tx_err(
     fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let already = match t.has_schema("table", "cc_index_meta") {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let already = t.has_schema("table", "cc_index_meta")?
       if already {
         return Ok(())
       }
@@ -3069,15 +3027,9 @@ fn read_workspace_projects_jsonl(
   viewer : station_api::Viewer,
   config_path_override : Option[String] = None,
 ) -> Result[(String, station_api::ParsedProjectsJsonl), station_api::ApiError] {
-  let home = match ro_agent_home_for_viewer(fs, data_dir, viewer, config_path_override=config_path_override) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
+  let home = ro_agent_home_for_viewer(fs, data_dir, viewer, config_path_override=config_path_override)?
   let path = nodepath::join(fs.sep, [home, station_api::PROJECTS_INFO_FILE])
-  let raw = match (fs.read_file)(path) {
-    Some(t) => t
-    None => ""
-  }
+  let raw = (fs.read_file)(path).unwrap_or("")
   if raw.to_bytes().length() > station_api::PROJECTS_INFO_MAX_BYTES {
     return Err(api_internal("PROJECTS.jsonl exceeds maximum size"))
   }

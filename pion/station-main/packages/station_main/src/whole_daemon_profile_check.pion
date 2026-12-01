@@ -44,10 +44,7 @@ fn live_start_claude_token_check(
 }
 
 fn live_save_check_and_answer(st : WholeRuntimeState, id : String, check_j : base_codec::Json, now_w : Int64) -> station_http::HttpResponse {
-  let merged = match station_whole::save_profile_check_sql(st.core.store, id, check_j, now_w) {
-    Ok(m) => m
-    Err(_) => check_j
-  }
+  let merged = station_whole::save_profile_check_sql(st.core.store, id, check_j, now_w).unwrap_or(check_j)
   st.core.api.events.overview_changed("profiles")
   station_api::json_ok(merged)
 }

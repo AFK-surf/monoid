@@ -182,10 +182,7 @@ pub fn parse_request_target(target : String) -> (String, String, url::QueryParam
   if ascii_starts_with_ci(target, "http://") || ascii_starts_with_ci(target, "https://") {
     match url::Url::parse(target) {
       Ok(u) => {
-        let qraw = match u.query() {
-          Some(q) => q
-          None => ""
-        }
+        let qraw = u.query().unwrap_or("")
         return (u.pathname(), qraw, u.query_params())
       }
       Err(_) => ()

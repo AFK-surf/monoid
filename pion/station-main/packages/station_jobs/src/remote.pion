@@ -989,10 +989,7 @@ pub fn visit_files_recursive(
         }
         for i in 0..<names.length() {
           let child_rel = if base.length() > 0 { base + "/" + names[i] } else { names[i] }
-          match visit_files_recursive(fs, cwd, child_rel, out) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = visit_files_recursive(fs, cwd, child_rel, out)?
         }
         Ok(())
       } else {

@@ -158,14 +158,8 @@ pub fn vault_resolve_run_cwd_with(
     return Err("session workspace is empty")
   }
   let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
-  match vault_anchor_sessions_root(sep, ws_norm, ws_clean, realpath_fn, trusted_sessions_root) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let ws_clean = vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn)?
+  let _ = vault_anchor_sessions_root(sep, ws_norm, ws_clean, realpath_fn, trusted_sessions_root)?
   let candidate = match raw_cwd {
     Some(c) => {
       let tr = c.trim()

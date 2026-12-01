@@ -182,10 +182,7 @@ fn backfill_cross_use_next_workspace(db : sql_db::Db, limit : Int = 32) -> Resul
   let ws = sql_db::row_val(next_row, "ws")
   let done_ws = match cross_use_index_complete(db, ws) {
     Ok(true) => true
-    Ok(false) => match backfill_cross_use_index(db, ws, limit=limit) {
-      Ok(b) => b
-      Err(e) => return Err(e)
-    }
+    Ok(false) => backfill_cross_use_index(db, ws, limit=limit)?
     Err(e) => return Err(e)
   }
   if done_ws {
@@ -844,10 +841,7 @@ pub fn vault_uses_read_later(
     ("vault", base_codec::json_str(vid)),
     ("limit", base_codec::json_int(500)),
   ]
-  match plain_owner_opt {
-    Some(o) => ask_fields.push(("owner", base_codec::json_str(o)))
-    None => ()
-  }
+  jpush_opt_str(ask_fields, "owner", plain_owner_opt)
   let ask_text = base_codec::json_stringify(base_codec::json_obj(ask_fields))
   station_api::RouteResult::later(station_api::RouteLater::{
     start: fn(done : (station_api::RouteResult) -> Unit) -> Unit {

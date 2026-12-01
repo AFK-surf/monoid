@@ -10,6 +10,7 @@
 // - Remote attachment downloads enforce path-traversal rejection, 16 MiB auto-fetch / 64 MiB
 //   total / 50 MiB explicit fetch caps, and atomic `station_sys::write_atomic_under_nofollow`.
 
+import "station_common"
 import "base64"
 import "base_codec"
 import "host_shim"
@@ -210,10 +211,7 @@ pub fn build_cross_search_rpc(
 }
 
 fn csm_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("")
 }
 
 fn csm_opt_str(j : base_codec::Json, key : String) -> Option[String] {
@@ -224,10 +222,7 @@ fn csm_opt_str(j : base_codec::Json, key : String) -> Option[String] {
 }
 
 fn csm_bool(j : base_codec::Json, key : String) -> Bool {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  station_common::json_bool_field(j, key).unwrap_or(false)
 }
 
 /// Build a collision-free relative path by inserting an 8-hex-char FNV-1a hash of `remote_path`

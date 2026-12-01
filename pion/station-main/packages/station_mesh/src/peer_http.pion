@@ -104,10 +104,7 @@ pub fn authorize_peer_http(
   head : base_codec::Json,
   policy : HttpLocalPolicy,
 ) -> Result[PeerHttpAction, mesh_wire::WireError] {
-  let ws = match base_codec::json_get(head, "workspace") {
-    Some(base_codec::Json::Str(w)) => w
-    _ => ""
-  }
+  let ws = station_common::json_str_field(head, "workspace").unwrap_or("")
   match member(cloud, peer, Some(ws)) {
     Ok(_) => ()
     Err(why) => {
@@ -115,14 +112,8 @@ pub fn authorize_peer_http(
       return Err(mesh_wire::WireError::HttpRefusal(status, "that station refused: " + why, false))
     }
   }
-  let is_tcp = match base_codec::json_get(head, "tcp") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-  let is_probe = match base_codec::json_get(head, "probe") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let is_tcp = station_common::json_bool_field(head, "tcp").unwrap_or(false)
+  let is_probe = station_common::json_bool_field(head, "probe").unwrap_or(false)
   // Device tunnel path: governed by device's own rules, bypassing rig stationRefusal
   match base_codec::json_get(head, "device") {
     Some(base_codec::Json::Str(dev)) => {
@@ -136,10 +127,7 @@ pub fn authorize_peer_http(
             ),
           )
         }
-        let session = match base_codec::json_get(head, "session") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let session = station_common::json_str_field(head, "session").unwrap_or("")
         return Ok(PeerHttpAction::DeviceTunnel(ws, session, dev, is_probe))
       }
     }
@@ -186,31 +174,19 @@ pub fn authorize_peer_http(
     }
     return Ok(PeerHttpAction::TcpForward(port))
   }
-  let path = match base_codec::json_get(head, "path") {
-    Some(base_codec::Json::Str(p)) => p
-    _ => ""
-  }
+  let path = station_common::json_str_field(head, "path").unwrap_or("")
   if !station_common::str_has_prefix(path, "/") {
     return Err(mesh_wire::WireError::HttpRefusal(400, "path: from /", false))
   }
-  let method = match base_codec::json_get(head, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => "GET"
-  }
+  let method = station_common::json_str_field(head, "method").unwrap_or("GET")
   let headers = match base_codec::json_get(head, "headers") {
     Some(h) => parse_header_pairs(h)
     None => []
   }
-  let is_ws = match base_codec::json_get(head, "socket") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let is_ws = station_common::json_bool_field(head, "socket").unwrap_or(false)
   if is_ws {
     return Ok(PeerHttpAction::WebSocketProxy(port, path, headers))
   }
-  let has_body = match base_codec::json_get(head, "body") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let has_body = station_common::json_bool_field(head, "body").unwrap_or(false)
   Ok(PeerHttpAction::HttpProxy(port, method, path, headers, has_body))
 }

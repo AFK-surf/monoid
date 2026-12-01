@@ -370,10 +370,7 @@ pub fn typed_args(args : base_codec::Json, schema : base_codec::Json) -> base_co
     match v {
       base_codec::Json::Str(s) => {
         let prop_type = match base_codec::json_obj_get(props, k) {
-          Some(ps) => match base_codec::json_get(ps, "type") {
-            Some(base_codec::Json::Str(t)) => t
-            _ => ""
-          }
+          Some(ps) => station_common::json_str_field(ps, "type").unwrap_or("")
           None => ""
         }
         let t = s.trim()

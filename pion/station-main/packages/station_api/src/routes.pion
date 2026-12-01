@@ -114,10 +114,7 @@ fn parse_count_param(raw : Option[String], fallback : Int) -> Int {
       if s.length() == 0 || s.length() > 4 {
         return fallback
       }
-      match parse_uint_str(s) {
-        Some(v) => v
-        None => fallback
-      }
+      parse_uint_str(s).unwrap_or(fallback)
     }
   }
 }
@@ -289,10 +286,7 @@ pub fn dispatch_core_route(
 
   // GET /search & PUT /search/settings
   if m == "GET" && n == 1 && segs[0] == "search" {
-    let q = match r.param("q") {
-      Some(v) => v
-      None => ""
-    }
+    let q = r.param("q").unwrap_or("")
     if utf16_len(q) > SEARCH_MAX_QUERY_UTF16 {
       return Some(RouteResult::err(ApiError::new(400, "a search is at most 200 characters")))
     }
