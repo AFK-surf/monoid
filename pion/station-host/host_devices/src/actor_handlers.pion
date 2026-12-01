@@ -527,31 +527,59 @@ fn handle_start_phone_send(
   caller_stop : Option[host_runtime::CancelToken],
   reply : Channel[Result[PhoneSendHandle, String]],
 ) -> Unit {
-  let live_grants = match store.load_live_phone_grants(req.owner, now_ms) {
-    Ok(gs) => gs
+  let session_ws = match store.session_workspace(req.session_key) {
+    Ok(Some(ws)) if ws != "" => ws
+    Ok(_) => {
+      let _ = reply.send(Err("unknown session workspace"))
+      return
+    }
     Err(e) => {
-      let _ = reply.send(Err("grant check failed: " + e))
+      let _ = reply.send(Err("session workspace check failed: " + e))
       return
     }
   }
   let mut matched_grant_id = ""
-  for g in live_grants {
-    if g.session == req.session_key {
-      matched_grant_id = g.id
-      break
+  let mut resolved_owner = ""
+  if req.owner.trim() == "" {
+    let live_grants = match store.load_live_phone_grants_for_session(req.session_key, now_ms) {
+      Ok(gs) => gs
+      Err(e) => {
+        let _ = reply.send(Err("grant check failed: " + e))
+        return
+      }
+    }
+    if live_grants.length() > 0 {
+      matched_grant_id = live_grants[0].id
+      resolved_owner = live_grants[0].owner
+    }
+  } else {
+    let live_grants = match store.load_live_phone_grants(req.owner, now_ms) {
+      Ok(gs) => gs
+      Err(e) => {
+        let _ = reply.send(Err("grant check failed: " + e))
+        return
+      }
+    }
+    for g in live_grants {
+      if g.session == req.session_key {
+        matched_grant_id = g.id
+        resolved_owner = g.owner
+        break
+      }
     }
   }
   if matched_grant_id.length() == 0 {
-    let _ = reply.send(Err("this chat has no active grant of " + req.owner + "'s phone"))
+    let _ = reply.send(Err("This chat holds no phone grant: ask for the phone with device_use first."))
     return
   }
+  let owner_lc = ascii_lower(resolved_owner)
   let mut thost = ""
   let mut tport = 0
   let mut phone_online = false
   for k in phones.keys() {
     match phones.get(k) {
       Some(ph) => {
-        if ph.alive.load() != 0 && ph.owner_email == req.owner {
+        if ph.alive.load() != 0 && ph.workspace == session_ws && ascii_lower(ph.owner_email) == owner_lc {
           phone_online = true
           thost = own_str(ph.transport_host)
           tport = ph.transport_port
@@ -562,7 +590,7 @@ fn handle_start_phone_send(
     }
   }
   if !phone_online {
-    let _ = reply.send(Err(req.owner + "'s phone is not online"))
+    let _ = reply.send(Err(resolved_owner + "'s phone is not online in workspace"))
     return
   }
   match store.touch_phone_grant(matched_grant_id, now_ms) {
@@ -570,55 +598,8 @@ fn handle_start_phone_send(
     Ok(_) => ()
   }
   let tid = random_id("send_", seq)
-  // Independent per-transfer child CancelToken: parent shutdown (`caller_stop`)
-  // propagates one-way to `send_tok`, while cancelling this transfer by `tid`
-  // never cancels `caller_stop` or sibling transfers.
   let send_tok = host_runtime::CancelToken::new()
-  match caller_stop {
-    Some(parent) => {
-      if host_runtime::cancelled(parent) {
-        host_runtime::cancel(send_tok)
-      } else {
-        spawn(s, fn() -> Unit {
-          let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, parent)
-          match opened {
-            Ok(r) => {
-              let sub_fd = host_runtime::subscribe(send_tok)
-              if sub_fd >= 0 {
-                let _ = r.add(w, sub_fd, 1, 1)
-                while !host_runtime::cancelled(send_tok) {
-                  match r.wait(w, 1000) {
-                    Ok(xs) => {
-                      let mut stop_loop = false
-                      for ev in xs {
-                        match ev {
-                          host_runtime::Ready::Cancelled => {
-                            host_runtime::cancel(send_tok)
-                            stop_loop = true
-                          }
-                          host_runtime::Ready::Source(1, _) => { stop_loop = true }
-                          _ => ()
-                        }
-                      }
-                      if stop_loop { break }
-                    }
-                    Err(_) => break
-                  }
-                }
-                let _ = r.remove(w, sub_fd)
-                host_runtime::unsubscribe(w, send_tok, sub_fd)
-              }
-              r.close(w)
-            }
-            Err(_) => {
-              if host_runtime::cancelled(parent) { host_runtime::cancel(send_tok) }
-            }
-          }
-        })
-      }
-    }
-    None => ()
-  }
+  link_parent_cancel(w, s, caller_stop, send_tok)
   let alive = AtomicInt::new(1)
   let done : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
   sends.set(tid, ActiveSend::{ token: send_tok, alive: alive })

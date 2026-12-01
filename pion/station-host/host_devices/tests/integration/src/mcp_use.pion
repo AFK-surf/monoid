@@ -113,6 +113,45 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
       tcp_close(w, mock_l)
     })
 
+    // Register same owner lin@example.com in ws-other FIRST to verify (owner, ws) phone isolation!
+    let wrong_ws_hit = AtomicInt::new(0)
+    let wrong_l = tcp_listen(w, "127.0.0.1", 0)
+    let wrong_port = tcp_local_port(w, wrong_l)
+    spawn(s, fn() -> Unit {
+      let _ = tcp_set_nonblock(w, wrong_l, true)
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, mock_stop)
+      match opened {
+        Ok(r) => {
+          let _ = r.add(w, wrong_l, 1, 1)
+          while !host_runtime::cancelled(mock_stop) {
+            match r.wait(w, 100) {
+              Ok(xs) => {
+                for ev in xs {
+                  match ev {
+                    host_runtime::Ready::Source(1, _) => {
+                      let fd = tcp_accept_nb(w, wrong_l)
+                      if fd >= 0 { wrong_ws_hit.store(1); tcp_close(w, fd) }
+                    }
+                    _ => ()
+                  }
+                }
+              }
+              Err(_) => break
+            }
+          }
+          r.close(w)
+        }
+        Err(_) => ()
+      }
+      tcp_close(w, wrong_l)
+    })
+    let share_lo = tcp_listen(w, "127.0.0.1", 0)
+    let po_cfd = tcp_connect(w, "127.0.0.1", tcp_local_port(w, share_lo))
+    let po_sfd = tcp_accept(w, share_lo)
+    tcp_close(w, share_lo)
+    let _ = tcp_write(w, po_cfd, "{\"op\":\"share\",\"device\":\"Pixel-Lin-Other\",\"android\":\"15\"}\n")
+    debug_assert(svc.share_phone(po_sfd, "pk-lin-other", "lin@example.com", "Lin", "ws-other", "127.0.0.1", wrong_port).is_ok(), "share lin ws-other phone")
+
     let share_l1 = tcp_listen(w, "127.0.0.1", 0)
     let p1_cfd = tcp_connect(w, "127.0.0.1", tcp_local_port(w, share_l1))
     let p1_sfd = tcp_accept(w, share_l1)
@@ -127,9 +166,10 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
     let _ = tcp_write(w, p2_cfd, "{\"op\":\"share\",\"device\":\"Pixel-Lin\",\"android\":\"15\"}\n")
     debug_assert(svc.share_phone(p2_sfd, "pk-lin", "lin@example.com", "Lin", "ws-mcp", "127.0.0.1", mock_port).is_ok(), "share lin phone")
 
-    // Workspace-filtered device_list: ws-mcp sees both phones, ws-other sees []!
-    debug_assert(svc.list_phones_for_workspace_json("ws-mcp").contains("Pixel-Lin"), "ws-mcp sees lin phone")
-    debug_assert(svc.list_phones_for_workspace_json("ws-other") == "[]", "ws-other isolated from phone")
+    // Workspace-filtered device_list: ws-mcp sees Pixel-Lin (not ws-other), ws-empty sees []!
+    let ws_mcp_list = svc.list_phones_for_workspace_json("ws-mcp")
+    debug_assert(ws_mcp_list.contains("Pixel-Lin") && !ws_mcp_list.contains("Pixel-Lin-Other"), "ws-mcp isolated to own phones")
+    debug_assert(svc.list_phones_for_workspace_json("ws-empty") == "[]", "ws-empty isolated from phones")
 
     // Public MCP device_use: select by owner email (even when another phone was registered first)
     let pu_email_json = match svc.ask_phone_grant_mcp_json("sess-mcp", "ws-mcp", "bob@example.com", "{\"device\":\"lin@example.com\",\"reason\":\"install apk by email\"}", now_ms) {
@@ -173,20 +213,22 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
     debug_assert(svc.decide_phone_grant(dec).is_ok(), "owner approves device_use")
 
     let session_stop = host_runtime::CancelToken::new()
+    // Public MCP phone_send passes ONLY `path` (owner="" & file_name=""):
+    // owner MUST be resolved from session's active grant and matched by (owner, ws) (never ws-other)!
     let send_req1 = host_devices::PhoneSendRequest::{
       session_key: "sess-mcp",
-      owner: "lin@example.com",
+      owner: "",
       workspace_dir: ws_dir,
-      file_path: file_path,
-      file_name: "payload1.bin",
+      file_path: "payload.bin",
+      file_name: "",
       chunk_size: 65536,
     }
     let send_req2 = host_devices::PhoneSendRequest::{
       session_key: "sess-mcp",
-      owner: "lin@example.com",
+      owner: "",
       workspace_dir: ws_dir,
       file_path: file_path,
-      file_name: "payload2.bin",
+      file_name: "",
       chunk_size: 65536,
     }
     let h1 = match svc.start_phone_send_cancellable(send_req1, session_stop) {
@@ -219,6 +261,24 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
     let ms2 = (clock_monotonic_us() - t2) / 1000L
     debug_assert(res2.is_some() && ms2 < 500L, "parent session_stop aborted h2 promptly (" + ms2.to_string() + "ms)")
 
+    // 4. Non-blocking connect_cancellable aborts promptly (<100ms) when token cancels during connect
+    let conn_tok = host_runtime::CancelToken::new()
+    let conn_done : Channel[Result[Int, String]] = Channel::new(1)
+    spawn(s, fn() -> Unit {
+      let _ = conn_done.send(host_devices::connect_cancellable(w, "192.0.2.1", 9, conn_tok, 10000))
+    })
+    let tc = clock_monotonic_us()
+    host_runtime::cancel(conn_tok)
+    match conn_done.recv() {
+      Some(Err(_)) => ()
+      Some(Ok(fd)) => { tcp_close(w, fd); debug_assert(false, "blackhole connect should not succeed") }
+      None => debug_assert(false, "connect_cancellable channel closed")
+    }
+    let conn_ms = (clock_monotonic_us() - tc) / 1000L
+    debug_assert(conn_ms < 100L, "connect_cancellable aborted in <100ms (" + conn_ms.to_string() + "ms)")
+
+    debug_assert(wrong_ws_hit.load() == 0, "same-owner phone in ws-other MUST NOT be contacted")
+    tcp_close(w, po_cfd)
     tcp_close(w, p1_cfd)
     tcp_close(w, p2_cfd)
     host_runtime::cancel(mock_stop)

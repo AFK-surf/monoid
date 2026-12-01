@@ -70,12 +70,18 @@ fn call_devices_or_connects_tool(
       return Some(Some(text_result("workspace required", true)))
     }
     if name == "phone_send" {
+      let path = field(args, "path").trim()
+      if path == "" {
+        return Some(Some(text_result("path is required", true)))
+      }
+      // Public MCP schema (`schemas.pion:723`) accepts only `path`; owner is
+      // resolved authoritatively from the session's active grant in `(session, ws)`.
       let req = host_devices::PhoneSendRequest::{
         session_key: session,
-        owner: field(args, "owner"),
+        owner: "",
         workspace_dir: session_workspace_dir(db, session),
-        file_path: field(args, "path"),
-        file_name: field(args, "name"),
+        file_path: path,
+        file_name: "",
         chunk_size: 65536,
       }
       let rid = base_codec::json_stringify(id)
