@@ -40,8 +40,8 @@ fn perf86_make_ride_kept(
     anew: false,
     pictures: [],
     scrims: 0,
-    has_band: false,
-    has_glass: false,
+    band_ats: empty_ride_ints,
+    glass_ats: empty_ride_ints,
     has_outer_clip: false,
     moves_union,
     clips_match_e: true,
@@ -241,7 +241,7 @@ test "perf86: Ctx::view_blit plain-clip fast path matches view_blit_fix_inst" {
     let b = i * inst_size
     want[b] = want[b] + dx
     want[b + 1] = want[b + 1] + dy
-    view_blit_fix_inst(want, b, dx, dy, 1.0, 0.0, k, true, false, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    view_blit_fix_inst(want, b, dx, dy, 1.0, 0.0, k, 0, false, 0.0, false, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
   }
   pop_clip()
   glass_paint.ink_r = prev_ink_r
