@@ -12,12 +12,15 @@ struct Client {
   mut cursor : Int64
   deadline : Int64
   mut streaming : Bool
+  mut response : String
+  mut offset : Int
+  mut read_eof : Bool
   mut answered : Bool
 }
 
 fn reply(c : Client, status : String, body : String) -> Unit {
   c.answered = true
-  let _ = c.out.enqueue( "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body)
+  c.response = "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " + body.length().to_string() + "\r\n\r\n" + body
 }
 
 fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : History, status : () -> String) -> Unit {
@@ -31,7 +34,7 @@ fn answer(c : Client, req : http1::Request, port : Int, routes : Routes, h : His
       c.answered = true
       c.streaming = true
       c.cursor = h.cursor(req.header("last-event-id"))
-      let _ = c.out.enqueue( "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n")
+      c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n"
     }
   }
 }
@@ -51,7 +54,13 @@ fn Server::drop_client(self : Server, w : World, fd : Int) -> Unit {
 }
 
 fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
-  if c.streaming {
+  c.offset = c.offset + c.out.enqueue_from(c.response, c.offset)
+  let has_suffix = c.offset < c.response.length()
+  if !has_suffix {
+    c.response = ""
+    c.offset = 0
+  }
+  if c.streaming && !has_suffix {
     while true {
       match self.history.next(c.cursor) {
         None => break
@@ -62,15 +71,17 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
       }
     }
   }
-  if !c.out.drain(w) || (c.answered && !c.streaming && c.out.pending() == 0) ||
-  !self.reactor.interest(w, fd, true, c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
+  if !c.out.drain(w) || (c.answered && !c.streaming && !has_suffix && c.out.pending() == 0) ||
+  !self.reactor.interest(w, fd, !c.answered || (c.streaming && !c.read_eof), has_suffix || c.out.pending() > 0 || (c.streaming && c.cursor != self.history.last)) { self.drop_client(w, fd) }
 }
 
 fn Server::client_ready(self : Server, w : World, fd : Int, mask : Int, status : () -> String) -> Unit {
   let c = match self.clients.get(fd) { Some(c) => c; None => return }
-  if (mask & (net::EV_READ | net::EV_ERR)) != 0 {
+  if (mask & net::EV_ERR) != 0 { self.drop_client(w, fd); return }
+  if (mask & net::EV_READ) != 0 && !c.read_eof {
     let n = tcp_read_nb(w, fd, c.buf, 4096)
-    if n == 0 || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
+    if n == 0 { c.read_eof = true }
+    if (n == 0 && !c.answered) || (n < 0 && n != net::IO_AGAIN) || (c.answered && n > 0) { self.drop_client(w, fd); return }
     if n > 0 {
       let raw = c.buf.to_string()
       if raw.length() > 16384 { reply(c, "431 Request Header Fields Too Large", "") } else {
@@ -92,7 +103,7 @@ fn Server::accept(self : Server, w : World, listener : Int) -> Unit {
     tcp_close(w, fd)
     return
   }
-  self.clients.set(fd, Client::{buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false})
+  self.clients.set(fd, Client::{buf: StringBuilder(), out: host_runtime::Stream::new(fd), cursor: 0L, deadline: clock_monotonic_us() + 15000000L, answered: false, streaming: false, response: "", offset: 0, read_eof: false})
 }
 
 fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::Mailbox[Publication], status : () -> String, ready : Channel[Bool]) -> Result[Unit, String] {
@@ -116,7 +127,10 @@ fn Server::run(self : Server, w : World, listener : Int, inbox : host_runtime::M
         Source(Inbox, _) => match inbox.receive() {
           None => return Ok(())
           Some(p) => {
-            let _ = self.history.publish(p.name, p.data)?
+            match self.history.publish(p.name, p.data) {
+              Err(_) => continue
+              Ok(_) => ()
+            }
             for fd in self.clients.keys() {
               let c = self.clients[fd]
               if c.streaming {
@@ -147,7 +161,17 @@ pub fn serve(w : World, carry : Option[String], token : host_runtime::CancelToke
     LocalStatus => routes.get("/v1/status", Status)
     Agents => ()
   }
-  let port = match door { LocalStatus => 0; _ => tcp_local_port(w, listener) }
+  let port = match door {
+    LocalStatus => 0
+    _ => {
+      let bound = tcp_local_port(w, listener)
+      if bound <= 0 {
+        let _ = ready.send(false)
+        return Err("cannot determine listener port")
+      }
+      bound
+    }
+  }
   let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, token)
   let reactor = match opened { Ok(r) => r; Err(e) => { let _ = ready.send(false); return Err(e) } }
   let s = Server::{ reactor: reactor, clients: Map::new(), routes: routes, history: history, port: port }

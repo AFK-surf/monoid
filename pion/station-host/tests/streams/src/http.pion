@@ -1,0 +1,76 @@
+import "host_http"
+import "host_runtime"
+
+fn fetch_fd(w : World, port : Int, path : String) -> Int {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(fd >= 0, "connect to HTTP actor")
+  let request = "GET " + path + " HTTP/1.1\r\nHost: localhost:" + port.to_string() + "\r\n\r\n"
+  debug_assert(tcp_write(w, fd, request) == request.length(), "request written")
+  debug_assert(contract_fin(fd) == 0, "peer will only read")
+  fd
+}
+
+fn read_until(w : World, fd : Int, marker : String) -> String {
+  let buf = StringBuilder()
+  while !buf.to_string().contains(marker) {
+    let chunk = tcp_read(w, fd, 4096)
+    debug_assert(chunk != "", "response ended early")
+    buf.write_string(chunk)
+  }
+  buf.to_string()
+}
+
+fn http_contract(w : World, events : Bool) -> Unit {
+  let fd = tcp_listen(w, "127.0.0.1", 0)
+  let port = tcp_local_port(w, fd)
+  let token = host_runtime::CancelToken::new()
+  let ready : Channel[Bool] = Channel::new(1)
+  let created : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let inbox = match created { Ok(b) => b; Err(e) => { debug_assert(false,e); return } }
+  let body = StringBuilder()
+  for i in 0..<16384 { body.write_string("abcdefghij") }
+  let expected = body.to_string()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let door = if events { host_http::Door::Admin } else { host_http::Door::LocalStatus }
+      let res = host_http::serve(w, None, token, fd, door, inbox, fn() -> String { expected }, ready)
+      debug_assert(res.is_ok(), "HTTP actor stopped normally")
+    })
+    debug_assert(ready.recv() == Some(true), "listener ready")
+    if events {
+      let client = fetch_fd(w, port, "/admin-api/events")
+      let _ = read_until(w, client, ": connected\n\n")
+      debug_assert(inbox.send(host_http::Publication::{name: "bad\nname", data: ""}), "send invalid event")
+      debug_assert(inbox.send(host_http::Publication::{name: "bad", data: expected}), "send oversized event")
+      debug_assert(inbox.send(host_http::Publication::{name: "next", data: "ok"}), "send valid event")
+      let got = read_until(w, client, "data: ok\n\n")
+      debug_assert(got == "event: next\nid: 1\ndata: ok\n\n", "SSE continued after FIN and rejected publications")
+      tcp_close(w, client)
+    } else {
+      let client = fetch_fd(w, port, "/v1/status")
+      let answer = StringBuilder()
+      while true {
+        let chunk = tcp_read(w, client, 4096)
+        if chunk == "" { break }
+        answer.write_string(chunk)
+      }
+      let header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + expected.length().to_string() + "\r\n\r\n"
+      debug_assert(answer.to_string() == header + expected, "full 160 KiB response after request FIN")
+      tcp_close(w, client)
+    }
+    host_runtime::cancel(token)
+  })
+  inbox.stop()
+  inbox.release(w)
+  tcp_close(w, fd)
+}
+
+fn no_authority(w : World) -> Unit {
+  let ready : Channel[Bool] = Channel::new(1)
+  let created : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(1)
+  let box = match created { Ok(b) => b; Err(e) => { debug_assert(false,e); return } }
+  let result = host_http::serve(w,None,host_runtime::CancelToken::new(),-1,host_http::Door::Admin,box,fn() -> String { "" },ready)
+  match result { Err(e) => debug_assert(e == "cannot determine listener port",e); Ok(_) => debug_assert(false,"accepted invalid TCP listener") }
+  debug_assert(ready.recv() == Some(false),"failed startup")
+  box.release(w)
+}

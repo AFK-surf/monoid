@@ -87,4 +87,4 @@ fn children(w : World) -> Unit {
   tcp_close(w,reader)
 }
 
-pub fn main(w : World) -> Int { duplex(w); cancel_actor(w); children(w); 0 }
+pub fn main(w : World) -> Int { duplex(w); cancel_actor(w); children(w); http_contract(w,false); http_contract(w,true); no_authority(w); 0 }

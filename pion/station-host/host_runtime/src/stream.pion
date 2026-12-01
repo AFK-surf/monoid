@@ -24,6 +24,14 @@ pub fn Stream::enqueue(self : Stream, data : String) -> Bool {
   true
 }
 
+// Admit at most the free window. The producer keeps the suffix for the
+// next writable notification.
+pub fn Stream::enqueue_from(self : Stream, data : String, offset : Int) -> Int {
+  let room = high_water - self.pending()
+  let count = if data.length() - offset < room { data.length() - offset } else { room }
+  if count > 0 && self.enqueue(data.slice(offset, offset + count)) { count } else { 0 }
+}
+
 pub fn Stream::drain(self : Stream, w : World) -> Bool {
   if net::wq_flush(w, self.fd, self.queue) < 0 { return false }
   if self.pending() <= low_water { self.paused = false }
