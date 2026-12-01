@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 3.04 | 4.16 | 17.72 | 40.23 | 62.88 | 35.36 | 72.16 | 122.01 | 137.84 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 3.04 | 4.16 | 17.7 | 40.18 | 62.88 | 35.31 | 72.09 | 121.95 | 140.78 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
-| [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 3.03 | 4.15 | 17.67 | 40.16 | 62.82 | 35.28 | 72.04 | 121.93 | 134.22 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [ea74391a3](https://github.com/AFK-surf/monoid/commit/ea74391a30ff0c24b03a021b5f029f6ed8e8100a) feat(station): add a standalone Pion vault actor ( | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.89 |
 | [7ed594703](https://github.com/AFK-surf/monoid/commit/7ed594703c2de7ce8f82d847489e281b26459840) fix(core): show a leader's moved sub-chats on the  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 58.97 |
 | [7c4271542](https://github.com/AFK-surf/monoid/commit/7c4271542ed1dd4470e6a1abc92c23577a6655f3) feat(pion): Wave 4C — migrate 100% of native upstr | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.1 |
 | [423c6ce9e](https://github.com/AFK-surf/monoid/commit/423c6ce9e33a99c4a4e21204d414cf7ae134aa39) fix(station): rewrite cross-OS path separators in  | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.46 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f1b1b58e8](https://github.com/AFK-surf/monoid/commit/f1b1b58e8a1d8c03a2844519844c9c64fcaca16f) refactor(pion-station): remove confirmed dead code | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [f805e6ede](https://github.com/AFK-surf/monoid/commit/f805e6eded5e2ccdda98f11e20513dc743409539) feat(core,mbui): surface safe-mode unprotected sta | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.31 |
 | [823c237d0](https://github.com/AFK-surf/monoid/commit/823c237d016c11331946d35d92d27f804ecfa034) fix(kiro): isolate per-profile HOME on macOS for m | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.05 |
-| [b0cc88dd1](https://github.com/AFK-surf/monoid/commit/b0cc88dd18244fdb018f4e0bfcdabdd1bd677c75) fix(core): show account-capped sessions as queued  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
