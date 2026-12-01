@@ -596,9 +596,9 @@ fn non_empty_trimmed_lines(text : String) -> Array[String] {
   out
 }
 
-/// Keeps a shared clone's git auto-maintenance off (`--get-all` + `--replace-all` for
-/// `maintenance.auto=false`, `gc.auto=0`, `gc.autoDetach=false`), prunes day-old temp packs on `daily`,
-/// and runs foreground backgrounded `git gc --auto --quiet` when `daily` or `packs_counted > 50` (`#8900`, `#8901`).
+/// Keeps a shared clone's git auto-maintenance and reachability bitmaps off (`maintenance.auto=false`, `gc.auto=0`,
+/// `gc.autoDetach=false`, `repack.writeBitmaps=false`), prunes day-old temp packs on `daily`, and runs foreground
+/// backgrounded `git gc --auto --quiet` with `-c repack.writeBitmaps=false` when `daily` or `packs_counted > 50`.
 pub fn keep_shared_clone_packs(
   fs : FsPort,
   _repo_name : String,
@@ -634,6 +634,8 @@ pub fn keep_shared_clone_packs(
       "gc.autoDetach=false",
       "-c",
       "maintenance.auto=false",
+      "-c",
+      "repack.writeBitmaps=false",
       "gc",
       "--auto",
       "--quiet",

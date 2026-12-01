@@ -1571,7 +1571,14 @@ test "w17b2_shared_clone_packs_and_preview_frame_reader" {
   expect(ok, "keep_shared_clone_packs succeeded")
   // Duplicate config values triggered --replace-all, followed by foreground gc --auto --quiet
   let last_call = git_calls[git_calls.length() - 1]
-  expect(last_call.contains("gc.autoDetach=false") && last_call.contains("gc --auto --quiet"), "ran foreground gc")
+  expect(
+    last_call.contains("gc.autoDetach=false") &&
+    last_call.contains("repack.writeBitmaps=false") &&
+    last_call.contains("gc --auto --quiet"),
+    "ran foreground gc with repack.writeBitmaps=false",
+  )
+  let pairs = shared_repo_config_pairs()
+  expect(pairs.length() == 4 && pairs[3] == ("repack.writeBitmaps", "false"), "shared_repo_config_pairs includes repack.writeBitmaps=false")
 
   // R1: Upkeep::run_round wires keep_all_shared_clone_packs and skips failed clones on non-daily rounds
   let upkeep = Upkeep::new("/data", 42, fs)

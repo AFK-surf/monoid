@@ -6,6 +6,7 @@ import "form"
 import "lock"
 import "nodepath"
 import "station_cloud"
+import "station_common"
 import "station_jobs"
 import "station_mesh"
 import "station_ops"
@@ -36,23 +37,6 @@ pub fn parse_rig_run_args(
   }
 }
 
-/// Launcher-parity `is_rig` check on raw `cloud.json` text (`station/native/launcher/src/data.rs:202`):
-/// returns `true` iff top-level JSON is an object with an object `rig` field AND NO `removed_at` key
-/// (even `"removed_at": null` MUST return `false` to match the Rust launcher).
-fn is_hex32_lower(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let b = s.code_unit_at(i) & 0xFF
-    let ok = (b >= 48 && b <= 57) || (b >= 97 && b <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
-}
-
 fn rig_self_valid_json(v : base_codec::Json) -> Bool {
   match v {
     base_codec::Json::Obj(_) => {
@@ -61,7 +45,7 @@ fn rig_self_valid_json(v : base_codec::Json) -> Bool {
         _ => false
       }
       let person_ok = match base_codec::json_get(v, "person") {
-        Some(base_codec::Json::Str(s)) => is_hex32_lower(s)
+        Some(base_codec::Json::Str(s)) => station_common::is_lower_hex_len(s, 64)
         _ => false
       }
       owner_ok && person_ok
@@ -824,37 +808,6 @@ pub fn default_rig_dispatch_hooks() -> RigDispatchHooks {
   }
 }
 
-fn is_hex40(s : String) -> Bool {
-  if s.length() != 40 {
-    return false
-  }
-  for i in 0..<40 {
-    let b = s.code_unit_at(i) & 0xFF
-    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) {
-      return false
-    }
-  }
-  true
-}
-
-fn slice_bytes_helper(b : Bytes, start : Int, end : Int) -> Bytes {
-  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
-  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
-  let out = Bytes::new(e - s)
-  for i in 0..<(e - s) {
-    out[i] = b[s + i]
-  }
-  out
-}
-
-fn bytes_to_str_helper(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
-}
-
 /// Safe read under `root`/`rel`: uses FD-level `O_NOFOLLOW` hook in production, or `remote.fs` in pure tests.
 fn safe_read_under(
   fs : station_jobs::FsPort,
@@ -1423,7 +1376,10 @@ pub fn begin_streaming_file_put(
   if offset < 0L {
     return Err("invalid negative offset")
   }
-  let explicit_final : Option[Bool] = station_common::json_bool_field(env.request, "final")
+  let explicit_final : Option[Bool] = match base_codec::json_get(env.request, "final") {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
   let req_size_opt : Option[Int64] = match base_codec::json_get(env.request, "size") {
     Some(base_codec::Json::Num(d, _)) => {
       let sz = d.to_int64()
@@ -1582,10 +1538,113 @@ pub fn dispatch_rig_peer_rpc_ext(
     return Ok(reply_json(base_codec::json_obj(fields)))
   }
   if method == "task.prepare" {
-    return handle_peer_task_prepare(remote, ws, peer, env.request, now_ms, true)
+    let session = match require_session(env.request) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
+    let key = match require_key(env.request) {
+      Ok(k) => k
+      Err(e) => return Err(e)
+    }
+    let spec = match base_codec::json_get(env.request, "spec") {
+      Some(s) => s
+      None => env.request
+    }
+    let sandbox_req = match json_opt_str_field(env.request, "sandbox") {
+      Some(s) => Some(s)
+      None => json_opt_str_field(spec, "sandbox")
+    }
+    match sandbox_req {
+      Some(_) => return Err("sandboxes are not supported on this rig")
+      None => ()
+    }
+    let name = json_str_field(spec, "name", fallback=key)
+    let command = json_str_field(spec, "command")
+    let mirror = match json_opt_str_field(spec, "dir") {
+      Some(d) => Some(d)
+      None => json_opt_str_field(spec, "mirror")
+    }
+    let back_paths = json_str_array_field(spec, "back")
+    let screen = json_bool_field(spec, "screen")
+    let small = json_bool_field(spec, "small")
+    if small && screen {
+      return Err("a small task cannot use the screen")
+    }
+    let req = station_jobs::RemotePrepareRequest::{
+      key: key,
+      workspace: ws,
+      source_station: peer,
+      source_session: session,
+      name: name,
+      command: command,
+      mirror_name: mirror,
+      back_paths: back_paths,
+      screen: screen,
+      small: small,
+    }
+    let spec_json = base_codec::json_stringify(spec)
+    match remote.prepare_scoped(req, now_ms, spec_json=spec_json) {
+      Ok(rec) => {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("key", base_codec::json_str(rec.key)),
+          ("prepared", base_codec::json_bool(true)),
+        ]
+        match rec.mirror_name {
+          Some(m) => fields.push(("dir", base_codec::json_str(m)))
+          None => ()
+        }
+        return Ok(reply_json(base_codec::json_obj(fields)))
+      }
+      Err(e) => return Err(e)
+    }
   }
   if method == "task.start" {
-    return handle_peer_task_start(remote, ws, peer, env.request, now_ms, false)
+    let session = match require_session(env.request) {
+      Ok(s) => s
+      Err(e) => return Err(e)
+    }
+    let key = match require_key(env.request) {
+      Ok(k) => k
+      Err(e) => return Err(e)
+    }
+    let needs_sync = json_bool_field(env.request, "syncing", fallback=false)
+    match remote.get_scoped(ws, peer, session, key) {
+      Some(rec) => {
+        if rec.mirror_name is Some(_) && !rec.synced && !needs_sync {
+          return Err("directory sync is not complete; finish sync.commit before starting")
+        }
+        let push_raw = json_str_field(env.request, "push")
+        if push_raw.length() > 0 && station_jobs::is_hex64(push_raw) {
+          match remote.set_task_push_ref(rec, push_raw) {
+            Ok(_) => ()
+            Err(e) => return Err(e)
+          }
+        }
+      }
+      None => return Err("unknown remote task: " + key)
+    }
+    match remote.start_scoped(ws, peer, session, key, now_ms, needs_sync=needs_sync) {
+      Ok(rec) => {
+        let job_j = remote_task_job_json(remote, rec)
+        let fields : Array[(String, base_codec::Json)] = [
+          ("key", base_codec::json_str(rec.key)),
+          ("job", job_j),
+        ]
+        match remote_task_queue_json(remote, rec) {
+          Some(qj) => fields.push(("queue", qj))
+          None => ()
+        }
+        if rec.push_ref is Some(_) {
+          fields.push(("push", base_codec::json_bool(true)))
+        }
+        match rec.state {
+          station_jobs::RemoteTaskState::Syncing => fields.push(("syncing", base_codec::json_bool(true)))
+          _ => ()
+        }
+        return Ok(reply_json(base_codec::json_obj(fields)))
+      }
+      Err(e) => return Err(e)
+    }
   }
   if method.starts_with("sync.") {
     let session = match require_session(env.request) {
@@ -1706,10 +1765,143 @@ pub fn dispatch_rig_peer_rpc_ext(
       return Err("sync session mismatch or superseded")
     }
     if method == "sync.manifest" || method == "sync.base" {
-      return handle_peer_sync_manifest(remote, sync_dir, active_sid, method == "sync.manifest", actual_path, base_path, env.request)
+      let is_manifest = method == "sync.manifest"
+      let src_path = if is_manifest { actual_path } else { base_path }
+      let cache_kind = if is_manifest { "actual" } else { "base" }
+      let all_entries = match load_sync_entries_cached(remote, sync_dir, active_sid, cache_kind, src_path) {
+        Ok(es) => es
+        Err(e) => return Err(e)
+      }
+      let after = json_int_field(env.request, "after", fallback=json_int_field(env.request, "cursor", fallback=0))
+      let start = if after < 0 { 0 } else if after > all_entries.length() { all_entries.length() } else { after }
+      let page_lim = 500
+      let end = if start + page_lim < all_entries.length() { start + page_lim } else { all_entries.length() }
+      let page : Array[base_codec::Json] = []
+      for i in start..<end {
+        page.push(all_entries[i])
+      }
+      let next_j = if end < all_entries.length() { base_codec::json_int(end) } else { base_codec::json_null() }
+      return Ok(reply_json(base_codec::json_obj([
+        ("entries", base_codec::json_arr(page)),
+        ("next", next_j),
+      ])))
     }
     if method == "sync.put" {
-      return handle_peer_sync_put(remote, hooks, blobs_dir, env.request, binary_tail)
+      let pieces_arr = match base_codec::json_get(env.request, "pieces") {
+        Some(base_codec::Json::Arr(a)) => a
+        _ => match base_codec::json_get(env.request, "blobs") {
+          Some(base_codec::Json::Arr(a)) => a
+          _ => return Err("pieces array is required")
+        }
+      }
+      let raw_data : Bytes = match binary_tail {
+        Some(b) => b
+        None => {
+          let b64 = json_str_field(env.request, "data")
+          match base64::decode(b64) {
+            Ok(dec) => dec
+            Err(_) => return Err("invalid base64 sync.put data")
+          }
+        }
+      }
+      let mut at = 0
+      let mut total_expected = 0
+      for i in 0..<pieces_arr.length() {
+        match pieces_arr[i] {
+          base_codec::Json::Arr(tuple) => {
+            if tuple.length() < 4 {
+              return Err("invalid piece tuple")
+            }
+            let plen = match tuple[3] {
+              base_codec::Json::Num(d, _) => d.to_int()
+              _ => return Err("invalid piece length")
+            }
+            if plen < 0 {
+              return Err("invalid negative piece length")
+            }
+            if plen > station_jobs::DIRSYNC_RAW_MAX - total_expected {
+              return Err("sync.put payload exceeds 16 MiB limit")
+            }
+            total_expected = total_expected + plen
+          }
+          _ => return Err("invalid piece entry")
+        }
+      }
+      if raw_data.length() > station_jobs::DIRSYNC_RAW_MAX {
+        return Err("sync.put payload exceeds 16 MiB limit")
+      }
+      if raw_data.length() != total_expected {
+        return Err("pieces do not match their data")
+      }
+      let _ = (remote.fs.mkdir_p)(blobs_dir)
+      for i in 0..<pieces_arr.length() {
+        match pieces_arr[i] {
+          base_codec::Json::Arr(tuple) => {
+            let hash = match tuple[0] {
+              base_codec::Json::Str(s) => s
+              _ => return Err("invalid blob hash")
+            }
+            if !station_common::is_lower_hex_len(hash, 40) {
+              return Err("invalid blob hash: " + hash)
+            }
+            let size = match tuple[1] {
+              base_codec::Json::Num(d, _) => d.to_int64()
+              _ => return Err("invalid blob size")
+            }
+            let offset = match tuple[2] {
+              base_codec::Json::Num(d, _) => d.to_int64()
+              _ => return Err("invalid blob offset")
+            }
+            let plen = match tuple[3] {
+              base_codec::Json::Num(d, _) => d.to_int()
+              _ => return Err("invalid blob length")
+            }
+            let piece = station_common::bytes_slice(raw_data, at, at + plen)
+            at = at + plen
+            let done_path = nodepath::join(remote.fs.sep, [blobs_dir, hash])
+            if (remote.fs.lstat)(done_path) is Some(_) {
+              continue
+            }
+            let part_rel = hash + ".part"
+            let part_path = nodepath::join(remote.fs.sep, [blobs_dir, part_rel])
+            let has = match (remote.fs.lstat)(part_path) {
+              Some(st) => st.size
+              None => 0L
+            }
+            let end_off = offset + plen.to_int64()
+            if end_off <= has && !(offset == 0L && has == 0L) {
+              continue
+            }
+            if offset != has {
+              return Err("a content's pieces came out of order")
+            }
+            match safe_write_under(remote.fs, hooks, blobs_dir, part_rel, piece, offset, 384, false) {
+              Ok(_) => ()
+              Err(e) => return Err(e)
+            }
+            if end_off == size {
+              match stream_file_blob_id(remote.fs, hooks, blobs_dir, part_rel, size) {
+                Ok(got_hash) => {
+                  if got_hash != hash {
+                    let _ = (remote.fs.remove_file)(part_path)
+                    return Err("a content sent does not match its id")
+                  }
+                }
+                Err(_) => {
+                  let _ = (remote.fs.remove_file)(part_path)
+                  return Err("cannot verify staged blob on the target")
+                }
+              }
+              if !(remote.fs.rename)(part_path, done_path) {
+                let _ = (remote.fs.remove_file)(part_path)
+                return Err("failed to finalize staged blob")
+              }
+            }
+          }
+          _ => return Err("invalid piece entry")
+        }
+      }
+      return Ok(reply_json(base_codec::json_obj([("pieces", base_codec::json_int(pieces_arr.length()))])))
     }
     if method == "sync.commit" {
       let set_arr = match base_codec::json_get(env.request, "set") {
@@ -1839,7 +2031,7 @@ pub fn dispatch_rig_peer_rpc_ext(
                     base_codec::Json::Str(s) => s
                     _ => station_jobs::DIRSYNC_FILE_MODE
                   }
-                  if !is_hex40(hash) {
+                  if !station_common::is_lower_hex_len(hash, 40) {
                     return Err("invalid blob hash in plan")
                   }
                   match station_jobs::safe_transfer_path(remote.fs, mirror_dir, rel, false) {
@@ -2532,7 +2724,10 @@ pub fn dispatch_rig_peer_rpc_ext(
     if offset < 0L {
       return Err("invalid negative offset")
     }
-    let explicit_final : Option[Bool] = station_common::json_bool_field(env.request, "final")
+    let explicit_final : Option[Bool] = match base_codec::json_get(env.request, "final") {
+      Some(base_codec::Json::Bool(b)) => Some(b)
+      _ => None
+    }
     let req_size_opt : Option[Int64] = match base_codec::json_get(env.request, "size") {
       Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
       _ => None

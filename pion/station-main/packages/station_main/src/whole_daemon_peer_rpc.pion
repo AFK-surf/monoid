@@ -719,10 +719,7 @@ fn WholeDaemonRuntime::on_stream_chunk(self : WholeDaemonRuntime, _ctx : DaemonC
         }
         None => match replica_daemon_on_stream_chunk(st, sid, chunk) {
           Some(r) => r
-          None => match st.rig_put_streams.get(sid) {
-            Some((put_st, _)) => feed_whole_streaming_put(st.core.remote.fs, put_st, chunk, hooks=whole_peer_os_dispatch_hooks())
-            None => Err("streaming upload state missing")
-          }
+          None => Err("streaming upload state missing")
         }
       }
     }
@@ -749,16 +746,7 @@ fn WholeDaemonRuntime::on_stream_end(self : WholeDaemonRuntime, ctx : DaemonCtx,
         }
         None => ()
       }
-      if replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front) {
-        return
-      }
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, target_rel)) => {
-          st.rig_put_streams.remove(sid)
-          finalize_whole_streaming_put(ctx, st.core, sid, put_st, target_rel, v2_bytes, is_front)
-        }
-        None => ()
-      }
+      let _ = replica_daemon_on_stream_end(ctx, st, sid, v2_bytes, is_front)
     }
     None => ()
   }
@@ -769,13 +757,6 @@ fn WholeDaemonRuntime::on_stream_abort(self : WholeDaemonRuntime, _ctx : DaemonC
     Some(st) => {
       st.drive_rpc_puts.remove(sid)
       replica_daemon_on_stream_abort(st, sid)
-      match st.rig_put_streams.get(sid) {
-        Some((put_st, _)) => {
-          cleanup_whole_streaming_put(st.core.remote.fs, put_st, hooks=whole_peer_os_dispatch_hooks())
-          st.rig_put_streams.remove(sid)
-        }
-        None => ()
-      }
     }
     None => ()
   }
