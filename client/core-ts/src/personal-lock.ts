@@ -1336,6 +1336,22 @@ export class PersonalLock {
         } else {
           this.#putSeen(sub, entries, from.n);
         }
+      } else if (
+        holds
+        && entries.length > 0
+        && stations
+        && this.#cloudGenesis.get(sub) !== undefined
+        && entryHash(this.#cloudGenesis.get(sub)!.entry) === entryHash(entries[0]!)
+        && !this.#hasCompetingCandidate(sub, entryHash(entries[0]!))
+      ) {
+        // Station-confirmed recovery for an in-flight persisted genesis (`genesisAs`): the station already holds the
+        // exact signed root we persisted before publish (e.g. crash or disk write failure between station accept and
+        // `keptAs` write). Pin it durably (clearing `genesisAs` once `keptAs` writes) instead of marking `outside`.
+        if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
+          yield* this.#pin(sub, entries);
+          this.#putSeen(sub, null);
+          this.#candidates.delete(sub);
+        }
       } else if (holds && entries.length > 0 && stations && (yield* this.#putOnBy(sub, entries))) {
         // (pinned meanwhile, by a read or an act while the device's id was read, or begun anew here: that decides)
         if ((this.#pinned.get(sub)?.length ?? 0) === 0 && !this.#beginning.has(sub)) {
@@ -1593,10 +1609,19 @@ export class PersonalLock {
       return this.#write(key, now.length === 0 ? null : utf8(JSON.stringify(now)));
     }), asCoreError);
     const keptAside = off.length === had.length && off.every((e, i) => e === had[i]) ? Effect.void : kept(asideAs(sub), this.#aside);
-    // Only clear persisted pending genesis AFTER `keptAs` is durably written, and never while still pinned on the old
-    // root that a pending `restart` is replacing.
+    // Roll back in-memory pin if writing `keptAs`/`asideAs` fails so the same process does not report `member` while
+    // disk has no pinned chain; only clear persisted pending genesis AFTER `keptAs` is durably written, and never while
+    // still pinned on the old root that a pending `restart` is replacing.
+    const rollback = () => {
+      if (this.#pinned.get(sub) === entries) {
+        if (was.length === 0) this.#pinned.delete(sub);
+        else this.#pinned.set(sub, was);
+        if (had.length === 0) this.#aside.delete(sub);
+        else this.#aside.set(sub, had);
+      }
+    };
     return Effect.andThen(
-      Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned)),
+      Effect.tapError(Effect.andThen(keptAside, kept(keptAs(sub), this.#pinned)), () => Effect.sync(rollback)),
       Effect.suspend(() => {
         const pendingGen = this.#cloudGenesis.get(sub);
         if (pendingGen === undefined) return Effect.void;

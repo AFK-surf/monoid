@@ -2354,7 +2354,10 @@ test("persist-before-publish durability: genesis write failure blocks Cloud POST
     }
   }
 
-  // 2. Storage write failure on `keptAs` (`personal-lock-<hex>`) MUST NOT delete `personal-lock-genesis-*` on disk!
+  // 2. Storage write failure on `keptAs` (`personal-lock-<hex>`) MUST NOT delete `personal-lock-genesis-*` on disk,
+  //    MUST roll back in-memory pin, AND after disk recovers (with station already holding the exact root) BOTH the
+  //    same process AND a rebooted client MUST durably write `keptAs`, clear `genesisAs`, become `member`, and sign a
+  //    grant with the original key (never stuck `outside`)!
   {
     let stored: Entry[] = [];
     const c = {
@@ -2375,10 +2378,53 @@ test("persist-before-publish durability: genesis write failure blocks Cloud POST
     try {
       const err = await failed(p, p.lock.open(SUB, "why"));
       assert.ok(err !== null, "open() fails when keptAs write fails");
+      const cloudRoot = entryHash(stored[0]!);
+      const committedKey = p.lock.keyId()!;
+      assert.equal(p.lock.standing(SUB), "none", "failed #pin rolls back in-memory pin");
+      assert.equal(st.kept.size, 1, "station already holds the committed root");
       const hasPendingGen = [...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-"));
       assert.equal(hasPendingGen, true, "pending genesis MUST remain on disk when keptAs write fails");
       const hasKept = [...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k));
       assert.equal(hasKept, false);
+
+      // Snapshot disk right after crash/EIO (station holds root, disk has genesisAs + KEY_ID, no keptAs) for reboot check.
+      const crashSnapshot = new Map([...p.host.storage.entries()].map(([k, v]) => [k, v.slice()]));
+
+      // (a) Same-process retry after disk recovers:
+      failPin = false;
+      await p.runner.run(p.lock.open(SUB, "why"));
+      assert.equal(p.lock.standing(SUB), "member", "same-process retry pins station-confirmed root");
+      assert.equal(p.lock.root(SUB), cloudRoot);
+      assert.equal([...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k)), true, "keptAs durably written");
+      assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false, "genesisAs cleared");
+      const grant1 = await p.runner.run(p.lock.signGrant(SUB, body(), "why"));
+      assert.equal(grant1.sig.key, committedKey, "same-process retry signs grant with original key");
+
+      // (b) Rebooted client starting from the exact crash snapshot (station still holds root):
+      p.host.storage.clear();
+      for (const [k, v] of crashSnapshot.entries()) p.host.storage.set(k, v.slice());
+      const runner2 = new Runner(p.host.time.clock);
+      const lock2 = new PersonalLock({
+        host: p.host,
+        runner: runner2,
+        cloud: c.call,
+        device: () => Effect.succeed(p.id),
+        label: () => "u",
+        changed: () => {},
+        signKey: () => null,
+        stations: st.env,
+      });
+      try {
+        await runner2.run(lock2.open(SUB, "why"));
+        assert.equal(lock2.standing(SUB), "member", "rebooted client recovers own station-held root as member (NOT outside)");
+        assert.equal(lock2.root(SUB), cloudRoot);
+        assert.equal([...p.host.storage.keys()].some((k) => /^personal-lock-[0-9a-f]+$/.test(k)), true, "rebooted keptAs written");
+        assert.equal([...p.host.storage.keys()].some((k) => k.startsWith("personal-lock-genesis-")), false, "rebooted genesisAs cleared");
+        const grant2 = await runner2.run(lock2.signGrant(SUB, body(), "why"));
+        assert.equal(grant2.sig.key, committedKey, "rebooted client signs grant with original key");
+      } finally {
+        runner2.shutdown();
+      }
     } finally {
       failPin = false;
       p.runner.shutdown();
