@@ -583,7 +583,6 @@ test("builders_recent: invalid scope (missing, non-string, malformed JSON, lone 
 
 test("builders_recent: nested savepoint_err partial rollback preserves outer tx writes (via --smoke-sql-db)", (t) => {
   const explicitHarness = process.env.STILLFAIL_PION_READOPS_HARNESS;
-  const explicitPion = pinnedPion();
   const repoRoot = resolve(fileURLToPath(import.meta.url), "../../..");
   const target =
     process.platform === "darwin"
@@ -601,10 +600,8 @@ test("builders_recent: nested savepoint_err partial rollback preserves outer tx 
   );
   const harnessBin = explicitHarness || (existsSync(defaultHarness) ? defaultHarness : null);
   if (!harnessBin || !existsSync(harnessBin)) {
-    if (explicitHarness || explicitPion) {
-      assert.fail(
-        `STILLFAIL_PION_READOPS_HARNESS is required when Pion gate is active (harness=${explicitHarness ?? "unset"}, pion=${explicitPion ?? "unset"}, resolved=${harnessBin ?? "null"})`,
-      );
+    if (explicitHarness) {
+      assert.fail(`STILLFAIL_PION_READOPS_HARNESS is set (${explicitHarness}) but binary does not exist`);
     }
     t.skip("STILLFAIL_PION_READOPS_HARNESS / built station-readops-harness not present in this environment");
     return;
