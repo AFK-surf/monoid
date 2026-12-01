@@ -1,3 +1,5 @@
+import "station_common"
+import "station_devices"
 // Production OS adapter for `station_replica`:
 // - Atomic binary file read/write helpers over `station_sys` (`write_at` + `sync_file` + `rename`)
 //   and safe relative path validation.
@@ -11,23 +13,6 @@ import "station_replica"
 import "station_sys"
 
 pub let REPLICA_STREAM_CHUNK_BYTES : Int = 262144
-
-fn rep_concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut pos = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[pos] = p[j]
-      pos = pos + 1
-    }
-  }
-  out
-}
 
 /// Strictly validates a relative path segment-by-segment (allows `notes..old`, rejects `.`/`..`/
 /// empty segments/leading or trailing `/`/`\`/NUL/drive letters).
@@ -179,7 +164,7 @@ pub fn rep_read_binary_file(src_path : String) -> Result[Bytes, String] {
       }
     }
   }
-  Ok(rep_concat_bytes(parts))
+  Ok(station_common::bytes_concat_all(parts))
 }
 
 // ---------------------------------------------------------------------------

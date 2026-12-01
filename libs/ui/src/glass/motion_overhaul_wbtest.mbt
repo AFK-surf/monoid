@@ -5,7 +5,7 @@
 //   floating track fixed-background 0 delta glass/blur, laid == 0 motion frames, complementary alpha.
 // - Switch (liquid_toggle_node): async 200ms/400ms monotonic zero-rollback, controlled=true sync reject,
 //   mid-drag Off recovery, mid-hold disabled cleanup, first over-slop move, finger_only_lens=true mouse drag 0-lens,
-//   mouse tap & Space 0-glass, three-layer concentricity, symmetric velocity jelly, controlled=false async failure contract.
+//   mouse tap lifts then drops the lens, Space 0-glass, three-layer concentricity, symmetric velocity jelly, controlled=false async failure contract.
 // - Slider (liquid_slider_node): continuous drag rounding preserves jelly, external slide_to 0 velocity,
 //   90pt wide thumb cap <= 110pt, 38pt standard exact 58pt, reduced_motion/glass_solid mid-drag toggle cleanup.
 
@@ -470,7 +470,7 @@ test "Segmented performance: embedded cold+warm continuous 5-tap 0-glass/0-blur/
 }
 
 ///|
-test "Switch (liquid_toggle_node): async 200ms zero-rollback, controlled reject, Off/disabled, slop, finger_only_lens, 0-glass tap/Space, concentricity" {
+test "Switch (liquid_toggle_node): async 200ms zero-rollback, controlled reject, Off/disabled, slop, finger_only_lens, mouse tap lens, 0-glass Space, concentricity" {
   // 1. Async 200ms core write (controlled=false): click -> stays at 1.0 -> 200ms later on.set(true) -> zero rollback
   let on = @signals.signal(false)
   let dd = DampedDrag::new(0.0, lo=0.0, hi=1.0, held_scale=thumb_held_scale)
@@ -493,16 +493,20 @@ test "Switch (liquid_toggle_node): async 200ms zero-rollback, controlled reject,
   t.tap(cx, cy)
   assert_eq(turns, [true])
   let mut prev_v = dd.value(n)
+  let mut lensed = false
   for _ in 0..<12 {
     t.run_for(frame_ms)
-    assert_eq(t.drawn_glass().length(), 0, msg="mouse tap on switch must keep 0 glass")
+    lensed = lensed || t.drawn_glass().length() > 0
     let cur = dd.value(n)
     assert_true(cur >= prev_v - 1.0e-6, msg="async switch must move monotonically without rollback: \{cur} < \{prev_v}")
     prev_v = cur
   }
+  assert_true(lensed, msg="a mouse tap on a switch lifts its lens as it goes")
   on.set(true)
-  t.run_for(@ui.move_most_ms)
+  // (the lens a tap lifted settles in two stages, as a finger's does)
+  t.run_for(two_stage_settle_ms)
   assert_true((dd.value(n) - 1.0).abs() < 0.001)
+  assert_eq(t.drawn_glass().length(), 0, msg="the lens a mouse tap lifted is gone once the switch rests")
   t.assert_idle()
 
   // 2. Pin existing controlled=false async failure behavior (stays at requested until external reset)

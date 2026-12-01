@@ -492,15 +492,6 @@ pub fn LoginRun::answered_now(self : LoginRun) -> Unit {
   self.waiting = false
 }
 
-pub fn LoginRun::relayed_now(self : LoginRun) -> Unit {
-  self.relayed = true
-  if self.active() && self.state != LoginState::Verifying {
-    self.state = LoginState::Verifying
-    self.waiting = false
-    self.paste = false
-  }
-}
-
 pub fn LoginRun::on_exit(self : LoginRun, code : Option[Int], signal : Option[String], now_ms : Int64) -> Unit {
   if !self.active() {
     return

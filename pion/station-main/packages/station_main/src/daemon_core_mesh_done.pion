@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonLoop` direct mesh completions (`daemon_core_loop.pion`): `iroh.bind`, the `mux_mesh` token dispatch and the
 // `MESH_TOK_*`, v2 bytes, rescue and presence WebSocket `ShellMux` completions.
 
@@ -223,10 +224,7 @@ fn DaemonLoop::on_mesh_accept_done(self : DaemonLoop, owner_id : Int, kind : Int
         Some(base_codec::Json::Num(n, _)) => n.to_int64()
         _ => -1L
       }
-      let alpn_hex = match base_codec::json_get(v, "alpn") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
+      let alpn_hex = station_common::json_str_field(v, "alpn").unwrap_or("")
       let alpn = match base_codec::hex_decode(alpn_hex) {
         Some(b) => bytes_to_str_local(b, b.length())
         None => alpn_hex

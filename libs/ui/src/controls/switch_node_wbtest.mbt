@@ -292,3 +292,29 @@ test "an expanded last kind in kinds_card_node keeps its narrow 63x28 switch cle
     assert_eq(t.audit(), [], msg=at)
   }
 }
+
+///|
+test "a switch held by a mouse or a finger lifts its knob into a lens, gone once it is let go and rests" {
+  for platform in [0, 2] {
+    let on = @signals.signal(false)
+    let t = switch_tester(platform, on, false)
+    let (x, y, _, h) = t.get(Switch, label="性能记录").rect
+    let (x0, y0) = (x + h / 2.0, y + h / 2.0)
+    assert_eq(t.drawn_glass().length(), 0, msg="at rest on \{platform}")
+    if platform == 0 {
+      t.press_at(x0, y0)
+    } else {
+      t.touch(0, x0, y0)
+    }
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.drawn_glass().length() > 0, msg="held on \{platform}: no lens")
+    if platform == 0 {
+      t.release(x0, y0)
+    } else {
+      t.touch(2, x0, y0)
+    }
+    t.run_for(@ui.move_most_ms * 2.0)
+    assert_true(on.get(), msg="let go on \{platform}: not turned")
+    assert_eq(t.drawn_glass().length(), 0, msg="let go on \{platform}: lens stays")
+  }
+}

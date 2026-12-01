@@ -1,3 +1,4 @@
+import "station_common"
 // Wave B3b (P0-G9 + connects): Daemon-level Comma protocol, full cross-station
 // `connect.call` actions, and `comma/tools/1` + `stillfail/mesh-enrollment/1` ALPN dispatch.
 
@@ -1579,10 +1580,7 @@ pub fn dispatch_remote_external_post_deferred(
         match post_res {
           Ok(base_codec::Json::Str(ts_s)) => send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
           Ok(j) => {
-            let ts_s = match base_codec::json_get(j, "ts") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
+            let ts_s = station_common::json_str_field(j, "ts").unwrap_or("")
             send_deferred_reply(Ok(if ts_s.length() > 0 { Some(ts_s) } else { None }))
           }
           Err(e) => send_deferred_reply(Err("remote connect.call post failed: " + e))
@@ -1633,10 +1631,7 @@ pub fn dispatch_remote_external_post_deferred(
             send_deferred_reply(Err("remote connect.call upload failed for " + fname + ": " + err_msg))
           }
           Ok(up_j) => {
-            let spath = match base_codec::json_get(up_j, "path") {
-              Some(base_codec::Json::Str(s)) => s
-              _ => ""
-            }
+            let spath = station_common::json_str_field(up_j, "path").unwrap_or("")
             if spath.length() == 0 {
               upload_failed[0] = true
               for ci in 0..<ask_ids.length() {

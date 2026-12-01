@@ -662,10 +662,7 @@ pub fn replica_held_to_json(held : station_replica::Held) -> base_codec::Json {
   let gens_arr : Array[base_codec::Json] = []
   for i in 0..<held.gens.length() {
     let g = held.gens[i]
-    let b_arr : Array[base_codec::Json] = []
-    for j in 0..<g.batches.length() {
-      b_arr.push(base_codec::json_str(g.batches[j]))
-    }
+
     let h_val = match g.head {
       Some(h) => station_replica::head_to_json(h)
       None => base_codec::json_null()
@@ -674,27 +671,21 @@ pub fn replica_held_to_json(held : station_replica::Held) -> base_codec::Json {
       base_codec::json_obj([
         ("gen", base_codec::json_str(g.gen)),
         ("head", h_val),
-        ("batches", base_codec::json_arr(b_arr)),
+        ("batches", jstr_arr(g.batches)),
       ]),
     )
   }
-  let files_arr : Array[base_codec::Json] = []
-  for i in 0..<held.files.length() {
-    files_arr.push(base_codec::json_str(held.files[i]))
-  }
+
   let fields : Array[(String, base_codec::Json)] = [
     ("gens", base_codec::json_arr(gens_arr)),
-    ("files", base_codec::json_arr(files_arr)),
+    ("files", jstr_arr(held.files)),
   ]
   if held.has_unverified_head {
     fields.push(("hasUnverifiedHead", base_codec::json_bool(true)))
   }
   if held.unverified_gens.length() > 0 {
-    let u_arr : Array[base_codec::Json] = []
-    for i in 0..<held.unverified_gens.length() {
-      u_arr.push(base_codec::json_str(held.unverified_gens[i]))
-    }
-    fields.push(("unverifiedGens", base_codec::json_arr(u_arr)))
+
+    fields.push(("unverifiedGens", jstr_arr(held.unverified_gens)))
   }
   base_codec::json_obj(fields)
 }
@@ -1275,15 +1266,12 @@ pub fn handle_whole_replica_rpc(
       }
     }
     state.peer_formerly.set(ws + "\u{0000}" + peer, valid_formerly)
-    let out_formerly : Array[base_codec::Json] = []
-    for i in 0..<state.local_formerly.length() {
-      out_formerly.push(base_codec::json_str(state.local_formerly[i]))
-    }
+
     // P2-1: Always report configured `accept_others` (never flip to `false` during transient
     // `read_only_handover`, avoiding Node origin `levelAll` churn).
     return ReplicaRpcReply::JsonOk(
       base_codec::json_obj([
-        ("formerly", base_codec::json_arr(out_formerly)),
+        ("formerly", jstr_arr(state.local_formerly)),
         ("acceptCopies", base_codec::json_bool(accept_others)),
       ]),
     )

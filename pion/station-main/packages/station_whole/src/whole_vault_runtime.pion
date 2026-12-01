@@ -69,9 +69,9 @@ pub fn revoke_vault_db_for_archived_session_tx(
   }
   for i in 0..<rows.length() {
     let r = rows[i]
-    let ws = match r.get("ws") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let id = match r.get("id") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let raw = match r.get("body") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let ws = sql_row_str(r, "ws")
+    let id = sql_row_str(r, "id")
+    let raw = sql_row_str(r, "body")
     if ws.length() == 0 || id.length() == 0 {
       continue
     }
@@ -88,14 +88,8 @@ pub fn revoke_vault_db_for_archived_session_tx(
     }
     if updated > 0 {
       dropped_ids.push(id)
-      let tid_opt : Option[Int64] = match r.get("thread") {
-        Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
-        _ => None
-      }
-      let cts_opt : Option[String] = match r.get("card_ts") {
-        Some(base_codec::Json::Str(s)) => Some(s)
-        _ => None
-      }
+      let tid_opt : Option[Int64] = sql_row_opt_i64(r, "thread")
+      let cts_opt : Option[String] = sql_row_opt_str(r, "card_ts")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) => {
           match station_store::install_card_outbox(txdb) {
@@ -223,12 +217,12 @@ pub fn drain_card_outbox_once(
         Some(base_codec::Json::Num(d, _)) => d.to_int64()
         _ => return Ok(false)
       }
-      let author_kind = match mr.get("author_kind") { Some(base_codec::Json::Str(s)) => s, _ => "agent" }
+      let author_kind = sql_row_str(mr, "author_kind", "agent")
       let author = match mr.get("author") { Some(base_codec::Json::Str(s)) => s, _ => co.agent }
       let mut latest_text = row_opt_json_val(mr, "text")
       let mut latest_attachments = row_opt_json_val(mr, "attachments")
       let mut latest_quotes = row_opt_json_val(mr, "quotes")
-      let mut latest_card_raw : String = match mr.get("card") { Some(base_codec::Json::Str(s)) => s, _ => "{}" }
+      let mut latest_card_raw : String = sql_row_str(mr, "card", "{}")
 
       // 2a. Read latest content edit (`text`/`attachments`/`quotes`) targeting `msg_n`.
       // R5 P1-3 (1:1 Node `schema.ts:625`): when a latest edit row exists, preserve its NULL
@@ -386,10 +380,7 @@ pub fn drain_card_outbox_once(
     Some(ev) => {
       for i in 0..<touched.length() {
         let (tid, closed_opt, entry_j) = touched[i]
-        let ev_target = station_api::EventTarget::{
-          ..station_api::EventTarget::everyone(),
-          sees_thread: Some(tid.to_int()),
-        }
+        let ev_target = station_api::EventTarget::with(sees_thread=Some(tid.to_int()))
         let payload_fs : Array[(String, base_codec::Json)] = [
           ("id", sql_db::int64_to_json(tid)),
           ("entries", base_codec::json_arr([entry_j])),
@@ -479,10 +470,7 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       ),
       ("uses", base_codec::json_int(g.uses)),
     ]
-    match until_opt {
-      Some(u) => held_fs.push(("until", base_codec::json_int64(u)))
-      None => ()
-    }
+    jpush_opt_i64(held_fs, "until", until_opt)
     held_arr.push(base_codec::json_obj(held_fs))
   }
   let unsaved_arr : Array[base_codec::Json] = []

@@ -12,40 +12,94 @@ import "vault"
 // ── Byte & hex helpers ──
 
 pub fn is_lower_hex_of(s : String, n : Int) -> Bool {
-  if s.length() != n { return false }
-  for i in 0..<n {
+  if s.length() != n {
+    return false
+  }
+  let mut i = 0
+  while i < n {
     let c = s.code_unit_at(i)
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) { return false }
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+    i = i + 1
   }
   true
 }
 
-pub fn is_hex32(s : String) -> Bool { is_lower_hex_of(s, 64) }
-pub fn is_hex16(s : String) -> Bool { is_lower_hex_of(s, 16) }
+pub fn is_hex32(s : String) -> Bool {
+  is_lower_hex_of(s, 64)
+}
+
+pub fn is_hex16(s : String) -> Bool {
+  is_lower_hex_of(s, 16)
+}
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  let na = a.length(); let nb = b.length()
+  let na = a.length()
+  let nb = b.length()
   let out = Bytes::new(na + nb)
-  for i in 0..<na { out[i] = a[i] }
-  for j in 0..<nb { out[na + j] = b[j] }
+  let mut i = 0
+  while i < na {
+    out[i] = a[i]
+    i = i + 1
+  }
+  let mut j = 0
+  while j < nb {
+    out[na + j] = b[j]
+    j = j + 1
+  }
   out
 }
 
+fn bytes_eq(a : Bytes, b : Bytes) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  let mut i = 0
+  while i < a.length() {
+    if a[i] != b[i] {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
 fn bytes_prefix_eq(buf : Bytes, expected : Bytes) -> Bool {
-  if buf.length() < expected.length() { return false }
-  for i in 0..<expected.length() { if buf[i] != expected[i] { return false } }
+  if buf.length() < expected.length() {
+    return false
+  }
+  let mut i = 0
+  while i < expected.length() {
+    if buf[i] != expected[i] {
+      return false
+    }
+    i = i + 1
+  }
   true
 }
 
 fn bytes_to_string_raw(b : Bytes) -> String {
   let sb = StringBuilder::new()
-  for i in 0..<b.length() { sb.write_byte(b[i]) }
+  let mut i = 0
+  while i < b.length() {
+    sb.write_byte(b[i])
+    i = i + 1
+  }
   sb.to_string()
 }
 
-pub fn sha256_bytes(data : Bytes) -> Bytes { crypto::sha256(data) }
-pub fn sha256_hex_bytes(data : Bytes) -> String { crypto::sha256_hex(data) }
-pub fn sha256_hex_str(s : String) -> String { crypto::sha256_hex(s.to_bytes()) }
+pub fn sha256_bytes(data : Bytes) -> Bytes {
+  crypto::sha256(data)
+}
+
+pub fn sha256_hex_bytes(data : Bytes) -> String {
+  crypto::sha256_hex(data)
+}
+
+pub fn sha256_hex_str(s : String) -> String {
+  crypto::sha256_hex(s.to_bytes())
+}
 
 // ── Key parsing & signature verification ──
 

@@ -37,20 +37,34 @@ pub struct EventTarget {
 }
 
 pub fn EventTarget::everyone() -> EventTarget {
+  EventTarget::with()
+}
+
+pub fn EventTarget::with(
+  workspace : Option[String] = None,
+  vault : Option[String] = None,
+  email : Option[String] = None,
+  subs : Option[Array[String]] = None,
+  managers : Option[Bool] = None,
+  sees_ws : Option[Option[String]] = None,
+  sees_session : Option[String] = None,
+  sees_thread : Option[Int] = None,
+  sees_job : Option[String] = None,
+) -> EventTarget {
   EventTarget::{
     lang: None,
     viewer: None,
     device: None,
-    email: None,
-    workspace: None,
-    subs: None,
+    email: email,
+    workspace: workspace,
+    subs: subs,
     read_only: None,
-    managers: None,
-    vault: None,
-    sees_ws: None,
-    sees_session: None,
-    sees_thread: None,
-    sees_job: None,
+    managers: managers,
+    vault: vault,
+    sees_ws: sees_ws,
+    sees_session: sees_session,
+    sees_thread: sees_thread,
+    sees_job: sees_job,
   }
 }
 
