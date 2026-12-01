@@ -64,7 +64,7 @@ const reads = [
 ];
 
 test("the MoonBit program prepares and reads the vault's uses, pending and recovery lookups as the TypeScript does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = store(), mb = store();
   const program = new MbProcess(binary!, ["--builder", "vault-uses", "--db", mb.path]);
   const ask = (op: string, q?: object) => new Promise<Record<string, unknown>>((resolve) => { program.once("message", resolve); program.postMessage({ op, ...(q ? { q } : {}) }); });

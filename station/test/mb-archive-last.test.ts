@@ -36,7 +36,7 @@ const schema = (store: Store) => JSON.stringify((store.db.prepare("SELECT type, 
 const guards = (store: Store) => JSON.stringify(store.db.prepare("SELECT thread, before_n, at, ready FROM archive_last_guard ORDER BY thread").all());
 
 test("the MoonBit builder finds an old chat's latest message slice by slice as archiveLastStep does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "archive-last", "--db", mb.path]);
   try {

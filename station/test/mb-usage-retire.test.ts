@@ -60,7 +60,7 @@ function same(ours: string[], theirs: string[], what: string) {
 }
 
 test("the MoonBit builder frees the old usage statistics and takes in the old calls as the TypeScript does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "usage-retire", "--db", mb.path]);
   const ask = (message: object) => {

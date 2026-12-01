@@ -161,27 +161,27 @@ test("a message said is told with its authors' names from memory: Slack, Feishu 
   store.close();
 });
 
-test("the MoonBit program, once found, is not looked for again; another STILLFAIL_MB_READER is", async () => {
-  const was = process.env.STILLFAIL_MB_READER;
-  const dir = scratch("mb-binary");
+test("the reader program, once found, is not looked for again; another STILLFAIL_PION_READER is", async () => {
+  const was = process.env.STILLFAIL_PION_READER;
+  const dir = scratch("reader-binary");
   const [one, two] = [join(dir, "one"), join(dir, "two")];
   writeFileSync(one, "");
   writeFileSync(two, "");
   chmodSync(one, 0o755);
   chmodSync(two, 0o755);
   try {
-    process.env.STILLFAIL_MB_READER = one;
+    process.env.STILLFAIL_PION_READER = one;
     assert.equal(pionBinary(), one);
     const calls = await syncCalls(async () => {
       for (let i = 0; i < 5; i++) assert.equal(pionBinary(), one);
       assert.equal(readerBinary(), one);
     });
     assert.deepEqual(calls, []);
-    process.env.STILLFAIL_MB_READER = two;
+    process.env.STILLFAIL_PION_READER = two;
     assert.equal(pionBinary(), two, "another looked for");
   } finally {
-    if (was === undefined) delete process.env.STILLFAIL_MB_READER;
-    else process.env.STILLFAIL_MB_READER = was;
+    if (was === undefined) delete process.env.STILLFAIL_PION_READER;
+    else process.env.STILLFAIL_PION_READER = was;
   }
 });
 

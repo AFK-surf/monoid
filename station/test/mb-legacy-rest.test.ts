@@ -73,7 +73,7 @@ const kinds = [
 
 for (const [kind, step, prefixes] of kinds) {
   test(`the MoonBit session backfill does ${kind} as the TypeScript does`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(), mb = old();
     const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);
     try {

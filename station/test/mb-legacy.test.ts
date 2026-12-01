@@ -78,7 +78,7 @@ function tables(db: DatabaseSync, prefix: string): string {
 
 for (const [kind, prefix] of [["legacy-edits", "legacy_edit"], ["legacy-said", "legacy_said"]] as [Kind, string][]) {
   test(`the MoonBit builder keeps ${kind} up as the worker does`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(), mb = old();
     const builder = new MbProcess(binary!, ["--builder", kind, "--db", mb.path]);
     try {

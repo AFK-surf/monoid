@@ -43,7 +43,7 @@ function tables(store: Store): string {
 }
 
 test("the MoonBit builder prepares a session's old jobs batch by batch as sessionUpJobsStep does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-up-jobs", "--db", mb.path]);
   try {

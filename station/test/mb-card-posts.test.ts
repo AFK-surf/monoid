@@ -48,7 +48,7 @@ function tables(store: Store): string {
 
 for (const lose of [false, true]) {
   test(`the MoonBit builder prepares an old thread's card posts as cardPostsStep does${lose ? ", by the primary key without the options' index" : ""}`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(lose), mb = old(lose);
     const builder = new MbProcess(binary!, ["--builder", "card-posts", "--db", mb.path]);
     try {

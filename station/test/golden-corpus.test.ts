@@ -31,8 +31,7 @@ const THIS_TEST_FILE = fileURLToPath(import.meta.url);
 const NOW = 1_700_000_000_000;
 
 const hasSessionsProgram =
-  (Boolean(process.env.STILLFAIL_PION_READER) && existsSync(process.env.STILLFAIL_PION_READER!)) ||
-  (Boolean(process.env.STILLFAIL_MB_READER) && existsSync(process.env.STILLFAIL_MB_READER!));
+  Boolean(process.env.STILLFAIL_PION_READER) && existsSync(process.env.STILLFAIL_PION_READER!);
 
 function listJsonlFiles(): string[] {
   return readdirSync(CORPUS_DIR)
@@ -185,7 +184,7 @@ test("golden-corpus agy ACP: oauth2 token expired noticeFailure, opening _meta, 
 
 test(
   "golden-corpus agy live driver: real AgyDriver emits session/new _meta.antigravity.systemPrompt.append and session/set_model",
-  { skip: !hasSessionsProgram || process.platform === "win32" ? "STILLFAIL_PION_READER / STILLFAIL_MB_READER not configured in env" : false },
+  { skip: !hasSessionsProgram || process.platform === "win32" ? "STILLFAIL_PION_READER not configured in env" : false },
   async () => {
     const c = loadCorpusJsonl(join(CORPUS_DIR, "agy-acp.jsonl")).find((x) => x.kind === "agy-open-meta")!;
     const data = mkdtempSync(join(tmpdir(), "gc-agy-"));
@@ -539,7 +538,7 @@ test("golden-corpus dirsync: linkInside escape guard, submoduleUrl resolution, I
 
 test(
   "golden-corpus live --sessions parser parity (pion/station or mb) on agy ACP, cursor, dsh, and pi streams",
-  { skip: !hasSessionsProgram || process.platform === "win32" ? "STILLFAIL_PION_READER / STILLFAIL_MB_READER not configured in env" : false },
+  { skip: !hasSessionsProgram || process.platform === "win32" ? "STILLFAIL_PION_READER not configured in env" : false },
   async () => {
     const { throughProgram } = await import("./runtime-program.ts");
     const agyCases = loadCorpusJsonl(join(CORPUS_DIR, "agy-acp.jsonl")).filter((c) => c.kind === "acp-stream");

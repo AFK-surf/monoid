@@ -44,7 +44,7 @@ function tables(store: Store): string {
 }
 
 test("the MoonBit builder copies the old sessions, then visits them for search, as the TypeScript steps do", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "session-list", "--db", mb.path]);
   try {

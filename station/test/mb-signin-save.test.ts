@@ -42,7 +42,7 @@ const tables = (db: DatabaseSync) => JSON.stringify([db.prepare("SELECT * FROM s
   db.prepare("SELECT * FROM signin_save_progress ORDER BY session").all()]);
 
 test("the MoonBit builder indexes an older session's sign-ins as stepSigninSaveIndex does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = old(), mb = old();
   const builder = new MbProcess(binary!, ["--builder", "signin-save", "--db", mb.path]);
   try {

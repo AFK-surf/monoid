@@ -48,7 +48,7 @@ async function checkpoints(mb: string | null): Promise<unknown[]> {
   }
 }
 
-test("the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)", () => {
+test("the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)", () => {
   assert.notEqual(binary, null);
 });
 

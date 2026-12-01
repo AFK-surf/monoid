@@ -103,7 +103,7 @@ const page = (db: Store["db"], { ws, home }: RecentChatScope) => ws === null ? r
 /// Both databases, the TypeScript preparing one and the MoonBit builder the other; `settle` asks both for the scopes
 /// until each is ready, `change(round)` written to both before each round, and compares them after every round.
 function both(shared?: number) {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const ts = station(shared), mb = station(shared);
   const builder = new MbProcess(binary!, ["--builder", "recent-chat", "--db", mb.path]);
   const preparation = new RecentChatPreparation(ts.store.db);

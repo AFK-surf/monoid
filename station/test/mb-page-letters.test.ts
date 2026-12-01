@@ -41,7 +41,7 @@ const shadow = (store: Store) => JSON.stringify([
 
 for (const lose of [false, true]) {
   test(`the MoonBit builder fills the letter keys batch by batch as pageLetterStep does${lose ? ", without the letters' index" : ""}`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(lose), mb = old(lose);
     const builder = new MbProcess(binary!, ["--builder", "page-letters", "--db", mb.path]);
     try {

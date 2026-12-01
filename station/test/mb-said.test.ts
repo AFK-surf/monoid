@@ -55,7 +55,7 @@ function asker(builder: MbProcess, permit: () => boolean) {
 }
 
 test("the MoonBit builder finds the said state slice by slice as saidScanStep does", async () => {
-  assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+  assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
   const lengths = [300, 3, 1, 70];
   const ts = old(lengths), mb = old(lengths);
   const builder = new MbProcess(binary!, ["--builder", "said", "--db", mb.path]);

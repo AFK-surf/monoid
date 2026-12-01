@@ -64,7 +64,7 @@ function tables(store: Store): string {
 
 for (const [kind, step] of [["activity", workspaceActivityStep], ["recovery", recoverWaitsStep], ["awake", awakeWaitsStep]] as const) {
   test(`the MoonBit builder brings the ${kind} lookup across as the TypeScript does`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(), mb = old();
     const builder = new MbProcess(binary!, ["--builder", "session-backfill", "--db", mb.path]);
     try {

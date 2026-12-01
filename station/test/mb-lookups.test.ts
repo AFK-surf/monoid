@@ -65,7 +65,7 @@ function tables(store: Store, k: Kind): string {
 
 for (const k of kinds) for (const small of [false, true]) {
   test(`the MoonBit builder prepares ${k.role} as the TypeScript does${small ? " (a small store: the native index)" : ""}`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const ts = old(small), mb = old(small);
     const builder = new MbProcess(binary!, ["--builder", k.role, "--db", mb.path]);
     try {

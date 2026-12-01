@@ -56,7 +56,7 @@ const states: [string, string][] = [
 
 for (const [name, sql] of states) {
   test(`the MoonBit checker answers as the minute worker: ${name}`, async () => {
-    assert.notEqual(binary, null, "the MoonBit reader is built (station/mb/build.sh, or STILLFAIL_MB_READER)");
+    assert.notEqual(binary, null, "the reader is built (pion/station/scripts/build.sh, or STILLFAIL_PION_READER)");
     const dir = mkdtempSync(join(tmpdir(), "mb-usage-check-"));
     const path = join(dir, "stillfail.db");
     const store = Store.open(path, join(dir, "archive"));
