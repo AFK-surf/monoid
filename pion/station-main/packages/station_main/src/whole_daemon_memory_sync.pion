@@ -30,7 +30,17 @@ pub fn is_memory_watch_event_id(ev_id : Int64) -> Bool {
 }
 
 fn mds_is_hex64(s : String) -> Bool {
-  station_common::is_lower_hex_len(s, 64)
+  let b = s.to_bytes()
+  if b.length() != 64 {
+    return false
+  }
+  for i in 0..<64 {
+    let c = b[i].to_int() & 0xFF
+    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
+      return false
+    }
+  }
+  true
 }
 
 fn mds_str_in(xs : Array[String], target : String) -> Bool {

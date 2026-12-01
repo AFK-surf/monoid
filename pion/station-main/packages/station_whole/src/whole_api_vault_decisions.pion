@@ -15,7 +15,6 @@
 // - Zero secret values ever written to errors, logs, SSE events, or `vault_grants` SQLite rows.
 // - All SQLite transactions go exclusively through `sql_db::Db::tx` (zero raw transaction SQL).
 
-import "base64"
 import "base_codec"
 import "crypto"
 import "form"
@@ -42,7 +41,34 @@ let VAULT_ABOUT_MOST : Int = 2000
 // ---------------------------------------------------------------------------
 
 pub fn vault_base64url_encode(data : Bytes) -> String {
-  base64::url_encode_no_pad(data)
+  let alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+  let n = data.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i + 3 <= n {
+    let b0 = data[i].to_int() & 0xFF
+    let b1 = data[i + 1].to_int() & 0xFF
+    let b2 = data[i + 2].to_int() & 0xFF
+    let v = (b0 << 16) | (b1 << 8) | b2
+    sb.write_byte(alpha.code_unit_at((v >> 18) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at((v >> 12) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at((v >> 6) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at(v & 63).to_byte())
+    i = i + 3
+  }
+  let rem = n - i
+  if rem == 1 {
+    let b0 = data[i].to_int() & 0xFF
+    sb.write_byte(alpha.code_unit_at((b0 >> 2) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at((b0 << 4) & 63).to_byte())
+  } else if rem == 2 {
+    let b0 = data[i].to_int() & 0xFF
+    let b1 = data[i + 1].to_int() & 0xFF
+    sb.write_byte(alpha.code_unit_at((b0 >> 2) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at(((b0 << 4) | (b1 >> 4)) & 63).to_byte())
+    sb.write_byte(alpha.code_unit_at((b1 << 2) & 63).to_byte())
+  }
+  sb.to_string()
 }
 
 pub fn vault_grant_context(ws : String, request_id : String) -> String {

@@ -5,6 +5,7 @@
 import "base_codec"
 import "nodepath"
 import "station_common"
+import "station_drivers"
 import "station_ops"
 import "station_sys"
 
@@ -315,15 +316,52 @@ pub fn kiro_decide_after_refresh(
   }
 }
 
+/// Resolves a Kiro profile's SQLite credential DB path and whether it uses per-profile isolation,
+/// matching Node `resolveKiroDb` (including explicit `profile.env.HOME` and legacy macOS fallback).
+pub fn kiro_resolve_db_path(
+  home : String,
+  real_home : Option[String],
+  explicit_home : Option[String],
+  os : String,
+  sep : String,
+  exists : (String) -> Bool,
+) -> Option[(String, Bool)] {
+  let is_mac = os == "darwin" || os == "macos"
+  if is_mac {
+    match explicit_home {
+      Some(eh) => {
+        let trimmed = eh.trim()
+        if trimmed.length() > 0 && trimmed.starts_with("/") {
+          let explicit_db = nodepath::join(sep, [trimmed, "Library", "Application Support", "kiro-cli", "data.sqlite3"])
+          return if exists(explicit_db) { Some((explicit_db, false)) } else { None }
+        }
+      }
+      None => ()
+    }
+  }
+  let isolated = nodepath::join(sep, [home, "kiro", "data", "kiro-cli", "data.sqlite3"])
+  if exists(isolated) { return Some((isolated, true)) }
+  if is_mac {
+    match real_home {
+      Some(rh) if station_drivers::is_legacy_mac_kiro(home, rh, sep, exists) =>
+      Some((nodepath::join(sep, [rh, "Library", "Application Support", "kiro-cli", "data.sqlite3"]), false))
+      _ => None
+    }
+  } else {
+    None
+  }
+}
+
 /// Whether `kiro-cli whoami --format json` output explicitly states the account is not logged in.
-pub fn kiro_whoami_says_signed_out(text : String) -> Bool {
-  let low = station_common::ascii_lower(text)
-  if low.contains("not logged in") || low.contains("not authenticated") || low.contains("sign in") {
+/// Parses JSON from `stdout` alone so trailing `stderr` warnings cannot break `{"account":null}` detection.
+pub fn kiro_whoami_says_signed_out(stdout : String, stderr : String = "") -> Bool {
+  let combined_low = station_common::ascii_lower(stdout + stderr)
+  if combined_low.contains("not logged in") || combined_low.contains("not authenticated") || combined_low.contains("sign in") {
     return true
   }
-  let brace = text.index_of("{")
+  let brace = stdout.index_of("{")
   if brace < 0 { return false }
-  match base_codec::json_parse(text.slice(brace, text.length())) {
+  match base_codec::json_parse(stdout.slice(brace, stdout.length())) {
     base_codec::JsonParseResult::Ok(j) => {
       let has_email = kiro_nonempty_str(j, "email").is_some()
       let has_type = kiro_nonempty_str(j, "accountType").is_some()
@@ -405,7 +443,8 @@ struct RunningKiroRefresh {
   event_id : Int64
   child : station_sys::ChildProcess
   deadline_ms : Int64
-  out : Array[Byte]
+  stdout : Array[Byte]
+  stderr : Array[Byte]
   mut exit : Option[station_sys::ExitStatus]
   mut stdout_eof : Bool
   mut stderr_eof : Bool
@@ -474,7 +513,8 @@ pub fn KiroRefreshRunner::start(
         event_id: ev_id,
         child: child,
         deadline_ms: now_mono_ms + self.timeout_ms,
-        out: [],
+        stdout: [],
+        stderr: [],
         exit: None,
         stdout_eof: false,
         stderr_eof: false,
@@ -484,16 +524,16 @@ pub fn KiroRefreshRunner::start(
   }
 }
 
-fn RunningKiroRefresh::append_out(self : RunningKiroRefresh, data : Bytes) -> Unit {
+fn kiro_append_capped(dst : Array[Byte], data : Bytes) -> Unit {
   for i in 0..<data.length() {
-    if self.out.length() >= 4096 { break }
-    self.out.push(data[i])
+    if dst.length() >= 4096 { break }
+    dst.push(data[i])
   }
 }
 
-fn RunningKiroRefresh::output_string(self : RunningKiroRefresh) -> String {
-  let b = Bytes::new(self.out.length())
-  for i in 0..<self.out.length() { b[i] = self.out[i] }
+fn kiro_bytes_arr_string(src : Array[Byte]) -> String {
+  let b = Bytes::new(src.length())
+  for i in 0..<src.length() { b[i] = src[i] }
   b.to_string()
 }
 
@@ -509,7 +549,8 @@ pub fn KiroRefreshRunner::handle_sys_event(self : KiroRefreshRunner, ev_id : Int
   if !is_kiro_refresh_event_id(ev_id) { return false }
   let run = match self.running.get(ev_id) { Some(r) => r, None => return true }
   match sev {
-    station_sys::SysEvent::ProcStdout(data) | station_sys::SysEvent::ProcStderr(data) => run.append_out(data)
+    station_sys::SysEvent::ProcStdout(data) => kiro_append_capped(run.stdout, data)
+    station_sys::SysEvent::ProcStderr(data) => kiro_append_capped(run.stderr, data)
     station_sys::SysEvent::ProcStdoutEof => run.stdout_eof = true
     station_sys::SysEvent::ProcStderrEof => run.stderr_eof = true
     station_sys::SysEvent::ProcExit(st) => run.exit = Some(st)
@@ -517,8 +558,7 @@ pub fn KiroRefreshRunner::handle_sys_event(self : KiroRefreshRunner, ev_id : Int
   }
   match run.exit {
     Some(st) if run.stdout_eof && run.stderr_eof => {
-      let text = run.output_string()
-      let says_out = kiro_whoami_says_signed_out(text)
+      let says_out = kiro_whoami_says_signed_out(kiro_bytes_arr_string(run.stdout), stderr=kiro_bytes_arr_string(run.stderr))
       let outcome = if st.code == 0 && st.signal == 0 {
         if says_out { KiroRefreshOutcome::SignedOut } else { KiroRefreshOutcome::Ok }
       } else if st.signal == 0 && says_out {

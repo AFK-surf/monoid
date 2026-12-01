@@ -180,5 +180,26 @@ pub fn parse_image_size(b : Bytes) -> Option[(Int, Int)] {
 
 /// Percent-decodes `%XX` sequences into a UTF-8 string.
 pub fn percent_decode(text : String) -> String {
-  station_common::percent_decode(text)
+  let raw = js_json::utf8_bytes(text)
+  let out : Array[Byte] = []
+  let mut i = 0
+  while i < raw.length() {
+    let b = byte_at(raw, i)
+    if b == 0x25 && i + 2 < raw.length() {
+      let hi = station_common::hex_val(byte_at(raw, i + 1))
+      let lo = station_common::hex_val(byte_at(raw, i + 2))
+      if hi >= 0 && lo >= 0 {
+        out.push(((hi << 4) | lo).to_byte())
+        i = i + 3
+        continue
+      }
+    }
+    out.push(b.to_byte())
+    i = i + 1
+  }
+  let buf = Bytes::new(out.length())
+  for j in 0..<out.length() {
+    buf[j] = out[j]
+  }
+  buf.to_string()
 }

@@ -1351,5 +1351,56 @@ fi
     assert.equal(emptyKvRes.state, "unavailable");
     assert.equal(emptyKvRes.signedOut, true);
     assert.equal(emptyKvRes.unanswered, undefined);
+
+    // 10. Explicit profile.env.HOME on macOS reads `<explicitHome>/Library/Application Support/kiro-cli/data.sqlite3`
+    // and forwards HOME=<explicitHome> to kiro-cli on refresh (never falling back to profile.home's isolated DB).
+    const explicitProfileHome = join(dir, "homes", "mac-explicit");
+    const explicitHome = join(dir, "custom-mac-home");
+    const explicitDb = join(explicitHome, "Library", "Application Support", "kiro-cli", "data.sqlite3");
+    const macExplicitCli = join(dir, "mac-explicit-kiro-cli");
+    const seenHomeFile = join(dir, "mac-explicit-seen-home.txt");
+    script(
+      macExplicitCli,
+      `#!/usr/bin/env node
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+writeFileSync(${JSON.stringify(seenHomeFile)}, process.env.HOME ?? "");
+const db = new DatabaseSync(join(process.env.HOME, "Library", "Application Support", "kiro-cli", "data.sqlite3"));
+db.prepare("INSERT OR REPLACE INTO auth_kv (key, value) VALUES (?, ?)").run(
+  "kirocli:social:token",
+  JSON.stringify({ access_token: "tok-explicit-fresh", expires_at: ${JSON.stringify(farFuture)}, profile_arn: "arn:aws:codewhisperer:us-east-1:699475941385:profile/EHGA3GRVQMUK" }),
+);
+db.close();
+process.stdout.write(JSON.stringify({ email: "explicit@example.com" }) + "\\n");
+`,
+    );
+    makeKiroDb(explicitDb, "tok-explicit-stale", new Date(nowMs - 60_000).toISOString());
+    makeKiroDb(join(kiroData(explicitProfileHome), "kiro-cli", "data.sqlite3"), "tok-wrong-isolated", farFuture);
+    const explicitProfile = hubConfig(
+      { profiles: [{ id: "mac-explicit", runtime: "kiro", home: explicitProfileHome, env: { HOME: explicitHome }, access: { kind: "subscription" } }] },
+      dir,
+    ).profiles[0]!;
+    handler = (auth) =>
+      auth === "Bearer tok-explicit-fresh"
+        ? { status: 200, body: okBody }
+        : { status: 401, body: { message: "Token expired" } };
+    const explicitRes = await kiroQuota(explicitProfile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", {
+      command: macExplicitCli,
+      os: "macos",
+      now: () => nowMs,
+    });
+    assert.equal(explicitRes.state, "ok");
+    assert.equal(readFileSync(seenHomeFile, "utf8"), explicitHome);
+    // Missing DB under explicit HOME reports signedOut even when profile.home has an isolated DB.
+    const emptyExplicitHome = join(dir, "empty-explicit-mac-home");
+    mkdirSync(emptyExplicitHome, { recursive: true });
+    const missingExplicitProfile = hubConfig(
+      { profiles: [{ id: "mac-explicit-miss", runtime: "kiro", home: explicitProfileHome, env: { HOME: emptyExplicitHome }, access: { kind: "subscription" } }] },
+      dir,
+    ).profiles[0]!;
+    const missRes = await kiroQuota(missingExplicitProfile, { HOME: join(dir, "real-home") }, urls, "en", { command: macExplicitCli, os: "macos" });
+    assert.equal(missRes.state, "unavailable");
+    assert.equal(missRes.signedOut, true);
   });
 });

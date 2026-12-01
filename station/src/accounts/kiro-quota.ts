@@ -120,9 +120,20 @@ export type KiroDbRead =
   | { ok: false; kind: "signed_out" }
   | { ok: false; kind: "error"; detail: string };
 
-/// Locates a Kiro profile's SQLite credential database: `<home>/kiro/data/kiro-cli/data.sqlite3` first, falling back
-/// on macOS to `$HOME/Library/Application Support/kiro-cli/data.sqlite3` only for pre-isolation legacy profiles.
-export async function resolveKiroDb(home: string, realHome: string | undefined, os: string = platform.os): Promise<{ dbPath: string; isolated: boolean } | null> {
+/// Locates a Kiro profile's SQLite credential database: explicit `profile.env.HOME` on macOS first (matching #9598),
+/// then `<home>/kiro/data/kiro-cli/data.sqlite3`, falling back on macOS to `$HOME/Library/Application Support/kiro-cli/data.sqlite3`
+/// only for pre-isolation legacy profiles.
+export async function resolveKiroDb(
+  home: string,
+  realHome: string | undefined,
+  os: string = platform.os,
+  explicitHome?: string,
+): Promise<{ dbPath: string; isolated: boolean } | null> {
+  const explicit = typeof explicitHome === "string" ? explicitHome.trim() : "";
+  if (os === "macos" && explicit !== "" && isAbsolute(explicit)) {
+    const explicitDb = join(explicit, "Library", "Application Support", "kiro-cli", "data.sqlite3");
+    return (await pathExists(explicitDb)) ? { dbPath: explicitDb, isolated: false } : null;
+  }
   const isolatedDb = join(kiroData(home), "kiro-cli", "data.sqlite3");
   if (await pathExists(isolatedDb)) return { dbPath: isolatedDb, isolated: true };
   if (os === "macos" && typeof realHome === "string" && realHome !== "" && isAbsolute(realHome) && (await isLegacyMacKiro(home, realHome))) {
@@ -275,12 +286,21 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
 type KiroRefreshResult = { ok: true } | { ok: false; signedOut?: boolean; detail: string };
 
 /// Runs `kiro-cli whoami --format json` once so `kiro-cli` refreshes an expired token under its own refresh lock.
-async function refreshViaKiroCli(home: string, env: Env, isolated: boolean, os: string, command: string, timeoutMs: number): Promise<KiroRefreshResult> {
+async function refreshViaKiroCli(
+  home: string,
+  env: Env,
+  isolated: boolean,
+  os: string,
+  command: string,
+  timeoutMs: number,
+  explicitHome?: string,
+): Promise<KiroRefreshResult> {
+  const explicit = typeof explicitHome === "string" ? explicitHome.trim() : "";
   const macHome = kiroMacAuthHome(home);
-  const useMacHome = os === "macos" && isolated && (await pathExists(macHome));
+  const homeOverride = explicit !== "" ? explicit : os === "macos" && isolated && (await pathExists(macHome)) ? macHome : undefined;
   const runEnv: Env = {
     ...env,
-    ...(useMacHome ? { HOME: macHome } : {}),
+    ...(homeOverride !== undefined ? { HOME: homeOverride } : {}),
     KIRO_HOME: kiroHome(home),
     XDG_DATA_HOME: kiroData(home),
     KIRO_DATA_DIR: join(kiroData(home), "kiro-cli"),
@@ -346,7 +366,9 @@ export async function kiroQuota(
   const signedOut = (): ProfileQuota => ({ state: "unavailable", windows: [], detail: tr(lang, "station.quota.signInExpired"), checkedAt: 0, signedOut: true });
   const unanswered = (detail: string = tr(lang, "station.quota.unreachable")): ProfileQuota => ({ state: "unavailable", windows: [], detail, checkedAt: 0, unanswered: true });
 
-  const located = await resolveKiroDb(profile.home, env.HOME, os);
+  const rawExplicitHome = (profile.env as Env | undefined)?.HOME;
+  const explicitHome = typeof rawExplicitHome === "string" && rawExplicitHome.trim() !== "" ? rawExplicitHome.trim() : undefined;
+  const located = await resolveKiroDb(profile.home, env.HOME, os, explicitHome);
   if (located === null) return signedOut();
 
   const initial = readKiroAuthResult(located.dbPath);
@@ -356,7 +378,7 @@ export async function kiroQuota(
   let refreshed = false;
   let refreshFailed = false;
   if (auth.expiresAt !== null && auth.expiresAt <= now() + REFRESH_LEAD_MS) {
-    const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs);
+    const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs, explicitHome);
     refreshed = true;
     const after = readKiroAuthResult(located.dbPath);
     if (after.ok && after.auth.accessToken !== auth.accessToken) {
@@ -381,7 +403,7 @@ export async function kiroQuota(
     const firstText = await response.text().catch(() => "");
     if (isTokenRejected(response.status, firstText)) {
       if (refreshed) return refreshFailed ? unanswered() : signedOut();
-      const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs);
+      const ref = await refreshViaKiroCli(profile.home, env, located.isolated, os, command, refreshTimeoutMs, explicitHome);
       refreshed = true;
       const next = readKiroAuthResult(located.dbPath);
       if (next.ok && next.auth.accessToken !== auth.accessToken) {

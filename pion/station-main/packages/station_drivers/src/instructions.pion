@@ -53,7 +53,31 @@ fn kb_str(n : Int) -> String {
 
 /// Length of the longest prefix of `buf` that ends on a complete UTF-8 code point boundary.
 pub fn utf8_complete_prefix_len(buf : Bytes) -> Int {
-  station_common::utf8_complete_prefix_len(buf)
+  let end = buf.length()
+  if end == 0 {
+    return 0
+  }
+  let mut i = end - 1
+  while i > 0 && end - i < 4 && ((buf[i].to_int() & 0xC0) == 0x80) {
+    i = i - 1
+  }
+  let lead = buf[i].to_int() & 0xFF
+  let need = if lead < 0x80 {
+    1
+  } else if (lead & 0xE0) == 0xC0 {
+    2
+  } else if (lead & 0xF0) == 0xE0 {
+    3
+  } else if (lead & 0xF8) == 0xF0 {
+    4
+  } else {
+    1
+  }
+  if end - i < need {
+    i
+  } else {
+    end
+  }
 }
 
 /// Truncate `text` to at most `max_bytes` UTF-8 bytes, preferring a `\n` line boundary
@@ -189,11 +213,54 @@ fn is_windows_reserved_stem(s : String) -> Bool {
 }
 
 fn decode_utf8_points(s : String) -> Array[Int] {
-  station_common::decode_utf8_points(s)
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let out : Array[Int] = []
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      out.push(b0)
+      i = i + 1
+    } else if (b0 & 0xE0) == 0xC0 && i + 1 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      out.push(((b0 & 0x1F) << 6) | (b1 & 0x3F))
+      i = i + 2
+    } else if (b0 & 0xF0) == 0xE0 && i + 2 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      out.push(((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F))
+      i = i + 3
+    } else if (b0 & 0xF8) == 0xF0 && i + 3 < n {
+      let b1 = raw[i + 1].to_int() & 0xFF
+      let b2 = raw[i + 2].to_int() & 0xFF
+      let b3 = raw[i + 3].to_int() & 0xFF
+      out.push(((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F))
+      i = i + 4
+    } else {
+      out.push(0xFFFD)
+      i = i + 1
+    }
+  }
+  out
 }
 
 fn write_utf8_cp(sb : StringBuilder, cp : Int) -> Unit {
-  station_common::write_utf8_cp(sb, cp)
+  if cp < 0x80 {
+    sb.write_byte(cp as Byte)
+  } else if cp < 0x800 {
+    sb.write_byte((0xC0 | (cp >> 6)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else if cp < 0x10000 {
+    sb.write_byte((0xE0 | (cp >> 12)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  } else {
+    sb.write_byte((0xF0 | (cp >> 18)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 12) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | ((cp >> 6) & 0x3F)) as Byte)
+    sb.write_byte((0x80 | (cp & 0x3F)) as Byte)
+  }
 }
 
 fn is_portable_reserved(s : String) -> Bool {
@@ -267,7 +334,29 @@ fn trim_trailing_dashes(s : String) -> String {
 }
 
 fn take_utf8_codepoints(s : String, max_cp : Int) -> String {
-  station_common::take_utf8_chars(s, max_cp)
+  let raw = s.to_bytes()
+  let mut count = 0
+  let mut i = 0
+  while i < raw.length() && count < max_cp {
+    let b = raw[i].to_int() & 0xFF
+    let step = if b < 0x80 {
+      1
+    } else if (b & 0xE0) == 0xC0 {
+      2
+    } else if (b & 0xF0) == 0xE0 {
+      3
+    } else if (b & 0xF8) == 0xF0 {
+      4
+    } else {
+      1
+    }
+    if i + step > raw.length() {
+      break
+    }
+    i = i + step
+    count = count + 1
+  }
+  str_slice_bytes(s, 0, i)
 }
 
 let PERSON_TAG_MOST : Int = 80

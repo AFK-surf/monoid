@@ -273,7 +273,19 @@ pub fn is_device_id(s : String) -> Bool {
 }
 
 pub fn is_even_hex_lower(s : String) -> Bool {
-  s.length() > 0 && s.length() % 2 == 0 && station_common::is_lower_hex_len(s, -1)
+  let n = s.length()
+  if n == 0 || n % 2 != 0 {
+    return false
+  }
+  let mut i = 0
+  while i < n {
+    let c = s.code_unit_at(i)
+    if !((c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 ///| Trim JS whitespace (including Unicode spaces like NBSP and U+3000) via `jscase::trim`.
@@ -748,7 +760,18 @@ pub struct RigCrypto {
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  station_common::bytes_concat_all([a, b])
+  let out = Bytes::new(a.length() + b.length())
+  let mut i = 0
+  while i < a.length() {
+    out[i] = a[i]
+    i = i + 1
+  }
+  let mut j = 0
+  while j < b.length() {
+    out[a.length() + j] = b[j]
+    j = j + 1
+  }
+  out
 }
 
 pub fn default_valid_key_id(id : String) -> Bool {

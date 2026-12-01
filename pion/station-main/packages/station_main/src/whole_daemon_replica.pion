@@ -3492,8 +3492,20 @@ fn handle_s3_known_list_done(
   }
 }
 
-fn replica_concat_list_body(parts : Array[Bytes], _total : Int) -> Bytes {
-  station_common::bytes_concat_all(parts)
+fn replica_concat_list_body(parts : Array[Bytes], total : Int) -> Bytes {
+  if parts.length() == 1 {
+    return parts[0]
+  }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() {
+      out[off + j] = p[j]
+    }
+    off = off + p.length()
+  }
+  out
 }
 
 /// Plan and send `ws`'s newest head to a claimed S3 target (the planning on the bulk worker, with the target's

@@ -228,12 +228,37 @@ test "kiro quota: kiro_is_token_rejected, KiroRefreshRunner, and kiro_decide_aft
     panic("expected KiroRefreshOutcome::SignedOut for 'Not logged in'")
   }
 
+  // Signed-out stdout JSON with trailing stderr warning must still be detected as SignedOut.
+  if !runner.start("p2b", "/h/p2b", true, "/", 2500L) { panic("p2b start failed") }
+  let ev2b = spawned[2].0
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStdout("{\"account\":null}\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStderr("WARN: telemetry disabled\n".to_bytes()))
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStdoutEof)
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcStderrEof)
+  let _ = runner.handle_sys_event(ev2b, station_sys::SysEvent::ProcExit(station_sys::ExitStatus::{ code: 0, signal: 0, signal_name: "" }))
+  let done2b = runner.take_completed()
+  if done2b.length() != 1 || !(match done2b[0].1 { KiroRefreshOutcome::SignedOut => true, _ => false }) {
+    panic("expected KiroRefreshOutcome::SignedOut when stdout is {\"account\":null} and stderr has a warning")
+  }
+
   // Timeout -> kills child and returns Failed.
   if !runner.start("p3", "/h/p3", true, "/", 3000L) { panic("p3 start failed") }
   if runner.tick(7999L) || !runner.tick(8000L) { panic("expected timeout at deadline 8000") }
   let done3 = runner.take_completed()
-  if done3.length() != 1 || !(match done3[0].1 { KiroRefreshOutcome::Failed => true, _ => false }) || killed.length() < 3 {
+  if done3.length() != 1 || !(match done3[0].1 { KiroRefreshOutcome::Failed => true, _ => false }) || killed.length() < 4 {
     panic("expected timeout to kill child and report Failed")
+  }
+
+  // macOS explicit profile.env.HOME reads `<explicit>/Library/Application Support/kiro-cli/data.sqlite3` and never falls back to profile isolated DB.
+  let explicit_db = "/custom/home/Library/Application Support/kiro-cli/data.sqlite3"
+  let iso_db = "/data/homes/k1/kiro/data/kiro-cli/data.sqlite3"
+  match kiro_resolve_db_path("/data/homes/k1", Some("/Users/u"), Some("/custom/home"), "macos", "/", fn(p : String) -> Bool { p == explicit_db || p == iso_db }) {
+    Some((p, iso)) if p == explicit_db && !iso => ()
+    _ => panic("macOS explicit profile.env.HOME must resolve to explicit Library path")
+  }
+  match kiro_resolve_db_path("/data/homes/k1", Some("/Users/u"), Some("/empty/home"), "macos", "/", fn(p : String) -> Bool { p == iso_db }) {
+    None => ()
+    _ => panic("macOS explicit profile.env.HOME without DB must not fall back to isolated DB")
   }
 
   // Spawn failure returns false.

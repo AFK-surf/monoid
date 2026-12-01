@@ -3,7 +3,6 @@
 // URL-encoded, JSON-escaped, and 3-offset base64 substrings) with `HIDDEN`.
 
 import "base64"
-import "station_common"
 
 pub let HIDDEN : String = "[已隐藏]"
 
@@ -15,8 +14,35 @@ fn hex_upper(n : Int) -> Byte {
   }
 }
 
+fn is_uri_unreserved(b : Int) -> Bool {
+  (b >= 65 && b <= 90) ||
+  (b >= 97 && b <= 122) ||
+  (b >= 48 && b <= 57) ||
+  b == 45 || // '-'
+  b == 95 || // '_'
+  b == 46 || // '.'
+  b == 33 || // '!'
+  b == 126 || // '~'
+  b == 42 || // '*'
+  b == 39 || // '\''
+  b == 40 || // '('
+  b == 41 // ')'
+}
+
 fn encode_uri_component(s : String) -> String {
-  station_common::encode_uri_component(s)
+  let raw = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    let b = raw[i].to_int() & 0xFF
+    if is_uri_unreserved(b) {
+      sb.write_byte(raw[i])
+    } else {
+      sb.write_byte(37 as Byte) // '%'
+      sb.write_byte(hex_upper((b >> 4) & 0xF))
+      sb.write_byte(hex_upper(b & 0xF))
+    }
+  }
+  sb.to_string()
 }
 
 fn json_escape_inner(s : String) -> String {
@@ -50,11 +76,24 @@ fn json_escape_inner(s : String) -> String {
 }
 
 fn bytes_concat(a : Bytes, b : Bytes) -> Bytes {
-  station_common::bytes_concat_all([a, b])
+  let out = Bytes::new(a.length() + b.length())
+  for i in 0..<a.length() {
+    out[i] = a[i]
+  }
+  for i in 0..<b.length() {
+    out[a.length() + i] = b[i]
+  }
+  out
 }
 
 fn bytes_slice(b : Bytes, start : Int, end : Int) -> Bytes {
-  station_common::bytes_slice(b, start, end)
+  let s = if start < 0 { 0 } else if start > b.length() { b.length() } else { start }
+  let e = if end < s { s } else if end > b.length() { b.length() } else { end }
+  let out = Bytes::new(e - s)
+  for i in 0..<(e - s) {
+    out[i] = b[s + i]
+  }
+  out
 }
 
 fn bytes_eq_at(haystack : Bytes, at : Int, needle : Bytes) -> Bool {

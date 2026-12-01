@@ -9,7 +9,6 @@ import "nodepath"
 import "sqlite_ffi"
 import "station_api"
 import "station_common"
-import "station_drivers"
 import "station_http"
 import "station_ops"
 import "station_sys"
@@ -104,19 +103,8 @@ fn live_kiro_explicit_home(entry : base_codec::Json) -> Option[String] {
 
 fn live_kiro_db_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[(String, Bool)] {
   let home = live_profile_home_path(ctx, entry, id)
-  let isolated = nodepath::join(ctx.sep, [home, "kiro", "data", "kiro-cli", "data.sqlite3"])
   let exists = fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }
-  if exists(isolated) { return Some((isolated, true)) }
-  let os = station_sys::os_name()
-  if os == "darwin" || os == "macos" {
-    match station_sys::env_get("HOME") {
-      Some(real_home) if station_drivers::is_legacy_mac_kiro(home, real_home, ctx.sep, exists) =>
-      Some((nodepath::join(ctx.sep, [real_home, "Library", "Application Support", "kiro-cli", "data.sqlite3"]), false))
-      _ => None
-    }
-  } else {
-    None
-  }
+  station_whole::kiro_resolve_db_path(home, station_sys::env_get("HOME"), live_kiro_explicit_home(entry), station_sys::os_name(), ctx.sep, exists)
 }
 
 fn live_kiro_preserve_if_stands(

@@ -2930,7 +2930,16 @@ fn pw_resolve_peer_thread_id(
 fn pw_parse_tags_json_str(raw : Option[String]) -> Array[String] {
   match raw {
     Some(s) if s.length() > 0 => match base_codec::json_parse(s) {
-      base_codec::JsonParseResult::Ok(j) => station_common::json_str_array_values(Some(j), non_empty=true)
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+        let out : Array[String] = []
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(t) => if t.length() > 0 { out.push(t) }
+            _ => ()
+          }
+        }
+        out
+      }
       _ => []
     }
     _ => []

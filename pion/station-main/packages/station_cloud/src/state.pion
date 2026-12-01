@@ -273,7 +273,21 @@ fn json_int64_opt(j : Option[base_codec::Json]) -> Option[Int64] {
 }
 
 fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
-  station_common::json_str_array_values(j)
+  let out : Array[String] = []
+  match j {
+    Some(base_codec::Json::Arr(xs)) => {
+      let mut i = 0
+      while i < xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => ()
+        }
+        i = i + 1
+      }
+    }
+    _ => ()
+  }
+  out
 }
 
 pub fn parse_revocation(v : base_codec::Json) -> Option[Revocation] {
