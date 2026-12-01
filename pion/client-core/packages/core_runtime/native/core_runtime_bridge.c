@@ -675,6 +675,7 @@ extern void bsh_on_wake(void (*woke)(void *), void *ctx);
 extern void bsh_on_say(bsh_say_fn say, void *ctx);
 extern void bsh_on_media(bsh_media_fn media, void *ctx);
 extern int32_t bsh_screen_ack(double call, double ts);
+extern int32_t bsh_screen_ack_wait(double call, double ts, uint32_t wait_us);
 extern int32_t bsh_screen_input(double call, const uint8_t *json, size_t len);
 
 // Driver & native wake ABI from `packages/core_abi/native/core_pion.c`
@@ -682,6 +683,7 @@ typedef void (*mb_core_driver_start_fn)(const char *, const char *, int, void *)
 typedef void (*mb_core_driver_send_fn)(const char *, size_t, const uint8_t *, size_t, void *);
 typedef void (*mb_core_driver_stop_fn)(void *);
 typedef int (*mb_core_driver_screen_ack_fn)(double, double, void *);
+typedef int (*mb_core_driver_screen_ack_wait_fn)(double, double, uint32_t, void *);
 typedef int (*mb_core_driver_screen_input_fn)(double, const uint8_t *, size_t, void *);
 typedef int64_t (*mb_core_driver_wake_fn)(void *user_ctx);
 
@@ -696,6 +698,7 @@ typedef struct mb_core_driver {
 
 extern void mb_core_register_driver(const mb_core_driver_t *driver);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
+extern void mb_core_register_screen_ack_wait(mb_core_driver_screen_ack_wait_fn on_screen_ack_wait, void *user_ctx);
 extern void mb_core_wake(void);
 extern int mb_core_emit(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern int mb_core_deliver_media(
@@ -795,6 +798,11 @@ static int bridge_on_screen_ack(double call, double ts, void *user_ctx) {
     return (int)bsh_screen_ack(call, ts);
 }
 
+static int bridge_on_screen_ack_wait(double call, double ts, uint32_t wait_us, void *user_ctx) {
+    (void)user_ctx;
+    return (int)bsh_screen_ack_wait(call, ts, wait_us);
+}
+
 static int bridge_on_screen_input(double call, const uint8_t *json, size_t len, void *user_ctx) {
     (void)user_ctx;
     return (int)bsh_screen_input(call, json, len);
@@ -810,5 +818,6 @@ void mb_core_attach_pion_runtime(void) {
         NULL,
     };
     mb_core_register_driver(&drv);
+    mb_core_register_screen_ack_wait(bridge_on_screen_ack_wait, NULL);
     mb_core_register_wake(bridge_on_wake, NULL);
 }

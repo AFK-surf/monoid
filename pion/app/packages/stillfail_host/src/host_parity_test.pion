@@ -1,0 +1,57 @@
+// Non-tautological runtime parity tests for `stillfail_host` native bridges:
+// - `pion_stillfail_host_attach()` links `core_linked() == 1`.
+// - `local_station` / `local_station_act` (`mac_station.m` / `linux_station.c` + `station_calls.h`)
+//   responds through `hostapi::app_said` / `hostapi::app_tell` (an invalid `install {}` ask fails
+//   purely in-memory in `station_ask_read` with zero disk/network/subprocess side effects and produces
+//   a non-empty JSON payload, unlike the default empty stub).
+// - On Apple (`platform == 0 | 1`), `apple_reports.m` (`mb_stillfail_tell`) handles `reporting` by
+//   returning `-1` when no PostHog key is present in `Info.plist` (whereas `pion_stillfail_stub.c`
+//   returns `0`).
+
+import "host"
+import "hostapi"
+import "stillfail"
+
+extern "C" fn c_parity_getenv(name : Ptr) -> Ptr = "getenv"
+
+fn os_env_present(name_nul : String) -> Bool {
+  !ptr_is_null(c_parity_getenv(str_data_ptr(name_nul)))
+}
+
+test "stillfail_host attaches core_linked, local_station bridge, and Apple reports host_tell" {
+  host::install()
+  pion_stillfail_host_attach()
+  if stillfail::host_core_linked() != 1 {
+    panic("expected stillfail::host_core_linked() == 1 after pion_stillfail_host_attach()")
+  }
+  if hostapi::app_said("nonexistent_app_call_key") != "" {
+    panic("expected unknown app_said key to return empty string")
+  }
+  let plat = hostapi::platform()
+  if (plat == 0 || plat == 5) && !os_env_present("MBUI_ISOLATED_STATION\u{0}") {
+    hostapi::app_tell("local_station_act", "install {}")
+    let said = hostapi::app_said("local_station")
+    if !said.starts_with("{") {
+      panic("expected local_station JSON object from native station bridge, got: " + said)
+    }
+  }
+  if plat == 0 || plat == 1 {
+    let rep = stillfail::host_tell_call("reporting", "", "", 0, 0)
+    if rep != -1 {
+      panic("expected apple_reports.m reporting == -1 without Info.plist PostHog key, got: " + rep.to_string())
+    }
+    let hello = stillfail::host_tell_call("hello", "", "", 0, 0)
+    if hello != 0 {
+      panic("expected apple_reports.m hello == 0 without Info.plist PostHog key, got: " + hello.to_string())
+    }
+    let tp = stillfail::host_tell_call("theme_pref", "", "", 0, 0)
+    if tp < 0 || tp > 2 {
+      panic("expected apple_reports.m theme_pref in 0..2, got: " + tp.to_string())
+    }
+  } else if plat == 5 {
+    let rep = stillfail::host_tell_call("reporting", "", "", 0, 0)
+    if rep != 0 {
+      panic("expected Linux host_tell reporting == 0, got: " + rep.to_string())
+    }
+  }
+}
