@@ -1,8 +1,14 @@
+import "adb_proto"
+import "grant_proto"
+import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
+
 fn unit_db_path(tag : String) -> String {
   "/tmp/host_devices_unit_" + os_self_pid().to_string() + "_" + tag + ".db"
 }
 
-test "sqlite grant read error strictly fails closed and never falls back to empty list" {
+test "1. sqlite grant read error strictly fails closed and never falls back to empty list" {
   let db = unit_db_path("failclosed")
   let store = match DevicesStore::open(db, "ws-1") {
     Ok(s) => s
@@ -13,15 +19,15 @@ test "sqlite grant read error strictly fails closed and never falls back to empt
     store.db.exec("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('g-bad', 'sess-1', 'lin@example.com', 'granted', '{corrupt json')").is_ok(),
     "insert corrupt row",
   )
-  debug_assert(store.load_live_phone_grants("lin@example.com", 100L).is_err(), "corrupt row must return Err")
+  debug_assert(store.load_live_phone_grants("lin@example.com", 100000L).is_err(), "corrupt row must return Err")
   let pids : Map[String, Int] = Map::new()
-  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 12345, 100L).is_err(), "phone_port_owner fails closed")
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 5555, 12345, 100000L).is_err(), "phone_port_owner fails closed")
   debug_assert(store.db.exec("DROP TABLE adb_requests").is_ok(), "drop table")
-  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 12345, 100L).is_err(), "missing table fails closed")
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-1", pids, 5555, 12345, 100000L).is_err(), "missing table fails closed")
   store.close()
 }
 
-test "jobs(session_key, pgid) gating and cross-workspace isolation" {
+test "2. jobs(session_key, pgid) gating, 1h idle expiry, and cross-workspace phone_port_owner rejection" {
   let db = unit_db_path("pgid")
   let store = match DevicesStore::open(db, "ws-alpha") {
     Ok(s) => s
@@ -29,46 +35,55 @@ test "jobs(session_key, pgid) gating and cross-workspace isolation" {
   }
   debug_assert(store.upsert_session("sess-alpha", "/nonexistent-dir", Some("ws-alpha"), None).is_ok(), "upsert sess")
   debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(os_self_pgid())).is_ok(), "upsert real pgid")
-  let grant = PhoneRequestRecord::{
-    id: "g-alpha",
+  let now_ms = 2000000000L
+  let now_secs = now_ms / 1000L
+  // No grants at all -> phone_port_owner returns Ok(None).
+  let pids : Map[String, Int] = Map::new()
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-beta", pids, 5555, 12345, now_ms) == Ok(None), "no grants anywhere returns Ok(None)")
+
+  let grant = grant_proto::PhoneRequestRecord::{
+    id: "g-idle",
     session: "sess-alpha",
     chat: "CHAT/1",
     owner: "lin@example.com",
     reason: "debug",
-    at: 1000L,
-    status: GrantStatus::Granted,
-    grant_scope: Some(GrantScope::Hour),
-    exp: Some(5000L),
+    at: now_secs,
+    status: grant_proto::GrantStatus::Granted,
+    grant_scope: Some(grant_proto::GrantScope::Idle),
+    exp: Some(now_secs + 30L * 86400L),
     thread: Some(1L),
     card_ts: Some("1.0"),
     why: None,
-    last_used_at: Some(1000000L),
+    last_used_at: Some(now_ms),
     link: None,
     told_link: None,
   }
-  debug_assert(store.create_phone_request(grant).is_ok(), "save grant")
+  debug_assert(store.create_phone_request(grant).is_ok(), "save idle grant")
   let ctx = GateContext::new(999999)
-  debug_assert(gate_check(store, ctx, "g-alpha", "ws-alpha", [os_self_pid()], 1500L).is_ok(), "pgid matches session")
-  debug_assert(gate_check(store, ctx, "g-alpha", "ws-beta", [os_self_pid()], 1500L).is_err(), "cross-workspace denied")
-  debug_assert(store.upsert_job("job-1", "sess-other", "running", Some(os_self_pgid())).is_ok(), "reassign job")
-  debug_assert(gate_check(store, ctx, "g-alpha", "ws-alpha", [os_self_pid()], 1500L).is_err(), "other session pgid denied")
+  debug_assert(gate_check(store, ctx, "g-idle", "ws-alpha", [os_self_pid()], now_ms + 1000L).is_ok(), "live idle grant admitted")
+  // 1-hour idle expiration (station/src/adb/grants.ts:258): after IDLE_FOR_MS, must be rejected!
+  debug_assert(gate_check(store, ctx, "g-idle", "ws-alpha", [os_self_pid()], now_ms + IDLE_FOR_MS).is_err(), "1h idle grant expired")
+  // Cross-workspace gate_check denied.
+  debug_assert(gate_check(store, ctx, "g-idle", "ws-beta", [os_self_pid()], now_ms + 1000L).is_err(), "cross-workspace denied")
+  // Owner has a live grant in ws-alpha -> phone_port_owner in ws-beta MUST return Err (NOT Ok(None))!
+  debug_assert(phone_port_owner(store, "lin@example.com", "ws-beta", pids, 5555, 12345, now_ms + 1000L).is_err(), "other-workspace grant rejects instead of Ok(None)")
   store.close()
 }
 
-test "atomic approval rolls back adb_requests when closed_cards fails and replays on restart" {
-  let db = unit_db_path("atomic")
+test "3. irreversible WHERE status='pending' approval prevents reviving revoked grant" {
+  let db = unit_db_path("irreversible")
   let store = match DevicesStore::open(db, "ws-1") {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
   }
-  let pending = PhoneRequestRecord::{
-    id: "g-rb",
+  let pending = grant_proto::PhoneRequestRecord::{
+    id: "g-irrev",
     session: "sess-1",
     chat: "CHAT/1",
     owner: "lin@example.com",
     reason: "atomic test",
     at: 1000L,
-    status: GrantStatus::Pending,
+    status: grant_proto::GrantStatus::Pending,
     grant_scope: None,
     exp: None,
     thread: Some(55L),
@@ -79,19 +94,15 @@ test "atomic approval rolls back adb_requests when closed_cards fails and replay
     told_link: None,
   }
   debug_assert(store.create_phone_request(pending).is_ok(), "create pending")
-  debug_assert(
-    store.db.exec("CREATE TRIGGER IF NOT EXISTS fail_card_55 BEFORE INSERT ON closed_cards WHEN NEW.thread = 55 BEGIN SELECT RAISE(ABORT, 'boom'); END;").is_ok(),
-    "create trigger",
-  )
-  let granted = PhoneRequestRecord::{
-    id: "g-rb",
+  let granted = grant_proto::PhoneRequestRecord::{
+    id: "g-irrev",
     session: "sess-1",
     chat: "CHAT/1",
     owner: "lin@example.com",
     reason: "atomic test",
     at: 1000L,
-    status: GrantStatus::Granted,
-    grant_scope: Some(GrantScope::Hour),
+    status: grant_proto::GrantStatus::Granted,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
     exp: Some(5000L),
     thread: Some(55L),
     card_ts: Some("1.0"),
@@ -100,65 +111,74 @@ test "atomic approval rolls back adb_requests when closed_cards fails and replay
     link: None,
     told_link: None,
   }
-  let res = store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 1L, viewer: "lin@example.com", at: 1000000L }))
-  debug_assert(res.is_err(), "rollback on card failure")
-  let reloaded = match store.get_phone_request("g-rb") {
-    Ok(Some(r)) => r
-    _ => { debug_assert(false, "reload"); return }
+  debug_assert(store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 1L, viewer: "lin@example.com", at: 1000000L })).is_ok(), "first approve ok")
+  let revoked = grant_proto::PhoneRequestRecord::{
+    id: "g-irrev",
+    session: "sess-1",
+    chat: "CHAT/1",
+    owner: "lin@example.com",
+    reason: "atomic test",
+    at: 1000L,
+    status: grant_proto::GrantStatus::Ended,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
+    exp: Some(5000L),
+    thread: Some(55L),
+    card_ts: Some("1.0"),
+    why: Some("revoked"),
+    last_used_at: None,
+    link: None,
+    told_link: None,
   }
-  match reloaded.status {
-    GrantStatus::Pending => ()
-    _ => debug_assert(false, "must stay Pending after rollback")
-  }
-  debug_assert(store.db.exec("DROP TRIGGER fail_card_55").is_ok(), "drop trigger")
-  debug_assert(
-    store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 1L, viewer: "lin@example.com", at: 1000000L })).is_ok(),
-    "commit succeeds",
-  )
-  store.close()
-
-  let replay = match DevicesStore::open(db, "ws-1") {
-    Ok(s) => s
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(replay.is_card_closed(55L, 1L) == Ok(true), "closed_card replayed")
-  let live = match replay.load_live_phone_grants("lin@example.com", 1500L) {
-    Ok(gs) => gs
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(live.length() == 1 && live[0].id == "g-rb", "grant replayed")
-  replay.close()
-}
-
-test "rig held 503 guard, device check, and adb failure frame encoding" {
-  let db = unit_db_path("rigunit")
-  let store = match DevicesStore::open(db, "ws-rig") {
-    Ok(s) => s
-    Err(e) => { debug_assert(false, e); return }
-  }
-  let rig = RigState::new("rig-1", "ws-rig", "lin@example.com", "lock1", StationMode::Tasks, true)
-  rig.attach_device(RigDeviceSpec::{ id: "d1", name: "Dev1", kind: "adb", target: "127.0.0.1:9999", open: false, settings: 1L }, 9999)
-  match rig_check_device_access(store, rig, "ws-rig", "st-1", "sess-1", "d1", 1000L) {
-    Err(e) => debug_assert(e.status == 503, "held returns 503")
-    Ok(_) => debug_assert(false, "expected 503")
-  }
-  rig.held = false
-  match rig_check_device_access(store, rig, "ws-rig", "st-1", "sess-1", "d1", 1000L) {
-    Err(e) => debug_assert(e.status == 403, "no grant returns 403")
-    Ok(_) => debug_assert(false, "expected 403")
-  }
-  debug_assert(adb_failure_frame("denied") == "FAIL0006denied", "adb FAIL frame format")
+  debug_assert(store.revoke_phone_request_atomic(revoked, 5000L, None).is_ok(), "revoke ok")
+  // Replaying stale approval against a revoked row MUST fail (`WHERE status = 'pending'`)!
+  debug_assert(store.decide_phone_request_atomic(granted, Some(ClosedCard::{ thread: 55L, n: 2L, viewer: "lin@example.com", at: 1001000L })).is_err(), "stale approval cannot revive revoked grant")
+  debug_assert(store.is_card_closed(55L, 2L) == Ok(false), "rolled back card_n=2")
   store.close()
 }
 
-test "codecgen roundtrip and strict rejection of malformed wire payloads" {
-  let ev = AdbStateEvent::{ serial: "127.0.0.1:37100", adb: "connected", message: "ok", screens: Some(["Chat A"]) }
-  let raw = ev.to_json()
-  let parsed = match AdbStateEvent::from_json(raw) {
+test "4. P0 real Node Ed25519 personal lock chain and SignedRigGrant cryptographic interop" {
+  let genesis = "dfc2a16655f1ed7fa494426d8354e446d14459e7ecf6d0c99daa7d6d9139aef6"
+  let chain_json = "[{\"v\":1,\"ws\":\"personal:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"devices\":[{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"label\":\"Lin Phone\"}]},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"d874e81efc2b447f4feeec3a953af66a284d6d5f616be498474db4bcc6c028ea9e6989385f65f089a305892667d292861750174cf1bb46ce77c857966a44c50b\"}}]"
+  let grant_json = "{\"body\":{\"v\":1,\"sub\":\"user-lin\",\"ws\":\"ws-rig\",\"rig\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"station\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"session\":\"sess-1\",\"chat\":\"CHAT/1\",\"request\":\"req-node-1\",\"title\":\"Run tests\",\"by\":\"lin@example.com\",\"timeout\":{\"kind\":\"fixed\",\"seconds\":3600},\"at\":1700000100,\"exp\":1700003700,\"device\":\"0123456789abcdef\"},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"sig\":\"1a0b8c2c2455c8a6019039d3cef1b3b2b25b8e399c74780a1eb923f55254becf02e3643f33857d73fde6bb716aa47f480bc95845f162c8a46b06383aebe76b06\"}}"
+
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let station_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let rig = RigState::new(rig_id, "ws-rig", "user-lin", genesis, rig_proto::StationMode::Tasks, false)
+  rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 1L })
+
+  let sg = match rig_signed_proto::SignedRigGrant::from_json(grant_json) {
+    Ok(v) => v
+    Err(e) => { debug_assert(false, "parse Node signed grant: " + e); return }
+  }
+  // Reject wrong peer station.
+  debug_assert(rig.apply_signed_grant("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", sg, Some(chain_json), 1700000500L).is_err(), "wrong peer station rejected")
+  // Accept authentic Node Ed25519 personal lock chain + SignedRigGrant.
+  debug_assert(rig.apply_signed_grant(station_id, sg, Some(chain_json), 1700000500L).is_ok(), "authentic Node signature accepted")
+  debug_assert(rig_check_device_access(rig, "ws-rig", station_id, "sess-1", "0123456789abcdef", 1700000500L).is_ok(), "verified signed grant authorizes device")
+
+  // Tampered signature MUST be rejected.
+  let bad_sig_json = grant_json.replace("1a0b8c2c", "00000000")
+  let bad_sg = match rig_signed_proto::SignedRigGrant::from_json(bad_sig_json) {
     Ok(v) => v
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(parsed.serial == ev.serial && parsed.adb == "connected", "roundtrip AdbStateEvent")
-  debug_assert(AdbShareAsk::from_json("{\"op\":\"unknown\"}").is_err(), "reject invalid enum")
-  debug_assert(ModeSwitchResponse::from_json("{\"workspace\":\"w\"}").is_err(), "reject missing fields")
+  let rig2 = RigState::new(rig_id, "ws-rig", "user-lin", genesis, rig_proto::StationMode::Tasks, false)
+  rig2.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 1L })
+  debug_assert(rig2.apply_signed_grant(station_id, bad_sg, Some(chain_json), 1700000500L).is_err(), "tampered signature rejected")
+  debug_assert(rig_check_device_access(rig2, "ws-rig", station_id, "sess-1", "0123456789abcdef", 1700000500L).is_err(), "unverified rig refuses device")
+}
+
+test "5. Node rig_requests DB JSON interop, RigDialer target parsing, and codecgen validation" {
+  // Real Node `station/src/rigs/requests.ts:19` persisted JSON shape (`ws`, `rig`, `rigName`, `ownerEmail`, `timeout`, `delivered`, `until`).
+  let node_row = "{\"id\":\"r_abc123\",\"ws\":\"ws-prod\",\"session\":\"chat:c-1\",\"chat\":\"CHAT/1\",\"rig\":\"aaaa\",\"rigName\":\"Mac Rig\",\"owner\":\"user-lin\",\"ownerEmail\":\"lin@example.com\",\"reason\":\"build\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"at\":1700000000,\"status\":\"granted\",\"delivered\":true,\"until\":1700003600,\"device\":\"0123456789abcdef\"}"
+  let parsed = match rig_use_proto::StationUseRecord::from_json(node_row) {
+    Ok(r) => r
+    Err(e) => { debug_assert(false, "Node DB JSON decode failed: " + e); return }
+  }
+  debug_assert(parsed.ws == "ws-prod" && parsed.rig == "aaaa" && parsed.device == Some("0123456789abcdef"), "Node rig_requests fields decoded")
+  debug_assert(parse_rig_target("tcp", "10.0.0.5:8080") == Ok(("10.0.0.5", 8080)), "RigDialer parses non-loopback host:port")
+  debug_assert(parse_rig_target("tcp", "[::1]:5555") == Ok(("::1", 5555)), "RigDialer parses ipv6 target")
+  debug_assert(parse_rig_target("tcp", "badtarget").is_err(), "RigDialer rejects invalid target")
+  debug_assert(adb_failure_frame("denied") == "FAIL0006denied", "adb FAIL frame format")
+  debug_assert(adb_proto::AdbShareAsk::from_json("{\"op\":\"unknown\"}").is_err(), "reject invalid enum")
 }

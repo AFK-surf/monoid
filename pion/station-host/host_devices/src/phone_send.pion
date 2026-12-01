@@ -1,3 +1,5 @@
+import "adb_proto"
+import "grant_proto"
 import "host_runtime"
 import "net"
 import "sqlite_ffi"
@@ -8,26 +10,56 @@ extern "C" fn hd_close_fd(fd : Int) -> Int
 extern "C" fn hd_file_size(path : Ptr) -> Int64
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
 
-// Streams a local file to `peer_fd` in bounded chunks through `host_runtime::Stream` + `Reactor` + `CancelToken`.
+fn file_basename(path : String) -> String {
+  let mut last = -1
+  for i in 0..<path.length() {
+    let c = path.code_unit_at(i)
+    if c == 47 || c == 92 { last = i }
+  }
+  if last < 0 { path } else { path.slice(last + 1, path.length()) }
+}
+
+// Streams a local file to `peer_fd` using the Node `station/src/adb/send.ts:48` wire protocol:
+// 1. Writes NDJSON head `{"fetch":{"key":<session_key>,"name":<basename>,"size":<bytes>}}\n`,
+// 2. Streams file body in bounded chunks through `host_runtime::Stream` + `Reactor` + `CancelToken`.
 // Never loads the entire file into memory and never blocks the DevicesActor main loop.
 pub fn stream_file_to_fd(
   w : World,
   token : host_runtime::CancelToken,
   transfer_id : String,
+  session_key : String,
   file_path : String,
   peer_fd : Int,
   chunk_size_opt : Option[Int],
   timeout_ms : Int,
-) -> Result[PhoneSendProgress, String] {
+) -> Result[grant_proto::PhoneSendProgress, String] {
   let total = hd_file_size(file_path.as_cstr())
   let _ = file_path.length()
   if total < 0L {
+    let _ = hd_shutdown_wr(peer_fd)
     return Err("file not found or not a regular file: " + file_path)
   }
   let file_fd = hd_open_ro(file_path.as_cstr())
   let _ = file_path.length()
   if file_fd < 0 {
+    let _ = hd_shutdown_wr(peer_fd)
     return Err("cannot open file: " + file_path)
+  }
+  let env = adb_proto::PhoneFetchEnvelope::{
+    fetch: adb_proto::PhoneFetchMeta::{
+      key: session_key,
+      name: file_basename(file_path),
+      size: total,
+    },
+  }
+  let head_line = env.to_json() + "\n"
+  match write_all_nosig(w, peer_fd, head_line, token, timeout_ms) {
+    Err(e) => {
+      let _ = hd_close_fd(file_fd)
+      let _ = hd_shutdown_wr(peer_fd)
+      return Err("fetch head write failed: " + e)
+    }
+    Ok(_) => ()
   }
   let req_chunk = chunk_size_opt.unwrap_or(16384)
   let chunk_cap = if req_chunk < 1024 { 1024 } else if req_chunk > 32768 { 32768 } else { req_chunk }
@@ -46,11 +78,12 @@ fn pump_file_stream(
   total : Int64,
   chunk_cap : Int,
   timeout_ms : Int,
-) -> Result[PhoneSendProgress, String] {
+) -> Result[grant_proto::PhoneSendProgress, String] {
   if !tcp_set_nonblock(w, peer_fd, true) {
     return Err("cannot set peer socket nonblocking")
   }
-  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
   if !reactor.add(w, peer_fd, 1, net::EV_WRITE) {
     reactor.close(w)
     return Err("cannot watch peer socket")
@@ -69,7 +102,6 @@ fn pump_file_stream(
       reactor.close(w)
       return Err("phone_send cancelled")
     }
-    // Refill bounded write queue up to Stream's high-water mark (64 KiB) without reading whole file.
     while !eof && carry_off == carry.length() && stream.pending() < 32768 {
       let n = hd_read_fd(file_fd, read_buf, chunk_cap)
       if n < 0 {
@@ -100,7 +132,6 @@ fn pump_file_stream(
     if eof && carry_off == carry.length() && stream.pending() == 0 {
       break
     }
-    // Only block in reactor when backpressured (kernel write buffer full / pending > 0).
     if stream.pending() == 0 && (!eof || carry_off < carry.length()) {
       continue
     }
@@ -147,8 +178,7 @@ fn pump_file_stream(
   }
   sqlite_ffi::free_ptr(read_buf)
   reactor.close(w)
-  let _ = hd_shutdown_wr(peer_fd)
-  Ok(PhoneSendProgress::{
+  Ok(grant_proto::PhoneSendProgress::{
     transfer_id: transfer_id,
     bytes_sent: sent_bytes,
     total_bytes: total,

@@ -2,8 +2,9 @@ import "sqlite_ffi"
 
 extern "C" fn hd_self_pid() -> Int
 extern "C" fn hd_self_pgid() -> Int
+extern "C" fn hd_local_port(fd : Int) -> Int
 extern "C" fn hd_peer_port(fd : Int) -> Int
-extern "C" fn hd_tcp_port_pids(port : Int, out_pids : Ptr, cap : Int) -> Int
+extern "C" fn hd_tcp_conn_pids(server_local_port : Int, client_peer_port : Int, out_pids : Ptr, cap : Int) -> Int
 extern "C" fn hd_proc_ppid(pid : Int) -> Int
 extern "C" fn hd_proc_pgid(pid : Int) -> Int
 extern "C" fn hd_proc_cwd(pid : Int, out_buf : Ptr, cap : Int) -> Int
@@ -11,16 +12,18 @@ extern "C" fn hd_realpath(path : Ptr, out_buf : Ptr, cap : Int) -> Int
 
 pub fn os_self_pid() -> Int { hd_self_pid() }
 pub fn os_self_pgid() -> Int { hd_self_pgid() }
+pub fn os_local_port(fd : Int) -> Int { hd_local_port(fd) }
 pub fn os_peer_port(fd : Int) -> Int { hd_peer_port(fd) }
 
-// Fail-closed: returns Err on non-Linux or /proc probe failure.
-pub fn os_tcp_port_pids(port : Int) -> Result[Array[Int], String] {
+// Fail-closed 4-tuple loopback process lookup: matches `(server_local_port, client_peer_port)`
+// in `/proc/net/tcp{,6}` on Linux; returns Err on non-Linux or probe failure.
+pub fn os_tcp_conn_pids(server_local_port : Int, client_peer_port : Int) -> Result[Array[Int], String] {
   let cap = 64
   let buf = ptr_alloc((cap * 4).to_int64())
-  let n = hd_tcp_port_pids(port, buf, cap)
+  let n = hd_tcp_conn_pids(server_local_port, client_peer_port, buf, cap)
   if n < 0 {
     sqlite_ffi::free_ptr(buf)
-    return Err("process port probe unavailable on this platform")
+    return Err("process 4-tuple port probe unavailable on this platform")
   }
   let out : Array[Int] = []
   for i in 0..<n {
@@ -87,7 +90,6 @@ pub fn adb_failure_frame(message : String) -> String {
 
 pub struct GateContext {
   pub self_pid : Int
-  // session_key -> runner PIDs
   pub runners : Map[String, Array[Int]]
 }
 
@@ -112,31 +114,25 @@ fn dir_inside(dir : String, own : String) -> Bool {
   dir.starts_with(prefix)
 }
 
-// Strict fail-closed gate matching Node `adb/door.ts`:
+// Strict fail-closed gate matching Node `adb/door.ts` + `adb/grants.ts:258` (1h idle expiry):
 // 1. Queries grant, session, and `jobs(session_key, pgid)` from SQLite; any error immediately returns Err.
-// 2. Verifies grant status == Granted, not expired, session not archived, and workspace matches expected_workspace.
-// 3. Verifies at least one holder PID belongs to the grant's session via:
-//    - direct station child (`ppid == self_pid` and not in any running job's pgid), OR
-//    - ancestor walk (<= 256 steps) hitting a runner PID or a running job's `pgid` owned by `grant.session`, OR
-//    - process cwd inside `realpath(session.workspace_dir)` (when non-empty and not "/").
+// 2. Verifies grant is live (status == Granted, exp > now_secs, 1-hour idle not expired), session not archived,
+//    and session workspace matches `expected_workspace`.
+// 3. Verifies at least one holder PID belongs to the grant's session.
 pub fn gate_check(
   store : DevicesStore,
   ctx : GateContext,
   grant_id : String,
   expected_workspace : String,
   holders : Array[Int],
-  now_secs : Int64,
+  now_ms : Int64,
 ) -> Result[Unit, String] {
   let grant = match store.get_phone_request(grant_id)? {
     Some(g) => g
     None => return Err("this phone is granted to another chat: unknown grant")
   }
-  match grant.status {
-    GrantStatus::Granted => ()
-    _ => return Err("this phone grant is not active")
-  }
-  if grant.exp.unwrap_or(0L) <= now_secs {
-    return Err("this phone grant has expired")
+  if !is_phone_grant_live(grant, now_ms) {
+    return Err("this phone grant is expired or idle-expired")
   }
   let session = match store.get_session_info(grant.session)? {
     Some(s) => s
@@ -220,34 +216,33 @@ pub fn gate_check(
   Err("this phone is granted to another chat (runs under its agent or from " + session.workspace_dir + ")")
 }
 
-// Fail-closed phone port owner check matching Node `adb/servers.ts owner()`.
-// If SQLite fails to read grants, returns Err (NEVER falls back to empty list!).
-// Returns Ok(Some(grant_id)) if a grant server owns `remote_port`, Ok(None) if no live grants exist,
-// or Err if live grants exist and the caller is not one of the grant servers.
+// Fail-closed phone port owner check matching Node `adb/servers.ts owner()` + `adb/link.ts:485`:
+// - Checks ALL live grants of `owner_email` across ALL workspaces (not just `expected_workspace`).
+// - Returns `Ok(None)` ONLY when the owner has ZERO live grants anywhere (legacy switch-only lending).
+// - If ANY live grant exists (even in another workspace!), requires an exact 4-tuple `(local_port, peer_port)`
+//   PID match against a registered grant server in `expected_workspace`; otherwise returns `Err(...)`.
 pub fn phone_port_owner(
   store : DevicesStore,
   owner_email : String,
   expected_workspace : String,
   grant_server_pids : Map[String, Int],
-  remote_port : Int,
-  now_secs : Int64,
+  server_local_port : Int,
+  client_peer_port : Int,
+  now_ms : Int64,
 ) -> Result[Option[String], String] {
-  let grants = store.load_live_phone_grants(owner_email, now_secs)?
-  let live_in_ws : Array[PhoneRequestRecord] = []
-  for g in grants {
+  let all_grants = store.load_live_phone_grants(owner_email, now_ms)?
+  if all_grants.length() == 0 {
+    return Ok(None)
+  }
+  let holders = os_tcp_conn_pids(server_local_port, client_peer_port)?
+  for g in all_grants {
     let ws = match store.session_workspace(g.session)? {
       Some(w) => w
       None => continue
     }
-    if ws == expected_workspace {
-      live_in_ws.push(g)
+    if ws != expected_workspace {
+      continue
     }
-  }
-  if live_in_ws.length() == 0 {
-    return Ok(None)
-  }
-  let holders = os_tcp_port_pids(remote_port)?
-  for g in live_in_ws {
     match grant_server_pids.get(g.id) {
       Some(spid) => {
         if array_contains_int(holders, spid) {
@@ -257,5 +252,5 @@ pub fn phone_port_owner(
       None => ()
     }
   }
-  Err("connection to granted phone port from unauthorized process")
+  Err("connection to granted phone port from unauthorized process or workspace")
 }

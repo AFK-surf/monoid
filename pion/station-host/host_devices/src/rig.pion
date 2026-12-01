@@ -1,3 +1,5 @@
+import "rig_proto"
+import "rig_signed_proto"
 import "host_runtime"
 
 pub struct RigState {
@@ -7,11 +9,15 @@ pub struct RigState {
   pub person : String
   pub mut open : Bool
   pub mut held : Bool
-  pub mut mode : StationMode
+  pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
-  pub devices : Map[String, RigDeviceSpec]
-  // device_id -> local loopback target port for real TCP tunneling
-  pub device_ports : Map[String, Int]
+  pub devices : Map[String, rig_proto::RigDeviceSpec]
+  // Verified active owner signing keys from the pinned personal lock chain (`rig.person`).
+  pub mut owner_keys : Array[String]
+  // Authoritative cryptographically-verified signed grants (`request_id -> rig_signed_proto::SignedRigGrant`).
+  pub verified_grants : Map[String, rig_signed_proto::SignedRigGrant]
+  // Revoked grant request IDs (`request_id -> exp`), preventing replay.
+  pub revoked_grants : Map[String, Int64]
 }
 
 pub fn RigState::new(
@@ -19,7 +25,7 @@ pub fn RigState::new(
   workspace : String,
   owner : String,
   person : String,
-  mode : StationMode,
+  mode : rig_proto::StationMode,
   held : Bool,
 ) -> RigState {
   RigState::{
@@ -32,13 +38,61 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
-    device_ports: Map::new(),
+    owner_keys: [],
+    verified_grants: Map::new(),
+    revoked_grants: Map::new(),
   }
 }
 
-pub fn RigState::attach_device(self : RigState, spec : RigDeviceSpec, target_port : Int) -> Unit {
+pub fn RigState::attach_device(self : RigState, spec : rig_proto::RigDeviceSpec) -> Unit {
   self.devices.set(spec.id, spec)
-  self.device_ports.set(spec.id, target_port)
+  self.rev = self.rev + 1L
+}
+
+// Loads and verifies the owner's personal lock chain against `self.person` and `self.owner`.
+pub fn RigState::take_person_chain(self : RigState, chain_json : String) -> Result[Unit, String] {
+  let keys = verify_person_lock_chain(chain_json, self.person, self.owner)?
+  self.owner_keys = keys
+  Ok(())
+}
+
+// Verifies and installs an owner-signed rig grant (`station/src/rig/grants.ts:291`).
+pub fn RigState::apply_signed_grant(
+  self : RigState,
+  peer_station : String,
+  signed : rig_signed_proto::SignedRigGrant,
+  chain_json_opt : Option[String],
+  now_secs : Int64,
+) -> Result[Unit, String] {
+  match chain_json_opt {
+    Some(cj) => self.take_person_chain(cj)?
+    None => ()
+  }
+  if self.owner_keys.length() == 0 {
+    return Err("rig has no verified personal lock chain for owner")
+  }
+  match self.revoked_grants.get(signed.body.request) {
+    Some(_) => return Err("the grant was taken back")
+    None => ()
+  }
+  match signed.body.device {
+    Some(did) => {
+      match self.devices.get(did) {
+        None => return Err("no such device on this rig")
+        Some(_) => ()
+      }
+    }
+    None => ()
+  }
+  verify_signed_rig_grant(self.rig_id, self.workspace, self.owner, self.owner_keys, peer_station, signed, now_secs)?
+  self.verified_grants.set(signed.body.request, signed)
+  self.rev = self.rev + 1L
+  Ok(())
+}
+
+pub fn RigState::revoke_grant_id(self : RigState, request_id : String, exp : Int64) -> Unit {
+  self.revoked_grants.set(request_id, exp)
+  let _ = self.verified_grants.remove(request_id)
   self.rev = self.rev + 1L
 }
 
@@ -58,21 +112,54 @@ pub struct RigTunnelError {
   pub message : String
 }
 
+// Parses `spec.target` (`host:port` or `[ipv6]:port`) for RigDialer without hardcoding loopback.
+pub fn parse_rig_target(kind : String, target : String) -> Result[(String, Int), String] {
+  if kind != "tcp" && kind != "adb" && kind != "android_tv" && kind != "airplay" {
+    return Err("unsupported dialable device kind: " + kind)
+  }
+  let mut split_at = target.length() - 1
+  while split_at >= 0 && target.code_unit_at(split_at) != 58 {
+    split_at = split_at - 1
+  }
+  if split_at <= 0 {
+    return Err("device target must be host:port: " + target)
+  }
+  let raw_host = target.slice(0, split_at)
+  let host = if raw_host.starts_with("[") && raw_host.ends_with("]") && raw_host.length() > 2 {
+    raw_host.slice(1, raw_host.length() - 1)
+  } else {
+    raw_host
+  }
+  let port_str = target.slice(split_at + 1, target.length())
+  if host.length() == 0 || port_str.length() == 0 || port_str.length() > 5 {
+    return Err("invalid device target port: " + target)
+  }
+  let mut port = 0
+  for i in 0..<port_str.length() {
+    let d = port_str.code_unit_at(i) - 48
+    if d < 0 || d > 9 { return Err("non-numeric device target port: " + target) }
+    port = port * 10 + d
+  }
+  if port <= 0 || port > 65535 {
+    return Err("device target port out of range: " + target)
+  }
+  Ok((host, port))
+}
+
 // Checks whether `(station, session)` in `workspace` may open a tunnel to `device_id` on `rig`.
 // Enforces:
-// 1. `held` 503 guard (handover pending reload),
+// 1. `held` 503 guard,
 // 2. rig mode (`Tasks`),
-// 3. device existence (404),
-// 4. fail-closed SQLite grant lookup (`station_use`) unless `rig.open` or `device.open`.
+// 3. device existence (404) & parseable `spec.target`,
+// 4. cryptographically verified owner-signed grants ONLY (`rig.verified_grants`), never raw unsigned DB rows.
 pub fn rig_check_device_access(
-  store : DevicesStore,
   rig : RigState,
   workspace : String,
   station : String,
   session : String,
   device_id : String,
   now_secs : Int64,
-) -> Result[Int, RigTunnelError] {
+) -> Result[(String, Int), RigTunnelError] {
   if rig.held {
     return Err(RigTunnelError::{ status: 503, message: "the rig is starting" })
   }
@@ -80,69 +167,71 @@ pub fn rig_check_device_access(
     return Err(RigTunnelError::{ status: 403, message: "this rig is of another workspace" })
   }
   match rig.mode {
-    StationMode::Tasks => ()
-    StationMode::Full => return Err(RigTunnelError::{ status: 409, message: "station is in full mode" })
+    rig_proto::StationMode::Tasks => ()
+    rig_proto::StationMode::Full => return Err(RigTunnelError::{ status: 409, message: "station is in full mode" })
   }
   let dev = match rig.devices.get(device_id) {
     Some(d) => d
     None => return Err(RigTunnelError::{ status: 404, message: "no such device on this rig" })
   }
-  let target_port = match rig.device_ports.get(device_id) {
-    Some(p) => p
-    None => return Err(RigTunnelError::{ status: 404, message: "device has no local endpoint" })
+  let dialed = match parse_rig_target(dev.kind, dev.target) {
+    Ok(pair) => pair
+    Err(e) => return Err(RigTunnelError::{ status: 400, message: e })
   }
   if rig.open || dev.open {
-    return Ok(target_port)
+    return Ok(dialed)
   }
-  let grants = match store.load_live_rig_grants(workspace, now_secs) {
-    Ok(gs) => gs
-    Err(e) => return Err(RigTunnelError::{ status: 500, message: "grant check failed: " + e })
-  }
-  for g in grants {
-    if g.rig_id == rig.rig_id && g.station == station && g.session == session {
-      match g.device_id {
-        None => return Ok(target_port)
-        Some(did) => if did == device_id { return Ok(target_port) }
+  for req_id in rig.verified_grants.keys() {
+    match rig.verified_grants.get(req_id) {
+      Some(sg) => {
+        let b = sg.body
+        if b.ws == workspace && b.rig == rig.rig_id && b.station == station && b.session == session && b.exp > now_secs {
+          match b.device {
+            None => return Ok(dialed)
+            Some(did) => if did == device_id { return Ok(dialed) }
+          }
+        }
       }
+      None => ()
     }
   }
   Err(RigTunnelError::{
     status: 403,
-    message: "this chat has no grant of this device: ask for one with device_use or station_use",
+    message: "this chat has no owner-signed grant of this device: ask for one with device_use or station_use",
   })
 }
 
-pub fn build_rig_summary(
-  store : DevicesStore,
-  rig : RigState,
-  now_secs : Int64,
-) -> Result[RigSummary, String] {
-  let grants = store.load_live_rig_grants(rig.workspace, now_secs)?
-  let grant_summaries : Array[RigGrantSummary] = []
-  for g in grants {
-    if g.rig_id == rig.rig_id {
-      let exp = g.exp.unwrap_or(0L)
-      grant_summaries.push(RigGrantSummary::{
-        request: g.id,
-        station: g.station,
-        session: g.session,
-        chat: g.session,
-        title: g.reason,
-        by: rig.owner,
-        exp: exp,
-        until: exp,
-        device: g.device_id,
-      })
+pub fn build_rig_summary(rig : RigState, now_secs : Int64) -> rig_proto::RigSummary {
+  let grant_summaries : Array[rig_proto::RigGrantSummary] = []
+  for req_id in rig.verified_grants.keys() {
+    match rig.verified_grants.get(req_id) {
+      Some(sg) => {
+        let b = sg.body
+        if b.exp > now_secs {
+          grant_summaries.push(rig_proto::RigGrantSummary::{
+            request: b.request,
+            station: b.station,
+            session: b.session,
+            chat: b.chat,
+            title: b.title,
+            by: b.by,
+            exp: b.exp,
+            until: b.exp,
+            device: b.device,
+          })
+        }
+      }
+      None => ()
     }
   }
-  let dev_list : Array[RigDeviceSpec] = []
+  let dev_list : Array[rig_proto::RigDeviceSpec] = []
   for id in rig.devices.keys() {
     match rig.devices.get(id) {
       Some(d) => dev_list.push(d)
       None => ()
     }
   }
-  Ok(RigSummary::{
+  rig_proto::RigSummary::{
     rig_id: rig.rig_id,
     workspace: rig.workspace,
     owner: rig.owner,
@@ -153,23 +242,17 @@ pub fn build_rig_summary(
     rev: rig.rev,
     grants: grant_summaries,
     devices: dev_list,
-  })
+  }
 }
 
-// Runs a real loopback TCP tunnel between `client_fd` and `127.0.0.1:<target_port>` via
-// `host_runtime::Stream` + `host_runtime::io_copy_duplex` + `CancelToken`.
-pub fn run_rig_device_tunnel(
+// Bridges an already-dialed target fd and client fd via `host_runtime::Stream` + `io_copy_duplex` + `CancelToken`.
+pub fn bridge_rig_device_tunnel(
   w : World,
   client_fd : Int,
-  target_port : Int,
+  target_fd : Int,
   tunnel_token : host_runtime::CancelToken,
   timeout_ms : Int,
 ) -> Result[Unit, String] {
-  let target_fd = tcp_connect(w, "127.0.0.1", target_port)
-  if target_fd < 0 {
-    tcp_close(w, client_fd)
-    return Err("cannot connect to rig device endpoint")
-  }
   let res = host_runtime::io_copy_duplex(
     w,
     tunnel_token,

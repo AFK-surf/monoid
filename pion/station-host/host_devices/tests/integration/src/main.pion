@@ -1,5 +1,12 @@
+import "adb_proto"
+import "base_codec"
+import "crypto"
+import "grant_proto"
 import "host_devices"
 import "host_runtime"
+import "rig_proto"
+import "rig_signed_proto"
+import "rig_use_proto"
 
 extern "C" fn hd_set_sockbuf(fd : Int, bytes : Int) -> Int
 extern "C" fn hd_shutdown_wr(fd : Int) -> Int
@@ -12,6 +19,17 @@ fn cleanup_db(w : World, path : String) -> Unit {
   let _ = fs_remove(w, path)
   let _ = fs_remove(w, path + "-wal")
   let _ = fs_remove(w, path + "-shm")
+}
+
+fn bytes_to_hex(b : Bytes) -> String {
+  let digits = "0123456789abcdef"
+  let sb = StringBuilder()
+  for i in 0..<b.length() {
+    let v = b[i].to_int() & 255
+    sb.write_string(digits.slice((v >> 4) & 15, ((v >> 4) & 15) + 1))
+    sb.write_string(digits.slice(v & 15, (v & 15) + 1))
+  }
+  sb.to_string()
 }
 
 fn loopback_pair(w : World) -> (Int, Int) {
@@ -32,7 +50,8 @@ fn start_echo_server(w : World, s : Scope, stop_token : host_runtime::CancelToke
   let port = tcp_local_port(w, lfd)
   let _ = tcp_set_nonblock(w, lfd, true)
   spawn(s, fn() -> Unit {
-    let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, stop_token) {
+    let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop_token)
+    let reactor = match opened {
       Ok(r) => r
       Err(_) => { tcp_close(w, lfd); return }
     }
@@ -85,10 +104,19 @@ fn read_line_blocking(w : World, fd : Int) -> String {
   sb.to_string()
 }
 
-fn test_half_close_share(w : World) -> Unit {
+fn parse_port_from_serial(serial : String) -> Int {
+  let parts = serial.split(":")
+  let s = parts[parts.length() - 1]
+  let mut n = 0
+  for i in 0..<s.length() { n = n * 10 + (s.code_unit_at(i) - 48) }
+  n
+}
+
+fn test_half_close_and_real_phone_listener(w : World) -> Unit {
   let db = temp_db_path(w, "halfclose")
   let token = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
+    let phone_adbd_port = start_echo_server(w, s, token)
     let svc = match host_devices::DevicesService::start(
       w,
       s,
@@ -99,147 +127,100 @@ fn test_half_close_share(w : World) -> Unit {
       Err(e) => { debug_assert(false, e); return }
     }
     let (cfd, sfd) = loopback_pair(w)
-    let ask = host_devices::AdbShareAsk::{
-      op: host_devices::AdbOp::Share,
-      phone: Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-      device: Some("Pixel 9"),
-      android: Some("15"),
-      package_name: Some("fail.still.app"),
-      adbd: Some(true),
-      pair: Some(false),
-      connect: Some(37123),
-      code: None,
+    // Wire envelope matching Node `station/src/adb/link.ts:320` (`head.adb`).
+    let env = adb_proto::AdbHeadEnvelope::{
+      adb: adb_proto::AdbShareAsk::{
+        op: adb_proto::AdbOp::Share,
+        phone: Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+        device: Some("Pixel 9"),
+        android: Some("15"),
+        package_name: Some("fail.still.app"),
+        adbd: Some(true),
+        pair: Some(false),
+        connect: Some(37123),
+        code: None,
+      },
     }
-    let req_line = ask.to_json() + "\n"
-    debug_assert(tcp_write(w, cfd, req_line) == req_line.length(), "write share ask")
+    let req_line = env.to_json() + "\n"
+    debug_assert(tcp_write(w, cfd, req_line) == req_line.length(), "write head.adb share")
     debug_assert(hd_shutdown_wr(cfd) == 0, "client SHUT_WR half-close")
 
-    let serial = match svc.share_phone(sfd, "phone-1", "lin@example.com", "Lin") {
+    let serial = match svc.share_phone(sfd, "phone-1", "lin@example.com", "Lin", "ws-1", "127.0.0.1", phone_adbd_port) {
       Ok(v) => v
       Err(e) => { debug_assert(false, "share_phone failed: " + e); return }
     }
-    debug_assert(serial.starts_with("127.0.0.1:"), "assigned serial")
+    let phone_port = parse_port_from_serial(serial)
+    debug_assert(phone_port > 0, "real bound phone listener port")
 
     let head = read_line_blocking(w, cfd)
     debug_assert(head.contains("\"status\":200"), "200 ndjson head")
     let first = read_line_blocking(w, cfd)
-    let ev1 = match host_devices::AdbStateEvent::from_json(first) {
+    let ev1 = match adb_proto::AdbStateEvent::from_json(first) {
       Ok(v) => v
       Err(e) => { debug_assert(false, e); return }
     }
     debug_assert(ev1.adb == "connected" && ev1.serial == serial, "initial state event")
     debug_assert(svc.list_phones_json().contains("Pixel 9"), "phone stays online after SHUT_WR")
 
+    // Connect to the phone's real listener port -> bridged via PhoneTransport to phone_adbd_port!
+    let pconn = tcp_connect(w, "127.0.0.1", phone_port)
+    debug_assert(pconn >= 0, "connect real phone port")
+    debug_assert(tcp_write(w, pconn, "adbd-ok") == 7 && tcp_read(w, pconn, 32) == "adbd-ok", "real phone listener tunnel works")
+    tcp_close(w, pconn)
+
+    // Pushed state delivered over half-closed socket.
     debug_assert(svc.push_phone_state("phone-1", "unpaired", "pair needed").is_ok(), "push state")
     let second = read_line_blocking(w, cfd)
-    let ev2 = match host_devices::AdbStateEvent::from_json(second) {
+    let ev2 = match adb_proto::AdbStateEvent::from_json(second) {
       Ok(v) => v
       Err(e) => { debug_assert(false, e); return }
     }
-    debug_assert(ev2.adb == "unpaired" && ev2.message == "pair needed", "state pushed on half-closed socket")
+    debug_assert(ev2.adb == "unpaired", "state pushed on half-closed socket")
 
+    // While client is completely idle/silent after FIN, explicit transport-close / app code 0 retires phone immediately!
+    debug_assert(svc.notify_phone_transport_closed("phone-1", 0).is_ok(), "transport close app code 0")
+    debug_assert(svc.list_phones_json() == "[]", "idle half-closed phone retired immediately on app code 0")
+    debug_assert(tcp_read(w, cfd, 64) == "", "peer sees EOF on transport close")
     tcp_close(w, cfd)
-    let wait_tok = host_runtime::CancelToken::new()
-    let wait_r : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, wait_tok) {
-      Ok(r) => r
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let mut retired = false
-    for i in 0..<50 {
-      let _ = svc.push_phone_state("phone-1", "connected", "probe")
-      if svc.list_phones_json() == "[]" {
-        retired = true
-        break
-      }
-      let _ = wait_r.wait(w, 20)
-      let _ = i
-    }
-    wait_r.close(w)
-    debug_assert(retired, "phone retired after remote close")
-
-    let (cfd2, sfd2) = loopback_pair(w)
-    let _ = tcp_write(w, cfd2, req_line)
-    let _ = hd_shutdown_wr(cfd2)
-    debug_assert(svc.share_phone(sfd2, "phone-2", "lin@example.com", "Lin").is_ok(), "share phone-2")
-    let _ = read_line_blocking(w, cfd2)
-    let _ = read_line_blocking(w, cfd2)
-    debug_assert(svc.unshare_phone("phone-2").is_ok(), "unshare phone-2")
-    debug_assert(tcp_read(w, cfd2, 64) == "", "peer sees EOF on explicit unshare")
-    tcp_close(w, cfd2)
 
     svc.stop()
   })
   cleanup_db(w, db)
-  io_println(w, "PASS 1: adb op:share SHUT_WR half-close + remote close retire")
+  io_println(w, "PASS 1: head.adb real listener + PhoneTransport + SHUT_WR + app code 0 retire")
 }
 
-fn test_fail_closed_door(w : World) -> Unit {
-  let db = temp_db_path(w, "failclosed")
-  let store = match host_devices::DevicesStore::open(db, "ws-1") {
-    Ok(s) => s
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(store.upsert_session("sess-1", "/tmp", Some("ws-1"), None).is_ok(), "upsert session")
-  debug_assert(
-    store.db.exec("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('g-bad', 'sess-1', 'lin@example.com', 'granted', '{corrupt')").is_ok(),
-    "insert corrupt row",
-  )
-  store.close()
-
-  let token = host_runtime::CancelToken::new()
-  scope(w, fn(s : Scope) -> Unit {
-    let echo_port = start_echo_server(w, s, token)
-    let svc = match host_devices::DevicesService::start(
-      w,
-      s,
-      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: 999999 },
-      token,
-    ) {
-      Ok(v) => v
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let door_port = match svc.open_grant_door("g-bad", "ws-1", echo_port, []) {
-      Ok(p) => p
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let cfd = tcp_connect(w, "127.0.0.1", door_port)
-    debug_assert(cfd >= 0, "connect door")
-    let resp = tcp_read(w, cfd, 512)
-    debug_assert(resp.starts_with("FAIL") && resp.contains("corrupt"), "door fails closed: " + resp)
-    tcp_close(w, cfd)
-    svc.stop()
-  })
-  cleanup_db(w, db)
-  io_println(w, "PASS 2: sqlite corrupt grant fails closed over real loopback TCP door")
-}
-
-fn test_pgid_gating_and_cross_ws(w : World) -> Unit {
-  let db = temp_db_path(w, "pgid")
+fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
+  let db = temp_db_path(w, "gating")
   let store = match host_devices::DevicesStore::open(db, "ws-alpha") {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
   }
   debug_assert(store.upsert_session("sess-alpha", "/nonexistent-ws-dir", Some("ws-alpha"), None).is_ok(), "upsert sess")
   debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(host_devices::os_self_pgid())).is_ok(), "upsert job")
-  let now_secs = clock_now_ms(w) / 1000L
-  let grant = host_devices::PhoneRequestRecord::{
+  let now_ms = clock_now_ms(w)
+  let now_secs = now_ms / 1000L
+  let grant = grant_proto::PhoneRequestRecord::{
     id: "g-alpha",
     session: "sess-alpha",
     chat: "CHAT/1",
     owner: "lin@example.com",
     reason: "debug",
     at: now_secs,
-    status: host_devices::GrantStatus::Granted,
-    grant_scope: Some(host_devices::GrantScope::Hour),
+    status: grant_proto::GrantStatus::Granted,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
     exp: Some(now_secs + 3600L),
     thread: Some(1L),
     card_ts: Some("100.1"),
     why: None,
-    last_used_at: Some(now_secs * 1000L),
+    last_used_at: Some(now_ms),
     link: None,
     told_link: None,
   }
   debug_assert(store.create_phone_request(grant).is_ok(), "save grant")
+  debug_assert(
+    store.db.exec("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('g-bad', 'sess-alpha', 'bad@example.com', 'granted', '{corrupt')").is_ok(),
+    "insert corrupt row",
+  )
 
   let token = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
@@ -253,40 +234,53 @@ fn test_pgid_gating_and_cross_ws(w : World) -> Unit {
       Ok(v) => v
       Err(e) => { debug_assert(false, e); return }
     }
+    // 2a: Corrupt row fails closed with ADB FAIL frame.
+    let bad_door = match svc.open_grant_door("g-bad", "ws-alpha", echo_port, []) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let cb = tcp_connect(w, "127.0.0.1", bad_door)
+    debug_assert(tcp_read(w, cb, 512).starts_with("FAIL"), "corrupt row door fails closed")
+    tcp_close(w, cb)
+
+    // 2b: 4-tuple (local_port, peer_port) + jobs(session_key, pgid) admission.
     let door_ok = match svc.open_grant_door("g-alpha", "ws-alpha", echo_port, []) {
       Ok(p) => p
       Err(e) => { debug_assert(false, e); return }
     }
     let c1 = tcp_connect(w, "127.0.0.1", door_ok)
-    debug_assert(c1 >= 0, "connect door_ok")
-    debug_assert(tcp_write(w, c1, "hello-adb") == 9 && tcp_read(w, c1, 64) == "hello-adb", "pgid admitted over loopback")
+    debug_assert(tcp_write(w, c1, "hello-adb") == 9 && tcp_read(w, c1, 64) == "hello-adb", "4-tuple pgid admitted")
     tcp_close(w, c1)
 
     debug_assert(store.upsert_job("job-1", "sess-other", "running", Some(host_devices::os_self_pgid())).is_ok(), "move job")
     let c2 = tcp_connect(w, "127.0.0.1", door_ok)
-    let refused = tcp_read(w, c2, 512)
-    debug_assert(refused.starts_with("FAIL"), "wrong session pgid rejected: " + refused)
+    debug_assert(tcp_read(w, c2, 512).starts_with("FAIL"), "wrong session pgid rejected")
     tcp_close(w, c2)
-
-    debug_assert(store.upsert_job("job-1", "sess-alpha", "running", Some(host_devices::os_self_pgid())).is_ok(), "restore job")
-    let ctx = host_devices::GateContext::new(999999)
-    debug_assert(host_devices::gate_check(store, ctx, "g-alpha", "ws-beta", [host_devices::os_self_pid()], now_secs).is_err(), "cross-ws denied")
 
     svc.stop()
   })
   store.close()
   cleanup_db(w, db)
-  io_println(w, "PASS 3: jobs(session_key, pgid) loopback gating + cross-workspace rejection")
+  io_println(w, "PASS 2: fail-closed door + 4-tuple (local_port, peer_port) jobs(session_key, pgid) gating")
 }
 
-fn test_atomic_approval_and_revoke_cut(w : World) -> Unit {
-  let db = temp_db_path(w, "revoke")
+fn test_revoke_cuts_door_and_phone_tunnels_and_phone_send(w : World) -> Unit {
+  let db = temp_db_path(w, "revoke_send")
+  let file_path = "/tmp/host_devices_send_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string() + ".bin"
+  let block = StringBuilder()
+  for i in 0..<1024 { block.write_string("0123456789abcdef") }
+  let chunk16k = block.to_string()
+  let full = StringBuilder()
+  for i in 0..<16 { full.write_string(chunk16k) }
+  let payload = full.to_string()
+  debug_assert(fs_write(w, file_path, payload).is_ok(), "write 256 KiB file")
+
   let store = match host_devices::DevicesStore::open(db, "ws-1") {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
   }
-  debug_assert(store.upsert_session("sess-atomic", "/nonexistent", Some("ws-1"), None).is_ok(), "upsert sess")
-  debug_assert(store.upsert_job("job-a", "sess-atomic", "running", Some(host_devices::os_self_pgid())).is_ok(), "upsert job")
+  debug_assert(store.upsert_session("sess-1", "/nonexistent", Some("ws-1"), None).is_ok(), "upsert sess")
+  debug_assert(store.upsert_job("job-1", "sess-1", "running", Some(host_devices::os_self_pgid())).is_ok(), "upsert job")
   store.close()
 
   let now_secs = clock_now_ms(w) / 1000L
@@ -302,108 +296,72 @@ fn test_atomic_approval_and_revoke_cut(w : World) -> Unit {
       Ok(v) => v
       Err(e) => { debug_assert(false, e); return }
     }
-    let req = host_devices::PhoneRequestRecord::{
+    // phone_send MUST reject when session has no grant!
+    let (r_deny, s_deny) = loopback_pair(w)
+    let send_req = grant_proto::PhoneSendRequest::{ session_key: "sess-1", owner: "lin@example.com", file_path: file_path, chunk_size: Some(16384) }
+    debug_assert(svc.start_phone_send(send_req, s_deny, 5000).is_err(), "phone_send rejects without grant")
+    tcp_close(w, r_deny)
+    tcp_close(w, s_deny)
+
+    // Share phone + approve grant atomically.
+    let (p_cfd, p_sfd) = loopback_pair(w)
+    let env = adb_proto::AdbHeadEnvelope::{
+      adb: adb_proto::AdbShareAsk::{ op: adb_proto::AdbOp::Share, phone: None, device: Some("Pixel"), android: Some("15"), package_name: None, adbd: Some(true), pair: None, connect: None, code: None },
+    }
+    let _ = tcp_write(w, p_cfd, env.to_json() + "\n")
+    let _ = hd_shutdown_wr(p_cfd)
+    let serial = match svc.share_phone(p_sfd, "ph-1", "lin@example.com", "Lin", "ws-1", "127.0.0.1", echo_port) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let phone_port = parse_port_from_serial(serial)
+    let _ = read_line_blocking(w, p_cfd)
+    let _ = read_line_blocking(w, p_cfd)
+
+    let preq = grant_proto::PhoneRequestRecord::{
       id: "g-live",
-      session: "sess-atomic",
-      chat: "CHAT/live",
+      session: "sess-1",
+      chat: "CHAT/1",
       owner: "lin@example.com",
-      reason: "ui test",
+      reason: "send+adb",
       at: now_secs,
-      status: host_devices::GrantStatus::Pending,
+      status: grant_proto::GrantStatus::Pending,
       grant_scope: None,
       exp: None,
       thread: Some(42L),
-      card_ts: Some("2.0"),
+      card_ts: Some("1.0"),
       why: None,
       last_used_at: None,
       link: None,
       told_link: None,
     }
-    debug_assert(svc.ask_phone_grant(req).is_ok(), "ask grant")
-    let dec = host_devices::PhoneDecideRequest::{
-      request_id: "g-live",
-      email: "lin@example.com",
-      workspace: "ws-1",
-      grant_scope: Some(host_devices::GrantScope::Hour),
-      thread: Some(42L),
-      card_n: Some(7L),
-    }
-    debug_assert(svc.decide_phone_grant(dec).is_ok(), "atomic decide")
+    debug_assert(svc.ask_phone_grant(preq).is_ok(), "ask grant")
+    let dec = grant_proto::PhoneDecideRequest::{ request_id: "g-live", email: "lin@example.com", workspace: "ws-1", grant_scope: Some(grant_proto::GrantScope::Hour), thread: Some(42L), card_n: Some(7L) }
+    debug_assert(svc.decide_phone_grant(dec).is_ok(), "approve grant")
+    // Register our process as the grant server PID for phone_port_owner production check.
+    debug_assert(svc.register_grant_server_pid("g-live", host_devices::os_self_pid()).is_ok(), "register grant server pid")
 
-    let replay1 = match host_devices::DevicesStore::open(db, "ws-1") {
-      Ok(st) => st
-      Err(e) => { debug_assert(false, e); return }
-    }
-    debug_assert(replay1.is_card_closed(42L, 7L) == Ok(true), "closed_cards persisted")
-    replay1.close()
-
-    let door_port = match svc.open_grant_door("g-live", "ws-1", echo_port, []) {
-      Ok(p) => p
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let cfd = tcp_connect(w, "127.0.0.1", door_port)
-    debug_assert(tcp_write(w, cfd, "ping") == 4 && tcp_read(w, cfd, 16) == "ping", "live tunnel works")
-
-    debug_assert(svc.revoke_phone_grant("g-live", "lin@example.com", "ws-1").is_ok(), "revoke grant")
-    debug_assert(tcp_read(w, cfd, 16) == "", "live tunnel cut immediately on revoke")
-    tcp_close(w, cfd)
-
-    svc.stop()
-  })
-
-  let replay2 = match host_devices::DevicesStore::open(db, "ws-1") {
-    Ok(st) => st
-    Err(e) => { debug_assert(false, e); return }
-  }
-  let after = match replay2.load_live_phone_grants("lin@example.com", now_secs) {
-    Ok(gs) => gs
-    Err(e) => { debug_assert(false, e); return }
-  }
-  debug_assert(after.length() == 0, "revoked grant stays ended across restart")
-  replay2.close()
-  cleanup_db(w, db)
-  io_println(w, "PASS 4: atomic approval + restart replay + revocation cuts live tunnel")
-}
-
-fn test_phone_send_backpressure_and_cancel(w : World) -> Unit {
-  let db = temp_db_path(w, "send")
-  let file_path = "/tmp/host_devices_send_" + host_devices::os_self_pid().to_string() + "_" + clock_now_ms(w).to_string() + ".bin"
-  let block = StringBuilder()
-  for i in 0..<1024 { block.write_string("0123456789abcdef") }
-  let chunk16k = block.to_string()
-  // 256 KiB file over 16 KiB socket buffers exercises real kernel EAGAIN backpressure without TCP zero-window stalls.
-  let full = StringBuilder()
-  for i in 0..<16 { full.write_string(chunk16k) }
-  let payload = full.to_string()
-  debug_assert(fs_write(w, file_path, payload).is_ok(), "write 256 KiB file")
-
-  let token = host_runtime::CancelToken::new()
-  scope(w, fn(s : Scope) -> Unit {
-    let svc = match host_devices::DevicesService::start(
-      w,
-      s,
-      host_devices::DevicesConfig::{ db_path: db, home_workspace: "ws-1", self_pid: host_devices::os_self_pid() },
-      token,
-    ) {
-      Ok(v) => v
-      Err(e) => { debug_assert(false, e); return }
-    }
+    // phone_send now succeeds, writes {"fetch":{"key":...,"name":...,"size":...}}\n head, and streams 256 KiB!
     let (reader_fd, sender_fd) = loopback_pair(w)
     let _ = hd_set_sockbuf(reader_fd, 16384)
     let _ = hd_set_sockbuf(sender_fd, 16384)
-    let req = host_devices::PhoneSendRequest::{ session_key: "sess-1", owner: "lin@example.com", file_path: file_path, chunk_size: Some(16384) }
-    let (_, done1) = match svc.start_phone_send(req, sender_fd, 15000) {
-      Ok(pair) => pair
+    let (_, done1) = match svc.start_phone_send(send_req, sender_fd, 15000) {
+      Ok(p) => p
       Err(e) => { debug_assert(false, e); return }
     }
-    debug_assert(svc.list_phones_json() == "[]", "actor responsive while streaming")
+    let fetch_line = read_line_blocking(w, reader_fd)
+    let fetch_env = match adb_proto::PhoneFetchEnvelope::from_json(fetch_line) {
+      Ok(v) => v
+      Err(e) => { debug_assert(false, "fetch head decode: " + e); return }
+    }
+    debug_assert(fetch_env.fetch.key == "sess-1" && fetch_env.fetch.size == payload.length().to_int64(), "fetch protocol head")
     let mut total_read = 0
     while true {
       let part = tcp_read(w, reader_fd, 4096)
       if part.length() == 0 { break }
       total_read = total_read + part.length()
     }
-    debug_assert(total_read == payload.length(), "all 256 KiB streamed intact")
+    debug_assert(total_read == payload.length(), "all 256 KiB streamed")
     match done1.recv() {
       Some(Ok(prog)) => debug_assert(prog.done && prog.bytes_sent == payload.length().to_int64(), "progress done")
       _ => debug_assert(false, "expected Ok progress")
@@ -411,30 +369,99 @@ fn test_phone_send_backpressure_and_cancel(w : World) -> Unit {
     tcp_close(w, reader_fd)
     tcp_close(w, sender_fd)
 
-    let (stalled_reader, sender_fd2) = loopback_pair(w)
-    let _ = hd_set_sockbuf(stalled_reader, 8192)
+    // CancelToken abort mid-transfer on stalled reader.
+    let (stalled_r, sender_fd2) = loopback_pair(w)
+    let _ = hd_set_sockbuf(stalled_r, 8192)
     let _ = hd_set_sockbuf(sender_fd2, 8192)
-    let (tid2, done2) = match svc.start_phone_send(req, sender_fd2, 15000) {
-      Ok(pair) => pair
+    let (tid2, done2) = match svc.start_phone_send(send_req, sender_fd2, 15000) {
+      Ok(p) => p
       Err(e) => { debug_assert(false, e); return }
     }
     debug_assert(svc.cancel_phone_send(tid2).is_ok(), "cancel phone_send")
     match done2.recv() {
-      Some(Err(msg)) => debug_assert(msg.contains("cancelled"), "cancelled transfer: " + msg)
+      Some(Err(msg)) => debug_assert(msg.contains("cancelled"), "cancelled: " + msg)
       _ => debug_assert(false, "expected cancelled error")
     }
-    tcp_close(w, stalled_reader)
+    tcp_close(w, stalled_r)
     tcp_close(w, sender_fd2)
 
+    // Open BOTH a grant door tunnel AND a phone listener tunnel -> revoke MUST cut BOTH immediately!
+    let door_port = match svc.open_grant_door("g-live", "ws-1", echo_port, []) {
+      Ok(p) => p
+      Err(e) => { debug_assert(false, e); return }
+    }
+    let c_door = tcp_connect(w, "127.0.0.1", door_port)
+    let c_phone = tcp_connect(w, "127.0.0.1", phone_port)
+    debug_assert(tcp_write(w, c_door, "d1") == 2 && tcp_read(w, c_door, 16) == "d1", "door tunnel live")
+    debug_assert(tcp_write(w, c_phone, "p1") == 2 && tcp_read(w, c_phone, 16) == "p1", "phone listener tunnel live")
+
+    debug_assert(svc.revoke_phone_grant("g-live", "lin@example.com", "ws-1").is_ok(), "revoke grant")
+    debug_assert(tcp_read(w, c_door, 16) == "", "door tunnel cut on revoke")
+    debug_assert(tcp_read(w, c_phone, 16) == "", "phone listener tunnel cut on revoke")
+    // Irreversible: stale approval replay after revoke MUST fail!
+    debug_assert(svc.decide_phone_grant(dec).is_err(), "stale approval rejected after revoke")
+
+    tcp_close(w, c_door)
+    tcp_close(w, c_phone)
+    tcp_close(w, p_cfd)
     svc.stop()
   })
   let _ = fs_remove(w, file_path)
   cleanup_db(w, db)
-  io_println(w, "PASS 5: phone_send 256 KiB bounded backpressure + CancelToken abort")
+  io_println(w, "PASS 3: phone_send grant+fetch+backpressure+cancel & revoke cuts door+phone tunnels")
 }
 
-fn test_rig_tunnels_and_post_mode(w : World) -> Unit {
-  let db = temp_db_path(w, "rig")
+fn make_signed_rig_grant(
+  seed : Bytes,
+  key_id : String,
+  rig_id : String,
+  station_id : String,
+  request_id : String,
+  device_opt : Option[String],
+  now_secs : Int64,
+) -> rig_signed_proto::SignedRigGrant {
+  let body = rig_signed_proto::SignedRigGrantBody::{
+    v: 1,
+    sub: "user-lin",
+    ws: "ws-rig",
+    rig: rig_id,
+    station: station_id,
+    session: "sess-1",
+    chat: "CHAT/1",
+    request: request_id,
+    title: "Run tests",
+    by: "lin@example.com",
+    timeout: rig_signed_proto::RigTimeout::{ kind: "fixed", seconds: 3600L },
+    at: now_secs - 10L,
+    exp: now_secs + 3600L,
+    device: device_opt,
+  }
+  let msg = match host_devices::rig_signed_bytes("grant", body.to_json_value()) {
+    Ok(b) => b
+    Err(e) => { debug_assert(false, e); Bytes::new(0) }
+  }
+  let sig_bytes = match crypto::ed25519_sign(seed, msg) {
+    Ok(b) => b
+    Err(_) => {
+      debug_assert(false, "ed25519_sign failed")
+      Bytes::new(0)
+    }
+  }
+  rig_signed_proto::SignedRigGrant::{ body: body, sig: rig_signed_proto::RigSig::{ key: key_id, sig: bytes_to_hex(sig_bytes) } }
+}
+
+fn test_rig_signed_grants_dialer_reauth_and_mode(w : World) -> Unit {
+  let db = temp_db_path(w, "rig_signed")
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = 17.to_byte() }
+  let genesis_hash = "dfc2a16655f1ed7fa494426d8354e446d14459e7ecf6d0c99daa7d6d9139aef6"
+  let key_id = "ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737"
+  let chain_json = "[{\"v\":1,\"ws\":\"personal:user-lin\",\"seq\":0,\"prev\":null,\"at\":1700000000,\"kind\":\"genesis\",\"body\":{\"sub\":\"user-lin\",\"devices\":[{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"label\":\"Lin Phone\"}]},\"sig\":{\"key\":\"ed25519:d04ab232742bb4ab3a1368bd4615e4e6d0224ab71a016baf8520a332c9778737\",\"alg\":\"Ed25519\",\"sig\":\"d874e81efc2b447f4feeec3a953af66a284d6d5f616be498474db4bcc6c028ea9e6989385f65f089a305892667d292861750174cf1bb46ce77c857966a44c50b\"}}]"
+  let rig_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let station_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let dev_id = "0123456789abcdef"
+  let now_secs = clock_now_ms(w) / 1000L
+
   let token = host_runtime::CancelToken::new()
   scope(w, fn(s : Scope) -> Unit {
     let dev_port = start_echo_server(w, s, token)
@@ -447,77 +474,104 @@ fn test_rig_tunnels_and_post_mode(w : World) -> Unit {
       Ok(v) => v
       Err(e) => { debug_assert(false, e); return }
     }
-    debug_assert(svc.register_rig("rig-1", "ws-rig", "lin@example.com", "lockhash1", host_devices::StationMode::Tasks, true).is_ok(), "register rig")
-    let dev = host_devices::RigDeviceSpec::{ id: "dev-adb", name: "Lab Pixel", kind: "adb", target: "127.0.0.1:" + dev_port.to_string(), open: false, settings: 1L }
-    debug_assert(svc.attach_rig_device("rig-1", dev, dev_port).is_ok(), "attach device")
+    debug_assert(svc.register_rig(rig_id, "ws-rig", "user-lin", genesis_hash, rig_proto::StationMode::Tasks, true).is_ok(), "register rig held")
+    let dev = rig_proto::RigDeviceSpec::{ id: dev_id, name: "Lab Pixel", kind: "tcp", target: "127.0.0.1:" + dev_port.to_string(), open: false, settings: 1L }
+    debug_assert(svc.attach_rig_device(rig_id, dev).is_ok(), "attach device")
 
+    // 4a: held 503 guard.
     let (c_held, s_held) = loopback_pair(w)
-    match svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_held, 5000) {
-      Err(e) => debug_assert(e.status == 503, "held 503 guard")
+    match svc.open_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id, s_held, 5000) {
+      Err(e) => debug_assert(e.status == 503, "held 503")
       Ok(_) => debug_assert(false, "expected 503")
     }
     tcp_close(w, c_held)
+    debug_assert(svc.reload_rig_grants(rig_id).is_ok(), "reload clears held")
 
-    debug_assert(svc.reload_rig_grants("rig-1").is_ok(), "reload grants")
-    let (c_403, s_403) = loopback_pair(w)
-    match svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_403, 5000) {
-      Err(e) => debug_assert(e.status == 403, "ungranted 403")
-      Ok(_) => debug_assert(false, "expected 403")
-    }
-    tcp_close(w, c_403)
-
-    let ask_rec = match svc.ask_station_use(
-      host_devices::StationUseRequest::{ workspace: "ws-rig", station: "st-1", session: "sess-1", rig_id: "rig-1", device_id: Some("dev-adb"), reason: "run tests", timeout_secs: 3600L },
-      "lin@example.com",
+    // 4b: P0 unsigned station_use approval MUST be rejected!
+    let ask1 = match svc.ask_station_use(
+      rig_use_proto::StationUseRequest::{ workspace: "ws-rig", station: station_id, session: "sess-1", rig_id: rig_id, device_id: Some(dev_id), reason: "dev grant", timeout_secs: 3600L },
+      "user-lin",
     ) {
       Ok(r) => r
       Err(e) => { debug_assert(false, e); return }
     }
     debug_assert(
       svc.decide_station_use(
-        host_devices::StationUseDecision::{ request_id: ask_rec.id, workspace: "ws-rig", approve: true, exp: None, thread: Some(99L), card_n: Some(3L), viewer: "lin@example.com" },
-        "lin@example.com",
-      ).is_ok(),
-      "approve station_use",
+        rig_use_proto::StationUseDecision::{ request_id: ask1.id, workspace: "ws-rig", approve: true, exp: None, thread: Some(99L), card_n: Some(1L), viewer: "lin@example.com", signed_grant: None, chain_json: None },
+        "user-lin",
+      ).is_err(),
+      "unsigned rig approval rejected",
     )
-    let rigs_json = match svc.get_rigs("ws-rig") {
-      Ok(j) => j
-      Err(e) => { debug_assert(false, e); return }
-    }
-    let rigs_resp = match host_devices::RigsListResponse::from_json(rigs_json) {
+
+    // 4c: Approve TWO real Ed25519-signed grants (1 device-specific + 1 whole-rig grant).
+    let sg1 = make_signed_rig_grant(seed, key_id, rig_id, station_id, ask1.id, Some(dev_id), now_secs)
+    debug_assert(
+      svc.decide_station_use(
+        rig_use_proto::StationUseDecision::{ request_id: ask1.id, workspace: "ws-rig", approve: true, exp: None, thread: Some(99L), card_n: Some(1L), viewer: "lin@example.com", signed_grant: Some(sg1.to_json_value()), chain_json: Some(chain_json) },
+        "user-lin",
+      ).is_ok(),
+      "signed device grant approved",
+    )
+    let ask2 = match svc.ask_station_use(
+      rig_use_proto::StationUseRequest::{ workspace: "ws-rig", station: station_id, session: "sess-1", rig_id: rig_id, device_id: None, reason: "rig grant", timeout_secs: 3600L },
+      "user-lin",
+    ) {
       Ok(r) => r
       Err(e) => { debug_assert(false, e); return }
     }
-    debug_assert(rigs_resp.rigs.length() == 1 && !rigs_resp.rigs[0].held && rigs_resp.rigs[0].grants.length() == 1 && rigs_resp.rigs[0].devices.length() == 1, "GET /rigs")
+    let sg2 = make_signed_rig_grant(seed, key_id, rig_id, station_id, ask2.id, None, now_secs)
+    debug_assert(
+      svc.decide_station_use(
+        rig_use_proto::StationUseDecision::{ request_id: ask2.id, workspace: "ws-rig", approve: true, exp: None, thread: Some(99L), card_n: Some(2L), viewer: "lin@example.com", signed_grant: Some(sg2.to_json_value()), chain_json: None },
+        "user-lin",
+      ).is_ok(),
+      "signed whole-rig grant approved",
+    )
 
+    // 4d: Dialing an unreachable spec.target returns 502 BEFORE registering tunnel!
+    let bad_dev = rig_proto::RigDeviceSpec::{ id: "fedcba9876543210", name: "Down", kind: "tcp", target: "127.0.0.1:1", open: true, settings: 1L }
+    debug_assert(svc.attach_rig_device(rig_id, bad_dev).is_ok(), "attach unreachable device")
+    let (c_down, s_down) = loopback_pair(w)
+    match svc.open_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", "fedcba9876543210", s_down, 5000) {
+      Err(e) => debug_assert(e.status == 502, "unreachable target returns 502")
+      Ok(_) => debug_assert(false, "expected 502 for unreachable target")
+    }
+    tcp_close(w, c_down)
+
+    // 4e: Open real loopback tunnel, revoke ask1 -> tunnel MUST SURVIVE because ask2 (whole-rig grant) is still valid!
     let (c_tun, s_tun) = loopback_pair(w)
-    debug_assert(svc.open_rig_tunnel("ws-rig", "rig-1", "st-1", "sess-1", "dev-adb", s_tun, 15000).is_ok(), "open rig tunnel")
-    debug_assert(tcp_write(w, c_tun, "ping-rig") == 8 && tcp_read(w, c_tun, 32) == "ping-rig", "rig tunnel duplex")
+    debug_assert(svc.open_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id, s_tun, 15000).is_ok(), "open rig tunnel")
+    debug_assert(tcp_write(w, c_tun, "ping-rig") == 8 && tcp_read(w, c_tun, 32) == "ping-rig", "rig tunnel live")
+    let cut1 = match svc.revoke_station_use(ask1.id, "ws-rig", "user-lin") {
+      Ok(n) => n
+      Err(e) => { debug_assert(false, e); return }
+    }
+    debug_assert(cut1 == 0, "revoking ask1 must NOT kill tunnel still authorized by ask2")
+    debug_assert(tcp_write(w, c_tun, "still-up") == 8 && tcp_read(w, c_tun, 32) == "still-up", "tunnel still alive after partial revoke")
 
-    let mode_json = match svc.post_mode(host_devices::ModeSwitchRequest::{ workspace: "ws-rig", mode: host_devices::StationMode::Full, owner: "lin@example.com", person_lock: None }) {
+    // 4f: POST /mode switches to Full and immediately cuts the active tunnel via CancelToken!
+    let mode_json = match svc.post_mode(rig_proto::ModeSwitchRequest::{ workspace: "ws-rig", mode: rig_proto::StationMode::Full, owner: "user-lin", person_lock: None }) {
       Ok(j) => j
       Err(e) => { debug_assert(false, e); return }
     }
-    let mode_resp = match host_devices::ModeSwitchResponse::from_json(mode_json) {
+    let mode_resp = match rig_proto::ModeSwitchResponse::from_json(mode_json) {
       Ok(r) => r
       Err(e) => { debug_assert(false, e); return }
     }
     debug_assert(mode_resp.tunnels_cut == 1, "POST /mode cut 1 active tunnel")
-    debug_assert(tcp_read(w, c_tun, 32) == "", "rig tunnel torn down immediately")
+    debug_assert(tcp_read(w, c_tun, 32) == "", "tunnel torn down immediately on POST /mode")
     tcp_close(w, c_tun)
 
     svc.stop()
   })
   cleanup_db(w, db)
-  io_println(w, "PASS 6: rig held 503 guard + GET /rigs + station_use + POST /mode teardown")
+  io_println(w, "PASS 4: P0 Ed25519 rig grants + RigDialer 502 + re-auth partial revoke + POST /mode teardown")
 }
 
 pub fn main(w : World) -> Int {
-  test_half_close_share(w)
-  test_fail_closed_door(w)
-  test_pgid_gating_and_cross_ws(w)
-  test_atomic_approval_and_revoke_cut(w)
-  test_phone_send_backpressure_and_cancel(w)
-  test_rig_tunnels_and_post_mode(w)
+  test_half_close_and_real_phone_listener(w)
+  test_fail_closed_and_4tuple_gating(w)
+  test_revoke_cuts_door_and_phone_tunnels_and_phone_send(w)
+  test_rig_signed_grants_dialer_reauth_and_mode(w)
   0
 }

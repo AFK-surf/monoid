@@ -1,3 +1,4 @@
+import "adb_proto"
 import "host_runtime"
 import "net"
 import "sqlite_ffi"
@@ -5,6 +6,18 @@ import "sqlite_ffi"
 extern "C" fn hd_tcp_write_nosig(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn hd_tcp_read_nb(fd : Int, buf : Ptr, cap : Int) -> Int
 extern "C" fn hd_poll_write_broken(fd : Int) -> Int
+
+pub enum PhoneTransport {
+  // Real TCP endpoint representing the phone's adbd tunnel endpoint (host, port).
+  TcpEndpoint(String, Int)
+}
+
+pub fn parse_adb_share_head(line : String) -> Result[adb_proto::AdbShareAsk, String] {
+  match adb_proto::AdbHeadEnvelope::from_json(line) {
+    Ok(env) => Ok(env.adb)
+    Err(_) => adb_proto::AdbShareAsk::from_json(line)
+  }
+}
 
 pub fn write_all_nosig(
   w : World,
@@ -19,14 +32,14 @@ pub fn write_all_nosig(
   if !tcp_set_nonblock(w, fd, true) {
     return Err("cannot set socket nonblocking")
   }
-  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
   if !reactor.add(w, fd, 1, net::EV_WRITE) {
     reactor.close(w)
     return Err("cannot watch socket for write")
   }
   let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
   let mut offset = 0
-  let base_ptr = bytes_data_ptr(bytes)
   while offset < total {
     if host_runtime::cancelled(token) {
       reactor.close(w)
@@ -35,7 +48,6 @@ pub fn write_all_nosig(
     let slice_bytes = if offset == 0 { bytes } else { data.slice(offset, total).to_bytes() }
     let n = hd_tcp_write_nosig(fd, bytes_data_ptr(slice_bytes), slice_bytes.length())
     let _ = slice_bytes.length()
-    let _ = base_ptr
     if n > 0 {
       offset = offset + n
       continue
@@ -81,8 +93,8 @@ pub fn write_all_nosig(
 
 // Reads one NDJSON line (`\n`-terminated) from `fd`.
 // Returns `(line_without_lf, saw_client_fin)`.
-// Crucially, if the client writes a complete JSON line and immediately calls `shutdown(SHUT_WR)`,
-// this returns `Ok((line, true))` so the share stays ONLINE!
+// If the client writes a complete JSON line and immediately calls `shutdown(SHUT_WR)`,
+// returns `Ok((line, true))` so the share stays ONLINE!
 pub fn read_ndjson_line(
   w : World,
   fd : Int,
@@ -93,7 +105,8 @@ pub fn read_ndjson_line(
   if !tcp_set_nonblock(w, fd, true) {
     return Err("cannot set socket nonblocking")
   }
-  let reactor : host_runtime::Reactor[Int] = host_runtime::Reactor::open(w, token)?
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let reactor = opened?
   if !reactor.add(w, fd, 1, net::EV_READ) {
     reactor.close(w)
     return Err("cannot watch socket for read")
@@ -192,13 +205,11 @@ enum ShareWatch {
 }
 
 // Handles an `op: "share"` NDJSON connection with real TCP FIN half-close semantics:
-// - Reads the `AdbShareAsk` request line. Even if the client immediately calls `shutdown(SHUT_WR)`,
-//   the share stays online, writes HTTP-like 200 NDJSON header + initial `AdbStateEvent`, and keeps
-//   pushing state events from `state_box`.
-// - Only exits and retires the phone when:
-//   (1) `token` is cancelled (explicit unshare, revocation, or shutdown),
-//   (2) peer socket reports `EV_ERR`/`POLLHUP` or write fails (`EPIPE`/`ECONNRESET`), or
-//   (3) peer explicitly sends `{"op":"close"}` / `"close"`.
+// - Client `shutdown(SHUT_WR)` keeps the phone online and continues delivering `adb_proto::AdbStateEvent` lines.
+// - Retires ONLY on:
+//   (1) explicit `token` cancel (unshare, revoke, shutdown, or transport-layer close / app code 0 wakeup),
+//   (2) peer socket `EV_ERR`/`POLLHUP` or write failure (`EPIPE`/`ECONNRESET`).
+// Never sniffs application payload strings for "close".
 pub fn run_phone_share_connection(
   w : World,
   conn_fd : Int,
@@ -234,7 +245,8 @@ pub fn run_phone_share_connection(
   }
   let _ = online_ch.send(true)
 
-  let reactor : host_runtime::Reactor[ShareWatch] = match host_runtime::Reactor::open(w, token) {
+  let opened : Result[host_runtime::Reactor[ShareWatch], String] = host_runtime::Reactor::open(w, token)
+  let reactor = match opened {
     Ok(r) => r
     Err(_) => {
       tcp_close(w, conn_fd)
@@ -243,32 +255,22 @@ pub fn run_phone_share_connection(
     }
   }
   let _ = reactor.add(w, state_wake.fd, ShareWatch::StateMail, net::EV_READ)
-  // If client already sent FIN (SHUT_WR), watch with interest=0 so epoll still delivers EPOLLERR/EPOLLHUP
-  // without spinning on read-EOF!
   let mut client_fin = saw_initial_fin
   let peer_mask = if client_fin { 0 } else { net::EV_READ }
   let _ = reactor.add(w, conn_fd, ShareWatch::PeerConn, peer_mask)
   let read_buf = ptr_alloc(1024L)
-  let mut reason = "closed"
 
   while !host_runtime::cancelled(token) {
-    let batch = match reactor.wait(w, 500) {
+    let batch = match reactor.wait(w, 250) {
       Ok(b) => b
-      Err(_) => {
-        reason = "poll error"
-        break
-      }
+      Err(_) => break
     }
     let mut should_exit = false
     for ready in batch {
       match ready {
-        host_runtime::Ready::Cancelled => {
-          reason = "cancelled"
-          should_exit = true
-        }
+        host_runtime::Ready::Cancelled => should_exit = true
         host_runtime::Ready::Timeout => {
           if hd_poll_write_broken(conn_fd) != 0 {
-            reason = "peer hangup"
             should_exit = true
           }
         }
@@ -282,7 +284,6 @@ pub fn run_phone_share_connection(
           for ev_json in pending {
             let line = ev_json + "\n"
             if write_all_nosig(w, conn_fd, line, token, 5000).is_err() {
-              reason = "peer write failed"
               should_exit = true
               break
             }
@@ -290,23 +291,15 @@ pub fn run_phone_share_connection(
         }
         host_runtime::Ready::Source(ShareWatch::PeerConn, mask) => {
           if (mask & net::EV_ERR) != 0 {
-            reason = "peer socket error"
             should_exit = true
           } else if !client_fin && (mask & net::EV_READ) != 0 {
             let n = hd_tcp_read_nb(conn_fd, read_buf, 1024)
             if n == 0 {
-              // Client half-closed its write side (SHUT_WR): KEEP PHONE ONLINE!
+              // Client sent FIN (SHUT_WR): switch to interest=0 (keeping EPOLLERR/EPOLLHUP) and stay ONLINE!
               client_fin = true
               let _ = reactor.interest(w, conn_fd, false, false)
             } else if n < 0 && n != -2 {
-              reason = "peer read error"
               should_exit = true
-            } else if n > 0 {
-              let msg = bytes_from_ptr(read_buf, n).to_string().trim()
-              if msg == "close" || msg.contains("\"close\"") || msg.contains("\"code\":0") {
-                reason = "client requested close"
-                should_exit = true
-              }
             }
           }
         }
@@ -323,11 +316,127 @@ pub fn run_phone_share_connection(
   alive.store(0)
 }
 
-// Serves a grant's local loopback ADB door (`127.0.0.1:<port>`):
-// Every accepted connection is strictly gated (fail-closed SQLite + Linux PID/PGID/cwd check).
-// Refused connections receive an ADB `FAIL<4hex><reason>` frame and close.
-// Admitted connections are duplex-copied via `host_runtime::io_copy_duplex` bound to `grant_token`,
-// so revoking the grant immediately tears down every active tunnel.
+// Production listener for a shared phone's local loopback port (`station/src/adb/link.ts:480`):
+// Every accepted connection passes `phone_port_owner` (strict fail-closed + 4-tuple PID lookup)
+// before dialing `PhoneTransport` and bridging via `host_runtime::io_copy_duplex`.
+pub fn run_phone_listener_loop(
+  w : World,
+  listen_fd : Int,
+  owner_email : String,
+  expected_workspace : String,
+  transport_host : String,
+  transport_port : Int,
+  db_path : String,
+  home_workspace : String,
+  grant_server_pids : Mutex[Map[String, Int]],
+  share_token : host_runtime::CancelToken,
+  tunnel_tokens : Mutex[Array[(String, host_runtime::CancelToken)]],
+) -> Unit {
+  if !tcp_set_nonblock(w, listen_fd, true) {
+    tcp_close(w, listen_fd)
+    return
+  }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, share_token)
+  let reactor = match opened {
+    Ok(r) => r
+    Err(_) => {
+      tcp_close(w, listen_fd)
+      return
+    }
+  }
+  let _ = reactor.add(w, listen_fd, 1, net::EV_READ)
+  let local_port = tcp_local_port(w, listen_fd)
+  let local_children : Array[host_runtime::CancelToken] = []
+  scope(w, fn(s : Scope) -> Unit {
+    while !host_runtime::cancelled(share_token) {
+      let batch = match reactor.wait(w, 500) {
+        Ok(b) => b
+        Err(_) => break
+      }
+      let mut stop = false
+      for ready in batch {
+        match ready {
+          host_runtime::Ready::Cancelled => stop = true
+          host_runtime::Ready::Timeout => ()
+          host_runtime::Ready::Source(_, _) => {
+            while !host_runtime::cancelled(share_token) {
+              let client_fd = tcp_accept(w, listen_fd)
+              if client_fd < 0 { break }
+              let peer_port = os_peer_port(client_fd)
+              let now_ms = clock_now_ms(w)
+              let snap_pids : Map[String, Int] = Map::new()
+              let locked = grant_server_pids.lock()
+              for k in locked.keys() {
+                match locked.get(k) {
+                  Some(v) => snap_pids.set(k, v)
+                  None => ()
+                }
+              }
+              grant_server_pids.unlock()
+              let store = match DevicesStore::open(db_path, home_workspace) {
+                Ok(st) => st
+                Err(_) => {
+                  tcp_close(w, client_fd)
+                  continue
+                }
+              }
+              let owner_res = phone_port_owner(
+                store,
+                owner_email,
+                expected_workspace,
+                snap_pids,
+                local_port,
+                peer_port,
+                now_ms,
+              )
+              store.close()
+              let matched_grant = match owner_res {
+                Err(_) => {
+                  tcp_close(w, client_fd)
+                  continue
+                }
+                Ok(Some(gid)) => gid
+                Ok(None) => ""
+              }
+              if transport_port <= 0 {
+                tcp_close(w, client_fd)
+                continue
+              }
+              let child_tok = host_runtime::CancelToken::new()
+              local_children.push(child_tok)
+              let tlist = tunnel_tokens.lock()
+              tlist.push((matched_grant, child_tok))
+              tunnel_tokens.unlock()
+              let thost = transport_host.slice(0, transport_host.length())
+              spawn(s, fn() -> Unit {
+                let phone_fd = tcp_connect(w, thost, transport_port)
+                if phone_fd < 0 {
+                  tcp_close(w, client_fd)
+                  return
+                }
+                let _ = host_runtime::io_copy_duplex(
+                  w,
+                  child_tok,
+                  host_runtime::Stream::new(client_fd),
+                  host_runtime::Stream::new(phone_fd),
+                  60000,
+                )
+                tcp_close(w, client_fd)
+                tcp_close(w, phone_fd)
+              })
+            }
+          }
+        }
+        if stop { break }
+      }
+      if stop { break }
+    }
+    for ct in local_children { host_runtime::cancel(ct) }
+  })
+  reactor.close(w)
+  tcp_close(w, listen_fd)
+}
+
 pub fn parse_pid_csv(csv : String) -> Array[Int] {
   let out : Array[Int] = []
   if csv.trim() == "" { return out }
@@ -375,7 +484,8 @@ pub fn run_grant_door_loop(
     tcp_close(w, listen_fd)
     return
   }
-  let reactor : host_runtime::Reactor[Int] = match host_runtime::Reactor::open(w, grant_token) {
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, grant_token)
+  let reactor = match opened {
     Ok(r) => r
     Err(_) => {
       tcp_close(w, listen_fd)
@@ -383,10 +493,11 @@ pub fn run_grant_door_loop(
     }
   }
   let _ = reactor.add(w, listen_fd, 1, net::EV_READ)
+  let local_port = tcp_local_port(w, listen_fd)
   let child_tokens : Array[host_runtime::CancelToken] = []
   scope(w, fn(s : Scope) -> Unit {
     while !host_runtime::cancelled(grant_token) {
-      let batch = match reactor.wait(w, 1000) {
+      let batch = match reactor.wait(w, 500) {
         Ok(b) => b
         Err(_) => break
       }
@@ -400,7 +511,7 @@ pub fn run_grant_door_loop(
               let client_fd = tcp_accept(w, listen_fd)
               if client_fd < 0 { break }
               let peer_port = os_peer_port(client_fd)
-              let now_secs = clock_now_ms(w) / 1000L
+              let now_ms = clock_now_ms(w)
               let admit_res = admit_door_connection(
                 db_path,
                 home_workspace,
@@ -408,8 +519,9 @@ pub fn run_grant_door_loop(
                 expected_workspace,
                 self_pid,
                 runners,
+                local_port,
                 peer_port,
-                now_secs,
+                now_ms,
               )
               match admit_res {
                 Err(why) => {
@@ -462,13 +574,14 @@ fn admit_door_connection(
   expected_workspace : String,
   self_pid : Int,
   runners : Array[Int],
+  server_local_port : Int,
   peer_port : Int,
-  now_secs : Int64,
+  now_ms : Int64,
 ) -> Result[Unit, String] {
   if peer_port <= 0 {
     return Err("could not determine peer port")
   }
-  let holders = os_tcp_port_pids(peer_port)?
+  let holders = os_tcp_conn_pids(server_local_port, peer_port)?
   let store = DevicesStore::open(db_path, home_workspace)?
   let ctx = GateContext::new(self_pid)
   let grant_opt = match store.get_phone_request(grant_id) {
@@ -482,7 +595,7 @@ fn admit_door_connection(
     Some(g) => ctx.set_runners(g.session, runners)
     None => ()
   }
-  let res = gate_check(store, ctx, grant_id, expected_workspace, holders, now_secs)
+  let res = gate_check(store, ctx, grant_id, expected_workspace, holders, now_ms)
   store.close()
   res
 }

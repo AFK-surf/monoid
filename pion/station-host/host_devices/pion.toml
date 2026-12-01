@@ -6,6 +6,12 @@ version = "0.1.0"
 host_runtime = { path = "../host_runtime" }
 sqlite_ffi = { path = "../../station/packages/sqlite_ffi" }
 base_codec = { path = "../../base/packages/base_codec" }
+adb_proto = { path = "proto/adb_proto" }
+grant_proto = { path = "proto/grant_proto" }
+rig_proto = { path = "proto/rig_proto" }
+rig_signed_proto = { path = "proto/rig_signed_proto" }
+rig_use_proto = { path = "proto/rig_use_proto" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/net" }
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "eb21eeb966c894a3ee89db022247bab3566dd626", subdir = "std/proc" }
 base64 = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "base64-v0.1.0", subdir = "packages/base64" }
