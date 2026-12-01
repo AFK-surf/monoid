@@ -391,12 +391,22 @@ test("stations chosen among one workspace's change only theirs: a choice in anot
   await settle(...every);
   assert.deepEqual([has(o), has(r1), has(r2)], [false, false, true]);
   assert.deepEqual([...allow()].sort(), [H, R2].sort());
-  // Each ticked again in its workspace: every station again (those to come too).
+  // Explicit list naming every current station keeps a fixed list instead of upgrading to null (future stations excluded).
   await h.sharing.shareProfile("deepseek", true, [H, O], [H, O]);
   assert.deepEqual([...allow()].sort(), [H, O, R2].sort());
+  await h.sharing.shareProfile("deepseek", true, [H, R1, R2], [H, R1, R2]);
+  await settle(...every);
+  assert.deepEqual([...allow()].sort(), [H, O, R1, R2].sort());
+  assert.deepEqual([has(o), has(r1), has(r2)], [true, true, true]);
+  // Explicit null ("All stations") when every reachable station is allowed restores null (including future stations).
   await h.sharing.shareProfile("deepseek", true, null, [H, R1, R2]);
   await settle(...every);
   assert.equal(allow(), null);
+  assert.deepEqual([has(o), has(r1), has(r2)], [true, true, true]);
+  // Pinning all current stations of W1 explicitly while before === null converts null to a fixed list.
+  await h.sharing.shareProfile("deepseek", true, [H, O], [H, O]);
+  await settle(...every);
+  assert.deepEqual([...allow()].sort(), [H, O, R1, R2].sort());
   assert.deepEqual([has(o), has(r1), has(r2)], [true, true, true]);
   // A list said whole (a borrow's, an app from before): as it says.
   await h.sharing.shareProfile("deepseek", true, [H, R1]);
@@ -411,6 +421,9 @@ test("one left out where every station was allowed, while the stations a profile
   // (a station whose cloud has said nothing yet)
   Object.defineProperty((h.sharing as any).deps.cloud, "state", { get: () => null, configurable: true });
   await assert.rejects(h.sharing.shareProfile("deepseek", true, [H], [H, O]), /stations its workspaces have|都有哪些 station/);
+  assert.equal(h.config.raw().profiles[0].share.allow, null);
+  // Pinning all stations of W1 explicitly also needs other workspaces' stations known first.
+  await assert.rejects(h.sharing.shareProfile("deepseek", true, [H, O], [H, O]), /stations its workspaces have|都有哪些 station/);
   assert.equal(h.config.raw().profiles[0].share.allow, null);
   // Nothing left out of those chosen among: every station as before, said or not.
   await h.sharing.shareProfile("deepseek", true, null, [H, O]);

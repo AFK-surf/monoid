@@ -133,7 +133,7 @@ pub fn HostTransport::live() -> HostTransport {
     shell_call: host_shim::shell_call,
     shell_sync: host_shim::shell_sync,
     write_stdout_line: fn(line : String) -> Bool {
-      host_shim::write_stdout_line(builders_core::escape_line_separators(line))
+      host_shim::write_stdout_line(host_shim::escape_line_separators(line))
     },
     write_stdout_bytes: host_shim::write_stdout,
     write_stderr_line: host_shim::write_stderr_line,
@@ -265,7 +265,7 @@ pub fn MemHostTransport::transport(self : MemHostTransport) -> HostTransport {
       }
     },
     write_stdout_line: fn(line : String) -> Bool {
-      self.stdout_lines.push(builders_core::escape_line_separators(line))
+      self.stdout_lines.push(host_shim::escape_line_separators(line))
       true
     },
     write_stdout_bytes: fn(bytes : Bytes) -> Bool {

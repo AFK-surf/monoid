@@ -2,6 +2,7 @@
 // `calls_of`, `speed`, `files` raw-byte line buffering & `sections_of`, and wire formatting).
 
 import "base_codec"
+import "host_shim"
 import "js_json"
 import "sql_db"
 
@@ -94,7 +95,7 @@ test "Lines buffers incomplete trailing line and genuinely splits UTF-8 multi-by
   let lines = Lines::new(10.to_int64())
   let got : Array[(String, Int64, Int64)] = []
   let r1 = lines.add(c1, fn(p : Part) -> Result[Bool, String] {
-    got.push((sql_db::decode_utf8_lossy_bytes(p.bytes), p.from, p.offset))
+    got.push((host_shim::decode_utf8_lossy_bytes(p.bytes), p.from, p.offset))
     Ok(true)
   })
   match r1 {
@@ -104,7 +105,7 @@ test "Lines buffers incomplete trailing line and genuinely splits UTF-8 multi-by
   expect_u(got.length() == 0, "no complete line yet")
 
   let r2 = lines.add(c2, fn(p : Part) -> Result[Bool, String] {
-    got.push((sql_db::decode_utf8_lossy_bytes(p.bytes), p.from, p.offset))
+    got.push((host_shim::decode_utf8_lossy_bytes(p.bytes), p.from, p.offset))
     Ok(true)
   })
   match r2 {
@@ -125,11 +126,11 @@ test "sections_of splits at cutoff keeping line begun at cutoff in old section" 
   expect_u(secs.length() == 2, "two sections")
   let (b0, f0, o0, fol0) = secs[0]
   let (b1, f1, o1, fol1) = secs[1]
-  expect_u(sql_db::decode_utf8_lossy_bytes(b0) == "aaa\nbbb\n", "old bytes")
+  expect_u(host_shim::decode_utf8_lossy_bytes(b0) == "aaa\nbbb\n", "old bytes")
   expect_u(f0 == 0.to_int64(), "old from")
   expect_u(o0 == 8.to_int64(), "old end")
   expect_u(!fol0, "old not followed")
-  expect_u(sql_db::decode_utf8_lossy_bytes(b1) == "ccc\n", "new bytes")
+  expect_u(host_shim::decode_utf8_lossy_bytes(b1) == "ccc\n", "new bytes")
   expect_u(f1 == 8.to_int64(), "new from")
   expect_u(o1 == 12.to_int64(), "new end")
   expect_u(fol1, "new followed")
@@ -188,7 +189,7 @@ test "calls_of handles Pi answers (port of pi_wbtest.mbt) and huge Codex total" 
   expect_u(pi_calls.length() == 1, "pi len")
   expect_u(pi_calls[0].id == "pi:a2", "pi id")
   expect_u(pi_calls[0].at == 1794823001907.0, "pi at")
-  expect_u(opt_str_eq(pi_calls[0].model, "m1"), "pi model")
+  expect_u(host_shim::opt_str_eq(pi_calls[0].model, Some("m1")), "pi model")
   expect_u(pi_calls[0].input == 100.0, "pi input")
   expect_u(pi_calls[0].cache_read == 20.0, "pi cache_read")
   expect_u(pi_calls[0].cache_write == 5.0, "pi cache_write")

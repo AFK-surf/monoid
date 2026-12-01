@@ -1,3 +1,4 @@
+import "station_common"
 // `DaemonLoop` outbound peer RPCs (`daemon_core_loop.pion`): front control asks, pooled outbound tells and asks
 // with retry/requeue, rescue dials, v2 bytes uploads and one-shot URL fetches.
 
@@ -283,14 +284,8 @@ fn DaemonLoop::enqueue_outbound_inner(
     }
     return 0L
   }
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
-  let ref_id = match base_codec::json_get(request, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
+  let ref_id = station_common::json_str_field(request, "id").unwrap_or("")
   let has_bytes = body_bytes is Some(_)
   let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
   // Gate 1 (enqueue): fail-fast live roster/RigAdds/outside authorization before queueing.
@@ -869,10 +864,7 @@ fn DaemonLoop::ask_peer_rpc_v2_bytes_impl(self : DaemonLoop, peer : String, ws :
     on_done(Err("invalid peer station id"))
     return 0L
   }
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   let ws_opt : Option[String] = if ws.length() > 0 { Some(ws) } else { None }
   // Gate 1 (v2 bytes): fail-fast live authorization before opening disk file or dialing.
   let eff_ws = match self.authorize_outbound_now(peer, ws_opt, method, true) {

@@ -5,6 +5,7 @@
 import "base_codec"
 import "builders_core"
 import "builders_legacy"
+import "host_shim"
 import "js_json"
 import "jscase"
 import "readops_core"
@@ -133,7 +134,7 @@ pub fn threads_of_sessions(
     params.push(base_codec::json_str(keys[i]))
   }
   let rows = match db.all(
-    "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (" + readops_core::join_strings(marks, ", ") + ")",
+    "SELECT DISTINCT thread FROM thread_sessions WHERE session IN (" + host_shim::join_strings(marks, ", ") + ")",
     params,
   ) {
     Ok(rs) => rs
@@ -649,7 +650,7 @@ pub fn take_chars(s : String, n : Int) -> String {
     }
     i = i + 1
   }
-  readops_core::str_slice_bytes(s, 0, i)
+  host_shim::str_slice_bytes(s, 0, i)
 }
 
 /// `views.ts` `answeredView`, with who answered.
@@ -855,15 +856,6 @@ pub fn need_view(
   Ok(base_codec::json_obj(out))
 }
 
-fn str_arr_contains(arr : Array[String], target : String) -> Bool {
-  for i in 0..<arr.length() {
-    if arr[i] == target {
-      return true
-    }
-  }
-  false
-}
-
 /// `views.ts` `archivedOf`: when a session was archived, by whom, not alone.
 pub fn archived_of(x : Map[String, base_codec::Json]) -> base_codec::Json {
   let at = match readops_core::field(x, "archived_at") {
@@ -919,7 +911,7 @@ fn collect_thread_connects(thread : Map[String, base_codec::Json], sessions : Ar
   }
   match readops_core::field(thread, "surface") {
     base_codec::Json::Str(s) if s.starts_with("comma:") => {
-      let c = readops_core::str_slice_bytes(s, 6, s.to_bytes().length())
+      let c = host_shim::str_slice_bytes(s, 6, s.to_bytes().length())
       if c != "" { out.push(c) }
     }
     _ => ()
@@ -1360,7 +1352,7 @@ pub fn shared_rows(
           Ok(s) => said_by.set(sql_db::stringify_json(id), s)
           Err(readops_core::ReadError::Refused(503, m)) => {
             if m.starts_with(readops_core::SAID_PENDING) {
-              let tail = readops_core::str_slice_bytes(m, readops_core::SAID_PENDING.to_bytes().length(), m.to_bytes().length())
+              let tail = host_shim::str_slice_bytes(m, readops_core::SAID_PENDING.to_bytes().length(), m.to_bytes().length())
               match sql_db::parse_json(tail) {
                 base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
                   for j in 0..<xs.length() {
@@ -1851,7 +1843,7 @@ pub fn shared_rows(
     ids.push(key)
     let mkeys : Array[String] = [key]
     for j in 0..<chat_keys.length() {
-      if !str_arr_contains(mkeys, chat_keys[j]) {
+      if !host_shim::str_arr_contains(mkeys, chat_keys[j]) {
         mkeys.push(chat_keys[j])
       }
     }
@@ -1871,7 +1863,7 @@ pub fn shared_rows(
     }
     match conv_members.get(anchor) {
       Some(ms) => {
-        if !str_arr_contains(ms, key) {
+        if !host_shim::str_arr_contains(ms, key) {
           ms.push(key)
         }
       }
@@ -2100,7 +2092,7 @@ pub fn shared_rows(
     ids.push(anchor)
     let mkeys : Array[String] = [anchor]
     for j in 0..<ms.length() {
-      if !str_arr_contains(mkeys, ms[j]) {
+      if !host_shim::str_arr_contains(mkeys, ms[j]) {
         mkeys.push(ms[j])
       }
     }
@@ -2114,7 +2106,7 @@ pub fn shared_rows(
         if in_rows.contains(ids[i]) {
           let mks = row_members[i]
           for j in 0..<mks.length() {
-            if !str_arr_contains(ws, mks[j]) {
+            if !host_shim::str_arr_contains(ws, mks[j]) {
               ws.push(mks[j])
             }
           }

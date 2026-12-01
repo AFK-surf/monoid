@@ -1325,23 +1325,10 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
     Ok(kept)
   }
   let files_said : Array[(String, Array[String])] = []
+  let files_said_roots : Map[String, Array[String]] = Map::new()
+  let thread_roots : Map[String, Array[String]] = Map::new()
   let attached = fn(ws : String, row : js_json::JValue) -> Unit {
-    let paths = attached_paths(row)
-    for pi in 0..<paths.length() {
-      let path = paths[pi]
-      let mut found_idx = -1
-      for i in 0..<files_said.length() {
-        if files_said[i].0 == ws {
-          found_idx = i
-          break
-        }
-      }
-      if found_idx >= 0 {
-        arr_push_unique_str(files_said[found_idx].1, path)
-      } else {
-        files_said.push((ws, [path]))
-      }
-    }
+    record_export_attached(self.db, self.files, self.data_dir, thread_roots, files_said, files_said_roots, ws, row)
   }
   let cursor_entries = match self.meta("entries") {
     Ok(Some(v)) => parse_double_or(v, 0.0)
@@ -2125,6 +2112,13 @@ fn Exporter::pass_in(self : Exporter, told : js_json::JValue, home : String) -> 
       if already {
         continue
       }
+      let allowed_roots = match files_said_roots.get(ws + "\u{0}" + path) {
+        Some(rs) => rs
+        None => []
+      }
+      if !self.files.export_attachment_allowed(self.data_dir, path, allowed_roots) {
+        continue
+      }
       let hashed_opt = match self.hashed(path) {
         Ok(v) => v
         Err(e) => return Err(e)
@@ -2263,8 +2257,11 @@ fn Exporter::session_ws(
 }
 
 fn Exporter::hashed(self : Exporter, path : String) -> Result[Option[(String, Double)], String] {
-  if !opt_str_is(self.files.kind(path), "file") {
-    return Ok(None)
+  // Reject final-component symlinks/non-regular files (path ancestry & cross-disk uploads symlink
+  // are already validated by `export_attachment_allowed` before calling `hashed`).
+  match self.files.lstat(path) {
+    Some(("file", _, _, _)) => ()
+    _ => return Ok(None)
   }
   let (size, mtime) = match self.files.meta(path) {
     Some(pair) => pair

@@ -2077,7 +2077,7 @@ let link_row_spin : Double = 14.0
 /// press: `turn` told what it is to be (the caller says it so: `on` follows it), a light tick felt under a finger. Its
 /// knob springs to its side (@motion.knob_spring) and its track's colour with it, from where it is at that moment, the knob
 /// drawn longer as fast as it goes (@motion.velocity_capsule), a capsule at rest;
-/// held by a finger, the knob grows into a lens. The press takes the room around it, up and down.
+/// held by a finger or a mouse, the knob grows into a lens. The press takes the room around it, up and down.
 /// Its size is its look's (switch_size's), the same for every switch. While `disabled()`, at half (@kit.switch's look's), taking no press nor the focus.
 /// What the keys' focus and a screen reader find is one node, its room: a switch by its name, on or off.
 #callsite(autofill(loc))
@@ -2116,7 +2116,6 @@ pub fn switch_node(
       height=sw_h,
       track_color=track_glass_ink,
       on_color=fn() { theme().p.accent },
-      finger_only_lens=true,
       controlled~,
       loc~,
     )

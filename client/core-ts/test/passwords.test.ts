@@ -804,6 +804,70 @@ test("Bitwarden plugin enable toggle: default off, returns disabled on card, and
   core.close();
 });
 
+test("A device off the lock (no signer: a new install, or the other channel's app) is told to be approved before anyone is asked", async () => {
+  const secureStore = new Map<string, Uint8Array>();
+  const posted: string[] = [];
+  let asks = 0;
+  const { host, core, push } = await started(
+    { "GET /passwords/requests": { requests: [] } },
+    0,
+    undefined,
+    ({ host: h }) => {
+      h.appKeys = true;
+      h.secureGet = (key) => Effect.sync(() => secureStore.get(key) ?? null);
+      h.secureSet = (key, val) => Effect.sync(() => void secureStore.set(key, new Uint8Array(val)));
+      h.secureDelete = (key) => Effect.sync(() => void secureStore.delete(key));
+      h.secureAsk = () => Effect.sync(() => { asks += 1; });
+    },
+  );
+  stationReplies(host, (req) => {
+    if (req.method === "POST" && req.url.includes("/passwords/")) {
+      posted.push(req.url);
+      return { ok: true };
+    }
+    return undefined;
+  });
+  const ui = core.connect();
+  push("password-request", {
+    id: "pw-req-nosigner",
+    ws: "ws",
+    chat: "CHAT/1",
+    session: "s1",
+    owner: "u1",
+    query: "Gemini API key",
+    uri: "https://aistudio.google.com",
+    kind: "token",
+    reason: "Set a Worker secret",
+    command: "wrangler secret put GOOGLE_GENERATIVE_AI_API_KEY",
+    mode: "env",
+    hosts: [],
+    box: `x25519:${hex(x25519.getPublicKey(new Uint8Array(32).fill(0x62)))}`,
+    at: Math.floor(host.nowMs() / 1000),
+    status: "pending",
+  });
+  await host.settle();
+  assert.equal(secureStore.has(Signer.KEY), false);
+
+  const approved = await askCall(host, core, ui, 1, "password.approve", {
+    workspace: "ws",
+    request: "pw-req-nosigner",
+    provider: "typed",
+    value: "AIza-typed",
+  });
+  assert.equal(approved.error?.code, "password_no_signer");
+  // Outside safe mode the way in is the person's own approval (发送批准请求), never Settings › Security mode.
+  assert.match(approved.error?.message ?? "", /发送批准请求|send an approval request/);
+  assert.doesNotMatch(approved.error?.message ?? "", /安全模式|Security mode/);
+  assert.equal(asks, 0, "nobody is asked for a grant this device cannot sign");
+
+  const denied = await askCall(host, core, ui, 2, "password.deny", { workspace: "ws", request: "pw-req-nosigner" });
+  assert.equal(denied.error?.code, "password_no_signer");
+  assert.match(denied.error?.message ?? "", /发送批准请求|send an approval request/);
+  assert.deepEqual(posted, []);
+  assert.equal(secureStore.has(Signer.KEY), false, "a signer is never made here: only approval puts the device on the lock");
+  core.close();
+});
+
 test("Bitwarden folder filter, core-API 404 endpoint diagnostics, and concurrent lock during sync", async () => {
   const email = "alice@example.com";
   const masterPassword = "super-secret-master-password";

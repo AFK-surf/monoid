@@ -888,9 +888,9 @@ pub fn wire_whole_core_runtime_hooks(
     body : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let id = if params.length() > 0 { params[0] } else { "" }
-    let read_only = match base_codec::json_get(body, "_viewerReadOnly") { Some(base_codec::Json::Bool(true)) => true, _ => false }
-    let viewer_email = match base_codec::json_get(body, "_viewerEmail") { Some(base_codec::Json::Str(s)) => s, _ => "" }
-    let viewer_name = match base_codec::json_get(body, "_viewerName") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+    let read_only = station_common::json_bool_field(body, "_viewerReadOnly").unwrap_or(false)
+    let viewer_email = station_common::json_str_field(body, "_viewerEmail").unwrap_or("")
+    let viewer_name = station_common::json_str_field(body, "_viewerName").unwrap_or("")
     let who = Some(station_devices::LoginPerson::{ email: viewer_email, name: viewer_name })
     if op == "logins.machine.list" {
       let items = logins.manager.list()
@@ -913,7 +913,7 @@ pub fn wire_whole_core_runtime_hooks(
       }
     }
     if op == "logins.machine.answer" {
-      let text = match base_codec::json_get(body, "text") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let text = station_common::json_str_field(body, "text").unwrap_or("")
       match logins.manager.answer(id, text, who) {
         Ok(view) => {
           let _ = logins.flush_writes(id)
@@ -1042,7 +1042,7 @@ pub fn wire_whole_core_runtime_hooks(
     let ops_lang = station_whole::api_lang_to_ops(lang)
     if op == "accounts.profiles.login" && params.length() >= 1 {
       let id = params[0]
-      let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "claude" }
+      let rt = station_common::json_str_field(body, "runtime").unwrap_or("claude")
       let raw_home = match base_codec::json_get(body, "home") {
         Some(base_codec::Json::Str(h)) if h.trim().length() > 0 => h.trim()
         _ => "homes/" + id
@@ -1125,7 +1125,7 @@ pub fn wire_whole_core_runtime_hooks(
       }
     }
     if op == "accounts.profiles.createMachine" {
-      let rt = match base_codec::json_get(body, "runtime") { Some(base_codec::Json::Str(s)) => s, _ => "" }
+      let rt = station_common::json_str_field(body, "runtime").unwrap_or("")
       let home = match station_sys::env_get("HOME") {
         Some(h) if h.length() > 0 => h
         _ => match station_sys::env_get("USERPROFILE") { Some(h) => h, None => "" }

@@ -1703,7 +1703,7 @@ test("an Antigravity CLI limit that names no model passes over its model's group
   assert.equal(pool.runOn("s-argon").id, "ag1");
 });
 
-test("an Antigravity CLI account's nearly full Claude / GPT five hours does not move its Gemini sessions off it; a window due to refill counts as refilled", () => {
+test("an Antigravity CLI account's used-up Claude / GPT five hours does not move its Gemini sessions off it, and a nearly full one moves none; a window due to refill counts as refilled", () => {
   const models = ["gemini-4-carbon-medium", "claude-opus-5-5-medium"];
   const { pool, t, session } = agyPool(models);
   const hour = 60 * 60 * 1000;
@@ -1717,12 +1717,18 @@ test("an Antigravity CLI account's nearly full Claude / GPT five hours does not 
       { label: "每周 · Claude / GPT", usedPercent: 40, resetsAt: 100 * hour, minutes: 10080, scope: "3p" },
     ],
   });
-  pool.setHealth((id) => ({ check: { state: "ok", models }, quota: id === "ag1" ? quota(20, 95) : quota(20, 10) }));
+  let p5h = 95;
+  pool.setHealth((id) => ({ check: { state: "ok", models }, quota: id === "ag1" ? quota(20, p5h) : quota(20, 10) }));
   t.compacted = true;
   session("s-gemini", "gemini-4-carbon-medium");
   session("s-claude", "claude-opus-5-5-medium");
   assert.equal(pool.runOn("s-gemini").id, "ag1");
-  // Its Claude session, where that five hours does weigh, moves as before (it loses little: just compacted).
+  // Its Claude session, where that five hours does weigh, stays too: a nearly full window alone moves nothing, even
+  // when leaving loses little (just compacted).
+  assert.equal(pool.runOn("s-claude").id, "ag1");
+  // That five hours used up: the Claude session moves, the Gemini one stays.
+  p5h = 100;
+  assert.equal(pool.runOn("s-gemini").id, "ag1");
   assert.equal(pool.runOn("s-claude").id, "ag2");
 
   // Read before its five hours refilled: due by now, it is not crowded and weighs as a whole window again.

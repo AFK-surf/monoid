@@ -133,6 +133,7 @@ pub fn choice_row_node(
         // its end: what it has of its own, then its check while it is the one chosen; none of the row's room while it has
         // neither (the old one's end, drawing nothing)
         let ended = fn() { trail is Some(_) || chosen() }
+        let in_panel_card = card && parent.lent(panel_in_lent) is Some(_)
         let end = fn(e : @view.View) {
           match trail {
             Some(f) => f(e)
@@ -140,7 +141,9 @@ pub fn choice_row_node(
           }
           e.show(chosen, at_once=true, fn(k) {
             k.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
-            icon_node(k, "check", chevron, By(fn() { t().p.accent })) |> ignore
+            // Dialog/sheet cards (`group_node`) + Hover drop `p.accent` (#cc5a34 on #dadadb) to 2.95:1 (< 3:1);
+            // use `p.accent_text` on cards inside panels/dialogs (matches `dialog_lead_contrast_wbtest.mbt`).
+            icon_node(k, "check", chevron, By(fn() { if in_panel_card { t().p.accent_text } else { t().p.accent } })) |> ignore
           })
         }
         match body {

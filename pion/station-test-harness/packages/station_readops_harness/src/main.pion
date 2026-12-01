@@ -127,11 +127,46 @@ fn run_smoke_parse_codex_num(world : World) -> Unit {
   io_println(world, "{\"ok\":true,\"smoke\":\"parse-codex-num\",\"id\":\"0.00001\"}")
 }
 
+fn run_smoke_sql_db(world : World, db_path : String) -> Unit {
+  match run_sql_db_selftest(db_path) {
+    Ok(_) => ()
+    Err(msg) => panic("sql_db selftest failed: " + msg)
+  }
+  match run_js_json_selftest() {
+    Ok(_) => ()
+    Err(msg) => panic("js_json selftest failed: " + msg)
+  }
+  match run_builders_core_selftest() {
+    Ok(_) => ()
+    Err(msg) => panic("builders_core selftest failed: " + msg)
+  }
+  match run_builders_stateful_gc_selftest() {
+    Ok(_) => ()
+    Err(msg) => panic("builders_stateful gc selftest failed: " + msg)
+  }
+  match run_builders_legacy_conv_selftest() {
+    Ok(_) => ()
+    Err(msg) => panic("builders_legacy conversation backfill selftest failed: " + msg)
+  }
+  match run_builders_recent_selftest() {
+    Ok(_) => ()
+    Err(msg) => panic("builders_recent selftest failed: " + msg)
+  }
+  match run_builders_vault_selftest(db_path) {
+    Ok(_) => ()
+    Err(msg) => panic("builders_vault selftest failed: " + msg)
+  }
+  io_println(
+    world,
+    "{\"ok\":true,\"suite\":\"sql_db+js_json+builders_core+builders_stateful+builders_legacy+builders_recent+builders_vault\"}",
+  )
+}
+
 fn main(world : World) -> Unit {
   let argv = host_shim::args()
   if argv.length() < 2 {
     let _ = host_shim::write_stderr_line(
-      "usage: station-readops-harness [--smoke-readops <dir> | --smoke-sessions-actors-store <db> | --smoke-parse-codex-num]",
+      "usage: station-readops-harness [--smoke-readops <dir> | --smoke-sql-db <db> | --smoke-sessions-actors-store <db> | --smoke-parse-codex-num]",
     )
     host_shim::exit_process(2)
   }
@@ -141,6 +176,9 @@ fn main(world : World) -> Unit {
       host_shim::exit_process(2)
     }
     run_smoke_readops(world, argv[2])
+  } else if cmd == "--smoke-sql-db" {
+    let db_path = if argv.length() >= 3 { argv[2] } else { "/tmp/stillfail-pion-smoke-sql-db.db" }
+    run_smoke_sql_db(world, db_path)
   } else if cmd == "--smoke-sessions-actors-store" {
     if argv.length() < 3 || argv[2] == "" {
       host_shim::exit_process(2)

@@ -898,14 +898,15 @@ jobs:
           "$BIN_PION" --version
           node pion/station/scripts/smoke-stdio.mjs "$BIN_PION"
           "$BIN_PION" --smoke-sqlite "$RUNNER_TEMP/smoke.db"
-          "$BIN_PION" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           "$BIN_PION" --smoke-shell "$RUNNER_TEMP/shell-dir"
           "$BIN_PION" --smoke-rc-soak 50000
           mkdir -p "$RUNNER_TEMP/mux-smoke"
           "$BIN_PION" --smoke-mux-churn 10000 "$RUNNER_TEMP/mux-smoke"
 
-          BIN_HARNESS="$RUNNER_TEMP/stillfail-station-readops-harness"
+          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
           ZIG_LOCAL_CACHE_DIR="$RUNNER_TEMP/zig-local" bash pion/station-test-harness/build.sh --readops linux-x64 "$BIN_HARNESS"
+          chmod +x "$BIN_HARNESS"
+          "$BIN_HARNESS" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           mkdir -p "$RUNNER_TEMP/smoke-readops"
           "$BIN_HARNESS" --smoke-readops "$RUNNER_TEMP/smoke-readops"
           "$BIN_HARNESS" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
@@ -918,7 +919,7 @@ jobs:
             cp "$MB_SRC" "$BIN_MB"
             chmod +x "$BIN_MB"
             ls -lh "$BIN_MB"
-            (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 > SHA256SUMS)
+            (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
             cat "$STAGE/SHA256SUMS"
           fi
 
@@ -930,12 +931,12 @@ jobs:
           path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
-      - name: Upload Pion-only Linux binary (reader deferred to build-linux-reader)
+      - name: Upload Pion-only Linux binaries (reader deferred to build-linux-reader)
         if: steps.reader.outputs.has_reader != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: pion-station-linux-pion
-          path: ${{ runner.temp }}/pion-station-bins/stillfail-pion-linux-x64
+          path: ${{ runner.temp }}/pion-station-bins
           retention-days: 1
 
       - id: zig-save-budget
@@ -981,14 +982,15 @@ jobs:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
 
-      - name: Download Pion binary from build-linux
+      - name: Download Pion binaries from build-linux
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           bash scripts/download-artifact.sh "$GITHUB_RUN_ID" pion-station-linux-pion "$RUNNER_TEMP/pion-station-bins"
           test -f "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64"
-          chmod +x "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64"
+          test -f "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
+          chmod +x "$RUNNER_TEMP/pion-station-bins/stillfail-pion-linux-x64" "$RUNNER_TEMP/pion-station-bins/stillfail-station-readops-harness-linux-x64"
 
       - name: Acquire MoonBit reader:linux-x64 (reuse same-SHA pipeline natives or build locally)
         id: reader
@@ -1178,8 +1180,10 @@ jobs:
           set -euo pipefail
           STAGE="$RUNNER_TEMP/pion-station-bins"
           BIN_PION="$STAGE/stillfail-pion-linux-x64"
+          BIN_HARNESS="$STAGE/stillfail-station-readops-harness-linux-x64"
           BIN_MB="$STAGE/stillfail-reader-linux-x64"
           test -x "$BIN_PION"
+          test -x "$BIN_HARNESS"
           if [ "${{ steps.reader.outputs.missing }}" = "true" ]; then
             MB_SRC="$(PATH="$RUNNER_TEMP/zig-bin:$PATH" STATION_READER_OPT=-O0 MBC_UNIT_KB=8192 MBC_INIT_SPLIT=0 node scripts/native.ts run reader -- sh -c 'printf "%s" "$STILLFAIL_MB_READER"')"
           else
@@ -1187,9 +1191,9 @@ jobs:
           fi
           test -x "$MB_SRC"
           cp "$MB_SRC" "$BIN_MB"
-          chmod +x "$BIN_MB" "$BIN_PION"
+          chmod +x "$BIN_MB" "$BIN_PION" "$BIN_HARNESS"
           ls -lh "$BIN_MB"
-          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 > SHA256SUMS)
+          (cd "$STAGE" && sha256sum stillfail-pion-linux-x64 stillfail-reader-linux-x64 stillfail-station-readops-harness-linux-x64 > SHA256SUMS)
           cat "$STAGE/SHA256SUMS"
 
       - name: Upload Linux binaries artifact
@@ -1384,7 +1388,8 @@ jobs:
             station/test/mb-session-backfill.test.ts \
             station/test/mb-recent-chat.test.ts
 
-          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" node --test \
+          STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" \
+            STILLFAIL_PION_READOPS_HARNESS="$RUNNER_TEMP/bins/stillfail-station-readops-harness-linux-x64" node --test \
             station/test/builders-requested-pion-switch.test.ts \
             station/test/builders-vault-pion-switch.test.ts \
             station/test/builders-legacy-pion-switch.test.ts \
@@ -1651,6 +1656,9 @@ jobs:
             run_tap_suite "Dual-engine switch suite: station/test/builders-replica-pion-switch.test.ts" \
               env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
               node --test --test-reporter=tap station/test/builders-replica-pion-switch.test.ts
+            run_tap_suite "Dual-engine security suite: station/test/replica-path-escape-security.test.ts" \
+              env STILLFAIL_MB_READER="$BIN_MB" STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_DUAL_READER=1 \
+              node --test --test-reporter=tap station/test/replica-path-escape-security.test.ts
           ) > "$LOG_DIR/lane-2.log" 2>&1 &
           pid2=$!
 

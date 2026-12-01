@@ -147,6 +147,35 @@ test("a shared subscription whose host is away comes from a copy, unusable, firs
   assert.equal(late.wait.reading, true, "office is up and not read yet");
 });
 
+test("a copy whose up host no longer has its share is listed nowhere; one on an away station names that station", () => {
+  const C = "c".repeat(64);
+  const share = { id: "sh-1", host: A, allow: null };
+  const copy = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "user", reachable: true } });
+  const hosted = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "host" } });
+  // Its host up and still sharing it: one row, usable from the host's own copy.
+  const view = workspaceProfiles([station(A, "tokyo", true, [hosted]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(view.items.map((i: any) => [i.usable, i.members.length]), [[true, 2]]);
+  // Deleted on its up host: the copies' row is gone.
+  const gone = workspaceProfiles([station(A, "tokyo", true, [profile("other", { access: { kind: "env" } })]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(gone.items.map((i: any) => i.key), [`w/${A}/other`]);
+  // No longer shared but still signed in on its host: the host's login alone, the dead copy no member nor place of it.
+  const kept = workspaceProfiles([station(A, "tokyo", true, [profile("own", { name: "Pro", email: "pro@example.com" })]), station(B, "mini", true, []), station(C, "prover", false, [copy])]);
+  assert.equal(kept.items.length, 1);
+  assert.deepEqual(kept.items[0].members.map((m: any) => m.stationName), ["tokyo"]);
+  assert.deepEqual(kept.items[0].places.map((p: any) => p.stationName), ["tokyo"]);
+  assert.equal(kept.items[0].where, "tokyo 可用");
+  // Its host up but not read yet: the copy stays, unusable, naming the station away rather than the host.
+  const unread = workspaceProfiles([station(A, "tokyo", true, null), station(C, "prover", false, [copy])]);
+  assert.deepEqual(unread.items[0].state, { text: "prover 离线", tone: "red" });
+  // A copy on an up station that cannot reach the host beside one away: the host is what is missing.
+  const unreachable = profile("sh-1", { name: "Pro", email: "pro@example.com", share: { ...share, role: "user", reachable: false } });
+  const both = workspaceProfiles([station(A, "tokyo", true, null), station(B, "mini", true, [unreachable]), station(C, "prover", false, [copy])]);
+  assert.deepEqual(both.items[0].state, { text: "tokyo 离线", tone: "red" });
+  // Its host away: the host is named, as before.
+  const hostAway = workspaceProfiles([station(A, "tokyo", false, null), station(C, "prover", false, [copy])]);
+  assert.deepEqual(hostAway.items[0].state, { text: "tokyo 离线", tone: "red" });
+});
+
 test("what needs a look says so in its row, is counted and comes first in its kind: its allowance not read as much as a sign-in wanted", () => {
   const shown = (id: string, extra: Record<string, unknown>) => shownProfile(profile(id, { email: `${id}@x.test`, runtime: "claude", ...extra }));
   const view = workspaceProfiles([
