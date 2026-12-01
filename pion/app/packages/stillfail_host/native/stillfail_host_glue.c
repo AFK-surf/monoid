@@ -36,7 +36,17 @@
 extern void pion_enter_mt(void);
 
 /* Exported by `pion/app/packages/stillfail/native/pion_stillfail_stub.c`. */
+typedef int64_t (*pion_stillfail_tell_fn)(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m);
 extern void pion_stillfail_set_core_linked(int64_t linked);
+extern void pion_stillfail_set_tell_fn(pion_stillfail_tell_fn fn);
 
 /* Exported by `invar/packages/host` (`native/post_api.h`). */
 extern void mb_post(
@@ -58,10 +68,27 @@ extern int mb_stream_route_take(
     size_t len);
 extern void mb_stream_route_acks(int (*ack)(double route, double ts));
 #endif
+#if defined(_WIN32)
+extern void mb_stream_route_acks_wait(int (*ack)(double route, double ts, uint32_t wait_us));
+extern void stillfail_host_station_win_init(void);
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+extern void stillfail_host_station_linux_init(void);
+#endif
 
 #if defined(__APPLE__)
 extern const char *stillfail_host_apple_data_dir(void);
 extern void stillfail_host_apple_init_env(void);
+extern void stillfail_host_apple_attach(void);
+extern int64_t stillfail_host_apple_tell(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m);
 #if TARGET_OS_IPHONE
 extern void stillfail_host_apple_web_auth(
     const char *url,
@@ -206,9 +233,9 @@ static const char *stillfail_host_data_dir(void) {
 
 #if defined(__GNUC__) || defined(__clang__)
 /* Run before `main()` (single-threaded, before any `pion_pkg_*_init_consts()` or `host::install()`):
- * 1. Populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
- * 2. Enable process-env lookup in `core` package init so `stillfail`'s top-level `MBUI_READONLY`,
- *    `MBUI_CALL_LOG`, and `MBUI_CORE_DUMP` flags reflect the real process environment. */
+ * populate default `MBUI_LOCALE` / `MBUI_DEVICE_NAME` / `MBUI_DEVICE_MODEL` with zero `setenv` race.
+ * Startup `MBUI_READONLY` / `MBUI_CALL_LOG` / `MBUI_CORE_DUMP` reads are handled natively by
+ * `invar/packages/hostapi` (`startup_default_host()` -> `mbt_compat::mbt_get_env`). */
 __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #if defined(__APPLE__)
     stillfail_host_apple_init_env();
@@ -217,7 +244,6 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #elif !defined(__ANDROID__)
     host_posix_init_env();
 #endif
-    pion_mbc_enable_process_env();
 }
 #endif
 
@@ -230,7 +256,6 @@ void pion_stillfail_host_attach(void) {
 #if defined(_WIN32)
     host_win_init_env();
 #endif
-    pion_mbc_enable_process_env();
 #endif
 
 #if defined(__APPLE__) && TARGET_OS_IPHONE
@@ -258,8 +283,20 @@ void pion_stillfail_host_attach(void) {
 
     pion_stillfail_set_core_linked(1);
 
+#if defined(__APPLE__)
+    pion_stillfail_set_tell_fn(stillfail_host_apple_tell);
+    stillfail_host_apple_attach();
+#elif defined(__linux__) && !defined(__ANDROID__)
+    stillfail_host_station_linux_init();
+#elif defined(_WIN32)
+    stillfail_host_station_win_init();
+#endif
+
 #if defined(__APPLE__) || defined(_WIN32) || defined(__ANDROID__)
     mb_core_route_media(mb_stream_route_take);
     mb_stream_route_acks(mb_core_screen_ack);
+#endif
+#if defined(_WIN32)
+    mb_stream_route_acks_wait(mb_core_screen_ack_wait);
 #endif
 }

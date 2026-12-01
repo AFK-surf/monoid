@@ -547,20 +547,21 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
     assert.deepEqual(Object.keys(r).filter((k) => !["error", "code", "lock", "entries", "person", "left"].includes(k)), [], `${what}: no other field (${Object.keys(r)})`);
     assert.equal(r.out, undefined, `${what}: nothing of a removal`);
     assert.equal(JSON.stringify(r).includes("dan@x"), false, `${what}: no name only a body says`);
-    assert.deepEqual(Object.keys(r.left ?? {}).sort(), ["approvers", "apps"], `${what}: only whom to ask and whether its person has an app`);
+    assert.deepEqual(Object.keys(r.left ?? {}).sort(), ["approvers", "apps", "first", "v"], `${what}: only whom to ask, whether its person has an app, and protocol version`);
   };
   const erin = await device(new Log("erin"));
   const erinLine = await refusedForLock(await enter(erin, "member"), "a device of someone the list does not name");
-  assert.deepEqual(new Set(erinLine.left?.approvers), new Set([alice.app.base.hex, bob.app.base.hex]), `the owners' and admins' apps: ${JSON.stringify(erinLine.left)}`);
+  assert.deepEqual(erinLine.left?.approvers, [alice.app.base.hex, bob.app.base.hex], `the owners' and admins' apps: ${JSON.stringify(erinLine.left)}`);
   assert.equal(erinLine.left?.apps, false);
+  assert.equal(erinLine.left?.v, 2);
   holdsNothingElse(erinLine, "erin");
   const carolsNew = await device(carol, dev());
   const newLine = await refusedForLock(await enter(carolsNew, "member"), "a new device of a member the list names");
-  assert.deepEqual(newLine.left, { approvers: [carol.app.base.hex], apps: true }, "carol's own app alone");
+  assert.deepEqual(newLine.left, { approvers: [carol.app.base.hex], apps: true, first: false, v: 2 }, "carol's own app alone");
   holdsNothingElse(newLine, "carol's new device");
   const dans = await device(new Log("dan"));
   const danLine = await refusedForLock(await enter(dans, "member"), "a member with no app device");
-  assert.deepEqual(danLine.left, { approvers: [], apps: false }, "nobody to ask, no app of his");
+  assert.deepEqual(danLine.left, { approvers: [], apps: false, first: false, v: 2 }, "nobody to ask, no app of his");
   holdsNothingElse(danLine, "dan");
 
   // ── a statement's body no kept log commits to: refused, never kept, nobody let in by it ──

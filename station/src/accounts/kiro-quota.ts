@@ -252,13 +252,13 @@ export function parseKiroQuota(body: Json, lang: Lang = stationLang()): ProfileQ
 
   const windows: QuotaWindow[] = [];
   if (baseLimit !== null && baseLimit > 0) {
-    windows.push({ label: "每月", usedPercent: percent((baseUsed / baseLimit) * 100), resetsAt, minutes: MONTH_MINUTES });
+    windows.push({ label: "每月", kind: "monthly", usedPercent: percent((baseUsed / baseLimit) * 100), resetsAt, minutes: MONTH_MINUTES });
   }
   if (trialLimit > 0) {
-    windows.push({ label: "试用", usedPercent: percent((trialUsed / trialLimit) * 100), resetsAt: trialResetsAt });
+    windows.push({ label: "试用", kind: "trial", usedPercent: percent((trialUsed / trialLimit) * 100), resetsAt: trialResetsAt });
   }
   if (windows.length === 0 && bonusLimit > 0) {
-    windows.push({ label: "赠送", usedPercent: percent((bonusUsed / bonusLimit) * 100), resetsAt: bonusResetsAt ?? resetsAt });
+    windows.push({ label: "赠送", kind: "bonus", usedPercent: percent((bonusUsed / bonusLimit) * 100), resetsAt: bonusResetsAt ?? resetsAt });
   }
   if (windows.length === 0) return unavailable();
 

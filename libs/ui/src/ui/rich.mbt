@@ -686,7 +686,7 @@ fn rich_spaced_run(r : Rich, run : Run, style : Int) -> Bool {
 
 ///|
 /// Core Text trims a full stop at the end of a shaped string. Give it the first
-/// letter of the next run as context when the paragraph continues in Latin.
+/// character of the next prose run as context when it continues the same line.
 fn rich_stop_context(r : Rich, k : Int) -> String {
   let text = r.runs[k].text
   if text.has_suffix("。") {
@@ -696,8 +696,9 @@ fn rich_stop_context(r : Rich, k : Int) -> String {
         break
       }
       if !next.text.is_empty() {
-        if spaced_narrow(next.text.unsafe_get(0).to_int()) && rich_spaced_run(r, next, r.run_style(next)) {
-          return text + next.text.unsafe_substring(start=0, end=1)
+        if rich_spaced_run(r, next, r.run_style(next)) {
+          let end = stop_context_units(next.text, 0)
+          if end > 0 { return text + next.text.unsafe_substring(start=0, end~) }
         }
         break
       }
@@ -889,7 +890,7 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     run_extra.push(rx_val)
     run_c0.push(starts.length())
     let count = s.starts.length()
-    // Leave the context letter to its own run (including its font, key and link).
+    // Leave the context character to its own run (including its font, key and link).
     let n = if count > 0 && s.starts[count - 1] == run.text.length() { count - 1 } else { count }
     let (room, after) = r.run_room(run, size)
     let bare_code = !spaced && rich_bare_code(r, run)
@@ -915,11 +916,17 @@ fn rich_prep(r : Rich, one? : Bool = true, batch? : Bool = true) -> RichPrep {
     // (what a line's edge leaves out of its clusters, where no ground is round them)
     if room == 0.0 && after == 0.0 {
       for i, v in s.trail {
+        if i >= n {
+          break
+        }
         if v != 0.0 {
           sparse_put(trail, d + i, v)
         }
       }
       for i, v in s.lead {
+        if i >= n {
+          break
+        }
         if v != 0.0 {
           sparse_put(lead, d + i, v)
         }

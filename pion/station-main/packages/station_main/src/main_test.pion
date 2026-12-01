@@ -2091,6 +2091,9 @@ fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     pread_ro_hook: None,
     close_ro_hook: None,
     unlink_under_hook: None,
+    clone_file_hook: None,
+    clone_verified_hook: None,
+    find_donors_hook: None,
   }
 }
 

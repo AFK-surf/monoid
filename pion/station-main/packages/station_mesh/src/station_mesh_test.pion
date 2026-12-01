@@ -581,6 +581,16 @@ test "RelayRanker falls back to sequential check on rank timeout and preserves p
 
 // ── #9067: moved-lock waiting refusal & re-verification before verified/seenDevices ──
 
+test "a first admission gives candidates only to a requester with checked admission" {
+  let extras = [("left", base_codec::json_obj([("first", base_codec::json_bool(true)), ("approvers", base_codec::json_arr([base_codec::json_str("owner")]))]))]
+  let old = refusal_of_lock(RefusalKind::LockRefusal("refused"), extra_fields=extras)
+  assert(old.reason == "lock_station")
+  assert(json_str_field_is(old.line, "why", "update"))
+  assert(base_codec::json_get(old.line, "left") is None)
+  let current = refusal_of_lock(RefusalKind::LockRefusal("refused"), extra_fields=extras, checked_first_admission=true)
+  assert(base_codec::json_get(current.line, "left") is Some(_))
+}
+
 test "refusal_of_lock maps NOT_GIVEN waiting to lock_station without leaking lock metadata" {
   let r = refusal_of_lock(
     RefusalKind::LockRefusal(NOT_GIVEN_WAITING),

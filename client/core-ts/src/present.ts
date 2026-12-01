@@ -144,13 +144,13 @@ export function leftLevel(used: number): [number, string] {
 
 function windows(list: Record<string, unknown>[], c: Clock): Record<string, unknown>[] {
   byMinute();
-  const marks = format.windowMarks(list.map((w) => str(w.label) ?? ""));
+  // (named and marked by what the station says each is and whose, else by its label: format.ts windowNameFor)
+  const marks = format.windowMarksFor(list);
   const out = list.map((w, i) => {
-    const label = str(w.label) ?? "";
     const used = typeof w.usedPercent === "number" ? w.usedPercent : 0;
     const [mark, order] = marks[i]!;
     const [left, level] = leftLevel(used);
-    return { ...w, label: format.windowName(label), mark, order, left, level, ...refillsOf(w.resetsAt, left, c.now) };
+    return { ...w, label: format.windowNameFor(w), mark, order, left, level, ...refillsOf(w.resetsAt, left, c.now) };
   });
   // A stable sort, as Rust's sort_by_key.
   return out.sort((a, b) => (u64(a.order) ?? 1) - (u64(b.order) ?? 1));

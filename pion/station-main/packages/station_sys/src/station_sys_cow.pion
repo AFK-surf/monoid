@@ -1,0 +1,26 @@
+// Thin Pion `station_sys` FFI wrappers for Direction 3A & 3B (matching `dedup_run_json`).
+
+extern "C" fn sts_clone_verified(donor_root : Ptr, donor_rel : Ptr, expected_size : Int64, expected_hash : Ptr, blobs_dir : Ptr, tmp_name : Ptr) -> Int
+extern "C" fn sts_worktree_warm_json(req_json : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sts_worktree_warm_apply_json(req_json : Ptr, out_len : Ptr) -> Ptr
+extern "C" fn sts_find_room_donors_json(req_json : Ptr, out_len : Ptr) -> Ptr
+
+fn run_owned_json_call(f : (Ptr, Ptr) -> Ptr, req_json : String) -> Option[String] {
+  let out_len = ptr_alloc(8.to_int64())
+  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
+  let p = f(req_json.as_cstr(), out_len)
+  let _ = req_json.length()
+  let n = ptr_read_i64(out_len, 0.to_int64())
+  sts_free(out_len)
+  take_owned_string(p, n)
+}
+
+pub fn clone_verified(donor_root : String, donor_rel : String, expected_size : Int64, expected_hash : String, blobs_dir : String, tmp_name : String) -> Result[Int, Int] {
+  let rc = sts_clone_verified(donor_root.as_cstr(), donor_rel.as_cstr(), expected_size, expected_hash.as_cstr(), blobs_dir.as_cstr(), tmp_name.as_cstr())
+  let _ = donor_root.length(); let _ = donor_rel.length(); let _ = expected_hash.length(); let _ = blobs_dir.length(); let _ = tmp_name.length()
+  if rc >= 0 { Ok(rc) } else { Err(rc) }
+}
+
+pub fn worktree_warm_json(req_json : String) -> Option[String] { run_owned_json_call(sts_worktree_warm_json, req_json) }
+pub fn worktree_warm_apply_json(req_json : String) -> Option[String] { run_owned_json_call(sts_worktree_warm_apply_json, req_json) }
+pub fn find_room_donors_json(req_json : String) -> Option[String] { run_owned_json_call(sts_find_room_donors_json, req_json) }

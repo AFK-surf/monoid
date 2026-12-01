@@ -1,0 +1,193 @@
+// Direction 3A for `roles:rig` (`station_main`): same-room `sync.have` CoW blob reuse
+// and CoW-preserving file copy (`cow_or_stream_copy_file`).
+
+import "base_codec"
+import "nodepath"
+import "station_common"
+import "station_jobs"
+
+let RIG_MAX_REUSE_BATCH : Int = 2000
+let RIG_MAX_REUSE_FILES_PER_SYNC : Int = 50000
+let RIG_MAX_REUSE_VERIFY_BYTES_PER_SYNC : Int64 = 536870912L
+let RIG_MAX_REUSE_WALL_MS_PER_SYNC : Int64 = 5000L
+
+fn cow_or_stream_copy_file(
+  fs : station_jobs::FsPort, hooks : RigDispatchHooks, src_root : String, src_rel : String,
+  dst_root : String, dst_rel : String, expected_size : Int64, mode : Int,
+) -> Result[Unit, String] {
+  match hooks.clone_file_hook {
+    Some(clone_fn) => {
+      let src_abs = station_jobs::safe_transfer_path(fs, src_root, src_rel, false)?
+      let dst_abs = station_jobs::safe_transfer_path(fs, dst_root, dst_rel, true)?
+      match clone_fn(src_abs, dst_abs, false) {
+        Ok(_) => {
+          if fs.sep != "\\" && mode > 0 { let _ = (fs.chmod)(dst_abs, mode) }
+          return Ok(())
+        }
+        Err(_) => ()
+      }
+    }
+    None => ()
+  }
+  stream_copy_file(fs, hooks, src_root, src_rel, dst_root, dst_rel, expected_size, mode)
+}
+
+fn rig_reuse_slice(s : String, end : Int) -> String {
+  let cap = if s.length() < end { s.length() } else { end }
+  let out = StringBuilder::new()
+  for i in 0..<cap { out.write_byte((s.code_unit_at(i) & 0xFF).to_byte()) }
+  out.to_string()
+}
+
+fn rig_room_has_other_mirror(fs : station_jobs::FsPort, room_dir : String, mname : String) -> Bool {
+  let self_mf = mname + ".json"
+  let mlist = (fs.read_dir)(nodepath::join(fs.sep, [room_dir, "mirrors"])).unwrap_or([])
+  for mi in 0..<mlist.length() {
+    if mlist[mi].ends_with(".json") && mlist[mi] != self_mf { return true }
+  }
+  false
+}
+
+fn rig_handle_sync_have(
+  remote : station_jobs::RemoteManager, hooks : RigDispatchHooks, room_dir : String, mname : String,
+  sync_dir : String, blobs_dir : String, state_path : String, active_sid : String, active_key : String,
+  rec : station_jobs::RemoteTaskRecord, now_ms : Int64, request : base_codec::Json,
+  renew_sync_lease : () -> Result[Unit, String],
+) -> Result[base_codec::Json, String] {
+  let req_items = match base_codec::json_get(request, "blobs") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return Err("blobs array is required")
+  }
+  if req_items.length() > RIG_MAX_REUSE_BATCH { return Err("too many blobs in sync.have") }
+  let seen_req : Map[String, Bool] = Map::new()
+  let wanted : Array[(String, Int64)] = []
+  let wanted_json : Array[base_codec::Json] = []
+  for i in 0..<req_items.length() {
+    match req_items[i] {
+      base_codec::Json::Arr(pair) => {
+        if pair.length() < 2 { return Err("bad sync.have entry") }
+        let hash = match pair[0] { base_codec::Json::Str(s) => s; _ => "" }
+        let sz_opt : Option[Int64] = match pair[1] {
+          base_codec::Json::Num(n, _) => if n >= 0.0 && n.floor() == n && n <= station_jobs::REMOTE_MAX_FILE.to_double() { Some(n.to_int64()) } else { None }
+          _ => None
+        }
+        if !station_common::is_lower_hex_len(hash, 40) { return Err("bad sync.have entry") }
+        let sz = match sz_opt { Some(v) => v; None => return Err("bad sync.have entry") }
+        if !seen_req.contains(hash) {
+          seen_req.set(hash, true)
+          wanted.push((hash, sz))
+          wanted_json.push(base_codec::json_arr([base_codec::json_str(hash), base_codec::json_int64(sz)]))
+        }
+      }
+      _ => return Err("bad sync.have entry")
+    }
+  }
+  let _ = (remote.fs.mkdir_p)(blobs_dir)
+  let budget_path = nodepath::join(remote.fs.sep, [sync_dir, "reuse_budget.json"])
+  let mut used_files = 0
+  let mut used_bytes = 0L
+  let mut started_at = now_ms
+  match (remote.fs.read_file)(budget_path) {
+    Some(raw) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(bj) => if json_str_field(bj, "id") == active_sid {
+        used_files = json_int_field(bj, "files", fallback=0)
+        used_bytes = match base_codec::json_get(bj, "bytes") { Some(base_codec::Json::Num(n, _)) => if n > 0.0 { n.to_int64() } else { 0L }; _ => 0L }
+        started_at = match base_codec::json_get(bj, "startedAt") { Some(base_codec::Json::Num(n, _)) => if n > 0.0 { n.to_int64() } else { now_ms }; _ => now_ms }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let rem_wall = RIG_MAX_REUSE_WALL_MS_PER_SYNC - ((remote.fs.now_ms)() - started_at)
+  if used_files >= RIG_MAX_REUSE_FILES_PER_SYNC || used_bytes >= RIG_MAX_REUSE_VERIFY_BYTES_PER_SYNC || rem_wall <= 0L {
+    let _ = renew_sync_lease()?
+    return Ok(base_codec::json_obj([("have", base_codec::json_arr([])), ("cow", base_codec::json_int(0)), ("copy", base_codec::json_int(0)), ("budgetExhausted", base_codec::json_bool(true))]))
+  }
+  let donors_json : base_codec::Json = match hooks.find_donors_hook {
+    Some(find_fn) => {
+      let req_s = base_codec::json_stringify(base_codec::json_obj([("room", base_codec::json_str(room_dir)), ("selfMirror", base_codec::json_str(mname)), ("wanted", base_codec::json_arr(wanted_json)), ("maxWallMs", base_codec::json_int64(rem_wall))]))
+      match find_fn(req_s) {
+        Some(raw) => match base_codec::json_parse(raw) { base_codec::JsonParseResult::Ok(j) => j; _ => base_codec::json_obj([]) }
+        None => base_codec::json_obj([])
+      }
+    }
+    None => base_codec::json_obj([])
+  }
+  let work_dir = nodepath::join(remote.fs.sep, [room_dir, "work"])
+  let donor_roots : Map[String, Option[String]] = Map::new()
+  let have : Array[base_codec::Json] = []
+  let mut cow_hits = 0
+  let mut copy_hits = 0
+  let mut exhausted = false
+  let sid_short = rig_reuse_slice(active_sid, 8)
+  for wi in 0..<wanted.length() {
+    let (hash, sz) = wanted[wi]
+    if used_files >= RIG_MAX_REUSE_FILES_PER_SYNC || ((remote.fs.now_ms)() - started_at) >= RIG_MAX_REUSE_WALL_MS_PER_SYNC { exhausted = true; break }
+    used_files = used_files + 1
+    let final_blob = nodepath::join(remote.fs.sep, [blobs_dir, hash])
+    if (remote.fs.lstat)(final_blob) is Some(_) { have.push(base_codec::json_str(hash)); continue }
+    let cands = match base_codec::json_get(donors_json, hash) { Some(base_codec::Json::Arr(a)) => a; _ => [] }
+    if cands.length() == 0 { continue }
+    for ci in 0..<cands.length() {
+      let pair = match cands[ci] { base_codec::Json::Arr(a) => a; _ => [] }
+      if pair.length() < 3 { continue }
+      let donor_name = match pair[0] { base_codec::Json::Str(s) => s; _ => "" }
+      let donor_rel = match pair[1] { base_codec::Json::Str(s) => s; _ => "" }
+      let donor_sz = match pair[2] { base_codec::Json::Num(n, _) => n.to_int64(); _ => -1L }
+      if donor_name.length() == 0 || donor_sz != sz { continue }
+      if used_bytes + sz > RIG_MAX_REUSE_VERIFY_BYTES_PER_SYNC || ((remote.fs.now_ms)() - started_at) >= RIG_MAX_REUSE_WALL_MS_PER_SYNC { exhausted = true; break }
+      let donor_root_opt = match donor_roots.get(donor_name) {
+        Some(cached) => cached
+        None => {
+          let r = match station_jobs::safe_transfer_path(remote.fs, work_dir, donor_name, false) {
+            Ok(p) => if (remote.fs.lstat)(p) is Some(_) { Some(p) } else { None }
+            Err(_) => None
+          }
+          donor_roots.set(donor_name, r); r
+        }
+      }
+      let donor_root = match donor_root_opt { Some(r) => r; None => continue }
+      used_bytes = used_bytes + sz
+      let tmp_name = ".reuse-" + rig_reuse_slice(hash, 12) + "-" + sid_short + "-" + wi.to_string() + "-" + ci.to_string() + ".tmp"
+      let tmp_path = nodepath::join(remote.fs.sep, [blobs_dir, tmp_name])
+      let staged_kind : Int = match hooks.clone_verified_hook {
+        Some(cv_fn) => match cv_fn(donor_root, donor_rel, sz, hash, blobs_dir, tmp_name) { Ok(rc) => rc; Err(_) => 0 }
+        None => match stream_file_blob_id(remote.fs, hooks, donor_root, donor_rel, sz) {
+          Ok(got_h) => if got_h == hash { match stream_copy_file(remote.fs, hooks, donor_root, donor_rel, blobs_dir, tmp_name, sz, 384) { Ok(_) => 2; Err(_) => 0 } } else { 0 }
+          Err(_) => 0
+        }
+      }
+      if staged_kind == 1 || staged_kind == 2 {
+        let cur_st = match (remote.fs.read_file)(state_path) {
+          Some(sraw) => match base_codec::json_parse(sraw) { base_codec::JsonParseResult::Ok(j) => j; _ => { let _ = (remote.fs.remove_file)(tmp_path); return Err("sync session mismatch or superseded") } }
+          None => { let _ = (remote.fs.remove_file)(tmp_path); return Err("sync session mismatch or superseded") }
+        }
+        if json_str_field(cur_st, "id") != active_sid || json_str_field(cur_st, "key") != active_key {
+          let _ = (remote.fs.remove_file)(tmp_path); return Err("sync session mismatch or superseded")
+        }
+        match remote.read_slot(rec.room_id, mname) {
+          Some(sj) => if sj.owner_key != rec.key || rec.slot_gen <= 0 || sj.gen != rec.slot_gen {
+            let _ = (remote.fs.remove_file)(tmp_path); return Err("mirror slot was reassigned; prepare a new key to sync")
+          }
+          None => if rec.slot_gen > 0 || rec.pool is Some(_) {
+            let _ = (remote.fs.remove_file)(tmp_path); return Err("mirror slot was evicted; prepare a new key to sync")
+          }
+        }
+        if (remote.fs.rename)(tmp_path, final_blob) {
+          have.push(base_codec::json_str(hash))
+          if staged_kind == 1 { cow_hits = cow_hits + 1 } else { copy_hits = copy_hits + 1 }
+          break
+        } else {
+          let _ = (remote.fs.remove_file)(tmp_path)
+          if (remote.fs.lstat)(final_blob) is Some(_) { have.push(base_codec::json_str(hash)); break }
+        }
+      }
+      if used_bytes >= RIG_MAX_REUSE_VERIFY_BYTES_PER_SYNC || ((remote.fs.now_ms)() - started_at) >= RIG_MAX_REUSE_WALL_MS_PER_SYNC { exhausted = true; break }
+    }
+    if exhausted { break }
+  }
+  let budget_json = base_codec::json_stringify(base_codec::json_obj([("id", base_codec::json_str(active_sid)), ("files", base_codec::json_int(used_files)), ("bytes", base_codec::json_int64(used_bytes)), ("startedAt", base_codec::json_int64(started_at))]))
+  let _ = (remote.fs.write_file_mode)(budget_path, budget_json.to_bytes(), 384, false)
+  let _ = renew_sync_lease()?
+  Ok(base_codec::json_obj([("have", base_codec::json_arr(have)), ("cow", base_codec::json_int(cow_hits)), ("copy", base_codec::json_int(copy_hits)), ("budgetExhausted", base_codec::json_bool(exhausted))]))
+}

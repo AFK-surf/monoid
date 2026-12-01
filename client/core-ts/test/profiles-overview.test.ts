@@ -486,3 +486,33 @@ test("disabled subscription accounts are excluded from overview pools", () => {
   assert.equal(codex.total, 2);
   assert.equal(codex.ready, 1);
 });
+
+test("rows in any language: what the station says a window is tells a week or a month from a few hours, no length kept", () => {
+  // (a window as the list's rows keep it: named in the viewer's language, what is left, `kind` as its station said it,
+  // and here neither a length nor a mark to go by)
+  const row = (w: J, label: string, kind?: string) => ({ label, ...(kind !== undefined ? { kind } : {}), mark: "", left: 100 - w.usedPercent, resetsAt: w.resetsAt });
+  const numbers = (p: J) => [p.nowPct, p.traj, p.hourlyNet, p.sustainablePerHour];
+  const pace = paceOf({ a: { spend: [[10, 2], [9, 2], [8, 2]] } });
+  const said = [five(80, 2), week(30, 100)];
+  const want = numbers(claude([account("a", said)], pace));
+  for (const [lang, hours, weekly] of [["ja", "5 時間", "毎週"], ["ko", "5시간", "매주"], ["zh-TW", "5 小時", "每週"], ["en", "5 hours", "Weekly"]] as const) {
+    const told = claude([account("a", [row(said[0], hours, "rolling"), row(said[1], weekly, "weekly")])], pace);
+    assert.deepEqual(numbers(told), want, lang);
+  }
+  // (rows from before `kind`: a few hours' window named in Japanese taken for a week's)
+  assert.notDeepEqual(numbers(claude([account("a", [row(said[0], "5 時間"), row(said[1], "毎週")])], pace)), want);
+  // A month's: its cycle a month's, though its name is not 每月.
+  const month = { label: "每月", usedPercent: 40, resetsAt: NOW + 200 * H, minutes: 43_200 };
+  const wantMonth = numbers(claude([account("a", [month])], pace));
+  for (const [lang, monthly] of [["ja", "毎月"], ["ko", "매월"], ["zh-TW", "每月"]] as const) {
+    assert.deepEqual(numbers(claude([account("a", [row(month, monthly, "monthly")])], pace)), wantMonth, lang);
+  }
+  assert.notDeepEqual(numbers(claude([account("a", [row(month, "毎月")])], pace)), wantMonth, "rows from before `kind`: a week's cycle");
+  // Multi-day rolling window (e.g. 3D = 4320 min): kept `minutes >= 1440` classifies it as long with a 72h cycle,
+  // matching live station overview; without `minutes`, `kind: "rolling"` / `mark: "3D"` treats it as short.
+  const threeD = { label: "3 天", kind: "rolling", mark: "3D", usedPercent: 30, resetsAt: NOW + 50 * H, minutes: 4320 };
+  const wantThreeD = numbers(claude([account("a", [threeD])], pace));
+  const keptThreeD = { ...row(threeD, "3 days", "rolling"), mark: "3D", minutes: 4320 };
+  assert.deepEqual(numbers(claude([account("a", [keptThreeD])], pace)), wantThreeD);
+  assert.notDeepEqual(numbers(claude([account("a", [{ ...row(threeD, "3 days", "rolling"), mark: "3D" }])], pace)), wantThreeD);
+});

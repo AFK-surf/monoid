@@ -160,6 +160,7 @@ export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, 
     }
     const out = sub === null ? null : toldOut(cloud, ws, device, hello);
     const left = sub === null ? null : leftOf(cloud, ws, device, hello, sub);
+    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", code: "lock_station", why: "update" };
     return { error: e.message, code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
   }
   const left = leftOutFor(cloud, hello, device, accepted);
@@ -173,8 +174,9 @@ const APPROVERS_MOST = 16;
 /// What a device refused where `ws`'s chain moved is told when the state in force there does not name it (2026-11-14:
 /// such a device was given no logs and read the workspace as waiting for good, nobody to ask): that it is left out, and
 /// whom to ask, the base ids of the app devices that may let it in, `APPROVERS_MOST` at most: its person's own where
-/// the list names them (on the log that binds them: only those put a device of theirs on it), else the owners' and
-/// admins' (they say someone's first device's `member`). Nothing else of the list: a hint the device does not trust,
+/// the list binds them to a person log or names an app device of theirs (only their own devices add to that log or
+/// carry them into one), else the owners' and admins' (they admit a newcomer or a carried unbound member who has no
+/// app device yet). Nothing else of the list: a hint the device does not trust,
 /// dialling them as before a move, the device dialled checking everything itself (client/core-ts/src/views/pair.ts),
 /// so a station that names others only sends it where nobody lets it in. None while the station waits for the root's
 /// log or its `open` (it names nobody, so it cannot tell who is left out), while it is off (nobody is refused for it),
@@ -183,7 +185,7 @@ const APPROVERS_MOST = 16;
 /// none is told to install one rather than ask owners who cannot approve it (client/core-ts/src/views/lock.ts
 /// `needsAppIn`; the owner, 2026-11-13: 「开了安全模式那就需要 app」). It says nothing of the list beyond the asking
 /// device's own person (whom `approvers` names already where they have one); a core from before reads `approvers` alone.
-function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean } | null {
+function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub: string): { approvers: string[]; apps: boolean; first: boolean; v: number } | null {
   if (cloud.chain(ws)?.state?.moved === undefined) return null;
   const locked = cloud.locked(ws);
   if (locked === null || locked.waiting === true || locked.state === null) return null;
@@ -191,13 +193,30 @@ function leftOf(cloud: Cloud, ws: string | null, device: string, hello: any, sub
   const proof = lockProof(hello?.lock);
   const ids = [device, ...(proof && endpointProof(ws ?? cloud.home() ?? "", proof.base, device, proof.proof) ? [proof.base] : [])];
   if (ids.some((id) => s.devices.has(id))) return null;
-  const named = s.members.has(sub);
-  const approvers = [...s.devices.values()]
-    .filter((d) => d.kind === "app" && (named ? d.sub === sub : ["owner", "admin"].includes(s.members.get(d.sub)?.role ?? "")))
-    .map((d) => d.id)
-    .slice(0, APPROVERS_MOST);
   const apps = [...s.devices.values()].some((d) => d.kind === "app" && d.sub === sub);
-  return { approvers, apps };
+  const ownOnly = s.members.has(sub) && (s.persons.has(sub) || apps);
+  let approvers: string[];
+  if (ownOnly) {
+    approvers = [...s.devices.values()].filter((d) => d.kind === "app" && d.sub === sub).map((d) => d.id).slice(0, APPROVERS_MOST);
+  } else {
+    const needOwner = s.members.get(sub)?.role === "owner";
+    const owners: string[] = [];
+    const admins: string[] = [];
+    for (const d of s.devices.values()) {
+      if (d.kind !== "app") continue;
+      const role = s.members.get(d.sub)?.role;
+      if (role === "owner") owners.push(d.id);
+      else if (!needOwner && role === "admin") admins.push(d.id);
+    }
+    if (needOwner) {
+      approvers = owners.slice(0, APPROVERS_MOST);
+    } else {
+      const adminReserve = Math.min(admins.length, Math.floor(APPROVERS_MOST / 2));
+      const ownerSlots = Math.min(owners.length, APPROVERS_MOST - adminReserve);
+      approvers = [...owners.slice(0, ownerSlots), ...admins.slice(0, APPROVERS_MOST - ownerSlots)];
+    }
+  }
+  return { approvers, apps, first: s.members.has(sub) && !ownOnly, v: 2 };
 }
 
 /// How much of what took a device out a refusal tells at most.

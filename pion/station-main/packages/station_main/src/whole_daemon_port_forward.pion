@@ -697,6 +697,39 @@ fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : Daemo
   }
 }
 
+fn WholeDaemonRuntime::pump_admin_sse(
+  self : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  sid : Int64,
+  astream : AdminStreamState,
+  cid : Int,
+  now : Int64,
+) -> Unit {
+  let _ = self
+  match st.core.api.events.get_client(cid) {
+    Some(client) => {
+      let mut sent = false
+      while !ctx.is_peer_http_write_paused(sid) && ctx.peer_http_write_queued_bytes(sid) == 0 {
+        match client.pop_outbox_head() {
+          Some(frame) => {
+            ctx.write_peer_http_chunk(sid, frame.to_bytes())
+            sent = true
+          }
+          None => break
+        }
+      }
+      if sent {
+        astream.last_sse_ping_ms = now
+      } else if !client.has_outbox() && now - astream.last_sse_ping_ms >= 15000L {
+        astream.last_sse_ping_ms = now
+        ctx.write_peer_http_chunk(sid, ": ping\n\n".to_bytes())
+      }
+    }
+    None => ()
+  }
+}
+
 fn WholeDaemonRuntime::on_peer_http_writable(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64) -> Unit {
   match self.state_opt {
     Some(st) => {
@@ -711,6 +744,9 @@ fn WholeDaemonRuntime::on_peer_http_writable(self : WholeDaemonRuntime, ctx : Da
             }
             AdminStreamMode::SendingBody(bs) => {
               self.pump_admin_body_chunk(ctx, astream, bs)
+            }
+            AdminStreamMode::SseStreaming(cid) => {
+              self.pump_admin_sse(ctx, st, sid, astream, cid, host_shim::now_ms())
             }
             _ => ()
           }

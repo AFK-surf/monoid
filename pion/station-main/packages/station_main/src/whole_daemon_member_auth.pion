@@ -1067,7 +1067,6 @@ fn build_lock_refusal_extras(
       }
       _ => ()
     }
-    // `left`: approver app device base IDs when device is not on active lock state.
     match cloud.locked(now_secs, ws=ws_opt) {
       Some(eff) if !eff.waiting => match eff.state {
         Some(s) => {
@@ -1079,38 +1078,38 @@ fn build_lock_refusal_extras(
             }
           }
           if !in_devs {
-            let named = s.members.contains(sub)
-            let approvers : Array[base_codec::Json] = []
-            let mut apps = false
+            let bound = s.members.contains(sub) && s.persons.contains(sub)
+            let need_owner = s.members.get(sub) is Some(m) && m.role == "owner"
+            let own : Array[base_codec::Json] = []
+            let owners : Array[base_codec::Json] = []
+            let admins : Array[base_codec::Json] = []
             let dkeys = s.devices.keys()
             for di in 0..<dkeys.length() {
-              match s.devices.get(dkeys[di]) {
-                Some(d) => {
-                  if d.kind == "app" {
-                    if d.sub == sub {
-                      apps = true
-                    }
-                    let can_approve = if named {
-                      d.sub == sub
-                    } else {
-                      match s.members.get(d.sub) {
-                        Some(m) => m.role == "owner" || m.role == "admin"
-                        None => false
-                      }
-                    }
-                    if can_approve && approvers.length() < REFUSAL_APPROVERS_MOST {
-                      approvers.push(base_codec::json_str(d.id))
-                    }
-                  }
+              if s.devices.get(dkeys[di]) is Some(d) && d.kind == "app" {
+                if d.sub == sub {
+                  if own.length() < REFUSAL_APPROVERS_MOST { own.push(base_codec::json_str(d.id)) }
+                } else if !bound && s.members.get(d.sub) is Some(m) {
+                  if m.role == "owner" && owners.length() < REFUSAL_APPROVERS_MOST { owners.push(base_codec::json_str(d.id)) }
+                  else if !need_owner && m.role == "admin" && admins.length() < REFUSAL_APPROVERS_MOST { admins.push(base_codec::json_str(d.id)) }
                 }
-                None => ()
               }
+            }
+            let apps = own.length() > 0
+            let approvers = if bound || apps { own } else if need_owner { owners } else {
+              let out : Array[base_codec::Json] = []
+              let a_res = if admins.length() < REFUSAL_APPROVERS_MOST / 2 { admins.length() } else { REFUSAL_APPROVERS_MOST / 2 }
+              let o_cap = if owners.length() < REFUSAL_APPROVERS_MOST - a_res { owners.length() } else { REFUSAL_APPROVERS_MOST - a_res }
+              for oi in 0..<o_cap { out.push(owners[oi]) }
+              for ai in 0..<admins.length() { if out.length() >= REFUSAL_APPROVERS_MOST { break }; out.push(admins[ai]) }
+              out
             }
             extras.push((
               "left",
               base_codec::json_obj([
                 ("approvers", base_codec::json_arr(approvers)),
                 ("apps", base_codec::json_bool(apps)),
+                ("first", base_codec::json_bool(s.members.contains(sub) && !bound && !apps)),
+                ("v", base_codec::json_num(2.0)),
               ]),
             ))
           }

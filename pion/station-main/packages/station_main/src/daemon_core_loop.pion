@@ -1,7 +1,5 @@
 // `DaemonLoop` (`run_daemon`'s state) and its core methods: effective ways and rescue trust, health and presence,
 // peer and relay probes, handover takeover, and the main event loop split into its per-iteration steps. The other
-// methods live by concern in `daemon_core_outbound.pion`, `daemon_core_peer_http.pion`, `daemon_core_front.pion`,
-// `daemon_core_front_ctrl.pion` and `daemon_core_mesh_done.pion`.
 
 import "base_codec"
 import "builders_core"
@@ -19,11 +17,6 @@ import "station_rig"
 import "station_sys"
 import "station_whole"
 
-/// `run_daemon` state: lifecycle flags, mesh/front/outbound bookkeeping and the handles the loop drives.
-/// No field is a closure. The callbacks `run_daemon` registers (`DaemonCtx` functions, `control` handlers, the config
-/// listener, `ShellMux` and fetch callbacks) are thin wrappers that capture this one `DaemonLoop` where the closures
-/// they replace captured its locals, so the reference graph and its teardown (`control.close()`, the shutdown drains,
-/// `peer_probe_live`/`relay_probe_live`) stay as they were. `loopback_cb` is passed to `run_main_loop`, never stored.
 struct DaemonLoop {
   sep : String
   parsed : DaemonRunArgs
@@ -366,6 +359,7 @@ fn DaemonLoop::answer_daemon_heap(self : DaemonLoop) -> Unit {
     clone_file: None,
     clone_tree: None,
     is_executable: None,
+    warm_os: None,
   }
   let _ = station_cli::answer_heap_request(data, heap_ports)
 }
@@ -589,8 +583,6 @@ fn DaemonLoop::relay_probe_step(self : DaemonLoop, relays : Array[String], idx :
   )
 }
 
-// Handover takeover once previous process exited: write `hub.json`, notify role, bind deferred mesh.
-
 fn DaemonLoop::begin_handover_takeover(self : DaemonLoop) -> Bool {
   let sep = self.sep
   let run_dir = self.run_dir
@@ -663,8 +655,6 @@ fn DaemonLoop::run_main_loop(
       self.sync_rescue_trust_now()
     }
 
-    // Dispatch due outbound peer tells through the single-flight outbound connection pool.
-    // Interactive RPCs (`on_ask_done is Some(_)`) are popped ahead of background `tell_peer` entries.
     self.loop_dispatch_outbound(now)
     self.loop_presence_and_health(now, wall)
     if now >= self.next_tick_ms {
@@ -673,8 +663,6 @@ fn DaemonLoop::run_main_loop(
 
     let _ = loopback_srv.tick(loopback_cb)
 
-    // Unified single-owner `EdgeMuxHub` event pump (sole `host_shim::wait` owner).
-    // Drain all deferred `HostEvent::Sys` events each turn so `ShellMux` never swallows PTY/proc/control events.
     let dispatch_sys_event = fn(ev_id : Int64, payload : Bytes) -> Bool {
       self.dispatch_sys_event(ev_id, payload)
     }
@@ -767,18 +755,13 @@ fn DaemonLoop::run_main_loop(
     }
     loop_lag_hist.record(compute_iter_loop_lag(iter_work1_ms, wakeup_overrun_ms, iter_work2_ms))
   }
-  // Break closure cycle on shutdown for deterministic RC reclamation.
   self.peer_probe_live = false
-  // The loop has ended: stop the role's threads (cancel their work, close their queues) so the scope joins them.
   (hooks.stop_threads)()
 }
 
 fn DaemonLoop::loop_handover_barrier(self : DaemonLoop, now : Int64) -> Bool {
   let prev_identity = self.prev_identity
   let prev_proc = self.prev_proc
-  // Check handover barrier if still waiting for previous process.
-  // On `GoneTimedOut` (40s), log a warning once and KEEP WAITING while `prior_pid` is still alive
-  // so we never overwrite `hub.json`, open the DB writer, or double-own jobs while the old daemon runs.
   if !self.handover_done {
     let check_prev = fn(_p : Int) -> Bool {
       match prev_identity {
@@ -817,13 +800,11 @@ fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
   let station_version = self.station_version
   let mux_mesh = self.mux_mesh
   let loopback_srv = self.loopback_srv
-  // Retry mesh bind with backoff if previous process held the fixed UDP port briefly.
   if !self.mesh_bound && !self.mesh_binding && self.next_mesh_bind_ms > 0L && now >= self.next_mesh_bind_ms {
     self.next_mesh_bind_ms = 0L
     self.start_mesh_bind()
   }
 
-  // Retry iroh.accept if a transient accept error backed off.
   if self.next_accept_retry_ms > 0L && now >= self.next_accept_retry_ms {
     self.next_accept_retry_ms = 0L
     match self.mesh_ep_id {
@@ -832,7 +813,6 @@ fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
     }
   }
 
-  // Announce loopback port + `control.ready` immediately once loopback listens (never block `ready` on `previous.gone`!).
   if !self.loopback_announced && loopback_srv.is_listening() {
     self.loopback_announced = true
     let port = loopback_srv.port()
@@ -851,7 +831,6 @@ fn DaemonLoop::loop_retry_listeners(self : DaemonLoop, now : Int64) -> Unit {
     self.log("loopback listening on 127.0.0.1:" + port.to_string())
   }
 
-  // Role fast per-iteration step (e.g. door_srv announcement & tick).
 }
 
 fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
@@ -868,7 +847,6 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
     let is_front_out = self.mesh_ep_id is None
     for qi in 0..<due.length() {
       let tell = due[qi]
-      // Gate 2 (dispatch / retry): re-verify live roster & RigAdds before dialing or opening a stream.
       match self.authorize_outbound_now(tell.peer, tell.ws, tell.method, tell.has_bytes) {
         Ok(_) => ()
         Err(msg) => {
@@ -973,7 +951,6 @@ fn DaemonLoop::loop_dispatch_outbound(self : DaemonLoop, now : Int64) -> Unit {
     }
   }
 
-  // Connect presence WebSocket if origin is set and disconnected.
 }
 
 fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
@@ -1010,7 +987,6 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
     }
   }
 
-  // Periodic launcher heartbeat (`--launcher-heartbeat`) + `<data>/run/health.json` (10s window).
   if now >= self.next_heartbeat_ms {
     self.last_loop_lag = Some(loop_lag_hist.snapshot(now - self.loop_lag_window_start_ms))
     self.write_health_if_allowed()
@@ -1030,7 +1006,6 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
     self.next_heartbeat_ms = now + 10000L
   }
 
-  // Immediately refresh `health.json` when `front` link, attachment, or `presence_online` changes.
   if should_write_health(self.handover_done, self.stopping) {
     let cur_front = self.current_front_link()
     let cur_front_attached = self.current_front_attached()
@@ -1054,7 +1029,6 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
     }
   }
 
-  // Attach/detach `NetRelay` with mesh state and run periodic non-blocking relay `/ping` probe.
   if self.mesh_bound && self.bound_relays.length() > 0 {
     let home_bare = station_mesh::bare_relay_url(self.bound_relays[0])
     let home_opt = if home_bare.length() > 0 { Some(home_bare) } else { None }
@@ -1075,7 +1049,6 @@ fn DaemonLoop::loop_presence_and_health(self : DaemonLoop, now : Int64, wall : I
     net_relay.detach()
   }
 
-  // Periodic 100ms tick: role tick, outbound tell timeout, handover RPC cap, stream timeouts, presence ping.
 }
 
 fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
@@ -1120,7 +1093,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     (rd.on_done)(Err("rescue request timed out"))
   }
 
-  // Enforce 30s slot timeout and per-RPC finite `max_retry_ms` deadline on in-flight outbound tells.
   let ob_keys = active_outbounds.keys()
   for oi in 0..<ob_keys.length() {
     let oid = ob_keys[oi]
@@ -1131,7 +1103,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
         if slot_expired || now - ob.created_at_ms >= eff_max {
           match classify_outbound_timeout(ob.conn_id, ob.stream_id, slot_expired) {
             OutboundTimeoutAction::LeaveDial => {
-              // Still waiting on a single-flight dial: leave it and cancel handshake if last waiter.
               match peer_out_pool.leave_dial(ob.pool_key, oid) {
                 Some(target) => self.cancel_dial_target(target)
                 None => ()
@@ -1139,7 +1110,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
               active_outbounds.remove(oid)
             }
             OutboundTimeoutAction::EvictStarvedConn(cid) => {
-              // `openBi` never returned within slot timeout (MAX_STREAMS starvation): evict & close pooled conn.
               if self.mesh_ep_id is Some(_) {
                 active_outbounds.remove(oid)
                 self.evict_and_close_pooled_conn(ob.pool_key, cid, false, "openBi timeout")
@@ -1155,7 +1125,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
               }
             }
             OutboundTimeoutAction::ResetStreamOnly(_cid, sid_opt) => {
-              // Single RPC timed out on an already-opened stream: reset ONLY this stream, preserve shared pooled conn!
               if self.mesh_ep_id is Some(_) {
                 match sid_opt {
                   Some(sid) => call_envelope(mux_mesh, 0, MESH_TOK_OUT_CLOSE, sid, mesh_door::direct_istream_reset(sid, 0))
@@ -1180,7 +1149,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     }
   }
 
-  // Sweep idle pooled outbound connections (180s without traffic and no active RPCs).
   let idle_conns = peer_out_pool.sweep_idle_conns(now, PEER_OUT_CONN_IDLE_MS, fn(cid : Int64) -> Bool {
     let aks = active_outbounds.keys()
     for ai in 0..<aks.length() {
@@ -1205,7 +1173,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     }
   }
 
-  // Expire queued outbound tells whose finite `max_retry_ms` deadline elapsed even while mesh is unavailable.
   let expired_q = expire_queued_outbound_tells(outbound_queue, now)
   for eqi in 0..<expired_q.length() {
     let et = expired_q[eqi]
@@ -1216,7 +1183,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     }
   }
 
-  // Bounded 30s sweep for late-cancelled front streams and orphan early outbound sockets.
   let fcs_ks = front_cancelled_out_streams.keys()
   for fi in 0..<fcs_ks.length() {
     let fsid = fcs_ks[fi]
@@ -1240,7 +1206,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     }
   }
 
-  // Enforce 40s wait cap on queued startup-handover RPCs so slow/stuck predecessors never leak streams forever.
   let expired_ho = expire_handover_rpcs(pending_handover_rpcs, now)
   for hi in 0..<expired_ho.length() {
     let item = expired_ho[hi]
@@ -1248,7 +1213,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     self.write_peer_reply_to_stream(item.sid, err_b, None, item.v2_bytes, item.is_front)
   }
 
-  // Enforce 15s idle inbound front stream read timeout (including streams queued awaiting `accept`).
   let f_keys = front_streams.keys()
   for fi in 0..<f_keys.length() {
     let fsid = f_keys[fi]
@@ -1277,7 +1241,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     }
   }
 
-  // Enforce 15s idle inbound direct peer stream read timeout.
   let kept_streams : Array[Int64] = []
   for si in 0..<stream_ids_list.length() {
     let sid = stream_ids_list[si]
@@ -1302,8 +1265,6 @@ fn DaemonLoop::loop_tick(self : DaemonLoop, now : Int64, wall : Int64) -> Unit {
     stream_ids_list.push(kept_streams[si])
   }
 
-  // Enforce idle timeout on non-exempt full-duplex streams (authenticated `stillfail/admin/1`
-  // control streams are exempt and governed by `ServeEndpoint::poll_member_deadlines`).
   let eff_idle_ms : Int64 = match station_sys::env_get("STILLFAIL_PEER_HTTP_IDLE_MS") {
     Some(s) => match base_codec::parse_int64_str(s.trim()) {
       Some(n) => if n >= 500L { n } else { PEER_HTTP_IDLE_TIMEOUT_MS }
@@ -1389,8 +1350,6 @@ fn DaemonLoop::dispatch_sys_event(self : DaemonLoop, ev_id : Int64, payload : By
           } else if local_id == CORE_EV_MESH_WATCH_LOCAL {
             let reload_kind = match sev {
               station_sys::SysEvent::FsChange(kind, name) => {
-                // `lock reset --person` at the machine: room for a person's chain granted by this process (`apply_person_resets`);
-                // an event naming no file, or several lost, may be it too
                 let overflow = match kind {
                   station_sys::FsChangeKind::Overflow => true
                   _ => false

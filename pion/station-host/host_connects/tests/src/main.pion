@@ -717,5 +717,9 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: drive_inotify_watch")
     Err(e) => return fail(w, e)
   }
+  match test_http_hijack_terminal_e2e(w, base) {
+    Ok(_) => io_println(w, "PASS: http_hijack_terminal_e2e")
+    Err(e) => return fail(w, e)
+  }
   0
 }

@@ -12,7 +12,7 @@ import "station_sys"
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
 // Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer`).
-let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close"]
+let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault."]
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -43,6 +43,8 @@ struct Remoting {
   // Other stations' requests, and their answers to this station's asks, as the mesh hands them over.
   peer_in : Channel[host_mesh::PeerRequest]
   peer_out : Channel[host_mesh::PeerReply]
+  // Members' requests over the mesh, checked there (members.pion).
+  members_in : Channel[host_mesh::MemberAsk]
   asks : Map[Int64,(Result[host_mesh::PeerAnswer,String]) -> Unit]
   mut next_ask : Int64
   procs : Map[Int64,TaskProc]
@@ -55,12 +57,14 @@ struct Remoting {
   // A notice was told to a session: deliver what waits.
   mut notified : Bool
   mut hosts : Option[Hosts]
+  // Grants' commands between stations (`vault.`), and the pool that runs them.
+  mut vault : Option[(VaultRuns,WaitPool)]
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
 fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication]) -> Remoting {
-  let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None}
+  let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None}
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
@@ -100,6 +104,7 @@ fn Remoting::start(self : Remoting) -> Unit {
         ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
       ])
       let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE)
+      let _ = p.members(self.members_in,MESH_WAKE)
     }
   }
 }
@@ -141,7 +146,7 @@ fn Remoting::pending(self : Remoting, done : (Result[host_mesh::PeerAnswer,Strin
 fn Remoting::reply_to(self : Remoting, token : Int64) -> host_mesh::Reply { host_mesh::Reply::{queue:self.peer_out,token:token,wake:MESH_WAKE} }
 
 // What the mesh handed over: answers to this station's asks, then other stations' requests.
-fn Remoting::drain(self : Remoting) -> Unit {
+fn Remoting::drain(self : Remoting, w : World) -> Unit {
   while true {
     match self.peer_out.try_recv() {
       Ok(Some(r)) => match self.asks.get(r.token) {
@@ -152,15 +157,23 @@ fn Remoting::drain(self : Remoting) -> Unit {
     }
   }
   while true {
-    match self.peer_in.try_recv() { Ok(Some(req)) => self.serve(req); _ => break }
+    match self.peer_in.try_recv() { Ok(Some(req)) => self.serve(w,req); _ => break }
   }
 }
 
 // A request of another station, admitted by the roster (jobs/remote.ts `answer`; `task.changed`: a task started
 // from here changed there, its source asks it what).
-fn Remoting::serve(self : Remoting, req : host_mesh::PeerRequest) -> Unit {
+fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
+  if req.method().starts_with("vault.") {
+    let heard = match self.vault {
+      None => Err("this station runs no commands for others")
+      Some((runs,pool)) => runs.heard(w,pool,req.peer,req.workspace,request,fn(session : String) -> String { field(self.seen(req.workspace,req.peer,session),"work") })
+    }
+    req.answer(match heard { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
+    return
+  }
   if req.method()=="task.changed" {
     hosts.remote.changed_there(req.workspace,request,fn(r : Result[base_codec::Json,String]) -> Unit {
       req.answer(match r { Ok(v) => Ok(host_mesh::PeerAnswer::of(v,None)); Err(e) => Err(e) })
@@ -182,6 +195,7 @@ fn Remoting::tool(self : Remoting, name : String, session : String, args : base_
 
 // A session archived: its forwards closed.
 fn Remoting::archived(self : Remoting, session : String) -> Unit {
+  match self.vault { Some((runs,_)) => runs.archived(session); None => () }
   match self.plane {
     Some(p) => { let _ = p.forward_to(base_codec::json_obj([("session",base_codec::json_str(session)),("archived",base_codec::json_bool(true))]),self.pending(fn(_ : Result[host_mesh::PeerAnswer,String]) -> Unit { () })) }
     None => ()
@@ -233,6 +247,7 @@ fn Remoting::close(self : Remoting) -> Unit {
   for token in self.asks.keys() { match self.asks.get(token) { Some(done) => done(Err("station stopping")); None => () } }
   self.asks.clear()
   while true { match self.peer_in.try_recv() { Ok(Some(req)) => req.answer(Err("station stopping")); _ => break } }
+  while true { match self.members_in.try_recv() { Ok(Some(ask)) => ask.answer(503,"application/json","{\"error\":\"the station is stopping\"}"); _ => break } }
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }
   self.procs.clear()

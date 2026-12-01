@@ -559,6 +559,7 @@ test("pairing flow: LockPair.thisDeviceCode === LockPairing.deviceCode, build, w
   assert.equal(shown[0].device, aliceDev2);
   assert.equal(shown[0].deviceCode, reqPair.thisDeviceCode, "approver deviceCode must match requester thisDeviceCode");
   assert.equal(shown[0].build, "0.1.10600");
+  assert.equal(shown[0].ownRequest, true);
   assert.equal(shown[0].willSign, true);
   assert.ok(Array.isArray(shown[0].handoverVaults), "expected handoverVaults preview");
   assert.equal(shown[0].handoverVaults.length, 2);

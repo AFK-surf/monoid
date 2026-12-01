@@ -17,6 +17,23 @@ pub struct RunGrant {
   version : String
   locked : Bool
   pub until : Int64
+  // The station its commands run on (`request.runOn`), none: this one.
+  run_on : String
+  run_on_name : String
+  // What the station it runs on is sent (`vault.run`): the secret, and the grant's timeout.
+  secret_json : String
+  timeout_json : String
+}
+
+// A grant's secret as another station sent it with a command (`vault.run`): `secret` its kind, name and fields.
+pub fn RunGrant::incoming(id : String, mode : String, hosts : Array[String], secret : base_codec::Json) -> Result[RunGrant, String] {
+  let f = base_codec::json_get(secret, "fields").unwrap_or(base_codec::Json::Null)
+  let value = match value_field(field(secret, "kind")) { Some(n) => field(f, n); None => "" }
+  if value == "" { return Err("the secret holds no value") }
+  Ok(RunGrant::{
+    id: id, mode: mode, hosts: hosts.to_imm(), secret: value, signer: "", device: "", sign_key: "", filename: field(f, "filename"), variable: "", username: field(f, "username"),
+    version: "", locked: false, until: 0L, run_on: "", run_on_name: "", secret_json: "", timeout_json: "",
+  })
 }
 
 fn integer(j : base_codec::Json, k : String) -> Option[Int64] {
@@ -54,10 +71,9 @@ pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String,
     if field(grant, "ws") != caller.workspace || field(request, "ws") != caller.workspace || field(grant, "request") != id || field(request, "id") != id || field(request, "session") != session || field(request, "vault") != "plain" || field(grant, "vault") != "plain" || field(request, "item") != item_id || field(request, "mode") != mode || field(grant, "mode") != mode {
       return Err(Refused(403, "grant does not match the request"))
     }
-    match base_codec::json_get(request,"runOn") {
-      None | Some(Null) => ()
-      _ => return Err(Refused(403,"this grant must run on its approved station"))
-    }
+    let on = base_codec::json_get(request,"runOn").unwrap_or(base_codec::Json::Null)
+    let run_on = match on { Null => ""; _ => field(on,"id") }
+    if run_on == "" && !(on is Null) { return Err(Refused(403,"this grant must run on its approved station")) }
     let exp = integer(grant, "exp").unwrap_or(0L)
     let until = integer(stored, "until").unwrap_or(exp)
     let scope_name = field(grant, "scope")
@@ -97,7 +113,8 @@ pub fn claim_plain(db : sql_db::Db, caller : Caller, home : String, id : String,
       _ => return Err(Storage)
     }
     Ok(RunGrant::{
-      id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: base_codec::json_stringify(grant), until: next
+      id: id, mode: mode, hosts: hosts.to_imm(), locked:false, signer:"",device:"",sign_key:"", secret: item.value, variable:variable, filename:item.filename, username:item.username, version: base_codec::json_stringify(grant), until: next,
+      run_on: run_on, run_on_name: field(on,"name"), secret_json: base_codec::json_stringify(item.secret), timeout_json: base_codec::json_stringify(timeout),
     })
   }, storage)
 }

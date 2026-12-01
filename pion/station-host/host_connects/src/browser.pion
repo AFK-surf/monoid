@@ -183,12 +183,21 @@ pub fn BrowserManager::handle_browser_tool(
 ) -> Result[browser_proto::BrowserToolResponse, String] {
   if req.session == "" { return Err("session is required") }
   match req.engine {
-    Some(e) => self.engines.set(req.session, e)
+    Some(e) => {
+      if self.farview_bin == "" {
+        return Err("This station has no Farview (config.json `browser.farview` is false, or no release for this system): this chat's browser is Chrome.")
+      }
+      self.engines.set(req.session, e)
+    }
     None => ()
   }
   let engine = self.engine_for(req.session)
+  let is_chrome = match engine { browser_proto::BrowserEngine::Chrome => true; _ => false }
   let chat_dir = browser_chat_dir_path(self.data_dir, req.session)
   let action = if req.action == "" { "endpoint" } else { req.action }
+  if is_chrome && (action == "open" || action == "close") {
+    return Err(action + " is Farview's: in Chrome, open and close tabs over its DevTools (action endpoint)")
+  }
   if action == "endpoint" || action == "open" {
     let existing = self.tabs.get(req.session).unwrap_or([])
     let need_spawn = action == "open" || existing.length() == 0
@@ -229,18 +238,48 @@ pub fn BrowserManager::handle_browser_tool(
       tabs: infos,
     })
   }
-  if action == "tabs" || action == "status" {
+  if action == "tabs" {
     let infos = self.tabs_info(req.session)
     let mut any_running = false
     for t in infos {
       if t.running { any_running = true }
+    }
+    let msg = if infos.length() == 0 {
+      "No tabs open (or the browser is not running)."
+    } else {
+      let sb = StringBuilder()
+      for i in 0..<infos.length() {
+        if i > 0 { sb.write_string("\n") }
+        sb.write_string("- " + infos[i].id + " " + infos[i].url)
+      }
+      sb.to_string()
     }
     return Ok(browser_proto::BrowserToolResponse::{
       ok: true,
       engine: engine,
       chat_dir: chat_dir,
       running: any_running,
-      message: if any_running { "running" } else { "stopped" },
+      message: msg,
+      tabs: infos,
+    })
+  }
+  if action == "status" {
+    let infos = self.tabs_info(req.session)
+    let mut any_running = false
+    for t in infos {
+      if t.running { any_running = true }
+    }
+    let msg = if any_running {
+      "Running: " + infos.length().to_string() + " tab(s)."
+    } else {
+      "Not running: `browser` (action endpoint) starts it."
+    }
+    return Ok(browser_proto::BrowserToolResponse::{
+      ok: true,
+      engine: engine,
+      chat_dir: chat_dir,
+      running: any_running,
+      message: msg,
       tabs: infos,
     })
   }
@@ -264,7 +303,7 @@ pub fn BrowserManager::handle_browser_tool(
       engine: engine,
       chat_dir: chat_dir,
       running: kept.length() > 0,
-      message: "closed " + target,
+      message: "Closed " + target + ".",
       tabs: self.tabs_info(req.session),
     })
   }
@@ -275,11 +314,11 @@ pub fn BrowserManager::handle_browser_tool(
       engine: engine,
       chat_dir: chat_dir,
       running: false,
-      message: "stopped",
+      message: "This chat's browser is closed (its profile and sign-ins stay).",
       tabs: [],
     })
   }
-  Err("unknown browser action: " + action)
+  Err("unknown action " + action + ": endpoint, tabs, status or stop")
 }
 
 pub fn BrowserManager::stop_session(self : BrowserManager, session : String) -> Unit {
@@ -314,11 +353,19 @@ fn sign_in_key(session : String, site : String) -> String {
   session + "\n" + site
 }
 
+fn valid_signin_site(site : String) -> Bool {
+  let s = site.trim()
+  if s == "" || !s.contains(".") || s.starts_with(".") || s.ends_with(".") { return false }
+  if s.contains("/") || s.contains(":") || s.contains(" ") || s.contains("\t") { return false }
+  true
+}
+
 pub fn BrowserManager::handle_sign_in(
   self : BrowserManager,
   req : signin_proto::SignInRequest,
 ) -> Result[signin_proto::SignInCardState, String] {
-  if req.session == "" || req.site == "" { return Err("session and site are required") }
+  if req.session == "" { return Err("session is required") }
+  if !valid_signin_site(req.site) { return Err("site is the site's host (for example github.com)") }
   let sink = match self.card_sink {
     Some(s) => s
     None => return Err("sign_in card sink is not configured")

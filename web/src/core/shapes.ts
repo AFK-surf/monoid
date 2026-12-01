@@ -1987,6 +1987,8 @@ export interface PrefsView {
 	 * orange.
 	 */
 	accent?: string;
+	/** Group the profile table by provider on this device unless set to off. */
+	profileProviderGroups?: string;
 	/**
 	 * The app's grounds on this device: `off` (white and greys in no hue, the accent alone coloured), or none for
 	 * grounds in the colour theme's hue.
@@ -2015,6 +2017,8 @@ export interface PrefsView {
 	 * marks the DHT as risky), or none for on.
 	 */
 	dht?: string;
+	/** Workspace IDs hidden from navigation on this device. Set an entry to null to show it again. */
+	hiddenWorkspaces?: Record<string, boolean>;
 	/**
 	 * Workspaces other than the one in view kept linked from this device: `off` (only the workspaces the apps
 	 * show are linked, the others when switched to), or none for on.

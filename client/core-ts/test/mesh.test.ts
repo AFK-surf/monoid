@@ -416,7 +416,7 @@ sim("a_dial_tells_the_station_its_trace", async (s) => {
 
 /// What a credential's source says with it (`Presented.also`; the still.fail core's, the device's claim for a
 /// workspace's lock: mesh-wire.ts `presented`) goes in the link's first line after `protocol` and before the dial's
-/// trace: the text a station has always been sent, `{credential, protocol, lock, traceparent}`, in that order.
+/// trace: the text a station has always been sent, `{credential, protocol, admitCheck, lock, traceparent}`, in that order.
 sim("a_first_line_says_what_came_with_its_credential_after_the_protocol_and_before_the_trace", async (s) => {
   const { mesh, station } = await setup(s);
   const lock = { device: "ab".repeat(32), proof: "cd".repeat(64), kind: "app", label: "Pixel 8", entries: [] };
@@ -427,8 +427,8 @@ sim("a_first_line_says_what_came_with_its_credential_after_the_protocol_and_befo
   const line = (n: number) => station.helloLines.find((l) => JSON.parse(l).credential === `ok-${n}`)!;
   const trace = (n: number) => JSON.parse(line(n)).traceparent as string;
   for (const n of [1, 2]) assert.match(trace(n), /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-  assert.equal(line(1), JSON.stringify({ credential: "ok-1", protocol: 2, lock, traceparent: trace(1) }));
-  assert.equal(line(2), JSON.stringify({ credential: "ok-2", protocol: 2, traceparent: trace(2) }));
+  assert.equal(line(1), JSON.stringify({ credential: "ok-1", protocol: 2, admitCheck: true, lock, traceparent: trace(1) }));
+  assert.equal(line(2), JSON.stringify({ credential: "ok-2", protocol: 2, admitCheck: true, traceparent: trace(2) }));
   await close(s, station, mesh);
 });
 

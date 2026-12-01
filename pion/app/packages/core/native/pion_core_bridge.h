@@ -54,11 +54,6 @@ typedef struct {
 
 void pion_mbc_use(const pion_mbc_engine *engine);
 
-/* Opt-in flag set by `stillfail_host` constructor before `main()` so package-level
- * `ui::env(...)` initializers in `stillfail` see real OS env vars before `host::install()`.
- * Remains 0 in headless unit tests so tests stay isolated from host environment variables. */
-void pion_mbc_enable_process_env(void);
-
 #ifdef __cplusplus
 }
 #endif

@@ -881,21 +881,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           Some(astream) => {
             match astream.mode {
               AdminStreamMode::SseStreaming(cid) => {
-                match st.core.api.events.get_client(cid) {
-                  Some(client) => {
-                    let frames = client.drain_outbox()
-                    if frames.length() > 0 {
-                      for fi in 0..<frames.length() {
-                        ctx.write_peer_http_chunk(sid, frames[fi].to_bytes())
-                      }
-                      astream.last_sse_ping_ms = now
-                    } else if now - astream.last_sse_ping_ms >= 15000L {
-                      astream.last_sse_ping_ms = now
-                      ctx.write_peer_http_chunk(sid, ": ping\n\n".to_bytes())
-                    }
-                  }
-                  None => ()
-                }
+                self.pump_admin_sse(ctx, st, sid, astream, cid, now)
               }
               _ => ()
             }

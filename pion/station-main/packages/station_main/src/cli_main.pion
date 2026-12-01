@@ -1,15 +1,5 @@
 // Production CLI wiring (`CliPorts`) for all 8 non-`run` subcommands in `stillfail-station-pion`:
 // `id`, `status`, `lock`, `channel`, `enroll`, `update`, `heap`, `admin`.
-// Zero test stubs and zero deterministic random fallbacks:
-// - OS CSPRNG via `station_sys::random_bytes` / `station_sys::random_hex`
-// - Binary-safe `OpsFs` (`write_bytes` via `station_sys::write_file_mode` + `chmod`)
-// - Verbatim-symlink `copy_dir` (`readlink` + `fs.symlink`, preserving executable mode bits)
-// - Real TLS (system webpki roots + optional `ca_pem`) + proxy + timeout HTTP via `station_http::HttpClient`
-// - Formally verified Ed25519/ES256 signature verification via `station_rules_bridge::shell_verifier` (`libcrux`)
-// - Real `.tar.gz`/`.tgz`/`.zip` archive extraction via `station_sys::proc_spawn`
-// - Real launcher detection (`ps` / PowerShell), `SIGHUP` / Windows launcher pipe, `fs_watch` `wait_for_file`,
-//   `fs.utimes` `touch_file`, `fs.mkdir` (`recursive: false`) + `chmod(0700)` `mkdir_exclusive`,
-//   `fs.remove` (`recursive: true`) `remove_tree`, and live `heap_stats` (`process_usage` + `open_fd_count`).
 
 import "base_codec"
 import "builders_core"
@@ -22,7 +12,6 @@ import "station_ops"
 import "station_rules_bridge"
 import "station_sys"
 
-/// Whether `cmd` is one of the 9 wired CLI subcommands.
 pub fn is_cli_command(cmd : String) -> Bool {
   cmd == "id" ||
   cmd == "status" ||
@@ -35,8 +24,6 @@ pub fn is_cli_command(cmd : String) -> Bool {
   cmd == "worktree"
 }
 
-/// Find the subcommand in `cli_args` (excluding `argv[0]`), matching `station/src/main.ts` line 98
-/// plus `-C <repo> worktree` / `-C<repo> worktree`.
 pub fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
   if cli_args.length() >= 3 && cli_args[0] == "-C" && cli_args[2] == "worktree" {
     return Some("worktree")
@@ -58,7 +45,6 @@ pub fn find_main_subcommand(cli_args : Array[String]) -> Option[String] {
   None
 }
 
-/// Parse `KEY=VALUE` environment entries into a `Map[String, String]`, preserving `=` in values.
 pub fn parse_env_entries(entries : Array[String], fallback_home : String) -> Map[String, String] {
   let env : Map[String, String] = Map::new()
   let mut i = 0
@@ -82,7 +68,6 @@ pub fn parse_env_entries(entries : Array[String], fallback_home : String) -> Map
   env
 }
 
-/// Parse `(rss_bytes, cpu_ns)` for `pid` from `station_sys::process_usage_json([pid])`.
 pub fn parse_process_usage_entry(usage_json : String, fallback_rss : Int64) -> (Int64, Int64) {
   let mut rss = fallback_rss
   let mut cpu_ns = 0L
@@ -133,8 +118,6 @@ fn cli_byte_array_to_string(buf : Array[Byte]) -> String {
   sb.to_string()
 }
 
-/// Run a short-lived child process via `station_sys::proc_spawn` (never `"proc.run"`),
-/// collecting stdout/stderr and waiting for exit within `timeout_ms`.
 fn cli_run_child(
   ev_id : Int64,
   program : String,
@@ -261,8 +244,6 @@ fn cli_build_clean_git_env(extra_env : Option[Map[String, String]]) -> Array[Str
   out
 }
 
-/// Run `git` via `station_sys::proc_spawn` (never `"proc.run"`), stripping the 7 repository-pinning
-/// `GIT_*` env vars, optionally piping stdin bytes, and returning raw `Bytes` stdout/stderr.
 fn cli_run_git(
   ev_id : Int64,
   cwd : String,
@@ -335,15 +316,12 @@ fn cli_run_git(
 }
 
 fn cli_lstat_kind(path : String) -> (Bool, Bool, Bool) {
-  // Returns (exists, is_dir, is_symlink) from pipe-delimited `station_sys::lstat_raw` (`dir|...`, `file|...`, `link|...`).
   match station_sys::lstat_raw(path) {
     None => (false, false, false)
     Some(raw) => (true, raw.starts_with("dir|"), raw.starts_with("link|"))
   }
 }
 
-/// Pure `station_sys` non-recursive stack tree remover: chmods directories to `0700` before
-/// traversal, never chmods symlinks, and only chmods regular files on Windows.
 fn cli_remove_tree_force(path : String, sep : String) -> Result[Unit, String] {
   let (exists, is_dir, is_link) = cli_lstat_kind(path)
   if !exists {
@@ -412,9 +390,6 @@ fn cli_remove_tree_force(path : String, sep : String) -> Result[Unit, String] {
   }
 }
 
-/// Binary-safe production `OpsFs`: uses `station_sys::read_file_strict` to distinguish ENOENT from
-/// EACCES/IO errors (never folding permission errors into NotFound) and `station_sys::write_file_atomic`
-/// (`O_CREAT|O_EXCL` tmp + `fchmod` + `fsync` + `rename`) for atomic private/binary writes.
 fn build_cli_ops_fs(_os : station_ops::PlatformOs, sep : String) -> station_ops::OpsFs {
   let base = station_ops::shell_ops_fs()
   station_ops::OpsFs::{
@@ -462,8 +437,6 @@ fn build_cli_ops_fs(_os : station_ops::PlatformOs, sep : String) -> station_ops:
   }
 }
 
-/// Recursively copy `src` to `dst`, recreating symlinks verbatim (`readlink` + `fs.symlink`)
-/// without dereferencing them and preserving executable mode bits on regular files.
 fn cli_copy_dir_verbatim(
   ops_fs : station_ops::OpsFs,
   src : String,
@@ -519,7 +492,6 @@ fn cli_copy_dir_verbatim(
   if !meta.is_file {
     return Err("Cannot copy special file (FIFO/socket/device): " + src)
   }
-  // Regular file: preserve permission bits (including executable bits).
   let data = match (ops_fs.read_bytes)(src) {
     Ok(b) => b
     Err(e) => return Err(station_ops::fs_err_msg(e))
@@ -547,7 +519,6 @@ fn cli_escape_ps_single(s : String) -> String {
   station_cli::cli_replace_all(s, "'", "''")
 }
 
-/// Build production `CliPorts` backed by real `station_sys`, `host_shim`, `station_http`, and `station_rules_bridge`.
 fn build_production_cli_ports(
   default_app : String,
   process_start_ms : Int64,
@@ -643,7 +614,6 @@ fn build_production_cli_ports(
     if is_win {
       rc == 0
     } else {
-      // POSIX: 0 = signaled, -1 (-EPERM) = alive but owned by another user.
       rc == 0 || rc == -1
     }
   }
@@ -781,8 +751,6 @@ fn build_production_cli_ports(
   })
 
   let extract_archive_fn = Some(fn(src : String, dst : String) -> Result[Unit, String] {
-    // Resolve relative archive path against caller cwd BEFORE spawning child in `cwd: dst`
-    // (also guarantees absolute path cannot start with `-` for option injection).
     let abs_src = if nodepath::is_absolute(sep, src) {
       src
     } else {
@@ -928,10 +896,31 @@ fn build_production_cli_ports(
     clone_file: clone_file_fn,
     clone_tree: clone_tree_fn,
     is_executable: Some(station_sys::is_executable),
+    warm_os: Some(station_cli::WarmOsOps::{
+      run_warm: fn(repo, from, clear) {
+        let req = base_codec::json_stringify(base_codec::json_obj([("repo", base_codec::json_str(repo)), ("from", base_codec::json_str(from)), ("clear", base_codec::json_bool(clear))]))
+        match station_sys::worktree_warm_json(req) {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => (json_int_field(j, "code", fallback=1), json_str_field(j, "stdout"), json_str_field(j, "stderr"))
+            _ => (1, "", "stillfail worktree warm: bad native response\n")
+          }
+          None => (1, "", "stillfail worktree warm: native call failed\n")
+        }
+      },
+      apply_warm: fn(common_dir, abs_path) {
+        let req = base_codec::json_stringify(base_codec::json_obj([("commonDir", base_codec::json_str(common_dir)), ("absPath", base_codec::json_str(abs_path))]))
+        match station_sys::worktree_warm_apply_json(req) {
+          Some(raw) => match base_codec::json_parse(raw) {
+            base_codec::JsonParseResult::Ok(j) => (json_int_field(j, "applied", fallback=0), json_str_field(j, "stderr"))
+            _ => (0, "")
+          }
+          None => (0, "")
+        }
+      },
+    }),
   }
 }
 
-/// Entrypoint for all 8 non-`run` CLI subcommands.
 pub fn run_cli_main(argv : Array[String]) -> Int {
   let process_start_ms = host_shim::now_ms()
   let os = station_ops::detect_os()

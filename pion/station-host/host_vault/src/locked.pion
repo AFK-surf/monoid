@@ -69,7 +69,7 @@ fn locked_item(tx : sql_db::Db, ws : String, v : String, id : String) -> Result[
   let listing = base_codec::json_get(ibody, "listing").unwrap_or(base_codec::Json::Null)
   let limit = field(listing, "lasts")
   let item = Item::{
-    filename:"", username:"", owner: "", value: "", listing: listing, lasts: if limit == "" {
+    filename:"", username:"", owner: "", value: "", secret: base_codec::json_null(), listing: listing, lasts: if limit == "" {
       field(vbody, "lasts")
     } else {
       limit

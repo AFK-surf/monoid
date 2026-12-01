@@ -93,42 +93,57 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
   RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
   RELEASE_BIN="$OUT_DIR/pionc_release"
 
-  # 1. Build QBE, pion_rt.o, pion_cli.o, and decompress seed.ssa in parallel
+  # 1. Build QBE, libpionrt.a (+ libpionrt_cli.a), and decompress seed.ssa in parallel.
+  # Delegate runtime compilation to pion's canonical `scripts/build-runtime.sh` when present
+  # (pion >= b37d036617) so flags, stripping, deterministic `ar`, and the 64 KB gate never drift.
   CC="$CC" sh "$PION_SRC/scripts/build-qbe.sh" "$QBE" >"$TMP_DIR/qbe.log" 2>&1 &
   PID_QBE=$!
-  (
+  if [ -f "$PION_SRC/scripts/build-runtime.sh" ]; then
+    CC="$CC" sh "$PION_SRC/scripts/build-runtime.sh" --out-dir "$OUT_DIR" --cli >"$TMP_DIR/rt.log" 2>&1 &
+    PID_RT=$!
+    PID_CLI=""
+  else
+    (
+      # shellcheck disable=SC2086
+      "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+      if [ -n "$STRIP_CMD" ]; then
+        $STRIP_CMD "$OUT_DIR/pion_rt.o"
+      fi
+      rm -f "$RT_LIB"
+      ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_LIB" "$OUT_DIR/pion_rt.o"
+      LIB_SIZE="$(wc -c < "$RT_LIB" | tr -d ' ')"
+      if [ "$LIB_SIZE" -ge 65536 ]; then
+        echo "FAIL: libpionrt.a (${LIB_SIZE} bytes) exceeds 65536-byte budget" >&2
+        exit 1
+      fi
+    ) >"$TMP_DIR/rt.log" 2>&1 &
+    PID_RT=$!
     # shellcheck disable=SC2086
-    "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
-    if [ -n "$STRIP_CMD" ]; then
-      $STRIP_CMD "$OUT_DIR/pion_rt.o"
-    fi
-    rm -f "$RT_LIB"
-    ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_LIB" "$OUT_DIR/pion_rt.o"
-    LIB_SIZE="$(wc -c < "$RT_LIB" | tr -d ' ')"
-    if [ "$LIB_SIZE" -ge 65536 ]; then
-      echo "FAIL: libpionrt.a (${LIB_SIZE} bytes) exceeds 65536-byte budget" >&2
-      exit 1
-    fi
-  ) >"$TMP_DIR/rt.log" 2>&1 &
-  PID_RT=$!
-  # shellcheck disable=SC2086
-  "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o" >"$TMP_DIR/cli.log" 2>&1 &
-  PID_CLI=$!
+    "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o" >"$TMP_DIR/cli.log" 2>&1 &
+    PID_CLI=$!
+  fi
   gzip -dc "$PION_SRC/bootstrap/pionc-seed.ssa.gz" > "$TMP_DIR/seed.ssa" 2>"$TMP_DIR/gzip.log" &
   PID_GZIP=$!
 
   RC_QBE=0; RC_RT=0; RC_CLI=0; RC_GZIP=0
   wait "$PID_QBE" || RC_QBE=$?
   wait "$PID_RT" || RC_RT=$?
-  wait "$PID_CLI" || RC_CLI=$?
+  if [ -n "$PID_CLI" ]; then
+    wait "$PID_CLI" || RC_CLI=$?
+  fi
   wait "$PID_GZIP" || RC_GZIP=$?
-  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/cli.log" "$TMP_DIR/gzip.log"
+  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/gzip.log"
+  if [ -f "$TMP_DIR/cli.log" ]; then
+    cat "$TMP_DIR/cli.log"
+  fi
   if [ "$RC_QBE" -ne 0 ] || [ "$RC_RT" -ne 0 ] || [ "$RC_CLI" -ne 0 ] || [ "$RC_GZIP" -ne 0 ]; then
     echo "FAIL: parallel QBE/runtime/seed build failed (qbe=$RC_QBE rt=$RC_RT cli=$RC_CLI gzip=$RC_GZIP)" >&2
     exit 1
   fi
-  rm -f "$RT_CLI_LIB"
-  ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+  if [ -n "$PID_CLI" ]; then
+    rm -f "$RT_CLI_LIB"
+    ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+  fi
 
   # 2. Seed -> pionc_seed
   SEED_BIN="$TMP_DIR/pionc_seed"

@@ -1,8 +1,5 @@
 import "station_common"
 // Production pure-Pion `roles:rig` daemon plugin (`stillfail-station-pion run ...`),
-// built on the shared `daemon_core` transport & lifecycle core and assembling `station_store`,
-// `station_rules_bridge`, `station_jobs`, `station_vault`, and `station_rig` aligned with
-// `station/src/rig/main.ts`.
 import "base64"
 import "base_codec"
 import "form"
@@ -20,7 +17,6 @@ import "station_store"
 import "station_sys"
 import "station_vault"
 
-// Disjoint positive event IDs for Vault subprocesses (matched via `active_vault_runs.contains(ev_id)`).
 let VAULT_EV_START : Int64 = 1000000001L
 let VAULT_OUTPUT_MAX : Int = 65536
 let MAX_ACTIVE_VAULT_RUNS : Int = 16
@@ -129,7 +125,6 @@ fn finalize_streaming_put_to_stream(
       write_err = Some("failed to write file safely: " + put_ctx.rel)
     }
   } else if put_ctx.is_final {
-    // Truncate at final end offset so shorter overwrites never retain trailing bytes.
     let rc = station_sys::write_under_nofollow(
       put_ctx.work,
       put_ctx.rel,
@@ -198,7 +193,6 @@ fn rig_daemon_accept_peer_http() -> Bool {
   true
 }
 
-/// Entrypoint for `stillfail-station-pion run ...` (roles:rig).
 pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
   let mut state_opt : Option[RigRuntimeState] = None
 
@@ -217,7 +211,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       now_secs : Double,
       sep : String,
     ) -> Result[Unit, String] {
-      // Launcher-parity raw `cloud.json` check (rejects `"removed_at": null` just like `data.rs:202`).
       let cloud_path = nodepath::join(sep, [data, "mesh", "cloud.json"])
       let raw_cloud_ok = match ops_fs.read_text(cloud_path) {
         Ok(raw) => is_rig_raw_cloud_json(raw)
@@ -236,7 +229,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       let self_pid = ctx.self_pid
       let station_key = ctx.station_key
 
-      // Open `stillfail.db` primary writer (WAL + busy timeout + forward-tolerant migrations).
       let db_path = nodepath::join(sep, [data, "stillfail.db"])
       let store = match station_store::Store::open(db_path, wait_ms=5000, now_ms=host_shim::wall_ms()) {
         Ok(s) => s
@@ -294,7 +286,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               }
               None => ()
             }
-            // Emit exact `{ method: "task.changed", ref }` when task holds a 64-hex `push` ref.
             match t.push_ref {
               Some(ref_hex) => {
                 if t.source_station.length() > 0 && t.workspace.length() > 0 {
@@ -522,8 +513,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           on_join: fn(_tok : String, _person : String, _lock : Option[String], _ws : String) -> Result[station_rig::JoinResult, String] {
             Err("rig.join requires live control-plane enrollment")
           },
-          // Device tunneling on `stillfail/http/1` is enforced and dialled in `RigPeerHttpProxy`
-          // (`rig_handle_device_tunnel`); `reach_device` here is the `station_rig` availability hook.
           reach_device: fn(_dev : station_rig::Device) -> Result[() -> Unit, String] { Ok(fn() -> Unit {}) },
           stop_session: fn(ws : String, st : String, sess : String) -> Unit {
             let _ = remote_mgr.cancel_session_tasks(ws, st, sess, host_shim::wall_ms())
@@ -547,7 +536,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       rig.devices_enabled = true
       rig_opt = Some(rig)
 
-      // Pre-spawn grant recheck for queued remote tasks.
       remote_mgr.can_start = Some(fn(ws : String, st : String, sess : String) -> Bool {
         rig.grants.refusal(ws, st, sess) is None
       })
@@ -558,7 +546,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
       }
       let ways_store = station_mesh::WaysStore::new(station_key.id, stillfail_relays)
 
-      // Real `vault.run` / `vault.capture` process runner state with bounded active tracking.
       let active_vault_runs : Map[Int64, ActiveVaultRun] = Map::new()
       let vault_id_to_ev : Map[String, Int64] = Map::new()
       let active_vault_ev_ids : Array[Int64] = []
@@ -808,11 +795,13 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             Err(_) => false
           }
         }),
+        clone_file_hook: Some(fn(src, dst, cow_only) { station_sys::clone_file(src, dst, cow_only) }),
+        clone_verified_hook: Some(fn(dr, dl, sz, h, bd, tn) { station_sys::clone_verified(dr, dl, sz, h, bd, tn) }),
+        find_donors_hook: Some(fn(req) { station_sys::find_room_donors_json(req) }),
       }
 
       let awake = station_ops::AwakeState::new(fn(_why : String) -> Option[() -> Unit] { None })
 
-      // Track previous roster workspaces & peers for `followRoster` cleanup.
       let now_secs = (host_shim::wall_ms() / 1000L).to_double()
       let prev_peers_by_ws : Map[String, Array[String]] = Map::new()
       let prev_workspaces : Array[String] = []
@@ -829,7 +818,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
         prev_peers_by_ws.set(init_ms[i].workspace, ids)
       }
 
-      // Minimal `AgentsDoor` (`/jobs/notify`, `/jobs/screen`, `/healthz` — zero agent tools).
       let door_srv = station_http::HttpServer::with_defaults(ctx.mux_door)
       let door_cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
         if req.method == "GET" && req.path == "/healthz" {
@@ -1206,8 +1194,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     on_loop_step: fn(ctx : DaemonCtx, _now : Int64, _wall : Int64) -> Unit {
       match state_opt {
         Some(st) => {
-          // Wire `jobs.notify_url`, adopt jobs & reload grants, mark role ready, THEN announce
-          // AgentsDoor port (`control.serving("mcp", dport)`) so takeover never completes early.
           if st.door_started && !st.door_announced {
             match st.door_srv.listen_error() {
               Some(err) => {
@@ -1289,7 +1275,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             let _ = st.remote_mgr.drain_queue(wall)
           }
 
-          // Enforce `vault.run` / `vault.capture` command + grant deadlines over active runs only (bounded).
           let wall_sec = wall / 1000L
           for vi in 0..<st.active_vault_ev_ids.length() {
             let vev = st.active_vault_ev_ids[vi]
@@ -1305,7 +1290,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             }
           }
 
-          // Cooperative storage & dedicated host cache upkeep + disk pressure check.
           st.storage_upkeep.tick(
             now,
             wall,
@@ -1319,7 +1303,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             },
             on_runners=Some(fn(w_ms : Int64) -> Unit { if ctx.is_role_ready() { let _ = sweep_dead_runner_files_only(ctx, w_ms) } }),
           )
-          // Periodic upkeep (10m).
           if now >= st.next_upkeep_ms {
             let _ = st.job_mgr.upkeep(wall)
             let dt_opt = match station_ops::disk_space(ctx.data) { Some(ds) => Some(ds.total); None => None }
@@ -1329,7 +1312,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             st.next_upkeep_ms = now + UPKEEP_EVERY_MS
           }
 
-          // Periodic awake check.
           if now >= st.next_awake_ms {
             let rc = st.job_mgr.running_counts()
             let _ = st.awake.check(now, rc.remote_tasks > 0 || rc.jobs > 0 || st.active_vault_runs.length() > 0)
@@ -1353,7 +1335,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             }
             return
           }
-          // `followRoster`: diff workspaces & peers; cancel tasks for disappeared workspaces AND peers.
           let cur_ms = ctx.cloud.memberships(w_s.to_double())
           let cur_ws_set : Map[String, Bool] = Map::new()
           for ci in 0..<cur_ms.length() {
@@ -1396,7 +1377,6 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             st.prev_workspaces.push(cur_ms[ci].workspace)
           }
 
-          // Check if station gained a full workspace -> hand over to whole process (`becomeOther`), latched by `giving`.
           if ctx.cloud.full_memberships(w_s.to_double()).length() > 0 {
             if !st.giving {
               st.giving = true

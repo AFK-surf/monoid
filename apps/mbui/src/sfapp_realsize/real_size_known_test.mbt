@@ -375,7 +375,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-home": (984, 635, 78),
   "phone settings-appearance": (579, 395, 51),
   "phone settings-experimental": (444, 314, 41),
-  "phone settings-me": (530, 368, 49),
+  // Budget-raise: Account now displays a workspace visibility switch for each membership and explains which notifications still arrive.
+  "phone settings-me": (572, 388, 55),
   "phone settings-me-reading": (554, 385, 53),
   "phone settings-workspace": (673, 445, 68),
   "phone settings-security": (504, 343, 40),
@@ -799,11 +800,11 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide screen-reconnecting": (1282, 879, 80),
   "wide screen-trackpad": (1286, 884, 80),
   "wide screen-trackpad-command": (1286, 884, 80),
-  "wide settings-home": (591, 460, 68),
+  "wide settings-home": (668, 503, 81),
   "wide settings-appearance": (709, 549, 107),
   "wide settings-experimental": (526, 419, 64),
-  "wide settings-me": (591, 460, 68),
-  "wide settings-me-reading": (616, 477, 74),
+  "wide settings-me": (668, 503, 81),
+  "wide settings-me-reading": (693, 520, 87),
   "wide settings-workspace": (764, 572, 110),
   "wide settings-security": (666, 514, 76),
   "wide settings-vault": (769, 566, 93),
@@ -921,8 +922,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   // (raised once, 2026-11-17: the device asking's panel put up by a reaction of the shell as the workspace is in view
   // (sfapp's signed_in_prompts), in the frame the screen opens in, not by the old view over the pages a frame after it:
   // its nodes made, laid out and measured in that frame's count, nothing more shown)
-  "wide settings-lock-prompt": (664, 514, 82),
-  "wide settings-lock-prompt-role": (666, 516, 83),
+  "wide settings-lock-prompt": (748, 561, 97),
+  "wide settings-lock-prompt-role": (750, 563, 98),
   "wide settings-add-people": (869, 653, 125),
   "wide settings-workspace-mark": (998, 747, 116),
   // (2026-11-25: V8 font settings opens unified curated+local popover on settings-local-fonts; laid drops 800 -> 704)
@@ -967,7 +968,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-about": (658, 498, 79),
   "wide settings-changelog": (701, 555, 139),
   "wide settings-prices": (636, 531, 166),
-  "wide settings-notify-off": (591, 460, 68),
+  "wide settings-notify-off": (668, 503, 81),
   "wide settings-notify-denied": (645, 506, 97),
   // (the card to share made once as nodes, 2026-11-17: its poster and its looks' strip, what its old view built, now
   // made, laid out and measured by the window's tree; a change of `fleet` bound to what shows it)

@@ -1,0 +1,179 @@
+import "base_codec"
+import "grant_proto"
+import "rig_use_proto"
+
+fn ascii_lower(s : String) -> String {
+  let sb = StringBuilder()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c >= 65 && c <= 90 {
+      sb.write_byte((c + 32).to_byte())
+    } else {
+      sb.write_byte(c.to_byte())
+    }
+  }
+  sb.to_string()
+}
+
+fn json_str_field(obj : base_codec::Json, key : String) -> String {
+  match base_codec::json_get(obj, key) {
+    Some(Str(s)) => s.trim()
+    _ => ""
+  }
+}
+
+fn parse_mcp_use_timeout(args : base_codec::Json) -> Result[(String, Int64), String] {
+  match base_codec::json_get(args, "timeout") {
+    None => Ok(("idle", 3600L))
+    Some(Null) => Ok(("idle", 3600L))
+    Some(tobj) => match tobj {
+      Obj(_) => {
+        let kind = json_str_field(tobj, "kind")
+        if kind != "idle" && kind != "fixed" {
+          return Err("timeout.kind must be 'idle' or 'fixed'")
+        }
+        let secs = match base_codec::json_get(tobj, "seconds") {
+          Some(Num(f, _)) => {
+            let n = f.to_int64()
+            if n.to_double() != f {
+              return Err("timeout.seconds must be an integer")
+            }
+            n
+          }
+          _ => return Err("timeout.seconds is required")
+        }
+        if secs < 60L || secs > 2592000L || secs % 60L != 0L {
+          return Err("timeout.seconds must be whole minutes between 60 and 2592000")
+        }
+        Ok((kind, secs))
+      }
+      _ => Err("timeout must be an object {kind, seconds}")
+    }
+  }
+}
+
+fn handle_ask_phone_grant_for_mcp(
+  store : DevicesStore,
+  phones : Map[String, ActivePhone],
+  seq : Int64,
+  session : String,
+  workspace : String,
+  requester : String,
+  device : String,
+  reason : String,
+  at_ms : Int64,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  if workspace == "" || reason.trim() == "" {
+    let _ = reply.send(Err("workspace and reason are required"))
+    return
+  }
+  let target = device.trim()
+  let target_lc = ascii_lower(target)
+  let req_lc = ascii_lower(requester.trim())
+  if target == "" && req_lc == "" {
+    let _ = reply.send(Err("device or session requester email is required"))
+    return
+  }
+  let mut resolved_owner = ""
+  for k in phones.keys() {
+    match phones.get(k) {
+      Some(ph) if ph.alive.load() != 0 && ph.workspace == workspace => {
+        let owner_lc = ascii_lower(ph.owner_email)
+        let matched = if target == "" {
+          owner_lc == req_lc
+        } else {
+          owner_lc == target_lc || ph.serial == target || ph.device_name == target || ph.key == target
+        }
+        if matched {
+          resolved_owner = ph.owner_email
+          break
+        }
+      }
+      _ => ()
+    }
+  }
+  if resolved_owner == "" {
+    let _ = reply.send(Err("no matching online phone in workspace"))
+    return
+  }
+  let id = random_id("adb_", seq)
+  let pending_req = grant_proto::PhoneRequestRecord::{
+    id: id,
+    session: session,
+    chat: session,
+    owner: resolved_owner,
+    reason: reason.trim(),
+    at: at_ms,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: None,
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    link: None,
+    told_link: None,
+  }
+  match store.create_phone_request(pending_req) {
+    Ok(_) => { let _ = reply.send(Ok(pending_req.to_json())) }
+    Err(e) => { let _ = reply.send(Err(e)) }
+  }
+}
+
+fn handle_ask_station_use_for_mcp(
+  store : DevicesStore,
+  rigs : Map[String, RigState],
+  seq : Int64,
+  now_secs : Int64,
+  session : String,
+  workspace : String,
+  station : String,
+  device : Option[String],
+  reason : String,
+  timeout_kind : String,
+  timeout_secs : Int64,
+  reply : Channel[Result[String, String]],
+) -> Unit {
+  if workspace == "" || reason.trim() == "" {
+    let _ = reply.send(Err("workspace and reason are required"))
+    return
+  }
+  if timeout_kind != "idle" && timeout_kind != "fixed" {
+    let _ = reply.send(Err("timeout.kind must be 'idle' or 'fixed'"))
+    return
+  }
+  if timeout_secs < 60L || timeout_secs > 2592000L || timeout_secs % 60L != 0L {
+    let _ = reply.send(Err("timeout.seconds must be whole minutes between 60 and 2592000"))
+    return
+  }
+  let target_lc = ascii_lower(station.trim())
+  let mut resolved_rig = ""
+  let mut resolved_owner = ""
+  for k in rigs.keys() {
+    match rigs.get(k) {
+      Some(r) if r.workspace == workspace => {
+        if target_lc != "" && ascii_lower(r.rig_id) == target_lc {
+          resolved_rig = r.rig_id
+          resolved_owner = r.owner
+          break
+        }
+      }
+      _ => ()
+    }
+  }
+  if resolved_rig == "" {
+    let _ = reply.send(Err("no matching rig in workspace"))
+    return
+  }
+  let req = rig_use_proto::StationUseRequest::{
+    workspace: workspace,
+    station: resolved_rig,
+    session: session,
+    rig_id: resolved_rig,
+    device_id: device,
+    reason: reason.trim(),
+    timeout_secs: timeout_secs,
+  }
+  handle_ask_station_use(store, seq, now_secs, req, resolved_owner, timeout_kind, reply)
+}
