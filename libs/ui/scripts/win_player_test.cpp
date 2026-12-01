@@ -156,6 +156,35 @@ static void pump_ui(View *v, const std::vector<uint8_t> *file_bytes, double tota
   }
 }
 
+// Answers each read one piece per pump, the way the core's file parts arrive: a read's bytes come over several pumps.
+struct PieceRead {
+  int rid;
+  size_t off, end;
+};
+
+static void pump_pieces(View *v, const std::vector<uint8_t> &file_bytes, std::vector<PieceRead> &open, size_t piece) {
+  pump_ui(v, NULL, 0.0, 0);
+  double req_out[2] = {};
+  for (int rid = win_player_read_next(v, req_out); rid > 0; rid = win_player_read_next(v, req_out)) {
+    size_t off = req_out[0] > 0.0 ? (size_t)req_out[0] : 0;
+    size_t want = req_out[1] > 0.0 ? (size_t)req_out[1] : 0;
+    size_t end = off + want < file_bytes.size() ? off + want : file_bytes.size();
+    open.push_back({rid, off, end < off ? off : end});
+  }
+  for (size_t i = 0; i < open.size();) {
+    PieceRead &r = open[i];
+    size_t n = r.end - r.off < piece ? r.end - r.off : piece;
+    int more = r.off + n < r.end ? 1 : 0;
+    win_player_read_answer(v, r.rid, n ? file_bytes.data() + r.off : NULL, (int32_t)n, (double)file_bytes.size(), more);
+    r.off += n;
+    if (more) {
+      ++i;
+    } else {
+      open.erase(open.begin() + i);
+    }
+  }
+}
+
 static bool load_file(const char *path, std::vector<uint8_t> &out) {
   FILE *f = fopen(path, "rb");
   if (!f) return false;
@@ -317,6 +346,32 @@ int main(void) {
     CHECK(gw == 64 && gh == 48);
     CHECK(r > 200 && g < 60 && b < 60);
 
+    views.erase(v->vid);
+    v->closed = true;
+    win_player_close(v);
+    delete v;
+  }
+
+  // Test 2b: an MP4 whose moov trails its mdat, its reads answered one 512-byte piece per pump. The engine starts
+  // once the first piece says the length, and Media Foundation's MP4 source takes a short read as the stream's end,
+  // so a read must wait for all its bytes rather than answer with the first piece cached.
+  {
+    std::vector<uint8_t> trailing;
+    CHECK(load_file("test/host/playcheck-bframes.mp4", trailing));
+    View *v = new View;
+    v->vid = 4;
+    v->kind = 1;
+    CHECK(win_player_init(v, L"video/mp4"));
+    views[v->vid] = v;
+    v->player->cache->start_probe();
+    std::vector<PieceRead> open;
+    ULONGLONG t0 = GetTickCount64();
+    while (!v->ready && !v->failed && GetTickCount64() - t0 < 15000) {
+      pump_pieces(v, trailing, open, 512);
+      Sleep(5);
+    }
+    CHECK(v->ready == 1 && !v->failed);
+    CHECK(v->vw == 64 && v->vh == 36);
     views.erase(v->vid);
     v->closed = true;
     win_player_close(v);
