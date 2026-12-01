@@ -14,36 +14,72 @@ pub enum SessionStatus {
   FailedPermanently
 }
 
-// @json(rename_all = "camelCase")
+// Real Node Station ArchiveOption (`station/src/sessions/archive-policy.ts:10`)
+// @json
+pub struct ArchiveOption {
+  pub id : String
+  pub name : String
+  pub rubric : String
+  pub archive : Bool
+}
+
+// Real Node Station ArchivePolicy (`station/src/sessions/archive-policy.ts:11`)
+// @json
 pub struct ArchivePolicy {
-  enabled : Bool
-  max_age_days : Int
+  pub policy : String
+  pub options : Array[ArchiveOption]
+}
+
+// Real Node Station PolicyAuthor (`station/src/sessions/archive-policy.ts:13`)
+// @json
+pub struct PersonAuthor {
+  pub email : String
+  pub name : Option[String]
+}
+
+// @json
+pub struct AgentAuthor {
+  pub session : String
+}
+
+// @json(tag = "kind", rename_all = "camelCase")
+pub enum PolicyAuthor {
+  Person(PersonAuthor)
+  Agent(AgentAuthor)
+}
+
+// Exercises pub field rename override, omit_none=false, omit_none=true, and 32-bit Int bounds.
+// @json(rename_all = "camelCase")
+pub struct RetentionConfig {
+  pub enabled : Bool
+  pub max_age_days : Int
   // @json(rename = "keepPinned", omit_none = false)
-  retain_pinned : Option[Bool]
+  pub retain_pinned : Option[Bool]
   // @json(omit_none = true)
-  excluded_tags : Option[Array[String]]
+  pub excluded_tags : Option[Array[String]]
 }
 
 // @json(rename_all = "camelCase")
 pub struct SessionSummary {
-  session_key : String
-  title : String
-  status : SessionStatus
-  archived_at : Option[Int64]
-  last_event_id : UInt64
-  cost_usd : Double
-  pinned : Bool
-  labels : Map[String, String]
+  // @json(rename = "sessionKey")
+  pub session_key : String
+  pub title : String
+  pub status : SessionStatus
+  pub archived_at : Option[Int64]
+  pub last_event_id : UInt64
+  pub cost_usd : Double
+  pub pinned : Bool
+  pub labels : Map[String, String]
 }
 
 // @json(rename_all = "camelCase")
 pub struct VaultUse {
-  vault_id : String
-  secret_name : String
-  requested_by : String
-  approved_at : Option[Int64]
-  scopes : Array[String]
-  metadata : Map[String, String]
+  pub vault_id : String
+  pub secret_name : String
+  pub requested_by : String
+  pub approved_at : Option[Int64]
+  pub scopes : Array[String]
+  pub metadata : Map[String, String]
 }
 
 // @json(rename_all = "snake_case")
@@ -55,20 +91,20 @@ pub enum ShareScope {
 
 // @json(rename_all = "camelCase")
 pub struct ShareGrant {
-  grant_id : String
-  target_workspace : String
+  pub grant_id : String
+  pub target_workspace : String
   // @json(rename = "scope")
-  access_scope : ShareScope
-  allowed_channels : Array[String]
-  expires_at : Option[UInt64]
+  pub access_scope : ShareScope
+  pub allowed_channels : Array[String]
+  pub expires_at : Option[UInt64]
 }
 
 // @json(rename_all = "camelCase")
 pub struct ErrorPayload {
-  code : String
-  message : String
-  retry_after_ms : Option[Int64]
-  details : Option[base_codec::Json]
+  pub code : String
+  pub message : String
+  pub retry_after_ms : Option[Int64]
+  pub details : Option[base_codec::Json]
 }
 
 // @json(tag = "kind", rename_all = "camelCase")
@@ -88,21 +124,23 @@ pub enum WireNotice {
 
 // @json(rename_all = "camelCase")
 pub struct EventEnvelope {
-  last_event_id : UInt64
-  station_id : String
-  emitted_at : Int64
-  payload : EventPayload
-  notice : Option[WireNotice]
+  pub last_event_id : UInt64
+  pub station_id : String
+  pub emitted_at : Int64
+  pub payload : EventPayload
+  pub notice : Option[WireNotice]
 }
 
 // @json(rename_all = "camelCase")
 pub struct Overview {
-  station_id : String
-  version : String
-  uptime_ms : Int64
-  sessions : Array[SessionSummary]
-  archive_policy : ArchivePolicy
-  vault_uses : Array[VaultUse]
-  share_grants : Array[ShareGrant]
-  counters : Map[String, Int]
+  pub station_id : String
+  pub version : String
+  pub uptime_ms : Int64
+  pub sessions : Array[SessionSummary]
+  pub archive_policy : ArchivePolicy
+  pub policy_author : Option[PolicyAuthor]
+  pub retention : RetentionConfig
+  pub vault_uses : Array[VaultUse]
+  pub share_grants : Array[ShareGrant]
+  pub counters : Map[String, Int]
 }

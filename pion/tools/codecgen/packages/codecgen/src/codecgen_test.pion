@@ -14,7 +14,7 @@ test "case conversion snake and pascal to camel" {
   assert(to_snake_case("AdminGrant") == "admin_grant")
 }
 
-test "parse_type_expr primitives containers and rejections" {
+test "parse_type_expr primitives containers and strict external rejections" {
   match parse_type_expr("Option[Array[Map[String, UInt64]]]") {
     Ok(TypeExpr::TOption(TypeExpr::TArray(TypeExpr::TMap(TypeExpr::TUInt64)))) => ()
     _ => panic("expected nested Option[Array[Map[String, UInt64]]]")
@@ -23,9 +23,22 @@ test "parse_type_expr primitives containers and rejections" {
     Ok(TypeExpr::TJson) => ()
     _ => panic("expected TJson for base_codec::Json")
   }
-  match parse_type_expr("std/json::JsonValue") {
+  match parse_type_expr("Json") {
     Ok(TypeExpr::TJson) => ()
-    _ => panic("expected TJson for std/json::JsonValue")
+    _ => panic("expected TJson for Json")
+  }
+  // P1 #4: unsupported external / non-base_codec JSON types must be rejected at codegen time
+  match parse_type_expr("std/json::JsonValue") {
+    Err(e) => assert(str_find_from(e, "base_codec::Json", 0) >= 0)
+    Ok(_) => panic("std/json::JsonValue must be rejected")
+  }
+  match parse_type_expr("json::JsonValue") {
+    Err(e) => assert(str_find_from(e, "base_codec::Json", 0) >= 0)
+    Ok(_) => panic("json::JsonValue must be rejected")
+  }
+  match parse_type_expr("JsonValue") {
+    Err(e) => assert(str_find_from(e, "base_codec::Json", 0) >= 0)
+    Ok(_) => panic("JsonValue must be rejected")
   }
   match parse_type_expr("Map[Int, String]") {
     Err(e) => assert(str_find_from(e, "Map[String, T]", 0) >= 0)
@@ -37,11 +50,12 @@ test "parse_type_expr primitives containers and rejections" {
   }
 }
 
-test "load_defs_from_json deterministic order filtering and annotations" {
-  let src = "// @json(rename_all = \"camelCase\")\npub struct Zeta {\n  last_event_id : UInt64\n}\n\npub struct Skipped {\n  x : Int\n}\n\n// @json\npub struct Alpha {\n  // @json(rename = \"customName\", omit_none = false)\n  raw_name : Option[String]\n}\n"
+test "load_defs_from_json pub/mut field rename deterministic order and filtering" {
+  // P1 #3: pub and pub mut fields must keep @json(rename=..., omit_none=...) annotations
+  let src = "// @json(rename_all = \"camelCase\")\npub struct Zeta {\n  pub last_event_id : UInt64\n  // @json(rename = \"customKey\")\n  pub session_key : String\n  // @json(rename = \"optTs\", omit_none = false)\n  pub mut archived_at : Option[Int64]\n}\n\npub struct Skipped {\n  x : Int\n}\n\n// @json\npub struct Alpha {\n  // @json(rename = \"customName\", omit_none = false)\n  raw_name : Option[String]\n}\n"
   let sources : Map[String, String] = Map::new()
   sources.set("/tmp/s.pion", src)
-  let defs_json = "{\"defs\":[{\"pkg\":\"p\",\"name\":\"Zeta\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":2,\"sig\":\"struct Zeta { last_event_id: UInt64 }\"},{\"pkg\":\"p\",\"name\":\"Skipped\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":6,\"sig\":\"struct Skipped { x: Int }\"},{\"pkg\":\"p\",\"name\":\"PrivateOne\",\"kind\":\"struct\",\"pub\":false,\"file\":\"/tmp/s.pion\",\"line\":1,\"sig\":\"struct PrivateOne { a: Int }\"},{\"pkg\":\"p\",\"name\":\"Alpha\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":11,\"sig\":\"struct Alpha { raw_name: Option[String] }\"},{\"pkg\":\"p\",\"name\":\"GenIgnored\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s_codec_gen.pion\",\"line\":1,\"sig\":\"struct GenIgnored { a: Int }\"}]}"
+  let defs_json = "{\"defs\":[{\"pkg\":\"p\",\"name\":\"Zeta\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":2,\"sig\":\"struct Zeta { pub last_event_id: UInt64; pub session_key: String; pub mut archived_at: Option[Int64] }\"},{\"pkg\":\"p\",\"name\":\"Skipped\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":10,\"sig\":\"struct Skipped { x: Int }\"},{\"pkg\":\"p\",\"name\":\"PrivateOne\",\"kind\":\"struct\",\"pub\":false,\"file\":\"/tmp/s.pion\",\"line\":1,\"sig\":\"struct PrivateOne { a: Int }\"},{\"pkg\":\"p\",\"name\":\"Alpha\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":15,\"sig\":\"struct Alpha { raw_name: Option[String] }\"},{\"pkg\":\"p\",\"name\":\"GenIgnored\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s_codec_gen.pion\",\"line\":1,\"sig\":\"struct GenIgnored { a: Int }\"}]}"
   let defs = match load_defs_from_json(defs_json, sources, [], "/tmp/out.pion") {
     Ok(d) => d
     Err(e) => panic("unexpected error: " + e)
@@ -49,21 +63,19 @@ test "load_defs_from_json deterministic order filtering and annotations" {
   assert(defs.length() == 2)
   assert(defs[0].name == "Alpha")
   assert(defs[1].name == "Zeta")
-  match defs[0].kind {
-    TypeKind::Struct(fs) => {
-      assert(fs.length() == 1)
-      assert(fs[0].wire_name == "customName")
-      assert(!fs[0].omit_none)
-    }
-    _ => panic("expected struct Alpha")
-  }
   match defs[1].kind {
     TypeKind::Struct(fs) => {
-      assert(fs.length() == 1)
+      assert(fs.length() == 3)
       assert(fs[0].wire_name == "lastEventId")
-      assert(fs[0].omit_none)
+      assert(fs[1].wire_name == "customKey")
+      assert(fs[2].wire_name == "optTs")
+      assert(!fs[2].omit_none)
     }
     _ => panic("expected struct Zeta")
+  }
+  match validate_defs(defs) {
+    Ok(_) => ()
+    Err(e) => panic("valid defs failed validation: " + e)
   }
 
   // Whitelist selects Skipped even without @json
@@ -75,7 +87,7 @@ test "load_defs_from_json deterministic order filtering and annotations" {
   assert(wl_defs[0].name == "Skipped")
 
   // Reversing input order produces byte-identical emitted code
-  let defs_json_rev = "{\"defs\":[{\"pkg\":\"p\",\"name\":\"Alpha\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":11,\"sig\":\"struct Alpha { raw_name: Option[String] }\"},{\"pkg\":\"p\",\"name\":\"Zeta\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":2,\"sig\":\"struct Zeta { last_event_id: UInt64 }\"}]}"
+  let defs_json_rev = "{\"defs\":[{\"pkg\":\"p\",\"name\":\"Alpha\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":15,\"sig\":\"struct Alpha { raw_name: Option[String] }\"},{\"pkg\":\"p\",\"name\":\"Zeta\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/s.pion\",\"line\":2,\"sig\":\"struct Zeta { pub last_event_id: UInt64; pub session_key: String; pub mut archived_at: Option[Int64] }\"}]}"
   let defs_rev = match load_defs_from_json(defs_json_rev, sources, [], "/tmp/out.pion") {
     Ok(d) => d
     Err(e) => panic("unexpected rev error: " + e)
@@ -84,6 +96,25 @@ test "load_defs_from_json deterministic order filtering and annotations" {
   let out2 = emit_codec_file(defs_rev)
   assert(out1.starts_with("// Code generated by pion-codecgen; DO NOT EDIT."))
   assert(out1 == out2)
+}
+
+test "validate_defs rejects flattened enum tag collision" {
+  // P1 #2: flattened struct payload field colliding with enum tag must fail at codegen time
+  let src = "// @json\npub struct BadErr {\n  // @json(rename = \"kind\")\n  pub err_kind : String\n}\n\n// @json(tag = \"kind\")\npub enum BadEvent {\n  Failure(BadErr)\n}\n"
+  let sources : Map[String, String] = Map::new()
+  sources.set("/tmp/bad.pion", src)
+  let defs_json = "{\"defs\":[{\"pkg\":\"p\",\"name\":\"BadErr\",\"kind\":\"struct\",\"pub\":true,\"file\":\"/tmp/bad.pion\",\"line\":2,\"sig\":\"struct BadErr { pub err_kind: String }\"},{\"pkg\":\"p\",\"name\":\"BadEvent\",\"kind\":\"enum\",\"pub\":true,\"file\":\"/tmp/bad.pion\",\"line\":8,\"sig\":\"enum BadEvent { Failure(BadErr) }\"}]}"
+  let defs = match load_defs_from_json(defs_json, sources, [], "/tmp/out.pion") {
+    Ok(d) => d
+    Err(e) => panic("load failed: " + e)
+  }
+  match validate_defs(defs) {
+    Err(e) => {
+      assert(str_find_from(e, "BadEvent::Failure", 0) >= 0)
+      assert(str_find_from(e, "collides with enum tag `kind`", 0) >= 0)
+    }
+    Ok(_) => panic("expected tag collision validation error")
+  }
 }
 
 test "diff_summary reports drifted lines" {

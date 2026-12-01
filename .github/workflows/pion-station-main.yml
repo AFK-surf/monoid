@@ -5,6 +5,7 @@ on:
     paths:
       - "pion/station-main/**"
       - "pion/station-test-harness/**"
+      - "pion/tools/codecgen/**"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - "pion/station/packages/host_shim/**"
@@ -143,6 +144,10 @@ jobs:
         run: |
           bash -n pion/station-main/scripts/build.sh
           node pion/station-main/scripts/gen-i18n.mjs --check
+          "$PIONC" run -p codecgen pion/tools/codecgen -- check --pkg pion/tools/codecgen/packages/station_proto_sample --out pion/tools/codecgen/packages/station_proto_sample/src/schema_codec_gen.pion
+          "$PIONC" fmt --check pion/tools/codecgen
+          "$PIONC" check --json pion/tools/codecgen
+          "$PIONC" test --json pion/tools/codecgen
           "$PIONC" fmt --check pion/station-main
           "$PIONC" check --json pion/station-main
           "$PIONC" test --json pion/station-main

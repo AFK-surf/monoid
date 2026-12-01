@@ -149,6 +149,13 @@ pub fn main(world : World) -> Int {
     io_eprintln(world, "codecgen: no @json-annotated (or whitelisted) pub struct/enum found")
     return 1
   }
+  match validate_defs(defs) {
+    Ok(_) => ()
+    Err(e) => {
+      io_eprintln(world, "codecgen: validation error: " + e)
+      return 1
+    }
+  }
   let generated = emit_codec_file(defs)
   if mode == "generate" {
     match fs_write(world, out_file, generated) {

@@ -242,7 +242,15 @@ fn is_ident_char(c : Int) -> Bool {
 
 fn extract_member_name(raw_line : String) -> String {
   let mut s = raw_line.trim()
-  if s.starts_with("mut ") { s = s.slice(4, s.length()).trim() }
+  while true {
+    if s.starts_with("pub ") {
+      s = s.slice(4, s.length()).trim()
+    } else if s.starts_with("mut ") {
+      s = s.slice(4, s.length()).trim()
+    } else {
+      break
+    }
+  }
   let mut i = 0
   while i < s.length() && is_ident_char(s.code_unit_at(i)) { i += 1 }
   s.slice(0, i)
@@ -314,7 +322,7 @@ pub fn parse_type_expr(raw : String) -> Result[TypeExpr, String] {
   if s == "Int64" { return Ok(TypeExpr::TInt64) }
   if s == "UInt64" { return Ok(TypeExpr::TUInt64) }
   if s == "Double" { return Ok(TypeExpr::TDouble) }
-  if s == "Json" || s == "base_codec::Json" || s == "JsonValue" || s == "std/json::JsonValue" {
+  if s == "Json" || s == "base_codec::Json" {
     return Ok(TypeExpr::TJson)
   }
   if s.starts_with("Option[") && s.ends_with("]") {
@@ -338,6 +346,9 @@ pub fn parse_type_expr(raw : String) -> Result[TypeExpr, String] {
       Ok(t) => return Ok(TypeExpr::TMap(t))
       Err(e) => return Err(e)
     }
+  }
+  if s == "JsonValue" || str_find_from(s, "::", 0) >= 0 || str_find_from(s, "/", 0) >= 0 {
+    return Err("unsupported external/JSON type `" + s + "` (use `base_codec::Json` for raw JSON passthrough)")
   }
   if str_find_from(s, "[", 0) >= 0 {
     return Err("unsupported generic type: " + s)
@@ -364,7 +375,15 @@ fn parse_struct_sig(
   for i in 0..<items.length() {
     let mut item = items[i].trim()
     if item.length() == 0 { continue }
-    if item.starts_with("mut ") { item = item.slice(4, item.length()).trim() }
+    while true {
+      if item.starts_with("pub ") {
+        item = item.slice(4, item.length()).trim()
+      } else if item.starts_with("mut ") {
+        item = item.slice(4, item.length()).trim()
+      } else {
+        break
+      }
+    }
     let colon = str_find_from(item, ":", 0)
     if colon < 0 { return Err("malformed field in " + name + ": " + item) }
     let fname = item.slice(0, colon).trim()
@@ -523,4 +542,72 @@ pub fn load_defs_from_json(
   }
   sort_type_defs(out)
   Ok(out)
+}
+
+fn find_struct_fields(defs : Array[TypeDef], name : String) -> Option[Array[FieldDef]] {
+  for i in 0..<defs.length() {
+    if defs[i].name == name {
+      match defs[i].kind {
+        TypeKind::Struct(fs) => return Some(fs)
+        _ => return None
+      }
+    }
+  }
+  None
+}
+
+pub fn validate_defs(defs : Array[TypeDef]) -> Result[Unit, String] {
+  for i in 0..<defs.length() {
+    let td = defs[i]
+    match td.kind {
+      TypeKind::Struct(fs) => {
+        let seen : Array[String] = []
+        for j in 0..<fs.length() {
+          if contains_str(seen, fs[j].wire_name) {
+            return Err("struct " + td.name + ": duplicate wire field name `" + fs[j].wire_name + "`")
+          }
+          seen.push(fs[j].wire_name)
+        }
+      }
+      TypeKind::Enum(vs) => {
+        let seen : Array[String] = []
+        let mut has_payload = false
+        for j in 0..<vs.length() {
+          if contains_str(seen, vs[j].wire_name) {
+            return Err("enum " + td.name + ": duplicate wire variant tag `" + vs[j].wire_name + "`")
+          }
+          seen.push(vs[j].wire_name)
+          if vs[j].payloads.length() > 0 {
+            has_payload = true
+          }
+        }
+        if has_payload && td.opts.content.length() == 0 {
+          for j in 0..<vs.length() {
+            let v = vs[j]
+            if v.payloads.length() == 1 {
+              match v.payloads[0] {
+                TypeExpr::TNamed(tn) =>
+                match find_struct_fields(defs, tn) {
+                  Some(pfs) => {
+                    for k in 0..<pfs.length() {
+                      if pfs[k].wire_name == td.opts.tag {
+                        return Err(
+                          "enum " + td.name + "::" + v.name + ": flattened struct " + tn +
+                          " field `" + pfs[k].name + "` has wire name `" + pfs[k].wire_name +
+                          "` which collides with enum tag `" + td.opts.tag + "`",
+                        )
+                      }
+                    }
+                  }
+                  None => ()
+                }
+                _ => ()
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(())
 }
