@@ -1654,6 +1654,146 @@ test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly
     reopened3fAfter.inner.runner.shutdown();
   }
 
+  // --- 3f-2. Astra R19 P1: lost-response conditional DELETE (Cloud ACTUALLY deleted H0, response lost as 503) ->
+  // SQLite offline restart retaining H0 -> open() WITHOUT intervening refresh converges Cloud, S1, opener held,
+  // pinnedHeld, and subsequent offline restart to G1 ---
+  const r3fLost = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
+  const inner3fLost = r3fLost.core.inner;
+  const s3fLostSigner = await inner3fLost.runner.run(Signer.make(r3fLost.host));
+  const h0Lost = wsGenesis("ws", s3fLostSigner, true, [{ key: S1, name: "studio" }], g.keys, ME, []);
+  const h0LostHash = entryHash(h0Lost);
+  r3fLost.cloud.chains.set("ws", [h0Lost]);
+  let s1LostChain: Entry[] = [h0Lost];
+  let loseCommittedDeleteOnce = true;
+  let lostDeleteCalls = 0;
+  inner3fLost.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") {
+        const h = s1LostChain.length === 0 ? null : { seq: s1LostChain.length - 1, hash: entryHash(s1LostChain.at(-1)!), genesis: entryHash(s1LostChain[0]!) };
+        return Effect.succeed({ head: h, entries: [...s1LostChain], serves: ["told", "forks"] });
+      }
+      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        s1LostChain = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: s1LostChain.length, head: { seq: 0, hash: entryHash(s1LostChain[0]!), genesis: entryHash(s1LostChain[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3fLost.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      lostDeleteCalls++;
+      const out = r3fLost.cloud.reply(req); // Cloud ACTUALLY commits the DELETE!
+      if (loseCommittedDeleteOnce) {
+        loseCommittedDeleteOnce = false;
+        return new Status(503, { error: "response lost after commit" });
+      }
+      return out;
+    }
+    return r3fLost.cloud.reply(req);
+  });
+  await inner3fLost.runner.run(read(inner3fLost, "ws"));
+  inner3fLost.data.update({ topic: "workspace", workspace: "ws" }, (v: any) => ({ ...v, locked: false }));
+  assert.equal(held(inner3fLost, "ws")?.head?.hash, h0LostHash);
+  assert.equal(safeNow(inner3fLost, "ws"), true);
+  // S1 resets; read() sends conditional DELETE which Cloud EXECUTES (Cloud is now empty!), but response is lost (503).
+  s1LostChain = [];
+  await inner3fLost.runner.run(read(inner3fLost, "ws"));
+  await r3fLost.host.time.pass(200);
+  assert.equal(lostDeleteCalls, 1);
+  assert.equal(r3fLost.cloud.chains.has("ws"), false, "Cloud actually committed the DELETE before response was lost");
+  assert.equal(held(inner3fLost, "ws")?.head?.hash, h0LostHash, "client retains confirmed H0 while response was lost");
+  assert.equal(held(inner3fLost, "ws")?.cloudOnly ?? false, false);
+  assert.equal(safeNow(inner3fLost, "ws"), true);
+  await inner3fLost.runner.run(inner3fLost.data.writtenDurableForWorkspace("ws"));
+  inner3fLost.runner.shutdown();
+  // Reopen fresh Core from the same SQLite DB offline first, then reconnect Cloud (which is ALREADY empty!) and call
+  // lock.open WITHOUT running an intervening normal read()!
+  let cloudOfflineLost = true;
+  stationReplies(r3fLost.host, (req) => {
+    if (cloudOfflineLost) return new Status(503, { error: "offline" });
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      lostDeleteCalls++;
+      return r3fLost.cloud.reply(req);
+    }
+    return r3fLost.cloud.reply(req);
+  });
+  const reopenedLost = await Core.create(r3fLost.host, { clock: r3fLost.host.time.clock, sample: 0, wire: () => new HostWire(r3fLost.host) });
+  reopenedLost.inner.mesh = () => withoutMesh(ME);
+  const uiLost = reopenedLost.connect();
+  let idLost = 700;
+  const askLost = async (name: string, params: Record<string, unknown>) => {
+    const n = ++idLost;
+    const done = new Map<number, Record<string, unknown>>();
+    const take = () => {
+      for (const [, m] of r3fLost.host.takeEmitted()) {
+        const msg = m as Record<string, unknown>;
+        if ("ok" in msg || "error" in msg) done.set(msg.id as number, msg);
+      }
+    };
+    call(reopenedLost, uiLost, n, name, params);
+    await r3fLost.host.time.passUntil(40_000, () => (take(), done.has(n)));
+    const a = done.get(n);
+    if (!a) throw new Error(`${name}: no answer`);
+    if ("error" in a) throw Object.assign(new Error((a.error as { message: string }).message), { code: (a.error as { code: string }).code });
+    return a.ok;
+  };
+  let newGenLost = "";
+  try {
+    reopenedLost.inner.stations.requests.call = (addr, method, path, body) => {
+      if (addr.station === S1 && path.startsWith("/lock")) {
+        if (method === "GET") {
+          const h = s1LostChain.length === 0 ? null : { seq: s1LostChain.length - 1, hash: entryHash(s1LostChain.at(-1)!), genesis: entryHash(s1LostChain[0]!) };
+          return Effect.succeed({ head: h, entries: [...s1LostChain], serves: ["told", "forks"] });
+        }
+        if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+          s1LostChain = [...(body as { entries: Entry[] }).entries];
+          return Effect.succeed({ taken: s1LostChain.length, head: { seq: 0, hash: entryHash(s1LostChain[0]!), genesis: entryHash(s1LostChain[0]!) } });
+        }
+      }
+      return Effect.fail(new CoreError("offline", "offline"));
+    };
+    await r3fLost.host.time.pass(200);
+    assert.equal(held(reopenedLost.inner, "ws")?.head?.hash, h0LostHash, "reopened offline still holds H0");
+    assert.equal(held(reopenedLost.inner, "ws")?.cloudOnly ?? false, false);
+    // Cloud comes back online (ALREADY empty, so POST G1 will NOT hit 409!) -> open() directly without read()!
+    cloudOfflineLost = false;
+    await r3fLost.host.time.pass(2_000);
+    const openedLost = (await askLost("lock.open", { workspace: "ws" })) as { head: Head };
+    newGenLost = openedLost.head.genesis;
+    assert.notEqual(newGenLost, h0LostHash);
+    assert.equal(entryHash(r3fLost.cloud.chains.get("ws")![0]!), newGenLost, "Cloud points to G1");
+    assert.equal(entryHash(s1LostChain[0]!), newGenLost, "station S1 points to G1");
+    assert.equal(held(reopenedLost.inner, "ws")?.head?.genesis, newGenLost, "Astra R19 P1: opener held points to G1 after lost-response DELETE");
+    assert.equal(held(reopenedLost.inner, "ws")?.cloudOnly ?? false, false);
+    assert.deepEqual(
+      (reopenedLost.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
+      { genesis: newGenLost, ids: [S1] },
+      "Astra R19 P1: opener pinnedHeld points to G1 after lost-response DELETE",
+    );
+    await reopenedLost.inner.runner.run(reopenedLost.inner.data.writtenDurableForWorkspace("ws"));
+  } finally {
+    reopenedLost.inner.runner.shutdown();
+  }
+  // Third Core offline against same SQLite DB -> verify G1 + pinnedHeld + safeNow persist!
+  cloudOfflineLost = true;
+  const reopenedLostAfter = await Core.create(r3fLost.host, { clock: r3fLost.host.time.clock, sample: 0, wire: () => new HostWire(r3fLost.host) });
+  reopenedLostAfter.inner.mesh = () => withoutMesh(ME);
+  try {
+    await r3fLost.host.time.pass(200);
+    assert.equal(held(reopenedLostAfter.inner, "ws")?.head?.genesis, newGenLost, "G1 persists across offline restart after lost-response DELETE");
+    assert.equal(held(reopenedLostAfter.inner, "ws")?.cloudOnly ?? false, false);
+    assert.deepEqual(
+      (reopenedLostAfter.inner.data.record("lockServes", "ws") as { pinned?: unknown } | undefined)?.pinned,
+      { genesis: newGenLost, ids: [S1] },
+      "G1 pinnedHeld persists across offline restart",
+    );
+    assert.equal(safeNow(reopenedLostAfter.inner, "ws"), true);
+  } finally {
+    reopenedLostAfter.inner.runner.shutdown();
+  }
+
   // --- 3h. Astra R18 P1 #2: two concurrent interleaved read() resets (both conditional DELETEs returning 200) MUST NOT
   // resurrect the ended old root, and a late returning read() MUST NOT overwrite a new root opened in between ---
   const r3h = await rig(() => ({}), undefined, [S1], [], undefined, [], ownerView);
