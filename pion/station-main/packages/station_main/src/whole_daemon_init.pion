@@ -493,52 +493,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
   let replica_bs_cell : Array[Bool] = [false]
   core.api.edge_status_fn = Some(fn() -> base_codec::Json {
-    base_codec::json_obj([
-      (
-        "replica",
-        base_codec::json_obj([
-          ("ready", base_codec::json_bool(true)),
-          ("beforeStoreCalled", base_codec::json_bool(replica_bs_cell[0])),
-          ("inFlightMoves", base_codec::json_int(replica.in_flight_moves.length())),
-        ]),
-      ),
-      (
-        "devices",
-        base_codec::json_obj([
-          ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
-          // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
-          ("terminals", base_codec::json_int(0)),
-          ("logins", base_codec::json_int(logins.live_count())),
-          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
-        ]),
-      ),
-      (
-        "browser",
-        base_codec::json_obj([
-          ("running", base_codec::json_int(browser.running_count())),
-          ("pendingKills", base_codec::json_int(browser.pending_kill_count())),
-        ]),
-      ),
-      (
-        "connects",
-        base_codec::json_obj([
-          ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
-          ("total", base_codec::json_int(connects.connector_count())),
-          ("running", base_codec::json_int(connects.running_count())),
-          ("remote", base_codec::json_int(remote_connects.length())),
-          ("stopped", base_codec::json_bool(connects.is_stopped())),
-        ]),
-      ),
-      (
-        "mux",
-        base_codec::json_obj([
-          ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
-          ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
-          ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
-          ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
-        ]),
-      ),
-    ])
+    build_edge_status_json(ctx, core, replica, replica_bs_cell[0], devices, logins, browser, connects, remote_connects, enabled_in_cfg)
   })
 
   // Wave 17E-4A: Non-blocking Managed MCP runtime (stdio via station_sys + HTTP/SSE via ctx.mux_role).
@@ -1106,53 +1061,19 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
           let bs_ok = st.replica_before_store_ok
           st.core.api.edge_status_fn = Some(fn() -> base_codec::Json {
-            base_codec::json_obj([
-              (
-                "replica",
-                base_codec::json_obj([
-                  ("ready", base_codec::json_bool(true)),
-                  ("beforeStoreCalled", base_codec::json_bool(bs_ok)),
-                  ("inFlightMoves", base_codec::json_int(st.replica.in_flight_moves.length())),
-                ]),
-              ),
-              (
-                "devices",
-                base_codec::json_obj([
-                  ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
-                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
-                  ("terminals", base_codec::json_int(0)),
-                  ("logins", base_codec::json_int(st.logins.live_count())),
-                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),
-                ]),
-              ),
-              (
-                "browser",
-                base_codec::json_obj([
-                  ("running", base_codec::json_int(st.browser.running_count())),
-                  ("pendingKills", base_codec::json_int(st.browser.pending_kill_count())),
-                ]),
-              ),
-              (
-                "connects",
-                base_codec::json_obj([
-                  ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
-                  ("total", base_codec::json_int(st.connects.connector_count())),
-                  ("running", base_codec::json_int(st.connects.running_count())),
-                  ("remote", base_codec::json_int(st.remote_connects.length())),
-                  ("stopped", base_codec::json_bool(st.connects.is_stopped())),
-                ]),
-              ),
-              ("sessionsHost", st.sessions_host.status_json()),
-              (
-                "mux",
-                base_codec::json_obj([
-                  ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
-                  ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
-                  ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
-                  ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
-                ]),
-              ),
-            ])
+            build_edge_status_json(
+              ctx,
+              st.core,
+              st.replica,
+              bs_ok,
+              st.devices,
+              st.logins,
+              st.browser,
+              st.connects,
+              st.remote_connects,
+              enabled_in_cfg,
+              sessions_host_json=Some(st.sessions_host.status_json()),
+            )
           })
           let adopt_wall_ms = host_shim::wall_ms()
           let adopt_now_ms = host_shim::now_ms()

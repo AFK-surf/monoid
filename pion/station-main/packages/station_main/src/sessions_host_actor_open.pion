@@ -79,6 +79,8 @@ fn handle_actor_node_open(
     st.core.config.home_workspace,
     bridge.data_dir,
     bridge.sep,
+    host_workspaces=pshare_current_host_workspaces(ctx),
+    revoked_borrowed=Some(st.copilot.revoked_borrowed),
   ) {
     Ok(p) => p
     Err(e) => {

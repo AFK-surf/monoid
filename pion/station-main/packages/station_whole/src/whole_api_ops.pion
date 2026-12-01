@@ -620,7 +620,7 @@ fn update_config_with(
   }
 }
 
-fn json_obj_set(obj : base_codec::Json, key : String, jval : Option[base_codec::Json]) -> base_codec::Json {
+pub fn json_obj_set(obj : base_codec::Json, key : String, jval : Option[base_codec::Json]) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = []
   match obj {
     base_codec::Json::Obj(entries) => {
