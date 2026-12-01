@@ -24,3 +24,7 @@ flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0
 [link.linux]
 c_sources = ["native/devices_os.c"]
 libs = ["sqlite3", "pthread"]
+
+[link.macos]
+c_sources = ["native/devices_os.c"]
+libs = ["sqlite3", "pthread"]

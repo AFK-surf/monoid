@@ -9,7 +9,11 @@ int upkeep_stat(const char *p, int64_t *dev, int64_t *mtime) {
     struct stat s;
     if (lstat(p,&s)) return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
     *dev = s.st_dev;
+#ifdef __APPLE__
+    *mtime = (int64_t)s.st_mtimespec.tv_sec * 1000LL + (int64_t)(s.st_mtimespec.tv_nsec / 1000000L);
+#else
     *mtime = s.st_mtim.tv_sec * (int64_t)1000 + s.st_mtim.tv_nsec/1000000;
+#endif
     if (S_ISDIR(s.st_mode)) return 1;
     if (S_ISREG(s.st_mode)) return 2;
     return 3;
@@ -39,7 +43,9 @@ int upkeep_lock_marker(const char *path, const char *marker) {
     return ok ? 1 : -1;
 }
 
+#ifndef __APPLE__
 #include <openssl/rand.h>
+#endif
 #include <stdio.h>
 int upkeep_login_home(const char *parent, char id[15]) {
     int dir = open(parent, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -47,7 +53,11 @@ int upkeep_login_home(const char *parent, char id[15]) {
     int ok = 0;
     for (int attempt = 0; attempt < 8; ++attempt) {
         unsigned char bytes[4];
+#ifdef __APPLE__
+        arc4random_buf(bytes, sizeof bytes);
+#else
         if (RAND_bytes(bytes, sizeof bytes) != 1) break;
+#endif
         snprintf(id,15,"login-%02x%02x%02x%02x",bytes[0],bytes[1],bytes[2],bytes[3]);
         if (mkdirat(dir,id,0700) == 0) { ok = 1; break; }
         if (errno != EEXIST) break;

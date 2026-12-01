@@ -134,7 +134,7 @@ fn Server::update(self : Server, w : World, fd : Int, c : Client) -> Unit {
 
 fn Server::client_ready(self : Server, w : World, workers : Scope, fd : Int, mask : Int, status : () -> String) -> Unit {
   let c = match self.clients.get(fd) { Some(c) => c; None => return }
-  if (mask & net::EV_ERR) != 0 { self.drop_client(w, fd); return }
+  if (mask & net::EV_ERR) != 0 && (mask & (net::EV_READ | net::EV_WRITE)) == 0 { self.drop_client(w, fd); return }
   if (mask & net::EV_READ) != 0 && !c.read_eof {
     let buf = StringBuilder()
     let n = tcp_read_nb(w, fd, buf, 4096)

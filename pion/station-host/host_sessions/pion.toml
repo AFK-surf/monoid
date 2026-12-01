@@ -44,3 +44,8 @@ nodepath = { path = "../../station/packages/nodepath" }
 [link.linux]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
 libs = ["pthread"]
+
+[link.macos]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
+libs = ["pthread"]

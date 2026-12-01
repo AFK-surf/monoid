@@ -10,9 +10,18 @@
 #include <curl/curl.h>
 #include <poll.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <time.h>
 
-int vault_entropy(unsigned char *out, int len) { return RAND_bytes(out, len) == 1; }
+int vault_entropy(unsigned char *out, int len) {
+    if (len < 0) return 0;
+#ifdef __APPLE__
+    if (len > 0) arc4random_buf(out, (size_t)len);
+    return 1;
+#else
+    return RAND_bytes(out, len) == 1;
+#endif
+}
 
 SSL *vault_tls_server(int fd, const char *cert, const char *key) {
     SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());

@@ -9,7 +9,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/event.h>
+#else
 #include <sys/syscall.h>
+#endif
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,6 +23,40 @@ static int64_t mono_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static int make_cloexec_pipe(int pipes[2]) {
+#ifdef __APPLE__
+    if (pipe(pipes) != 0) return -1;
+    if (fcntl(pipes[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(pipes[1], F_SETFD, FD_CLOEXEC) < 0) {
+        close(pipes[0]);
+        close(pipes[1]);
+        return -1;
+    }
+    return 0;
+#else
+    return pipe2(pipes, O_CLOEXEC);
+#endif
+}
+
+// Returns >= 0 fd pollable for process exit, -2 if already exited (ESRCH), -1 on error.
+static int open_exit_watch(pid_t pid) {
+#ifdef __APPLE__
+    int kq = kqueue();
+    if (kq < 0) return -1;
+    if (fcntl(kq, F_SETFD, FD_CLOEXEC) < 0) { close(kq); return -1; }
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, NULL);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) {
+        int gone = errno == ESRCH;
+        close(kq);
+        return gone ? -2 : -1;
+    }
+    return kq;
+#else
+    int fd = (int)syscall(SYS_pidfd_open, pid, 0);
+    return fd < 0 && errno == ESRCH ? -2 : fd;
+#endif
 }
 
 // argv entries are NUL-terminated inside a length-delimited buffer.
@@ -40,7 +78,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     struct pollfd check = { cancel, POLLIN, 0 };
     if (poll(&check, 1, 0) != 0) goto done;
     int pipes[2];
-    if (pipe2(pipes, O_CLOEXEC) != 0) goto done;
+    if (make_cloexec_pipe(pipes) != 0) goto done;
     posix_spawn_file_actions_t fa;
     posix_spawnattr_t attr;
     if (posix_spawn_file_actions_init(&fa)) goto pipes_done;
@@ -53,9 +91,9 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
         posix_spawnattr_setpgroup(&attr, 0) ||
         posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ)) goto attr_done;
     close(pipes[1]); pipes[1] = -1;
-    int exitfd = syscall(SYS_pidfd_open, pid, 0);
-    if (exitfd < 0) goto reap;
-    struct pollfd fds[] = {{pipes[0], POLLIN, 0}, {exitfd, POLLIN, 0}, {cancel, POLLIN, 0}};
+    int exitfd = open_exit_watch(pid);
+    if (exitfd == -1) goto reap;
+    struct pollfd fds[] = {{pipes[0], POLLIN, 0}, {exitfd >= 0 ? exitfd : -1, POLLIN, 0}, {cancel, POLLIN, 0}};
     int used = 0, cap = 4096, status = 0;
     char *buffer = malloc(cap);
     const int64_t until = mono_ms() + timeout;
@@ -93,7 +131,7 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
         }
     }
     free(buffer);
-    close(exitfd);
+    if (exitfd >= 0) close(exitfd);
 reap:
     if (pid > 0) {
         kill(-pid,SIGKILL);

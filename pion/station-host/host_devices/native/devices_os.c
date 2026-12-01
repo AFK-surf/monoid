@@ -16,6 +16,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <sys/proc_info.h>
+#endif
 
 int hd_self_pid(void) { return (int)getpid(); }
 int hd_self_pgid(void) { return (int)getpgrp(); }
@@ -129,8 +133,20 @@ int hd_tcp_connect_nb(const char *host, int port) {
   } else {
     return -1;
   }
+#ifdef __APPLE__
+  int fd = socket(family, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int fl = fcntl(fd, F_GETFL, 0);
+  if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0 || fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) {
+    close(fd);
+    return -1;
+  }
+  int yes = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+#else
   int fd = socket(family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
   if (fd < 0) return -1;
+#endif
   int rc = connect(fd, (struct sockaddr *)&ss, slen);
   if (rc == 0 || (rc < 0 && errno == EINPROGRESS)) return fd;
   close(fd);
@@ -397,7 +413,7 @@ void hd_sha256_free(void *p) {
 }
 
 int hd_count_open_fds(void) {
-#ifdef __linux__
+#if defined(__linux__)
   DIR *d = opendir("/proc/self/fd");
   if (!d) return -1;
   int n = 0;
@@ -407,6 +423,10 @@ int hd_count_open_fds(void) {
   }
   closedir(d);
   return n;
+#elif defined(__APPLE__)
+  int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+  if (bytes < 0) return -1;
+  return bytes / (int)sizeof(struct proc_fdinfo);
 #else
   return -1;
 #endif
@@ -642,6 +662,98 @@ int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
   int ninodes = collect_inodes_exact(table_path, want_client_local, want_client_rem, inodes, 0, 32);
   if (ninodes < 0) return -1;
   return pids_for_inodes(inodes, ninodes, out_pids, cap);
+}
+
+#elif defined(__APPLE__)
+
+int hd_proc_ppid(int pid) {
+  struct proc_bsdinfo info;
+  if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info)) != (int)sizeof(info)) return -1;
+  return (int)info.pbi_ppid;
+}
+
+int hd_proc_pgid(int pid) {
+  struct proc_bsdinfo info;
+  if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info)) != (int)sizeof(info)) return -1;
+  return (int)info.pbi_pgid;
+}
+
+int hd_proc_cwd(int pid, char *out_buf, int cap) {
+  if (pid <= 0 || !out_buf || cap <= 1) return -1;
+  struct proc_vnodepathinfo vpi;
+  if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vpi, (int)sizeof(vpi)) != (int)sizeof(vpi)) return -1;
+  if (vpi.pvi_cdir.vip_path[0] == '\0') return -1;
+  return hd_realpath(vpi.pvi_cdir.vip_path, out_buf, cap);
+}
+
+int hd_tcp_fd_pids(int accepted_fd, int *out_pids, int cap) {
+  if (accepted_fd < 0 || !out_pids || cap <= 0) return -1;
+  struct sockaddr_storage local_sa, peer_sa;
+  socklen_t local_len = sizeof(local_sa), peer_len = sizeof(peer_sa);
+  if (getsockname(accepted_fd, (struct sockaddr *)&local_sa, &local_len) != 0) return -1;
+  if (getpeername(accepted_fd, (struct sockaddr *)&peer_sa, &peer_len) != 0) return -1;
+  if (local_sa.ss_family != peer_sa.ss_family) return -1;
+  if (local_sa.ss_family != AF_INET && local_sa.ss_family != AF_INET6) return -1;
+
+  int est = proc_listallpids(NULL, 0);
+  if (est <= 0) return -1;
+  int pid_cap = est * 2 + 256;
+  pid_t *pids = (pid_t *)malloc((size_t)pid_cap * sizeof(pid_t));
+  if (!pids) return -1;
+  int npids = proc_listallpids(pids, pid_cap * (int)sizeof(pid_t));
+  if (npids <= 0) { free(pids); return -1; }
+
+  struct proc_fdinfo *fds = NULL;
+  int fds_cap = 0;
+  int found = 0;
+  for (int i = 0; i < npids && found < cap; ++i) {
+    int pid = (int)pids[i];
+    if (pid <= 0) continue;
+    int need = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (need <= 0) continue;
+    int want = need + 32 * (int)sizeof(struct proc_fdinfo);
+    if (want > fds_cap) {
+      struct proc_fdinfo *nf = (struct proc_fdinfo *)realloc(fds, (size_t)want);
+      if (!nf) { free(fds); free(pids); return -1; }
+      fds = nf;
+      fds_cap = want;
+    }
+    int got = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, fds, fds_cap);
+    if (got <= 0) continue;
+    int nfds = got / (int)sizeof(struct proc_fdinfo);
+    for (int j = 0; j < nfds; ++j) {
+      if (fds[j].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+      struct socket_fdinfo si;
+      if (proc_pidfdinfo(pid, fds[j].proc_fd, PROC_PIDFDSOCKETINFO, &si, (int)sizeof(si)) != (int)sizeof(si)) continue;
+      if (si.psi.soi_kind != SOCKINFO_TCP) continue;
+      const struct in_sockinfo *ini = &si.psi.soi_proto.pri_tcp.tcpsi_ini;
+      int match = 0;
+      if (local_sa.ss_family == AF_INET) {
+        const struct sockaddr_in *l4 = (const struct sockaddr_in *)&local_sa;
+        const struct sockaddr_in *p4 = (const struct sockaddr_in *)&peer_sa;
+        match = (ini->insi_vflag & INI_IPV4) != 0 &&
+                (uint16_t)ini->insi_lport == p4->sin_port &&
+                (uint16_t)ini->insi_fport == l4->sin_port &&
+                ini->insi_laddr.ina_46.i46a_addr4.s_addr == p4->sin_addr.s_addr &&
+                ini->insi_faddr.ina_46.i46a_addr4.s_addr == l4->sin_addr.s_addr;
+      } else {
+        const struct sockaddr_in6 *l6 = (const struct sockaddr_in6 *)&local_sa;
+        const struct sockaddr_in6 *p6 = (const struct sockaddr_in6 *)&peer_sa;
+        match = (ini->insi_vflag & INI_IPV6) != 0 &&
+                (uint16_t)ini->insi_lport == p6->sin6_port &&
+                (uint16_t)ini->insi_fport == l6->sin6_port &&
+                memcmp(ini->insi_laddr.ina_6.s6_addr, p6->sin6_addr.s6_addr, 16) == 0 &&
+                memcmp(ini->insi_faddr.ina_6.s6_addr, l6->sin6_addr.s6_addr, 16) == 0;
+      }
+      if (match) {
+        out_pids[found++] = pid;
+        break;
+      }
+    }
+  }
+  free(fds);
+  free(pids);
+  return found;
 }
 
 #else

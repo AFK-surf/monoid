@@ -54,7 +54,8 @@ fn flush(w : World, dest : Stream, source : Stream) -> Bool {
   if !dest.drain(w) { return false }
   let pending = dest.pending()
   if source.eof && pending == 0 && !dest.finished {
-    if tcp_shutdown_write(w, dest.fd) < 0 { return false }
+    // BSD/macOS shutdown(SHUT_WR) returns ENOTCONN if the peer already closed.
+    let _ = tcp_shutdown_write(w, dest.fd)
     dest.finished = true
   }
   true

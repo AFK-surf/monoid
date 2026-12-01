@@ -10,7 +10,7 @@ fn i64_opt(n : Option[Int]) -> Option[Int64] { match n { Some(v) => Some(v.to_in
 fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
   station_store::JobRecord::{
     id:j.id,session_key:j.session,name:j.name,command:j.command,cwd:j.cwd,port:i64_opt(j.port),token:j.token,
-    state:station_jobs::job_state_to_store_str(j.state,j.port.is_some()),pgid:i64_opt(j.pgid),
+    state:match j.state { Stopping => "stopped"; _ => station_jobs::job_state_to_store_str(j.state,j.port.is_some()) },pgid:i64_opt(j.pgid),
     exit_code:i64_opt(j.exit_code),started_at:j.started_at,ended_at:j.ended_at,restarts:j.restarts.to_int64(),
     log:j.log_path,watch:j.watch,queued:None,screen:None,size:None,small:None,ran_at:j.ran_at
   }
