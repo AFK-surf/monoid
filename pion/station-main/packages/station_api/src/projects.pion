@@ -86,18 +86,15 @@ pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Opt
 
 pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Array[String], String] {
   let out : Array[String] = []
-  let mut i = 0
-  while i < raw.length() {
+  for i in 0..<raw.length() {
     let r = raw[i].trim()
     if r.length() == 0 {
-      i = i + 1
       continue
     }
     if utf16_len(r) > MAX_PROJECT_REF_LEN {
       if strict {
         return Err("ref must be at most 512 characters")
       }
-      i = i + 1
       continue
     }
     if !station_common::str_array_contains(out, r) {
@@ -109,59 +106,85 @@ pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Arra
       }
       out.push(r)
     }
-    i = i + 1
   }
   Ok(out)
 }
 
 fn find_watermark(list : Array[(String, Int64)], name : String) -> Option[Int64] {
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     if list[i].0 == name {
       return Some(list[i].1)
     }
-    i = i + 1
   }
   None
 }
 
 fn update_max_watermark(list : Array[(String, Int64)], name : String, at : Int64) -> Unit {
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     if list[i].0 == name {
       if at > list[i].1 {
         list[i] = (name, at)
       }
       return ()
     }
-    i = i + 1
   }
   list.push((name, at))
 }
 
+fn opt_i64_or(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
+  match a {
+    Some(v) => Some(v)
+    None => b
+  }
+}
+
+fn push_opt_i64(fields : Array[(String, base_codec::Json)], key : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => fields.push((key, base_codec::json_int64(n)))
+    None => ()
+  }
+}
+
+fn str_json_arr(items : Array[String]) -> base_codec::Json {
+  let arr : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    arr.push(base_codec::json_str(items[i]))
+  }
+  base_codec::json_arr(arr)
+}
+
+fn sort_ref_pairs(pairs : Array[(String, Int64)]) -> Unit {
+  for si in 1..<pairs.length() {
+    let cur = pairs[si]
+    let mut pos = si
+    while pos > 0 {
+      let prev = pairs[pos - 1]
+      if (if cur.1 != prev.1 { cur.1 > prev.1 } else { cur.0 < prev.0 }) {
+        pairs[pos] = prev
+        pos = pos - 1
+      } else {
+        break
+      }
+    }
+    pairs[pos] = cur
+  }
+}
+
 fn dedup_op_ids(arr : Array[String]) -> Array[String] {
   let out : Array[String] = []
-  let mut i = 0
-  while i < arr.length() {
+  for i in 0..<arr.length() {
     let s = arr[i].trim()
     if s.length() > 0 {
       let next : Array[String] = []
-      let mut j = 0
-      while j < out.length() {
+      for j in 0..<out.length() {
         if out[j] != s {
           next.push(out[j])
         }
-        j = j + 1
       }
       out.clear()
-      let mut k = 0
-      while k < next.length() {
-        out.push(next[k])
-        k = k + 1
-      }
+      append_all_str(out, next)
       out.push(s)
     }
-    i = i + 1
   }
   out
 }
@@ -170,13 +193,11 @@ fn parse_string_array_field(obj : base_codec::Json, key : String) -> Array[Strin
   let out : Array[String] = []
   match base_codec::json_get(obj, key) {
     Some(base_codec::Json::Arr(items)) => {
-      let mut i = 0
-      while i < items.length() {
+      for i in 0..<items.length() {
         match items[i] {
           base_codec::Json::Str(s) => out.push(s)
           _ => ()
         }
-        i = i + 1
       }
     }
     _ => ()
@@ -184,108 +205,34 @@ fn parse_string_array_field(obj : base_codec::Json, key : String) -> Array[Strin
   out
 }
 
-fn lookup_ref_at(list : Array[(String, Int64)], key : String) -> Option[Int64] {
-  let mut i = 0
-  while i < list.length() {
-    if list[i].0 == key {
-      return Some(list[i].1)
-    }
-    i = i + 1
-  }
-  None
-}
-
 fn merge_project_entries(a : ProjectInfoEntry, b : ProjectInfoEntry) -> ProjectInfoEntry {
-  let (note, note_at) = match a.note {
-    Some(an) => {
-      match b.note {
-        Some(bn) => {
-          let a_at = match a.note_at {
-            Some(v) => v
-            None => a.updated_at.unwrap_or(-1L)
-          }
-          let b_at = match b.note_at {
-            Some(v) => v
-            None => b.updated_at.unwrap_or(-1L)
-          }
-          let b_wins = if b_at != a_at { b_at > a_at } else { bn > an }
-          if b_wins {
-            (Some(bn), if b_at >= 0L { Some(b_at) } else { None })
-          } else {
-            (Some(an), if a_at >= 0L { Some(a_at) } else { None })
-          }
-        }
-        None => {
-          let at = match a.note_at {
-            Some(v) => Some(v)
-            None => a.updated_at
-          }
-          (Some(an), at)
-        }
+  let (note, note_at) = match (a.note, b.note) {
+    (Some(an), Some(bn)) => {
+      let a_at = opt_i64_or(a.note_at, a.updated_at).unwrap_or(-1L)
+      let b_at = opt_i64_or(b.note_at, b.updated_at).unwrap_or(-1L)
+      if (if b_at != a_at { b_at > a_at } else { bn > an }) {
+        (Some(bn), if b_at >= 0L { Some(b_at) } else { None })
+      } else {
+        (Some(an), if a_at >= 0L { Some(a_at) } else { None })
       }
     }
-    None => {
-      match b.note {
-        Some(bn) => {
-          let at = match b.note_at {
-            Some(v) => Some(v)
-            None => b.updated_at
-          }
-          (Some(bn), at)
-        }
-        None => (None, None)
-      }
-    }
+    (Some(an), None) => (Some(an), opt_i64_or(a.note_at, a.updated_at))
+    (None, Some(bn)) => (Some(bn), opt_i64_or(b.note_at, b.updated_at))
+    (None, None) => (None, None)
   }
 
   let ref_map : Array[(String, Int64)] = []
   let add_refs = fn(e : ProjectInfoEntry) -> Unit {
-    let fallback = match e.refs_at {
-      Some(v) => v
-      None => e.updated_at.unwrap_or(-1L)
-    }
-    let mut ri = 0
-    while ri < e.refs.length() {
+    let fallback = opt_i64_or(e.refs_at, e.updated_at).unwrap_or(-1L)
+    for ri in 0..<e.refs.length() {
       let r = e.refs[ri]
-      let r_at = lookup_ref_at(e.ref_ats, r).unwrap_or(fallback)
-      let mut found = false
-      let mut mi = 0
-      while mi < ref_map.length() {
-        if ref_map[mi].0 == r {
-          if r_at > ref_map[mi].1 {
-            ref_map[mi] = (r, r_at)
-          }
-          found = true
-          break
-        }
-        mi = mi + 1
-      }
-      if !found {
-        ref_map.push((r, r_at))
-      }
-      ri = ri + 1
+      update_max_watermark(ref_map, r, find_watermark(e.ref_ats, r).unwrap_or(fallback))
     }
   }
   add_refs(a)
   add_refs(b)
   // Sort refs by (refAt DESC, name ASC).
-  let mut si = 1
-  while si < ref_map.length() {
-    let cur = ref_map[si]
-    let mut pos = si
-    while pos > 0 {
-      let prev = ref_map[pos - 1]
-      let before = if cur.1 != prev.1 { cur.1 > prev.1 } else { cur.0 < prev.0 }
-      if before {
-        ref_map[pos] = prev
-        pos = pos - 1
-      } else {
-        break
-      }
-    }
-    ref_map[pos] = cur
-    si = si + 1
-  }
+  sort_ref_pairs(ref_map)
   let refs : Array[String] = []
   let clean_ref_ats : Array[(String, Int64)] = []
   let mut max_ra : Int64 = -1L
@@ -301,18 +248,9 @@ fn merge_project_entries(a : ProjectInfoEntry, b : ProjectInfoEntry) -> ProjectI
     mi = mi + 1
   }
 
-  let updated_at = max_opt_i64(a.updated_at, b.updated_at)
   let all_ops : Array[String] = []
-  let mut oi = 0
-  while oi < a.applied_op_ids.length() {
-    all_ops.push(a.applied_op_ids[oi])
-    oi = oi + 1
-  }
-  let mut oj = 0
-  while oj < b.applied_op_ids.length() {
-    all_ops.push(b.applied_op_ids[oj])
-    oj = oj + 1
-  }
+  append_all_str(all_ops, a.applied_op_ids)
+  append_all_str(all_ops, b.applied_op_ids)
 
   ProjectInfoEntry::{
     name: a.name,
@@ -321,7 +259,7 @@ fn merge_project_entries(a : ProjectInfoEntry, b : ProjectInfoEntry) -> ProjectI
     refs: refs,
     refs_at: if max_ra >= 0L { Some(max_ra) } else { None },
     ref_ats: clean_ref_ats,
-    updated_at: updated_at,
+    updated_at: max_opt_i64(a.updated_at, b.updated_at),
     note_cleared_at: max_opt_i64(a.note_cleared_at, b.note_cleared_at),
     refs_cleared_at: max_opt_i64(a.refs_cleared_at, b.refs_cleared_at),
     applied_op_ids: dedup_op_ids(all_ops),
@@ -348,12 +286,10 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
   let parsed_live : Array[ProjectInfoEntry] = []
 
   let lines = text.split("\n")
-  let mut i = 0
-  while i < lines.length() {
+  for i in 0..<lines.length() {
     let raw_line = lines[i]
     let line = raw_line.trim()
     if line.length() == 0 {
-      i = i + 1
       continue
     }
     let parsed = match base_codec::json_parse(line) {
@@ -363,7 +299,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
           return Err("corrupt PROJECTS.jsonl at line " + (i + 1).to_string() + ": " + e)
         }
         preserved_raw_lines.push(raw_line)
-        i = i + 1
         continue
       }
     }
@@ -374,7 +309,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
           return Err("corrupt PROJECTS.jsonl at line " + (i + 1).to_string() + ": expected JSON object")
         }
         preserved_raw_lines.push(raw_line)
-        i = i + 1
         continue
       }
     }
@@ -386,7 +320,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
               return Err("PROJECTS.jsonl line " + (i + 1).to_string() + " invalid name: " + msg)
             }
             preserved_raw_lines.push(raw_line)
-            i = i + 1
             continue
           }
           Ok(n) => {
@@ -395,7 +328,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
                 return Err("PROJECTS.jsonl line " + (i + 1).to_string() + " has empty name")
               }
               preserved_raw_lines.push(raw_line)
-              i = i + 1
               continue
             }
             n
@@ -407,7 +339,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
           return Err("PROJECTS.jsonl line " + (i + 1).to_string() + " missing name")
         }
         preserved_raw_lines.push(raw_line)
-        i = i + 1
         continue
       }
     }
@@ -420,12 +351,10 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
     let applied_op_ids = dedup_op_ids(parse_string_array_field(parsed, "appliedOpIds"))
 
     if opt_bool_true(station_common::json_bool_field(parsed, "deleted")) {
-      let del_at = updated_at.unwrap_or(0L)
-      update_max_watermark(tombstones, name, del_at)
+      update_max_watermark(tombstones, name, updated_at.unwrap_or(0L))
       if applied_op_ids.length() > 0 {
         merge_named_op_ids(tombstone_op_ids, name, applied_op_ids)
       }
-      i = i + 1
       continue
     }
     match deleted_at {
@@ -437,53 +366,25 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       Err(_) => None
     }
     let eff_note_at = match note {
-      Some(_) => match note_at {
-        Some(v) => Some(v)
-        None => updated_at
-      }
+      Some(_) => opt_i64_or(note_at, updated_at)
       None => None
     }
     let refs = match normalize_project_refs(parse_string_array_field(parsed, "refs"), false) {
       Ok(rs) => rs
       Err(_) => []
     }
-    let eff_refs_at = if refs.length() > 0 {
-      match refs_at {
-        Some(v) => Some(v)
-        None => updated_at
-      }
-    } else {
-      None
-    }
+    let eff_refs_at = if refs.length() > 0 { opt_i64_or(refs_at, updated_at) } else { None }
     let ref_ats : Array[(String, Int64)] = []
-    match base_codec::json_get(parsed, "refAts") {
-      Some(ra_obj) => {
-        let mut ri = 0
-        while ri < refs.length() {
-          let r = refs[ri]
-          match station_common::json_int64_field(ra_obj, r) {
-            Some(v) => ref_ats.push((r, v))
-            None => {
-              match eff_refs_at {
-                Some(fv) => ref_ats.push((r, fv))
-                None => ()
-              }
-            }
-          }
-          ri = ri + 1
-        }
+    let ra_obj_opt = base_codec::json_get(parsed, "refAts")
+    for ri in 0..<refs.length() {
+      let r = refs[ri]
+      let v_opt = match ra_obj_opt {
+        Some(ra_obj) => opt_i64_or(station_common::json_int64_field(ra_obj, r), eff_refs_at)
+        None => eff_refs_at
       }
-      None => {
-        match eff_refs_at {
-          Some(fv) => {
-            let mut ri = 0
-            while ri < refs.length() {
-              ref_ats.push((refs[ri], fv))
-              ri = ri + 1
-            }
-          }
-          None => ()
-        }
+      match v_opt {
+        Some(v) => ref_ats.push((r, v))
+        None => ()
       }
     }
     parsed_live.push(ProjectInfoEntry::{
@@ -498,28 +399,22 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       refs_cleared_at: refs_cleared_at,
       applied_op_ids: applied_op_ids,
     })
-    i = i + 1
   }
 
   // Pass 2: drop live entries with updatedAt <= maxDelAt, collect clear watermarks, and merge.
   let surviving : Array[ProjectInfoEntry] = []
   let max_note_cleared : Array[(String, Int64)] = []
   let max_refs_cleared : Array[(String, Int64)] = []
-  let mut li = 0
-  while li < parsed_live.length() {
+  for li in 0..<parsed_live.length() {
     let item = parsed_live[li]
-    let u_at = item.updated_at.unwrap_or(-1L)
     match find_watermark(tombstones, item.name) {
-      Some(max_del) => {
-        if u_at <= max_del {
-          if item.applied_op_ids.length() > 0 {
-            merge_named_op_ids(tombstone_op_ids, item.name, item.applied_op_ids)
-          }
-          li = li + 1
-          continue
+      Some(max_del) if item.updated_at.unwrap_or(-1L) <= max_del => {
+        if item.applied_op_ids.length() > 0 {
+          merge_named_op_ids(tombstone_op_ids, item.name, item.applied_op_ids)
         }
+        continue
       }
-      None => ()
+      _ => ()
     }
     surviving.push(item)
     match item.note_cleared_at {
@@ -530,41 +425,26 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       Some(rc) => update_max_watermark(max_refs_cleared, item.name, rc)
       None => ()
     }
-    li = li + 1
   }
 
   let entries : Array[ProjectInfoEntry] = []
-  let mut si = 0
-  while si < surviving.length() {
+  for si in 0..<surviving.length() {
     let item = surviving[si]
     let del_cut = find_watermark(tombstones, item.name)
     let note_cut = max_opt_i64(find_watermark(max_note_cleared, item.name), del_cut)
     let refs_cut = max_opt_i64(find_watermark(max_refs_cleared, item.name), del_cut)
-    let eff_note_at = match item.note_at {
-      Some(v) => v
-      None => item.updated_at.unwrap_or(-1L)
-    }
-    let kept_note = match item.note {
-      Some(n) => {
-        match note_cut {
-          Some(cut) => if eff_note_at > cut { Some(n) } else { None }
-          None => Some(n)
-        }
-      }
-      None => None
+    let eff_note_at = opt_i64_or(item.note_at, item.updated_at).unwrap_or(-1L)
+    let kept_note = match (item.note, note_cut) {
+      (Some(n), Some(cut)) => if eff_note_at > cut { Some(n) } else { None }
+      (Some(n), None) => Some(n)
+      _ => None
     }
     let kept_refs : Array[String] = []
     let kept_ref_ats : Array[(String, Int64)] = []
-    let mut ri = 0
-    while ri < item.refs.length() {
+    let ref_fallback = opt_i64_or(item.refs_at, item.updated_at).unwrap_or(-1L)
+    for ri in 0..<item.refs.length() {
       let r = item.refs[ri]
-      let r_at = match lookup_ref_at(item.ref_ats, r) {
-        Some(v) => v
-        None => match item.refs_at {
-          Some(v) => v
-          None => item.updated_at.unwrap_or(-1L)
-        }
-      }
+      let r_at = find_watermark(item.ref_ats, r).unwrap_or(ref_fallback)
       let drop_ref = match refs_cut {
         Some(cut) => r_at <= cut
         None => false
@@ -575,7 +455,6 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
           kept_ref_ats.push((r, r_at))
         }
       }
-      ri = ri + 1
     }
     let filtered = ProjectInfoEntry::{
       name: item.name,
@@ -593,20 +472,17 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
       applied_op_ids: item.applied_op_ids,
     }
     let mut found_idx = -1
-    let mut ei = 0
-    while ei < entries.length() {
+    for ei in 0..<entries.length() {
       if entries[ei].name == filtered.name {
         found_idx = ei
         break
       }
-      ei = ei + 1
     }
     if found_idx >= 0 {
       entries[found_idx] = merge_project_entries(entries[found_idx], filtered)
     } else {
       entries.push(filtered)
     }
-    si = si + 1
   }
 
   Ok(ParsedProjectsJsonl::{
@@ -622,41 +498,24 @@ fn entry_to_public_json(e : ProjectInfoEntry) -> base_codec::Json {
   match e.note {
     Some(n) => {
       fields.push(("note", base_codec::json_str(n)))
-      match e.note_at {
-        Some(na) => fields.push(("noteAt", base_codec::json_int64(na)))
-        None => ()
-      }
+      push_opt_i64(fields, "noteAt", e.note_at)
     }
     None => ()
   }
   if e.refs.length() > 0 {
-    let arr : Array[base_codec::Json] = []
-    let mut i = 0
-    while i < e.refs.length() {
-      arr.push(base_codec::json_str(e.refs[i]))
-      i = i + 1
-    }
-    fields.push(("refs", base_codec::json_arr(arr)))
-    match e.refs_at {
-      Some(ra) => fields.push(("refsAt", base_codec::json_int64(ra)))
-      None => ()
-    }
+    fields.push(("refs", str_json_arr(e.refs)))
+    push_opt_i64(fields, "refsAt", e.refs_at)
   }
-  match e.updated_at {
-    Some(u) => fields.push(("updatedAt", base_codec::json_int64(u)))
-    None => ()
-  }
+  push_opt_i64(fields, "updatedAt", e.updated_at)
   base_codec::json_obj(fields)
 }
 
 /// Convert `ParsedProjectsJsonl` into public HTTP response JSON (stripping internal `appliedOpIds`).
 pub fn projects_info_public_json(parsed : ParsedProjectsJsonl) -> base_codec::Json {
   let proj_fields : Array[(String, base_codec::Json)] = []
-  let mut i = 0
-  while i < parsed.entries.length() {
+  for i in 0..<parsed.entries.length() {
     let e = parsed.entries[i]
     proj_fields.push((e.name, entry_to_public_json(e)))
-    i = i + 1
   }
   base_codec::json_obj([
     ("projects", base_codec::json_obj(proj_fields)),
@@ -669,36 +528,23 @@ fn merge_named_op_ids(
   name : String,
   more : Array[String],
 ) -> Unit {
-  let mut i = 0
-  while i < map.length() {
+  for i in 0..<map.length() {
     if map[i].0 == name {
       let combined : Array[String] = []
-      let prev = map[i].1
-      let mut j = 0
-      while j < prev.length() {
-        combined.push(prev[j])
-        j = j + 1
-      }
-      let mut k = 0
-      while k < more.length() {
-        combined.push(more[k])
-        k = k + 1
-      }
+      append_all_str(combined, map[i].1)
+      append_all_str(combined, more)
       map[i] = (name, dedup_op_ids(combined))
       return ()
     }
-    i = i + 1
   }
   map.push((name, dedup_op_ids(more)))
 }
 
 fn find_named_op_ids(map : Array[(String, Array[String])], name : String) -> Array[String] {
-  let mut i = 0
-  while i < map.length() {
+  for i in 0..<map.length() {
     if map[i].0 == name {
       return map[i].1
     }
-    i = i + 1
   }
   []
 }
@@ -710,25 +556,21 @@ fn cap_op_ids(ops : Array[String], keep_op_ids : Option[Array[String]]) -> Array
     Some(keep) => {
       let pinned : Array[String] = []
       let rest : Array[String] = []
-      let mut i = 0
-      while i < dedup.length() {
+      for i in 0..<dedup.length() {
         let id = dedup[i]
         if station_common::str_array_contains(keep, id) || id.starts_with("proposal:") {
           pinned.push(id)
         } else {
           rest.push(id)
         }
-        i = i + 1
       }
       let start = if rest.length() > MAX_APPLIED_OP_IDS {
         rest.length() - MAX_APPLIED_OP_IDS
       } else {
         0
       }
-      let mut j = start
-      while j < rest.length() {
+      for j in start..<rest.length() {
         pinned.push(rest[j])
-        j = j + 1
       }
       pinned
     }
@@ -746,23 +588,18 @@ pub fn serialize_projects_jsonl_with_keep(
   keep_op_ids : Option[Array[String]],
 ) -> Result[String, String] {
   let names : Array[String] = []
-  let mut i = 0
-  while i < parsed.entries.length() {
+  for i in 0..<parsed.entries.length() {
     if !station_common::str_array_contains(names, parsed.entries[i].name) {
       names.push(parsed.entries[i].name)
     }
-    i = i + 1
   }
-  let mut ti = 0
-  while ti < parsed.tombstones.length() {
+  for ti in 0..<parsed.tombstones.length() {
     if !station_common::str_array_contains(names, parsed.tombstones[ti].0) {
       names.push(parsed.tombstones[ti].0)
     }
-    ti = ti + 1
   }
   // Sort by UTF-8 byte order (`String <` in Pion compares UTF-8 bytes).
-  let mut si = 1
-  while si < names.length() {
+  for si in 1..<names.length() {
     let cur = names[si]
     let mut pos = si
     while pos > 0 && names[pos - 1] > cur {
@@ -770,21 +607,17 @@ pub fn serialize_projects_jsonl_with_keep(
       pos = pos - 1
     }
     names[pos] = cur
-    si = si + 1
   }
 
   let lines : Array[String] = []
-  let mut ni = 0
-  while ni < names.length() {
+  for ni in 0..<names.length() {
     let name = names[ni]
     let mut entry_opt : Option[ProjectInfoEntry] = None
-    let mut ei = 0
-    while ei < parsed.entries.length() {
+    for ei in 0..<parsed.entries.length() {
       if parsed.entries[ei].name == name {
         entry_opt = Some(parsed.entries[ei])
         break
       }
-      ei = ei + 1
     }
     let del_at = find_watermark(parsed.tombstones, name)
     let tomb_ops = find_named_op_ids(parsed.tombstone_op_ids, name)
@@ -795,14 +628,7 @@ pub fn serialize_projects_jsonl_with_keep(
           Some(n) => {
             fields.push(("note", base_codec::json_str(n)))
             // TS: `const na = e.noteAt ?? e.updatedAt` (never bump noteAt to updatedAt!).
-            let na_opt = match e.note_at {
-              Some(v) => Some(v)
-              None => e.updated_at
-            }
-            match na_opt {
-              Some(na) => fields.push(("noteAt", base_codec::json_int64(na)))
-              None => ()
-            }
+            push_opt_i64(fields, "noteAt", opt_i64_or(e.note_at, e.updated_at))
           }
           None => ()
         }
@@ -810,47 +636,21 @@ pub fn serialize_projects_jsonl_with_keep(
           // Sort refs by (refAt DESC, name ASC) and preserve per-ref `refAts`.
           let ref_pairs : Array[(String, Int64)] = []
           let mut has_any_ra = false
-          let mut ri = 0
-          while ri < e.refs.length() {
+          for ri in 0..<e.refs.length() {
             let r = e.refs[ri]
-            let r_at_opt = match lookup_ref_at(e.ref_ats, r) {
-              Some(v) => Some(v)
-              None => match e.refs_at {
-                Some(v) => Some(v)
-                None => e.updated_at
-              }
-            }
-            match r_at_opt {
+            match opt_i64_or(find_watermark(e.ref_ats, r), opt_i64_or(e.refs_at, e.updated_at)) {
               Some(v) => {
                 has_any_ra = true
                 ref_pairs.push((r, v))
               }
               None => ref_pairs.push((r, -1L))
             }
-            ri = ri + 1
           }
-          let mut rs = 1
-          while rs < ref_pairs.length() {
-            let cur = ref_pairs[rs]
-            let mut pos = rs
-            while pos > 0 {
-              let prev = ref_pairs[pos - 1]
-              let before = if cur.1 != prev.1 { cur.1 > prev.1 } else { cur.0 < prev.0 }
-              if before {
-                ref_pairs[pos] = prev
-                pos = pos - 1
-              } else {
-                break
-              }
-            }
-            ref_pairs[pos] = cur
-            rs = rs + 1
-          }
+          sort_ref_pairs(ref_pairs)
           let r_arr : Array[base_codec::Json] = []
           let ra_fields : Array[(String, base_codec::Json)] = []
           let mut max_ra : Int64 = -1L
-          let mut rj = 0
-          while rj < ref_pairs.length() {
+          for rj in 0..<ref_pairs.length() {
             let (r_name, r_v) = ref_pairs[rj]
             r_arr.push(base_codec::json_str(r_name))
             if has_any_ra {
@@ -859,7 +659,6 @@ pub fn serialize_projects_jsonl_with_keep(
                 max_ra = r_v
               }
             }
-            rj = rj + 1
           }
           fields.push(("refs", base_codec::json_arr(r_arr)))
           if has_any_ra {
@@ -869,42 +668,16 @@ pub fn serialize_projects_jsonl_with_keep(
             fields.push(("refAts", base_codec::json_obj(ra_fields)))
           }
         }
-        match e.updated_at {
-          Some(u) => fields.push(("updatedAt", base_codec::json_int64(u)))
-          None => ()
-        }
-        match del_at {
-          Some(da) => fields.push(("deletedAt", base_codec::json_int64(da)))
-          None => ()
-        }
-        match e.note_cleared_at {
-          Some(nc) => fields.push(("noteClearedAt", base_codec::json_int64(nc)))
-          None => ()
-        }
-        match e.refs_cleared_at {
-          Some(rc) => fields.push(("refsClearedAt", base_codec::json_int64(rc)))
-          None => ()
-        }
+        push_opt_i64(fields, "updatedAt", e.updated_at)
+        push_opt_i64(fields, "deletedAt", del_at)
+        push_opt_i64(fields, "noteClearedAt", e.note_cleared_at)
+        push_opt_i64(fields, "refsClearedAt", e.refs_cleared_at)
         let all_ops : Array[String] = []
-        let mut oi = 0
-        while oi < e.applied_op_ids.length() {
-          all_ops.push(e.applied_op_ids[oi])
-          oi = oi + 1
-        }
-        let mut toi = 0
-        while toi < tomb_ops.length() {
-          all_ops.push(tomb_ops[toi])
-          toi = toi + 1
-        }
+        append_all_str(all_ops, e.applied_op_ids)
+        append_all_str(all_ops, tomb_ops)
         let live_ops = cap_op_ids(all_ops, keep_op_ids)
         if live_ops.length() > 0 {
-          let ops : Array[base_codec::Json] = []
-          let mut li = 0
-          while li < live_ops.length() {
-            ops.push(base_codec::json_str(live_ops[li]))
-            li = li + 1
-          }
-          fields.push(("appliedOpIds", base_codec::json_arr(ops)))
+          fields.push(("appliedOpIds", str_json_arr(live_ops)))
         }
         lines.push(base_codec::json_stringify(base_codec::json_obj(fields)))
       }
@@ -918,13 +691,7 @@ pub fn serialize_projects_jsonl_with_keep(
             ]
             let capped_tomb = cap_op_ids(tomb_ops, keep_op_ids)
             if capped_tomb.length() > 0 {
-              let ops : Array[base_codec::Json] = []
-              let mut li = 0
-              while li < capped_tomb.length() {
-                ops.push(base_codec::json_str(capped_tomb[li]))
-                li = li + 1
-              }
-              fields.push(("appliedOpIds", base_codec::json_arr(ops)))
+              fields.push(("appliedOpIds", str_json_arr(capped_tomb)))
             }
             lines.push(base_codec::json_stringify(base_codec::json_obj(fields)))
           }
@@ -932,22 +699,17 @@ pub fn serialize_projects_jsonl_with_keep(
         }
       }
     }
-    ni = ni + 1
   }
-  let mut pi = 0
-  while pi < parsed.preserved_raw_lines.length() {
+  for pi in 0..<parsed.preserved_raw_lines.length() {
     let raw = parsed.preserved_raw_lines[pi]
     if raw.trim().length() > 0 {
       lines.push(raw)
     }
-    pi = pi + 1
   }
   let sb = StringBuilder::new()
-  let mut li = 0
-  while li < lines.length() {
+  for li in 0..<lines.length() {
     sb.write_string(lines[li])
     sb.write_string("\n")
-    li = li + 1
   }
   let text = sb.to_string()
   if text.to_bytes().length() > PROJECTS_INFO_MAX_BYTES {
@@ -1005,8 +767,7 @@ pub fn forward_resolve_target(
       seq: cur_seq,
     }
   }
-  let mut i = 0
-  while i < events.length() {
+  for i in 0..<events.length() {
     let ev = events[i]
     let skip_self = match (self_op_id, ev.op_id) {
       (Some(s), Some(e)) => s == e
@@ -1023,7 +784,6 @@ pub fn forward_resolve_target(
         break
       }
     }
-    i = i + 1
   }
   ForwardResolveResult::{
     target: cur,
@@ -1036,65 +796,71 @@ pub fn forward_resolve_target(
 }
 
 fn max_entry_ts(e : ProjectInfoEntry) -> Option[Int64] {
-  let mut m : Option[Int64] = None
-  m = max_opt_i64(m, e.updated_at)
-  m = max_opt_i64(m, e.note_at)
-  m = max_opt_i64(m, e.refs_at)
-  m = max_opt_i64(m, e.note_cleared_at)
-  m = max_opt_i64(m, e.refs_cleared_at)
-  let mut i = 0
-  while i < e.ref_ats.length() {
+  let mut m = max_opt_i64(max_opt_i64(e.updated_at, e.note_at), max_opt_i64(e.refs_at, max_opt_i64(e.note_cleared_at, e.refs_cleared_at)))
+  for i in 0..<e.ref_ats.length() {
     m = max_opt_i64(m, Some(e.ref_ats[i].1))
-    i = i + 1
   }
   m
 }
 
 fn clone_tombstones(list : Array[(String, Int64)]) -> Array[(String, Int64)] {
   let out : Array[(String, Int64)] = []
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     out.push(list[i])
-    i = i + 1
   }
   out
 }
 
 fn clone_tombstone_op_ids(list : Array[(String, Array[String])]) -> Array[(String, Array[String])] {
   let out : Array[(String, Array[String])] = []
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     let ops : Array[String] = []
-    let src = list[i].1
-    let mut j = 0
-    while j < src.length() {
-      ops.push(src[j])
-      j = j + 1
-    }
+    append_all_str(ops, list[i].1)
     out.push((list[i].0, ops))
-    i = i + 1
   }
   out
 }
 
 fn remove_named_op_ids(list : Array[(String, Array[String])], name : String) -> Array[(String, Array[String])] {
   let out : Array[(String, Array[String])] = []
-  let mut i = 0
-  while i < list.length() {
+  for i in 0..<list.length() {
     if list[i].0 != name {
       out.push(list[i])
     }
-    i = i + 1
   }
   out
 }
 
 fn append_all_str(dst : Array[String], src : Array[String]) -> Unit {
-  let mut i = 0
-  while i < src.length() {
+  for i in 0..<src.length() {
     dst.push(src[i])
-    i = i + 1
   }
+}
+
+fn filter_out_str(src : Array[String], drop : Array[String]) -> Array[String] {
+  let kept : Array[String] = []
+  for i in 0..<src.length() {
+    if !station_common::str_array_contains(drop, src[i]) {
+      kept.push(src[i])
+    }
+  }
+  kept
+}
+
+fn fill_ref_ats(refs : Array[String], at : Int64) -> Array[(String, Int64)] {
+  let out : Array[(String, Int64)] = []
+  for i in 0..<refs.length() {
+    out.push((refs[i], at))
+  }
+  out
+}
+
+fn clone_entries(src : Array[ProjectInfoEntry]) -> Array[ProjectInfoEntry] {
+  let out : Array[ProjectInfoEntry] = []
+  for i in 0..<src.length() {
+    out.push(src[i])
+  }
+  out
 }
 
 pub struct RenameProjectInfoResult {
@@ -1127,19 +893,15 @@ pub fn rename_project_info_doc(
   // Check whether `op_id` is already recorded on any live entry or tombstone.
   match clean_op_id {
     Some(oid) => {
-      let mut ei = 0
-      while ei < parsed.entries.length() {
+      for ei in 0..<parsed.entries.length() {
         if station_common::str_array_contains(parsed.entries[ei].applied_op_ids, oid) {
           return Ok(RenameProjectInfoResult::{ doc: parsed, changed: false, already_applied: true })
         }
-        ei = ei + 1
       }
-      let mut ti = 0
-      while ti < parsed.tombstone_op_ids.length() {
+      for ti in 0..<parsed.tombstone_op_ids.length() {
         if station_common::str_array_contains(parsed.tombstone_op_ids[ti].1, oid) {
           return Ok(RenameProjectInfoResult::{ doc: parsed, changed: false, already_applied: true })
         }
-        ti = ti + 1
       }
     }
     None => ()
@@ -1147,15 +909,13 @@ pub fn rename_project_info_doc(
 
   let mut src_idx = -1
   let mut dst_idx = -1
-  let mut i = 0
-  while i < parsed.entries.length() {
+  for i in 0..<parsed.entries.length() {
     if parsed.entries[i].name == from {
       src_idx = i
     }
     if parsed.entries[i].name == to {
       dst_idx = i
     }
-    i = i + 1
   }
 
   let tombstones = clone_tombstones(parsed.tombstones)
@@ -1165,10 +925,9 @@ pub fn rename_project_info_doc(
     if !create_if_missing || to.length() == 0 || dst_idx >= 0 {
       return Ok(RenameProjectInfoResult::{ doc: parsed, changed: false, already_applied: false })
     }
-    let prev_del = find_watermark(tombstones, to)
-    let next_at = match prev_del {
-      Some(d) => if now <= d { d + 1L } else { now }
-      None => now
+    let next_at = match find_watermark(tombstones, to) {
+      Some(d) if now <= d => d + 1L
+      _ => now
     }
     let op_acc : Array[String] = []
     append_all_str(op_acc, find_named_op_ids(tombstone_op_ids, to))
@@ -1178,12 +937,7 @@ pub fn rename_project_info_doc(
     }
     let next_ops = cap_op_ids(op_acc, keep_op_ids)
     tombstone_op_ids = remove_named_op_ids(tombstone_op_ids, to)
-    let next_entries : Array[ProjectInfoEntry] = []
-    let mut j = 0
-    while j < parsed.entries.length() {
-      next_entries.push(parsed.entries[j])
-      j = j + 1
-    }
+    let next_entries = clone_entries(parsed.entries)
     next_entries.push(ProjectInfoEntry::{
       name: to,
       note: None,
@@ -1214,12 +968,10 @@ pub fn rename_project_info_doc(
   update_max_watermark(tombstones, from, from_del)
 
   let next_entries : Array[ProjectInfoEntry] = []
-  let mut k = 0
-  while k < parsed.entries.length() {
+  for k in 0..<parsed.entries.length() {
     if k != src_idx && (to.length() == 0 || k != dst_idx) {
       next_entries.push(parsed.entries[k])
     }
-    k = k + 1
   }
 
   if to.length() > 0 {
@@ -1229,18 +981,9 @@ pub fn rename_project_info_doc(
       Some(d) => max_entry_ts(d)
       None => None
     }
-    let mut next_at = now
-    match src_max {
-      Some(v) => if v + 1L > next_at { next_at = v + 1L }
-      None => ()
-    }
-    match dst_max {
-      Some(v) => if v + 1L > next_at { next_at = v + 1L }
-      None => ()
-    }
-    match prev_del_to {
-      Some(v) => if v + 1L > next_at { next_at = v + 1L }
-      None => ()
+    let next_at = match max_opt_i64(max_opt_i64(src_max, dst_max), prev_del_to) {
+      Some(v) if v + 1L > now => v + 1L
+      _ => now
     }
     let op_acc : Array[String] = []
     match dst_opt {
@@ -1260,23 +1003,13 @@ pub fn rename_project_info_doc(
 
     match dst_opt {
       None => {
-        let moved_note_at = match src.note {
-          Some(_) => Some(next_at)
-          None => None
-        }
-        let moved_ref_ats : Array[(String, Int64)] = []
-        let mut ri = 0
-        while ri < src.refs.length() {
-          moved_ref_ats.push((src.refs[ri], next_at))
-          ri = ri + 1
-        }
         next_entries.push(ProjectInfoEntry::{
           name: to,
           note: src.note,
-          note_at: moved_note_at,
+          note_at: match src.note { Some(_) => Some(next_at), None => None },
           refs: src.refs,
           refs_at: if src.refs.length() > 0 { Some(next_at) } else { None },
-          ref_ats: moved_ref_ats,
+          ref_ats: fill_ref_ats(src.refs, next_at),
           updated_at: Some(next_at),
           note_cleared_at: src.note_cleared_at,
           refs_cleared_at: src.refs_cleared_at,
@@ -1308,19 +1041,13 @@ pub fn rename_project_info_doc(
           Ok(rs) => rs
           Err(_) => []
         }
-        let merged_ref_ats : Array[(String, Int64)] = []
-        let mut ri = 0
-        while ri < norm_refs.length() {
-          merged_ref_ats.push((norm_refs[ri], next_at))
-          ri = ri + 1
-        }
         next_entries.push(ProjectInfoEntry::{
           name: to,
           note: merged_note,
           note_at: match merged_note { Some(_) => Some(next_at), None => None },
           refs: norm_refs,
           refs_at: if norm_refs.length() > 0 { Some(next_at) } else { None },
-          ref_ats: merged_ref_ats,
+          ref_ats: fill_ref_ats(norm_refs, next_at),
           updated_at: Some(next_at),
           note_cleared_at: max_opt_i64(dst.note_cleared_at, src.note_cleared_at),
           refs_cleared_at: max_opt_i64(dst.refs_cleared_at, src.refs_cleared_at),
@@ -1366,28 +1093,20 @@ pub fn ensure_project_registered_doc(
   if name.length() == 0 {
     return Err("project name is required")
   }
-  let mut i = 0
-  while i < parsed.entries.length() {
+  for i in 0..<parsed.entries.length() {
     if parsed.entries[i].name == name {
       return Ok((parsed, false))
     }
-    i = i + 1
   }
   let tombstones = clone_tombstones(parsed.tombstones)
   let mut tombstone_op_ids = clone_tombstone_op_ids(parsed.tombstone_op_ids)
-  let prev_del = find_watermark(tombstones, name)
-  let write_at = match prev_del {
-    Some(d) => if now <= d { d + 1L } else { now }
-    None => now
+  let write_at = match find_watermark(tombstones, name) {
+    Some(d) if now <= d => d + 1L
+    _ => now
   }
   let carried = cap_op_ids(find_named_op_ids(tombstone_op_ids, name), keep_op_ids)
   tombstone_op_ids = remove_named_op_ids(tombstone_op_ids, name)
-  let next_entries : Array[ProjectInfoEntry] = []
-  let mut j = 0
-  while j < parsed.entries.length() {
-    next_entries.push(parsed.entries[j])
-    j = j + 1
-  }
+  let next_entries = clone_entries(parsed.entries)
   next_entries.push(ProjectInfoEntry::{
     name: name,
     note: None,
@@ -1418,8 +1137,7 @@ pub fn prune_applied_op_ids_doc(
   keep_op_ids : Option[Array[String]],
 ) -> (ParsedProjectsJsonl, Bool) {
   let drop : Array[String] = []
-  let mut i = 0
-  while i < op_ids.length() {
+  for i in 0..<op_ids.length() {
     let s = op_ids[i].trim()
     let pinned = match keep_op_ids {
       Some(ks) => station_common::str_array_contains(ks, s)
@@ -1428,24 +1146,15 @@ pub fn prune_applied_op_ids_doc(
     if s.length() > 0 && !pinned && !station_common::str_array_contains(drop, s) {
       drop.push(s)
     }
-    i = i + 1
   }
   if drop.length() == 0 {
     return (parsed, false)
   }
   let mut changed = false
   let next_entries : Array[ProjectInfoEntry] = []
-  let mut ei = 0
-  while ei < parsed.entries.length() {
+  for ei in 0..<parsed.entries.length() {
     let e = parsed.entries[ei]
-    let kept : Array[String] = []
-    let mut oi = 0
-    while oi < e.applied_op_ids.length() {
-      if !station_common::str_array_contains(drop, e.applied_op_ids[oi]) {
-        kept.push(e.applied_op_ids[oi])
-      }
-      oi = oi + 1
-    }
+    let kept = filter_out_str(e.applied_op_ids, drop)
     if kept.length() != e.applied_op_ids.length() {
       changed = true
       next_entries.push(ProjectInfoEntry::{
@@ -1463,27 +1172,17 @@ pub fn prune_applied_op_ids_doc(
     } else {
       next_entries.push(e)
     }
-    ei = ei + 1
   }
   let next_tomb_ops : Array[(String, Array[String])] = []
-  let mut ti = 0
-  while ti < parsed.tombstone_op_ids.length() {
+  for ti in 0..<parsed.tombstone_op_ids.length() {
     let (name, cur) = parsed.tombstone_op_ids[ti]
-    let kept : Array[String] = []
-    let mut oi = 0
-    while oi < cur.length() {
-      if !station_common::str_array_contains(drop, cur[oi]) {
-        kept.push(cur[oi])
-      }
-      oi = oi + 1
-    }
+    let kept = filter_out_str(cur, drop)
     if kept.length() != cur.length() {
       changed = true
     }
     if kept.length() > 0 {
       next_tomb_ops.push((name, kept))
     }
-    ti = ti + 1
   }
   if !changed {
     return (parsed, false)

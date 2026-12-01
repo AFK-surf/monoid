@@ -37,12 +37,10 @@ pub fn search_terms(query : String) -> Array[String] {
 /// Whether `text` contains every term in `words` (case-insensitive via `jscase::lower`).
 pub fn has_all_terms(text : String, words : Array[String]) -> Bool {
   let lower = jscase::lower(text)
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     if lower.index_of(words[i]) < 0 {
       return false
     }
-    i = i + 1
   }
   true
 }
@@ -70,18 +68,17 @@ fn utf8_next_cp(b : Bytes, i : Int) -> (Int, Int) {
   if lead < 0x80 {
     (lead, 1)
   } else if (lead & 0xE0) == 0xC0 && i + 1 < n {
-    let cp = ((lead & 0x1F) << 6) | (b[i + 1].to_int() & 0x3F)
-    (cp, 2)
+    (((lead & 0x1F) << 6) | (b[i + 1].to_int() & 0x3F), 2)
   } else if (lead & 0xF0) == 0xE0 && i + 2 < n {
-    let cp = ((lead & 0x0F) << 12) | ((b[i + 1].to_int() & 0x3F) << 6) | (b[i + 2].to_int() & 0x3F)
-    (cp, 3)
+    (((lead & 0x0F) << 12) | ((b[i + 1].to_int() & 0x3F) << 6) | (b[i + 2].to_int() & 0x3F), 3)
   } else if (lead & 0xF8) == 0xF0 && i + 3 < n {
-    let cp =
-    ((lead & 0x07) << 18) |
-    ((b[i + 1].to_int() & 0x3F) << 12) |
-    ((b[i + 2].to_int() & 0x3F) << 6) |
-    (b[i + 3].to_int() & 0x3F)
-    (cp, 4)
+    (
+      ((lead & 0x07) << 18) |
+      ((b[i + 1].to_int() & 0x3F) << 12) |
+      ((b[i + 2].to_int() & 0x3F) << 6) |
+      (b[i + 3].to_int() & 0x3F),
+      4,
+    )
   } else {
     (lead, 1)
   }
@@ -90,6 +87,18 @@ fn utf8_next_cp(b : Bytes, i : Int) -> (Int, Int) {
 fn push_sub_token(out : Array[String], tok : String) -> Unit {
   if tok.length() > 0 && out.length() < SKILL_MAX_SUBTOKENS && !station_common::str_array_contains(out, tok) {
     out.push(tok)
+  }
+}
+
+fn flush_cjk_run(out : Array[String], cjk_run : Array[String], keep_single : Bool) -> Unit {
+  if cjk_run.length() == 1 {
+    if keep_single {
+      push_sub_token(out, cjk_run[0])
+    }
+  } else if cjk_run.length() >= 2 {
+    for ci in 0..<(cjk_run.length() - 1) {
+      push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
+    }
   }
 }
 
@@ -121,30 +130,10 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
         }
         word_start = -1
         word_len = 0
-        if cjk_run.length() == 1 {
-          if keep_single {
-            push_sub_token(out, cjk_run[0])
-          }
-        } else if cjk_run.length() >= 2 {
-          let mut ci = 0
-          while ci + 1 < cjk_run.length() {
-            push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
-            ci = ci + 1
-          }
-        }
+        flush_cjk_run(out, cjk_run, keep_single)
         cjk_run = []
       } else {
-        if cjk_run.length() == 1 {
-          if keep_single {
-            push_sub_token(out, cjk_run[0])
-          }
-        } else if cjk_run.length() >= 2 {
-          let mut ci = 0
-          while ci + 1 < cjk_run.length() {
-            push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
-            ci = ci + 1
-          }
-        }
+        flush_cjk_run(out, cjk_run, keep_single)
         cjk_run = []
         if word_start < 0 {
           word_start = i
@@ -156,17 +145,7 @@ pub fn skill_sub_tokens(words : Array[String]) -> Array[String] {
     if word_len >= 2 || (word_len == 1 && keep_single) {
       push_sub_token(out, w.slice(word_start, wn))
     }
-    if cjk_run.length() == 1 {
-      if keep_single {
-        push_sub_token(out, cjk_run[0])
-      }
-    } else if cjk_run.length() >= 2 {
-      let mut ci = 0
-      while ci + 1 < cjk_run.length() {
-        push_sub_token(out, cjk_run[ci] + cjk_run[ci + 1])
-        ci = ci + 1
-      }
-    }
+    flush_cjk_run(out, cjk_run, keep_single)
     wi = wi + 1
   }
   out
@@ -181,22 +160,17 @@ fn str_find_from(hay : String, needle : String, from : Int) -> Int {
   if nn == 0 || start + nn > hn {
     return -1
   }
-  let last = hn - nn
-  let mut i = start
-  while i <= last {
+  for i in start..<(hn - nn + 1) {
     let mut ok = true
-    let mut j = 0
-    while j < nn {
+    for j in 0..<nn {
       if hb[i + j] != nb[j] {
         ok = false
         break
       }
-      j = j + 1
     }
     if ok {
       return i
     }
-    i = i + 1
   }
   -1
 }
@@ -220,28 +194,16 @@ fn tf_cap(haystack : String, needle : String, cap : Int) -> Int {
 }
 
 fn tf_sat(c : Int) -> Int {
-  if c <= 0 {
-    0
-  } else if c == 1 {
-    10
-  } else if c == 2 {
-    16
-  } else if c == 3 {
-    20
-  } else {
-    22
-  }
+  if c <= 0 { 0 } else if c == 1 { 10 } else if c == 2 { 16 } else if c == 3 { 20 } else { 22 }
 }
 
 fn join_hyphen(words : Array[String]) -> String {
   let sb = StringBuilder::new()
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     if i > 0 {
       sb.write_string("-")
     }
     sb.write_string(words[i])
-    i = i + 1
   }
   sb.to_string()
 }
@@ -257,10 +219,8 @@ pub fn skill_front_description(text : String) -> String {
   if end < 0 {
     return ""
   }
-  let head = body.slice(0, end)
-  let lines = head.split("\n")
-  let mut i = 0
-  while i < lines.length() {
+  let lines = body.slice(0, end).split("\n")
+  for i in 0..<lines.length() {
     let raw = lines[i]
     let line = if raw.ends_with("\r") { raw.slice(0, raw.to_bytes().length() - 1) } else { raw }
     if line.starts_with("description:") {
@@ -273,7 +233,6 @@ pub fn skill_front_description(text : String) -> String {
       }
       return v
     }
-    i = i + 1
   }
   ""
 }
@@ -297,8 +256,7 @@ pub fn skill_match_score(
     score = score + 2000
   }
   let mut orig_matched = 0
-  let mut wi = 0
-  while wi < words.length() {
+  for wi in 0..<words.length() {
     let w = words[wi]
     let in_t = t.index_of(w) >= 0
     let in_d = desc.length() > 0 && desc.index_of(w) >= 0
@@ -313,12 +271,10 @@ pub fn skill_match_score(
       }
       score = score + tf_sat(bc) * 4
     }
-    wi = wi + 1
   }
   let mut sub_matched = 0
   let mut title_sub_matched = false
-  let mut si = 0
-  while si < sub_tokens.length() {
+  for si in 0..<sub_tokens.length() {
     let tok = sub_tokens[si]
     let in_t = t.index_of(tok) >= 0
     let in_d = desc.length() > 0 && desc.index_of(tok) >= 0
@@ -334,7 +290,6 @@ pub fn skill_match_score(
       }
       score = score + tf_sat(bc) * 2
     }
-    si = si + 1
   }
   let full_orig = orig_matched == words.length()
   let min_partial = if sub_tokens.length() <= 2 {
@@ -354,32 +309,26 @@ pub fn skill_match_score(
     score = score + sub_matched * 300 / sub_tokens.length()
   }
   let raw_pen = utf16_len(b) / 2048 * 2
-  let len_penalty = if raw_pen > 80 { 80 } else { raw_pen }
-  let final_score = score - len_penalty
+  let final_score = score - (if raw_pen > 80 { 80 } else { raw_pen })
   if final_score < 1 { 1 } else { final_score }
 }
 
 /// Merge `words` and `sub_tokens` without duplicates for skill excerpting.
 pub fn skill_excerpt_words(words : Array[String], sub_tokens : Array[String]) -> Array[String] {
   let out : Array[String] = []
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     out.push(words[i])
-    i = i + 1
   }
-  let mut j = 0
-  while j < sub_tokens.length() {
+  for j in 0..<sub_tokens.length() {
     if !station_common::str_array_contains(out, sub_tokens[j]) {
       out.push(sub_tokens[j])
     }
-    j = j + 1
   }
   out
 }
 
 fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
-  let mut i = 0
-  while i < refs.length() {
+  for i in 0..<refs.length() {
     let (rk, rv) = refs[i]
     if rk == "description" {
       match rv {
@@ -387,7 +336,6 @@ fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
         _ => ()
       }
     }
-    i = i + 1
   }
   ""
 }
@@ -395,9 +343,8 @@ fn ref_description(refs : Array[(String, base_codec::Json)]) -> String {
 fn collapse_whitespace(text : String) -> String {
   let parts = jscase::split_by(jscase::trim_white(text), jscase::is_white_space)
   let sb = StringBuilder::new()
-  let mut i = 0
   let mut first = true
-  while i < parts.length() {
+  for i in 0..<parts.length() {
     if parts[i].length() > 0 {
       if !first {
         sb.write_string(" ")
@@ -405,7 +352,6 @@ fn collapse_whitespace(text : String) -> String {
       sb.write_string(parts[i])
       first = false
     }
-    i = i + 1
   }
   sb.to_string()
 }
@@ -415,13 +361,11 @@ pub fn make_excerpt(body : String, words : Array[String]) -> String {
   let flat = collapse_whitespace(body)
   let lower = jscase::lower(flat)
   let mut at_byte = -1
-  let mut i = 0
-  while i < words.length() {
+  for i in 0..<words.length() {
     let idx = lower.index_of(words[i])
     if idx >= 0 && (at_byte < 0 || idx < at_byte) {
       at_byte = idx
     }
-    i = i + 1
   }
   let total_cp = codepoint_count(flat)
   let at_cp = if at_byte <= 0 {
@@ -430,11 +374,7 @@ pub fn make_excerpt(body : String, words : Array[String]) -> String {
     codepoint_count(lower.slice(0, clamp_utf8_boundary_down(lower, at_byte)))
   }
   let from_cp = if at_cp > SEARCH_EXCERPT_BEFORE { at_cp - SEARCH_EXCERPT_BEFORE } else { 0 }
-  let to_cp = if at_cp + SEARCH_EXCERPT_AFTER < total_cp {
-    at_cp + SEARCH_EXCERPT_AFTER
-  } else {
-    total_cp
-  }
+  let to_cp = if at_cp + SEARCH_EXCERPT_AFTER < total_cp { at_cp + SEARCH_EXCERPT_AFTER } else { total_cp }
   let prefix = if from_cp > 0 { "…" } else { "" }
   let suffix = if to_cp < total_cp { "…" } else { "" }
   prefix + codepoint_slice(flat, from_cp, to_cp) + suffix
@@ -442,10 +382,7 @@ pub fn make_excerpt(body : String, words : Array[String]) -> String {
 
 fn clamp_utf8_boundary_down(s : String, idx : Int) -> Int {
   let b = s.to_bytes()
-  let mut i = idx
-  if i > b.length() {
-    i = b.length()
-  }
+  let mut i = if idx > b.length() { b.length() } else { idx }
   while i > 0 && ((b[i].to_int() & 0xC0) == 0x80) {
     i = i - 1
   }
@@ -503,10 +440,8 @@ pub struct SearchHit {
 
 pub fn SearchHit::to_json(self : SearchHit) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = []
-  let mut i = 0
-  while i < self.ref_fields.length() {
+  for i in 0..<self.ref_fields.length() {
     fields.push(self.ref_fields[i])
-    i = i + 1
   }
   base_codec::json_obj_set(fields, "kind", base_codec::json_str(self.kind))
   base_codec::json_obj_set(fields, "key", base_codec::json_str(self.key))
@@ -532,10 +467,8 @@ pub struct SearchGroup {
 
 pub fn SearchGroup::to_json(self : SearchGroup) -> base_codec::Json {
   let hits_json : Array[base_codec::Json] = []
-  let mut i = 0
-  while i < self.hits.length() {
+  for i in 0..<self.hits.length() {
     hits_json.push(self.hits[i].to_json())
-    i = i + 1
   }
   let fields : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str(self.kind)),
@@ -556,10 +489,8 @@ pub struct SearchResult {
 
 pub fn SearchResult::to_json(self : SearchResult) -> base_codec::Json {
   let arr : Array[base_codec::Json] = []
-  let mut i = 0
-  while i < self.groups.length() {
+  for i in 0..<self.groups.length() {
     arr.push(self.groups[i].to_json())
-    i = i + 1
   }
   base_codec::json_obj([
     ("groups", base_codec::json_arr(arr)),
@@ -582,19 +513,11 @@ fn ranked_before(a : RankedHit, b : RankedHit) -> Bool {
   if a.titled != b.titled {
     return a.titled
   }
-  match a.at {
-    Some(ta) => {
-      match b.at {
-        None => true
-        Some(tb) => if ta != tb { ta > tb } else { a.order < b.order }
-      }
-    }
-    None => {
-      match b.at {
-        Some(_) => false
-        None => a.order < b.order
-      }
-    }
+  match (a.at, b.at) {
+    (Some(ta), Some(tb)) => if ta != tb { ta > tb } else { a.order < b.order }
+    (Some(_), None) => true
+    (None, Some(_)) => false
+    (None, None) => a.order < b.order
   }
 }
 
@@ -616,21 +539,14 @@ pub fn search_pick(
   }
   let sub_tokens = skill_sub_tokens(words)
   let skill_ex_words = skill_excerpt_words(words, sub_tokens)
-  let clamped_limit = if limit < 1 {
-    1
-  } else if limit > SEARCH_MAX_LIMIT {
-    SEARCH_MAX_LIMIT
-  } else {
-    limit
-  }
+  let clamped_limit = if limit < 1 { 1 } else if limit > SEARCH_MAX_LIMIT { SEARCH_MAX_LIMIT } else { limit }
   let clamped_offset = if offset < 0 { 0 } else { offset }
   let want = clamped_offset + clamped_limit
 
   let group_kinds : Array[String] = []
   let group_items : Array[Array[RankedHit]] = []
   let mut order = 0
-  let mut di = 0
-  while di < docs.length() {
+  for di in 0..<docs.length() {
     let d = docs[di]
     let kind_ok = match kinds {
       None => true
@@ -641,56 +557,43 @@ pub fn search_pick(
       let mut score = 0
       let mut titled = false
       if d.kind == "skill" {
-        let desc = ref_description(d.ref_fields)
-        score = skill_match_score(d.title, desc, d.body, words, sub_tokens)
+        score = skill_match_score(d.title, ref_description(d.ref_fields), d.body, words, sub_tokens)
         if score > 0 {
           matched = true
           let lt = jscase::lower(d.title)
           if lt.index_of(words[0]) >= 0 {
             titled = true
           } else {
-            let mut si = 0
-            while si < sub_tokens.length() {
+            for si in 0..<sub_tokens.length() {
               if lt.index_of(sub_tokens[si]) >= 0 {
                 titled = true
                 break
               }
-              si = si + 1
             }
           }
         }
-      } else {
-        let combined = d.title + "\n" + d.body
-        if has_all_terms(combined, words) {
-          matched = true
-          titled = jscase::lower(d.title).index_of(words[0]) >= 0
-        }
+      } else if has_all_terms(d.title + "\n" + d.body, words) {
+        matched = true
+        titled = jscase::lower(d.title).index_of(words[0]) >= 0
       }
       if matched {
-        let excerpt_src = if d.kind == "chat" && has_all_terms(d.title, words) {
-          d.title
-        } else {
-          d.body
-        }
-        let ex_words = if d.kind == "skill" { skill_ex_words } else { words }
+        let excerpt_src = if d.kind == "chat" && has_all_terms(d.title, words) { d.title } else { d.body }
         let hit = SearchHit::{
           kind: d.kind,
           key: d.key,
           title: d.title,
-          text: make_excerpt(excerpt_src, ex_words),
+          text: make_excerpt(excerpt_src, if d.kind == "skill" { skill_ex_words } else { words }),
           at: d.at,
           ref_fields: d.ref_fields,
         }
         let ranked = RankedHit::{ score: score, titled: titled, at: d.at, order: order, hit: hit }
         order = order + 1
         let mut gidx = -1
-        let mut gi = 0
-        while gi < group_kinds.length() {
+        for gi in 0..<group_kinds.length() {
           if group_kinds[gi] == d.kind {
             gidx = gi
             break
           }
-          gi = gi + 1
         }
         if gidx < 0 {
           group_kinds.push(d.kind)
@@ -700,18 +603,14 @@ pub fn search_pick(
         }
       }
     }
-    di = di + 1
   }
 
   // Sort kinds lexicographically.
   let kind_order : Array[Int] = []
-  let mut ki = 0
-  while ki < group_kinds.length() {
+  for ki in 0..<group_kinds.length() {
     kind_order.push(ki)
-    ki = ki + 1
   }
-  let mut si = 1
-  while si < kind_order.length() {
+  for si in 1..<kind_order.length() {
     let cur = kind_order[si]
     let mut pos = si
     while pos > 0 && group_kinds[kind_order[pos - 1]] > group_kinds[cur] {
@@ -719,18 +618,15 @@ pub fn search_pick(
       pos = pos - 1
     }
     kind_order[pos] = cur
-    si = si + 1
   }
 
   let groups : Array[SearchGroup] = []
-  let mut oi = 0
-  while oi < kind_order.length() {
+  for oi in 0..<kind_order.length() {
     let idx = kind_order[oi]
     let items = group_items[idx]
     let total = items.length()
     // Sort items by `ranked_before`.
-    let mut a = 1
-    while a < items.length() {
+    for a in 1..<items.length() {
       let cur = items[a]
       let mut pos = a
       while pos > 0 && ranked_before(cur, items[pos - 1]) {
@@ -738,7 +634,6 @@ pub fn search_pick(
         pos = pos - 1
       }
       items[pos] = cur
-      a = a + 1
     }
     let hits : Array[SearchHit] = []
     let mut hi = clamped_offset
@@ -754,7 +649,6 @@ pub fn search_pick(
         left: None,
       })
     }
-    oi = oi + 1
   }
 
   Ok(SearchResult::{ groups: groups, building: false })

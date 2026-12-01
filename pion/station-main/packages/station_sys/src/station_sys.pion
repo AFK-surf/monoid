@@ -700,24 +700,39 @@ pub fn proc_ppid() -> Int {
   sts_proc_ppid()
 }
 
-/// Zero-wait synchronous process command line / executable path lookup (`/proc/<pid>/cmdline` on
-/// Linux, `proc_pidpath` on macOS, `None` on Windows). Never spawns a child or calls `host_shim::wait`.
-pub fn proc_cmdline(pid : Int) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_proc_cmdline(pid, out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
+fn call_out_string(f : (Ptr) -> Ptr) -> Option[String] {
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  let p = f(out_len)
+  let n = ptr_read_i64(out_len, 0L)
   sts_free(out_len)
   take_owned_string(p, n)
 }
 
-pub fn boot_id() -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_boot_id(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
+fn call_out_string_err(f : (Ptr, Ptr) -> Ptr) -> Result[String, Int] {
+  let out_len = ptr_alloc(8L)
+  let out_err = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
+  ptr_write_i64(out_err, 0L, 0L)
+  let p = f(out_len, out_err)
+  let n = ptr_read_i64(out_len, 0L)
+  let err_i = ptr_read_i32(out_err, 0L)
   sts_free(out_len)
-  take_owned_string(p, n)
+  sts_free(out_err)
+  match take_owned_string(p, n) {
+    Some(s) => Ok(s)
+    None => Err(if err_i != 0 { err_i } else { -1 })
+  }
+}
+
+/// Zero-wait synchronous process command line / executable path lookup (`/proc/<pid>/cmdline` on
+/// Linux, `proc_pidpath` on macOS, `None` on Windows). Never spawns a child or calls `host_shim::wait`.
+pub fn proc_cmdline(pid : Int) -> Option[String] {
+  call_out_string(fn(out_len) { sts_proc_cmdline(pid, out_len) })
+}
+
+pub fn boot_id() -> Option[String] {
+  call_out_string(fn(out_len) { sts_boot_id(out_len) })
 }
 
 // ---------------------------------------------------------------------------
@@ -877,33 +892,15 @@ pub fn rmdir(path : String) -> Bool {
 }
 
 pub fn readlink(path : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_readlink(path.as_cstr(), out_len)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_readlink(path.as_cstr(), out_len); let _ = path.length(); p })
 }
 
 pub fn realpath(path : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_realpath(path.as_cstr(), out_len)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_realpath(path.as_cstr(), out_len); let _ = path.length(); p })
 }
 
 pub fn lstat_raw(path : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_lstat(path.as_cstr(), out_len)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_lstat(path.as_cstr(), out_len); let _ = path.length(); p })
 }
 
 pub fn chmod(path : String, mode : Int) -> Bool {
@@ -1080,12 +1077,7 @@ pub fn is_dir_symlink(path : String) -> Bool {
 }
 
 pub fn getcwd() -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_getcwd(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { sts_getcwd(out_len) })
 }
 
 pub enum StrictReadErr {
@@ -1148,64 +1140,19 @@ pub fn rename(old_path : String, new_path : String) -> Bool {
 }
 
 pub fn stat_raw(path : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_stat(path.as_cstr(), out_len)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_stat(path.as_cstr(), out_len); let _ = path.length(); p })
 }
 
 pub fn stat_raw_err(path : String) -> Result[String, Int] {
-  let out_len = ptr_alloc(8.to_int64())
-  let out_err = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_err, 0.to_int64(), 0.to_int64())
-  let p = sts_stat_err(path.as_cstr(), out_len, out_err)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  let err_i = ptr_read_i32(out_err, 0.to_int64())
-  sts_free(out_len)
-  sts_free(out_err)
-  match take_owned_string(p, n) {
-    Some(s) => Ok(s)
-    None => Err(if err_i != 0 { err_i } else { -1 })
-  }
+  call_out_string_err(fn(out_len, out_err) { let p = sts_stat_err(path.as_cstr(), out_len, out_err); let _ = path.length(); p })
 }
 
 pub fn lstat_raw_err(path : String) -> Result[String, Int] {
-  let out_len = ptr_alloc(8.to_int64())
-  let out_err = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_err, 0.to_int64(), 0.to_int64())
-  let p = sts_lstat_err(path.as_cstr(), out_len, out_err)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  let err_i = ptr_read_i32(out_err, 0.to_int64())
-  sts_free(out_len)
-  sts_free(out_err)
-  match take_owned_string(p, n) {
-    Some(s) => Ok(s)
-    None => Err(if err_i != 0 { err_i } else { -1 })
-  }
+  call_out_string_err(fn(out_len, out_err) { let p = sts_lstat_err(path.as_cstr(), out_len, out_err); let _ = path.length(); p })
 }
 
 pub fn realpath_err(path : String) -> Result[String, Int] {
-  let out_len = ptr_alloc(8.to_int64())
-  let out_err = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  ptr_write_i64(out_err, 0.to_int64(), 0.to_int64())
-  let p = sts_realpath_err(path.as_cstr(), out_len, out_err)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  let err_i = ptr_read_i32(out_err, 0.to_int64())
-  sts_free(out_len)
-  sts_free(out_err)
-  match take_owned_string(p, n) {
-    Some(s) => Ok(s)
-    None => Err(if err_i != 0 { err_i } else { -1 })
-  }
+  call_out_string_err(fn(out_len, out_err) { let p = sts_realpath_err(path.as_cstr(), out_len, out_err); let _ = path.length(); p })
 }
 
 /// Real POSIX `getuid()`, or `-1` on Windows.
@@ -1834,48 +1781,24 @@ pub fn arch_name() -> String {
 }
 
 pub fn hostname() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_hostname(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => ""
-  }
+  call_out_string(fn(out_len) { sts_hostname(out_len) }).unwrap_or("")
 }
 
 pub fn homedir() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_homedir(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => ""
-  }
+  call_out_string(fn(out_len) { sts_homedir(out_len) }).unwrap_or("")
 }
 
 pub fn tmpdir() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_tmpdir(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => "/tmp"
-  }
+  call_out_string(fn(out_len) { sts_tmpdir(out_len) }).unwrap_or("/tmp")
 }
 
 pub fn env_all() -> Array[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
+  let out_len = ptr_alloc(8L)
+  ptr_write_i64(out_len, 0L, 0L)
   let p = sts_env_all(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
+  let n = ptr_read_i64(out_len, 0L)
   sts_free(out_len)
-  if ptr_is_null(p) || n <= 0.to_int64() {
+  if ptr_is_null(p) || n <= 0L {
     if !ptr_is_null(p) {
       sts_free(p)
     }
@@ -1887,13 +1810,7 @@ pub fn env_all() -> Array[String] {
 }
 
 pub fn env_get(name : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_env_get(name.as_cstr(), out_len)
-  let _ = name.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_env_get(name.as_cstr(), out_len); let _ = name.length(); p })
 }
 
 pub fn env_set(name : String, value : String) -> Bool {
@@ -1910,46 +1827,19 @@ pub fn is_executable(path : String) -> Bool {
 }
 
 pub fn disk_of_json(path : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_disk_of(path.as_cstr(), out_len)
-  let _ = path.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_disk_of(path.as_cstr(), out_len); let _ = path.length(); p })
 }
 
 pub fn machine_stats_json() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_machine_stats(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => "{}"
-  }
+  call_out_string(fn(out_len) { sts_machine_stats(out_len) }).unwrap_or("{}")
 }
 
 pub fn psi_pressure_json() -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_psi_pressure(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { sts_psi_pressure(out_len) })
 }
 
 pub fn network_interfaces_json() -> String {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_network_interfaces(out_len)
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  match take_owned_string(p, n) {
-    Some(s) => s
-    None => "[]"
-  }
+  call_out_string(fn(out_len) { sts_network_interfaces(out_len) }).unwrap_or("[]")
 }
 
 /// Idempotently register deterministic SQLite scalar function `js_lower(x)` (1:1 with `jscase::lower`)
@@ -2108,13 +1998,7 @@ pub fn clone_tree(src_dir : String, dst_dir : String) -> Result[Unit, Int] {
 
 /// Synchronous native CoW extent dedup round (Linux `FIDEDUPERANGE`; `supported: false` on APFS/Windows).
 pub fn dedup_run_json(req_json : String) -> Option[String] {
-  let out_len = ptr_alloc(8.to_int64())
-  ptr_write_i64(out_len, 0.to_int64(), 0.to_int64())
-  let p = sts_dedup_run(req_json.as_cstr(), out_len)
-  let _ = req_json.length()
-  let n = ptr_read_i64(out_len, 0.to_int64())
-  sts_free(out_len)
-  take_owned_string(p, n)
+  call_out_string(fn(out_len) { let p = sts_dedup_run(req_json.as_cstr(), out_len); let _ = req_json.length(); p })
 }
 
 /// Background native CoW extent dedup round; emits `SysEvent::DedupDone(report_json)` on `event_id`.
