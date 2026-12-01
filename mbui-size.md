@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.34 | 72.16 | 122.18 | 133.44 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 3.04 | 4.16 | 17.71 | 40.21 | 62.87 | 35.33 | 72.14 | 117.7 | 118.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 121.69 | 135.09 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.57 | 138.72 |
 | [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
-| [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 3.03 | 4.15 | 17.66 | 40.13 | 62.78 | 35.25 | 72.01 | 121.8 | 138.93 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [8c61818dc](https://github.com/AFK-surf/monoid/commit/8c61818dc0df6dfc40bf929bc53d75d8a6ab32be) fix(cloud,ci): bind all dev.ts listeners before RE | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
 | [c1b5ee041](https://github.com/AFK-surf/monoid/commit/c1b5ee04158d31ab780c4a8891d2a1ed8733ba8a) perf(ui,mbui): eliminate exp/bar/ByNode allocation | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.15 |
 | [246190508](https://github.com/AFK-surf/monoid/commit/2461905084f315ab1330e11fc0865a110287f2b0) fix(mbui): release popped-out remote screens from  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.41 |
 | [77b1e86a0](https://github.com/AFK-surf/monoid/commit/77b1e86a0db1596b5acce5c0407434c294ee1f00) fix(mbui): keep wide new-chat composer footer cont | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [d7e4356de](https://github.com/AFK-surf/monoid/commit/d7e4356de36a56d8ef3b5c33e2688f9edb09dab1) fix(client): tell an unapproved device how to appr | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.92 |
 | [7bb72c1ee](https://github.com/AFK-surf/monoid/commit/7bb72c1eeae96a75915237f8c2659c45861b41f6) feat(core,mbui): tell a device of trusted devices  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.26 |
 | [25bbd4fe8](https://github.com/AFK-surf/monoid/commit/25bbd4fe85272cf5ec3bac933c84b523750f3bb7) fix(pion-station): wire accounts.profiles.check an | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 58.93 |
-| [61e5bc3e8](https://github.com/AFK-surf/monoid/commit/61e5bc3e8e2d8ec920e81a534bd34c2beeb3f87c) fix(ui): lift a switch's lens under a mouse press  | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.29 | 6.44 | 59.18 |
