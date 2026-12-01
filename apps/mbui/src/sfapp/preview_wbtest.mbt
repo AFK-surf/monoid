@@ -678,7 +678,7 @@ test "an APK asked for: downloaded by the core, how far it has come in its words
 
 ///|
 test "an APK without the leave to install apps: the system's page, and said to tap again; a failure later said" {
-  let t = preview_tester("apk")
+  let t = preview_tester("apk", platform=2)
   t.tap_text("安装")
   t.frame()
   assert_eq(t.installs(), ["测试版.apk"])
@@ -697,6 +697,30 @@ test "an APK without the leave to install apps: the system's page, and said to t
   assert_true(toast_said(t, "无法安装：签名不一致"))
   t.run_for(@motion.presence_in_ms)
   assert_true(t.find("无法安装：签名不一致") is Some(_))
+}
+
+///|
+test "an APK off Android: no 安装 button, 下载 alone, ask_install ignored" {
+  for p in [0, 1, 3, 4, 5] {
+    let t = preview_tester("apk", platform=p)
+    assert_eq(t.all(Button, label="安装").length(), 0, msg="platform \{p} must not show 安装 button")
+    assert_true(t.all(Button, label="下载").length() >= 1, msg="platform \{p} must show 下载 button")
+    assert_eq(t.audit(), [], msg="platform \{p} APK preview audit faults")
+    match @sfbase.viewer.get() {
+      Some(vw) => vw.ask_install()
+      None => fail("viewer missing")
+    }
+    t.frame()
+    assert_eq(t.installs(), [], msg="platform \{p} must not call install_package")
+  }
+  let win = preview_tester("apk", w=1280.0, platform=3)
+  assert_eq(win.all(Button, label="安装").length(), 0)
+  assert_true(win.all(Button, label="下载").length() >= 1)
+  assert_eq(win.audit(), [])
+  win.tap_text("下载")
+  win.frame()
+  assert_true(win.find("正在下载 0% · 8 KB") is Some(_))
+  assert_eq(win.installs(), [])
 }
 
 ///|
