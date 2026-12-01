@@ -114,14 +114,6 @@ pub fn LiveFsWatchHub::as_port(self : LiveFsWatchHub) -> FsWatchPort {
   }
 }
 
-pub fn FsWatchPort::noop() -> FsWatchPort {
-  FsWatchPort::{
-    exists: fn(_p : String) -> Bool { false },
-    open_watch: fn(_p : String, _cb : (Bool) -> Unit) -> Option[Int64] { None },
-    close_watch: fn(_id : Int64) -> Bool { true },
-  }
-}
-
 /// Async host callbacks answering `#live`'s 4 bare RPCs (`locate`, `page`, `state`, `tailRead`)
 /// and consuming `#live`'s `tell` notifications.
 pub struct LiveHostPorts {
@@ -134,44 +126,6 @@ pub struct LiveHostPorts {
   pub on_count : (String) -> Unit
   pub on_log : (String, String, base_codec::Json) -> Unit
   pub usage_of : (String) -> Option[base_codec::Json]
-}
-
-pub fn LiveHostPorts::noop() -> LiveHostPorts {
-  LiveHostPorts::{
-    locate: fn(_key : String, _following : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    page: fn(_key : String, _before : Int, _limit : Int, _brief : Bool, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(
-        Ok(
-          base_codec::json_obj([
-            ("start", base_codec::json_int(0)),
-            ("entries", base_codec::json_arr([])),
-            (WIRE_KEY_END, base_codec::json_int(0)),
-          ]),
-        ),
-      )
-    },
-    state: fn(_key : String, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_null()))
-    },
-    tail_read: fn(_runtime : String, _st : base_codec::Json, reply : (Result[base_codec::Json, RpcError]) -> Unit) -> Unit {
-      reply(
-        Ok(
-          base_codec::json_obj([
-            ("start", base_codec::json_int(0)),
-            ("entries", base_codec::json_arr([])),
-            ("state", base_codec::json_obj([("count", base_codec::json_int(0))])),
-          ]),
-        ),
-      )
-    },
-    on_held_told: fn(_key : String, _msg : base_codec::Json) -> Unit { () },
-    on_length: fn(_key : String, _len : Int) -> Unit { () },
-    on_count: fn(_key : String) -> Unit { () },
-    on_log: fn(_level : String, _msg : String, _fields : base_codec::Json) -> Unit { () },
-    usage_of: fn(_key : String) -> Option[base_codec::Json] { None },
-  }
 }
 
 pub struct LiveSub {

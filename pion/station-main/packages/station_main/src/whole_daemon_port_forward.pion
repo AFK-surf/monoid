@@ -282,7 +282,6 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
               conn_id: conn_id,
               remote_id: remote_id,
               alpn: station_mesh::ALPN,
-              via: if is_front { "front" } else { "direct" },
               accepted_ms: host_shim::wall_ms(),
             })
             let fresh = AdminConnState::{

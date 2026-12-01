@@ -68,7 +68,7 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields fro
 }
 
 test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & mirrors WholeCore" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
@@ -108,7 +108,7 @@ test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & m
 
 test "Wave B3b R3: download_flights always released on Comma error & task_models filters enabled/withheld/allowedIn" {
   // P1-1: Comma download failure MUST release download_flights so retry is never stuck
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
@@ -152,7 +152,7 @@ test "Wave B3b R3: download_flights always released on Comma error & task_models
 }
 
 test "Wave B3b R5: Comma index ask timeout cleans comma_index_asks, resets inflight, marks dirty, and allows retry" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())
@@ -218,7 +218,7 @@ pub fn ConnectsCallbacks::noop() -> ConnectsCallbacks {
 }
 
 test "ConnectsOsRuntime::comma_task_memory defaults omitted/offline Comma Tasks to Some(\"\") and returns None for non-Comma sessions" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let h = MockMuxHarness::new(1000L, fn(_id, _op, _json, _payload, _q) {})
   let bridge = ConnectMuxBridge::with_hub(h.hub, mem.ops())
   let rt = ConnectsOsRuntime::new(bridge, "st-self", ConnectsCallbacks::noop())

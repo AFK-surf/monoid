@@ -1963,7 +1963,7 @@ test "sessions_host: node.notify delivers actor_notify to target session instead
       delivered_key = key
       delivered_rt = runtime
       delivered_msg = msg
-      let actor = actors.create_actor(key, runtime, station_sessions_host::ActorDispatchPorts::noop())
+      let actor = actors.create_actor(key, runtime, noop_actor_dispatch_ports())
       let _ = actors.actor_notify(actor, msg, fn(_r : Result[base_codec::Json, String]) -> Unit { () })
       Ok(())
     },
@@ -2287,8 +2287,8 @@ test "sessions_host: RemoteHost::tool sends (tool_name, session, args) in exact 
   let actors = station_sessions_host::ActorsHost::new(tr, fn() -> Int64 { 1000L })
   let remote = station_sessions_host::RemoteHost::new(
     actors,
-    station_sessions_host::RemoteHostPorts::noop(),
-    station_sessions_host::PlacesPort::noop(),
+    noop_remote_host_ports(),
+    noop_places_port(),
     station_sessions_host::RemoteBulkQueue::new(),
   )
   let _ = remote.register()
