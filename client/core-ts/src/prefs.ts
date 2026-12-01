@@ -438,6 +438,9 @@ export function set(data: Data, patch: unknown, fill: boolean, now: number): voi
   if ("groundTint" in prefs && prefs.groundTint !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "groundTint" }));
   if ("haptics" in prefs && prefs.haptics !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "haptics" }));
   if ("dht" in prefs && prefs.dht !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "dht" }));
+  if ("workspaceOrder" in prefs && (!Array.isArray(prefs.workspaceOrder) || prefs.workspaceOrder.some((id) => typeof id !== "string"))) {
+    throw CoreError.invalid(t("core-misc.params.invalid", { error: "workspaceOrder" }));
+  }
   if ("otherWorkspaces" in prefs && prefs.otherWorkspaces !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "otherWorkspaces" }));
   if ("appUpdate" in prefs && prefs.appUpdate !== "off") throw CoreError.invalid(t("core-misc.params.invalid", { error: "appUpdate" }));
   if ("windowZoom" in prefs && !["50", "67", "75", "80", "90", "110", "125", "150", "175", "200"].includes(prefs.windowZoom as string)) throw CoreError.invalid(t("core-misc.params.invalid", { error: "windowZoom" }));
