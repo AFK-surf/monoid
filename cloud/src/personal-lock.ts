@@ -163,3 +163,25 @@ export function coordinatePersonal(
 export function extendPersonal(sub: string, kept: PersonalEntry[], raw: unknown, replace?: string): ExtendPersonalResult {
   return coordinatePersonal(sub, { entries: kept, strict: true }, raw, { cas: true, replace });
 }
+
+/**
+ * Strictly linearizes monotonic `device.remove` revocations on an archived replaced root without altering the account's
+ * active personal lock root: ensures even after a stolen-login `replace`, devices still pinned to the old root can
+ * revoke compromised devices without forking and without ever adding devices or workspace statements.
+ */
+export function extendReplacedRevoke(sub: string, archived: PersonalEntry[], raw: unknown): { entries: PersonalEntry[]; changed: boolean } {
+  const adding = parseAdding(raw);
+  if (archived.length === 0) throw new PersonalLockRefused(409, "lock_conflict", true);
+  const baseSeq = adding[0]!.seq;
+  if (baseSeq === 0 && hashOf(adding[0]!) !== hashOf(archived[0]!)) {
+    throw new PersonalLockRefused(409, "lock_conflict", true);
+  }
+  const freshStart = Math.max(0, archived.length - baseSeq);
+  const fresh = adding.slice(freshStart);
+  if (fresh.some((e) => e.kind !== "device.remove")) {
+    throw new PersonalLockRefused(409, "lock_refused", true);
+  }
+  const linear = tryLinearAppend(sub, archived, adding);
+  if (linear !== null) return linear;
+  throw new PersonalLockRefused(409, "lock_conflict", true);
+}

@@ -1367,6 +1367,16 @@ export class Data {
     });
   }
 
+  /// Resolves ONLY once the owning account database for `ws` durably commits to SQLite; fails with `SqlError` on
+  /// rollback / disk full (or if no owning database is open).
+  writtenDurableForWorkspace(ws: string): Effect.Effect<void, SqlError> {
+    return Effect.suspend(() => {
+      const db = this.#ofWorkspace(ws);
+      if (db === undefined) return Effect.fail(new SqlError("workspace account database unavailable", "other"));
+      return db.writtenDurable;
+    });
+  }
+
   // ── held topics ──
 
   /// A held topic's value, kept as it is (frozen: shared, the same object while it does not change); undefined while

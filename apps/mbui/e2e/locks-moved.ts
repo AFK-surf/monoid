@@ -563,32 +563,22 @@ try {
     await atBoth("on", (s) => /^MOVED \S+ on /m.test(s) && /^LOCK on /m.test(s));
     for (const x of [vDev, sDev, qDev]) for (const id of both()) await inThree(x, id, (s) => s.state === "online");
   });
-  // ── round 21: the cloud frozen (it answers nothing), and the workspace's stations apart. With the second stopped, A takes X,
-  // alice's web page, off at the first (`web.remove` in her own log: nothing of the cloud's, as the acts of round 20
-  // that change the cloud's lists are not); the second started: both hold one state in force, X off at both; S, hank's
-  // app, started anew with its data kept, let in by both with the cloud still frozen ──
+  // ── round 21: the cloud frozen (it answers nothing): lock mutations fail closed (no uncoordinated offline fork)
+  // while already-pinned devices (S started anew with its data kept) still connect and verify offline at both
+  // stations. Once the cloud thaws, A takes X off via Cloud CAS even with the second station stopped, and when the
+  // second starts again both stations hold one state in force with X off ──
   stationDo("cloud-freeze");
   try {
     await xDev.restart();
-    await check("the cloud frozen and the second stopped: A takes X off at the first, the first lists it no more", async () => {
+    await check("the cloud frozen: lock mutation fails closed without forking, and X remains listed", async () => {
       stationDo("second-stop");
-      const r = await vDev.call("lock.removeDevice", { workspace: three, device: xBase });
-      log(`  A's lock.removeDevice: ${JSON.stringify(r)?.slice(0, 200)}`);
-      await whenChanged([fifthData], () => !threeSays("fifth").includes(`DEVICE ${xBase.slice(0, 12)} `), 60_000, () => "the first still lists X");
-      log(`  X sees the first: ${short(await inThree(xDev, fifthId, (s) => s.state !== "online" && s.state !== "connecting"))}`);
-    });
-    await check("the second started, the cloud still frozen: both stations hold one state in force (the same devices, X off)", async () => {
-      const t1 = Date.now();
-      stationDo("second-again");
-      const same = () => {
-        const s = [threeSays("fifth"), threeSays("sixth")];
-        return s.every((x) => /^MOVED \S+ on /m.test(x)) && devicesIn(s[0]!) === devicesIn(s[1]!) && personsIn3(s[0]!) === personsIn3(s[1]!) && !s[1]!.includes(`DEVICE ${xBase.slice(0, 12)} `) ? s : null;
-      };
-      await atBoth("one state", () => same() !== null, 30_000);
-      log(`  one state at both ${Date.now() - t1} ms after the second was started: ${devicesIn(threeSays("sixth")).split("; ").length} devices`);
-      log(`  X sees the second: ${short(await inThree(xDev, sixthId, (s) => s.state !== "online" && s.state !== "connecting"))}`);
+      const err = await vDev.call("lock.removeDevice", { workspace: three, device: xBase }).then(() => null, (x: Error) => x);
+      log(`  A's lock.removeDevice while cloud frozen: ${err?.message.slice(0, 200) ?? "unexpectedly succeeded"}`);
+      if (err === null) throw new Error("expected lock.removeDevice to fail closed while cloud is frozen");
+      if (!threeSays("fifth").includes(`DEVICE ${xBase.slice(0, 12)} `)) throw new Error("X should remain listed when mutation failed closed");
     });
     await check("the cloud still frozen: S started anew, its data kept, let in by both stations", async () => {
+      stationDo("second-again");
       await sDev.restart();
       for (const id of both()) await inThree(sDev, id, (s) => s.state === "online");
       await sDev.lock(three, (l) => l.locked && l.me?.confirmed, 60_000);
@@ -596,6 +586,24 @@ try {
   } finally {
     stationDo("cloud-thaw");
   }
+  await check("cloud thawed and the second stopped: A takes X off via Cloud CAS, the first lists it no more", async () => {
+    stationDo("second-stop");
+    const r = await vDev.call("lock.removeDevice", { workspace: three, device: xBase });
+    log(`  A's lock.removeDevice: ${JSON.stringify(r)?.slice(0, 200)}`);
+    await whenChanged([fifthData], () => !threeSays("fifth").includes(`DEVICE ${xBase.slice(0, 12)} `), 60_000, () => "the first still lists X");
+    log(`  X sees the first: ${short(await inThree(xDev, fifthId, (s) => s.state !== "online" && s.state !== "connecting"))}`);
+  });
+  await check("the second started again: both stations hold one state in force (the same devices, X off)", async () => {
+    const t1 = Date.now();
+    stationDo("second-again");
+    const same = () => {
+      const s = [threeSays("fifth"), threeSays("sixth")];
+      return s.every((x) => /^MOVED \S+ on /m.test(x)) && devicesIn(s[0]!) === devicesIn(s[1]!) && personsIn3(s[0]!) === personsIn3(s[1]!) && !s[1]!.includes(`DEVICE ${xBase.slice(0, 12)} `) ? s : null;
+    };
+    await atBoth("one state", () => same() !== null, 30_000);
+    log(`  one state at both ${Date.now() - t1} ms after the second was started: ${devicesIn(threeSays("sixth")).split("; ").length} devices`);
+    log(`  X sees the second: ${short(await inThree(xDev, sixthId, (s) => s.state !== "online" && s.state !== "connecting"))}`);
+  });
   // ── round 22: a new app of alice's after one was taken off (P, round 20), as a person's next phone: refused by both, its
   // page says it joins her own log and its refusal names her own trusted devices (no admin: after a move only her apps
   // put it on her log, views/lock.ts `offOwnLock`); it asks from the page that waits, A shows the code; let in by both
