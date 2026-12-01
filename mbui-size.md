@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 3.05 | 4.18 | 17.75 | 40.37 | 62.98 | 35.49 | 72.24 | 119.57 | 139.46 |
 | [ac6ef1ac4](https://github.com/AFK-surf/monoid/commit/ac6ef1ac47d82d981d96ce818d5dd166a35c31a7) fix(mbui): show device approval in the receiving a | 3.05 | 4.18 | 17.75 | 40.37 | 62.98 | 35.49 | 72.24 | 119.57 | 139.46 |
 | [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 129.99 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 | [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
-| [02f7b9c25](https://github.com/AFK-surf/monoid/commit/02f7b9c25c5aa255dead5057cc28b83edb401dff) ci: replace actions/download-artifact in natives a | 3.04 | 4.16 | 17.71 | 40.21 | 62.86 | 35.33 | 72.14 | 122.24 | 129.18 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
 | [ac6ef1ac4](https://github.com/AFK-surf/monoid/commit/ac6ef1ac47d82d981d96ce818d5dd166a35c31a7) fix(mbui): show device approval in the receiving a | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.16 |
 | [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4ab05d069](https://github.com/AFK-surf/monoid/commit/4ab05d069b3d641b3a3f28771a02e1b8ae9d5ef6) fix(mbui): keep Duo sub-chats on the composer caps | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.48 |
 | [62b6f597b](https://github.com/AFK-surf/monoid/commit/62b6f597bc9b46fe87e72124a5f3584d68ab4d01) ci(pion-station): gate real-binary Linux E2E and p | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.38 |
 | [531aa7199](https://github.com/AFK-surf/monoid/commit/531aa71996ec7a5bebf25bc58a4dc4d0f7d276d0) fix(station): stream local admin events and restor | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.11 |
-| [02f7b9c25](https://github.com/AFK-surf/monoid/commit/02f7b9c25c5aa255dead5057cc28b83edb401dff) ci: replace actions/download-artifact in natives a | 0.61 | 0.8 | 3.1 | 4.13 | 7.69 | 2.3 | 6.46 | 59.31 |
