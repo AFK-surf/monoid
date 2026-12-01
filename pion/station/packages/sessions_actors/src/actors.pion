@@ -207,6 +207,7 @@ pub struct Actor {
   pub mut steer_silent_since : Double
   pub mut steer_silent_steered : Int
   pub mut last_post_at : Double
+  pub mut active_progress_checked_at : Double
   pub mut silent_waiting_since : Option[Double]
   pub mut progress_reminded_at : Double
   pub mut refill : Option[Int]
@@ -528,10 +529,6 @@ pub fn ActorsGen::tell_trace(self : ActorsGen, key : String, payload : base_code
   ])
 }
 
-fn noop_timer() -> Unit {
-  ()
-}
-
 /// Schedule a Node clock wait (`after`, `actors.mbt:314-329`), returning its value timer ID.
 pub fn ActorsGen::after_id(
   self : ActorsGen,
@@ -588,7 +585,7 @@ pub fn ActorsGen::cancel_actor_timer(self : ActorsGen, a : Actor, name : String)
 }
 
 /// Arm a named actor timer (`actor_run.mbt:3791-3800`): replaces any older timer of the same name.
-/// Stores pure-value `PendingActorTimer` in `self.actor_timers` and registers zero-capture `noop_timer`
+/// Stores pure-value `PendingActorTimer` in `self.actor_timers` and registers a no-op callback
 /// in `host.hub_timers` (zero closures capturing `ActorsGen` or `Actor`, zero RC cycle).
 pub fn ActorsGen::arm_actor_timer(
   self : ActorsGen,
@@ -603,7 +600,7 @@ pub fn ActorsGen::arm_actor_timer(
   self.cancel_actor_timer(a, name)
   a.timer_gen = a.timer_gen + 1
   let my_gen = a.timer_gen
-  let tid = self.after_id(ms, noop_timer, None)
+  let tid = self.after_id(ms, fn() -> Unit { () }, None)
   if tid > 0 {
     let resolved = match action {
       ActorTimerAction::Named(tag, payload) => {
@@ -642,7 +639,7 @@ pub fn ActorsGen::arm_open_timeout_timer(
   }
   a.timer_gen = a.timer_gen + 1
   let my_gen = a.timer_gen
-  let tid = self.after_id(ms, noop_timer, None)
+  let tid = self.after_id(ms, fn() -> Unit { () }, None)
   if tid > 0 {
     self.actor_timers.set(
       tid,
@@ -755,6 +752,7 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         steer_silent_since: 0.0,
         steer_silent_steered: 0,
         last_post_at: 0.0,
+        active_progress_checked_at: 0.0,
         silent_waiting_since: None,
         progress_reminded_at: 0.0,
         refill: None,

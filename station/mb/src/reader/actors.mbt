@@ -181,6 +181,7 @@ priv struct Actor {
   mut steer_silent_steered : Int
   /// Timestamp of the last `chat_post` observed by this actor (0.0 if none in this actor's lifetime).
   mut last_post_at : Double
+  mut active_progress_checked_at : Double
   /// When the current continuous waiting chain last posted (or started waiting); None outside a waiting chain.
   mut silent_waiting_since : Double?
   /// Timestamp of the last periodic progress reminder injected during this silent stretch (0.0 if none).
@@ -459,6 +460,7 @@ fn Actors::actor(self : Actors, key : String, runtime : String) -> Actor {
         steer_silent_since: 0.0,
         steer_silent_steered: 0,
         last_post_at: 0.0,
+        active_progress_checked_at: 0.0,
         silent_waiting_since: None,
         progress_reminded_at: 0.0,
         refill: None,
