@@ -1306,3 +1306,103 @@ test "overview_schema_required_fields_and_sse_host_events" {
   ])
   assert(hub.flush_host(50000L, fn() { Some(h2) }) == 1)
 }
+
+test "overview_patch_runtime_compat_parity" {
+  let pre_kiro : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"]
+  let compat_a = compat_of_vocab(pre_kiro, true)
+  let hub = EventsHub::new("compat01", EventKeeps::default())
+  let dev_patch = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-patch") }
+  let dev_full = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-full") }
+  let c_patch = hub.open_stream(
+    dev_patch,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true },
+    compat=compat_a,
+  )
+  let c_full = hub.open_stream(
+    dev_full,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false },
+    compat=compat_a,
+  )
+  match hub.get_client(c_patch.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_full.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let ov1 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+    ])),
+    ("move", base_codec::json_obj([("state", base_codec::json_str("idle"))])),
+  ])
+  let ov2 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(2))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("codex"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-claude-2")), ("runtime", base_codec::json_str("claude"))]),
+    ])),
+  ])
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
+  let base_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full1_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(base_frames.length() == 1 && full1_frames.length() == 1)
+  assert(base_frames[0].index_of("kiro") < 0)
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
+  let patch_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full2_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(patch_frames.length() == 1 && full2_frames.length() == 1)
+  assert(patch_frames[0].index_of("event: overview-patch\n") >= 0)
+  assert(patch_frames[0].index_of("kiro") < 0)
+  assert(patch_frames[0].index_of("p-claude-2") >= 0)
+  assert(patch_frames[0].index_of("\"del\":[\"move\"]") >= 0)
+  assert(full2_frames[0].index_of("kiro") < 0)
+
+  // SseFrameCache: deduplicates identical (sorted vocabulary, frame), bypasses non-projected frames, and stays bounded.
+  let cache = SseFrameCache::new()
+  let v1 = match compat_of_vocab(["codex", "claude"], true) {
+    Some(v) => v
+    None => panic("expected compat v1")
+  }
+  let v2 = match compat_of_vocab(["claude", "codex"], true) {
+    Some(v) => v
+    None => panic("expected compat v2")
+  }
+  let v3 = match compat_of_vocab(["claude", "codex"], false) {
+    Some(v) => v
+    None => panic("expected compat v3")
+  }
+  assert(v1.vocabulary == v2.vocabulary && v1.vocabulary != v3.vocabulary)
+  let patch_data = "{\"set\":{\"profiles\":[{\"id\":\"c\",\"runtime\":\"claude\"},{\"id\":\"k\",\"runtime\":\"kiro\"},{\"id\":\"s\",\"runtime\":null,\"service\":\"colab\"}]}}"
+  let patch_raw1 = "id: c.1\nevent: overview-patch\ndata: " + patch_data + "\n\n"
+  let patch_raw2 = "id: c.2\nevent: overview-patch\ndata: " + patch_data + "\n\n"
+  let p1 = cache.project(v1, patch_raw1)
+  // Same data + different per-device `id:` must hit the cache and preserve its own `id: c.2`.
+  let p2 = cache.project(v2, patch_raw2)
+  let p3 = cache.project(v3, patch_raw1)
+  assert(cache.misses == 2 && cache.hits == 1)
+  assert(p1.starts_with("id: c.1\n") && p2.starts_with("id: c.2\n"))
+  assert(p1.slice(7, p1.length()) == p2.slice(7, p2.length()))
+  assert(p1.index_of("kiro") < 0 && p1.index_of("colab") >= 0)
+  assert(p3.index_of("kiro") < 0 && p3.index_of("colab") < 0)
+  // Omitted session across two different `id:`s hits cache and emits `event: session-removed` with each frame's `id:`.
+  let sess1 = cache.project(v1, "id: s.1\nevent: session\ndata: {\"key\":\"k1\",\"runtime\":\"kiro\"}\n\n")
+  let sess2 = cache.project(v2, "id: s.2\nevent: session\ndata: {\"key\":\"k1\",\"runtime\":\"kiro\"}\n\n")
+  assert(cache.misses == 3 && cache.hits == 2)
+  assert(sess1 == "id: s.1\nevent: session-removed\ndata: {\"key\":\"k1\"}\n\n")
+  assert(sess2 == "id: s.2\nevent: session-removed\ndata: {\"key\":\"k1\"}\n\n")
+  let ping_raw = "event: ping\ndata: {}\n\n"
+  assert(cache.project(v1, ping_raw) == ping_raw && cache.misses == 3 && cache.hits == 2)
+  for i in 0..<80 {
+    let f = "id: c." + i.to_string() + "\nevent: overview-patch\ndata: {\"set\":{\"counts\":{\"sessions\":" + i.to_string() + "}}}\n\n"
+    let _ = cache.project(v1, f)
+  }
+  assert(cache.size() <= 64)
+}

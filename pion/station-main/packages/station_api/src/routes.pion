@@ -236,8 +236,7 @@ pub fn handle_events_route(
       } else {
         None
       }
-      let overview_patch = opt_str_eq(r.param("overviewPatch"), "1") &&
-      supports_all_runtimes(client_runtimes(r), client_profile_services(r))
+      let overview_patch = opt_str_eq(r.param("overviewPatch"), "1")
       let opts = EventsOpenOptions::{
         host: opt_str_eq(r.param("host"), "1"),
         since: r.param("since"),
@@ -256,7 +255,7 @@ pub fn handle_events_route(
       } else {
         None
       }
-      let opened = hub.open_stream(r.viewer, r.lang, opts, initial_host=initial_host)
+      let opened = hub.open_stream(r.viewer, r.lang, opts, initial_host=initial_host, compat=compat_of_request(r))
       station_http::HandlerAction::UpgradeSse(opened.headers)
     }
   }

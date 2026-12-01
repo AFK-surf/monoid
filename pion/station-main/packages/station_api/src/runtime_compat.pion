@@ -781,3 +781,257 @@ pub fn runtime_compatible(
   }
   replace_body_dropping_cl(resp, base_codec::json_stringify(view).to_bytes())
 }
+
+/// Precomputed compatibility vocabulary for one SSE client (`runtime-compat.ts` `compatStream`).
+pub struct SseClientCompat {
+  pub vocabulary : String
+  pub supported : Array[String]
+  pub supports_services : Bool
+}
+
+fn sorted_vocab_key(supported : Array[String], supports_services : Bool) -> String {
+  let sorted : Array[String] = []
+  for i in 0..<supported.length() {
+    sorted.push(supported[i])
+  }
+  for i in 1..<sorted.length() {
+    let cur = sorted[i]
+    let mut j = i
+    while j > 0 && sorted[j - 1] > cur {
+      sorted[j] = sorted[j - 1]
+      j = j - 1
+    }
+    sorted[j] = cur
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<sorted.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string(sorted[i])
+  }
+  sb.write_string(if supports_services { "|1" } else { "|0" })
+  sb.to_string()
+}
+
+/// Build an `SseClientCompat` for an older client vocabulary, or `None` when full support is advertised.
+pub fn compat_of_vocab(supported : Array[String], supports_services : Bool) -> Option[SseClientCompat] {
+  if supports_all_runtimes(supported, supports_services) {
+    None
+  } else {
+    Some(SseClientCompat::{
+      vocabulary: sorted_vocab_key(supported, supports_services),
+      supported: supported,
+      supports_services: supports_services,
+    })
+  }
+}
+
+/// Return `None` when the request advertises full runtime & profile-services support, else its `SseClientCompat`.
+pub fn compat_of_request(req : ApiRequest) -> Option[SseClientCompat] {
+  compat_of_vocab(client_runtimes(req), client_profile_services(req))
+}
+
+/// Filter an `overview-patch` (`{ set, del }`) JSON object with the same rules as `filter_overview_json`.
+pub fn filter_overview_patch_json(
+  value : base_codec::Json,
+  supported : Array[String],
+  supports_services : Bool,
+) -> base_codec::Json {
+  match value {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        out.push((k, if k == "set" { filter_overview_json(v, supported, supports_services) } else { v }))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => value
+  }
+}
+
+fn sse_event_of(frame : String) -> Option[String] {
+  let lines = frame.split("\n")
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if line.starts_with("data: ") { return None }
+    if line.starts_with("event: ") { return Some(line.slice(7, line.length())) }
+  }
+  None
+}
+
+fn sse_frame_needs_projection(frame : String) -> Bool {
+  match sse_event_of(frame) {
+    Some(ev) => ev == "overview" || ev == "overview-patch" || ev == "session" || ev == "thread" || frame.index_of("\"agentIdentity\"") >= 0
+    None => frame.index_of("\"agentIdentity\"") >= 0
+  }
+}
+
+/// Project one SSE frame's `data:` payload (`event: overview|overview-patch|session|thread` or carrying `agentIdentity`).
+/// Returns `Some((omit_session, projected_data))` when parsed and projected, or `None` when the payload stays untouched.
+fn project_sse_payload(
+  ev : String,
+  raw_data : String,
+  has_identity : Bool,
+  supported : Array[String],
+  supports_services : Bool,
+) -> Option[(Bool, String)] {
+  let parsed = match base_codec::json_parse(raw_data) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  let mut omit_session = false
+  let mut view = if ev == "overview" {
+    filter_overview_json(parsed, supported, supports_services)
+  } else if ev == "overview-patch" {
+    filter_overview_patch_json(parsed, supported, supports_services)
+  } else if ev == "thread" {
+    entries_view(parsed, supported)
+  } else if ev == "session" && !session_runtime_supported(parsed, supported) {
+    omit_session = true
+    base_codec::json_obj([("key", base_codec::json_get(parsed, "key").unwrap_or(base_codec::json_null()))])
+  } else {
+    parsed
+  }
+  if !omit_session && has_identity {
+    view = identities_view(view, supported)
+  }
+  Some((omit_session, base_codec::json_stringify(view)))
+}
+
+fn rebuild_sse_frame(
+  lines : Array[String],
+  ev_idx : Int,
+  data_idx : Int,
+  omit_session : Bool,
+  projected_data : String,
+) -> String {
+  let sb = StringBuilder::new()
+  for li in 0..<lines.length() {
+    if li > 0 { sb.write_string("\n") }
+    if omit_session && li == ev_idx {
+      sb.write_string("event: session-removed")
+    } else if li == data_idx {
+      sb.write_string("data: ")
+      sb.write_string(projected_data)
+    } else {
+      sb.write_string(lines[li])
+    }
+  }
+  sb.to_string()
+}
+
+/// Project one SSE frame (`event: overview|overview-patch|session|thread` or carrying `agentIdentity`) for an older client.
+pub fn project_sse_frame(
+  frame : String,
+  supported : Array[String],
+  supports_services : Bool,
+) -> String {
+  if supports_all_runtimes(supported, supports_services) || !sse_frame_needs_projection(frame) {
+    return frame
+  }
+  let has_identity = frame.index_of("\"agentIdentity\"") >= 0
+  let lines = frame.split("\n")
+  let mut ev = ""
+  let mut ev_idx = -1
+  let mut data_idx = -1
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if ev_idx < 0 && line.starts_with("event: ") {
+      ev = line.slice(7, line.length())
+      ev_idx = i
+    } else if data_idx < 0 && line.starts_with("data: ") {
+      data_idx = i
+    }
+  }
+  if data_idx < 0 { return frame }
+  let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
+  match project_sse_payload(ev, raw_data, has_identity, supported, supports_services) {
+    Some((omit_session, projected_data)) => rebuild_sse_frame(lines, ev_idx, data_idx, omit_session, projected_data)
+    None => frame
+  }
+}
+
+/// Bounded FIFO projection cache keyed by `(sorted vocabulary, event name, data payload)` so frames with
+/// identical data and different per-device `id:` lines share one parse + projection (`FRAMES_KEPT = 64`, `4 MiB`).
+pub struct SseFrameCache {
+  entries : Map[String, (Bool, String)]
+  mut order : Array[String]
+  mut head : Int
+  mut bytes : Int
+  pub mut hits : Int
+  pub mut misses : Int
+}
+
+pub fn SseFrameCache::new() -> SseFrameCache {
+  SseFrameCache::{ entries: Map::new(), order: [], head: 0, bytes: 0, hits: 0, misses: 0 }
+}
+
+pub fn SseFrameCache::size(self : SseFrameCache) -> Int {
+  self.entries.length()
+}
+
+pub fn SseFrameCache::project(self : SseFrameCache, compat : SseClientCompat, frame : String) -> String {
+  if !sse_frame_needs_projection(frame) { return frame }
+  let has_identity = frame.index_of("\"agentIdentity\"") >= 0
+  let lines = frame.split("\n")
+  let mut ev = ""
+  let mut ev_idx = -1
+  let mut data_idx = -1
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    if ev_idx < 0 && line.starts_with("event: ") {
+      ev = line.slice(7, line.length())
+      ev_idx = i
+    } else if data_idx < 0 && line.starts_with("data: ") {
+      data_idx = i
+    }
+  }
+  if data_idx < 0 { return frame }
+  let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
+  let key = compat.vocabulary + "\u{0}" + ev + "\u{0}" + raw_data
+  match self.entries.get(key) {
+    Some((omit_session, projected_data)) => {
+      self.hits = self.hits + 1
+      return rebuild_sse_frame(lines, ev_idx, data_idx, omit_session, projected_data)
+    }
+    None => ()
+  }
+  self.misses = self.misses + 1
+  let (omit_session, projected_data) = match project_sse_payload(ev, raw_data, has_identity, compat.supported, compat.supports_services) {
+    Some(res) => res
+    None => return frame
+  }
+  self.entries.set(key, (omit_session, projected_data))
+  self.order.push(key)
+  self.bytes = self.bytes + key.length() + projected_data.length()
+  while self.entries.length() > 64 || (self.bytes > 4194304 && self.entries.length() > 1) {
+    if self.head >= self.order.length() { break }
+    let old_key = self.order[self.head]
+    self.head = self.head + 1
+    match self.entries.get(old_key) {
+      Some((_, old_val)) => {
+        self.entries.remove(old_key)
+        self.bytes = self.bytes - old_key.length() - old_val.length()
+      }
+      None => ()
+    }
+  }
+  if self.head >= 64 && self.head * 2 >= self.order.length() {
+    let next : Array[String] = []
+    for i in self.head..<self.order.length() {
+      next.push(self.order[i])
+    }
+    self.order = next
+    self.head = 0
+  }
+  rebuild_sse_frame(lines, ev_idx, data_idx, omit_session, projected_data)
+}
+
+let g_sse_frame_cache : SseFrameCache = SseFrameCache::new()
+
+pub fn project_sse_frame_opt(frame : String, compat : Option[SseClientCompat]) -> String {
+  match compat {
+    Some(c) => g_sse_frame_cache.project(c, frame)
+    None => frame
+  }
+}
