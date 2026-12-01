@@ -2410,12 +2410,17 @@ test("borrowed subscription keeps previous ok check during transient host outage
     await settle();
     assert.equal(t.accounts.health("ba").check?.state, "ok", "still ok 5 min into second outage");
 
-    // Past 10 min grace: background check marks failed AND preserves models/efforts metadata.
-    await time.adjust(5 * 60_000);
+    // Even long past 10 min: background checks keep ok so active sessions on valid lent tokens are not evicted.
+    await time.adjust(60 * 60_000);
     await t.accounts.refreshQuota("ba");
     await settle();
+    assert.equal(t.accounts.health("ba").check?.state, "ok", "background refresh keeps ok even during extended host outage");
+    assert.deepEqual(t.accounts.health("ba").check?.models, ["gemini-4-neon", "gemini-4-pro"]);
+
+    // Actual lend failure (markBorrowUnavailable) marks failed immediately AND preserves models/efforts metadata.
+    t.accounts.markBorrowUnavailable("ba");
     const failed = t.accounts.health("ba").check;
-    assert.equal(failed?.state, "failed", "marks failed once grace period expires");
+    assert.equal(failed?.state, "failed", "real lend failure marks failed immediately");
     assert.deepEqual(failed?.models, ["gemini-4-neon", "gemini-4-pro"], "preserves models when marked failed");
     assert.deepEqual(failed?.modelEfforts, hostCheck.modelEfforts);
     assert.deepEqual(failed?.modelEffortDefaults, hostCheck.modelEffortDefaults);
@@ -2427,7 +2432,7 @@ test("borrowed subscription keeps previous ok check during transient host outage
     hostUp = false;
     const [status, manual] = await t.call("POST", "/profiles/ba/check");
     assert.equal(status, 200);
-    assert.equal(manual.state, "failed", "manual check fails immediately without grace");
+    assert.equal(manual.state, "failed", "manual check fails immediately");
     assert.deepEqual(manual.models, ["gemini-4-neon", "gemini-4-pro"], "manual check still preserves models");
     assert.ok(statusCalls >= 8);
   } finally {

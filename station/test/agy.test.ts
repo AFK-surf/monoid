@@ -1703,6 +1703,34 @@ test("an Antigravity CLI limit that names no model passes over its model's group
   assert.equal(pool.runOn("s-argon").id, "ag1");
 });
 
+test("an Antigravity CLI session stays on its account when quota is temporarily unavailable even if cheapToLeave is true", () => {
+  const models = ["gemini-4-neon"];
+  const { pool, t, session } = agyPool(models);
+  t.compacted = true;
+  session("s-gem", "gemini-4-neon", "ag1");
+  let ag1Check: "ok" | "failed" = "ok";
+  pool.setHealth((id) => ({
+    account: id,
+    check: { state: id === "ag1" ? ag1Check : "ok", detail: "ok", models, checkedAt: 9_000 },
+    quota:
+      id === "ag1"
+        ? { state: "unavailable", windows: [], detail: "无法连接服务商", checkedAt: 10_000 }
+        : {
+            state: "ok",
+            checkedAt: 10_000,
+            windows: [
+              { label: "5 小时 · Gemini", usedPercent: 5, resetsAt: 200_000, minutes: 300, scope: "gemini" },
+              { label: "每周 · Gemini", usedPercent: 5, resetsAt: 900_000, minutes: 10080, scope: "gemini" },
+            ],
+          },
+  }));
+  // Even with cheapToLeave (recentlyCompacted=true) and another nearly empty account, stays on ag1 while check is ok.
+  assert.equal(pool.runOn("s-gem").id, "ag1");
+  // Once ag1's login check actually fails, moves immediately.
+  ag1Check = "failed";
+  assert.equal(pool.runOn("s-gem").id, "ag2");
+});
+
 test("an Antigravity CLI account's used-up Claude / GPT five hours does not move its Gemini sessions off it, and a nearly full one moves none; a window due to refill counts as refilled", () => {
   const models = ["gemini-4-carbon-medium", "claude-opus-5-5-medium"];
   const { pool, t, session } = agyPool(models);
