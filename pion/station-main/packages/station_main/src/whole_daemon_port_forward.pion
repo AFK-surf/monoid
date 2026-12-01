@@ -244,7 +244,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
       if pstream.rx_buf.length() > 0 {
         let next_buf = concat_bytes_local(buf, pstream.rx_buf)
         pstream.rx_buf = Bytes::new(0)
-        RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.drain_ws_rx_io(ProxyIo::from_daemon(ctx), pstream, lsock, dec, next_buf)
+        whole_proxy_view(st).drain_ws_rx_io(ProxyIo::from_daemon(ctx), pstream, lsock, dec, next_buf)
       }
       return Ok(())
     }
@@ -252,7 +252,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
       if pstream.rx_buf.length() > 0 {
         let data = pstream.rx_buf
         pstream.rx_buf = Bytes::new(0)
-        RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, data)
+        whole_proxy_view(st).enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, data)
       }
       return Ok(())
     }
@@ -263,7 +263,7 @@ fn WholeDaemonRuntime::process_proxy_stream_rx(self : WholeDaemonRuntime, ctx : 
         let data = pstream.rx_buf
         pstream.rx_buf = Bytes::new(0)
         let wire = if pstream.req_chunked { http1::encode_chunk(data) } else { data }
-        RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, wire)
+        whole_proxy_view(st).enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, wire)
       }
       return Ok(())
     }
@@ -564,20 +564,20 @@ fn WholeDaemonRuntime::on_peer_http_end(self : WholeDaemonRuntime, ctx : DaemonC
               pstream.mode = ProxyStreamMode::OpeningHttp(port, method, path, headers, has_body, carry, true)
             }
             ProxyStreamMode::Tunneling(_) => {
-              RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_end_io(ProxyIo::from_daemon(ctx), pstream)
+              whole_proxy_view(st).enqueue_tcp_end_io(ProxyIo::from_daemon(ctx), pstream)
             }
             ProxyStreamMode::ProxyHttpReadingHead(_, _, _)
             | ProxyStreamMode::ProxyHttpRawBody(_, _, _, _)
             | ProxyStreamMode::ProxyHttpChunkedBody(_, _, _) => {
               if pstream.req_chunked {
-                RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, "0\r\n\r\n".to_bytes())
+                whole_proxy_view(st).enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, "0\r\n\r\n".to_bytes())
               }
             }
             ProxyStreamMode::WsForwarding(_, _, _) => {
               let mask = proxy_io_ws_random_mask(ProxyIo::from_daemon(ctx))
               let close_b = websocket::encode_message(websocket::Message::Close(None), Some(mask))
-              RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, close_b)
-              RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.enqueue_tcp_end_io(ProxyIo::from_daemon(ctx), pstream)
+              whole_proxy_view(st).enqueue_tcp_write_io(ProxyIo::from_daemon(ctx), pstream, close_b)
+              whole_proxy_view(st).enqueue_tcp_end_io(ProxyIo::from_daemon(ctx), pstream)
             }
             ProxyStreamMode::OpeningWsTcp(_, _, _, _)
             | ProxyStreamMode::WsHandshaking(_, _, _, _)
@@ -719,7 +719,7 @@ fn WholeDaemonRuntime::on_peer_http_writable(self : WholeDaemonRuntime, ctx : Da
       }
       match st.proxy_streams.get(sid) {
         Some(pstream) => {
-          RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.pump_downstream_io(ProxyIo::from_daemon(ctx), pstream)
+          whole_proxy_view(st).pump_downstream_io(ProxyIo::from_daemon(ctx), pstream)
         }
         None => ()
       }

@@ -102,7 +102,7 @@ fn WholeDaemonRuntime::handle_proxy_role_done(self : WholeDaemonRuntime, ctx : D
       }
       // TCP port-forward completions (`tcp.open` / `tcp.write` / `tcp.read`).
       if kind == PROXY_TOK_TCP_OPEN || kind == PROXY_TOK_TCP_WRITE || kind == PROXY_TOK_TCP_READ {
-        RigPeerHttpProxy::{ proxy_streams: st.proxy_streams, proxy_by_sock: st.proxy_by_sock }.on_role_done(ctx, tok, d)
+        whole_proxy_view(st).on_role_done(ctx, tok, d)
       }
     }
     _ => ()

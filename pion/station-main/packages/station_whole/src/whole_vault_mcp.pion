@@ -2704,6 +2704,7 @@ pub fn handle_vault_mcp_tool(
         " may be asked for here: secret_list lists those that may.",
       )
     }
+    // Determine card assignee (decider): named person > vault member starter (shared vault) > vault owner (1:1 `secrets.ts:1265-1275`).
     let decider_opt : Option[String] = match person_opt {
       Some(p) if p.trim().length() > 0 => email_opt
       _ => {
@@ -3356,6 +3357,7 @@ pub fn handle_vault_mcp_tool(
     if vd_safe_int64(req_j, "at").unwrap_or(0L) + VAULT_PENDING_SECS <= now_sec || vault_is_session_ended(st, session) {
       return station_tools::error_reply("Request " + req_id + " is no longer pending (expired).")
     }
+    // Align 1:1 with Node `card-place.ts:19-26`: use the EXACT original `(thread, card_ts)`!
     let (old_tid, old_cts) = match (old_tid_opt, old_cts_opt) {
       (Some(tid), Some(cts)) => (tid, cts)
       _ => return station_tools::error_reply("This request has no card in the chat to ask again.")
@@ -3364,6 +3366,7 @@ pub fn handle_vault_mcp_tool(
       Some(t) => t
       None => return station_tools::error_reply("the original conversation is no longer available to this session")
     }
+    // Authoritative pending-card check via `closed_cards` + `entries` (NEVER string-matching `"closed":true`!).
     match vault_pending_card_ts_in_db(st.db, thr.id) {
       Ok(Some(cur_ts)) => if cur_ts == old_cts {
         return station_tools::text_reply("The card for request " + req_id + " is already pending in the chat.")
@@ -3430,6 +3433,10 @@ pub fn handle_vault_mcp_tool(
       }
       vault_build_use_card_and_text(whole_store, st, ws, req_j, listing, decider_opt, None, thr.surface == "chat")
     }
+    // Atomic SQLite transaction (R4 P1-4): re-verify pending-card slot, insert the new card
+    // message via `insert_message_in_tx`, and CAS-update `vault_requests` in ONE transaction!
+    // On any conflict or error, the transaction rolls back with ZERO orphan unapprovable cards;
+    // SSE & Connects are emitted ONLY AFTER the transaction commits.
     let card_str_opt : Option[String] = match card_opt { Some(c) => Some(base_codec::json_stringify(c)), None => None }
     let mut committed_n = 0L
     let mut committed_ts = ""
@@ -3443,6 +3450,7 @@ pub fn handle_vault_mcp_tool(
         Ok(None) => ()
         Err(e) => return Err(e)
       }
+      // Enqueue old-card close inside the SAME SQLite transaction so a conflict/rollback NEVER closes the old card!
       match (old_tid_opt, old_cts_opt) {
         (Some(otid), Some(octs)) => {
           match station_store::install_card_outbox(txdb) { Ok(_) => (), Err(e) => return Err(e) }
