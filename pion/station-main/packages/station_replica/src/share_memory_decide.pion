@@ -6,7 +6,7 @@
 
 import "base_codec"
 import "station_common"
-import "crypto"
+import "jscase"
 import "memory"
 
 pub struct MemDecideRec {
@@ -168,7 +168,7 @@ fn md_lead_of(line : String) -> Int {
   let mut i = 0
   while i < n {
     let (cp, blen) = memory::utf8_at(line, i)
-    if !memory::js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     i = i + blen
@@ -194,7 +194,7 @@ fn md_lead_of(line : String) -> Int {
   let mut k = j
   while k < n {
     let (cp, blen) = memory::utf8_at(line, k)
-    if !memory::js_space(cp) {
+    if !jscase::is_space(cp) {
       break
     }
     k = k + blen

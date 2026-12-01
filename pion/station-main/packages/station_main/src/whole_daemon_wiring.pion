@@ -1410,18 +1410,13 @@ pub fn has_active_cloning_dir(fs : station_jobs::FsPort, data_dir : String, wall
 }
 
 fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path : String) -> Bool {
-  let cfg_path = nodepath::join(fs.sep, [repo_path, ".git", "config"])
-  let text = match (fs.read_file)(cfg_path) {
+  let text = match (fs.read_file)(nodepath::join(fs.sep, [repo_path, ".git", "config"])) {
     Some(t) => t
     None => return false
   }
   let mut section = ""
-  let mut maint_auto : Option[String] = None
-  let mut maint_count = 0
-  let mut gc_auto : Option[String] = None
-  let mut gc_auto_count = 0
-  let mut gc_detach : Option[String] = None
-  let mut gc_detach_count = 0
+  let counts = [0, 0, 0, 0]
+  let vals = ["", "", "", ""]
   let lines = text.split("\n")
   for i in 0..<lines.length() {
     let raw = lines[i].trim()
@@ -1436,24 +1431,24 @@ fn repo_config_has_shared_maintenance_off(fs : station_jobs::FsPort, repo_path :
     if eq > 0 {
       let key = station_common::ascii_lower(raw.slice(0, eq).trim())
       let v = station_common::ascii_lower(raw.slice(eq + 1, raw.length()).trim())
-      if section == "maintenance" && key == "auto" {
-        maint_auto = Some(v)
-        maint_count = maint_count + 1
+      let slot = if section == "maintenance" && key == "auto" {
+        0
       } else if section == "gc" && key == "auto" {
-        gc_auto = Some(v)
-        gc_auto_count = gc_auto_count + 1
+        1
       } else if section == "gc" && key == "autodetach" {
-        gc_detach = Some(v)
-        gc_detach_count = gc_detach_count + 1
+        2
+      } else if section == "repack" && key == "writebitmaps" {
+        3
+      } else {
+        -1
+      }
+      if slot >= 0 {
+        vals[slot] = v
+        counts[slot] = counts[slot] + 1
       }
     }
   }
-  maint_count == 1 &&
-  gc_auto_count == 1 &&
-  gc_detach_count == 1 &&
-  maint_auto == Some("false") &&
-  gc_auto == Some("0") &&
-  gc_detach == Some("false")
+  counts[0] == 1 && counts[1] == 1 && counts[2] == 1 && counts[3] == 1 && vals[0] == "false" && vals[1] == "0" && vals[2] == "false" && vals[3] == "false"
 }
 
 /// Discover shared clone repos under `<data>/repos` (up to depth 4), enforce `SHARED_REPO_CONFIG`,
@@ -1506,6 +1501,8 @@ pub fn AsyncUpkeepRunner::discover_repos(self : AsyncUpkeepRunner, daily : Bool)
         "gc.autoDetach=false",
         "-c",
         "maintenance.auto=false",
+        "-c",
+        "repack.writeBitmaps=false",
         "-C",
         repo_path,
         "gc",

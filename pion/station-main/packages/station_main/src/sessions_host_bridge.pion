@@ -104,7 +104,7 @@ pub fn CodexSharedHost::apply_thread_events(
 ) -> Unit {
   for ti in 0..<threads.length() {
     let th = threads[ti]
-    let tid = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
+    let tid = station_common::json_str_field(th, "thread").unwrap_or("")
     if tid.length() == 0 {
       continue
     }
@@ -126,10 +126,10 @@ pub fn CodexSharedHost::apply_thread_events(
     }
     for ei in 0..<events.length() {
       let ev = events[ei]
-      let typ = (match station_common::json_str_field(ev, "type") { Some(v) => v, None => "" })
+      let typ = station_common::json_str_field(ev, "type").unwrap_or("")
       if typ == "turnStarted" {
         entry.busy = true
-        let rtid = (match station_common::json_str_field(ev, "turnId") { Some(v) => v, None => "" })
+        let rtid = station_common::json_str_field(ev, "turnId").unwrap_or("")
         if rtid.length() > 0 {
           entry.runtime_turn_id = Some(rtid)
         }
@@ -170,7 +170,7 @@ pub fn CodexSharedHost::route_thread_batches(
     let th = threads[ti]
     match base_codec::json_get(th, "batch") {
       Some(base_codec::Json::Num(bn, _)) => {
-        let tid = (match station_common::json_str_field(th, "thread") { Some(v) => v, None => "" })
+        let tid = station_common::json_str_field(th, "thread").unwrap_or("")
         match self.threads.get(tid) {
           Some(entry) if !entry.disposed => {
             if route_fn(tid, bn.to_int(), entry) {

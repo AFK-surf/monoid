@@ -1564,3 +1564,66 @@ test "sessions_actors: R3 pure-value ActorTimerAction dispatches via on_timer_k 
   assert(count_msgs_with_key(mem, "mirror") == 0)
   assert_rt_clean(host.rt)
 }
+
+test "sessions_actors: store_k and store_direct_k retry SQLITE_BUSY with exponential backoff" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let st = MockTxState::{
+    in_tx: false,
+    tx_begins: 0,
+    tx_commits: 0,
+    tx_rollbacks: 0,
+    fail_begin_busy: true,
+    fail_run_at: 0,
+    run_calls: 0,
+    fail_commit: false,
+    run_count_return: 1,
+    active_watch_index_missing: false,
+  }
+  let sdb = make_mock_store_db(st)
+  let actors = Actors::new_with_store_provider(
+    host,
+    sessions_core::HubGen::new(host, 0),
+    "/",
+    ActorRunHandlers::stub(),
+    fn(_g : sessions_core::HubGen) -> Option[StoreDb] { Some(sdb) },
+  )
+  let a = actors.actor("busy-retry", "claude")
+  let mut settled_ok = false
+  actors.current.gen.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    actors.current.store_k(
+      a,
+      "markDelivered",
+      [
+        sessions_core::jstr("busy-retry"),
+        base_codec::json_arr([
+          base_codec::json_obj([
+            ("thread", sessions_core::jint(1)),
+            ("n", sessions_core::jint(1)),
+          ]),
+        ]),
+      ],
+      fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => settled_ok = true
+          _ => ()
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  host.tick()
+  // First attempt hit SQLITE_BUSY -> scheduled 10ms backoff sleep.
+  assert(!settled_ok)
+  mem.advance_now(10L)
+  host.tick()
+  // Second attempt still BUSY -> scheduled 20ms backoff sleep.
+  assert(!settled_ok)
+  // Clear contention, advance 20ms -> succeeds!
+  st.fail_begin_busy = false
+  mem.advance_now(20L)
+  host.tick()
+  assert(settled_ok)
+  assert(st.tx_commits == 1)
+  assert_rt_clean(host.rt)
+}

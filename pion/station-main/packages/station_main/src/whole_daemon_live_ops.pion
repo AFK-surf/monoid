@@ -1231,7 +1231,7 @@ fn live_save_quota_or_err(
   match station_whole::save_profile_quota_sql(st.core.store, profile_id, q, now_w) {
     Ok(_) => {
       live_mark_quota_seq_applied(st, profile_id, req_seq)
-      st.core.api.hooks.pace_cache.mark_quotas_dirty()
+      st.core.api.hooks.pace_cache.apply_quota(profile_id, q, now_w)
       st.core.api.events.overview_changed("profiles")
       Ok(())
     }
@@ -1422,7 +1422,6 @@ pub fn live_after_sign_in(
       Err(_) => ()
     }
   }
-  st.core.api.hooks.pace_cache.mark_quotas_dirty()
   st.core.api.events.overview_changed("profiles")
   trigger_post_login_profile_quota(ctx, st, pid)
 }

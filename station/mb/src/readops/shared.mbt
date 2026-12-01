@@ -421,6 +421,23 @@ fn need_view(db : @sql.Db, thread : Json, agents : Array[Json], names : Names, d
 }
 
 ///|
+fn has_comma_agent_sender(connect : String, mine_of : Array[Json]) -> Bool {
+  let prefix = "slack:\{connect}:agent:"
+  for p in mine_of {
+    if p is Object(o) {
+      let has_email = match o.get("email") {
+        Some(String(e)) => e != ""
+        _ => false
+      }
+      if !has_email && o.get("id") is Some(String(id)) && id.has_prefix(prefix) {
+        return true
+      }
+    }
+  }
+  false
+}
+
+///|
 fn append_personal_comma_owners(
   known : Known,
   connects : Array[String],
@@ -434,7 +451,7 @@ fn append_personal_comma_owners(
     }
     seen_connects.add(c)
     let owner = known.personal_comma_owner(c)
-    if owner == "" || seen_owners.contains(owner) {
+    if owner == "" || seen_owners.contains(owner) || !has_comma_agent_sender(c, mine_of) {
       continue
     }
     seen_owners.add(owner)

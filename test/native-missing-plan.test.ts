@@ -125,11 +125,11 @@ test("plan splits one missing by what its lists name, as each list asked alone d
   assert.deepEqual(missingWanted(["reader:linux-x64", "--linux", "reader:linux-x64"]).filter(([p, t]) => p === "reader" && t === "linux-x64").length, 1);
 });
 
-test("one missing for every list plan asks lists the release once and answers each part that both lack", (t) => {
+test("one missing for every list plan asks checks R2 first, uses GraphQL for misses, and falls back to REST", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "native-missing-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const requests = join(dir, "requests"), preload = join(dir, "preload.mjs");
-  // (the release has every part's asset except these, and the store none of them)
+  // Parts absent from R2; `mesh-darwin-arm64-` is also present only in the release when NATIVE_TEST_IN_RELEASE=1.
   const lacking = [
     "mesh-darwin-arm64-",
     "reader-linux-x64-",
@@ -147,22 +147,48 @@ test("one missing for every list plan asks lists the release once and answers ea
       const name = url.pathname.split('/').at(-1);
       appendFileSync(${JSON.stringify(requests)}, url.hostname + ' ' + url.pathname + '\\n');
       if (url.hostname === 'app.still.fail') return new Response(lacking.some((l) => name.startsWith(l)) ? '' : 'a', { status: lacking.some((l) => name.startsWith(l)) ? 404 : 206 });
+      if (url.hostname === 'api.github.com' && url.pathname === '/graphql') {
+        if (process.env.NATIVE_TEST_GQL_FAIL === '1') return new Response('', { status: 502 });
+        const { variables } = JSON.parse(String(init.body || '{}'));
+        const release = {};
+        for (const [k, v] of Object.entries(variables || {})) {
+          if (!/^n\\d+$/.test(k)) continue;
+          const idx = k.slice(1);
+          const inRel = process.env.NATIVE_TEST_IN_RELEASE === '1' && String(v).startsWith('mesh-darwin-arm64-');
+          release['a' + idx] = { nodes: inRel ? [{ name: v }] : [] };
+        }
+        return Response.json({ data: { repository: { release } } });
+      }
       if (url.hostname === 'api.github.com' && url.pathname.endsWith('/releases/tags/native-artifacts')) return Response.json({ assets: [] });
       throw new Error('unexpected request ' + at);
     };
   `);
-  const missing = (...args: string[]) => {
+  const runMissing = (extraEnv: Record<string, string>, ...args: string[]) => {
     rmSync(requests, { force: true });
     const run = spawnSync(process.execPath, ["--import", preload, join(root, "scripts/native.ts"), "missing", ...args], {
       cwd: root, encoding: "utf8", env: { ...process.env, STILLFAIL_NATIVE_RETRY_MS: "0", STILLFAIL_DIRECT_DNS: "",
         STILLFAIL_NATIVE_STORE: "https://app.still.fail/releases/natives", STILLFAIL_NATIVE_REPO: "AFK-surf/monoid",
         STILLFAIL_NATIVE_RELEASE: "native-artifacts", STILLFAIL_NATIVE_GITHUB: "https://github.com",
-        STILLFAIL_NATIVE_GITHUB_API: "https://api.github.com", GH_TOKEN: "native-test-token", GITHUB_TOKEN: "" },
+        STILLFAIL_NATIVE_GITHUB_API: "https://api.github.com", GH_TOKEN: "native-test-token", GITHUB_TOKEN: "", ...extraEnv },
     });
     assert.equal(run.status, 0, run.stderr);
     const asked = readFileSync(requests, "utf8").split("\n").filter(Boolean);
-    assert.equal(asked.filter((r) => r.startsWith("api.github.com ")).length, 1, asked.join("\n"));
-    return run.stdout.split("\n").filter(Boolean);
+    return { out: run.stdout.split("\n").filter(Boolean), asked };
+  };
+  // When every wanted part is already in R2, zero GitHub API calls are made.
+  const allHit = runMissing({}, "mesh:linux-x64", "reader:darwin-arm64");
+  assert.deepEqual(allHit.out, []);
+  assert.equal(allHit.asked.filter((r) => r.startsWith("api.github.com ")).length, 0, allHit.asked.join("\n"));
+
+  // When parts are absent from R2, one GraphQL query checks only the lacking names (0 REST calls).
+  const gqlHit = runMissing({ NATIVE_TEST_IN_RELEASE: "1" }, "--mac");
+  assert.deepEqual(gqlHit.out, ["station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+  assert.deepEqual(gqlHit.asked.filter((r) => r.startsWith("api.github.com ")), ["api.github.com /graphql"]);
+
+  const missing = (...args: string[]) => {
+    const { out, asked } = runMissing({}, ...args);
+    assert.deepEqual(asked.filter((r) => r.startsWith("api.github.com ")), ["api.github.com /graphql"]);
+    return out;
   };
   // main's: --linux and --mac at once, Apple's first
   assert.deepEqual(missing("--linux", "--mac"), [
@@ -176,6 +202,13 @@ test("one missing for every list plan asks lists the release once and answers ea
   ]);
   assert.deepEqual(missing("--mac"), ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
   assert.deepEqual(missing("--linux"), ["reader:linux-x64", "station-pion:linux-x64", "station-pion:win32-x64", "shell-station:linux-x64"]);
+  // GraphQL failure cleanly falls back to REST release listing once.
+  const restFallback = runMissing({ NATIVE_TEST_GQL_FAIL: "1" }, "--mac");
+  assert.deepEqual(restFallback.out, ["mesh:darwin-arm64", "station-pion:darwin-arm64", "shell-apple-station:darwin-arm64"]);
+  assert.deepEqual(restFallback.asked.filter((r) => r.startsWith("api.github.com ")), [
+    "api.github.com /graphql",
+    "api.github.com /repos/AFK-surf/monoid/releases/tags/native-artifacts",
+  ]);
   // a branch's: every list and the runners' shell-station/station-pion, each once
   const want = [
     ...BRANCH.BRANCH_NATIVES!,

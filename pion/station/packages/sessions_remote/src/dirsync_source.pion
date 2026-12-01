@@ -455,10 +455,7 @@ pub fn dirsync_list_local_k(
                     let root_dev = match rd_res {
                       base_codec::Json::Arr(a) => {
                         if a.length() == 1 {
-                          match sessions_core::num_of(sessions_core::jget(a[0], "dev")) {
-                            Some(n) => n
-                            None => 0.0
-                          }
+                          (sessions_core::num_of(sessions_core::jget(a[0], "dev"))).unwrap_or(0.0)
                         } else {
                           0.0
                         }
@@ -537,10 +534,7 @@ pub fn dirsync_list_local_k(
                                             None => continue
                                             Some(st) => {
                                               directory = kind_of_stat(st) == "dir"
-                                              dev = match sessions_core::num_of(sessions_core::jget(st, "dev")) {
-                                                Some(n) => n
-                                                None => 0.0
-                                              }
+                                              dev = (sessions_core::num_of(sessions_core::jget(st, "dev"))).unwrap_or(0.0)
                                             }
                                           }
                                         }
@@ -846,10 +840,7 @@ fn dirsync_submodules_of_k(
                                       let given = match own.get("submodule." + name + ".url") {
                                         Some(u) => u
                                         None => {
-                                          match listed.get("submodule." + name + ".url") {
-                                            Some(u) => u
-                                            None => ""
-                                          }
+                                          (listed.get("submodule." + name + ".url")).unwrap_or("")
                                         }
                                       }
                                       submodule_url(given, origin)
@@ -1271,14 +1262,8 @@ pub fn dirsync_sync_dir_k(
                                                               ]),
                                                             )
                                                           }
-                                                          let written = match sessions_core::num_of(sessions_core::jget(answer, "written")) {
-                                                            Some(n) => n
-                                                            None => 0.0
-                                                          }
-                                                          let removed = match sessions_core::num_of(sessions_core::jget(answer, "removed")) {
-                                                            Some(n) => n
-                                                            None => 0.0
-                                                          }
+                                                          let written = (sessions_core::num_of(sessions_core::jget(answer, "written"))).unwrap_or(0.0)
+                                                          let removed = (sessions_core::num_of(sessions_core::jget(answer, "removed"))).unwrap_or(0.0)
                                                           k(
                                                             effect::Exit::Succeeded(
                                                               base_codec::json_obj([

@@ -29,7 +29,7 @@ pub fn cursor_call(
   name : Array[Int],
   args : Option[js_json::JValue],
 ) -> (Array[Int], js_json::JValue) {
-  if live_wire::u16_eq(name, js_json::utf16_units("mcp")) {
+  if js_json::units_eq(name, js_json::utf16_units("mcp")) {
     match (live_wire::str_u16(live_wire::field(args, "providerIdentifier")), live_wire::str_u16(live_wire::field(args, "toolName"))) {
       (Some(p), Some(t)) => {
         let full = live_wire::u16_concat(
@@ -160,15 +160,7 @@ pub fn Live::state(self : Live) -> js_json::JValue {
 }
 
 fn Live::to_phase(self : Live, next : String, out : Array[js_json::JValue]) -> Unit {
-  let next_u = js_json::utf16_units(next)
-  let same = match self.phase {
-    Some(p) => live_wire::u16_eq(p, next_u)
-    None => false
-  }
-  if !same {
-    self.phase = Some(next_u)
-    out.push(live_wire::obj([("kind", live_wire::jstr("phase")), ("phase", live_wire::jstr(next))]))
-  }
+  self.phase = live_wire::to_phase(self.phase, next, out)
 }
 
 fn Live::stop_saying(self : Live, out : Array[js_json::JValue]) -> Unit {
@@ -242,7 +234,7 @@ pub fn Live::feed_with(
     let same = match self.said {
       Some(s) => {
         match self.step_of(s) {
-          Some(st) => live_wire::u16_eq(st, step_u)
+          Some(st) => js_json::units_eq(st, step_u)
           None => false
         }
       }
@@ -431,7 +423,7 @@ fn Session::tools_lost_with(
   let running = live_wire::is_str(live_wire::field(message, "status"), "running")
   if running &&
   live_wire::is_str(live_wire::field(message, "name"), "mcp") &&
-  live_wire::u16_eq(provider, js_json::utf16_units("stillfail")) {
+  js_json::units_eq(provider, js_json::utf16_units("stillfail")) {
     self.calls.push(id)
   }
   if running {

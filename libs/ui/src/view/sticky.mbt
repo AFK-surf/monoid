@@ -219,6 +219,9 @@ pub fn Tree::section_clip_of(self : Tree, id : NodeId) -> (Double, Double, Doubl
 ///|
 /// Whether node `id` itself is a registered section-heading slot (the foreground-pass root for a section heading).
 pub fn Tree::is_section_slot_id(self : Tree, id : NodeId) -> Bool {
+  if self.section_slots.is_empty() {
+    return false
+  }
   match self.section_slots.get(id.at) {
     Some((gen, _, _)) => gen == id.gen
     None => false
