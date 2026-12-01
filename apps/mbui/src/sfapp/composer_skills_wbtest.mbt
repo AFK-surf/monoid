@@ -193,7 +193,7 @@ test "composer /: skills answered after 正在读取 show whole rows at once, ne
   let first = tops()
   // (a little later, as a row grown from nothing would still be growing: no glyph of one cut by a clip shorter than a
   // line of words)
-  t.run_for(50.0)
+  t.run_for(@motion.pop_ms / 4.0)
   let soon = tops()
   let thin = t.glyph_clips().filter(fn(g) { g.0.1 > 360.0 && g.0.1 < 700.0 && g.0.0 > 380.0 && g.1.3 - g.1.1 < 24.0 })
   assert_eq(thin.length(), 0, msg="glyphs cut to slivers as the answer lands")
