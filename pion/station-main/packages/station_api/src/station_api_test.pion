@@ -1154,6 +1154,64 @@ test "overview_debounce_memo_patch_and_legacy_counts_coalesce" {
   }
 }
 
+test "overview_patch_runtime_compat_parity" {
+  let pre_kiro : Array[String] = ["claude", "codex", "dsh", "grok", "cursor", "devin", "hermes", "agy", "pi", "copilot"]
+  let hub = EventsHub::new("compat01", EventKeeps::default())
+  let dev_patch = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-patch") }
+  let dev_full = Viewer::{ ..Viewer::member("a@x", "ws-1"), device: Some("dev-full") }
+  let c_patch = hub.open_stream(
+    dev_patch,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: true },
+    compat=Some((pre_kiro, true)),
+  )
+  let c_full = hub.open_stream(
+    dev_full,
+    Lang::En,
+    EventsOpenOptions::{ host: false, since: None, brief: false, running: false, spare: None, held_keys: [], supports_live_rates: true, overview_patch: false },
+    compat=Some((pre_kiro, true)),
+  )
+  match hub.get_client(c_patch.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+  match hub.get_client(c_full.client_id) { Some(c) => { let _ = c.drain_outbox() }, None => () }
+
+  let ov1 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("claude"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+    ])),
+    ("move", base_codec::json_obj([("state", base_codec::json_str("idle"))])),
+  ])
+  let ov2 = base_codec::json_obj([
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(2))])),
+    ("disabledRuntimes", base_codec::json_arr([base_codec::json_str("codex"), base_codec::json_str("kiro")])),
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([("id", base_codec::json_str("p-claude")), ("runtime", base_codec::json_str("claude"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-kiro")), ("runtime", base_codec::json_str("kiro"))]),
+      base_codec::json_obj([("id", base_codec::json_str("p-claude-2")), ("runtime", base_codec::json_str("claude"))]),
+    ])),
+  ])
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(1000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov1) })
+  let base_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full1_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(base_frames.length() == 1 && full1_frames.length() == 1)
+  assert(base_frames[0].index_of("kiro") < 0)
+
+  hub.overview_changed("direct")
+  let _ = hub.flush_overviews(12000L, fn(_v : Viewer, _l : Lang, _r : OverviewRound) -> Option[base_codec::Json] { Some(ov2) })
+  let patch_frames = match hub.get_client(c_patch.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  let full2_frames = match hub.get_client(c_full.client_id) { Some(c) => c.drain_outbox(), None => [] }
+  assert(patch_frames.length() == 1 && full2_frames.length() == 1)
+  assert(patch_frames[0].index_of("event: overview-patch\n") >= 0)
+  assert(patch_frames[0].index_of("kiro") < 0)
+  assert(patch_frames[0].index_of("p-claude-2") >= 0)
+  assert(patch_frames[0].index_of("\"del\":[\"move\"]") >= 0)
+  assert(full2_frames[0].index_of("kiro") < 0)
+}
+
 // Test-only constructors moved out of `routes.pion`, `request.pion`, and `seen.pion`.
 
 fn ApiHost::stub() -> ApiHost {

@@ -32,17 +32,9 @@ pub fn viewer_device_str(viewer : Viewer) -> String {
   viewer.device.unwrap_or("")
 }
 
-/// Per-device, per-privilege overview identity (`#9013` + Wave 17E-4C R2):
-/// per-device fields (`device`, `lockDevice`, `lockId`) belong to each device alone, and privilege
-/// tier (`mgr`/`mem`/`ro`) is included so a downgraded member NEVER receives manager login data.
+/// Per-device, per-privilege overview identity (`#9013`).
 pub fn overview_key(viewer : Viewer, lang : Lang) -> String {
-  let priv_tag = if viewer.manages_station() {
-    "mgr"
-  } else if viewer.is_read_only() {
-    "ro"
-  } else {
-    "mem"
-  }
+  let priv_tag = if viewer.manages_station() { "mgr" } else if viewer.is_read_only() { "ro" } else { "mem" }
   viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang.code() + "\u{0}" + viewer_device_str(viewer) + "\u{0}" + priv_tag
 }
 
@@ -842,6 +834,7 @@ pub struct SseClient {
   pub running : Bool
   pub spare : Option[Array[String]]
   pub overview_patch : Bool
+  pub compat : Option[(Array[String], Bool)]
   /// Buffered live events per session key while initial `heldNow` snapshot is in flight.
   pub held_waits_keys : Array[String]
   pub held_waits_msgs : Array[Array[base_codec::Json]]
@@ -850,9 +843,7 @@ pub struct SseClient {
 }
 
 pub fn SseClient::push_raw(self : SseClient, frame : String) -> Unit {
-  if !self.closed {
-    self.outbox.push(frame)
-  }
+  if !self.closed { self.outbox.push(project_sse_frame_opt(frame, self.compat)) }
 }
 
 pub fn SseClient::push_event(self : SseClient, event : String, data : base_codec::Json) -> Unit {
@@ -1625,6 +1616,7 @@ pub fn EventsHub::open_stream(
   lang : Lang,
   opts : EventsOpenOptions,
   initial_host : Option[base_codec::Json] = None,
+  compat : Option[(Array[String], Bool)] = None,
 ) -> EventsOpenResult {
   let history = self.shared_initialized
   if self.shared_rows.is_none() { self.refresh_shared(now=0L) }
@@ -1659,6 +1651,7 @@ pub fn EventsHub::open_stream(
     running: opts.running,
     spare: opts.spare,
     overview_patch: opts.overview_patch,
+    compat: compat,
     held_waits_keys: waits_keys,
     held_waits_msgs: waits_msgs,
     outbox: [],

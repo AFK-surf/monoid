@@ -679,3 +679,127 @@ pub fn runtime_compatible(
   }
   replace_body_dropping_cl(resp, base_codec::json_stringify(view).to_bytes())
 }
+
+/// Return `None` when the request advertises full runtime & profile-services support, else `Some((supported, supports_services))`.
+pub fn compat_of_request(req : ApiRequest) -> Option[(Array[String], Bool)] {
+  let supported = client_runtimes(req)
+  let supports_services = client_profile_services(req)
+  if supports_all_runtimes(supported, supports_services) {
+    None
+  } else {
+    Some((supported, supports_services))
+  }
+}
+
+/// Filter an `overview-patch` (`{ set, del }`) JSON object with the same rules as `filter_overview_json`.
+pub fn filter_overview_patch_json(
+  value : base_codec::Json,
+  supported : Array[String],
+  supports_services : Bool,
+) -> base_codec::Json {
+  match value {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      let mut i = 0
+      while i < fields.length() {
+        let (k, v) = fields[i]
+        if k == "set" {
+          out.push((k, filter_overview_json(v, supported, supports_services)))
+        } else {
+          out.push((k, v))
+        }
+        i = i + 1
+      }
+      base_codec::json_obj(out)
+    }
+    _ => value
+  }
+}
+
+/// Project one SSE frame (`event: overview|overview-patch|session|thread` or carrying `agentIdentity`) for an older client.
+pub fn project_sse_frame(
+  frame : String,
+  supported : Array[String],
+  supports_services : Bool,
+) -> String {
+  if supports_all_runtimes(supported, supports_services) {
+    return frame
+  }
+  let has_identity = frame.index_of("\"agentIdentity\"") >= 0
+  let lines = frame.split("\n")
+  let mut ev : Option[String] = None
+  let mut ev_idx = -1
+  let mut data_idx = -1
+  let mut i = 0
+  while i < lines.length() {
+    let line = lines[i]
+    if ev_idx < 0 && line.starts_with("event: ") {
+      ev = Some(line.slice(7, line.length()))
+      ev_idx = i
+    } else if data_idx < 0 && line.starts_with("data: ") {
+      data_idx = i
+    }
+    i = i + 1
+  }
+  if data_idx < 0 {
+    return frame
+  }
+  let event_name = ev.unwrap_or("")
+  let needs_event = event_name == "overview" || event_name == "overview-patch" || event_name == "session" || event_name == "thread"
+  if !needs_event && !has_identity {
+    return frame
+  }
+  let raw_data = lines[data_idx].slice(6, lines[data_idx].length())
+  let parsed = match base_codec::json_parse(raw_data) {
+    base_codec::JsonParseResult::Ok(v) => v
+    base_codec::JsonParseResult::Err(_) => return frame
+  }
+  let mut omit_session = false
+  let mut view = if event_name == "overview" {
+    filter_overview_json(parsed, supported, supports_services)
+  } else if event_name == "overview-patch" {
+    filter_overview_patch_json(parsed, supported, supports_services)
+  } else if event_name == "thread" {
+    entries_view(parsed, supported)
+  } else if event_name == "session" {
+    if !session_runtime_supported(parsed, supported) {
+      omit_session = true
+      let key_v = match base_codec::json_get(parsed, "key") {
+        Some(kv) => kv
+        None => base_codec::json_null()
+      }
+      base_codec::json_obj([("key", key_v)])
+    } else {
+      parsed
+    }
+  } else {
+    parsed
+  }
+  if !omit_session && has_identity {
+    view = identities_view(view, supported)
+  }
+  let sb = StringBuilder::new()
+  let mut li = 0
+  while li < lines.length() {
+    if li > 0 {
+      sb.write_string("\n")
+    }
+    if omit_session && li == ev_idx {
+      sb.write_string("event: session-removed")
+    } else if li == data_idx {
+      sb.write_string("data: ")
+      sb.write_string(base_codec::json_stringify(view))
+    } else {
+      sb.write_string(lines[li])
+    }
+    li = li + 1
+  }
+  sb.to_string()
+}
+
+pub fn project_sse_frame_opt(frame : String, compat : Option[(Array[String], Bool)]) -> String {
+  match compat {
+    Some((supported, supports_services)) => project_sse_frame(frame, supported, supports_services)
+    None => frame
+  }
+}
