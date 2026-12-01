@@ -481,73 +481,89 @@ fn materialize_transcript_to_tmp(
   from_files : String,
   chunks : Array[String],
   tmp : String,
+  mode : Int,
 ) -> Result[Bool, String] {
-  let empty = Bytes::new(0)
-  if chunks.length() == 0 {
-    let args = base_codec::json_obj([
-      ("path", base_codec::json_str(tmp)),
-      ("offset", base_codec::json_int(0)),
-      ("truncate", base_codec::json_bool(true)),
-      ("sync", base_codec::json_bool(true)),
-    ])
-    match files.client.shell_call_wait("fs.put", args, Some(empty)) {
-      Ok(_) => Ok(true)
-      Err(e) => Err(e.message)
-    }
-  } else {
-    let mut offset = 0.0
-    for ci in 0..<chunks.length() {
-      let ch = chunks[ci]
-      let ch_path = match files.safe_blob(from_files, ch) {
-        Ok(Some(b)) => b
-        Ok(None) => return Ok(false)
-        Err(e) => return Err(e)
-      }
-      // Single-read in-memory verify + in-memory zstd.unpack (Astra P1-5: zero temp chunk file, zero second open).
-      let raw_hex = match files.call("fs.bytes", base_codec::json_obj([("path", base_codec::json_str(ch_path))])) {
-        Ok(base_codec::Json::Str(h)) => h
-        Ok(_) => return Ok(false)
-        Err(e) => return Err(e)
-      }
-      let actual = match files.call("crypto.sha256", base_codec::json_obj([("data", base_codec::json_str(raw_hex))])) {
-        Ok(base_codec::Json::Str(h)) => h
-        Ok(_) => return Ok(false)
-        Err(e) => return Err(e)
-      }
-      if actual != ch {
+  let fd = c_open_excl(tmp, mode)
+  if fd < 0 {
+    return Err("cannot exclusively create transcript temp file: " + tmp)
+  }
+  for ci in 0..<chunks.length() {
+    let ch = chunks[ci]
+    let ch_path = match files.safe_blob(from_files, ch) {
+      Ok(Some(b)) => b
+      Ok(None) => {
+        let _ = c_close(fd)
         return Ok(false)
       }
-      let raw_bytes = match hex_to_bytes_opt(raw_hex) {
-        Some(rb) => rb
-        None => return Ok(false)
+      Err(e) => {
+        let _ = c_close(fd)
+        return Err(e)
       }
-      let unpack_args = base_codec::json_obj([("most", base_codec::json_num(67108864.0))])
-      let plain = match files.client.shell_call_wait("zstd.unpack", unpack_args, Some(raw_bytes)) {
-        Ok((_, Some(b))) => b
-        Ok((_, None)) => return Err("zstd.unpack returned no bytes")
-        Err(e) => return Err(e.message)
-      }
-      let put_args = base_codec::json_obj([
-        ("path", base_codec::json_str(tmp)),
-        ("offset", sql_db::double_to_json(offset)),
-      ])
-      match files.client.shell_call_wait("fs.put", put_args, Some(plain)) {
-        Ok(_) => ()
-        Err(e) => return Err(e.message)
-      }
-      offset = offset + plain.length().to_double()
     }
-    let fin_args = base_codec::json_obj([
-      ("path", base_codec::json_str(tmp)),
-      ("offset", sql_db::double_to_json(offset)),
-      ("truncate", base_codec::json_bool(true)),
-      ("sync", base_codec::json_bool(true)),
-    ])
-    match files.client.shell_call_wait("fs.put", fin_args, Some(empty)) {
-      Ok(_) => Ok(true)
-      Err(e) => Err(e.message)
+    // Bounded single-read (<= 64 MiB + 1 byte) in-memory verify + zstd.unpack + fd-based write (Astra P1-2/P1-3/P1-5).
+    let raw_hex = match files.call("fs.bytes", base_codec::json_obj([("path", base_codec::json_str(ch_path)), ("length", base_codec::json_int(67108865))])) {
+      Ok(base_codec::Json::Str(h)) => h
+      Ok(_) => {
+        let _ = c_close(fd)
+        return Ok(false)
+      }
+      Err(e) => {
+        let _ = c_close(fd)
+        return Err(e)
+      }
+    }
+    if raw_hex.to_bytes().length() > 134217728 {
+      let _ = c_close(fd)
+      return Err("compressed transcript chunk exceeds 64 MiB limit: " + ch)
+    }
+    let actual = match files.call("crypto.sha256", base_codec::json_obj([("data", base_codec::json_str(raw_hex))])) {
+      Ok(base_codec::Json::Str(h)) => h
+      Ok(_) => {
+        let _ = c_close(fd)
+        return Ok(false)
+      }
+      Err(e) => {
+        let _ = c_close(fd)
+        return Err(e)
+      }
+    }
+    if actual != ch {
+      let _ = c_close(fd)
+      return Ok(false)
+    }
+    let raw_bytes = match hex_to_bytes_opt(raw_hex) {
+      Some(rb) => rb
+      None => {
+        let _ = c_close(fd)
+        return Ok(false)
+      }
+    }
+    let unpack_args = base_codec::json_obj([("most", base_codec::json_num(67108864.0))])
+    let plain = match files.client.shell_call_wait("zstd.unpack", unpack_args, Some(raw_bytes)) {
+      Ok((_, Some(b))) => b
+      Ok((_, None)) => {
+        let _ = c_close(fd)
+        return Err("zstd.unpack returned no bytes")
+      }
+      Err(e) => {
+        let _ = c_close(fd)
+        return Err(e.message)
+      }
+    }
+    if plain.length() > 0 && c_write(fd, plain) != 0 {
+      let _ = c_close(fd)
+      return Err("cannot write transcript temp file: " + tmp)
     }
   }
+  let sync_rc = c_fsync(fd)
+  let close_rc = c_close(fd)
+  if sync_rc != 0 {
+    return Err("cannot fsync transcript temp file: " + tmp)
+  }
+  if close_rc != 0 {
+    return Err("cannot close transcript temp file: " + tmp)
+  }
+  Ok(true)
 }
 
 fn place_one_attachment_excl(
@@ -603,17 +619,13 @@ fn place_one_transcript(
   dest : String,
   raw_mode : Int,
 ) -> Result[Bool, String] {
-  match materialize_transcript_to_tmp(files, from_files, chunks, tmp) {
+  let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
+  match materialize_transcript_to_tmp(files, from_files, chunks, tmp, safe_mode) {
     Ok(true) => ()
     Ok(false) => {
       let _ = files.remove(tmp)
       return Ok(false)
     }
-    Err(e) => return Err(e)
-  }
-  let safe_mode = if raw_mode > 0 { (raw_mode & 420) | 384 } else { 420 } // (raw & 0o644) | 0o600 else 0o644
-  match files.call("fs.chmod", base_codec::json_obj([("path", base_codec::json_str(tmp)), ("mode", base_codec::json_int(safe_mode))])) {
-    Ok(_) => ()
     Err(e) => return Err(e)
   }
   let rc = c_publish_excl(tmp, dest)

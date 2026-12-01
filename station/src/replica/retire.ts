@@ -38,8 +38,8 @@
 // `taking/<origin>.json`, `drops-owed.json`) so that a restart goes on with it.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
+import { constants as fsConstants, readFileSync, readdirSync } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { createZstdDecompress } from "node:zlib";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Store } from "../store/store.ts";
@@ -1930,6 +1930,29 @@ export async function rebuildGits(dataDir: string, reposDir: string, carry: { da
 
 const MAX_RETIRE_BATCH_BYTES = 64 << 20;
 
+async function readBoundedFile(path: string, maxBytes: number): Promise<Buffer> {
+  const fh = await open(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) throw new Error(`refusing to read non-regular replica batch: ${path}`);
+    if (st.size > maxBytes) throw new Error(`replica batch exceeds max compressed size (${maxBytes} bytes): ${path}`);
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (let pos = 0; ; ) {
+      const piece = Buffer.allocUnsafe(Math.min(1 << 20, maxBytes - total + 1));
+      const { bytesRead } = await fh.read(piece, 0, piece.length, pos);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) throw new Error(`replica batch exceeds max compressed size (${maxBytes} bytes): ${path}`);
+      chunks.push(piece.subarray(0, bytesRead));
+      pos += bytesRead;
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
 async function decompressZstdBounded(comp: Buffer, maxBytes = MAX_RETIRE_BATCH_BYTES): Promise<string> {
   return await new Promise<string>((resolveP, rejectP) => {
     const dec = createZstdDecompress();
@@ -1980,8 +2003,8 @@ export async function planRetireCarry(
   allowedTranscripts: string[];
   skipUnallowedTranscripts: boolean;
 }> {
-  const ci = opts.caseInsensitive ?? (process.platform === "darwin" || process.platform === "win32");
-  const winTrail = opts.stripWinTrailing ?? process.platform === "win32";
+  const ci = opts.caseInsensitive ?? (platform.os === "macos" || platform.os === "windows");
+  const winTrail = opts.stripWinTrailing ?? platform.os === "windows";
   const normRoom = (p: string) => {
     let r = resolve(p);
     if (winTrail) {
@@ -2073,7 +2096,7 @@ export async function planRetireCarry(
         }
         const bp = await safeSingleFileIn(join(opts.copyGenDir, "log"), b);
         if (bp === null) throw new Error(`missing or unsafe retire replica batch: ${b}`);
-        const comp = await readFile(bp);
+        const comp = await readBoundedFile(bp, MAX_RETIRE_BATCH_BYTES);
         const expectedPrefix = b.slice(22, 30);
         const actualHash = createHash("sha256").update(comp).digest("hex");
         if (!actualHash.startsWith(expectedPrefix)) {
@@ -2089,10 +2112,21 @@ export async function planRetireCarry(
             for (const [rk, rv] of foldedRuntimeSessions) {
               if (rv.key === rec.key) foldedRuntimeSessions.delete(rk);
             }
-          } else if (rec.del === "sessions" && typeof rec.key === "string") {
-            foldedSessions.delete(rec.key);
+          } else if (rec.del === "sessions") {
+            const sk =
+              typeof rec.key === "string"
+                ? rec.key
+                : rec.key !== null && typeof rec.key === "object" && typeof (rec.key as { key?: unknown }).key === "string"
+                  ? ((rec.key as { key: string }).key)
+                  : "";
+            if (sk !== "") foldedSessions.delete(sk);
           } else if (rec.del === "runtime_sessions") {
-            if (typeof rec.key === "string") {
+            if (rec.key !== null && typeof rec.key === "object" && !Array.isArray(rec.key)) {
+              const ko = rec.key as { session_key?: unknown; id?: unknown };
+              if (typeof ko.session_key === "string" && typeof ko.id === "string") {
+                foldedRuntimeSessions.delete(`${ko.session_key}\0${ko.id}`);
+              }
+            } else if (typeof rec.key === "string") {
               for (const [rk, rv] of foldedRuntimeSessions) {
                 if (rk === rec.key || rv.id === rec.key || `${rv.key}\t${rv.id}` === rec.key || `${rv.key}|${rv.id}` === rec.key) {
                   foldedRuntimeSessions.delete(rk);

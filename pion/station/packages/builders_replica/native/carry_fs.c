@@ -146,6 +146,18 @@ int32_t sfc_open(const char *path, int32_t append) {
 #endif
 }
 
+int32_t sfc_open_excl(const char *path, int32_t mode) {
+    if (path == NULL) {
+        return -1;
+    }
+#ifdef _WIN32
+    (void)mode;
+    return sfc_open(path, 2);
+#else
+    return (int32_t)open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+#endif
+}
+
 int32_t sfc_write(int32_t fd, const uint8_t *data, int64_t byte_len) {
     if (byte_len < 0) {
         return -1;

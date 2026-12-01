@@ -2019,6 +2019,10 @@ fn Placing::fresh(self : Placing, path : String) -> Unit raise {
 }
 
 ///|
+#borrow(path)
+extern "c" fn open_excl_ffi(path : Bytes, mode : Int) -> Int = "sfc_open_excl"
+
+///|
 extern "c" fn fsync_ffi(fd : Int) -> Int = "sfc_fsync"
 
 ///|
@@ -2035,6 +2039,12 @@ fn Placing::away(self : Placing, path : String) -> Unit raise {
   let name = match self.pending_aside.get(path) {
     Some(existing_slot) => {
       self.pending_aside.remove(path)
+      // Ensure pre-existing WAL intent line is durable on disk before moving the original into `aside/`.
+      let w = Writer::open(self.files.join([aside, "list.txt"]), true)
+      let sync_rc = fsync_ffi(w.fd)
+      let close_rc = close_ffi(w.fd)
+      if sync_rc != 0 { fail("cannot fsync aside intent log") }
+      if close_rc != 0 { fail("cannot close aside intent log") }
       existing_slot
     }
     None => {

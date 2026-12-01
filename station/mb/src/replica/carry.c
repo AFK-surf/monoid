@@ -104,6 +104,16 @@ int sfc_open(moonbit_bytes_t path, int append) {
 }
 
 /// All of `data` written to `fd`: 0, or -1 where it could not be.
+/// Create a brand-new regular file exclusively (O_CREAT | O_EXCL | O_NOFOLLOW) with `mode`.
+int sfc_open_excl(moonbit_bytes_t path, int mode) {
+#ifdef _WIN32
+  (void)mode;
+  return sfc_open(path, 2);
+#else
+  return open((const char *)path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, (mode_t)(mode & 0777));
+#endif
+}
+
 int sfc_write(int fd, moonbit_bytes_t data) {
   size_t len = Moonbit_array_length(data);
   size_t done = 0;

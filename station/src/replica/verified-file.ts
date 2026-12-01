@@ -8,6 +8,7 @@ import { constants as fsConstants } from "node:fs";
 import { open, unlink, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { platform } from "../platform/index.ts";
 
 const PIECE = 1 << 20;
 const SMALL_LIMIT = 16 << 20;
@@ -85,9 +86,9 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
           const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
           snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
           snapPath = tmp;
-          if (process.platform !== "win32") {
-            const unlinked = await unlink(tmp).then(() => true, () => false);
-            if (unlinked) snapPath = null;
+          if (platform.os !== "windows") {
+            await unlink(tmp);
+            snapPath = null;
           }
           let wpos = 0;
           for (const prev of chunks) {
@@ -115,9 +116,9 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
       const tmp = join(tmpdir(), `sf-vf-${randomBytes(8).toString("hex")}`);
       snapFd = await open(tmp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_RDWR, 0o600);
       snapPath = tmp;
-      if (process.platform !== "win32") {
-        const unlinked = await unlink(tmp).then(() => true, () => false);
-        if (unlinked) snapPath = null;
+      if (platform.os !== "windows") {
+        await unlink(tmp);
+        snapPath = null;
       }
       let wpos = 0;
       for (let pos = 0; ; ) {

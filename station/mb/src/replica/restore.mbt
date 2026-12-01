@@ -649,37 +649,72 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
         }
         Some(Bytes::from_array(out))
       }
-      let materialize_tr = async fn(chunks : Array[String], tmp : String) -> Bool {
-        if chunks.length() == 0 {
-          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(0.0), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
-          return true
+      let materialize_tr = async fn(chunks : Array[String], tmp : String, mode : Int) -> Bool {
+        let fd = open_excl_ffi(c_path(tmp), mode)
+        if fd < 0 {
+          fail("cannot exclusively create transcript temp file: \{tmp}")
         }
-        let mut offset = 0.0
-        for ci = 0; ci < chunks.length(); ci = ci + 1 {
-          let ch = chunks[ci]
-          let ch_path = match files.safe_blob(from_files, ch) {
-            Some(b) => b
-            None => return false
+        let mut closed = false
+        let close_fd = fn() {
+          if !closed {
+            closed = true
+            ignore(close_ffi(fd))
           }
-          let raw_hex = match files.call("fs.bytes", { "path": Json::string(ch_path) }) {
-            String(h) => h
-            _ => return false
-          }
-          let actual = match files.call("crypto.sha256", { "data": Json::string(raw_hex) }) {
-            String(h) => h
-            _ => return false
-          }
-          if actual != ch {
-            return false
-          }
-          guard hex_to_bytes(raw_hex) is Some(raw_bytes) else { return false }
-          let (_, plain_opt) = host.shell("zstd.unpack", { "most": Json::number(67108864.0) }, bytes=raw_bytes)
-          guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
-          ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset) }, bytes=plain))
-          offset += plain.length().to_double()
         }
-        ignore(host.shell("fs.put", { "path": Json::string(tmp), "offset": Json::number(offset), "truncate": Json::boolean(true), "sync": Json::boolean(true) }, bytes=b""))
-        true
+        try {
+          for ci = 0; ci < chunks.length(); ci = ci + 1 {
+            let ch = chunks[ci]
+            let ch_path = match files.safe_blob(from_files, ch) {
+              Some(b) => b
+              None => {
+                close_fd()
+                return false
+              }
+            }
+            // Bounded read (<= 64 MiB + 1 byte) before hex/hash/unpack (Astra P1-3).
+            let raw_hex = match files.call("fs.bytes", { "path": Json::string(ch_path), "length": Json::number(67108865.0) }) {
+              String(h) => h
+              _ => {
+                close_fd()
+                return false
+              }
+            }
+            if raw_hex.length() > 134217728 {
+              fail("compressed transcript chunk exceeds 64 MiB limit: \{ch}")
+            }
+            let actual = match files.call("crypto.sha256", { "data": Json::string(raw_hex) }) {
+              String(h) => h
+              _ => {
+                close_fd()
+                return false
+              }
+            }
+            if actual != ch {
+              close_fd()
+              return false
+            }
+            guard hex_to_bytes(raw_hex) is Some(raw_bytes) else {
+              close_fd()
+              return false
+            }
+            let (_, plain_opt) = host.shell("zstd.unpack", { "most": Json::number(67108864.0) }, bytes=raw_bytes)
+            guard plain_opt is Some(plain) else { fail("zstd.unpack returned no bytes") }
+            if plain.length() > 0 && write_ffi(fd, plain) != 0 {
+              fail("cannot write transcript temp file: \{tmp}")
+            }
+          }
+          let sync_rc = fsync_ffi(fd)
+          closed = true
+          let close_rc = close_ffi(fd)
+          if sync_rc != 0 { fail("cannot fsync transcript temp file: \{tmp}") }
+          if close_rc != 0 { fail("cannot close transcript temp file: \{tmp}") }
+          true
+        } catch {
+          e => {
+            close_fd()
+            raise e
+          }
+        }
       }
       let mut after_path = ""
       while true {
@@ -719,7 +754,7 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
               }
               let tmp_chk = "\{safe_dest}.\{files.random(6)}.verify"
               let matched = try {
-                let ok_mat = materialize_tr(chunks, tmp_chk)
+                let ok_mat = materialize_tr(chunks, tmp_chk, 0o600)
                 let eq = if ok_mat {
                   match (files.hash(tmp_chk), files.hash(safe_dest)) {
                     (Some(h1), Some(h2)) => h1 == h2
@@ -756,14 +791,13 @@ async fn build(host : @host.Host, files : Files, db_path : String, dir : String,
             fail("refusing to overwrite existing temp file: \{tmp}")
           }
           try {
-            if !materialize_tr(chunks, tmp) {
+            let raw_mode = field_num(row, "mode").to_int()
+            let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
+            if !materialize_tr(chunks, tmp, safe_mode) {
               files.remove(tmp) catch { _ => () }
               missing += 1
               continue
             }
-            let raw_mode = field_num(row, "mode").to_int()
-            let safe_mode = if raw_mode > 0 { (raw_mode & 0o644) | 0o600 } else { 0o644 }
-            ignore(files.call("fs.chmod", { "path": Json::string(tmp), "mode": Json::number(safe_mode.to_double()) }))
             let pub_rc = publish_excl_ffi(c_path(tmp), c_path(safe_dest))
             if pub_rc == 0 {
               placed += 1

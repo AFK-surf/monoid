@@ -14,6 +14,9 @@ extern "C" {
 // Returns fd (>= 0) or -1 on error.
 int32_t sfc_open(const char *path, int32_t append);
 
+// Exclusively create `path` (O_CREAT | O_EXCL | O_NOFOLLOW) with `mode`. Returns fd (>= 0) or -1.
+int32_t sfc_open_excl(const char *path, int32_t mode);
+
 // Write all `byte_len` bytes of `data` to `fd` (handling short writes and EINTR).
 // Returns 0 on success, -1 on error.
 int32_t sfc_write(int32_t fd, const uint8_t *data, int64_t byte_len);

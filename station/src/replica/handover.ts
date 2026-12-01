@@ -2398,6 +2398,13 @@ export class Handover {
     let name: string;
     if (pendingSlot !== null) {
       name = pendingSlot;
+      // Ensure the pre-existing WAL intent line is durable on disk before moving the original into `aside/`.
+      const lf = await open(list, "r+");
+      try {
+        await lf.sync();
+      } finally {
+        await lf.close();
+      }
     } else {
       name = `${createHash("sha256").update(path).digest("hex").slice(0, 32)}-${randomBytes(4).toString("hex")}`;
       // Write & sync intent record BEFORE moving `path` into `aside/` so a crash between the two never leaves an untracked file.

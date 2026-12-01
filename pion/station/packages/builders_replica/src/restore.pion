@@ -920,7 +920,7 @@ fn place_restored_files(
             Err(e) => return Err(e)
           }
           let tmp_chk = safe_dest + "." + rand_chk + ".verify"
-          let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk) {
+          let matched = match materialize_transcript_to_tmp(files, from_files, chunks, tmp_chk, 384) {
             Ok(true) => {
               let eq = match (files.hash(tmp_chk), files.hash(safe_dest)) {
                 (Ok(Some(h1)), Ok(Some(h2))) => h1 == h2

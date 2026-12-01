@@ -11,9 +11,12 @@ import { FolderPlace } from "../src/replica/places.ts";
 import { Copies } from "../src/replica/copies.ts";
 import { placeSoon } from "../src/replica/carry.ts";
 import { rebuildGits, planRetireCarry } from "../src/replica/retire.ts";
+import { ProgramRunner } from "../src/replica/runner.ts";
 import { Handover } from "../src/replica/handover.ts";
 import { Store } from "../src/store/store.ts";
 import { handedWs } from "../src/store/rows.ts";
+import { nothingTold } from "./reference/replica-export.ts";
+import { DatabaseSync } from "node:sqlite";
 
 async function* oneBytes(buf: Buffer): AsyncIterable<Buffer> { yield buf; }
 
@@ -338,6 +341,58 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       assert.equal(readFileSync(untracked, "utf8"), "PRESERVE-ME");
     } finally {
       store.close();
+    }
+  });
+
+  test("Astra P1-1 real exporter: deleting one runtime_sessions row on a live session revokes its transcript allowlist", async () => {
+    const base = tempDir("exp-p11-");
+    const srcData = join(base, "src");
+    const dstData = join(base, "dst");
+    mkdirSync(srcData, { recursive: true });
+    mkdirSync(dstData, { recursive: true });
+    const srcDb = join(srcData, "stillfail.db");
+    const srcStore = Store.open(srcDb, join(srcData, "archive"));
+    const srcWs = join(srcData, "sessions", "chat", "live", "workspace");
+    mkdirSync(srcWs, { recursive: true });
+    srcStore.insertSession({ key: "chat:live", connect: "chat", runtime: "agy", profile: "p1", workspace: srcWs, token: "t1", createdAt: NOW, lastActiveAt: NOW, ws: HOME });
+    srcStore.setRuntimeSessionId("chat:live", "rt-keep");
+    srcStore.setRuntimeSessionId("chat:live", "rt-drop");
+    srcStore.setRuntimeSessionId("chat:live", "rt-keep");
+    const tId = srcStore.openThread("ember", "C", "1.1", "t", "p@x").id;
+    srcStore.joinThread(tId, "chat:live", "chat");
+    srcStore.close();
+
+    const replicaRoot = join(srcData, "replica");
+    const runner = new ProgramRunner({ db: srcDb, replica: replicaRoot, dataDir: srcData, origin: ORIGIN });
+    try {
+      await runner.places({ home: HOME, workspaces: [{ workspace: HOME, name: "src" }] });
+      const r1 = await runner.pass(nothingTold());
+      const gen = r1.heads[HOME]!.gen;
+      // Delete only `rt-drop` while keeping `chat:live` and `rt-keep`, then run a second real export pass.
+      const db = new DatabaseSync(srcDb, { timeout: 30_000 });
+      try {
+        db.prepare("DELETE FROM runtime_sessions WHERE session_key = ? AND id = ?").run("chat:live", "rt-drop");
+      } finally {
+        db.close();
+      }
+      await runner.pass(nothingTold());
+      const copyGenDir = join(replicaRoot, "own", HOME, gen);
+      const dstStore = Store.open(join(dstData, "stillfail.db"), join(dstData, "archive"));
+      try {
+        const idx = {
+          v: 2, dataDir: srcData,
+          sessions: [{ key: "chat:live", workspace: srcWs, room: join(srcData, "sessions", "chat", "live"), list: "a".repeat(64), files: 0, bytes: 0, at: "" }],
+          gits: [], skipped: [], jobs: [], bundles: {}, files: 0, bytes: 0,
+        };
+        const plan = await planRetireCarry(dstData, idx as any, { store: dstStore, copyGenDir });
+        assert.equal(plan.skipUnallowedTranscripts, false);
+        assert.ok(plan.allowedTranscripts.includes(join(dstData, "transcripts", "agy", "rt-keep.jsonl")), "surviving runtime_session must be allowed");
+        assert.equal(plan.allowedTranscripts.some((p) => p.includes("rt-drop")), false, "deleted runtime_session must NOT be allowed");
+      } finally {
+        dstStore.close();
+      }
+    } finally {
+      runner.close();
     }
   });
 });

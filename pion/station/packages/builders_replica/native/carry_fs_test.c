@@ -284,8 +284,19 @@ int main(void) {
         REQUIRE(unlink(p_ext) == 0);
     }
 
-    // 9. NULL safety.
+    // 9. NULL safety & sfc_open_excl / sfc_fsync.
     REQUIRE(sfc_open(NULL, 0) == -1);
+    REQUIRE(sfc_open_excl(NULL, 0600) == -1);
+    REQUIRE(sfc_open_excl(p_file, 0600) == -1);
+    char p_excl[512];
+    snprintf(p_excl, sizeof(p_excl), "%s/excl.bin", root);
+    int efd = sfc_open_excl(p_excl, 0600);
+    REQUIRE(efd >= 0);
+    REQUIRE(sfc_write(efd, (const uint8_t *)"ok", 2) == 0);
+    REQUIRE(sfc_fsync(efd) == 0);
+    REQUIRE(sfc_close(efd) == 0);
+    REQUIRE(sfc_open_excl(p_excl, 0600) == -1);
+    unlink(p_excl);
     REQUIRE(sfc_utimes(NULL, 0.0) == -1);
     REQUIRE(sfc_nlink(NULL) == -1);
     REQUIRE(sfc_link(NULL, p_link) == 2);
