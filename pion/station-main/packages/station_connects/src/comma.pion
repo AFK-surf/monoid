@@ -761,13 +761,13 @@ pub fn CommaConnector::task_by_thread(
   }
 }
 
-pub fn CommaConnector::task_memory(
-  self : CommaConnector,
-  thread_ts : String,
-) -> Option[String] {
+pub fn CommaConnector::task_memory(self : CommaConnector, thread_ts : String) -> Option[String] {
+  if thread_ts == "" {
+    return None
+  }
   match self.task_by_thread(thread_ts) {
-    Some(t) => t.comma_memory
-    None => None
+    Some(t) => Some(t.comma_memory.unwrap_or(""))
+    None => Some("")
   }
 }
 

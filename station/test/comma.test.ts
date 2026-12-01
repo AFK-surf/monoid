@@ -541,13 +541,20 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     const tasksPath = join(dir, "comma-tasks.json");
     const tasks = new CommaTasks(tasksPath);
     const t = tasks.invited("cm-1", "cnv_1", { requester: "u1", title: "T", runtime: null, model: null, memory: { mode: "comma", content: "Comma fact A" } }, 0);
+    const tOmitted = tasks.invited("cm-personal", "cnv_2", { requester: "u2", title: "Personal", runtime: null, model: null }, 0);
     await tasks.written();
 
-    // Reloaded CommaTasks preserves Comma memory across restarts & reconnects.
+    // Reloaded CommaTasks preserves Comma memory across restarts & reconnects, and defaults omitted start.memory to empty overlay.
     const reloaded = new CommaTasks(tasksPath);
     const key = `cm-1:${TASK_CHANNEL}:${t.threadTs}`;
+    const omittedKey = `cm-personal:${TASK_CHANNEL}:${tOmitted.threadTs}`;
     assert.deepEqual(reloaded.memoryBySession(key), { mode: "comma", content: "Comma fact A" });
+    assert.deepEqual(reloaded.memoryBySession(omittedKey), { mode: "comma", content: "" });
+    assert.deepEqual(reloaded.memoryBySession(`cm-offline:${TASK_CHANNEL}:999.000001`), { mode: "comma", content: "" });
     assert.equal(reloaded.memoryBySession("ember:CHAT:1.0"), null);
+    assert.equal(reloaded.memoryBySession("slack:C1:1.0"), null);
+    assert.equal(reloaded.memoryBySession("feishu:oc_1:1.0"), null);
+    assert.equal(reloaded.memoryBySession("group:g1:1.0"), null);
 
     // Host Monoid MEMORY.md, <station-memory>, and all workspace skills stay visible (read-only),
     // while <person-memory> is skipped to avoid conflicting with Comma user preferences.
@@ -602,6 +609,34 @@ test("Comma memory overlay: validTaskMemory, persistence in CommaTasks, host rea
     assert.ok(!emptyInstr.includes("\n\n<comma-memory>\n") && !emptyInstr.includes("</comma-memory>"));
     assert.ok(!emptyInstr.includes("Route memory into four layers"));
     assert.ok(emptyInstr.includes("strictly read-only in a Comma Task"));
+
+    // Personal Comma / omitted start.memory still enters read-only overlay mode (skips <person-memory> & PROJECTS_BLOCK).
+    const omittedWs = join(dir, "omitted-ws");
+    mkdirSync(omittedWs, { recursive: true });
+    const omittedRow = { key: omittedKey, workspace: omittedWs, token: "tok2", cwd: null };
+    const omittedMem = await linkSkills(omittedRow, deps, "alice@example.com");
+    assert.ok(omittedMem.includes("HOST_SAFETY_RULE"));
+    assert.ok(omittedMem.includes("HOST_MACHINE_MEM"));
+    assert.ok(!omittedMem.includes("HOST_PERSON_MEM"));
+    assert.ok(existsSync(join(omittedWs, ".agents", "skills", "team-secret")));
+    const omittedOpts = await openOptions(omittedRow, profile, deps, omittedMem, "alice@example.com");
+    assert.equal(omittedOpts.skills, join(agentHome, "skills"));
+    assert.ok(omittedOpts.instructions.includes("strictly read-only in a Comma Task"));
+    assert.ok(!omittedOpts.instructions.includes("\n\n<comma-memory>\n") && !omittedOpts.instructions.includes("</comma-memory>"));
+    assert.ok(!omittedOpts.instructions.includes("Route memory into four layers"));
+    assert.ok(!omittedOpts.instructions.includes("project_manage"));
+    assert.ok(!omittedOpts.instructions.includes("HOST_PERSON_MEM"));
+
+    // Normal non-Comma session keeps four-layer memory, <person-memory>, and PROJECTS_BLOCK.
+    const normalWs = join(dir, "normal-ws");
+    mkdirSync(normalWs, { recursive: true });
+    const normalRow = { key: "ember:CHAT:1.0", workspace: normalWs, token: "tok3", cwd: null };
+    const normalMem = await linkSkills(normalRow, deps, "alice@example.com");
+    assert.ok(normalMem.includes("HOST_PERSON_MEM"));
+    const normalOpts = await openOptions(normalRow, profile, deps, normalMem, "alice@example.com");
+    assert.ok(normalOpts.instructions.includes("Route memory into four layers"));
+    assert.ok(normalOpts.instructions.includes("project_manage"));
+    assert.ok(normalOpts.instructions.includes("HOST_PERSON_MEM"));
 
     // skill_read & search allow workspace skills and memory/skill kinds for Comma Tasks.
     const seenKinds: string[][] = [];

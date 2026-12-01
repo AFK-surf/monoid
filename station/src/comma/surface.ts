@@ -1030,9 +1030,10 @@ export class CommaSurface extends ConnectedSurface {
     return null;
   }
 
-  /// Comma-managed memory for a Task thread on this connect, or null when not managed by Comma.
+  /// Comma-managed memory for a Task thread on this connect (defaults to empty overlay when `start.memory` was omitted).
   taskMemory(threadTs: string): TaskMemory | null {
-    return validTaskMemory(this.tasks.byThread(this.id, threadTs)?.start.memory);
+    if (threadTs === "") return null;
+    return validTaskMemory(this.tasks.byThread(this.id, threadTs)?.start.memory) ?? { mode: "comma", content: "" };
   }
 
   mention(user: string): string {
