@@ -107,10 +107,7 @@ pub fn build_image_thumb_args(req : ThumbRequest) -> Result[base_codec::Json, St
   let fields : Array[(String, base_codec::Json)] = [
     ("mode", base_codec::json_str(thumb_mode_name(req.mode))),
   ]
-  match req.path {
-    Some(p) => fields.push(("path", base_codec::json_str(p)))
-    None => ()
-  }
+  jpush_opt_str(fields, "path", req.path)
   match req.dir {
     Some(d) => {
       if d.length() == 0 {

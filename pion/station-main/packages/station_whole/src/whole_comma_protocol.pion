@@ -27,10 +27,6 @@ fn wc_read_err(e : readops_core::ReadError) -> String {
   }
 }
 
-fn wc_row_str(row : Map[String, base_codec::Json], key : String) -> String {
-  match row.get(key) { Some(base_codec::Json::Str(s)) => s, _ => "" }
-}
-
 fn wc_has_path_traversal(name : String) -> Bool {
   if name == "" || name == "." || name == ".." {
     return true
@@ -322,10 +318,7 @@ pub fn handle_comma_task_say_local(
     ("requester", base_codec::json_str(req.requester)),
     ("connect", base_codec::json_str(connect_id)),
   ]
-  match req.requester_email {
-    Some(em) => say_fields.push(("requesterEmail", base_codec::json_str(em)))
-    None => ()
-  }
+  jpush_opt_str(say_fields, "requesterEmail", req.requester_email)
   if req.close_card {
     say_fields.push(("closeCard", base_codec::json_bool(true)))
   }
@@ -387,7 +380,7 @@ pub fn handle_comma_read_file_local(
     "SELECT attachments FROM entries WHERE thread = ?1 AND ((n = ?2 AND kind = 'message') OR (target = ?2 AND kind = 'edit')) ORDER BY n DESC LIMIT 1",
     [sql_db::int64_to_json(thread_id), sql_db::int64_to_json(seq)],
   ) {
-    Ok(Some(row)) => wc_row_str(row, "attachments")
+    Ok(Some(row)) => sql_row_str(row, "attachments")
     _ => return Ok(base_codec::json_obj([("missing", base_codec::json_str("no such file"))]))
   }
   if att_raw.length() < 2 {
@@ -434,7 +427,7 @@ pub fn handle_comma_read_file_local(
   ) {
     Ok(rows) => {
       for i in 0..<rows.length() {
-        let sw = wc_row_str(rows[i], "workspace")
+        let sw = sql_row_str(rows[i], "workspace")
         if sw.length() == 0 { continue }
         let up_dir = nodepath::join(sep, [sw, "uploads"])
         match station_sys::realpath(up_dir) {

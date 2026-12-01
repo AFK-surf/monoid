@@ -177,28 +177,6 @@ pub fn install_remote_queue_index(db : sql_db::Db) -> Result[Unit, sql_db::SqlEr
   })
 }
 
-fn remote_run_ws_expr(name : String) -> String {
-  "(CASE WHEN instr(" +
-  name +
-  ".session, ':') = 0 THEN '' ELSE CASE WHEN instr(substr(" +
-  name +
-  ".session, instr(" +
-  name +
-  ".session, ':') + 1), ':') = 0 THEN substr(" +
-  name +
-  ".session, instr(" +
-  name +
-  ".session, ':') + 1) ELSE substr(substr(" +
-  name +
-  ".session, instr(" +
-  name +
-  ".session, ':') + 1), 1, instr(substr(" +
-  name +
-  ".session, instr(" +
-  name +
-  ".session, ':') + 1), ':') - 1) END END)"
-}
-
 /// Install `remote_runs` trigger-maintained lookup tables (`remote-runs.ts`).
 pub fn install_remote_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   let made = match db.has_schema("table", "remote_run_progress") {
@@ -390,76 +368,6 @@ pub fn backfill_job_ended_time_step(
   })
 }
 
-/// Bounded backfill of historical `remote_runs` rows into `remote_run_lookup`.
-pub fn backfill_remote_runs(
-  db : sql_db::Db,
-  limit : Int = 32,
-) -> Result[(Bool, Int), sql_db::SqlError] {
-  let ws_r = remote_run_ws_expr("r")
-  db.tx(fn(t : sql_db::Db) -> Result[(Bool, Int), sql_db::SqlError] {
-    let state = match t.first("SELECT after_seq, end_seq, done FROM remote_run_progress WHERE id = 1", []) {
-      Ok(Some(r)) => r
-      Ok(None) => return Ok((true, 0))
-      Err(e) => return Err(e)
-    }
-    if row_i64(state, "done", 0.to_int64()) != 0.to_int64() {
-      return Ok((true, 0))
-    }
-    let after_seq = row_i64_opt(state, "after_seq")
-    let end_seq = row_i64_opt(state, "end_seq")
-    let end_val = match end_seq {
-      Some(v) => v
-      None => {
-        match t.run("UPDATE remote_run_progress SET done = 1 WHERE id = 1", []) {
-          Ok(_) => return Ok((true, 0))
-          Err(e) => return Err(e)
-        }
-      }
-    }
-    let rows = match after_seq {
-      None => match t.all(
-        "SELECT rowid AS seq FROM remote_runs WHERE rowid <= ?1 ORDER BY rowid LIMIT ?2",
-        [sql_db::int64_to_json(end_val), base_codec::json_int(limit)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
-      Some(a) => match t.all(
-        "SELECT rowid AS seq FROM remote_runs WHERE rowid > ?1 AND rowid <= ?2 ORDER BY rowid LIMIT ?3",
-        [sql_db::int64_to_json(a), sql_db::int64_to_json(end_val), base_codec::json_int(limit)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
-    }
-    for i in 0..<rows.length() {
-      let seq = row_i64(rows[i], "seq", 0.to_int64())
-      match t.run(
-        "INSERT OR IGNORE INTO remote_run_lookup SELECT " +
-        ws_r +
-        ", r.at, r.rowid, r.job, r.session FROM remote_runs r WHERE r.rowid = ?1",
-        [sql_db::int64_to_json(seq)],
-      ) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
-    }
-    let done = rows.length() < limit
-    let next_after = if rows.length() > 0 {
-      Some(row_i64(rows[rows.length() - 1], "seq", 0.to_int64()))
-    } else {
-      after_seq
-    }
-    match t.run(
-      "UPDATE remote_run_progress SET after_seq = ?1, done = ?2 WHERE id = 1",
-      [opt_i64_to_json(next_after), base_codec::json_int(if done { 1 } else { 0 })],
-    ) {
-      Ok(_) => Ok((done, rows.length()))
-      Err(e) => Err(e)
-    }
-  })
-}
-
 // ── Jobs CRUD & Queries ──
 
 fn decode_job_row(r : Map[String, base_codec::Json]) -> JobRecord {
@@ -587,21 +495,6 @@ pub fn update_job_state(
   })
 }
 
-pub fn list_session_jobs(db : sql_db::Db, session_key : String) -> Result[Array[JobRecord], sql_db::SqlError] {
-  let rows = match db.all(
-    "SELECT * FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC",
-    [base_codec::json_str(session_key)],
-  ) {
-    Ok(r) => r
-    Err(e) => return Err(e)
-  }
-  let out : Array[JobRecord] = []
-  for i in 0..<rows.length() {
-    out.push(decode_job_row(rows[i]))
-  }
-  Ok(out)
-}
-
 pub fn list_running_jobs(db : sql_db::Db) -> Result[Array[JobRecord], sql_db::SqlError] {
   let rows = match db.all(
     "SELECT * FROM jobs INDEXED BY jobs_state WHERE state = 'running' ORDER BY started_at DESC, rowid DESC",
@@ -643,20 +536,6 @@ pub fn has_session_active_watch(db : sql_db::Db, session_key : String) -> Result
     "SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = ?1 AND state = 'running' AND watch <> 0 LIMIT 1"
   }
   match db.first(sql, [base_codec::json_str(session_key)]) {
-    Ok(Some(_)) => Ok(true)
-    Ok(None) => Ok(false)
-    Err(e) => Err(e)
-  }
-}
-
-pub fn has_thread_active_watch(db : sql_db::Db, thread_id : Int64) -> Result[Bool, sql_db::SqlError] {
-  let has_idx = match db.has_schema("table", "active_watch_jobs") { Ok(v) => v, Err(e) => return Err(e) }
-  let sql = if has_idx {
-    "SELECT 1 FROM thread_sessions t CROSS JOIN active_watch_jobs w INDEXED BY active_watch_jobs_session ON w.session = t.session WHERE t.thread = ?1 LIMIT 1"
-  } else {
-    "SELECT 1 FROM thread_sessions t CROSS JOIN jobs j INDEXED BY jobs_by_session ON j.session_key = t.session WHERE t.thread = ?1 AND j.state = 'running' AND j.watch <> 0 LIMIT 1"
-  }
-  match db.first(sql, [sql_db::int64_to_json(thread_id)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)
@@ -826,23 +705,6 @@ pub fn note_remote_run(
     ) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
-    }
-  })
-}
-
-pub fn delete_expired_remote_runs(
-  db : sql_db::Db,
-  cutoff_ms : Int64,
-) -> Result[Int, sql_db::SqlError] {
-  db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    let has_idx = match t.has_schema("table", "remote_run_by_time") { Ok(v) => v, Err(e) => return Err(e) }
-    if has_idx {
-      t.run(
-        "DELETE FROM remote_runs WHERE job IN (SELECT job FROM remote_run_by_time WHERE at < ?1 ORDER BY at, seq)",
-        [sql_db::int64_to_json(cutoff_ms)],
-      )
-    } else {
-      t.run("DELETE FROM remote_runs WHERE at < ?1", [sql_db::int64_to_json(cutoff_ms)])
     }
   })
 }

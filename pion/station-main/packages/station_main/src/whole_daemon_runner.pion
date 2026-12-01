@@ -1,3 +1,4 @@
+import "station_common"
 // Wave 17C-1 (R2): Live `stillfail-runner` process spawning, Unix socket NDJSON+ACK turn execution
 // loop, runtime stdout event parsing via `parse_claude` / `parse_codex` / `parse_acp`,
 // `OwnProcessStopGuard` / `AcpTurnGuard` / `AgyStateTracker` lifecycle guards, `<message>` envelope
@@ -815,25 +816,13 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
     }
     match base_codec::json_parse(l) {
       base_codec::JsonParseResult::Ok(j) => {
-        let ready = match base_codec::json_get(j, "ready") {
-          Some(base_codec::Json::Bool(true)) => true
-          _ => false
-        }
+        let ready = station_common::json_bool_field(j, "ready").unwrap_or(false)
         if !ready {
           continue
         }
-        let id = match base_codec::json_get(j, "id") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let runner_pid = match base_codec::json_get(j, "runner") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
-        let pid = match base_codec::json_get(j, "pid") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int()
-          _ => 0
-        }
+        let id = station_common::json_str_field(j, "id").unwrap_or("")
+        let runner_pid = station_common::json_int_field(j, "runner").unwrap_or(0)
+        let pid = station_common::json_int_field(j, "pid").unwrap_or(0)
         let pgid = match base_codec::json_get(j, "pgid") {
           Some(base_codec::Json::Num(n, _)) => n.to_int()
           _ => pid
@@ -842,10 +831,7 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
           _ => 0L
         }
-        let program = match base_codec::json_get(j, "program") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let program = station_common::json_str_field(j, "program").unwrap_or("")
         let args : Array[String] = []
         match base_codec::json_get(j, "args") {
           Some(base_codec::Json::Arr(a)) => {
@@ -858,18 +844,9 @@ pub fn parse_runner_ready_line(stdout_text : String) -> Option[station_drivers::
           }
           _ => ()
         }
-        let socket = match base_codec::json_get(j, "socket") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
-        let keeps = match base_codec::json_get(j, "keeps") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
-        let pty = match base_codec::json_get(j, "pty") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => false
-        }
+        let socket = station_common::json_str_field(j, "socket").unwrap_or("")
+        let keeps = station_common::json_bool_field(j, "keeps").unwrap_or(false)
+        let pty = station_common::json_bool_field(j, "pty").unwrap_or(false)
         let cwd_opt = match base_codec::json_get(j, "cwd") {
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some(s.trim()) } else { None }
           _ => None
@@ -2415,14 +2392,8 @@ pub fn resolve_authorized_profile(
           _ => ""
         }
         if pid == req_id && pid.length() > 0 {
-          let mut enabled = match base_codec::json_get(p, "enabled") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => true
-          }
-          let machine = match base_codec::json_get(p, "machine") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let mut enabled = station_common::json_bool_field(p, "enabled").unwrap_or(true)
+          let machine = station_common::json_bool_field(p, "machine").unwrap_or(false)
           // 1:1 with `whole_api.pion:458` & `config.ts:239`: `share.borrowed` + `share.workspaces` + `share.id`/`host`/`paused`/`hostOff`.
           let mut borrowed = false
           let mut share_id : Option[String] = None
@@ -2533,18 +2504,12 @@ pub fn resolve_authorized_profile(
             }
             _ => ()
           }
-          let fast = match base_codec::json_get(p, "fast") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let fast = station_common::json_bool_field(p, "fast").unwrap_or(false)
           let max_conc : Option[Int] = match base_codec::json_get(p, "maxConcurrentSessions") {
             Some(base_codec::Json::Num(n, _)) => if n.to_int() > 0 { Some(n.to_int()) } else { None }
             _ => None
           }
-          let direct_quota = match base_codec::json_get(p, "directQuota") {
-            Some(base_codec::Json::Bool(b)) => b
-            _ => false
-          }
+          let direct_quota = station_common::json_bool_field(p, "directQuota").unwrap_or(false)
           let priority : Option[Int] = match base_codec::json_get(p, "priority") {
             Some(base_codec::Json::Num(n, _)) => {
               let v = n.to_int()
@@ -2867,10 +2832,7 @@ fn format_enveloped_message_body(
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(att_arr)) => {
         for ai in 0..<att_arr.length() {
           let a = att_arr[ai]
-          let apath = match base_codec::json_get(a, "path") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          let apath = station_common::json_str_field(a, "path").unwrap_or("")
           if apath.length() == 0 || seen_att_paths.contains(apath) {
             continue
           }

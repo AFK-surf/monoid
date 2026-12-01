@@ -1,3 +1,4 @@
+import "station_common"
 // Readiness/health gates, mesh watch reload classification, presence WebSocket guard, handover RPC
 // queue and centralized peer admission for `run_daemon` (`daemon_core.pion`).
 
@@ -71,14 +72,8 @@ pub fn extract_probe_targets(
     let ws = ms[i].workspace
     for pi in 0..<ms[i].peers.length() {
       let p = ms[i].peers[pi]
-      let pid = match base_codec::json_get(p, "id") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => ""
-      }
-      let online_opt = match base_codec::json_get(p, "online") {
-        Some(base_codec::Json::Bool(b)) => Some(b)
-        _ => None
-      }
+      let pid = station_common::json_str_field(p, "id").unwrap_or("")
+      let online_opt = station_common::json_bool_field(p, "online")
       if pid.length() > 0 && !(online_opt is Some(false)) {
         let is_live = live_peers.get(pid) is Some(true)
         out.push(station_ops::ProbeTarget::{ id: pid, workspace: ws, home: true, online: online_opt, live: is_live })

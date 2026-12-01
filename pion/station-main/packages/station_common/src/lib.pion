@@ -236,3 +236,19 @@ pub fn trim_trailing_slashes(s : String) -> String {
   while end > 0 && (raw[end - 1].to_int() & 0xFF) == 0x2F { end = end - 1 }
   if end == raw.length() { s } else { slice_bytes_str(raw, 0, end) }
 }
+
+/// Concatenates `parts` into a single `Bytes` buffer.
+pub fn bytes_concat_all(parts : Array[Bytes]) -> Bytes {
+  if parts.length() == 0 { return Bytes::new(0) }
+  if parts.length() == 1 { return parts[0] }
+  let mut total = 0
+  for i in 0..<parts.length() { total = total + parts[i].length() }
+  let out = Bytes::new(total)
+  let mut off = 0
+  for i in 0..<parts.length() {
+    let p = parts[i]
+    for j in 0..<p.length() { out[off + j] = p[j] }
+    off = off + p.length()
+  }
+  out
+}

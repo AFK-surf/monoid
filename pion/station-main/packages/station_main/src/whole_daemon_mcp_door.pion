@@ -1,3 +1,4 @@
+import "station_common"
 // `WholeDaemonRuntime` loopback `/mcp` HTTP door (`whole_daemon_runtime.pion`): agent MCP, runner, Copilot and
 // managed MCP requests served on `mcp_srv`.
 
@@ -45,17 +46,11 @@ fn WholeDaemonRuntime::handle_mcp_http(
         match auth_sess {
           Some(session_key) => match base_codec::json_parse(req_body) {
             base_codec::JsonParseResult::Ok(j) => {
-              let mname = match base_codec::json_get(j, "method") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              }
+              let mname = station_common::json_str_field(j, "method").unwrap_or("")
               if mname == "tools/call" {
                 match (base_codec::json_get(j, "id"), base_codec::json_get(j, "params")) {
                   (Some(rpc_id_v), Some(p)) => {
-                    let mut tname = match base_codec::json_get(p, "name") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    }
+                    let mut tname = station_common::json_str_field(p, "name").unwrap_or("")
                     let mut targs = match base_codec::json_get(p, "arguments") {
                       Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
                       _ => base_codec::json_obj([])
@@ -146,18 +141,12 @@ fn WholeDaemonRuntime::handle_mcp_http(
     let mut post_to_raw = ""
     match base_codec::json_parse(req_body) {
       base_codec::JsonParseResult::Ok(j) => {
-        let mname = match base_codec::json_get(j, "method") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let mname = station_common::json_str_field(j, "method").unwrap_or("")
         if mname == "tools/call" {
           rpc_id_opt = base_codec::json_get(j, "id")
           match base_codec::json_get(j, "params") {
             Some(p) => {
-              let tname = match base_codec::json_get(p, "name") {
-                Some(base_codec::Json::Str(s)) => s
-                _ => ""
-              }
+              let tname = station_common::json_str_field(p, "name").unwrap_or("")
               if tname == "chat_create" {
                 is_chat_create = true
               }
@@ -536,20 +525,14 @@ fn WholeDaemonRuntime::handle_mcp_http(
           match base_codec::json_parse(mresp.body) {
             base_codec::JsonParseResult::Ok(rj) => {
               let is_err = match base_codec::json_get(rj, "result") {
-                Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
-                  Some(base_codec::Json::Bool(true)) => true
-                  _ => false
-                }
+                Some(res_obj) => station_common::json_bool_field(res_obj, "isError").unwrap_or(false)
                 None => true
               }
               if !is_err {
                 match base_codec::json_get(rj, "result") {
                   Some(res_obj) => match base_codec::json_get(res_obj, "content") {
                     Some(base_codec::Json::Arr(carr)) if carr.length() > 0 => {
-                      let ctxt = match base_codec::json_get(carr[0], "text") {
-                        Some(base_codec::Json::Str(s)) => s
-                        _ => ""
-                      }
+                      let ctxt = station_common::json_str_field(carr[0], "text").unwrap_or("")
                       match base_codec::json_parse(ctxt) {
                         base_codec::JsonParseResult::Ok(pj) => {
                           let tid = match base_codec::json_get(pj, "thread") {
@@ -561,10 +544,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
                             st.replica_runner.record_thread(tid.to_int(), host_shim::now_ms())
                           }
                           if is_chat_create {
-                            let skey = match base_codec::json_get(pj, "key") {
-                              Some(base_codec::Json::Str(s)) => s
-                              _ => ""
-                            }
+                            let skey = station_common::json_str_field(pj, "key").unwrap_or("")
                             if skey.length() > 0 {
                               st.sessions_host.notify_session_message(ctx, st, skey)
                               st.replica_runner.record_session(skey, host_shim::now_ms())
@@ -593,10 +573,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
       match base_codec::json_parse(mresp.body) {
         base_codec::JsonParseResult::Ok(rj) => {
           let is_err = match base_codec::json_get(rj, "result") {
-            Some(res_obj) => match base_codec::json_get(res_obj, "isError") {
-              Some(base_codec::Json::Bool(true)) => true
-              _ => false
-            }
+            Some(res_obj) => station_common::json_bool_field(res_obj, "isError").unwrap_or(false)
             None => true
           }
           if !is_err {
@@ -604,10 +581,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
               Some(res_obj) => match base_codec::json_get(res_obj, "content") {
                 Some(base_codec::Json::Arr(carr)) => {
                   if carr.length() > 0 {
-                    let ctxt = match base_codec::json_get(carr[0], "text") {
-                      Some(base_codec::Json::Str(s)) => s
-                      _ => ""
-                    }
+                    let ctxt = station_common::json_str_field(carr[0], "text").unwrap_or("")
                     match base_codec::json_parse(ctxt) {
                       base_codec::JsonParseResult::Ok(pj) => {
                         let tid = match base_codec::json_get(pj, "thread") {
