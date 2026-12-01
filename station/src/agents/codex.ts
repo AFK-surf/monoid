@@ -1235,7 +1235,10 @@ export class CodexDriver implements AgentDriver {
       // since its working directory may add servers absent from this host-level inventory.
       try {
         const servers = await mcpInventory(host);
-        config.mcp_servers = Object.fromEntries(servers.map((s) => [s.name, { enabled: false }]));
+        // Codex lists its synthetic apps server without a transport. The apps feature flag removes it
+        // from the new thread. A configured server with the same name still goes through the scoped check.
+        const configured = servers.filter((s) => s.name !== "codex_apps" || s.runtimeStatus != null);
+        config.mcp_servers = Object.fromEntries(configured.map((s) => [s.name, { enabled: false }]));
       } catch {
         throw new Error("cannot open a text-only Codex session");
       }

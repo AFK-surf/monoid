@@ -63,14 +63,7 @@ pub fn box_public(priv_key : Bytes) -> Result[String, String] {
 }
 
 fn concat_bytes(a : Bytes, b : Bytes) -> Bytes {
-  let out = Bytes::new(a.length() + b.length())
-  for i in 0..<a.length() {
-    out[i] = a[i]
-  }
-  for i in 0..<b.length() {
-    out[a.length() + i] = b[i]
-  }
-  out
+  station_common::bytes_concat_all([a, b])
 }
 
 fn slice_bytes(b : Bytes, start : Int, end : Int) -> Bytes {

@@ -106,21 +106,23 @@ fn panel_node(
         Some(_) => (None, x.offset)
         None => floating_anchor_beside(at, x.side, x.offset)
       }
-      anchored_popover_bridge(
-        layer,
-        at,
-        look,
-        side=x.side,
-        along=x.along,
-        offset=p_offset,
-        start_open=fn(go) {
-          if gate_fired.val {
-            go()
-          } else {
-            morph_open.val = Some(go)
-          }
-        },
-      )
+      if !x.solid_panel {
+        anchored_popover_bridge(
+          layer,
+          at,
+          look,
+          side=x.side,
+          along=x.along,
+          offset=p_offset,
+          start_open=fn(go) {
+            if gate_fired.val {
+              go()
+            } else {
+              morph_open.val = Some(go)
+            }
+          },
+        )
+      }
       // (what holds its body: what takes the focus as it opens)
       let body_box : Ref[@view.View?] = Ref(None)
       // (the field it opens to be typed in, where what it holds says one: panel_opens_in_node,
@@ -139,6 +141,7 @@ fn panel_node(
           offset=p_offset,
           holds_side=true,
           concentric_inset=panel_pad,
+          solid_panel=x.solid_panel,
           host?=p_host,
         )
         // (`fits`: as wide as what it holds is laid out, `w` at most, clamped to window room on narrow screens)

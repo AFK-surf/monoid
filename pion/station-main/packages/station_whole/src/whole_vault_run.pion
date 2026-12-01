@@ -1,0 +1,191 @@
+// Cohesive `secret_run` working-directory resolution & `<data>/sessions/*` symlink-anchor checks.
+//
+// Aligns 1:1 with Node `station/src/vault/tool.ts:288` (`cwd: given === "" ? home : joinPath(home, given)`):
+// - Any session workspace configured under `<data>/sessions/*` is anchored against external or
+//   cross-session symlink swaps.
+// - Explicit absolute `cwd` runs at that canonicalized directory as given (matching Node `joinPath`
+//   and `mb-live-vault-devices-parity.test.ts:620-622`), while relative `cwd` resolves under the
+//   session workspace.
+
+import "nodepath"
+import "station_common"
+import "station_sys"
+
+fn vault_normalize_path(sep : String, raw : String) -> String {
+  let is_abs = raw.starts_with(sep)
+  let parts = raw.split(sep)
+  let stack : Array[String] = []
+  for i in 0..<parts.length() {
+    let seg = parts[i]
+    if seg.length() == 0 || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      if stack.length() > 0 && stack[stack.length() - 1] != ".." {
+        let _ = stack.pop()
+      } else if !is_abs {
+        stack.push("..")
+      }
+    } else {
+      stack.push(seg)
+    }
+  }
+  let joined = station_common::join_strings(stack, sep)
+  if is_abs { sep + joined } else { joined }
+}
+
+fn vault_last_sep_idx(s : String, sep : String) -> Int {
+  let sep_cu = sep.code_unit_at(0)
+  let mut idx = s.length() - 1
+  while idx >= 0 {
+    if s.code_unit_at(idx) == sep_cu {
+      return idx
+    }
+    idx = idx - 1
+  }
+  -1
+}
+
+fn vault_canonicalize_with_ancestor(
+  sep : String,
+  raw : String,
+  realpath_fn : (String) -> Result[String, Int],
+) -> Result[String, String] {
+  let norm = vault_normalize_path(sep, raw)
+  match realpath_fn(norm) {
+    Ok(c) => return Ok(vault_normalize_path(sep, c))
+    Err(-2) => () // ENOENT: walk up to nearest existing ancestor
+    Err(code) => return Err("cwd realpath failed (" + code.to_string() + ")")
+  }
+  let mut cur = norm
+  let tail : Array[String] = []
+  while true {
+    let idx = vault_last_sep_idx(cur, sep)
+    if idx < 0 {
+      return Err("cwd has no existing ancestor")
+    }
+    let seg = cur.slice(idx + 1, cur.length())
+    let parent = if idx == 0 { sep } else { cur.slice(0, idx) }
+    if seg.length() > 0 {
+      tail.push(seg)
+    }
+    match realpath_fn(parent) {
+      Ok(cp) => {
+        let mut out = vault_normalize_path(sep, cp)
+        let mut ti = tail.length() - 1
+        while ti >= 0 {
+          out = if out == sep { sep + tail[ti] } else { out + sep + tail[ti] }
+          ti = ti - 1
+        }
+        return Ok(vault_normalize_path(sep, out))
+      }
+      Err(-2) => {
+        if parent == cur {
+          return Err("cwd has no existing ancestor")
+        }
+        cur = parent
+      }
+      Err(code) => return Err("cwd ancestor realpath failed (" + code.to_string() + ")")
+    }
+  }
+  Err("cwd canonicalization failed")
+}
+
+/// Shared `<data>/sessions` workspace-root symlink anchor check.
+/// Custom session workspaces outside `trusted_sessions_root` are allowed, while any workspace
+/// configured under `trusted_sessions_root` must resolve to its exact canonical path inside
+/// `canon_sessions` (rejecting external or cross-session symlink swaps and `..` traversal).
+fn vault_anchor_sessions_root(
+  sep : String,
+  ws_norm : String,
+  ws_clean : String,
+  realpath_fn : (String) -> Result[String, Int],
+  trusted_sessions_root : Option[String],
+) -> Result[Unit, String] {
+  match trusted_sessions_root {
+    Some(sr) if sr.trim().length() > 0 => {
+      let sr_norm = sr.trim()
+      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) {
+        Ok(c) => c
+        Err(e) => return Err("cannot canonicalize sessions root: " + e)
+      }
+      let sr_prefix = if sr_norm.ends_with(sep) { sr_norm } else { sr_norm + sep }
+      let cs_prefix = if canon_sessions.ends_with(sep) { canon_sessions } else { canon_sessions + sep }
+      let under_sr = ws_norm.starts_with(sr_prefix)
+      let under_cs = !under_sr && ws_norm.starts_with(cs_prefix)
+      if under_sr || under_cs {
+        if ws_clean == canon_sessions || !ws_clean.starts_with(cs_prefix) {
+          return Err("session workspace symlink escape")
+        }
+        let pfx = if under_sr { sr_prefix } else { cs_prefix }
+        let mut rel = ws_norm.slice(pfx.length(), ws_norm.length())
+        while rel.ends_with(sep) && rel.length() > 0 {
+          rel = rel.slice(0, rel.length() - sep.length())
+        }
+        if rel.length() == 0 {
+          return Err("session workspace symlink escape")
+        }
+        let segs = rel.split(sep)
+        for i in 0..<segs.length() {
+          if segs[i] == ".." {
+            return Err("session workspace symlink escape")
+          }
+        }
+        let expected_ws = nodepath::join(sep, [canon_sessions, rel])
+        if ws_clean != expected_ws {
+          return Err("session workspace symlink escape")
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+/// Pure DI canonical `cwd` resolution for `secret_run` (shared by prepare & pre-spawn):
+/// - Anchors `<data>/sessions/*` workspaces against symlink swaps.
+/// - Empty / omitted `raw_cwd` resolves to the canonical session workspace.
+/// - Explicit absolute `raw_cwd` runs at that canonicalized path as-is (1:1 Node `joinPath(home, given)`).
+/// - Relative `raw_cwd` resolves under `workspace` and is canonicalized.
+pub fn vault_resolve_run_cwd_with(
+  workspace : String,
+  raw_cwd : Option[String],
+  realpath_fn : (String) -> Result[String, Int],
+  trusted_sessions_root : Option[String] = None,
+) -> Result[String, String] {
+  let ws_norm = workspace.trim()
+  if ws_norm.length() == 0 {
+    return Err("session workspace is empty")
+  }
+  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
+  let ws_clean = vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn)?
+  let _ = vault_anchor_sessions_root(sep, ws_norm, ws_clean, realpath_fn, trusted_sessions_root)?
+  let candidate = match raw_cwd {
+    Some(c) => {
+      let tr = c.trim()
+      if tr.length() == 0 {
+        return Ok(ws_clean)
+      } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) {
+        tr
+      } else {
+        nodepath::join(sep, [ws_norm, tr])
+      }
+    }
+    None => return Ok(ws_clean)
+  }
+  vault_canonicalize_with_ancestor(sep, candidate, realpath_fn)
+}
+
+/// Resolve and validate `secret_run` `cwd` using real OS `station_sys::realpath_err`.
+pub fn vault_resolve_run_cwd(
+  workspace : String,
+  raw_cwd : Option[String],
+  trusted_sessions_root : Option[String] = None,
+) -> Result[String, String] {
+  vault_resolve_run_cwd_with(
+    workspace,
+    raw_cwd,
+    station_sys::realpath_err,
+    trusted_sessions_root=trusted_sessions_root,
+  )
+}

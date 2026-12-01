@@ -92,24 +92,12 @@ pub fn parse_lstat_str(raw : String) -> Option[FsStat] {
     return None
   }
   let kind = parts[0]
-  let size = match sj_parse_int64(parts[1]) {
-    Some(v) => v
-    None => return None
-  }
+  let size = sj_parse_int64(parts[1])?
   let exec = parts[2] == "1"
-  let mtime_ms = match sj_parse_int64(parts[3]) {
-    Some(v) => v
-    None => return None
-  }
-  let dev = match sj_parse_int64(parts[4]) {
-    Some(v) => v
-    None => return None
-  }
+  let mtime_ms = sj_parse_int64(parts[3])?
+  let dev = sj_parse_int64(parts[4])?
   let ino = if parts.length() >= 6 {
-    match sj_parse_int64(parts[5]) {
-      Some(v) => v
-      None => 0.to_int64()
-    }
+    sj_parse_int64(parts[5]).unwrap_or(0.to_int64())
   } else {
     0.to_int64()
   }

@@ -650,10 +650,7 @@ fn wt_run_preflight(
   abs_path : String,
   commitish : String,
 ) -> Option[WtPreflightOk] {
-  let same_vol = match ports.same_cloneable_volume {
-    Some(f) => f
-    None => return None
-  }
+  let same_vol = ports.same_cloneable_volume?
   if ports.clone_tree is None {
     return None
   }
@@ -704,10 +701,7 @@ fn wt_run_preflight(
   }
 
   // Check volume cloneability against nearest existing ancestor without mutating parent directories.
-  let ancestor = match wt_nearest_existing_ancestor(ports, abs_path) {
-    Some(a) => a
-    None => return None
-  }
+  let ancestor = wt_nearest_existing_ancestor(ports, abs_path)?
   if !same_vol(common_git_dir, ancestor) {
     return None
   }

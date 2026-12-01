@@ -329,14 +329,8 @@ fn require_peer_key_form(params : form::Json) -> Result[String, String] {
 }
 
 fn require_peer_session_and_key(params : form::Json) -> Result[(String, String), String] {
-  let session = match require_peer_session_form(params) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let key = match require_peer_key_form(params) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let session = require_peer_session_form(params)?
+  let key = require_peer_key_form(params)?
   Ok((session, key))
 }
 
@@ -347,7 +341,6 @@ pub fn refuse_mirror_busy(
   session : String,
   current_key : String,
   mirror_name : String,
-  for_sync_begin : Bool = false,
 ) -> Result[Unit, String] {
   let rid = station_jobs::remote_room_id_v2(ws, peer, session)
   let cur_tid = if current_key.length() > 0 {
@@ -401,7 +394,7 @@ pub fn refuse_mirror_busy(
       if !owned_by_self {
         match m.state {
           station_jobs::MirrorState::Syncing => {
-            if !for_sync_begin && remote.has_live_sync(rid, mirror_name) {
+            if remote.has_live_sync(rid, mirror_name) {
               return Err("mirror " + mirror_name + " is currently syncing another task; wait for it to finish")
             }
           }

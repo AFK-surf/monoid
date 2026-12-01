@@ -111,7 +111,7 @@ test "wave_a1_p0_2_mixed_rig_added_and_full_must_not_fake_ok_without_persistence
     "lin@example.com",
     "lin@example.com",
   )
-  let mem_fs = station_screens::MemDriveFs::new()
+  let mem_fs = MemDriveFs::new()
   mem_fs.put_dir("/tmp/wa1_p0_2_data")
   mem_fs.put_dir("/tmp/wa1_p0_2_drive")
   let st_id = "1122334455667788112233445566778811223344556677881122334455667788"

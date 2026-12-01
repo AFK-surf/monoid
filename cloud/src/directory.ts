@@ -68,6 +68,7 @@ export class Directory extends DurableObject<Env> {
       tellEphemeral: (subs, ...events) => this.#sockets.tellEphemeral(subs, ...events),
       tellAll: (event, station, how) => this.tellAll(event, station, how),
       tellStations: (event) => this.tellStations(event),
+      sendPrimaryAccount: (sub, event) => this.#sockets.sendPrimaryAccount(sub, event),
       deliver: (kind, key, body, how) => this.#sockets.deliver(kind, key, body, how),
       delivered: () => this.#sockets.delivered(),
       send: (kind, key, body) => this.send(kind, key, body),
@@ -106,6 +107,7 @@ export class Directory extends DurableObject<Env> {
       lockTurnedOff: (workspace, genesis, after) => this.#locks.lockTurnedOff(workspace, genesis, after),
       lockAfter: (workspace, after) => this.#locks.lockAfter(workspace, after),
       appendLockInternal: (workspace, raw, fork) => this.#locks.appendLockInternal(workspace, raw, fork),
+      stationSeesSub: (station, sub, workspace) => this.#locks.stationSeesSub(station, sub, workspace),
       resetFixesMarked: () => this.#feedback.resetFixesMarked(),
       resetDevicesSeen: (of) => this.#locks.resetDevicesSeen(of),
       flushDevices: (force) => this.#locks.flushDevices(force),
@@ -332,8 +334,17 @@ export class Directory extends DurableObject<Env> {
     return this.#locks.lock(sub, workspace, after);
   }
 
-  appendLock(sub: string, workspace: string, entries: unknown, keep = false): Promise<{ head: LockHead | null }> {
+  appendLock(
+    sub: string,
+    workspace: string,
+    entries: unknown,
+    keep = false,
+  ): Promise<{ head: LockHead | null } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     return this.#locks.appendLock(sub, workspace, entries, keep);
+  }
+
+  personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
+    this.#locks.personalLockChanged(sub, head, notifyAccount);
   }
 
   clearLock(sub: string, workspace: string): void {

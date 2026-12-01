@@ -697,7 +697,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
   if asks.may_decide("owner", Some("ws-main"), ask_id, 17, "ts-17").is_some() {
     panic("workspace owner must be allowed to approve")
   }
-  match asks.choose("owner@example.com", ask_id, station_tools::MCP_CONFIRM_LABEL, 17, "ts-17", []) {
+  match asks.choose("owner@example.com", ask_id, station_tools::mcp_confirm_label(), 17, "ts-17", []) {
     station_tools::McpChoiceOutcome::ApprovedPatch(sess, next_cfg, _) => {
       if sess != "s-1" || next_cfg.length() != 1 || next_cfg[0].0 != "demo" {
         panic("ApprovedPatch produced wrong config")
@@ -751,7 +751,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     "marks.thread.closed-card",
     make_test_api_req_as("PUT", "/threads/10/closed-card", member),
     ["10"],
-    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]),
   ) {
     Err(e) if e.status == 403 => if close_calls != 0 { panic("403 member must not close card") }
     _ => panic("regular member must return 403")
@@ -761,7 +761,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     "marks.thread.closed-card",
     make_test_api_req_as("PUT", "/threads/10/closed-card", other_ws_owner),
     ["10"],
-    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]),
   ) {
     Err(e) if e.status == 403 => if close_calls != 0 { panic("403 may_decide MUST NOT close card in DB") }
     _ => panic("cross-workspace owner must return 403")
@@ -772,7 +772,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     "marks.thread.closed-card",
     make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
     ["10"],
-    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]),
   ) {
     Err(e) if e.status == 409 => if sync_calls != 0 { panic("409 cardEndedAfter must not apply config") }
     _ => panic("expired card (cardEndedAfter) must return 409")
@@ -783,7 +783,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     "marks.thread.closed-card",
     make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
     ["10"],
-    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]),
   ) {
     Ok(_) => if sync_calls != 1 || close_calls != 1 { panic("expected exactly 1 close & 1 sync call") }
     Err(e) => panic("owner approval must succeed: " + e.message)
@@ -793,7 +793,7 @@ test "w17e4a: ManagedMcpAsks gate & marks.thread.closed-card (may_decide before 
     "marks.thread.closed-card",
     make_test_api_req_as("PUT", "/threads/10/closed-card", owner),
     ["10"],
-    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::MCP_CONFIRM_LABEL))]),
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("option", base_codec::json_str(station_tools::mcp_confirm_label()))]),
   ) {
     Err(e) if e.status == 403 => if sync_calls != 1 || close_calls != 1 { panic("replay must NOT re-close or double-apply") }
     _ => panic("replay on decided MCP card must return 403 (aligned with Node marks.ts)")

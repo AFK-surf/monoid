@@ -214,6 +214,8 @@ export type Call =
   | { kind: "boardDrafts"; workspace: string; drafts: unknown }
   /// How the person's agents are asked for progress, changed (views/progress.ts): `minutes`, `strength`, one or both.
   | { kind: "progress"; workspace: string; params: Record<string, unknown> }
+  /// The person's own Git commit identity carried across all workspaces' stations (views/git-identity.ts).
+  | { kind: "gitIdentity"; action: "setMine" | "clearMine" | "retry"; workspace: string; params: Record<string, unknown> }
   | { kind: "driveTransfer"; action: "start" | "cancel" | "retry"; params: Record<string, unknown> }
   /// A station's files as they are browsed (views/browse.ts): `drive.browse` and the rest of drive-browse.ts's CALLS,
   /// with what each takes.
@@ -359,7 +361,7 @@ const FILE_OPEN_PART = 4 * 1024 * 1024;
 export const VAULT_CALLS = ["state", "lock", "setup", "setupPreview", "acceptTofu", "rejectTofu", "revealPendingRecovery", "confirmRecovery", "create", "delete", "addDevice", "setMembers", "addMember", "removeMember", "requestJoin", "cancelJoin", "dismissJoin", "ask", "hidePrompt", "prompts", "putItem", "deleteItem", "open", "recover", "approve", "deny", "setLasts", "migrate", "oauthBegin", "oauthComplete", "browseCandidates"];
 
 /// Built-in password manager plugin calls (views/passwords.ts).
-export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock", "sync", "setSettings", "disconnect", "approve", "deny"];
+export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock", "sync", "setSettings", "disconnect", "approve", "deny", "signinFill"];
 
 /// The workspace lock's calls (views/lock.ts).
 export const LOCK_CALLS = ["state", "open", "toggle", "dismiss", "pendingDismiss", "addStation", "joinStation", "renew", "removeDevice", "disable", "switchToMonoid", "pair", "pairCode", "pairCancel", "handOver", "confirmSigner", "restartOwn", "forgetOwn"];
@@ -469,6 +471,15 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
   if (name === "progress.set") {
     const p = read(params, [["workspace", S, "req"]]);
     return { kind: "progress", workspace: p.workspace as string, params: isObject(params) ? (params as Record<string, unknown>) : {} };
+  }
+  if (name === "gitIdentity.setMine" || name === "gitIdentity.clearMine" || name === "gitIdentity.retry") {
+    const p = read(params, [["workspace", S, "req"]]);
+    return {
+      kind: "gitIdentity",
+      action: name.slice("gitIdentity.".length) as "setMine" | "clearMine" | "retry",
+      workspace: p.workspace as string,
+      params: isObject(params) ? (params as Record<string, unknown>) : {},
+    };
   }
   if (name === "board.drafts") {
     const p = read(params, [["workspace", S, "req"]]);

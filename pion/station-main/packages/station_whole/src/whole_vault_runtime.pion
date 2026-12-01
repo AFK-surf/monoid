@@ -79,24 +79,18 @@ pub fn revoke_vault_db_for_archived_session_tx(
       base_codec::JsonParseResult::Ok(j) => base_codec::json_stringify(json_obj_set(j, "status", Some(base_codec::json_str("expired"))))
       _ => raw
     }
-    let updated = match txdb.run(
+    let updated = txdb.run(
       "UPDATE vault_requests SET status = 'expired', body = ?1 WHERE ws = ?2 AND id = ?3 AND status = 'pending'",
       [base_codec::json_str(next_raw), base_codec::json_str(ws), base_codec::json_str(id)],
-    ) {
-      Ok(n) => n
-      Err(e) => return Err(e)
-    }
+    )?
     if updated > 0 {
       dropped_ids.push(id)
       let tid_opt : Option[Int64] = sql_row_opt_i64(r, "thread")
       let cts_opt : Option[String] = sql_row_opt_str(r, "card_ts")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) => {
-          match station_store::install_card_outbox(txdb) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-          match station_store::enqueue_card_outcome(
+          let _ = station_store::install_card_outbox(txdb)?
+          let _ = station_store::enqueue_card_outcome(
             txdb,
             tid,
             cts,
@@ -105,10 +99,7 @@ pub fn revoke_vault_db_for_archived_session_tx(
             true,
             "{\"status\":\"expired\"}",
             dedup=true,
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         _ => ()
       }
@@ -171,10 +162,7 @@ pub fn drain_card_outbox_once(
   events_opt : Option[station_api::EventsHub],
   now_ms : Int64,
 ) -> Result[Int, String] {
-  let st = match whole_store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = whole_store.require_open()?
   let heads = match station_store::card_outcome_heads(st.db, "0", limit=64) {
     Ok(xs) => xs
     Err(e) => return Err(e.message)
@@ -194,22 +182,16 @@ pub fn drain_card_outbox_once(
     let mut appended_entry_opt : Option[base_codec::Json] = None
     let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
       // 1. Strict ownership & card check (1:1 Node `store.ts:4668,4682`)
-      let msg_row = match txdb.first(
+      let msg_row = txdb.first(
         "SELECT n, author_kind, author, text, attachments, quotes, card FROM entries" +
         " WHERE thread = ?1 AND ts = ?2 AND kind = 'message' AND author_kind = 'agent' AND author = ?3 AND card IS NOT NULL",
         [sql_db::int64_to_json(co.thread), base_codec::json_str(co.ts), base_codec::json_str(co.agent)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       let mr = match msg_row {
         Some(r) => r
         None => {
           // Missing or foreign post: discard outbox item cleanly without appending an edit.
-          let _ = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-            Ok(b) => b
-            Err(e) => return Err(e)
-          }
+          let _ = station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts)?
           return Ok(false)
         }
       }
@@ -228,13 +210,10 @@ pub fn drain_card_outbox_once(
       // R5 P1-3 (1:1 Node `schema.ts:625`): when a latest edit row exists, preserve its NULL
       // semantics (`CASE WHEN e.n IS NULL THEN m.col ELSE e.col END`) — never fall back to the
       // original message's text/attachments/quotes if an edit explicitly cleared them to NULL!
-      let content_edit_row = match txdb.first(
+      let content_edit_row = txdb.first(
         "SELECT text, attachments, quotes FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       match content_edit_row {
         Some(er) => {
           latest_text = row_opt_json_val(er, "text")
@@ -245,13 +224,10 @@ pub fn drain_card_outbox_once(
       }
       // 2b. Separately read latest NON-NULL card edit (1:1 Node `store.ts:4696`) so a plain-text
       //     edit (`card IS NULL`) never wipes out an earlier card edit!
-      let card_edit_row = match txdb.first(
+      let card_edit_row = txdb.first(
         "SELECT card FROM entries WHERE thread = ?1 AND kind = 'edit' AND target = ?2 AND card IS NOT NULL ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(co.thread), sql_db::int64_to_json(msg_n)],
-      ) {
-        Ok(r) => r
-        Err(e) => return Err(e)
-      }
+      )?
       match card_edit_row {
         Some(cr) => {
           match cr.get("card") { Some(base_codec::Json::Str(s)) if s.length() > 0 => latest_card_raw = s, _ => () }
@@ -260,10 +236,7 @@ pub fn drain_card_outbox_once(
       }
 
       // 3. Complete outbox head atomically first; if stale/already completed, abort append
-      let completed = match station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let completed = station_store::complete_card_outcome(txdb, co.id, co.thread, co.ts)?
       if !completed {
         return Ok(false)
       }
@@ -470,6 +443,10 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       ),
       ("uses", base_codec::json_int(g.uses)),
     ]
+    match g.env_var {
+      Some(ev) if ev.length() > 0 => held_fs.push(("env", base_codec::json_str(ev)))
+      _ => ()
+    }
     jpush_opt_i64(held_fs, "until", until_opt)
     held_arr.push(base_codec::json_obj(held_fs))
   }
@@ -587,10 +564,7 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
         let until_opt = vd_safe_int64(h, "until")
         let eff_exp = match until_opt { Some(u) => u, None => grant_exp }
         let idle_sec : Int64 = match base_codec::json_get(grant_obj, "timeout") {
-          Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => match vd_safe_int64(t, "seconds") {
-            Some(v) => v
-            None => 0L
-          }
+          Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => vd_safe_int64(t, "seconds").unwrap_or(0L)
           _ => 0L
         }
         let uses = match vd_safe_int64(h, "uses") { Some(u) => u.to_int(), None => 0 }
@@ -625,7 +599,10 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
               mode: dmode,
               grant_scope: gscope,
               hosts: hosts,
-              env_var: station_common::json_str_field(grant_obj, "env"),
+              env_var: match station_common::json_str_field(h, "env") {
+                Some(ev) if ev.length() > 0 => Some(ev)
+                _ => station_common::json_str_field(grant_obj, "env")
+              },
               secret: sec,
               expires_sec: eff_exp,
               idle_sec: idle_sec,
@@ -722,4 +699,321 @@ pub fn deliver_vault_decision_own_notice(
     actor.enqueue_internal_notice(notice)
   }
   hooks_notify_session(hooks, session_key)
+}
+
+// ---------------------------------------------------------------------------
+// 5. Startup Plain-Library Grant Restoration (1:1 Node `secrets.ts:427-533`)
+// ---------------------------------------------------------------------------
+
+enum PlainRestoreOutcome {
+  Restored
+  Delete
+  SkipTransient
+}
+
+fn delete_plain_grant_cas(db : sql_db::Db, ws : String, id : String, raw_body : String) -> Unit {
+  let _ = db.run(
+    "DELETE FROM vault_grants WHERE ws = ?1 AND id = ?2 AND body = ?3",
+    [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(raw_body)],
+  )
+}
+
+fn flush_expired_plain_grants(db : sql_db::Db, batch : Array[(String, String, String)]) -> Unit {
+  if batch.length() == 0 {
+    return
+  }
+  let _ = db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<batch.length() {
+      let (ws, id, body) = batch[i]
+      let _ = txdb.run(
+        "DELETE FROM vault_grants WHERE ws = ?1 AND id = ?2 AND body = ?3",
+        [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(body)],
+      )
+    }
+    Ok(())
+  })
+  batch.clear()
+}
+
+fn plain_grant_hosts_still_allowed(grant_hosts : Array[String], listing_hosts : Array[String]) -> Bool {
+  for i in 0..<grant_hosts.length() {
+    let h = grant_hosts[i]
+    let exact = station_common::str_array_contains(listing_hosts, h)
+    let matched = exact || (!h.starts_with("*.") && station_vault::host_allowed(h, listing_hosts))
+    if !matched {
+      return false
+    }
+  }
+  true
+}
+
+/// Evaluate and restore one persisted plain grant row with full Node `#restoreRow` semantics
+/// (`secrets.ts:479-533`):
+/// 1. `#plainHeld(ws)`: workspace must NOT be in security mode (`lock_of(ws) is None`).
+/// 2. Session must exist and not be archived (transient SQLite `Err` skips without deleting!).
+/// 3. Item exists in `vault_plain`, `!deleted`, `listing.modes` includes `grant.mode`,
+///    `vd_allows_scope(listing.lasts ?? owner_lasts, grant.scope)`, and every host in `grant.hosts`
+///    remains allowed by `listing.hosts`.
+/// 4. Same-snapshot CAS confirmation across `(vault_grants, vault_plain, vault_plain_lasts)`
+///    before registering into memory.
+fn try_restore_plain_grant_row(
+  whole_store : WholeStore,
+  st : station_store::Store,
+  ws : String,
+  id : String,
+  raw_body : String,
+  saved : base_codec::Json,
+  req_obj : base_codec::Json,
+  grant_obj : base_codec::Json,
+  until_opt : Option[Int64],
+  eff_exp : Int64,
+  now_sec : Int64,
+  lock_of : Option[(String) -> Option[lock::LockState]],
+) -> PlainRestoreOutcome {
+  // 1. `#plainHeld(ws)` (1:1 Node `secrets.ts:1864-1867`): plain grants hold whenever there is no
+  //    workspace lock or the lock is a personal lock (`genesis == ""`). Only a real security-mode
+  //    lock (`genesis.length() > 0`) invalidates plain grants.
+  match lock_of {
+    Some(f) => {
+      match f(ws) {
+        Some(l) if l.genesis.length() > 0 => return PlainRestoreOutcome::Delete
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  // 2. Session check: distinguish definitive missing/archived from transient SQLite errors.
+  let sess = station_common::json_str_field(req_obj, "session").unwrap_or("")
+  let item_id = station_common::json_str_field(req_obj, "item").unwrap_or("")
+  if sess.length() == 0 || item_id.length() == 0 {
+    return PlainRestoreOutcome::Delete
+  }
+  match st.get_session(sess) {
+    Ok(Some(sr)) => {
+      if sr.archived_at.is_some() {
+        return PlainRestoreOutcome::Delete
+      }
+    }
+    Ok(None) => return PlainRestoreOutcome::Delete
+    Err(_) => return PlainRestoreOutcome::SkipTransient
+  }
+  // 3. Load item & optional owner lasts, distinguishing transient SQLite errors from missing rows.
+  let item_row = match st.db.first(
+    "SELECT body FROM vault_plain WHERE ws = ?1 AND id = ?2",
+    [base_codec::json_str(ws), base_codec::json_str(item_id)],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return PlainRestoreOutcome::Delete
+    Err(_) => return PlainRestoreOutcome::SkipTransient
+  }
+  let item_body_raw = sql_row_str(item_row, "body")
+  let item_j = match base_codec::json_parse(item_body_raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => return PlainRestoreOutcome::Delete
+  }
+  if station_common::json_bool_field(item_j, "deleted") == Some(true) {
+    return PlainRestoreOutcome::Delete
+  }
+  let listing_j = match base_codec::json_get(item_j, "listing") {
+    Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+    _ => return PlainRestoreOutcome::Delete
+  }
+  let mode_s = station_common::json_str_field(grant_obj, "mode").unwrap_or("")
+  let scope_s = station_common::json_str_field(grant_obj, "scope").unwrap_or("")
+  let dmode = match station_vault::DeliveryMode::parse(mode_s) {
+    Some(m) => m
+    None => return PlainRestoreOutcome::Delete
+  }
+  let gscope = match station_vault::GrantScope::parse(scope_s) {
+    Some(s) => s
+    None => return PlainRestoreOutcome::Delete
+  }
+  let listing_modes = vd_str_arr(listing_j, "modes").unwrap_or([])
+  if !station_common::str_array_contains(listing_modes, mode_s) {
+    return PlainRestoreOutcome::Delete
+  }
+  let listing_lasts = station_common::json_str_field(listing_j, "lasts")
+  let item_owner = station_common::json_str_field(item_j, "owner").unwrap_or("")
+  let mut owner_lasts : Option[String] = None
+  let mut owner_lasts_at : Option[Int64] = None
+  let check_owner_lasts = listing_lasts is None
+  if check_owner_lasts {
+    match st.db.first(
+      "SELECT lasts, at FROM vault_plain_lasts WHERE ws = ?1 AND owner = ?2",
+      [base_codec::json_str(ws), base_codec::json_str(item_owner)],
+    ) {
+      Ok(Some(lr)) => {
+        owner_lasts = sql_row_opt_str(lr, "lasts")
+        owner_lasts_at = sql_row_opt_i64(lr, "at")
+      }
+      Ok(None) => ()
+      Err(_) => return PlainRestoreOutcome::SkipTransient
+    }
+  }
+  let eff_lasts = match listing_lasts {
+    Some(l) => Some(l)
+    None => owner_lasts
+  }
+  if !vd_allows_scope(eff_lasts, scope_s) {
+    return PlainRestoreOutcome::Delete
+  }
+  let grant_hosts = vd_str_arr(grant_obj, "hosts").unwrap_or([])
+  let listing_hosts = vd_str_arr(listing_j, "hosts").unwrap_or([])
+  if !plain_grant_hosts_still_allowed(grant_hosts, listing_hosts) {
+    return PlainRestoreOutcome::Delete
+  }
+  let sec = match vd_parse_vault_secret(item_j) {
+    Some(s) => s
+    None => return PlainRestoreOutcome::Delete
+  }
+  // 4. Same-snapshot CAS confirmation across `(vault_grants, vault_plain, vault_plain_lasts)`
+  //    so a concurrent modification by a predecessor station is never overwritten or accepted stale.
+  let confirm = match st.db.first(
+    "SELECT g.body AS g_body, p.body AS item_body, l.lasts AS l_lasts, l.at AS l_at " +
+    "FROM vault_grants g " +
+    "LEFT JOIN vault_plain p ON p.ws = g.ws AND p.id = ?1 " +
+    "LEFT JOIN vault_plain_lasts l ON l.ws = g.ws AND l.owner = ?2 " +
+    "WHERE g.ws = ?3 AND g.id = ?4",
+    [
+      base_codec::json_str(item_id),
+      base_codec::json_str(item_owner),
+      base_codec::json_str(ws),
+      base_codec::json_str(id),
+    ],
+  ) {
+    Ok(Some(r)) => r
+    Ok(None) => return PlainRestoreOutcome::Restored
+    Err(_) => return PlainRestoreOutcome::SkipTransient
+  }
+  if sql_row_str(confirm, "g_body") != raw_body || sql_row_str(confirm, "item_body") != item_body_raw {
+    return PlainRestoreOutcome::SkipTransient
+  }
+  if check_owner_lasts {
+    if sql_row_opt_str(confirm, "l_lasts") != owner_lasts || sql_row_opt_i64(confirm, "l_at") != owner_lasts_at {
+      return PlainRestoreOutcome::SkipTransient
+    }
+  }
+  let idle_sec : Int64 = match base_codec::json_get(grant_obj, "timeout") {
+    Some(t) if station_common::json_str_field(t, "kind") == Some("idle") => vd_safe_int64(t, "seconds").unwrap_or(0L)
+    _ => 0L
+  }
+  let rec = station_vault::GrantRecord::{
+    id: id,
+    session: sess,
+    mode: dmode,
+    grant_scope: gscope,
+    hosts: grant_hosts,
+    env_var: station_common::json_str_field(listing_j, "env"),
+    secret: sec,
+    expires_sec: eff_exp,
+    idle_sec: idle_sec,
+    uses: vd_safe_int64(saved, "uses").unwrap_or(0L).to_int(),
+    revoked: false,
+  }
+  match whole_store.register_vault_grant(rec, now_sec) {
+    Ok(_) => {
+      whole_store.vault_held_meta.set(id, (req_obj, grant_obj, until_opt))
+      PlainRestoreOutcome::Restored
+    }
+    Err(_) => PlainRestoreOutcome::Delete
+  }
+}
+
+/// Seed host workload and restore persisted plain-library vault grants when the primary store opens.
+pub fn on_primary_opened_restore_vault(
+  whole_store : WholeStore,
+  now_ms : Int64,
+  lock_of : Option[(String) -> Option[lock::LockState]],
+) -> Unit {
+  whole_store.seed_host_workload(now_ms)
+  match whole_store.require_open() {
+    Ok(st) => restore_plain_vault_grants_on_startup(whole_store, st, now_ms / 1000L, lock_of)
+    Err(_) => ()
+  }
+}
+
+/// Cursor-batched startup restoration of persisted plain-library grants (`vault_grants`) with
+/// 32-row CAS expiry purges (1:1 Node `secrets.ts:427-533`).
+/// Must be invoked after `lock_of` is wired so `#plainHeld(ws)` is enforced accurately.
+pub fn restore_plain_vault_grants_on_startup(
+  whole_store : WholeStore,
+  st : station_store::Store,
+  now_sec : Int64,
+  lock_of : Option[(String) -> Option[lock::LockState]],
+) -> Unit {
+  let expired : Array[(String, String, String)] = []
+  let mut cursor_rowid : Int64 = 0L
+  while true {
+    let rows = match st.db.all(
+      "SELECT rowid, ws, id, body FROM vault_grants WHERE rowid > ?1 ORDER BY rowid ASC LIMIT 128",
+      [sql_db::int64_to_json(cursor_rowid)],
+    ) {
+      Ok(rs) => rs
+      Err(_) => break
+    }
+    if rows.length() == 0 {
+      break
+    }
+    for i in 0..<rows.length() {
+      match rows[i].get("rowid") {
+        Some(base_codec::Json::Num(n, _)) => cursor_rowid = n.to_int64()
+        _ => ()
+      }
+      let ws = sql_row_str(rows[i], "ws")
+      let id = sql_row_str(rows[i], "id")
+      let raw_body = sql_row_str(rows[i], "body")
+      if ws.length() == 0 || id.length() == 0 || raw_body.length() == 0 {
+        continue
+      }
+      let parsed = match base_codec::json_parse(raw_body) {
+        base_codec::JsonParseResult::Ok(j) => match (base_codec::json_get(j, "request"), base_codec::json_get(j, "grant")) {
+          (Some(rq), Some(gr)) => match vd_safe_int64(gr, "exp") {
+            Some(e) => Some((j, rq, gr, e))
+            None => None
+          }
+          _ => None
+        }
+        _ => None
+      }
+      match parsed {
+        None => {
+          flush_expired_plain_grants(st.db, expired)
+          delete_plain_grant_cas(st.db, ws, id, raw_body)
+        }
+        Some((saved, req_obj, grant_obj, grant_exp)) => {
+          let until_opt = vd_safe_int64(saved, "until")
+          let eff_exp = until_opt.unwrap_or(grant_exp)
+          if eff_exp <= now_sec {
+            expired.push((ws, id, raw_body))
+            if expired.length() >= 32 {
+              flush_expired_plain_grants(st.db, expired)
+            }
+          } else {
+            flush_expired_plain_grants(st.db, expired)
+            match try_restore_plain_grant_row(
+              whole_store,
+              st,
+              ws,
+              id,
+              raw_body,
+              saved,
+              req_obj,
+              grant_obj,
+              until_opt,
+              eff_exp,
+              now_sec,
+              lock_of,
+            ) {
+              PlainRestoreOutcome::Delete => delete_plain_grant_cas(st.db, ws, id, raw_body)
+              PlainRestoreOutcome::Restored | PlainRestoreOutcome::SkipTransient => ()
+            }
+          }
+        }
+      }
+    }
+    if rows.length() < 128 {
+      break
+    }
+  }
+  flush_expired_plain_grants(st.db, expired)
 }

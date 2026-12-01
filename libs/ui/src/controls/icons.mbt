@@ -196,7 +196,14 @@ pub fn video_capsule_node(
             row.pick(along_row=true, shown, fn(m, on) {
               if on {
                 m.box(fn(w) {
-                  style_node(w, fn() { video_capsule_words_slot })
+                  style_node(w, fn() {
+                    video_capsule_words_slot.then(
+                      @ui.style(
+                        min_w=Fixed(media_badge_percent_min_w(w) + @ui.Space::S1.px() + media_badge_optical_pr.px()),
+                        align=AEnd,
+                      ),
+                    )
+                  })
                   words_node(w, fn() { "\{(dmin(1.0, dmax(0.0, part())) * 100.0).floor().to_int()}%" }, fn() { video_capsule_words })
                   |> ignore
                 })

@@ -97,7 +97,6 @@ test "w17g1: 0-RTT early request streams buffer while AwaitingHello and replay F
     conn_id: 10L,
     remote_id: "dev-a",
     alpn: station_mesh::ALPN,
-    via: "front",
     accepted_ms: 1000L,
   })
   assert_0rtt(srv.is_member_awaiting_hello(10L), "new conn must be awaiting hello")
@@ -169,7 +168,6 @@ test "w17g1 R2 P1-1: refusal and local close idempotently drain admin_conns, doo
     conn_id: cid,
     remote_id: "dev-bad",
     alpn: station_mesh::ALPN,
-    via: "direct",
     accepted_ms: 1000L,
   })
   let aconn = AdminConnState::{
@@ -426,11 +424,17 @@ test "w17g1: hello and renew replies include expires_at, workspace station name 
 }
 
 test "w17g1 R2: station_ops::resolve_version resolves --app BUILD and falls back to 0.1.0" {
-  let mem = station_ops::MemFs::new()
+  let mem = MemFs::new()
   let fs = mem.ops()
   let _ = mem.put_text("/app1/BUILD", "13842\n", 420)
   let _ = mem.put_text("/app2/BUILD", "not-digits\n", 420)
   assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app1"], "") == "0.1.13842", "BUILD priority")
   assert_0rtt(station_ops::resolve_version(fs, ["--app", "/app2"], "") == "0.1.0", "invalid BUILD fallback")
   assert_0rtt(station_ops::resolve_version(fs, [], "") == "0.1.0", "missing --app fallback")
+}
+
+// Test-only getter moved out of `whole_daemon_admin_proxy.pion`.
+
+fn AdminEarlyQueue::total_pending(self : AdminEarlyQueue) -> Int {
+  self.early_req_sids.length() + self.detecting_sids.length()
 }

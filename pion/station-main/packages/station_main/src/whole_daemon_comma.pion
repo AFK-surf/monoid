@@ -14,10 +14,7 @@ import "station_tools"
 import "station_whole"
 
 fn wdc_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("")
 }
 
 fn wdc_opt_str(j : base_codec::Json, key : String) -> Option[String] {
@@ -710,76 +707,6 @@ pub fn build_connect_call_post_with_files_request(
   )
 }
 
-pub fn build_connect_call_edit_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  ch : String,
-  tts : String,
-  ts : String,
-  message : String,
-) -> base_codec::Json {
-  build_connect_call_request(
-    ws,
-    raw_id,
-    raw_origin,
-    "edit",
-    [
-      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
-      base_codec::json_str(ts),
-      base_codec::json_str(message),
-    ],
-  )
-}
-
-pub fn build_connect_call_card_ended_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  ch : String,
-  tts : String,
-  ts : String,
-  text : String,
-  card : base_codec::Json,
-  end_obj : base_codec::Json,
-) -> base_codec::Json {
-  build_connect_call_request(
-    ws,
-    raw_id,
-    raw_origin,
-    "cardEnded",
-    [
-      base_codec::json_obj([("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts))]),
-      base_codec::json_str(ts),
-      base_codec::json_str(text),
-      card,
-      end_obj,
-    ],
-  )
-}
-
-pub fn build_connect_call_download_request(
-  ws : String,
-  raw_id : String,
-  raw_origin : String,
-  file : base_codec::Json,
-) -> base_codec::Json {
-  base_codec::json_obj([
-    ("method", base_codec::json_str("connect.call")),
-    ("workspace", base_codec::json_str(ws)),
-    (
-      "connect",
-      base_codec::json_obj([
-        ("id", base_codec::json_str(raw_id)),
-        ("origin", base_codec::json_str(raw_origin)),
-      ]),
-    ),
-    ("op", base_codec::json_str("download")),
-    ("args", base_codec::json_arr([file])),
-    ("whole", base_codec::json_bool(true)),
-  ])
-}
-
 fn wdc_purge_upload_dir(root : String, sep : String) -> Unit {
   match station_sys::read_dir(root) {
     None => ()
@@ -913,10 +840,7 @@ pub fn handle_connect_call_full(
           if att_arr.length() > 20 {
             return Err("too many attachments")
           }
-          let real_root = match station_sys::realpath(uploads_root) {
-            Some(r) => r
-            None => uploads_root
-          }
+          let real_root = station_sys::realpath(uploads_root).unwrap_or(uploads_root)
           for i in 0..<att_arr.length() {
             let a = att_arr[i]
             let apath = wdc_str(a, "path")

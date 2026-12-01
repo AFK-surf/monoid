@@ -605,6 +605,30 @@ pub fn job_ended_time_step(db : @sql.Db) -> Bool raise {
 }
 
 ///|
+fn has_usage_files_session(db : @sql.Db) -> Bool raise {
+  if !db.has_schema("table", "usage_files_session_meta") || !db.has_schema("table", "usage_files_by_session") || !db.has_schema("table", "usage_files_session_by_path") {
+    return false
+  }
+  ignore(checked_state(db, "usage_files_session_meta", "the usage files' session lookup has an unsupported version"))
+  true
+}
+
+///|
+/// One batch of usage_files by session (`usageFilesSessionStep`, station/src/store/usage-files-session.ts).
+pub fn usage_files_session_step(db : @sql.Db) -> Bool raise {
+  copy_ids(
+    db,
+    "usage_files_session_meta",
+    "usage_files",
+    "INSERT INTO usage_files_session_by_path(path,session) SELECT u.path,u.session FROM usage_files u WHERE u.rowid=CAST(?1 AS INTEGER) AND u.path IS NOT NULL AND u.session IS NOT NULL ON CONFLICT(path) DO UPDATE SET session=excluded.session",
+    "unsupported preparation of the usage files' sessions",
+    batch,
+    () => has_usage_files_session(db),
+    key="rowid",
+  )
+}
+
+///|
 /// One batch of the decisions-by-time lookup (`decisionTimeIndexStep`).
 pub fn decision_time_step(db : @sql.Db) -> Bool raise {
   copy_ids(

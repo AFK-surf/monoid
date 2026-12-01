@@ -35,7 +35,7 @@ import { chatTools } from "../src/tools/chat.ts";
 import { feedbackTools } from "../src/tools/feedback.ts";
 import { remoteTools } from "../src/tools/remote.ts";
 import type { Remote } from "../src/jobs/remote.ts";
-import { DEFAULT_POLICY } from "../src/sessions/archive-policy.ts";
+import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Rig, matches, message, reply, say, settle } from "./hub-fakes.ts";
 
@@ -1904,7 +1904,7 @@ async function provider(complete: boolean) {
     req.on("end", () => {
       // The default policy's options: answered (archive) or awaiting_review (not), the rest hardly.
       const [done, human] = complete ? [0.96, 0.01] : [0.01, 0.96];
-      const probabilities = { ...Object.fromEntries(DEFAULT_POLICY.options.map((o) => [o.id, 0.005])), answered: done, awaiting_review: human };
+      const probabilities = { ...Object.fromEntries(defaultPolicy().options.map((o) => [o.id, 0.005])), answered: done, awaiting_review: human };
       const body = JSON.stringify({ model: "test-jev", answers: { decision: { type: "choice", probabilities } } });
       res.writeHead(200, { "content-type": "application/json" }).end(body);
     });
@@ -2101,7 +2101,7 @@ test("the archive policy decides by the option picked; an agent changing it is k
   assert.equal(decided.policyAt, 0);
   const [tool] = archiveTools(r.hub);
   const read = JSON.parse(await tool!.run(key, {}));
-  assert.deepEqual(read, DEFAULT_POLICY);
+  assert.deepEqual(read, defaultPolicy());
   await assert.rejects(tool!.run(key, { options: [{ name: "只有一个", rubric: "", archive: true }] }), /2 到 20/);
   const options = read.options.map((o: Json) => (o.id === "awaiting_review" ? { ...o, archive: true } : o));
   const said = await tool!.run(key, { options });

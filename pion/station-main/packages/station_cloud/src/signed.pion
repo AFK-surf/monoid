@@ -23,10 +23,7 @@ pub fn signed_post_headers(
   ts : Int64,
   key : StationKey,
 ) -> Result[Array[(String, String)], String] {
-  let sig = match signed_post_signature(origin, station, tag, body, ts, key) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let sig = signed_post_signature(origin, station, tag, body, ts, key)?
   Ok([
     ("content-type", "application/json"),
     ("x-stillfail-station", station),

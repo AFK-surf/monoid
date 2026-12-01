@@ -1,0 +1,206 @@
+// Adversarial & parity unit tests for `accounts.profiles.share`, `compute_allow_among`, and `portable_profile_json`.
+
+import "base_codec"
+import "station_api"
+import "station_common"
+import "station_drivers"
+import "station_ops"
+
+test "F8: accounts.profiles.share manager guard, refusal rules, sh- id, allowAuto lendTo, and zero key leak" {
+  let (_, _, api, _, mem_fs, hooks, port) = make_mem_whole_api_fixture_full()
+  let initial = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("team-key")),
+        ("name", base_codec::json_str("Team key")),
+        ("runtime", base_codec::json_str("claude")),
+        ("access", base_codec::json_obj([
+          ("kind", base_codec::json_str("anthropic-api")),
+          ("key", base_codec::json_str("sk-team-secret-0123")),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-bor")),
+        ("runtime", base_codec::json_str("claude")),
+        ("share", base_codec::json_obj([
+          ("id", base_codec::json_str("sh-0123456789abcdef0123")),
+          ("borrowed", base_codec::json_bool(true)),
+          ("host", base_codec::json_str("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+        ])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("p-grok")),
+        ("runtime", base_codec::json_str("grok")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+      ]),
+    ])),
+  ])
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", base_codec::json_stringify(initial), 384)
+  let cfg = match station_ops::ConfigFile::open(mem_fs.ops(), "/tmp/w17c2-api-test", sep="/") {
+    Ok(c) => c
+    Err(_) => panic("open in-memory config failed")
+  }
+  let owner = make_test_viewer("owner@example.com", "u-owner", "ws-main", true, "owner")
+  let member = make_test_viewer("member@example.com", "u-member", "ws-main", true, "member")
+  let mut sync_calls = 0
+  hooks.on_profile_live_op = Some(fn(op : String, _ps : Array[String], _b : base_codec::Json, _v : station_api::Viewer, _l : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
+    if op == "accounts.profiles.share.sync" { sync_calls = sync_calls + 1 }
+    Ok(jok_json())
+  })
+  let _ = api
+
+  // 1. Non-manager refused 403
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", member), "team-key", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 403 { panic("expected 403 for member, got " + e.status.to_string()) }
+    Ok(_) => panic("member must be refused")
+  }
+
+  // 2. Borrowed profile & Grok subscription refused 409
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/p-bor/share", owner), "p-bor", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 409 { panic("expected 409 for borrowed") }
+    Ok(_) => panic("borrowed profile must be refused")
+  }
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/p-grok/share", owner), "p-grok", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Err(e) => if e.status != 409 { panic("expected 409 for grok sub") }
+    Ok(_) => panic("grok sub must be refused")
+  }
+
+  // 3. Share ON creates sh-<20hex> id, fires sync hook, never leaks key
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", base_codec::json_obj([("on", base_codec::json_bool(true))]), port, Some(cfg), None, hooks) {
+    Ok(resp) => {
+      let s = base_codec::json_stringify(resp)
+      if s.contains("sk-team-secret-0123") { panic("secret key leaked in share response") }
+    }
+    Err(e) => panic("share ON failed: " + e.message)
+  }
+  if sync_calls != 1 { panic("expected 1 sync call") }
+  let ps1 = jarr_field(cfg.raw(), "profiles")
+  let sid1 = match base_codec::json_get(ps1[0], "share") {
+    Some(sh) => station_common::json_str_field(sh, "id").unwrap_or("")
+    None => panic("missing share object after share ON")
+  }
+  if !sid1.starts_with("sh-") || sid1.length() != 23 { panic("bad share id: " + sid1) }
+
+  // 4. allowAuto clears allow to null (1:1 with Node station/src/api/routes/accounts.ts:229)
+  let st_lend = "1111111111111111111111111111111111111111111111111111111111111111"
+  let auto_req = base_codec::json_obj([
+    ("on", base_codec::json_bool(true)),
+    ("allowAuto", base_codec::json_bool(true)),
+    ("allow", base_codec::json_arr([base_codec::json_str(st_lend)])),
+  ])
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", auto_req, port, Some(cfg), None, hooks) {
+    Ok(_) => ()
+    Err(e) => panic("allowAuto failed: " + e.message)
+  }
+  let sh_auto = base_codec::json_get(jarr_field(cfg.raw(), "profiles")[0], "share").unwrap_or(base_codec::json_obj([]))
+  if !station_common::json_bool_field(sh_auto, "allowAuto").unwrap_or(false) {
+    panic("allowAuto must be true")
+  }
+  match base_codec::json_get(sh_auto, "allow") {
+    Some(base_codec::Json::Null) => ()
+    _ => panic("allowAuto must clear allow to null: " + base_codec::json_stringify(sh_auto))
+  }
+
+  // 5. Share OFF removes share, keeps host key intact
+  match handle_accounts_profiles_share(make_test_api_req_as("POST", "/profiles/team-key/share", owner), "team-key", base_codec::json_obj([("on", base_codec::json_bool(false))]), port, Some(cfg), None, hooks) {
+    Ok(_) => ()
+    Err(e) => panic("share OFF failed: " + e.message)
+  }
+  let ps2 = jarr_field(cfg.raw(), "profiles")
+  if base_codec::json_get(ps2[0], "share").is_some() { panic("share must be removed on OFF") }
+  let host_key = match base_codec::json_get(ps2[0], "access") {
+    Some(a) => station_common::json_str_field(a, "key").unwrap_or("")
+    None => ""
+  }
+  if host_key != "sk-team-secret-0123" { panic("host key must stay intact") }
+}
+
+test "F8: portable_profile_json scrubs all 15 Copilot tokens (case-insensitive) and aligns keyed kinds" {
+  // All 15 Copilot scrubbed vars (including enterprise/provider tokens) must be removed
+  let env_fields : Array[(String, base_codec::Json)] = [
+    ("SAFE_VAR", base_codec::json_str("keep-me")),
+    ("http_proxy", base_codec::json_str("http://127.0.0.1:8080")),
+    ("gh_enterprise_token", base_codec::json_str("secret-ent-1")),
+    ("GITHUB_ENTERPRISE_TOKEN", base_codec::json_str("secret-ent-2")),
+    ("GITHUB_COPILOT_API_TOKEN", base_codec::json_str("secret-api")),
+    ("COPILOT_PROVIDER_API_KEY", base_codec::json_str("secret-prov")),
+    ("STILLFAIL_COPILOT_TOKEN", base_codec::json_str("secret-sf")),
+    ("COPILOT_PROVIDERS_CONFIG", base_codec::json_str("secret-cfg")),
+  ]
+  let scrubbed = station_drivers::copilot_scrubbed()
+  for i in 0..<scrubbed.length() {
+    env_fields.push((scrubbed[i], base_codec::json_str("secret-" + i.to_string())))
+  }
+  let copilot_p = base_codec::json_obj([
+    ("id", base_codec::json_str("cp1")),
+    ("runtime", base_codec::json_str("copilot")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str("gho_secret"))])),
+    ("env", base_codec::json_obj(env_fields)),
+  ])
+  let port_str = base_codec::json_stringify(portable_profile_json(copilot_p))
+  if port_str.contains("secret-") || port_str.contains("gho_secret") || port_str.contains("http_proxy") {
+    panic("portable_profile_json leaked Copilot or proxy secret: " + port_str)
+  }
+  if !port_str.contains("SAFE_VAR") { panic("portable_profile_json dropped safe env var") }
+
+  // Keyed kinds strictly match Node: opencode-go, anthropic-api, api-provider keep key; others strip key
+  let oc_p = base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("opencode-go")), ("key", base_codec::json_str("sk-oc-keep"))])),
+  ])
+  if !base_codec::json_stringify(portable_profile_json(oc_p)).contains("sk-oc-keep") {
+    panic("opencode-go key must be preserved")
+  }
+  let non_keyed_p = base_codec::json_obj([
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("vertex")), ("key", base_codec::json_str("sk-strip-me"))])),
+  ])
+  if base_codec::json_stringify(portable_profile_json(non_keyed_p)).contains("sk-strip-me") {
+    panic("non-keyed vertex access.key must be stripped")
+  }
+}
+
+test "F8: dual-workspace among update preserves other workspace allow/deny decisions" {
+  let st_me = "0000000000000000000000000000000000000000000000000000000000000000"
+  let st_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let st_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let st_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  let st_d = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  // Initially: WS1 has [st_a, st_b] both allowed; WS2 has st_c allowed and st_d denied
+  let prof = base_codec::json_obj([
+    ("id", base_codec::json_str("p1")),
+    ("share", base_codec::json_obj([
+      ("id", base_codec::json_str("sh-0123456789abcdef0123")),
+      ("allow", base_codec::json_arr([
+        base_codec::json_str(st_me),
+        base_codec::json_str(st_a),
+        base_codec::json_str(st_b),
+        base_codec::json_str(st_c),
+      ])),
+    ])),
+  ])
+  let reached = Some([st_me, st_a, st_b, st_c, st_d])
+  // Admin in WS1 narrows among=[st_a, st_b] to allow=[st_a] (turning off st_b)
+  let res = match compute_allow_among(prof, Some([st_a]), [st_a, st_b], Some(st_me), reached, Map::new()) {
+    Ok(Some(xs)) => xs
+    _ => panic("expected explicit narrowed allow list")
+  }
+  let has = fn(target : String) -> Bool {
+    for i in 0..<res.length() { if res[i] == target { return true } }
+    false
+  }
+  if !has(st_me) || !has(st_a) || has(st_b) || !has(st_c) || has(st_d) {
+    panic("cross-workspace among update corrupted WS2 allow/deny list")
+  }
+  // Astra P0-2: when roster is unknown (`reached == None`, i.e. !peers_current), selecting all in `among`
+  // MUST NOT collapse to `Ok(None)` (global `allow: null`), preserving WS2's denial of st_d!
+  match compute_allow_among(prof, None, [st_a, st_b], Some(st_me), None, Map::new()) {
+    Ok(Some(xs)) => {
+      let mut has_d = false
+      for i in 0..<xs.length() { if xs[i] == st_d { has_d = true } }
+      if has_d { panic("unknown roster leaked denied st_d") }
+    }
+    Ok(None) => panic("unknown roster MUST NOT collapse local select-all into global allow:null")
+    Err(e) => panic("unexpected error on explicit-before among with unknown roster: " + e)
+  }
+}

@@ -241,10 +241,7 @@ fn upd_restore_json_i64(v : Option[base_codec::Json]) -> Option[Int64] {
 let UPD_RESTORE_COMMIT_KEY : String = "com" + "mit"
 
 pub fn upd_restore_parse_release_included(raw : base_codec::Json) -> Option[ReleaseIncluded] {
-  let build = match upd_restore_json_i64(base_codec::json_get(raw, "build")) {
-    Some(b) => b
-    None => return None
-  }
+  let build = upd_restore_json_i64(base_codec::json_get(raw, "build"))?
   let commit = match live_json_str_f(raw, UPD_RESTORE_COMMIT_KEY) {
     Some(c) => station_common::ascii_lower(c)
     None => return None
@@ -422,16 +419,7 @@ pub fn upd_restore_hex_to_bytes32(hex : String) -> Option[Bytes] {
 }
 
 fn upd_restore_is_hex64_lower(s : String) -> Bool {
-  if s.length() != 64 {
-    return false
-  }
-  for i in 0..<64 {
-    let c = s.code_unit_at(i)
-    if !((c >= 48 && c <= 57) || (c >= 97 && c <= 102)) {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, 64)
 }
 
 /// Remove a directory tree safely without following symlinks (uses `lstat_raw_err`).

@@ -261,10 +261,7 @@ pub fn orphan_marks(fs : FsPort, dir : String) -> Array[String] {
           base_codec::JsonParseResult::Ok(j) => {
             match base_codec::json_get(j, "state") {
               Some(st) => {
-                match base_codec::json_get(st, "path") {
-                  Some(base_codec::Json::Str(p)) => Some(p)
-                  _ => None
-                }
+                station_common::json_str_field(st, "path")
               }
               None => None
             }
@@ -365,18 +362,7 @@ pub struct DedicatedMbcCursor {
 }
 
 fn is_lower_hex_exact(s : String, expected_len : Int) -> Bool {
-  let raw = s.to_bytes()
-  if raw.length() != expected_len {
-    return false
-  }
-  for i in 0..<raw.length() {
-    let c = raw[i].to_int() & 0xFF
-    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
-    if !ok {
-      return false
-    }
-  }
-  true
+  station_common::is_lower_hex_len(s, expected_len)
 }
 
 fn uid_matches_port(ports : DedicatedCachePorts, path : String, expected_uid : Int) -> Bool {
@@ -396,10 +382,7 @@ fn verify_owned_real_dir(
   expected_uid : Int,
   expected_dev_opt : Option[Int64],
 ) -> Option[FsStat] {
-  let st = match (fs.lstat)(path) {
-    Some(s) => s
-    None => return None
-  }
+  let st = (fs.lstat)(path)?
   if !st.is_dir() || st.is_symlink() {
     return None
   }
@@ -432,10 +415,7 @@ pub fn begin_dedicated_mbc_cursor(
     None => return None
   }
   let uid = (ports.current_uid)()
-  let home_st = match verify_owned_real_dir(fs, ports, home, uid, None) {
-    Some(s) => s
-    None => return None
-  }
+  let home_st = verify_owned_real_dir(fs, ports, home, uid, None)?
   let ci_dir = nodepath::join(fs.sep, [home, "stillfail-ci"])
   let mbui_dir = nodepath::join(fs.sep, [ci_dir, "mbui"])
   let mbc_dir = nodepath::join(fs.sep, [mbui_dir, "mbc"])
@@ -448,10 +428,7 @@ pub fn begin_dedicated_mbc_cursor(
     _ => return None
   }
 
-  let real_data = match (fs.realpath)(data_dir) {
-    Some(r) => r
-    None => data_dir
-  }
+  let real_data = (fs.realpath)(data_dir).unwrap_or(data_dir)
   let same_vol_as_data = match (fs.lstat)(real_data) {
     Some(dst) => mbc_st.dev == dst.dev
     None => false

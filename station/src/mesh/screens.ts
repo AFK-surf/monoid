@@ -426,8 +426,11 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
   // take input (a Mac without the Accessibility grant): said once it is open, when the source has looked again (what it
   // said before may be from before the grant was given).
   const name = viewer.name || viewer.email;
+  // Canonical device identity across mesh paths (main, LAN, tailnet, pinned relays each have a distinct endpoint ID
+  // `viewer.device`, while `viewer.lockId` is the verified base/lock device ID shared across all of them).
+  const device = viewer.lockId || viewer.device;
   const drives = ask.control && !readOnly(viewer);
-  const driven = drives ? hub.drive(id, viewer.device, ask.taken === true, name) : { control: false, took: [], release: () => {} };
+  const driven = drives ? hub.drive(id, device, ask.taken === true, name) : { control: false, took: [], release: () => {} };
   try {
     // Asked once before the view opens: a front's connection reads its paths anew as it is asked, so what the view's loss
     // is counted from is the link's as the view begins, not as it was when last asked.
@@ -473,7 +476,7 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
     const pacer = new Pacer(now, initialRate, ask.fps, stall.stalled);
     const sizer = new Sizer(now, { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ask.quality);
     const sleep = (ms: number) => Effect.runPromise(clock.sleep(Duration.millis(ms)));
-    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device: viewer.device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
+    await new ViewSession({ hub, id, source, view, stream, frames: new FrameIn(stream, carry), name, device, ...(ask.self ? { self: ask.self } : {}), ...(ask.client ? { client: ask.client } : {}), ...(ask.app ? { app: ask.app } : {}), control, took, ...(driven.takenToken !== undefined ? { takenToken: driven.takenToken } : {}), peek: ask.peek, audio: ask.audio, access, lang, pacer, sizer, bounds: { maxWidth: ask.maxWidth, maxHeight: ask.maxHeight }, ...(ask.quality ? { quality: ask.quality } : {}), ...(ask.bitrate !== undefined ? { bitrate: ask.bitrate } : {}), ...(ask.fps ? { fps: ask.fps } : {}), now, sleep, ...(conn?.paths ? { conn } : {}), startRate: initialRate, binaryCursor: ask.binaryCursor === true, customCursor: ask.customCursor === true, privateClip: ask.privateClip === true })
       .run()
       .finally(stall.done);
   } finally {

@@ -55,7 +55,7 @@ import { CURSOR, type CursorUrls, cursorHandshake, mintCursorKey, pollCursor, wr
 import { copilotDeviceToken, startCopilotDevice, writeCopilotToken } from "./copilot.ts";
 import { cleanEnv } from "../agents/runtime.ts";
 import { devinData } from "../agents/devin.ts";
-import { type KiroMethod, kiroData, kiroHome } from "../agents/kiro.ts";
+import { type KiroMethod, kiroData, kiroHome, kiroMacAuthHome, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
@@ -153,7 +153,7 @@ export const LOGIN_BROWSER_FILE = ".stillfail-login-state.json";
 /// `enterprise`: an Antigravity CLI sign-in to a company's Google account (Google Workspace, Gemini Enterprise, Google
 /// Cloud) rather than a person's. `kiro`: how a Kiro sign-in signs in (absent: AWS Builder ID, what its command
 /// chose by itself before the way could be chosen).
-export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod };
+export type LoginProfile = { id: string; runtime: Runtime; home: string; email?: string | null; enterprise?: boolean; kiro?: KiroMethod; os?: string };
 
 /// A sign-in under way: its command (none for OpenCode's, which `stop` ends), and the file its stand-in browser writes
 /// the pages it opens to.
@@ -209,9 +209,11 @@ type AgySteps = {
   terminal: boolean;
 };
 
-/// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), and the setting aside of the one there
-/// (`aside`, once begun: its end puts it back or removes it after).
-type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void> };
+/// A Kiro sign-in: the way asked for, where its sign-in is kept (`data`), the setting aside of the one there
+/// (`aside`, once begun: its end puts it back or removes it after), and `createdMacHome` if this sign-in freshly
+/// created `<home>/kiro/mac-home` on macOS (removed on cancel/failure when no isolated DB exists so legacy profiles
+/// stay working).
+type KiroSteps = { method: KiroMethod; data: string; aside?: Promise<void>; createdMacHome?: string };
 
 export class LoginManager {
   private jobs = new Map<string, Running>();
@@ -394,8 +396,9 @@ export class LoginManager {
       dirs.push(env.GROK_HOME);
       [command, args] = [this.commands.grok ?? "grok", ["login", "--device-auth"]];
     } else if (profile.runtime === "kiro") {
-      // (macOS: kiro-cli 3.7.1 reads `$HOME/Library/Application Support/kiro-cli/` whatever these two say, so a
-      // profile's sign-in is not yet kept apart there)
+      // On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
+      // so `HOME` is pointed to `<profile.home>/kiro/mac-home` whose `Library/Application Support/kiro-cli` symlinks back
+      // to `<profile.home>/kiro/data/kiro-cli` (`prepareKiroMacAuthHome`).
       env.KIRO_HOME = kiroHome(profile.home);
       env.XDG_DATA_HOME = kiroData(profile.home);
       env.KIRO_DATA_DIR = join(env.XDG_DATA_HOME, "kiro-cli");
@@ -452,12 +455,32 @@ export class LoginManager {
     }
     if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
     // Kiro's sign-in there already is set aside: with it in place the command only says it is signed in. (Ended
-    // meanwhile, its end puts it back.)
+    // meanwhile, its end puts it back, and removes a freshly-created macOS `mac-home` if no DB was written.)
     if (running.kiro) {
-      const { data } = running.kiro;
-      running.kiro.aside = this.kiroFile(data, () => kiroSetAside(data));
-      await running.kiro.aside;
+      const kiro = running.kiro;
+      const { data } = kiro;
+      const wantKiroMac = (profile.os ?? platform.os) === "macos";
+      let macPrepError: unknown = null;
+      kiro.aside = this.kiroFile(data, async () => {
+        if (wantKiroMac) {
+          const macAuthPath = kiroMacAuthHome(profile.home);
+          if (!(await access(macAuthPath).then(() => true, () => false))) kiro.createdMacHome = macAuthPath;
+          try {
+            env.HOME = await prepareKiroMacAuthHome(profile.home);
+          } catch (e) {
+            macPrepError = e;
+            return;
+          }
+        }
+        await kiroSetAside(data);
+      });
+      await kiro.aside;
       if (this.jobs.get(id) !== running) return { ...job, state: "cancelled" };
+      if (macPrepError !== null) {
+        const error = tr(lang, "station.login.cannotRun", { error: macPrepError instanceof Error ? macPrepError.message : String(macPrepError) });
+        this.finish(id, "failed", error);
+        return { ...job, state: "failed", error };
+      }
     }
     const dropStage = () => (stage !== null ? rm(stage, { recursive: true, force: true }).catch(() => {}) : Promise.resolve());
     if (stage !== null) {
@@ -1142,10 +1165,14 @@ export class LoginManager {
     // its command is gone (one still closing its database would take the log put back beside it for its own, and
     // remove it).
     if (running.kiro?.aside !== undefined) {
-      const { data } = running.kiro;
+      const kiro = running.kiro;
+      const { data } = kiro;
       void this.kiroFile(data, async () => {
         await gone;
         await (state === "done" && (await kiroSignedIn(data)) ? kiroDropAside(data) : kiroPutBack(data));
+        if (kiro.createdMacHome !== undefined && !(await kiroSignedIn(data)) && !(await kiroHeld(data))) {
+          await rm(kiro.createdMacHome, { recursive: true, force: true }).catch(() => {});
+        }
       });
     }
     this.pages?.close(pageKey(profile));

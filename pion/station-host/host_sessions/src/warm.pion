@@ -1,0 +1,114 @@
+import "base_codec"
+import "host_runtime"
+import "net"
+import "proc"
+import "sql_db"
+import "station_drivers"
+
+struct ClaudeTurn {
+  input : RunnerInput
+  prompt : String
+}
+
+struct WarmRunner {
+  stamp : String
+  signature : String
+  box : host_runtime::Mailbox[ClaudeTurn]
+  stop : host_runtime::CancelToken
+  joined : Channel[Bool]
+  mut idle_at : Int64
+}
+
+fn warm_policy(w : World, data : String) -> (Int,Int64) {
+  let cfg = match disk_json(w,data+"/config.json") { Ok(c) => c; Err(_) => return (4,1800000L) }
+  let count = match prop(cfg,"maxWarmClaude") { Num(n,_) if n>=0.0 => n.to_int(); _ => 4 }
+  let grace = match prop(cfg,"warmMinutes") { Num(n,_) if n>=0.0 => (n*60000.0).to_int64(); _ => 1800000L }
+  (count,grace)
+}
+
+fn trim_warm(w : World, owner : TurnOwner) -> Int64 {
+  let now = clock_monotonic_us()/1000L
+  while true {
+    let mut count = 0
+    let mut oldest : Option[WarmRunner] = None
+    for key in owner.warm.keys() {
+      let r = owner.warm[key]
+      if r.idle_at < 0L || host_runtime::cancelled(r.stop) { continue }
+      count = count+1
+      match oldest { Some(prev) if prev.idle_at<=r.idle_at => (); _ => oldest=Some(r) }
+    }
+    if count<=owner.warm_count { return -1L }
+    let r = match oldest { Some(slot) => slot; None => return -1L }
+    let left = r.idle_at+owner.warm_grace-now
+    if left>0L { return left }
+    io_eprintln(w,"evicting idle session process")
+    host_runtime::cancel(r.stop)
+  }
+  -1L
+}
+
+fn warm_session(w : World, child : proc::Child, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, credential : ActiveCredential) -> Result[Unit,String] {
+  let link = runner_attach(w,child,stop)?
+  let reactor : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let wait = match reactor { Ok(r) => r; Err(err) => { link.close(w); return Err(err) } }
+  if !wait.add(w,box.fd,1,net::EV_READ) { wait.close(w); link.close(w); return Err("cannot register warm runner") }
+  let mut current = first
+  while !host_runtime::cancelled(stop) {
+    let t = current
+    let result = stream_turn(w,t.prompt,t.input,credential,fn(line : String) -> Result[Unit,String] {
+      link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n")
+    },fn() -> Result[AgentOutput,String] { link.read(w) })
+    t.input.inbox.stop()
+    match result { Err(_) => host_runtime::cancel(stop); Ok(_) => () }
+    let error = match result { Err(e) => Some(e); Ok(_) => None }
+    let posted = t.input.report(Request::Ended(t.input.key,t.input.turn,error))
+    if !posted || error.is_some() { break }
+    if wait.wait(w,-1).is_err() || host_runtime::cancelled(stop) { break }
+    match box.receive() { Some(req) => current=req; None => break }
+  }
+  wait.close(w)
+  link.close(w)
+  Ok(())
+}
+
+fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_codec::Json], binary : String, spec : station_drivers::DriverLaunchSpec, first : ClaudeTurn) -> Result[Unit,String] {
+  let key = first.input.key
+  let fields : Array[base_codec::Json] = []
+  for k in ["profile","runtime","model","effort","speed","fast","cwd","token"] { fields.push(sql_db::row_val(row,k)) }
+  let signature = base_codec::json_stringify(base_codec::json_arr(fields))
+  let previous = owner.warm.get(key)
+  match previous {
+    Some(old) => {
+      if old.signature == signature && !host_runtime::cancelled(old.stop) && old.box.send(first) { old.idle_at = -1L; return Ok(()) }
+      host_runtime::cancel(old.stop)
+    }
+    None => ()
+  }
+  let box : host_runtime::Mailbox[ClaudeTurn] = host_runtime::Mailbox::new(1)?
+  let slot = WarmRunner::{stamp:first.input.turn,signature:signature,box:box,stop:host_runtime::CancelToken::new(),joined:Channel::new(1),idle_at:-1L}
+  owner.warm.set(key,slot)
+  let argv = [binary,"--dir",station_drivers::runners_dir(owner.data,"/"),"--id",station_drivers::runner_id(station_drivers::RuntimeKind::Claude,key),"--cwd",spec.cwd,"--",spec.program]
+  for arg in spec.args { argv.push(arg) }
+  let env : Map[String,String] = Map::new()
+  for pair in spec.env { let (k,v)=pair; env.set(k,v) }
+  let options = proc::SpawnOptions::{..proc::spawn_options(),cwd:spec.cwd,env_set:env,clear_env:true}
+  let token = env.get("CLAUDE_CODE_OAUTH_TOKEN")
+  let stop = slot.stop
+  let stamp = slot.stamp
+  let joined = slot.joined
+  let before = match previous { Some(old) => Some(old.joined); None => None }
+  spawn(s,fn() -> Unit {
+    match before { Some(ch) => { let _ = ch.recv() }; None => () }
+    let result = host_runtime::with_child(w,move argv,move options,fn(child : proc::Child) -> Result[Unit,String] {
+      warm_session(w,child,stop,box,first,ActiveCredential::{token:token})
+    })
+    host_runtime::cancel(stop)
+    box.stop()
+    match result { Err(e) => { let _ = first.input.report(Request::Ended(key,first.input.turn,Some(e))) }; Ok(_) => () }
+    match box.receive() { Some(left) => { let _ = left.input.report(Request::Ended(key,left.input.turn,Some("runner closed"))) }; None => () }
+    box.release(w)
+    let _ = joined.send(true)
+    let _ = first.input.report(Request::WarmClosed(key,stamp))
+  })
+  Ok(())
+}

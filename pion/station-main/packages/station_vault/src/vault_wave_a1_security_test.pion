@@ -210,3 +210,159 @@ test "r2_p1_9_slowloris_mitm_read_req_cannot_extend_phase_timeout" {
   assert_eq(swept, 1)
   assert_eq(p.active_conns(), 0)
 }
+
+test "test_upstream_port redirects only .test hosts and never downgrades real hosts off TLS" {
+  let (mux, calls) = new_mock_mux()
+  let wall_base : Int64 = 1796000000000L
+  let mono_base : Int64 = 200000L
+  let ca = match make_ca(wall_base, DEFAULT_CA_NAME, make_seed(41), make_seed(42)) {
+    Ok(c) => c
+    Err(e) => panic("make_ca failed: " + e)
+  }
+  let p = match VaultProxy::new_with_seed(ca, make_seed(43)) {
+    Ok(vp) => vp
+    Err(e) => panic("new_with_seed failed: " + e)
+  }
+  p.test_upstream_port = 18080
+  let _ = p.start(mux)
+  let _ = p.on_shell_done(
+    mux,
+    builders_core::MuxToken::Tagged(PROXY_MUX_TAG_LISTEN, 0, 0L),
+    host_shim::ShellDone::{ id: 1L, json: "{\"id\":10,\"port\":45126}", bytes: None, error: "" },
+    mono_base,
+    wall_base / 1000L,
+  )
+  let (tok, _url) = match p.admit(
+    "g-up",
+    ["api.example.test", "api.github.com"],
+    DeliveryMode::Header("authorization"),
+    "s3cr3t",
+    (wall_base / 1000L) + 3600L,
+  ) {
+    Ok(v) => v
+    Err(e) => panic("admit failed: " + e)
+  }
+  let auth_b64 = base64::encode(("run:" + tok).to_bytes())
+  let drive = fn(cid : Int, tls_id : Int, host : String) -> String {
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_ACCEPT, 10, 0L),
+      host_shim::ShellDone::{ id: 2L, json: "{\"id\":" + cid.to_string() + "}", bytes: None, error: "" },
+      mono_base,
+      wall_base / 1000L,
+    )
+    let connect_req = "CONNECT " + host + ":443 HTTP/1.1\r\nHost: " + host + ":443\r\nProxy-Authorization: Basic " + auth_b64 + "\r\n\r\n"
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, cid, 0L),
+      host_shim::ShellDone::{ id: 3L, json: "{}", bytes: Some(connect_req.to_bytes()), error: "" },
+      mono_base + 10L,
+      wall_base / 1000L,
+    )
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_WRITE_CLIENT, cid, WRITE_CLIENT_THEN_TLS_UPGRADE),
+      host_shim::ShellDone::{ id: 4L, json: "{}", bytes: None, error: "" },
+      mono_base + 20L,
+      wall_base / 1000L,
+    )
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_TLS_UPGRADE, cid, 0L),
+      host_shim::ShellDone::{ id: 5L, json: "{\"id\":" + tls_id.to_string() + "}", bytes: None, error: "" },
+      mono_base + 30L,
+      wall_base / 1000L,
+    )
+    let before = calls.length()
+    let inner = "GET /v1 HTTP/1.1\r\nHost: " + host + "\r\n\r\n"
+    let _ = p.on_shell_done(
+      mux,
+      builders_core::MuxToken::Tagged(PROXY_MUX_TAG_READ_CLIENT, tls_id, 0L),
+      host_shim::ShellDone::{ id: 6L, json: "{}", bytes: Some(inner.to_bytes()), error: "" },
+      mono_base + 40L,
+      wall_base / 1000L,
+    )
+    let mut found = ""
+    for i in before..<calls.length() {
+      if calls[i].op == "tcp.dial" || calls[i].op == "tls.connect" {
+        found = calls[i].op
+      }
+    }
+    found
+  }
+  assert_eq(drive(401, 402, "api.example.test"), "tcp.dial")
+  assert_eq(drive(403, 404, "api.github.com"), "tls.connect")
+}
+
+test "parse_ssh_private_key enforces strict PKCS#8 Ed25519 DER structure" {
+  // Valid 48-byte PKCS#8 Ed25519 DER prefix + 32-byte seed.
+  let prefix = [0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]
+  let valid = Bytes::new(48)
+  for i in 0..<16 { valid[i] = prefix[i] as Byte }
+  for i in 0..<32 { valid[16 + i] = ((i + 7) & 0xFF) as Byte }
+  let valid_pem = pem_encode(valid, "PRIVATE KEY")
+  match parse_ssh_private_key(valid_pem) {
+    Ok(k) => {
+      assert_eq(k.seed.length(), 32)
+      k.scrub()
+      assert_eq(k.seed.length(), 0)
+    }
+    Err(e) => panic("valid PKCS#8 Ed25519 rejected: " + e)
+  }
+  // Trailing garbage byte after DER SEQUENCE -> MUST reject.
+  let trailing = Bytes::new(49)
+  for i in 0..<48 { trailing[i] = valid[i] }
+  trailing[48] = 0xAA as Byte
+  match parse_ssh_private_key(pem_encode(trailing, "PRIVATE KEY")) {
+    Ok(_) => panic("trailing bytes after PKCS#8 DER must be rejected")
+    Err(_) => ()
+  }
+  // Non-zero PKCS#8 version -> MUST reject.
+  let bad_ver = Bytes::new(48)
+  for i in 0..<48 { bad_ver[i] = valid[i] }
+  bad_ver[4] = 0x01 as Byte
+  match parse_ssh_private_key(pem_encode(bad_ver, "PRIVATE KEY")) {
+    Ok(_) => panic("non-zero PKCS#8 version must be rejected")
+    Err(_) => ()
+  }
+  // Trailing garbage field INSIDE outer PKCS#8 SEQUENCE -> MUST reject (`p3 != seq_len`).
+  let inner_trailing = Bytes::new(50)
+  for i in 0..<48 { inner_trailing[i] = valid[i] }
+  inner_trailing[1] = 0x30 as Byte // outer SEQUENCE length +2
+  inner_trailing[48] = 0x05 as Byte // NULL tag
+  inner_trailing[49] = 0x00 as Byte
+  match parse_ssh_private_key(pem_encode(inner_trailing, "PRIVATE KEY")) {
+    Ok(_) => panic("trailing field inside PKCS#8 Ed25519 SEQUENCE must be rejected")
+    Err(_) => ()
+  }
+  // 32-bit DER length overflow (`0x84 0xFF 0xFF 0xFF 0xFF`) -> MUST reject without allocating.
+  let ovf = Bytes::new(8)
+  ovf[0] = 0x30 as Byte
+  ovf[1] = 0x84 as Byte
+  ovf[2] = 0xFF as Byte
+  ovf[3] = 0xFF as Byte
+  ovf[4] = 0xFF as Byte
+  ovf[5] = 0xFF as Byte
+  match der_read_tlv_exact(ovf, 0, 0x30) {
+    Ok(_) => panic("32-bit DER length overflow must be rejected")
+    Err(_) => ()
+  }
+  // Non-canonical long-form DER length (`0x81 0x20` for <128, `0x82 0x00 0x80` leading zero) -> MUST reject.
+  let non_canon_small = Bytes::new(35)
+  non_canon_small[0] = 0x04 as Byte
+  non_canon_small[1] = 0x81 as Byte
+  non_canon_small[2] = 0x20 as Byte
+  match der_read_tlv_exact(non_canon_small, 0, 0x04) {
+    Ok(_) => panic("non-canonical long-form DER length (<128) must be rejected")
+    Err(_) => ()
+  }
+  let non_canon_zero = Bytes::new(132)
+  non_canon_zero[0] = 0x04 as Byte
+  non_canon_zero[1] = 0x82 as Byte
+  non_canon_zero[2] = 0x00 as Byte
+  non_canon_zero[3] = 0x80 as Byte
+  match der_read_tlv_exact(non_canon_zero, 0, 0x04) {
+    Ok(_) => panic("non-canonical leading-zero DER length must be rejected")
+    Err(_) => ()
+  }
+}

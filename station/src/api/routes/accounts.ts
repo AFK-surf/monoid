@@ -60,7 +60,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
     if (policies === undefined) throw new Refusal(503, "station starting");
     let changed: string | null;
     try {
-      changed = savePolicy(policies.store, input(r), { kind: "person", email: r.viewer.email, name: r.viewer.name || null }, r.viewer.workspace);
+      changed = savePolicy(policies.store, input(r), { kind: "person", email: r.viewer.email, name: r.viewer.name || null }, r.viewer.workspace, r.lang);
     } catch (e) {
       if (e instanceof Refusal) throw e;
       throw new Refusal(400, (e as Error).message);

@@ -7,8 +7,9 @@
 // bots are in) takes what it lacks by ts, numbered on. What was put in is said (`Made`), so that a hand-over that fails
 // takes it out again, and counted, so that the station it leaves can compare it with what it sent.
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { join, sep } from "node:path";
+import { join } from "node:path";
 import { FORMER_OWN_NAMES, STILLFAIL_CONNECT, STILLFAIL_SURFACE } from "./rows.ts";
+import { USAGE_FILES_PAGE_FALLBACK, USAGE_FILES_PAGE_INDEXED, usageFilesSessionReady } from "./usage-files-session.ts";
 
 type Json = any;
 type Row = Record<string, unknown>;
@@ -94,10 +95,15 @@ export function chatPage(db: DatabaseSync, table: ChatTable, of: number | string
       const cols = USAGE_COLUMNS.filter((c) => have.has(c)).join(", ");
       return all(`SELECT ${cols} FROM usage INDEXED BY usage_session WHERE session = ? AND (at > ? OR (at = ? AND id > ?)) ORDER BY at, id LIMIT ?`, of as string, at, at, id, limit);
     }
-    case "usage_files":
-      // (a session's transcripts, by their paths: no index of a session's, the table walked in its paths' order once
-      // over a chat's pages)
-      return all("SELECT * FROM usage_files WHERE session = ? AND path > ? ORDER BY path LIMIT ?", of as string, (after as string | null) ?? "", limit);
+    case "usage_files": {
+      const afterPath = (after as string | null) ?? "";
+      return all(
+        usageFilesSessionReady(db) ? USAGE_FILES_PAGE_INDEXED : USAGE_FILES_PAGE_FALLBACK,
+        of as string,
+        afterPath,
+        limit,
+      );
+    }
     case "session_usage":
       return all("SELECT * FROM session_usage WHERE session = ?", of as string);
   }
@@ -202,9 +208,13 @@ export const newCtx = (c: Omit<ImportCtx, "threads" | "made" | "counts">): Impor
 
 const moved = (path: unknown, from: string, to: string): unknown => {
   if (typeof path !== "string" || from === "" || from === to) return path;
-  const f = from.endsWith(sep) ? from.slice(0, -1) : from;
+  const f = from.endsWith("/") || from.endsWith("\\") ? from.slice(0, -1) : from;
   if (path === f) return to;
-  return path.startsWith(f + sep) || path.startsWith(`${f}/`) ? join(to, path.slice(f.length + 1)) : path;
+  const back = path.startsWith(`${f}\\`);
+  if (!back && !path.startsWith(`${f}/`)) return path;
+  const raw = path.slice(f.length + 1);
+  const rest = back || from.includes("\\") ? raw.replaceAll("\\", "/") : raw;
+  return join(to, rest);
 };
 
 /// A connect as it is here: one the move maps, the station's own chats' as named now.

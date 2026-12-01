@@ -110,6 +110,31 @@ test "handover path, connect, surface, and ts bump helpers" {
 
   expect(moved_path("/old/data/sessions/s1", "/old/data", "/new/data") == "/new/data/sessions/s1", "moved_path prefix")
   expect(moved_path("/other/path", "/old/data", "/new/data") == "/other/path", "moved_path untouched")
+  expect(
+    moved_path("C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace", "C:\\Users\\alice\\.stillfail", "/Users/alice/.stillfail") ==
+    "/Users/alice/.stillfail/sessions/chat/c1/workspace",
+    "moved_path win -> posix",
+  )
+  expect(
+    moved_path("C:\\Users\\alice\\.stillfail\\sessions\\a", "C:\\Users\\alice\\.stillfail\\", "/Users/alice/.stillfail") ==
+    "/Users/alice/.stillfail/sessions/a",
+    "moved_path win trailing backslash -> posix",
+  )
+  expect(
+    moved_path("C:\\Users\\alice\\.stillfail2\\sessions\\a", "C:\\Users\\alice\\.stillfail", "/Users/alice/.stillfail") ==
+    "C:\\Users\\alice\\.stillfail2\\sessions\\a",
+    "moved_path win boundary",
+  )
+  expect(
+    moved_path("/Users/alice/.stillfail/sessions/chat/c1/workspace", "/Users/alice/.stillfail", "C:\\Users\\alice\\.stillfail") ==
+    "C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace",
+    "moved_path posix -> win",
+  )
+  expect(
+    moved_path("/Users/alice/.stillfail/sessions/a", "/Users/alice/.stillfail/", "C:\\Users\\alice\\.stillfail\\") ==
+    "C:\\Users\\alice\\.stillfail\\sessions\\a",
+    "moved_path posix trailing slash -> win trailing backslash",
+  )
 }
 
 test "matches_chat_filter checks archived, project, model, and created_by" {

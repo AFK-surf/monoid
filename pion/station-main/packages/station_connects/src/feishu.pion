@@ -169,10 +169,7 @@ fn PbReader::read_varint(self : PbReader) -> Result[UInt64, String] {
 /// against remaining bytes BEFORE converting to `Int` so huge lengths like
 /// `0x100000001` (`42 81 80 80 80 10 41`) never truncate to 1.
 fn PbReader::read_chunk(self : PbReader) -> Result[Bytes, String] {
-  let len_u = match self.read_varint() {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let len_u = self.read_varint()?
   let remaining_u = (self.data.length() - self.at).to_int64().to_uint64()
   if len_u > remaining_u {
     return Err("frame: cut short")
@@ -227,10 +224,7 @@ pub fn decode_feishu_frame(data : Bytes) -> Result[FeishuFrame, String] {
   let mut log_id_new : Option[String] = None
 
   while r.more() {
-    let tag_u = match r.read_varint() {
-      Ok(v) => v
-      Err(e) => return Err(e)
-    }
+    let tag_u = r.read_varint()?
     let tag = tag_u.to_int64().to_int()
     let field = tag >> 3
     let wire = tag & 7
@@ -255,18 +249,12 @@ pub fn decode_feishu_frame(data : Bytes) -> Result[FeishuFrame, String] {
         Err(e) => return Err(e)
       }
     } else if field == 5 && wire == 2 {
-      let hb = match r.read_chunk() {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let hb = r.read_chunk()?
       let hr = PbReader::new(hb)
       let mut k = ""
       let mut v = ""
       while hr.more() {
-        let ht_u = match hr.read_varint() {
-          Ok(tv) => tv
-          Err(e) => return Err(e)
-        }
+        let ht_u = hr.read_varint()?
         let ht = ht_u.to_int64().to_int()
         let hf = ht >> 3
         let hw = ht & 7
@@ -419,10 +407,7 @@ pub fn FeishuFrameParts::add(
   if sum <= 1 {
     return Some(payload)
   }
-  let id = match feishu_frame_header(f, "message_id") {
-    Some(s) => s
-    None => ""
-  }
+  let id = feishu_frame_header(f, "message_id").unwrap_or("")
   let seq = match feishu_frame_header(f, "seq") {
     Some(s) => {
       match base_codec::parse_int64_str(s) {
@@ -594,10 +579,7 @@ pub fn FeishuTokenCache::get_or_refresh(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return Err("feishu tenant_access_token: " + e)
   }
-  let code = match station_common::json_int64_field(parsed, "code") {
-    Some(c) => c
-    None => -1.to_int64()
-  }
+  let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
   if code != 0.to_int64() {
     return Err("feishu tenant_access_token: " + code.to_string() + " " + json_str_or(parsed, "msg"))
   }
@@ -605,10 +587,7 @@ pub fn FeishuTokenCache::get_or_refresh(
   if tok == "" {
     return Err("feishu gave no tenant_access_token")
   }
-  let expire = match station_common::json_int64_field(parsed, "expire") {
-    Some(e) => e
-    None => 7200.to_int64()
-  }
+  let expire = station_common::json_int64_field(parsed, "expire").unwrap_or(7200.to_int64())
   let ttl_sec = if expire - FEISHU_TOKEN_REFRESH_MARGIN_SEC > 60.to_int64() {
     expire - FEISHU_TOKEN_REFRESH_MARGIN_SEC
   } else {
@@ -853,22 +832,13 @@ pub fn feishu_parse_message(
   event : base_codec::Json,
   bot_open_id : String,
 ) -> Option[FeishuInbound] {
-  let sender = match base_codec::json_get(event, "sender") {
-    Some(s) => s
-    None => return None
-  }
+  let sender = base_codec::json_get(event, "sender")?
   if json_str_or(sender, "sender_type") != "user" {
     return None
   }
-  let sender_id = match base_codec::json_get(sender, "sender_id") {
-    Some(s) => s
-    None => return None
-  }
+  let sender_id = base_codec::json_get(sender, "sender_id")?
   let user = json_str_or(sender_id, "open_id")
-  let m = match base_codec::json_get(event, "message") {
-    Some(x) => x
-    None => return None
-  }
+  let m = base_codec::json_get(event, "message")?
   let msg_id = json_str_or(m, "message_id")
   let chat_id = json_str_or(m, "chat_id")
   if user == "" || msg_id == "" || chat_id == "" {
@@ -1080,10 +1050,7 @@ pub fn feishu_parse_message(
   let topic_raw = json_str_or(m, "thread_id")
   let root_raw = json_str_or(m, "root_id")
   let parent_raw = json_str_or(m, "parent_id")
-  let create_ms = match base_codec::parse_int64_str(json_str_or(m, "create_time")) {
-    Some(v) => v
-    None => 0.to_int64()
-  }
+  let create_ms = base_codec::parse_int64_str(json_str_or(m, "create_time")).unwrap_or(0.to_int64())
 
   Some(
     FeishuInbound::{
@@ -1119,24 +1086,15 @@ pub fn feishu_parse_card_answer(
   event : base_codec::Json,
   event_id : String,
 ) -> Option[FeishuCardAnswer] {
-  let op = match base_codec::json_get(event, "operator") {
-    Some(o) => o
-    None => return None
-  }
-  let ctx = match base_codec::json_get(event, "context") {
-    Some(c) => c
-    None => return None
-  }
+  let op = base_codec::json_get(event, "operator")?
+  let ctx = base_codec::json_get(event, "context")?
   let user = json_str_or(op, "open_id")
   let chat_id = json_str_or(ctx, "open_chat_id")
   let message_id = json_str_or(ctx, "open_message_id")
   if user == "" || chat_id == "" {
     return None
   }
-  let action = match base_codec::json_get(event, "action") {
-    Some(a) => a
-    None => return None
-  }
+  let action = base_codec::json_get(event, "action")?
   let action_val = match base_codec::json_get(action, "value") {
     Some(v) => v
     None => base_codec::json_null()
@@ -1393,10 +1351,7 @@ pub fn FeishuConnector::connect(
 
 /// Resolves `thread_ts` 1:1 with `station/src/feishu/surface.ts:315-342`.
 fn resolve_feishu_thread(self : FeishuConnector, m : FeishuInbound) -> String {
-  let is_topics = match self.chat_topics.get(m.chat_id) {
-    Some(v) => v
-    None => false
-  }
+  let is_topics = self.chat_topics.get(m.chat_id).unwrap_or(false)
   let has_topic = match m.topic {
     Some(_) => true
     None => false
@@ -1495,10 +1450,7 @@ pub fn FeishuConnector::handle_frame(
         Ok(f) => f
         Err(e) => return FeishuStep::DecodeError(e)
       }
-      let kind = match feishu_frame_header(pb, "type") {
-        Some(t) => t
-        None => ""
-      }
+      let kind = feishu_frame_header(pb, "type").unwrap_or("")
       if pb.method == FEISHU_CONTROL {
         return FeishuStep::ControlFrame(kind)
       }
@@ -1580,10 +1532,7 @@ fn feishu_ratelimit_sec(headers : Array[(String, String)]) -> Int64 {
   let raw = match header_get(headers, "x-ogw-ratelimit-reset") {
     Some(v) => v
     None => {
-      match header_get(headers, "retry-after") {
-        Some(v) => v
-        None => "1"
-      }
+      header_get(headers, "retry-after").unwrap_or("1")
     }
   }
   match base_codec::parse_int64_str(station_common::trim_ascii(raw)) {
@@ -1653,10 +1602,7 @@ pub fn FeishuConnector::post_markdown_step(
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(e) => return FeishuPostOutcome::Failed("feishu send: " + e)
       }
-      let code = match station_common::json_int64_field(parsed, "code") {
-        Some(c) => c
-        None => -1.to_int64()
-      }
+      let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
       if code == 0.to_int64() {
         self.throttle.on_success()
         let data = match base_codec::json_get(parsed, "data") {
@@ -1852,10 +1798,7 @@ pub fn FeishuConnector::post_card(
     return Err("feishu rate_limited; retry in " + self.throttle.wait_ms(now).to_string() + "ms")
   }
   for attempt in 0..<2 {
-    let tok = match self.tokens.get_or_refresh(transport) {
-      Ok(t) => t
-      Err(e) => return Err(e)
-    }
+    let tok = self.tokens.get_or_refresh(transport)?
     let resp = (transport.fetch)(
       feishu_send_message_request(self.tokens.base_url, tok, chat_id, reply_root, "interactive", card_json),
     )
@@ -1874,10 +1817,7 @@ pub fn FeishuConnector::post_card(
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Err("feishu send card: " + e)
     }
-    let code = match station_common::json_int64_field(parsed, "code") {
-      Some(c) => c
-      None => -1.to_int64()
-    }
+    let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
     if code == 0.to_int64() {
       self.throttle.on_success()
       let data = match base_codec::json_get(parsed, "data") {
@@ -2013,10 +1953,7 @@ fn FeishuConnector::upload_files(
     let body = feishu_build_multipart(boundary, fields, file_field, f.name, f.mime, f.bytes)
     let mut uploaded_key = ""
     for attempt in 0..<2 {
-      let tok = match self.tokens.get_or_refresh(transport) {
-        Ok(t) => t
-        Err(e) => return Err(e)
-      }
+      let tok = self.tokens.get_or_refresh(transport)?
       let resp = (transport.fetch)(
         HttpRequest::new(
           "POST",
@@ -2040,10 +1977,7 @@ fn FeishuConnector::upload_files(
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(e) => return Err("feishu upload " + f.name + ": " + e)
       }
-      let code = match station_common::json_int64_field(parsed, "code") {
-        Some(c) => c
-        None => -1.to_int64()
-      }
+      let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
       if code == 0.to_int64() {
         let data = match base_codec::json_get(parsed, "data") {
           Some(d) => d
@@ -2082,10 +2016,7 @@ fn FeishuConnector::send_typed_message(
   content_json : String,
 ) -> Result[String, String] {
   for attempt in 0..<2 {
-    let tok = match self.tokens.get_or_refresh(transport) {
-      Ok(t) => t
-      Err(e) => return Err(e)
-    }
+    let tok = self.tokens.get_or_refresh(transport)?
     let resp = (transport.fetch)(
       feishu_send_message_request(self.tokens.base_url, tok, chat_id, reply_root, msg_type, content_json),
     )
@@ -2100,10 +2031,7 @@ fn FeishuConnector::send_typed_message(
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(e) => return Err("feishu send " + msg_type + ": " + e)
     }
-    let code = match station_common::json_int64_field(parsed, "code") {
-      Some(c) => c
-      None => -1.to_int64()
-    }
+    let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
     if code == 0.to_int64() {
       self.throttle.on_success()
       let data = match base_codec::json_get(parsed, "data") {
@@ -2136,10 +2064,7 @@ pub fn FeishuConnector::post_thread_text(
 ) -> Result[String, String] {
   let root = self.resolve_reply_root(thread.thread_ts, thread.reply_to)
   let uploaded = if files.length() > 0 {
-    match self.upload_files(transport, files) {
-      Ok(u) => u
-      Err(e) => return Err(e)
-    }
+    self.upload_files(transport, files)?
   } else {
     []
   }
@@ -2197,10 +2122,7 @@ pub fn FeishuConnector::download_file(
   + "?type="
   + url_encode_component(res.kind)
   for attempt in 0..<2 {
-    let tok = match self.tokens.get_or_refresh(transport) {
-      Ok(t) => t
-      Err(e) => return Err(e)
-    }
+    let tok = self.tokens.get_or_refresh(transport)?
     let resp = (transport.fetch)(
       HttpRequest::new(
         "GET",
@@ -2314,10 +2236,7 @@ pub fn FeishuConnector::call_api_parsed(
     Some(base_codec::json_stringify(base_codec::json_obj(body_fields)).to_bytes())
   }
   for attempt in 0..<2 {
-    let tok = match self.tokens.get_or_refresh(transport) {
-      Ok(t) => t
-      Err(e) => return Err(e)
-    }
+    let tok = self.tokens.get_or_refresh(transport)?
     let headers : Array[(String, String)] = [("authorization", "Bearer " + tok)]
     if req_body.is_some() {
       headers.push(("content-type", "application/json; charset=utf-8"))
@@ -2400,17 +2319,11 @@ pub fn FeishuConnector::was_said(self : FeishuConnector, ts : String) -> Unit {
 }
 
 pub fn FeishuConnector::is_called(self : FeishuConnector, ts : String) -> Bool {
-  match self.called.get(ts) {
-    Some(v) => v
-    None => false
-  }
+  self.called.get(ts).unwrap_or(false)
 }
 
 pub fn FeishuConnector::is_heard(self : FeishuConnector, ts : String) -> Bool {
-  match self.said.get(ts) {
-    Some(v) => v
-    None => false
-  }
+  self.said.get(ts).unwrap_or(false)
 }
 
 /// 1:1 with `station/src/feishu/status.ts` (`FeishuStatus.show` open gate):
@@ -2506,10 +2419,7 @@ pub fn FeishuThreadsState::seen_of(
   connect : String,
   chat : String,
 ) -> Int64 {
-  match self.seen.get(feishu_chat_key(connect, chat)) {
-    Some(v) => v
-    None => 0.to_int64()
-  }
+  self.seen.get(feishu_chat_key(connect, chat)).unwrap_or(0.to_int64())
 }
 
 pub fn FeishuThreadsState::set_seen(
@@ -2620,10 +2530,7 @@ pub fn FeishuThreadsState::taking(
   let at = match self.receiving.get(k) {
     Some(r) => r
     None => {
-      let init_latest = match self.seen.get(k) {
-        Some(v) => v
-        None => before
-      }
+      let init_latest = self.seen.get(k).unwrap_or(before)
       let r = FeishuReceivingChat::{ latest: init_latest, pending: [] }
       self.receiving.set(k, r)
       r
@@ -2704,10 +2611,7 @@ pub fn FeishuThreadsState::catching_up(
   let at = match self.receiving.get(k) {
     Some(r) => r
     None => {
-      let init_latest = match self.seen.get(k) {
-        Some(v) => v
-        None => since_ms
-      }
+      let init_latest = self.seen.get(k).unwrap_or(since_ms)
       let r = FeishuReceivingChat::{ latest: init_latest, pending: [] }
       self.receiving.set(k, r)
       r
@@ -2899,10 +2803,7 @@ pub fn FeishuConnector::catch_up_async(
           break
         }
       }
-      let code = match station_common::json_int64_field(parsed, "code") {
-        Some(c) => c
-        None => -1.to_int64()
-      }
+      let code = station_common::json_int64_field(parsed, "code").unwrap_or(-1.to_int64())
       if code != 0.to_int64() {
         self.catch_ups.remove(chat)
         err_out = Some("feishu catch_up: " + code.to_string() + " " + json_str_or(parsed, "msg"))

@@ -2,6 +2,7 @@
 // `connect.event` / `connect.call` wire encoding and validation, inbound event handling, and loading
 // connects from `config.json`.
 
+import "station_common"
 import "base_codec"
 import "host_shim"
 import "nodepath"
@@ -40,17 +41,11 @@ fn load_remote_connects_file(
       base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
         for i in 0..<entries.length() {
           let (rid, entry_val) = entries[i]
-          let st_id = match base_codec::json_get(entry_val, "station") {
-            Some(base_codec::Json::Str(s)) => s
-            _ => ""
-          }
+          let st_id = station_common::json_str_field(entry_val, "station").unwrap_or("")
           let desc_opt = base_codec::json_get(entry_val, "described")
           match desc_opt {
             Some(desc) => {
-              let kind = match base_codec::json_get(desc, "kind") {
-                Some(base_codec::Json::Str(k)) => k
-                _ => ""
-              }
+              let kind = station_common::json_str_field(desc, "kind").unwrap_or("")
               if st_id.length() > 0 && kind.length() > 0 {
                 out_map.set(rid, RemoteConnectRecord::{ station: st_id, described: desc })
                 connect_meta.set(rid, connect_meta_from_described(rid, desc, home_ws))
@@ -135,10 +130,7 @@ fn connect_meta_from_described(
   let require_mention = if !single {
     true
   } else {
-    match base_codec::json_get(described, "requireMention") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
+    station_common::json_bool_field(described, "requireMention").unwrap_or(true)
   }
   let bind_opt = base_codec::json_get(described, "bind")
   let runtime = match bind_opt {
@@ -252,10 +244,7 @@ pub fn validate_connect_event(
   } else {
     cid_raw + "@" + origin_raw
   }
-  let is_kept = match base_codec::json_get(req, "kept") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  let is_kept = station_common::json_bool_field(req, "kept").unwrap_or(false)
   if is_kept {
     if !has_local_connect(local_id) {
       return ConnectEventValidation::Reject("no such connect")
@@ -272,14 +261,8 @@ pub fn validate_connect_event(
     Some(d) => d
     None => return ConnectEventValidation::Reject("no such connect")
   }
-  let d_kind = match base_codec::json_get(desc, "kind") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let d_ws = match base_codec::json_get(desc, "workspace") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let d_kind = station_common::json_str_field(desc, "kind").unwrap_or("")
+  let d_ws = station_common::json_str_field(desc, "workspace").unwrap_or("")
   if d_kind.length() == 0 || d_ws != ws {
     return ConnectEventValidation::Reject("no such connect")
   }
@@ -328,10 +311,7 @@ fn handle_slack_interactive_payload(
   on_moved_to : Option[(String, String, base_codec::Json, base_codec::Json, (Bool) -> Unit) -> Unit] = None,
 ) -> Unit {
   let get_s = fn(obj : base_codec::Json, k : String) -> String {
-    match base_codec::json_get(obj, k) {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    station_common::json_str_field(obj, k).unwrap_or("")
   }
   let ch = match base_codec::json_get(payload, "channel") {
     Some(c) => get_s(c, "id")
@@ -418,10 +398,7 @@ fn handle_slack_interactive_payload(
 
 pub fn parse_wire_chat_event(ev : base_codec::Json) -> Option[station_connects::ChatEvent] {
   let get_s = fn(obj : base_codec::Json, k : String) -> String {
-    match base_codec::json_get(obj, k) {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    station_common::json_str_field(obj, k).unwrap_or("")
   }
   let etype = get_s(ev, "type")
   if etype == "changed" {
@@ -435,19 +412,13 @@ pub fn parse_wire_chat_event(ev : base_codec::Json) -> Option[station_connects::
     return Some(station_connects::ChatEvent::Changed(ch, tts, ts, text))
   }
   if etype == "message" || etype == "ownNotice" {
-    let m = match base_codec::json_get(ev, "message") {
-      Some(v) => v
-      None => return None
-    }
+    let m = base_codec::json_get(ev, "message")?
     let ch = get_s(m, "channel")
     let tts = get_s(m, "threadTs")
     let ts = get_s(m, "ts")
     let user = get_s(m, "user")
     let text = get_s(m, "text")
-    let addressed = match base_codec::json_get(m, "addressed") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => false
-    }
+    let addressed = station_common::json_bool_field(m, "addressed").unwrap_or(false)
     let quoted = {
       let q = get_s(m, "quoted")
       if q.length() > 0 { Some(q) } else { None }
@@ -594,10 +565,7 @@ pub fn encode_wire_chat_event(ev : station_connects::ChatEvent) -> base_codec::J
 /// retry an idempotent `connect.event` (`type != "loginCode"`) once when the peer closed its
 /// connection because its process stopped or handed over (`station stopping` / `PeerStopped`).
 pub fn should_retry_connect_event_on_peer_stopped(event_json : base_codec::Json, err : String) -> Bool {
-  let ev_type = match base_codec::json_get(event_json, "type") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let ev_type = station_common::json_str_field(event_json, "type").unwrap_or("")
   if ev_type == "loginCode" {
     return false
   }
@@ -808,10 +776,7 @@ fn handle_connect_inbound_event(
   // download or message persistence so workspace A NEVER touches a thread owned by workspace B!
   match existing_tid {
     Some(id) => {
-      let vis = match station_whole::thread_visible_in_ws(st_db, id, meta.ws, core.config.home_workspace) {
-        Ok(b) => b
-        Err(_) => false
-      }
+      let vis = station_whole::thread_visible_in_ws(st_db, id, meta.ws, core.config.home_workspace).unwrap_or(false)
       if !vis {
         return finish(false)
       }
@@ -980,10 +945,7 @@ fn handle_connect_inbound_event_local(
           }
         }
         // Verify returned thread row genuinely belongs to `meta.ws` (protects against concurrent race).
-        let tid_vis = match station_whole::thread_visible_in_ws(st_db, tid, meta.ws, core.config.home_workspace) {
-          Ok(b) => b
-          Err(_) => false
-        }
+        let tid_vis = station_whole::thread_visible_in_ws(st_db, tid, meta.ws, core.config.home_workspace).unwrap_or(false)
         if !tid_vis {
           return false
         }
@@ -1091,7 +1053,7 @@ fn handle_connect_inbound_event_local(
                     let stem = clean_part(fid)
                     let safe_nm = clean_part(f.name)
                     let upload_nm = (if stem.length() > 0 { stem } else { "file" }) + "-" + (if safe_nm.length() > 0 { safe_nm } else { "attachment" })
-                    match t.run(
+                    let _ = t.run(
                       "INSERT OR IGNORE INTO deferred_files (thread, n, file_id, name, size, url, ord, thumb_url, width, height, upload_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                       [
                         sql_db::int64_to_json(tid),
@@ -1106,10 +1068,7 @@ fn handle_connect_inbound_event_local(
                         h_json,
                         base_codec::json_str(upload_nm),
                       ],
-                    ) {
-                      Ok(_) => ()
-                      Err(e) => return Err(e)
-                    }
+                    )?
                     ord = ord + 1L
                   }
                   Ok(())
@@ -1177,10 +1136,7 @@ fn handle_connect_inbound_event_local(
               Some(base_codec::Json::Str(s)) => s
               _ => orig_text
             },
-            match r.get("attachments") {
-              Some(v) => v
-              None => orig_att
-            },
+            r.get("attachments").unwrap_or(orig_att),
           )
           _ => (orig_text, orig_att)
         }
@@ -1279,20 +1235,14 @@ fn router_read_file_local(
   if offset < 0L {
     return Err("offset must be a non-negative integer")
   }
-  let st_db = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st_db = core.store.require_open()?
   match st_db.get_thread(thread_id) {
     Ok(Some(_)) => ()
     Ok(None) => return Err("no such chat of the workspace")
     Err(e) => return Err(e.message)
   }
   let home_ws = core.config.home_workspace
-  let visible = match station_whole::thread_visible_in_ws(st_db, thread_id, ws, home_ws) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let visible = station_whole::thread_visible_in_ws(st_db, thread_id, ws, home_ws)?
   if !visible {
     return Err("no such chat of the workspace")
   }
@@ -1313,14 +1263,8 @@ fn router_read_file_local(
   let mut found_path = ""
   for i in 0..<parsed.length() {
     let item = parsed[i]
-    let nm = match base_codec::json_get(item, "name") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
-    let pt = match base_codec::json_get(item, "path") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let nm = station_common::json_str_field(item, "name").unwrap_or("")
+    let pt = station_common::json_str_field(item, "path").unwrap_or("")
     if nm == file_name && pt.length() > 0 {
       found_path = pt
       break
@@ -1411,10 +1355,7 @@ pub fn enabled_external_connects_in_config(cfg_raw : base_codec::Json) -> Array[
       base_codec::Json::Obj(_) => ()
       _ => continue
     }
-    let enabled = match base_codec::json_get(it, "enabled") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
+    let enabled = station_common::json_bool_field(it, "enabled").unwrap_or(true)
     if !enabled {
       continue
     }
@@ -1434,30 +1375,6 @@ pub fn enabled_external_connects_in_config(cfg_raw : base_codec::Json) -> Array[
     out.push(kind + ":" + cid)
   }
   out
-}
-
-/// Pure classifier for `<data>/remote-connects.json`: returns `Some(reason)` whenever the file
-/// has any remote connect entries (`keys.length() > 0`) or is unreadable/corrupt (fail-safe).
-pub fn remote_connects_file_needs_node(
-  raw_opt : Option[String],
-  read_failed : Bool,
-) -> Option[String] {
-  if read_failed {
-    return Some("remote-connects.json(unreadable)")
-  }
-  match raw_opt {
-    None => None
-    Some(raw) => match base_codec::json_parse(raw) {
-      base_codec::JsonParseResult::Ok(base_codec::Json::Obj(entries)) => {
-        if entries.length() > 0 {
-          Some("remote-connects:" + entries.length().to_string())
-        } else {
-          None
-        }
-      }
-      _ => Some("remote-connects.json(corrupt)")
-    }
-  }
 }
 
 pub enum ConnectInboundDecision {
@@ -1522,10 +1439,7 @@ fn load_connects_from_config(
     _ => return
   }
   let get_str = fn(obj : base_codec::Json, k : String) -> String {
-    match base_codec::json_get(obj, k) {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    station_common::json_str_field(obj, k).unwrap_or("")
   }
   let get_nested_str = fn(parent : base_codec::Json, sub_opt : Option[base_codec::Json], k : String) -> String {
     match sub_opt {
@@ -1543,10 +1457,7 @@ fn load_connects_from_config(
   }
   for i in 0..<items.length() {
     let it = items[i]
-    let enabled = match base_codec::json_get(it, "enabled") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
+    let enabled = station_common::json_bool_field(it, "enabled").unwrap_or(true)
     if !enabled {
       continue
     }
@@ -1567,10 +1478,7 @@ fn load_connects_from_config(
     let require_mention = if !single {
       true
     } else {
-      match base_codec::json_get(it, "requireMention") {
-        Some(base_codec::Json::Bool(b)) => b
-        _ => true
-      }
+      station_common::json_bool_field(it, "requireMention").unwrap_or(true)
     }
     let bind_opt = base_codec::json_get(it, "bind")
     let runtime = {

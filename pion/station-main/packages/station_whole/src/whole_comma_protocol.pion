@@ -204,15 +204,9 @@ pub fn handle_comma_task_read_local(
   }
   let eff_after = if after < 0L { 0L } else { after }
   let eff_limit = if limit <= 0 { 100 } else if limit > 100 { 100 } else { limit }
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = core.store.require_open()?
   let home_ws = core.config.home_workspace
-  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let visible = thread_visible_in_ws(st, thread_id, ws, home_ws)?
   if !visible {
     return Err("no such chat of the workspace")
   }
@@ -364,15 +358,9 @@ pub fn handle_comma_read_file_local(
   if offset < 0L {
     return Err("offset must be a non-negative integer")
   }
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = core.store.require_open()?
   let home_ws = core.config.home_workspace
-  let visible = match thread_visible_in_ws(st, thread_id, ws, home_ws) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  let visible = thread_visible_in_ws(st, thread_id, ws, home_ws)?
   if !visible {
     return Err("no such chat of the workspace")
   }
@@ -475,10 +463,7 @@ pub fn build_comma_task_index_rows(
   to_ms : Int64,
   station_id : Option[String] = None,
 ) -> Result[Array[station_connects::CommaIndexRow], String] {
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = core.store.require_open()?
   let home_ws = core.config.home_workspace
   let args = base_codec::json_obj([
     ("from", sql_db::int64_to_json(from_ms)),
@@ -622,10 +607,7 @@ pub fn build_comma_stats_index_rows(
   to_day : String,
   station_id : Option[String] = None,
 ) -> Result[Array[station_connects::CommaIndexRow], String] {
-  let st = match core.store.require_open() {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
+  let st = core.store.require_open()?
   let home_ws = core.config.home_workspace
   let args = base_codec::json_obj([
     ("from", base_codec::json_str(from_day)),

@@ -516,7 +516,10 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : Source
   // (let go of with this making of the node: Tree::words_edge_of reads none of another)
   self.owns(fn() {
     match m.get(at) {
-      Some((g, _)) if g == gen => m.remove(at)
+      Some((g, _)) if g == gen => {
+        m.remove(at)
+        self.tree.paint_map_clear(at, PAINT_MAP_WORDS_EDGE)
+      }
       _ => ()
     }
   })
@@ -524,8 +527,15 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : Source
   self.bind(loc~, WordsEdge, edge, Paint, fn(e) {
     if e.0 > 0.0 && (e.1 & 0xFFL) != 0L {
       m[at] = (gen, e)
+      self.tree.paint_map_set(at, PAINT_MAP_WORDS_EDGE)
     } else {
-      m.remove(at)
+      match m.get(at) {
+        Some((g, _)) if g == gen => {
+          m.remove(at)
+          self.tree.paint_map_clear(at, PAINT_MAP_WORDS_EDGE)
+        }
+        _ => ()
+      }
     }
   })
   self
@@ -535,6 +545,9 @@ pub fn View::words_edge(self : View, edge : Live[(Double, Int64)], loc~ : Source
 /// The edge round node `id`'s words (View::words_edge: how far out, its colour), as this making of it said; (0, 0)
 /// none.
 pub fn Tree::words_edge_of(self : Tree, id : NodeId) -> (Double, Int64) {
+  if !self.paint_map_has(id.at, PAINT_MAP_WORDS_EDGE) {
+    return (0.0, 0L)
+  }
   match self.words_edges.get(id.at) {
     Some((g, e)) if g == id.gen => e
     _ => (0.0, 0L)

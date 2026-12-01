@@ -21,6 +21,7 @@ import "lock"
 import "nodepath"
 import "sql_db"
 import "station_api"
+import "station_ops"
 import "station_rules_bridge"
 import "station_store"
 import "station_sys"
@@ -1175,44 +1176,36 @@ fn vault_emit_req_sse(
   }
 }
 
+/// A card word in the station's language (catalog `station.vault.*`).
+fn vault_tr(key : String, args : Array[(String, String)] = []) -> String {
+  station_ops::tr(station_ops::station_lang(), key, args)
+}
+
 fn vault_how_words(mode : String, hosts : Array[String]) -> String {
-  if mode == "proxy" {
-    "代理（限 " + station_common::join_strings(hosts, ", ") + "）"
-  } else if mode == "ssh" {
-    "ssh-agent（私钥不出 station）"
-  } else if mode == "file" {
-    "文件（命令运行时临时写出，可读取内容）"
-  } else if mode == "browser" {
-    "放进这个对话的浏览器（限 " + station_common::join_strings(hosts, ", ") + "，到期取出）"
-  } else {
-    "环境变量（命令可读取明文）"
+  let key = match mode {
+    "proxy" | "ssh" | "file" | "browser" => mode
+    _ => "env"
   }
+  vault_tr("station.vault.how." + key, [("hosts", station_common::join_strings(hosts, ", "))])
 }
 
 fn vault_kind_words(kind : String) -> String {
-  if kind == "token" {
-    "Token"
-  } else if kind == "login" {
-    "登录"
-  } else if kind == "ssh_key" {
-    "SSH 密钥"
-  } else if kind == "file" {
-    "文件"
-  } else if kind == "browser" {
-    "登录态"
-  } else {
-    kind
+  match kind {
+    "token" | "login" | "file" | "browser" => vault_tr("station.vault.kind." + kind)
+    "ssh_key" => vault_tr("station.vault.kind.sshKey")
+    _ => kind
   }
 }
 
 fn vault_scope_option(g_scope : String, recommended : Bool) -> base_codec::Json {
-  let (label, detail) = if g_scope == "once" {
-    ("仅本次", "只给这一条命令用，下次还要再批准")
+  let key = if g_scope == "once" {
+    "scopeOnce"
   } else if g_scope == "hour" {
-    ("本对话 1 小时内", "1 小时内这个对话可以反复使用，不用再批准")
+    "scopeHour"
   } else {
-    ("本对话直到归档", "这个对话归档或删除前都能用，最长 30 天")
+    "scopeChat"
   }
+  let (label, detail) = (vault_tr("station.vault.card." + key), vault_tr("station.vault.card." + key + "Detail"))
   let fs : Array[(String, base_codec::Json)] = [
     ("label", base_codec::json_str(label)),
     ("detail", base_codec::json_str(detail)),
@@ -1266,10 +1259,11 @@ fn vault_lasts_of(
   }
 }
 
+/// An option of a card, its words the catalog's `station.vault.card.<label>` and `<detail>`.
 fn vault_card_opt(label : String, detail : String, recommended : Bool = false) -> base_codec::Json {
   let fs : Array[(String, base_codec::Json)] = [
-    ("label", base_codec::json_str(label)),
-    ("detail", base_codec::json_str(detail)),
+    ("label", base_codec::json_str(vault_tr("station.vault.card." + label))),
+    ("detail", base_codec::json_str(vault_tr("station.vault.card." + detail))),
   ]
   if recommended {
     fs.push(("recommended", base_codec::json_bool(true)))
@@ -1319,31 +1313,33 @@ fn vault_build_use_card_and_text(
     Some(ro) => station_common::json_str_field(ro, "name")
     None => None
   }
-  let cross_suffix = match cross_ws_name {
-    Some(wn) if wn.length() > 0 => "（来自「" + wn + "」）"
-    _ => ""
-  }
-  let parts : Array[String] = ["申请使用「" + lname + "」" + cross_suffix + "：" + reason]
+  let parts : Array[String] = [
+    match cross_ws_name {
+      Some(wn) if wn.length() > 0 =>
+      vault_tr("station.vault.card.requestTitleCross", [("name", lname), ("workspace", wn), ("reason", reason)])
+      _ => vault_tr("station.vault.card.requestTitle", [("name", lname), ("reason", reason)])
+    },
+  ]
   match cmd_opt {
-    Some(c) if c.length() > 0 => parts.push("命令：`" + c + "`")
+    Some(c) if c.length() > 0 => parts.push(vault_tr("station.vault.card.command", [("command", c)]))
     _ => ()
   }
-  parts.push("方式：" + vault_how_words(mode, hosts))
+  parts.push(vault_tr("station.vault.card.how", [("how", vault_how_words(mode, hosts))]))
   match run_on_name {
-    Some(rn) if rn.length() > 0 => parts.push("运行在：" + rn)
+    Some(rn) if rn.length() > 0 => parts.push(vault_tr("station.vault.card.runOn", [("station", rn)]))
     _ => ()
   }
   match base_codec::json_get(req_body, "timeout") {
     Some(t_obj) => {
       let tk = station_common::json_str_field(t_obj, "kind").unwrap_or("idle")
       let ts = vd_safe_int64(t_obj, "seconds").unwrap_or(3600L)
-      let kind_w = if tk == "idle" { "闲置" } else { "固定" }
-      parts.push("申请时限：" + kind_w + " " + (ts / 60L).to_string() + " 分钟")
+      let kind_w = vault_tr(if tk == "idle" { "station.vault.card.timeoutIdle" } else { "station.vault.card.timeoutFixed" })
+      parts.push(vault_tr("station.vault.card.timeout", [("kind", kind_w), ("minutes", (ts / 60L).to_string())]))
     }
     None => ()
   }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let lasts = vault_lasts_of(whole_store, st, ws, vault_id, decider_opt, listing, vault_lasts_opt)
@@ -1358,7 +1354,7 @@ fn vault_build_use_card_and_text(
   for i in 0..<allowed_scopes.length() {
     options.push(vault_scope_option(allowed_scopes[i], i == allowed_scopes.length() - 1))
   }
-  options.push(vault_card_opt("拒绝", "通知 agent 已拒绝"))
+  options.push(vault_card_opt("deny", "denyDetail"))
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
     ("name", base_codec::json_str(lname)),
@@ -1394,16 +1390,15 @@ fn vault_build_save_card_and_text(
     Some(u) if u.length() > 0 => " · " + u
     _ => match s_file { Some(f) if f.length() > 0 => " · " + f, _ => "" }
   }
-  let kind_str = "（" + vault_kind_words(s_kind) + extra_meta + "）"
-  let lead = if s_typed {
-    "请填入「" + s_name + "」" + kind_str + "并存入密钥库：" + reason
-  } else {
-    "申请将「" + s_name + "」存入密钥库" + kind_str + "：" + reason
-  }
+  let kind_str = vault_tr("station.vault.card.saveKind", [("kind", vault_kind_words(s_kind)), ("extra", extra_meta)])
+  let lead = vault_tr(
+    if s_typed { "station.vault.card.saveTyped" } else { "station.vault.card.saveAsk" },
+    [("name", s_name), ("kind", kind_str), ("reason", reason)],
+  )
   let parts : Array[String] = [lead]
-  match s_about { Some(ab) if ab.length() > 0 => parts.push("说明：" + ab), _ => () }
+  match s_about { Some(ab) if ab.length() > 0 => parts.push(vault_tr("station.vault.card.about", [("about", ab)])), _ => () }
   if !is_stillfail {
-    let hint = if s_typed { "请在 still.fail 客户端的「密钥」中填写并存入。" } else { "请在 still.fail 客户端的「密钥」中批准。" }
+    let hint = vault_tr(if s_typed { "station.vault.card.hintFill" } else { "station.vault.card.hintApprove" })
     parts.push(hint)
     return (station_common::join_strings(parts, "\n\n"), None)
   }
@@ -1421,8 +1416,8 @@ fn vault_build_save_card_and_text(
   ]
   jpush_nonempty(v_fs, "about", s_about)
   let opts = [
-    vault_card_opt("存入密钥库", "agent 之后每次使用仍需你批准", recommended=true),
-    vault_card_opt("拒绝", "不保存，通知 agent"),
+    vault_card_opt("saveYes", "saveYesDetail", recommended=true),
+    vault_card_opt("deny", "saveNoDetail"),
   ]
   (station_common::join_strings(parts, "\n\n"), Some(vault_make_card(opts, v_fs, Some(owner))))
 }
@@ -1441,23 +1436,27 @@ fn vault_build_describe_card_and_text(
   let was_obj = jobj_field(d_obj, "was")
   let was_name = station_common::json_str_field(was_obj, "name").unwrap_or("")
   let was_about = station_common::json_str_field(was_obj, "about").unwrap_or("")
-  let what = if name != was_name && about != was_about {
-    "名称与说明"
-  } else if name != was_name {
-    "名称"
-  } else {
-    "说明"
+  let what = vault_tr(
+    if name != was_name && about != was_about {
+      "station.vault.card.describeBoth"
+    } else if name != was_name {
+      "station.vault.card.describeName"
+    } else {
+      "station.vault.card.describeAbout"
+    },
+  )
+  let parts : Array[String] = [vault_tr("station.vault.card.describeTitle", [("name", was_name), ("what", what), ("reason", reason)])]
+  if name != was_name { parts.push(vault_tr("station.vault.card.nameTo", [("name", name)])) }
+  if about != was_about {
+    parts.push(if about.length() == 0 { vault_tr("station.vault.card.aboutCleared") } else { vault_tr("station.vault.card.aboutTo", [("about", about)]) })
   }
-  let parts : Array[String] = ["申请修改密钥「" + was_name + "」的" + what + "：" + reason]
-  if name != was_name { parts.push("名称改为：" + name) }
-  if about != was_about { parts.push(if about.length() == 0 { "清除说明" } else { "说明改为：" + about }) }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("确认修改", "按以上内容修改名称与说明", recommended=true),
-    vault_card_opt("保持不变", "不作修改，通知 agent"),
+    vault_card_opt("describeYes", "describeYesDetail", recommended=true),
+    vault_card_opt("describeNo", "describeNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
@@ -1486,14 +1485,14 @@ fn vault_build_remove_card_and_text(
   let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
   let mode = station_common::json_str_field(req_body, "mode").unwrap_or("env")
   let name = station_common::json_str_field(jobj_field(req_body, "remove"), "name").unwrap_or("")
-  let parts : Array[String] = ["申请删除密钥「" + name + "」：" + reason]
+  let parts : Array[String] = [vault_tr("station.vault.card.removeTitle", [("name", name), ("reason", reason)])]
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("删除", "从密钥库删除这条密钥", recommended=true),
-    vault_card_opt("保留", "不删除，通知 agent"),
+    vault_card_opt("removeYes", "removeYesDetail", recommended=true),
+    vault_card_opt("removeNo", "removeNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
@@ -1514,22 +1513,22 @@ fn vault_build_browse_card_and_text(
   let reason = station_common::json_str_field(req_body, "reason").unwrap_or("")
   let owner = station_common::json_str_field(req_body, "owner").unwrap_or("")
   let b_obj = jobj_field(req_body, "browse")
-  let parts : Array[String] = ["申请查看你在其它工作区的个人密钥列表：" + reason]
+  let parts : Array[String] = [vault_tr("station.vault.card.browseTitle", [("reason", reason)])]
   match station_common::json_str_field(b_obj, "workspace") {
-    Some(h) if h.length() > 0 => parts.push("目标工作区：" + h)
+    Some(h) if h.length() > 0 => parts.push(vault_tr("station.vault.card.browseWorkspace", [("workspace", h)]))
     _ => ()
   }
   if !is_stillfail {
-    parts.push("请在 still.fail 客户端的「密钥」中批准。")
+    parts.push(vault_tr("station.vault.card.hintApprove"))
     return (station_common::join_strings(parts, "\n\n"), None)
   }
   let opts = [
-    vault_card_opt("允许查看", "仅向本对话提供名称与说明，不含密钥明文", recommended=true),
-    vault_card_opt("拒绝", "不提供，通知 agent"),
+    vault_card_opt("browseYes", "browseYesDetail", recommended=true),
+    vault_card_opt("deny", "browseNoDetail"),
   ]
   let v_fs : Array[(String, base_codec::Json)] = [
     ("request", base_codec::json_str(req_id)),
-    ("name", base_codec::json_str("其它工作区的个人密钥")),
+    ("name", base_codec::json_str(vault_tr("station.vault.card.browseName"))),
     ("reason", base_codec::json_str(reason)),
     ("mode", base_codec::json_str("browse")),
     ("hosts", base_codec::json_arr([])),
@@ -1734,6 +1733,7 @@ pub struct PreparedSecretRun {
   pub cwd : String
   pub timeout_ms : Int64
   pub expires_sec : Int64
+  pub ssh_key : Option[station_vault::SshEd25519Key]
 }
 
 /// Safe filename for `mode == "file"` (1:1 Node `run.ts:119-122`).
@@ -1753,177 +1753,6 @@ pub fn vault_safe_secret_filename(name_opt : Option[String]) -> String {
     }
   }
   n
-}
-
-fn vault_normalize_path(sep : String, raw : String) -> String {
-  let is_abs = raw.starts_with(sep)
-  let parts = raw.split(sep)
-  let stack : Array[String] = []
-  for i in 0..<parts.length() {
-    let seg = parts[i]
-    if seg.length() == 0 || seg == "." {
-      continue
-    }
-    if seg == ".." {
-      if stack.length() > 0 && stack[stack.length() - 1] != ".." {
-        let _ = stack.pop()
-      } else if !is_abs {
-        stack.push("..")
-      }
-    } else {
-      stack.push(seg)
-    }
-  }
-  let joined = station_common::join_strings(stack, sep)
-  if is_abs { sep + joined } else { joined }
-}
-
-fn vault_last_sep_idx(s : String, sep : String) -> Int {
-  let sep_cu = sep.code_unit_at(0)
-  let mut idx = s.length() - 1
-  while idx >= 0 {
-    if s.code_unit_at(idx) == sep_cu {
-      return idx
-    }
-    idx = idx - 1
-  }
-  -1
-}
-
-fn vault_canonicalize_with_ancestor(
-  sep : String,
-  raw : String,
-  realpath_fn : (String) -> Result[String, Int],
-) -> Result[String, String] {
-  let norm = vault_normalize_path(sep, raw)
-  match realpath_fn(norm) {
-    Ok(c) => return Ok(vault_normalize_path(sep, c))
-    Err(-2) => () // ENOENT: walk up to nearest existing ancestor
-    Err(code) => return Err("cwd realpath failed (" + code.to_string() + ")")
-  }
-  let mut cur = norm
-  let tail : Array[String] = []
-  while true {
-    let idx = vault_last_sep_idx(cur, sep)
-    if idx < 0 {
-      return Err("cwd has no existing ancestor")
-    }
-    let seg = cur.slice(idx + 1, cur.length())
-    let parent = if idx == 0 { sep } else { cur.slice(0, idx) }
-    if seg.length() > 0 {
-      tail.push(seg)
-    }
-    match realpath_fn(parent) {
-      Ok(cp) => {
-        let mut out = vault_normalize_path(sep, cp)
-        let mut ti = tail.length() - 1
-        while ti >= 0 {
-          out = if out == sep { sep + tail[ti] } else { out + sep + tail[ti] }
-          ti = ti - 1
-        }
-        return Ok(vault_normalize_path(sep, out))
-      }
-      Err(-2) => {
-        if parent == cur {
-          return Err("cwd has no existing ancestor")
-        }
-        cur = parent
-      }
-      Err(code) => return Err("cwd ancestor realpath failed (" + code.to_string() + ")")
-    }
-  }
-  Err("cwd canonicalization failed")
-}
-
-/// Pure DI canonical `cwd` workspace-boundary check (aligned with `whole_daemon_runner.pion:415-455`):
-/// when `trusted_sessions_root` is provided (`<data>/sessions`), anchors the session workspace root
-/// itself strictly inside `canon_sessions` (rejecting workspace roots replaced with external or
-/// cross-session symlinks), then verifies `cwd` resolves inside that canonical workspace root.
-pub fn vault_resolve_cwd_in_workspace_with(
-  workspace : String,
-  raw_cwd : Option[String],
-  realpath_fn : (String) -> Result[String, Int],
-  trusted_sessions_root : Option[String] = None,
-) -> Result[String, String] {
-  let ws_norm = workspace.trim()
-  if ws_norm.length() == 0 {
-    return Err("session workspace is empty")
-  }
-  let sep = if ws_norm.contains("\\") { "\\" } else { "/" }
-  let ws_clean = match vault_canonicalize_with_ancestor(sep, ws_norm, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
-  match trusted_sessions_root {
-    Some(sr) if sr.trim().length() > 0 => {
-      let sr_norm = sr.trim()
-      let canon_sessions = match vault_canonicalize_with_ancestor(sep, sr_norm, realpath_fn) {
-        Ok(c) => c
-        Err(e) => return Err("cannot canonicalize sessions root: " + e)
-      }
-      if ws_clean == canon_sessions || !ws_clean.starts_with(canon_sessions + sep) {
-        return Err("session workspace symlink escape")
-      }
-      let sr_prefix = if sr_norm.ends_with(sep) { sr_norm } else { sr_norm + sep }
-      if ws_norm.starts_with(sr_prefix) {
-        let mut rel = ws_norm.slice(sr_prefix.length(), ws_norm.length())
-        while rel.ends_with(sep) && rel.length() > 0 {
-          rel = rel.slice(0, rel.length() - sep.length())
-        }
-        if rel.length() == 0 {
-          return Err("session workspace symlink escape")
-        }
-        let segs = rel.split(sep)
-        for i in 0..<segs.length() {
-          if segs[i] == ".." {
-            return Err("session workspace symlink escape")
-          }
-        }
-        let expected_ws = nodepath::join(sep, [canon_sessions, rel])
-        if ws_clean != expected_ws {
-          return Err("session workspace symlink escape")
-        }
-      }
-    }
-    _ => ()
-  }
-  let candidate = match raw_cwd {
-    Some(c) => {
-      let tr = c.trim()
-      if tr.length() == 0 {
-        ws_norm
-      } else if tr.starts_with("/") || tr.starts_with("\\") || (tr.length() >= 2 && tr.code_unit_at(1) == 58) {
-        tr
-      } else {
-        nodepath::join(sep, [ws_norm, tr])
-      }
-    }
-    None => ws_norm
-  }
-  let cand_clean = match vault_canonicalize_with_ancestor(sep, candidate, realpath_fn) {
-    Ok(c) => c
-    Err(e) => return Err(e)
-  }
-  if cand_clean == ws_clean || cand_clean.starts_with(ws_clean + sep) {
-    Ok(cand_clean)
-  } else {
-    Err("cwd must be inside the session workspace")
-  }
-}
-
-/// Validate that `raw_cwd` resolves inside `workspace` (anchored to `trusted_sessions_root` when
-/// provided) using real OS `station_sys::realpath_err`.
-pub fn vault_resolve_cwd_in_workspace(
-  workspace : String,
-  raw_cwd : Option[String],
-  trusted_sessions_root : Option[String] = None,
-) -> Result[String, String] {
-  vault_resolve_cwd_in_workspace_with(
-    workspace,
-    raw_cwd,
-    station_sys::realpath_err,
-    trusted_sessions_root=trusted_sessions_root,
-  )
 }
 
 /// Live grant-active check for `VaultProxy` / `SshAgentServer` (immediately reflects
@@ -2184,9 +2013,6 @@ pub fn prepare_secret_run(
     Ok(None) => return Err("unknown session " + session)
     Err(e) => return Err("session lookup failed: " + e.message)
   }
-  if srow.archived_at.is_some() {
-    return Err("this grant ended with its chat (archived): ask again")
-  }
   let ws = match srow.ws { Some(w) if w.length() > 0 => w, _ => home_ws }
   let grant_id = jstr_trim(args, "grant")
   if grant_id.length() == 0 {
@@ -2217,6 +2043,9 @@ pub fn prepare_secret_run(
   }
   if g.session != session {
     return Err("this grant is another session's")
+  }
+  if srow.archived_at.is_some() {
+    return Err("this grant ended with its chat (archived): ask again")
   }
   if g.revoked || g.expires_sec <= now_sec {
     let _ = whole_store.vault_grants.revoke(grant_id)
@@ -2283,15 +2112,21 @@ pub fn prepare_secret_run(
     Some(v) => v
     None => return Err("the grant's secret has no value to use")
   }
-  // Security check BEFORE spending: SSH mode requires a supported unencrypted Ed25519 key.
-  match g.mode {
+  // Security check BEFORE spending: parse SSH key once and reuse in `SecretRunManager`.
+  let parsed_ssh_key : Option[station_vault::SshEd25519Key] = match g.mode {
     station_vault::DeliveryMode::Ssh => {
-      match station_vault::parse_openssh_ed25519_key(secret_val) {
-        Ok(_) => ()
-        Err(e) => return Err("SSH agent currently supports unencrypted Ed25519 keys only: " + e)
+      match station_vault::parse_ssh_private_key(secret_val) {
+        Ok(k) => Some(k)
+        Err(e) => return Err("unsupported SSH key: " + e)
       }
     }
-    _ => ()
+    _ => None
+  }
+  let scrub_ssh = fn() -> Unit {
+    match parsed_ssh_key {
+      Some(k) => k.scrub()
+      None => ()
+    }
   }
   // Resolve timeout_seconds (default 600s, min 1s, max 3600s).
   let timeout_ms : Int64 = match base_codec::json_get(args, "timeout_seconds") {
@@ -2306,17 +2141,20 @@ pub fn prepare_secret_run(
     }
     _ => VAULT_RUN_DEFAULT_MS
   }
-  // Security check BEFORE spending: `cwd` MUST be strictly inside the session workspace anchored
-  // to trusted `<data_dir>/sessions` (rejects workspace roots swapped to external symlinks).
+  // Security check BEFORE spending: `cwd` MUST resolve strictly inside the session workspace
+  // (and `<data_dir>/sessions/*` workspaces are anchored against symlink swaps).
   let ws_sep = if whole_store.data_dir.contains("\\") { "\\" } else { "/" }
   let sessions_root = nodepath::join(ws_sep, [whole_store.data_dir, "sessions"])
-  let cwd = match vault_resolve_cwd_in_workspace(
+  let cwd = match vault_resolve_run_cwd(
     srow.workspace,
     station_common::json_str_field(args, "cwd"),
     trusted_sessions_root=Some(sessions_root),
   ) {
     Ok(c) => c
-    Err(e) => return Err(e)
+    Err(e) => {
+      scrub_ssh()
+      return Err(e)
+    }
   }
   // Resolve & validate default env variable BEFORE spending (fail-closed on invalid default name!).
   let eff_env : Option[String] = match env_opt {
@@ -2325,6 +2163,7 @@ pub fn prepare_secret_run(
       Some(ev) if ev.trim().length() > 0 => {
         let tr = ev.trim()
         if !vd_is_valid_env_var(tr) {
+          scrub_ssh()
           return Err("default env variable name is invalid: " + tr)
         }
         Some(tr)
@@ -2342,7 +2181,10 @@ pub fn prepare_secret_run(
   if req_vault == "plain" {
     match vault_spend_plain_grant_cas(st, ws, session, grant_id, req_item, g.mode.as_str(), is_once, renew_now_idle, now_sec) {
       Ok(_) => ()
-      Err(e) => return Err(e)
+      Err(e) => {
+        scrub_ssh()
+        return Err(e)
+      }
     }
   }
   // All preconditions satisfied -> spend the in-memory grant now!
@@ -2368,6 +2210,7 @@ pub fn prepare_secret_run(
     cwd: cwd,
     timeout_ms: timeout_ms,
     expires_sec: g.expires_sec,
+    ssh_key: parsed_ssh_key,
   })
 }
 

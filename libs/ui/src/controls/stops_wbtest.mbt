@@ -35,7 +35,7 @@ fn stops_named(t : @ui.Tester, labels : Array[String]) -> Array[String] {
 ///|
 test "stops: every level a stop on one line, the one it is at alone named; a stop tapped is picked, said once, and stays shown while its caller still says the level before" {
   let labels = ["低", "中", "高", "最高"]
-  let (chosen, state, picks) = (@signals.signal(2), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(2), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   let s = t.get(@ui.Role::Slider, label="思考深度")
   assert_eq(s.value, "高")
@@ -68,7 +68,7 @@ test "stops: every level a stop on one line, the one it is at alone named; a sto
 ///|
 test "stops: a finger takes its thumb along the track, nothing picked on the way; let go, the level under the finger is picked" {
   let labels = ["低", "中", "高", "最高"]
-  let (chosen, state, picks) = (@signals.signal(2), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(2), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   let (x, y, w, h) = t.get(@ui.Role::Slider, label="思考深度").rect
   let at = fn(i : Int) { dclamp(x + w * i.to_double() / 3.0, x + 2.0, x + w - 2.0) }
@@ -93,7 +93,7 @@ test "stops: a finger takes its thumb along the track, nothing picked on the way
 ///|
 test "stops: at none of its levels, a stop tapped stays shown while its caller still says none; its caller's reset takes it back to none" {
   let labels = ["低", "中", "高", "最高"]
-  let (chosen, state, picks) = (@signals.signal(-1), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(-1), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   assert_eq(stops_named(t, labels), [])
   let (x, y, w, h) = t.get(@ui.Role::Slider, label="思考深度").rect
@@ -114,7 +114,7 @@ test "stops: at none of its levels, a stop tapped stays shown while its caller s
 ///|
 test "stops: a pick that did not take (its caller's reset) shows what its caller says again" {
   let labels = ["低", "中", "高", "最高"]
-  let (chosen, state, picks) = (@signals.signal(1), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(1), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   let (x, y, w, h) = t.get(@ui.Role::Slider, label="思考深度").rect
   t.tap(x + w - w / 8.0, y + h / 2.0)
@@ -129,7 +129,7 @@ test "stops: a pick that did not take (its caller's reset) shows what its caller
 ///|
 test "stops: seven levels with long names on a narrow phone: still one line, the one it is at whole in its thumb" {
   let labels = ["Minimal", "Low", "Medium", "High", "Very high", "Maximum", "Ultra"]
-  let (chosen, state, picks) = (@signals.signal(4), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(4), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   t.resize(320.0, 200.0)
   t.draw()
@@ -258,7 +258,7 @@ fn stops_middle(t : @ui.Tester, labels : Array[String], i : Int) -> Double {
 ///|
 test "stops: every stop as far from the next, the first and last too, the thumb as wide on each, meeting the track's ends at the first and last, and the dots under its middle" {
   let labels = ["低", "中", "高", "超高", "最高"]
-  let (chosen, state, picks) = (@signals.signal(0), Stops::new(), [])
+  let (chosen, state, picks) = (@signals.signal(0), Stops::new(), ([] : Array[Int]))
   let t = stops_run(labels, chosen, state, picks)
   let (x, _, w, h) = t.get(@ui.Role::Slider, label="思考深度").rect
   let middles = []

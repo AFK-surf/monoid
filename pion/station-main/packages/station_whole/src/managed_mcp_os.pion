@@ -359,22 +359,10 @@ pub fn parse_upstream_call_result(result : base_codec::Json) -> station_tools::T
 }
 
 fn concat_byte_chunks(chunks : Array[Bytes], total : Int) -> Bytes {
-  if total <= 0 || chunks.length() == 0 {
+  if total <= 0 {
     return Bytes::new(0)
   }
-  if chunks.length() == 1 {
-    return chunks[0]
-  }
-  let out = Bytes::new(total)
-  let mut off = 0
-  for i in 0..<chunks.length() {
-    let c = chunks[i]
-    for j in 0..<c.length() {
-      out[off] = c[j]
-      off = off + 1
-    }
-  }
-  out
+  station_common::bytes_concat_all(chunks)
 }
 
 fn header_get_ci(headers : Array[(String, String)], name : String) -> Option[String] {
@@ -599,10 +587,7 @@ pub fn resolve_mcp_proxy(url : String, agent_env : Array[(String, String)]) -> O
     Some(p) => Some(p)
     None => env_get_either_case(agent_env, "ALL_PROXY")
   }
-  let proxy_url = match proxy_opt {
-    Some(p) => p
-    None => return None
-  }
+  let proxy_url = proxy_opt?
   let (host, port) = extract_url_host_port_lower(url)
   let no_proxy = env_get_either_case(agent_env, "NO_PROXY").unwrap_or("")
   if host_matches_no_proxy(host, port, no_proxy) {
@@ -667,10 +652,7 @@ fn encode_mcp_tool_rpc_reply(
   if reply.is_error {
     res_fields.push(("isError", base_codec::json_bool(true)))
   } else if reply.ends_turn {
-    match ended_meta {
-      Some(m) => res_fields.push(("_meta", m))
-      None => ()
-    }
+    jpush_opt_json(res_fields, "_meta", ended_meta)
   }
   base_codec::json_stringify(base_codec::json_obj([
     ("jsonrpc", base_codec::json_str("2.0")),
@@ -2352,10 +2334,7 @@ pub fn ManagedMcpRuntime::handle_role_done(
       return true
     }
     let gen = s.generation
-    let is_refresh = match s.phase {
-      ServerPhase::RefreshingTools(_, _, _, _) => true
-      _ => false
-    }
+    let is_refresh = s.phase is ServerPhase::RefreshingTools(_, _, _, _)
     if kind == MANAGED_MCP_TOK_HTTP_OPEN {
       match station_http::decode_stream_open_done(done) {
         Err(e) => {

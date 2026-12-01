@@ -258,11 +258,6 @@ pub fn ClaudeTokenQuotas::told(self : ClaudeTokenQuotas, id : String, generation
   self.told_count.set(id, self.count_of(id) + 1L)
 }
 
-/// The login generation profile `id`'s allowance was last told of (0 where none is known, as after a restart).
-pub fn ClaudeTokenQuotas::told_by(self : ClaudeTokenQuotas, id : String) -> Int64 {
-  self.told_by.get(id).unwrap_or(0L)
-}
-
 /// What a probe that ended leaves.
 pub enum ClaudeProbeSettled {
   /// Something newer than the probe (signed in anew, told by its turns since, gone): what stands answers.
@@ -302,10 +297,7 @@ pub fn ClaudeTokenQuotas::settle_probe(
     _ => ()
   }
   ClaudeProbeSettled::NotTold(
-    match probe {
-      ClaudeProbe::Failed => true
-      _ => false
-    },
+    probe is ClaudeProbe::Failed,
   )
 }
 

@@ -5,6 +5,7 @@
 /// now: a chip per window, what is left in it, filled as far as that, its mark before it where `marked`; `small` a lower
 /// line; `gap` apart; nothing while the core cannot say or there is no window. Each says what is left of it and when it
 /// fills again over it while it is pointed at, in `tips` (`tips_within`: while the pointer is within it, fill_chip_node's).
+/// Use `localized_marks` to translate short period marks such as `W`.
 pub fn quota_chips_node(
   parent : @view.View,
   q : () -> Json?,
@@ -13,6 +14,7 @@ pub fn quota_chips_node(
   gap? : Double = 8.0,
   tips? : @sf.TipLayer,
   tips_within? : Bool = false,
+  localized_marks? : Bool = false,
 ) -> Unit {
   let windows = fn() {
     match @sf.chip_field(q(), "windows") {
@@ -30,7 +32,14 @@ pub fn quota_chips_node(
         c,
         fn() { @sf.chip_left(w()) },
         fn() { @sf.chip_str(w(), "level") },
-        fn() { if marked { quota_mark(w()) } else { "" } },
+        fn() {
+          if !marked {
+            ""
+          } else {
+            let mark = quota_mark(w())
+            if localized_marks { quota_compact_mark_text(mark) } else { mark }
+          }
+        },
         fn() { quota_figure(w()) },
         small~,
         label_muted=true,

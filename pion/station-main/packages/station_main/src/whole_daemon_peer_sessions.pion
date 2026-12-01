@@ -696,10 +696,7 @@ fn finalize_vault_proc(ctx : DaemonCtx, st : WholeRuntimeState, ev_id : Int64, v
   }
   let _ = vp.proc.close()
   let used = if !vp.is_capture {
-    match pi_vault_finish_run(st.peer_inbound, vp.peer, vp.ws, vp.id) {
-      Some(u) => u
-      None => false
-    }
+    pi_vault_finish_run(st.peer_inbound, vp.peer, vp.ws, vp.id).unwrap_or(false)
   } else {
     false
   }
@@ -1094,10 +1091,7 @@ pub fn pi_extract_login_id_from_rpc_reply(reply : base_codec::Json) -> Option[St
     base_codec::Json::Str(s) => s
     _ => match pi_opt_str(reply, "id") {
       Some(id) => return Some(id)
-      None => match pi_opt_str(reply, "text") {
-        Some(t) => t
-        None => return None
-      }
+      None => pi_opt_str(reply, "text")?
     }
   }
   let json_head = match pi_slice_leading_json_obj(raw_text) {
@@ -1175,17 +1169,11 @@ fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String,
                   if ended {
                     let tid_j = match r.get("thread") { Some(v) => v, None => base_codec::json_int(0) }
                     let n_j = match r.get("n") { Some(v) => v, None => base_codec::json_int(0) }
-                    match t.run(
+                    let _ = t.run(
                       "INSERT OR IGNORE INTO closed_cards (thread, n, viewer, at) VALUES (?1, ?2, ?3, ?4)",
                       [tid_j, n_j, base_codec::json_str("station"), base_codec::json_int64(now_ms)],
-                    ) {
-                      Ok(_) => ()
-                      Err(e) => return Err(e)
-                    }
-                    match t.run("DELETE FROM pending_cards WHERE thread = ?1 AND n = ?2", [tid_j, n_j]) {
-                      Ok(_) => ()
-                      Err(e) => return Err(e)
-                    }
+                    )?
+                    let _ = t.run("DELETE FROM pending_cards WHERE thread = ?1 AND n = ?2", [tid_j, n_j])?
                   }
                 }
               }
@@ -1247,10 +1235,7 @@ fn handle_login_peer_rpc(ctx : DaemonCtx, st : WholeRuntimeState, peer : String,
                 Some(base_codec::Json::Str(_)) => true
                 _ => false
               }
-              let key_raw_opt = match base_codec::json_get(args, "key") {
-                Some(base_codec::Json::Str(k)) => Some(k)
-                _ => None
-              }
+              let key_raw_opt = station_common::json_str_field(args, "key")
               if has_input || key_raw_opt.is_some() {
                 let key_opt = match key_raw_opt {
                   Some(kn) => {

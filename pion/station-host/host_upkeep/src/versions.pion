@@ -1,0 +1,24 @@
+import "base_codec"
+import "station_common"
+import "station_cli"
+import "upkeep_release_wire"
+
+// A verified release feed supplies both the offer and earlier versions.
+// Runtime rows come from the owners of those installed runtimes.
+fn station_version(w : World,data : String,app : String,source : ReleaseSource,installed_channel : String,feed : base_codec::Json) -> Result[upkeep_release_wire::StationVersion,String] {
+  let latest = station_cli::verify_feed(feed,source.trusted)?
+  let build = station_cli::version_build(Some("0.1." + fs_read(w,app + "/BUILD")?.trim()))
+  let current = match build { Some(n) => Some("0.1." + n.to_string()); None => None }
+  let override = fs_exists(w,app + "/OVERRIDE")
+  let config = base_codec::json_obj(read_limits(w,data + "/config.json")?)
+  let auto = station_common::json_bool_field(config,"autoUpdate").unwrap_or(false)
+  let (past,_) = station_cli::earlier_in(feed,source.trusted)
+  let earlier : Array[String] = []
+  for release in past { if release.build < build.unwrap_or(0L) { earlier.push(release.version) } }
+  let dir = data + "/run"
+  let running = fs_exists(w,dir + "/update.started") && !fs_exists(w,dir + "/update.exit")
+  let failed = match fs_read(w,dir + "/update.exit") { Ok(raw) => raw.trim() != "0"; Err(_) => false }
+  let newer = build.is_some() && latest.build > build.unwrap_or(0L)
+  let down = source.channel == "stable" && installed_channel == "beta" && latest.build < build.unwrap_or(0L)
+  Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,app + "/bin/install.en.sh"),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
+}

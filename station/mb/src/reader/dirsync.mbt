@@ -186,18 +186,31 @@ async fn Actors::actual(self : Actors, mirror : String, files : Map[String, Json
 
 ///|
 /// sync.begin: what the mirror has now of what its manifest says, and the conflict base, written beside the sync
-/// (actual.json, base.json); the manifest's version.
-async fn Actors::sync_begin(self : Actors, manifest_path : String, mirror_root : String, syncing : String) -> Double raise {
+/// (actual.json, base.json); the manifest's version. On cross-worktree handoff (`handoff=true`), `base` is set to
+/// the managed-only on-disk actual (`files`) so prior remote edits to old tracked files are cleanly replaced while
+/// unmanaged build caches are never added to `remove`.
+async fn Actors::sync_begin(
+  self : Actors,
+  manifest_path : String,
+  mirror_root : String,
+  syncing : String,
+  handoff? : Bool = false,
+) -> Double raise {
   let manifest = self.read_manifest(manifest_path)
   let kept = files_of(manifest)
   let files = if manifest is None { {} } else { self.actual(mirror_root, kept) }
-  let base = kept.copy()
-  // Refresh the stat only where the content is still the source's: a changed file keeps the original content as its
-  // conflict base.
-  for path, current in files {
-    if base.get(path) is Some(before) && same_content(Some(before), Some(current)) {
-      base[path] = current
+  let base = if handoff && manifest is Some(_) {
+    files.copy()
+  } else {
+    let b = kept.copy()
+    // Refresh the stat only where the content is still the source's: a changed file keeps the original content as its
+    // conflict base.
+    for path, current in files {
+      if b.get(path) is Some(before) && same_content(Some(before), Some(current)) {
+        b[path] = current
+      }
     }
+    b
   }
   self.write_json(self.rjoin([syncing, "actual.json"]), Json::object(files))
   self.write_json(self.rjoin([syncing, "base.json"]), Json::object(base))
@@ -428,6 +441,12 @@ async fn Actors::sync_commit(
   version0 : Json,
   dir : String,
   submodules : Array[(String, String, String)],
+  handoff? : Bool = false,
+  pool? : String = "",
+  owner_key? : String = "",
+  owner_sync_id? : String = "",
+  allowed_uploads? : Map[String, Bool] = {},
+  before_mutate? : async () -> Unit raise = async fn() {  },
 ) -> Json raise {
   let manifest = self.read_manifest(manifest_path)
   let version = match manifest {
@@ -469,23 +488,33 @@ async fn Actors::sync_commit(
     _ => {}
   }
   let root = self.rjoin([work, mirror])
-  // A submodule the source no longer has: its checkout goes (its files were never the manifest's), so that what is
-  // synced in its place, if anything, finds nothing there.
+  // Validate the full plan BEFORE mutating any file or removing any old submodule directory on disk.
+  let kept_subs : Map[String, Bool] = {}
+  for s in submodules {
+    kept_subs[s.0] = true
+  }
+  let removed_subs : Array[String] = []
+  let removed_sub_rels : Array[String] = []
   if self.there(root) {
-    let kept : Map[String, Bool] = {}
-    for s in submodules {
-      kept[s.0] = true
-    }
     for path in submodules_of_manifest(manifest) {
-      if kept.contains(path) {
+      if kept_subs.contains(path) {
         continue
       }
       let abs = try self.file_path(root, path, false) catch { _ => continue }
       match (try self.lstat(abs) catch { _ => None }) {
-        Some(st) if kind_of_stat(st) == "dir" => self.remove(abs, recursive=true)
+        Some(st) if kind_of_stat(st) == "dir" => {
+          if handoff {
+            raise refusal("cannot hand off mirror with existing submodule at \{path}; clean the mirror first")
+          }
+          removed_subs.push(abs)
+          removed_sub_rels.push(path)
+        }
         _ => ()
       }
     }
+  }
+  if handoff && !self.mirror_handoff_clean(root, manifest, allowed_uploads) {
+    raise refusal("mirror contains unmanaged files outside permitted build caches; clean the mirror or use a new slot")
   }
   // Read again at commit: a task's output may have changed while the source sent its files.
   let verify : Map[String, Bool] = {}
@@ -496,16 +525,33 @@ async fn Actors::sync_commit(
     verify[r] = true
   }
   let files = self.actual(root, base, verify~)
+  let safe_remove : Array[String] = []
+  let safe_remove_set : Map[String, Bool] = {}
+  for path in remove {
+    if !base.contains(path) {
+      continue
+    }
+    if files.contains(path) && !same_content(base.get(path), files.get(path)) {
+      raise refusal("sync conflict at \{path}: the remote file changed before removal")
+    }
+    safe_remove.push(path)
+    safe_remove_set[path] = true
+  }
+  let under_removed_sub = (p : String) => removed_sub_rels.iter().any(sub => p == sub || p.has_prefix("\{sub}/"))
   let untracked : Map[String, Json] = {}
   if self.there(root) {
     for s in set {
       let path = s.0
-      if base.contains(path) || files.contains(path) {
+      if base.contains(path) || files.contains(path) || under_removed_sub(path) {
         continue
       }
       let conflict = "sync conflict at \{path}: an existing remote path would be overwritten"
       let abs = try self.file_path(root, path, false) catch { _ => raise refusal(conflict) }
       match self.lstat(abs) {
+        Some(st) if kind_of_stat(st) == "dir" =>
+          if !self.dir_all_removed(root, path, safe_remove_set) {
+            raise refusal(conflict)
+          }
         Some(st) if kind_of_stat(st) != "file" => raise refusal(conflict)
         Some(_) => untracked[path] = Json::array([jstr(""), jstr(""), jnum(0.0), jnum(0.0), jnum(0.0)])
         None => ()
@@ -516,7 +562,6 @@ async fn Actors::sync_commit(
     files[path] = e
   }
   let safe_set : Array[(String, String, String)] = []
-  let safe_remove : Array[String] = []
   for s in set {
     let (path, hash, mode) = s
     let before = base.get(path)
@@ -531,18 +576,17 @@ async fn Actors::sync_commit(
     }
     safe_set.push(s)
   }
-  for path in remove {
-    if !base.contains(path) {
-      continue
-    }
-    if files.contains(path) && !same_content(base.get(path), files.get(path)) {
-      raise refusal("sync conflict at \{path}: the remote file changed before removal")
-    }
-    safe_remove.push(path)
+  // All validations passed. Persistently revoke any prior runnable launch right BEFORE touching the mirror tree.
+  before_mutate()
+  // Same-dir submodule removals happen only after full validation and launch revocation.
+  for abs in removed_subs {
+    self.remove(abs, recursive=true)
   }
   let next_base = base.copy()
   let removed_ok : Map[String, Bool] = {}
-  let finish = async fn() raise {
+  let prev_dir = match manifest { Some(mj) => text_of(mj, "dir"); None => "" }
+  let prev_pool = match manifest { Some(mj) => text_of(mj, "pool"); None => "" }
+  let finish = async fn(failed : Bool) raise {
     for s in safe_set {
       if same_content(files.get(s.0), Some(Json::array([jstr(s.1), jstr(s.2)]))) {
         next_base[s.0] = files[s.0]
@@ -553,7 +597,18 @@ async fn Actors::sync_commit(
         next_base.remove(path)
       }
     }
-    let m : Map[String, Json] = { "dir": jstr(dir), "name": jstr(mirror), "version": jnum(version + 1.0), "files": Json::object(next_base) }
+    let out_dir = if failed && prev_dir != "" { prev_dir } else { dir }
+    let out_pool = if failed { prev_pool } else if pool != "" { pool } else { prev_pool }
+    let m : Map[String, Json] = { "dir": jstr(out_dir), "name": jstr(mirror), "version": jnum(version + 1.0), "files": Json::object(next_base) }
+    if out_pool != "" {
+      m["pool"] = jstr(out_pool)
+    }
+    if !failed && owner_key != "" {
+      m["ownerKey"] = jstr(owner_key)
+    }
+    if !failed && owner_sync_id != "" {
+      m["ownerSyncId"] = jstr(owner_sync_id)
+    }
     if submodules.length() > 0 {
       m["submodules"] = Json::array(submodules.map(s => Json::array([jstr(s.0), jstr(s.1), jstr(s.2)])))
     }
@@ -563,11 +618,11 @@ async fn Actors::sync_commit(
     self.apply_plan(work, mirror, self.rjoin([syncing, "scratch"]), self.rjoin([syncing, "blobs"]), files, safe_set, safe_remove, removed_ok)
   } catch {
     e => {
-      finish()
+      finish(true)
       raise e
     }
   }
-  finish()
+  finish(false)
   { "written": jnum(written.to_double()), "removed": jnum(removed.to_double()), "version": jnum(version + 1.0) }
 }
 

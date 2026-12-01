@@ -25,20 +25,7 @@ pub struct Sfb1Context {
 }
 
 fn concat_bytes(parts : Array[Bytes]) -> Bytes {
-  let mut total = 0
-  for i in 0..<parts.length() {
-    total = total + parts[i].length()
-  }
-  let out = Bytes::new(total)
-  let mut off = 0
-  for i in 0..<parts.length() {
-    let p = parts[i]
-    for j in 0..<p.length() {
-      out[off + j] = p[j]
-    }
-    off = off + p.length()
-  }
-  out
+  station_common::bytes_concat_all(parts)
 }
 
 fn u32_be_bytes(v : Int) -> Bytes {
@@ -154,10 +141,7 @@ pub fn sfb1_seal(
   }
   let parts : Array[Bytes] = ["SFB1".to_bytes(), salt]
   if plain.length() == 0 {
-    let f = match seal_frame(key, salt, ctx, 0, Bytes::new(0), true) {
-      Ok(b) => b
-      Err(e) => return Err(e)
-    }
+    let f = seal_frame(key, salt, ctx, 0, Bytes::new(0), true)?
     parts.push(f)
     return Ok(concat_bytes(parts))
   }
@@ -166,10 +150,7 @@ pub fn sfb1_seal(
   while offset < plain.length() {
     let end = if offset + frame_max < plain.length() { offset + frame_max } else { plain.length() }
     let is_final = end >= plain.length()
-    let f = match seal_frame(key, salt, ctx, index, station_common::bytes_slice(plain, offset, end), is_final) {
-      Ok(b) => b
-      Err(e) => return Err(e)
-    }
+    let f = seal_frame(key, salt, ctx, index, station_common::bytes_slice(plain, offset, end), is_final)?
     parts.push(f)
     offset = end
     index = index + 1
@@ -214,10 +195,7 @@ pub fn sfb1_open(key : Bytes, ctx : Sfb1Context, data : Bytes) -> Result[Bytes, 
       return Err("truncated SFB1 frame payload")
     }
     let is_final = flags == flag_final
-    let plain = match open_frame(key, salt, ctx, index, station_common::bytes_slice(data, offset, offset + sealed_len), is_final) {
-      Ok(p) => p
-      Err(e) => return Err(e)
-    }
+    let plain = open_frame(key, salt, ctx, index, station_common::bytes_slice(data, offset, offset + sealed_len), is_final)?
     out.push(plain)
     offset = offset + sealed_len
     index = index + 1
@@ -289,10 +267,7 @@ pub fn Sfb1StreamSealer::push(self : Sfb1StreamSealer, chunk : Bytes) -> Result[
   while self.pending.length() > self.frame_max {
     let head = station_common::bytes_slice(self.pending, 0, self.frame_max)
     self.pending = station_common::bytes_slice(self.pending, self.frame_max, self.pending.length())
-    let f = match seal_frame(self.key, self.salt, self.ctx, self.index, head, false) {
-      Ok(b) => b
-      Err(e) => return Err(e)
-    }
+    let f = seal_frame(self.key, self.salt, self.ctx, self.index, head, false)?
     self.index = self.index + 1
     out.push(f)
   }
@@ -309,10 +284,7 @@ pub fn Sfb1StreamSealer::finish(self : Sfb1StreamSealer) -> Result[Array[Bytes],
     self.header_sent = true
     out.push(concat_bytes(["SFB1".to_bytes(), self.salt]))
   }
-  let f = match seal_frame(self.key, self.salt, self.ctx, self.index, self.pending, true) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let f = seal_frame(self.key, self.salt, self.ctx, self.index, self.pending, true)?
   self.pending = Bytes::new(0)
   self.index = self.index + 1
   out.push(f)
@@ -389,10 +361,7 @@ pub fn Sfb1StreamOpener::push(self : Sfb1StreamOpener, chunk : Bytes) -> Result[
     }
     let is_final = flags == flag_final
     let sealed = station_common::bytes_slice(self.buf, sfb1_frame_header_len, frame_total)
-    let plain = match open_frame(self.key, salt, self.ctx, self.index, sealed, is_final) {
-      Ok(p) => p
-      Err(e) => return Err(e)
-    }
+    let plain = open_frame(self.key, salt, self.ctx, self.index, sealed, is_final)?
     self.index = self.index + 1
     self.buf = station_common::bytes_slice(self.buf, frame_total, self.buf.length())
     if is_final {

@@ -661,9 +661,41 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
+// kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
+let fx_git_identities : Map[String, (String, String)] = {
+  "ws1": ("Lin", "lin@spark.example.com"),
+  "ws2": ("Lin", "lin@personal.example.com"),
+}
+
+///|
+// kept across runs: fixture outdated station names for Git commit identity screenshots; fixture_reset resets it
+let fx_git_outdated : Ref[Array[String]] = Ref([])
+
+///|
+// kept across runs: fixture sync error text for Git commit identity; fixture_reset resets it
+let fx_git_error : Ref[String] = Ref("")
+
+///|
+fn fx_git_identity_json(ws : String) -> Json {
+  let pair = fx_git_identities.get(ws).unwrap_or(("", ""))
+  obj([
+    ("gitName", str(pair.0)),
+    ("gitEmail", str(pair.1)),
+    ("outdated", Json::array(fx_git_outdated.val.map(str))),
+    ("error", str(fx_git_error.val)),
+    ("seq", Json::number(1.0)),
+  ])
+}
+
+///|
 /// The made-up settings as a run starts (reset): none changed, no sheet or scroll to put up.
 fn fixture_reset() -> Unit {
   fx_progress.val = (10.0, "require")
+  fx_git_identities.clear()
+  fx_git_identities["ws1"] = ("Lin", "lin@spark.example.com")
+  fx_git_identities["ws2"] = ("Lin", "lin@personal.example.com")
+  fx_git_outdated.val = []
+  fx_git_error.val = ""
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
@@ -1614,6 +1646,8 @@ pub fn fixture_page(mode : String) -> String {
     // a new Slack app's step: its name, its look
     "settings-new-connect-app" => fx_connect_step.val = "app"
     "settings-connects" => fx_connects_waiting.val = true
+    "settings-workspace-git-outdated" => fx_git_outdated.val = ["Maple"]
+    "settings-workspace-git-unset" => fx_git_identities["ws1"] = ("", "")
     _ => fx_connect_step.val = "team"
   }
   // a new connect's dialog over 连接 (src/sfpages new_connect.mbt), at the step said above
@@ -1663,7 +1697,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-about-flow" | "settings-about-traced" => "about"
     "settings-fonts-coming" | "settings-fonts-code" => "fonts"
     "settings-prices" => "prices:7"
-    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" => "workspace"
+    "settings-add-people" | "settings-workspace-mark" | "settings-workspace-motion" | "settings-workspace-legacy" | "settings-workspace-personal" | "settings-workspace-git-outdated" | "settings-workspace-git-unset" => "workspace"
     "settings-stations-motion" | "settings-stations-incompatible" | "settings-stations-low" | "settings-stations-unmarked" | "settings-stations-os" =>
       "stations"
     "settings-connects-motion" => "connects"
@@ -4407,45 +4441,71 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("statusText", str("等你在浏览器里登录")),
         ]),
       )
-    "workspace" =>
-      Some(
-        obj([
-          ("id", str("ws1")),
-          ("name", str("星火工作室")),
-          ("role", str("owner")),
-          (
-            "members",
-            fx_members(me),
-          ),
-          (
-            "stations",
-            if rigs_fixture_made() {
-              [obj([("id", str("st2")), ("name", str("Maple"))])]
-            } else {
-              [obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])]
-            },
-          ),
-          ("rigs", rigs_fixture_listed(mode)),
-          ("invitations", [obj([("id", str("i1")), ("role", str("member")), ("email", str("qin@example.com")), ("time", obj([("expires_at", stamp_of("", until="6 天后"))]))])]),
-          ("added", [obj([("email", str("he@example.com")), ("role", str("member"))])]),
-          (
-            "relays",
-            Json::array(
-              fx.relays.map(fn(u) {
-                let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
-                let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
-                obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
-              }),
+    "workspace" => {
+      let personal = mode == "settings-workspace-personal" || params.get("workspace") is Some(String("ws2"))
+      if personal {
+        Some(
+          obj([
+            ("id", str("ws2")),
+            ("name", str("个人")),
+            ("role", str("owner")),
+            ("members", [obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner"))])]),
+            ("stations", [obj([("id", str("st9")), ("name", str("家里的 mini"))])]),
+            ("rigs", []),
+            ("invitations", []),
+            ("added", []),
+            ("relays", []),
+          ]),
+        )
+      } else {
+        Some(
+          obj([
+            ("id", str("ws1")),
+            ("name", str("星火工作室")),
+            ("role", str("owner")),
+            (
+              "members",
+              fx_members(me),
             ),
-          ),
-        ]),
-      )
+            (
+              "stations",
+              if rigs_fixture_made() {
+                [obj([("id", str("st2")), ("name", str("Maple"))])]
+              } else {
+                [obj([("id", str("st1")), ("name", str("Willow"))]), obj([("id", str("st2")), ("name", str("Maple"))])]
+              },
+            ),
+            ("rigs", rigs_fixture_listed(mode)),
+            ("invitations", [obj([("id", str("i1")), ("role", str("member")), ("email", str("qin@example.com")), ("time", obj([("expires_at", stamp_of("", until="6 天后"))]))])]),
+            ("added", [obj([("email", str("he@example.com")), ("role", str("member"))])]),
+            (
+              "relays",
+              Json::array(
+                fx.relays.map(fn(u) {
+                  let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
+                  let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
+                  obj([("url", str(u)), ("host", str(host)), ("by", str("林"))])
+                }),
+              ),
+            ),
+          ]),
+        )
+      }
+    }
     // the workspace's stations that only run tasks (rigs_fixture.mbt)
     "rigs" if rigs_fixture_mode(mode) => Some(rigs_fixture_topic(mode))
     // the workspace's devices (devices_fixture.mbt)
     "devices" if devices_fixture_mode(mode) => Some(devices_fixture_topic())
     // every way its devices reach its stations (the core's views/ways.ts), the punched path turned off
     "workspaceWays" => {
+      let ws_id = if mode == "settings-workspace-personal" {
+        "ws2"
+      } else {
+        match params.get("workspace") {
+          Some(String(w)) if w != "" => w
+          _ => "ws1"
+        }
+      }
       let own = fx.relays.map(fn(u) {
         let h = if u.has_prefix("https://") { u.unsafe_substring(start=8, end=u.length()) } else { u }
         let host = if h.has_suffix("/") { h.unsafe_substring(start=0, end=h.length() - 1) } else { h }
@@ -4466,6 +4526,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           ("ways", Json::array(ways)),
           ("off", Json::number(off.to_double())),
           ("offLabel", str("已关闭 \{off} 项")),
+          ("gitIdentity", fx_git_identity_json(ws_id)),
         ]),
       )
     }
@@ -5889,6 +5950,39 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
     "software.check" | "software.update" | "software.channel" | "search.setPersonal" | "permissions.request" =>
       Some(Ok(obj([])))
     "agentEnv.form.open" | "agentEnv.form.edit" | "agentEnv.form.drop" | "agentEnv.form.save" => Some(Ok(obj([])))
+    "gitIdentity.setMine" => {
+      let ws_id = match field(p, "workspace") {
+        Some(String(w)) if w != "" => w
+        _ => "ws1"
+      }
+      let gn = match field(p, "gitName") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        _ => ""
+      }
+      let ge = match field(p, "gitEmail") {
+        Some(String(s)) => s.trim(chars=" \t\r\n").to_owned()
+        _ => ""
+      }
+      fx_git_identities[ws_id] = (gn, ge)
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "gitIdentity.clearMine" => {
+      let ws_id = match field(p, "workspace") {
+        Some(String(w)) if w != "" => w
+        _ => "ws1"
+      }
+      fx_git_identities[ws_id] = ("", "")
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
+    "gitIdentity.retry" => {
+      fx_git_error.val = ""
+      fx_changed()
+      Some(Ok(obj([("ok", Json::boolean(true)), ("seq", Json::number(2.0))])))
+    }
     // ChatGPT 团队's models named by hand, one taken off
     "profile.put" if field(field(p, "input"), "disabledModels") is Some(Array(_)) ||
       (text(p, "id") == "cx" && field(field(p, "input"), "models") is Some(Array(_))) => {

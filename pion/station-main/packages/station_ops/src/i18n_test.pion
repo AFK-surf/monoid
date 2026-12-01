@@ -1,0 +1,12 @@
+test "i18n: free tr() follows process-wide station brand product" {
+  let state = I18nState::new()
+  let _ = state.set_station_cloud(Some("https://monoid.build"))
+  let branded_en = tr(Lang::En, "station.vault.card.hintApprove")
+  let branded_pw = tr(Lang::En, "station.password.card.title", [("label", "GH"), ("reason", "CI")])
+  let _ = state.set_station_cloud(None)
+  let default_en = tr(Lang::En, "station.vault.card.hintApprove")
+  assert_true(branded_en.contains("monoid"), "monoid brand applied to free tr()")
+  assert_true(!branded_en.contains("still.fail"), "still.fail replaced on monoid origin")
+  assert_true(branded_pw.contains("GH") && branded_pw.contains("CI"), "password card translated in English")
+  assert_true(default_en.contains("still.fail"), "default brand restored")
+}

@@ -2,6 +2,7 @@
 // `ConfigFile` live editable JSON document with atomic 0600 writes, validation check,
 // `InvalidJsonFile` error preservation, and non-recursive `station_sys::fs_watch_open` hot reload.
 
+import "station_common"
 import "base_codec"
 import "nodepath"
 import "station_sys"
@@ -113,10 +114,7 @@ fn stamp_of_meta(res : Result[FileMeta, FsErr]) -> Result[String, FsErr] {
 }
 
 fn language_field(v : base_codec::Json) -> Option[String] {
-  match base_codec::json_get(v, "language") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  station_common::json_str_field(v, "language")
 }
 
 pub struct ConfigFile {
