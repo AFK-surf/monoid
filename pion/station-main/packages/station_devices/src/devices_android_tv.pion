@@ -39,31 +39,6 @@ fn bytes_from_array(arr : Array[Byte]) -> Bytes {
   out
 }
 
-fn encode_varint_unchecked(v : Int64) -> Bytes {
-  match encode_varint(v) {
-    Ok(b) => b
-    Err(_) => Bytes::new(0)
-  }
-}
-
-pub fn pb_varint(field : Int, value : Int64) -> Bytes {
-  let tag = ((field.to_int64()) << 3) | PB_WIRE_VARINT.to_int64()
-  station_common::bytes_concat_all([encode_varint_unchecked(tag), encode_varint_unchecked(value)])
-}
-
-pub fn pb_bytes(field : Int, data : Bytes) -> Bytes {
-  let tag = ((field.to_int64()) << 3) | PB_WIRE_LEN.to_int64()
-  station_common::bytes_concat_all([encode_varint_unchecked(tag), encode_varint_unchecked(data.length().to_int64()), data])
-}
-
-pub fn pb_string(field : Int, value : String) -> Bytes {
-  pb_bytes(field, value.to_bytes())
-}
-
-pub fn pb_message(field : Int, parts : Array[Bytes]) -> Bytes {
-  pb_bytes(field, station_common::bytes_concat_all(parts))
-}
-
 // ── Varint-prefixed message framing ──
 
 // ── Pairing Protocol v2 (:6467) ──

@@ -46,7 +46,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
   - `PROC_EXPLICIT_ENV`; `ChildProcess::kill` signals through the handle, with no PID-reuse window.
   - Windows `STS_PROC_NEW_PGID` and `sts_pty_spawn` create processes `CREATE_SUSPENDED`, assign a Job Object without `KILL_ON_JOB_CLOSE` before `ResumeThread` (fail-closed), and end the whole process tree non-blockingly with `TerminateJobObject`.
 - Launcher control fd (> 4) / named pipe, signals, `peer_process`, `process_usage`, PTY/ConPTY, machine/OS/PSI/network interfaces (C11 in `station_sys.c`).
-- UDP `dgram`: `udp_bind`, `udp_send_to`, `udp_send_once`; `ERR_HOSTUNREACH` = `-113`, `ERR_NETUNREACH` = `-101`.
+- UDP `dgram`: `udp_send_to`; `ERR_HOSTUNREACH` = `-113`, `ERR_NETUNREACH` = `-101`.
 - Filesystem, `flock`/`LockFileEx`, atomic write, positioned file I/O, streaming RO/RW handles + async fsync/publish, and error-preserving fs metadata (`client/shell/src/station_fs.rs`): `sts_mkdir_mode`, `sts_symlink`, `sts_is_dir_symlink`, `sts_getcwd`, `sts_read_file_strict`, `sts_write_file_atomic`, `sts_read_range_meta`, `sts_file_open_ro`/`sts_open_ro_under_nofollow`/`sts_file_pread`/`sts_file_close` (one read-only streaming handle, tear-free across atomic renames), `sts_create_excl_open_under_nofollow`/`sts_file_pwrite`/`sts_file_rw_close`/`sts_file_fsync_close_async`/`sts_file_fsync_publish_noreplace_async`/`sts_fsync_cancel`/`sts_fsync_slot_active`, `sts_write_at`, `sts_sync_file`, `sts_stat_err`, `sts_lstat_err`, `sts_realpath_err`, `sts_mkdir_exclusive`, `sts_getuid`, `sts_geteuid`.
   - POSIX: `O_NONBLOCK` + `S_ISREG` guard against FIFOs, `O_NOFOLLOW` on `.part` writes.
   - Windows: `FILE_TYPE_DISK` + `FILE_FLAG_OPEN_REPARSE_POINT` + `FileAttributeTagInfo` reject name-surrogate reparse points (`ReparseTag & 0x20000000`) on every write/sync path, while OneDrive/Dedup files stay allowed.
@@ -61,7 +61,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 
 ### Transport, store and platform
 
-- `packages/station_http`: async HTTP/1.1 + chunked SSE + RFC 6455 WebSocket server (`HttpServer`, `SseStream`, `WsConn`, `Router`, `Middleware`) and async clients (`HttpClient`, `WsClient`) over `builders_core::ShellMux` / `SerialOutbox` and pinned `pion-packages/{http1,websocket,url,mime,sse}`. Zero RC cycles. Listeners are strictly local: loopback `127.0.0.1`, launcher-inherited fd, Unix domain socket.
+- `packages/station_http`: async HTTP/1.1 + chunked SSE + RFC 6455 WebSocket server (`HttpServer`, `SseStream`, `WsConn`, `Router`, `Middleware`) and async clients (`HttpClient`, `WsClient`) over `builders_core::ShellMux` / `SerialOutbox` and pinned `pion-packages/{http1,websocket,url,sse}`. Zero RC cycles. Listeners are strictly local: loopback `127.0.0.1`, launcher-inherited fd, Unix domain socket.
 - `packages/station_ops`: `config.json` reload and `handoff-error`; files and paths; held lock; build-time generated `i18n` catalog (`scripts/gen-i18n.mjs`); version; launcher control channel state machine; `health`/`awake`/`disk`/`previous`/`restart`; platform helpers; loopback `/healthz` + `/admin` redirect.
 - `packages/station_store`: forward-only SQLite primary writer and idempotent schema migration core over `sql_db` / `station_conv`: `schema`, `store`, `conversations`, `archive`, `card_outbox` (`rig` CHECK widening + `AFTER DELETE` done trigger), `jobs_store`, `handover`, `timed` (SQLite integration harnesses live in `pion/station-test-harness/`).
 - `packages/station_rules_bridge`: native `libcrux` adapters for `lock::Crypto` and `vault::Crypto` (Ed25519, WebAuthn DER P-256), and a lossless `form::Json`↔`base_codec::Json` bridge over `pion/rules/packages/*`.
@@ -268,7 +268,7 @@ Further whole-daemon guarantees:
 
 ## Scripts
 
-- `scripts/gen-i18n.mjs`: generates `packages/station_ops/src/i18n_catalog.pion` from `client/i18n/catalog/{zh,en}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
+- `scripts/gen-i18n.mjs`: generates `packages/station_ops/src/i18n_catalog.pion` (one `catalog_entries` arm per key carrying all five languages) from `client/i18n/catalog/{zh,zh-TW,en,ja,ko}/station.json` and `client/i18n/brand.ts`. `--check` verifies zero drift in CI.
 - `scripts/build.sh`: builds `stillfail-station-pion` for `darwin-arm64`, `linux-x64`, `linux-arm64`, or `win32-x64`, linking `host_shim`'s `station_host.o`, `sqlite_ffi`'s `station_sqlite.o`, `station_sys`'s `station_sys.o` and `station_sqlite_ext.o`, and `libstillfail_shell.a`.
 
 ## Borrowed Copilot subscriptions

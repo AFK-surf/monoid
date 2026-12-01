@@ -355,10 +355,7 @@ pub fn parse_and_authenticate_peer_line(
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => return Err("invalid peer json: " + e)
   }
-  let env = match station_mesh::decode_peer_request(parsed) {
-    Ok(e) => e
-    Err(e) => return Err(e)
-  }
+  let env = station_mesh::decode_peer_request(parsed)?
   match authenticate_peer_rpc(roster, remote_id, env, hears_outside=hears_outside, has_mesh_directory=has_mesh_directory) {
     Ok(route) => Ok(PeerAuthInfo::{ remote_id: remote_id, alpn: alpn, route: route, env: env })
     Err(e) => Err(e)

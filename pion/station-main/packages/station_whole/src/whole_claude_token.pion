@@ -240,10 +240,7 @@ pub fn give_claude_token(
   if !(port.lock)(current) {
     return Err(fail())
   }
-  let real = match (port.fs.realpath)(home) {
-    Some(r) => r
-    None => home
-  }
+  let real = (port.fs.realpath)(home).unwrap_or(home)
   let legacy = real + ".lock"
   if !(port.lock)(legacy) {
     (port.unlock)(current)

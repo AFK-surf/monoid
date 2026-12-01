@@ -45,10 +45,7 @@ fn redeem_enroll(
   let mut pi = 0
   while pi < plane.enroll_prefixes.length() {
     let prefix = plane.enroll_prefixes[pi]
-    let sig = match station_cloud::enroll_token_signature(prefix, origin, token, key.id, key) {
-      Ok(s) => s
-      Err(e) => return Err(e)
-    }
+    let sig = station_cloud::enroll_token_signature(prefix, origin, token, key.id, key)?
     let req_fields : Array[(String, base_codec::Json)] = [
       ("token", base_codec::json_str(token)),
       ("station", base_codec::json_str(key.id)),
@@ -69,10 +66,7 @@ fn redeem_enroll(
       ca_pem: None,
       redirect: "follow",
     }
-    let resp = match (ports.http)(req) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
+    let resp = (ports.http)(req)?
     last_status = resp.status
     last_text = resp.body_text()
     if pi == plane.enroll_prefixes.length() - 1 || resp.status != 401 {
@@ -118,10 +112,7 @@ pub fn enroll_station(
   ports : CliPorts,
 ) -> Result[EnrollResult, String] {
   let plane = station_cloud::spec_of(provider)
-  let key = match station_cloud::load_key(data, ports.key_fs, sep=ports.sep) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let key = station_cloud::load_key(data, ports.key_fs, sep=ports.sep)?
   let is_rig = rig_hash.is_some()
   // Refuse switching station <-> rig while still in a workspace.
   let was_opt = if (ports.cloud_fs.exists)(station_cloud::state_path(data, sep=ports.sep)) {
@@ -135,10 +126,7 @@ pub fn enroll_station(
     _ => ()
   }
 
-  let body = match redeem_enroll(origin, token, provider, key, version, is_rig, ports) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let body = redeem_enroll(origin, token, provider, key, version, is_rig, ports)?
 
   let rig_self : Option[station_cloud::RigSelf] = match rig_hash {
     None => None
@@ -213,10 +201,7 @@ pub fn enroll_station(
     full_pending: Map::new(),
   }
 
-  match station_cloud::write_state(data, state, ports.cloud_fs, sep=ports.sep) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = station_cloud::write_state(data, state, ports.cloud_fs, sep=ports.sep)?
 
   let now_secs = (ports.now_ms)() / 1000L
   match station_cloud::read_lock(data, ports.cloud_fs, ws=None, sep=ports.sep, verify_fn=ports.verify_fn) {
@@ -264,10 +249,7 @@ pub fn run_enroll_command(
   let pos = station_ops::positionals(args, CLI_VALUED_FLAGS)
   let raw_origin = if pos.length() >= 2 { pos[1] } else { "" }
   let token = if pos.length() >= 3 { pos[2] } else { "" }
-  let provider_str = match station_ops::flag(args, "--provider") {
-    Some(p) => p
-    None => "stillfail"
-  }
+  let provider_str = station_ops::flag(args, "--provider").unwrap_or("stillfail")
   let lock_opt = station_ops::flag(args, "--lock")
   let rig_opt = station_ops::flag(args, "--rig")
   let valid_provider = provider_str == "stillfail" || provider_str == "comma"
@@ -368,10 +350,7 @@ pub fn run_enroll_command(
         let lines : Array[String] = []
         match rig_opt {
           Some(_) => {
-            let owner = match joined.owner {
-              Some(o) => o
-              None => ""
-            }
+            let owner = joined.owner.unwrap_or("")
             lines.push(i18n.tr(i18n.lang, "station.cli.rig.joined", [
               ("workspace", joined.workspace_name),
               ("name", joined.name),

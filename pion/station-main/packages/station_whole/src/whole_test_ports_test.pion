@@ -365,7 +365,7 @@ pub fn WholeApiRuntimePort::in_memory() -> WholeApiRuntimePort {
     unarchive_session: fn(_k : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     update_session_field: fn(_k : String, _col : String, _v : String) -> Result[Unit, station_api::ApiError] { Ok(()) },
     archive_thread: fn(_tid : Int64, _arch : Bool, _now : Int64) -> Result[Unit, station_api::ApiError] { Ok(()) },
-    set_thread_title: fn(_tid : Int64, _title : String) -> Unit { () },
+    set_thread_title: fn(_tid : Int64, _title : String) -> Result[Bool, station_api::ApiError] { Ok(true) },
     read_adopted_output: fn(_key : String) -> Array[String] { [] },
     get_stars: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
       match stars_mem.get(ws + "|" + sub) {
@@ -1394,7 +1394,7 @@ pub fn WholeCore::init_pre_handover_with_deps(
   let agents = WholeAgents::new_with_deps(agents_cfg, job_fs, job_backend, rng)
   let eff_cfg_fs = match config_fs {
     Some(f) => f
-    None => station_ops::MemFs::new().ops()
+    None => MemFs::new().ops()
   }
   let (cfg_opt, cfg_err) = match station_ops::ConfigFile::open(eff_cfg_fs, config.data_dir, sep="/") {
     Ok(c) => {

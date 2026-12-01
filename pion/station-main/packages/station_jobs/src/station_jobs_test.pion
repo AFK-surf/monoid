@@ -3237,3 +3237,85 @@ test "Wave 4: load_from_store hydrates catalog passively without adopting, final
   expect(jm.tick_restarts(5000L).length() == 0, "tick_restarts touches nothing")
   expect(job_state_to_str(live_job.state) == "running" && notices.length() == 0, "live_job remains owned exclusively by #jobs")
 }
+
+test "critical_low_disk_sweep_evicts_idle_mirrors_past_2m_lru_and_idle_rooms" {
+  let now = 20000000L
+  let mfs = MemFs::new(now)
+  let fs = mfs.to_port()
+  let (backend, _ks, _so, _ap, _st) = make_test_backend_with_starts(["PATH=/usr/bin"], now)
+  let jm = JobManager::new(
+    "/data",
+    fs,
+    backend,
+    "",
+    fn(_s : String, _t : String) -> Unit {},
+    fn(_j : JobRecord) -> Unit {},
+  )
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+  let rid_old = remote_room_id_v2("ws1", "st1", "sess_old")
+  let rid_fresh = remote_room_id_v2("ws1", "st1", "sess_fresh")
+  let old_dir = "/data/remote/sessions/" + rid_old
+  let fresh_dir = "/data/remote/sessions/" + rid_fresh
+  mfs.put_dir(old_dir + "/work/m_older", 1L, now - 300000L)
+  mfs.put_file(old_dir + "/work/m_older/a.txt", "old", now - 300000L)
+  mfs.put_dir(old_dir + "/work/m_newer", 1L, now - 180000L)
+  mfs.put_file(old_dir + "/work/m_newer/b.txt", "new", now - 180000L)
+  mfs.put_file(old_dir + "/work/extra.bin", "payload", now - 180000L)
+  mfs.put_dir(fresh_dir + "/work/m_fresh", 1L, now - 30000L)
+  mfs.put_file(fresh_dir + "/work/m_fresh/c.txt", "fresh", now - 30000L)
+  rm.rooms.set(rid_old, RemoteRoomRecord::{
+    room_id: rid_old,
+    workspace: "ws1",
+    source_station: "st1",
+    source_session: "sess_old",
+    work_dir: old_dir + "/work",
+    last_used_at: now - 180000L,
+    closed: false,
+  })
+  rm.room_ids.push(rid_old)
+  rm.rooms.set(rid_fresh, RemoteRoomRecord::{
+    room_id: rid_fresh,
+    workspace: "ws1",
+    source_station: "st1",
+    source_session: "sess_fresh",
+    work_dir: fresh_dir + "/work",
+    last_used_at: now - 30000L,
+    closed: false,
+  })
+  rm.room_ids.push(rid_fresh)
+  for entry in [
+    (rid_old, old_dir, "m_newer", now - 180000L),
+    (rid_old, old_dir, "m_older", now - 300000L),
+    (rid_fresh, fresh_dir, "m_fresh", now - 30000L),
+  ] {
+    let (rid, rdir, mn, used_at) = entry
+    let mk = rid + ":" + mn
+    rm.mirrors_map.set(mk, MirrorRecord::{
+      name: mn,
+      room_id: rid,
+      path: rdir + "/work/" + mn,
+      state: MirrorState::Idle,
+      active_task: None,
+      last_used_at: used_at,
+      bytes: 100L,
+      manifest_hash: "",
+    })
+    rm.mirror_keys.push(mk)
+  }
+
+  // Disk stays critically low until both >2m mirrors AND the idle room are gone; <2m mirror & room stay.
+  let rep = rm.sweep(
+    now,
+    low_disk=true,
+    disk_total=Some(1000000000L),
+    disk_still_low=Some(fn() -> Bool {
+      (fs.exists)(old_dir)
+    }),
+  )
+  expect(rep.mirrors_removed.length() == 2, "evicted both idle mirrors older than 2 minutes")
+  expect(rep.mirrors_removed[0] == rid_old + ":m_older", "evicted oldest mirror first (LRU)")
+  expect(rep.mirrors_removed[1] == rid_old + ":m_newer", "evicted second-oldest mirror next")
+  expect(rep.budget_evicted_rooms.length() == 1 && rep.budget_evicted_rooms[0] == rid_old, "evicted idle room when disk stayed critically low")
+  expect(!(fs.exists)(old_dir), "idle room removed from disk")
+  expect((fs.exists)(fresh_dir + "/work/m_fresh"), "fresh mirror and room (<2 min) preserved")
+}

@@ -935,7 +935,8 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
       }
       items.push(with_extra)
     }
-    let body = encode_mcp_tool_rpc_result(rpc_id, base_codec::json_stringify(base_codec::json_arr(items)), false, ended_meta=ended_meta)
+    let listed = if items.length() == 0 { "No jobs." } else { base_codec::json_stringify(base_codec::json_arr(items)) }
+    let body = encode_mcp_tool_rpc_result(rpc_id, listed, false, ended_meta=ended_meta)
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(200, body))
   }
   if tool == "job_log" || tool == "job_stop" {

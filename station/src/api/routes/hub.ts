@@ -11,7 +11,7 @@ import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
 import { type Answer, type Request, error, json, param, segment, ok, Refused, input } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
-import { tr } from "../../ops/i18n.ts";
+import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
 import { log } from "../../ops/log.ts";
 import { agyMachineRoot, type MachineSession, roots as machineRoots } from "../../read/machine.ts";
@@ -254,7 +254,7 @@ export function quotesOf(given: unknown): Quote[] {
   const out: Quote[] = [];
   for (const q of given.slice(0, 20)) {
     const o = q !== null && typeof q === "object" && !Array.isArray(q) ? (q as Record<string, unknown>) : {};
-    const quote: Quote = { author: field(o, "author", "消息", 100), text: field(o, "text", "", 4000), comment: field(o, "comment", "", 4000) };
+    const quote: Quote = { author: field(o, "author", tr(stationLang(), "station.quote.author"), 100), text: field(o, "text", "", 4000), comment: field(o, "comment", "", 4000) };
     if (typeof o.ts === "string" && /^[0-9]+\.[0-9]+$/.test(o.ts)) quote.ts = o.ts;
     if (typeof o.role === "string" && ["agent", "person", "page", "image", "pdf", "file"].includes(o.role)) quote.role = o.role;
     if (typeof o.file === "string" && o.file !== "") quote.file = chars(o.file, 200);

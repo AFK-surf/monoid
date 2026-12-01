@@ -125,3 +125,44 @@ test "local_preview_port_allowed refuses unauthorized localhost ports by default
     Err(e) => md_assert(false, "production default should allow active Running service job: " + e)
   }
 }
+
+test "local_admin_defer_guard delivers exactly once for both synchronous and asynchronous completion" {
+  // 1. Synchronous completion inside RouteLater::start: must return Respond(resp) directly
+  //    instead of Defer + dropped async callback.
+  let async_calls : Array[Int] = []
+  let sync_action = local_admin_defer_guard(
+    fn(on_later : (station_http::HttpResponse) -> Unit) -> station_http::HandlerAction {
+      on_later(station_http::HttpResponse::json(200, "{\"uses\":[1]}"))
+      station_http::HandlerAction::Defer
+    },
+    fn(_resp : station_http::HttpResponse) -> Unit { async_calls.push(1) },
+  )
+  md_assert(async_calls.length() == 0, "sync completion must not invoke deliver_async")
+  match sync_action {
+    station_http::HandlerAction::Respond(r) => {
+      md_assert(r.status == 200, "sync completion must return 200")
+      md_assert(r.body.to_string() == "{\"uses\":[1]}", "sync completion body mismatch")
+    }
+    _ => md_assert(false, "sync completion must return HandlerAction::Respond, not Defer")
+  }
+
+  // 2. Asynchronous completion after Defer returned: must return Defer, then deliver_async once.
+  let saved_cb : Array[(station_http::HttpResponse) -> Unit] = []
+  let delivered : Array[station_http::HttpResponse] = []
+  let async_action = local_admin_defer_guard(
+    fn(on_later : (station_http::HttpResponse) -> Unit) -> station_http::HandlerAction {
+      saved_cb.push(on_later)
+      station_http::HandlerAction::Defer
+    },
+    fn(resp : station_http::HttpResponse) -> Unit { delivered.push(resp) },
+  )
+  match async_action {
+    station_http::HandlerAction::Defer => ()
+    _ => md_assert(false, "async completion must return HandlerAction::Defer")
+  }
+  md_assert(delivered.length() == 0, "deliver_async must not fire before callback")
+  md_assert(saved_cb.length() == 1, "expected saved callback")
+  (saved_cb[0])(station_http::HttpResponse::json(200, "{\"uses\":[2]}"))
+  md_assert(delivered.length() == 1, "deliver_async must fire exactly once")
+  md_assert(delivered[0].status == 200 && delivered[0].body.to_string() == "{\"uses\":[2]}", "async response mismatch")
+}

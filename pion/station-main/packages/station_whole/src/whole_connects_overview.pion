@@ -40,10 +40,7 @@ pub fn build_connect_overview_inputs(
       Some(w) if w.trim().length() > 0 => Some(w.trim())
       _ => None
     }
-    let eff_ws = match cws_opt {
-      Some(w) => w
-      None => home_ws
-    }
+    let eff_ws = cws_opt.unwrap_or(home_ws)
     if eff_ws != viewer.workspace {
       continue
     }

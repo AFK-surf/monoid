@@ -87,6 +87,26 @@ pub fn move_path(d : Double, v : Double, t : Double, dur : Double) -> (Double, D
 }
 
 ///|
+/// Position-only counterpart of `move_path` (same critically damped spring offset from end, without velocity or tuple
+/// allocation). Keep formulas and branch conditions in sync with `move_path` above.
+pub fn move_pos_at(d : Double, v : Double, t : Double, dur : Double) -> Double {
+  if dur <= 0.0 || t >= time_gone(dur, 0.0) {
+    return 0.0
+  }
+  if t <= 0.0 {
+    return d
+  }
+  let w = move_k / dur
+  let b = v + w * d
+  let s = move_k * t / dur
+  let e = @dmath.exp(-s)
+  let x = (d + b * t) * e
+  let xt = (d + b * dur) * move_k_exp
+  let m = (1.0 - (1.0 + s) * e) / move_end
+  x - xt * m
+}
+
+///|
 /// How far (points) what goes `v` points a ms is carried as it is told to stop: as far as a Move from that speed
 /// slows to rest on its own way (move_path from `v` with nothing left of it then: ω·d + v = 0, as long as move_ms has a
 /// way that far), never past it and back.

@@ -79,6 +79,8 @@ fn handle_actor_node_open(
     st.core.config.home_workspace,
     bridge.data_dir,
     bridge.sep,
+    host_workspaces=pshare_current_host_workspaces(ctx),
+    revoked_borrowed=Some(st.copilot.revoked_borrowed),
   ) {
     Ok(p) => p
     Err(e) => {
@@ -317,6 +319,19 @@ fn handle_actor_node_open(
   }
   let skills_opt = resolve_session_skills_dir(policy.agent_home, comma_mem_opt, bridge.sep)
   let effective_model = resolve_effective_model(row.model, policy.profile.model)
+  let session_ws : Option[String] = match row.ws {
+    Some(w) if w.length() > 0 => Some(w)
+    _ => if st.core.agents.config.home_ws.length() > 0 { Some(st.core.agents.config.home_ws) } else { None }
+  }
+  let session_git_id : Option[station_drivers::SessionGitIdentity] = if eff_person.length() > 0 {
+    let git_path = nodepath::join(bridge.sep, [bridge.data_dir, "git-identities.json"])
+    match (ctx.ops_fs.read_bytes)(git_path) {
+      Ok(b) => station_drivers::resolve_session_git_identity_from_json(b.to_string(), session_ws, Some(eff_person))
+      Err(_) => None
+    }
+  } else {
+    None
+  }
   let spawn_once = fn(
     resume_arg : Option[String],
     is_resume_lost : Bool,
@@ -331,6 +346,7 @@ fn handle_actor_node_open(
       resume=resume_arg,
       model=effective_model,
       effort=row.effort,
+      git_identity=session_git_id,
     ) {
       Ok(s) => s
       Err(e) => {

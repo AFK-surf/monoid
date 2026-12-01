@@ -9,6 +9,8 @@
 // 2. Top-down 32-bit BI_RGB BMP uploads to DXGI_FORMAT_B8G8R8X8_UNORM and mb_host_image_pixels swaps R/B with alpha=255.
 // 3. Regular PNG decoded via WIC uploads to DXGI_FORMAT_B8G8R8A8_UNORM and mb_host_image_pixels reads back premultiplied RGBA.
 // 4. Malformed MBRAWPRE vectors fail directly with state == -1 without falling through to WIC.
+// 5. mb_clipboard_image_prepare converts JPEG (including EXIF Orientation 6) and BMP into exact-size PNG and bottom-up
+//    CF_DIB clipboard blobs, and rejects unreadable bytes.
 #define MB_NO_MOONBIT_H 1
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS
@@ -144,6 +146,109 @@ static int make_wic_png_2x2(uint8_t **out_png, size_t *out_len) {
   return ok;
 }
 
+// Encode a 16x8 JPEG (left 8x8 red, right 8x8 blue) via WIC, optionally setting EXIF Orientation (`exif_orient` 2..8).
+static int make_wic_jpeg_16x8(UINT16 exif_orient, uint8_t **out_jpg, size_t *out_len) {
+  *out_jpg = NULL;
+  *out_len = 0;
+  const UINT w = 16, h = 8;
+  uint8_t bgr[w * h * 3];
+  for (UINT y = 0; y < h; y++) {
+    for (UINT x = 0; x < w; x++) {
+      uint8_t *px = bgr + (y * w + x) * 3;
+      if (x < 8) {
+        px[0] = 20; px[1] = 20; px[2] = 235;  // red (BGR)
+      } else {
+        px[0] = 235; px[1] = 20; px[2] = 20;  // blue (BGR)
+      }
+    }
+  }
+  IWICImagingFactory *wic = NULL;
+  IStream *stream = NULL;
+  IWICBitmapEncoder *enc = NULL;
+  IWICBitmapFrameEncode *frame = NULL;
+  IWICMetadataQueryWriter *meta = NULL;
+  int ok = 0;
+  WICPixelFormatGUID fmt = GUID_WICPixelFormat24bppBGR;
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(CreateStreamOnHGlobal(NULL, TRUE, &stream)) &&
+      SUCCEEDED(wic->CreateEncoder(GUID_ContainerFormatJpeg, NULL, &enc)) &&
+      SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)) &&
+      SUCCEEDED(enc->CreateNewFrame(&frame, NULL)) &&
+      SUCCEEDED(frame->Initialize(NULL)) &&
+      SUCCEEDED(frame->SetSize(w, h)) &&
+      SUCCEEDED(frame->SetPixelFormat(&fmt)) &&
+      IsEqualGUID(fmt, GUID_WICPixelFormat24bppBGR)) {
+    int meta_ok = 1;
+    if (exif_orient >= 2 && exif_orient <= 8) {
+      PROPVARIANT v;
+      PropVariantInit(&v);
+      v.vt = VT_UI2;
+      v.uiVal = exif_orient;
+      meta_ok = SUCCEEDED(frame->GetMetadataQueryWriter(&meta)) &&
+                SUCCEEDED(meta->SetMetadataByName(L"/app1/ifd/{ushort=274}", &v));
+      PropVariantClear(&v);
+    }
+    if (meta_ok &&
+        SUCCEEDED(frame->WritePixels(h, w * 3, (UINT)sizeof(bgr), bgr)) &&
+        SUCCEEDED(frame->Commit()) &&
+        SUCCEEDED(enc->Commit())) {
+      HGLOBAL hg = NULL;
+      STATSTG st = {};
+      if (SUCCEEDED(GetHGlobalFromStream(stream, &hg)) && SUCCEEDED(stream->Stat(&st, STATFLAG_NONAME))) {
+        size_t n = (size_t)st.cbSize.QuadPart;
+        const void *p = GlobalLock(hg);
+        *out_jpg = (uint8_t *)malloc(n ? n : 1);
+        if (p && *out_jpg) {
+          memcpy(*out_jpg, p, n);
+          *out_len = n;
+          ok = 1;
+        }
+        if (p) GlobalUnlock(hg);
+      }
+    }
+  }
+  if (meta) meta->Release();
+  if (frame) frame->Release();
+  if (enc) enc->Release();
+  if (stream) stream->Release();
+  if (wic) wic->Release();
+  return ok;
+}
+
+// Decode a PNG blob via WIC to verify dimensions and read top-left and bottom-right BGRA pixels.
+static int probe_wic_png(const void *png, size_t n, UINT *out_w, UINT *out_h, uint8_t tl[4], uint8_t br[4]) {
+  IWICImagingFactory *wic = NULL;
+  IWICStream *in = NULL;
+  IWICBitmapDecoder *dec = NULL;
+  IWICBitmapFrameDecode *frame = NULL;
+  IWICFormatConverter *bgra = NULL;
+  int ok = 0;
+  UINT w = 0, h = 0;
+  if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) &&
+      SUCCEEDED(wic->CreateStream(&in)) && SUCCEEDED(in->InitializeFromMemory((BYTE *)png, (DWORD)n)) &&
+      SUCCEEDED(wic->CreateDecoderFromStream(in, NULL, WICDecodeMetadataCacheOnDemand, &dec)) &&
+      SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&bgra)) &&
+      SUCCEEDED(bgra->Initialize(frame, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone, NULL, 0.0,
+                                 WICBitmapPaletteTypeCustom)) &&
+      SUCCEEDED(bgra->GetSize(&w, &h)) && w > 0 && h > 0) {
+    uint8_t *buf = (uint8_t *)malloc((size_t)w * h * 4u);
+    if (buf && SUCCEEDED(bgra->CopyPixels(NULL, w * 4, w * h * 4, buf))) {
+      *out_w = w;
+      *out_h = h;
+      memcpy(tl, buf, 4);
+      memcpy(br, buf + ((size_t)h * w - 1u) * 4u, 4);
+      ok = 1;
+    }
+    free(buf);
+  }
+  if (bgra) bgra->Release();
+  if (frame) frame->Release();
+  if (dec) dec->Release();
+  if (in) in->Release();
+  if (wic) wic->Release();
+  return ok;
+}
+
 int main(void) {
   HRESULT co = CoInitializeEx(NULL, COINIT_MULTITHREADED);
   CHECK(SUCCEEDED(co));
@@ -266,6 +371,112 @@ int main(void) {
       CHECK(wait_image(id, info) == -1);
       mb_host_image_free(id);
     }
+  }
+
+  // 5a. mb_clipboard_image_prepare converts a JPEG into exact-size PNG and bottom-up CF_DIB
+  {
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0;
+    CHECK(make_wic_jpeg_16x8(1, &jpg, &jpg_len) == 1);
+    if (jpg) {
+      HGLOBAL png_h = NULL, dib_h = NULL;
+      CHECK(mb_clipboard_image_prepare(jpg, jpg_len, &png_h, &dib_h) == 1);
+      CHECK(png_h != NULL && dib_h != NULL);
+      if (png_h) {
+        static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+        size_t pn = GlobalSize(png_h);
+        const uint8_t *pp = (const uint8_t *)GlobalLock(png_h);
+        CHECK(pp && pn >= 8 && memcmp(pp, sig, 8) == 0);
+        UINT pw = 0, ph = 0;
+        uint8_t tl[4] = {}, br[4] = {};
+        CHECK(pp && probe_wic_png(pp, pn, &pw, &ph, tl, br) == 1);
+        CHECK(pw == 16 && ph == 8);
+        // top-left is red (BGRA: B low, R high), bottom-right is blue (B high, R low)
+        CHECK(tl[2] > 200 && tl[0] < 60 && tl[3] == 255);
+        CHECK(br[0] > 200 && br[2] < 60 && br[3] == 255);
+        if (pp) GlobalUnlock(png_h);
+        GlobalFree(png_h);
+      }
+      if (dib_h) {
+        const uint8_t *dp = (const uint8_t *)GlobalLock(dib_h);
+        CHECK(dp && GlobalSize(dib_h) == sizeof(BITMAPINFOHEADER) + 16u * 8u * 4u);
+        if (dp) {
+          const BITMAPINFOHEADER *bh = (const BITMAPINFOHEADER *)dp;
+          CHECK(bh->biSize == sizeof(BITMAPINFOHEADER) && bh->biWidth == 16 && bh->biHeight == 8 &&
+                bh->biBitCount == 32 && bh->biCompression == BI_RGB);
+          const uint8_t *bits = dp + sizeof(BITMAPINFOHEADER);
+          // bottom-up DIB: row 0 is bottom of image, row 7 is top of image
+          const uint8_t *top_left = bits + (7u * 16u + 0u) * 4u;
+          const uint8_t *bot_right = bits + (0u * 16u + 15u) * 4u;
+          CHECK(top_left[2] > 200 && top_left[0] < 60 && top_left[3] == 255);
+          CHECK(bot_right[0] > 200 && bot_right[2] < 60 && bot_right[3] == 255);
+          GlobalUnlock(dib_h);
+        }
+        GlobalFree(dib_h);
+      }
+      free(jpg);
+    }
+  }
+
+  // 5b. mb_clipboard_image_prepare applies EXIF Orientation 6 (90 deg CW: 16x8 -> 8x16, red on top, blue on bottom)
+  {
+    uint8_t *jpg = NULL;
+    size_t jpg_len = 0;
+    CHECK(make_wic_jpeg_16x8(6, &jpg, &jpg_len) == 1);
+    if (jpg) {
+      HGLOBAL png_h = NULL, dib_h = NULL;
+      CHECK(mb_clipboard_image_prepare(jpg, jpg_len, &png_h, &dib_h) == 1);
+      CHECK(png_h != NULL && dib_h != NULL);
+      if (png_h) {
+        size_t pn = GlobalSize(png_h);
+        const uint8_t *pp = (const uint8_t *)GlobalLock(png_h);
+        UINT pw = 0, ph = 0;
+        uint8_t tl[4] = {}, br[4] = {};
+        CHECK(pp && probe_wic_png(pp, pn, &pw, &ph, tl, br) == 1);
+        CHECK(pw == 8 && ph == 16);
+        CHECK(tl[2] > 200 && tl[0] < 60);
+        CHECK(br[0] > 200 && br[2] < 60);
+        if (pp) GlobalUnlock(png_h);
+        GlobalFree(png_h);
+      }
+      if (dib_h) {
+        const uint8_t *dp = (const uint8_t *)GlobalLock(dib_h);
+        CHECK(dp != NULL);
+        if (dp) {
+          const BITMAPINFOHEADER *bh = (const BITMAPINFOHEADER *)dp;
+          CHECK(bh->biWidth == 8 && bh->biHeight == 16 && bh->biBitCount == 32);
+          const uint8_t *bits = dp + sizeof(BITMAPINFOHEADER);
+          // bottom-up DIB: row 15 is top (red), row 0 is bottom (blue)
+          const uint8_t *top_left = bits + (15u * 8u + 0u) * 4u;
+          const uint8_t *bot_right = bits + (0u * 8u + 7u) * 4u;
+          CHECK(top_left[2] > 200 && top_left[0] < 60);
+          CHECK(bot_right[0] > 200 && bot_right[2] < 60);
+          GlobalUnlock(dib_h);
+        }
+        GlobalFree(dib_h);
+      }
+      free(jpg);
+    }
+  }
+
+  // 5c. mb_clipboard_image_prepare converts BMP and rejects invalid/empty bytes
+  {
+    size_t bmp_len = 0;
+    uint8_t *bmp = make_raw_bmp(2, 2, 180, 60, 20, &bmp_len);
+    HGLOBAL png_h = NULL, dib_h = NULL;
+    CHECK(mb_clipboard_image_prepare(bmp, bmp_len, &png_h, &dib_h) == 1);
+    CHECK(png_h != NULL && dib_h != NULL);
+    if (png_h) GlobalFree(png_h);
+    if (dib_h) GlobalFree(dib_h);
+    free(bmp);
+
+    const uint8_t junk[12] = {'n', 'o', 't', ' ', 'a', 'n', ' ', 'i', 'm', 'a', 'g', 'e'};
+    png_h = (HGLOBAL)1;
+    dib_h = (HGLOBAL)1;
+    CHECK(mb_clipboard_image_prepare(junk, sizeof(junk), &png_h, &dib_h) == 0);
+    CHECK(png_h == NULL && dib_h == NULL);
+    CHECK(mb_clipboard_image_prepare(NULL, 0, &png_h, &dib_h) == 0);
+    CHECK(png_h == NULL && dib_h == NULL);
   }
 
   g_test_ctx->Release();

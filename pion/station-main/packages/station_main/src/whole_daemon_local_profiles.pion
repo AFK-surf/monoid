@@ -1,0 +1,71 @@
+import "host_shim"
+import "station_api"
+import "station_http"
+
+fn WholeDaemonRuntime::local_profile_check(
+  self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState,
+  viewer : station_api::Viewer, req : station_http::HttpRequest, target : String,
+) -> Option[station_http::HandlerAction] {
+  if req.method != "POST" { return None }
+  let (path, _, _) = station_http::parse_request_target(target)
+  match parse_async_accounts_profile_route(path) {
+    Some((_, "check")) => ()
+    _ => return None
+  }
+  if self.check_oldest_core_fast(st, req.method, path, req.headers) is Some(resp) {
+    return Some(station_http::HandlerAction::Respond(resp))
+  }
+  if st.core.api.read_only_handover || !viewer.manages_station() {
+    return Some(station_http::HandlerAction::Respond(station_api::json_error(403, "profile check unavailable")))
+  }
+  let gen = match st.mcp_srv.connection_generation(req.conn_id) {
+    Some(g) => g
+    None => return Some(station_http::HandlerAction::Respond(station_api::json_error(503, "connection closed")))
+  }
+  let now = host_shim::wall_ms()
+  let claim = match st.core.api.admin.claim_async_idempotency(viewer, req.method, path, req.headers, now) {
+    station_api::AsyncIdemClaim::Claimed(sk, ik) => Some((sk, ik))
+    station_api::AsyncIdemClaim::NotKeyed => None
+    station_api::AsyncIdemClaim::Replay(resp) | station_api::AsyncIdemClaim::Conflict(resp) => return Some(station_http::HandlerAction::Respond(resp))
+  }
+  let sid = st.next_bg_sid()
+  match try_intercept_async_accounts_op(ctx, st, sid, -1L, req.method, path, req.headers, req.body, viewer, station_api::lang_of_core(req), claim) {
+    Some(Ok(op)) => {
+      st.admin_streams.set(sid, AdminStreamState::{
+        sid, conn_id: -1L, remote_id: "", is_front: false,
+        mode: AdminStreamMode::WaitingAsyncOp(op), rx_buf: Bytes::new(0), last_sse_ping_ms: 0L,
+      })
+      st.local_profile_checks.set(sid, (req.conn_id, gen))
+      Some(station_http::HandlerAction::Defer)
+    }
+    result => {
+      let resp = match result { Some(Err(r)) => r, _ => station_api::json_error(501, "profile check unavailable") }
+      if claim is Some((sk, ik)) {
+        st.core.api.admin.complete_async_idempotency(sk, ik, viewer, req.method, path, resp, now)
+      }
+      Some(station_http::HandlerAction::Respond(resp))
+    }
+  }
+}
+
+fn finish_detached_admin(st : WholeRuntimeState, sid : Int64, resp : station_http::HttpResponse) -> Unit {
+  st.admin_streams.remove(sid)
+  if st.local_profile_checks.get(sid) is Some((conn, gen)) {
+    st.local_profile_checks.remove(sid)
+    if st.mcp_srv.connection_generation(conn) == Some(gen) {
+      let _ = st.mcp_srv.respond_with_callbacks(conn, station_http::HandlerAction::Respond(resp), st.mcp_cb)
+    }
+  }
+}
+
+fn disconnect_local_profile_checks(ctx : DaemonCtx, st : WholeRuntimeState, conn : Int) -> Unit {
+  for sid in st.local_profile_checks.keys() {
+    if st.local_profile_checks.get(sid) is Some((id, _)) && id == conn {
+      st.local_profile_checks.remove(sid)
+      if st.admin_streams.get(sid) is Some(stream) && stream.mode is AdminStreamMode::WaitingAsyncOp(op) {
+        cancel_async_admin_op(ctx, st, op)
+      }
+      st.admin_streams.remove(sid)
+    }
+  }
+}

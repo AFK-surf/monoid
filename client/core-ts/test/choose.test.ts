@@ -1089,3 +1089,245 @@ test("auto station allowlist: skips allowlisted stations where the resolved runt
   setFullOverview("worker", [{ id: "claude", installed: false }]);
   assert.equal(view().station.id, "prover");
 });
+
+test("the runtime can be set whichever model is picked, and its models are then the ones listed", () => {
+  const { choose, setStations, setOverview, view } = makeAllowlistRig();
+  const station = "ws1/st1";
+  const account = (id: string, runtime: string, models: string[]) => ({ id, name: `${id}@example.test`, runtime, runtimes: [runtime], models, efforts: ["low", "high"], access: { kind: "subscription" }, check: { state: "ok" } });
+  setStations([{ id: "st1", station, name: "Willow", online: true }]);
+  setOverview("st1", [
+    account("claude-1", "claude", ["claude-opus-5-5", "claude-sonnet-4-6", "claude-haiku-4-5"]),
+    account("codex-1", "codex", ["gpt-5.4"]),
+    account("kiro-1", "kiro", ["claude-sonnet-4-6", "claude-opus-5-5", "kiro-auto"]),
+  ]);
+  const panel = (): J => {
+    const res = choose.compute({ topic: "pick", station, of: "new" });
+    assert.ok(res !== undefined && "ok" in res);
+    const shaped = conform("PickView", res.ok);
+    assert.ok("ok" in shaped, JSON.stringify(shaped));
+    return shaped.ok;
+  };
+  const listed = () => panel().options.map((o: J) => o.model).sort();
+  const row = (id: string): J => panel().options.find((o: J) => o.model === id);
+  // (what pressing a model's row asks: the model as it would run, `usual`)
+  const press = (id: string) => choose.save(station, "new", { model: id, ...row(id).usual });
+  const picked = () => [view().pick.value.model, view().pick.value.runtime];
+
+  // Sonnet last ran on Claude Code here; a model of one runtime is the one picked.
+  choose.used(station, { model: "claude-sonnet-4-6", runtime: "claude", effort: "high" });
+  choose.pickNew("ws1", { station: "st1", model: "gpt-5.4", runtime: "codex" });
+  choose.set(station, "new", { open: true });
+  assert.deepEqual(panel().runtimes, ["claude", "codex", "kiro"], "every runtime of the station, though the model picked runs on one");
+  assert.equal(listed().length, 5);
+  assert.equal(row("claude-sonnet-4-6").usual.runtime, "claude");
+
+  // A runtime the model picked does not run on: its first model, and its models alone listed.
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.deepEqual([panel().draft.model, panel().draft.runtime], ["claude-opus-5-5", "kiro"]);
+  assert.deepEqual(picked(), ["claude-opus-5-5", "kiro"]);
+  assert.deepEqual(listed(), ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]);
+  assert.deepEqual(panel().runtimes, ["claude", "codex", "kiro"]);
+
+  // A model pressed keeps the runtime set by hand, though it last ran on another.
+  assert.equal(row("claude-sonnet-4-6").usual.runtime, "kiro");
+  press("claude-sonnet-4-6");
+  assert.deepEqual(picked(), ["claude-sonnet-4-6", "kiro"]);
+
+  // A runtime the model picked runs on too: the model kept.
+  choose.save(station, "new", { runtime: "claude" });
+  assert.deepEqual(picked(), ["claude-sonnet-4-6", "claude"]);
+  assert.deepEqual(listed(), ["claude-haiku-4-5", "claude-opus-5-5", "claude-sonnet-4-6"]);
+
+  // Opened again, every model; a runtime set then goes to the model a new chat last started on with it.
+  choose.used(station, { model: "kiro-auto", runtime: "kiro", effort: null });
+  choose.set(station, "new", { open: true });
+  assert.equal(listed().length, 5);
+  press("claude-haiku-4-5");
+  choose.set(station, "new", { open: true });
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.deepEqual(picked(), ["kiro-auto", "kiro"]);
+});
+
+test("a station of one runtime offers no runtime to set", () => {
+  const { choose, setStations, setOverview } = makeAllowlistRig();
+  const station = "ws1/st1";
+  setStations([{ id: "st1", station, name: "Willow", online: true }]);
+  setOverview("st1", [{ id: "claude-1", name: "c@example.test", runtime: "claude", runtimes: ["claude"], models: ["claude-opus-5-5", "claude-haiku-4-5"], access: { kind: "subscription" }, check: { state: "ok" } }]);
+  choose.pickNew("ws1", { station: "st1", model: "claude-opus-5-5", runtime: "claude" });
+  const res = choose.compute({ topic: "pick", station, of: "new" });
+  assert.ok(res !== undefined && "ok" in res);
+  assert.deepEqual([(res.ok as J).runtimes, (res.ok as J).runtimeFixed], [[], false]);
+});
+
+test("in an existing session, pressing a runtime narrows the list and holds the draft until a model row is pressed (and respects sessionRuntimeChange)", () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const data = new Data(host, runner, { owner: () => "s1" });
+  Effect.runSync(data.open(["s1"]));
+  const store = new Store(host, runner);
+  const station = "ws1/st1";
+  const account = (id: string, runtime: string, models: string[]) => ({
+    id, name: `${id}@example.test`, runtime, runtimes: [runtime], models, efforts: ["low", "high"], access: { kind: "subscription" }, check: { state: "ok" },
+  });
+  const profiles = [
+    account("claude-1", "claude", ["claude-opus-5-5", "claude-sonnet-4-6"]),
+    account("codex-1", "codex", ["gpt-5.4"]),
+    account("kiro-1", "kiro", ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]),
+    account("kiro-2", "kiro", ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]),
+    account("kiro-3", "kiro", ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]),
+  ];
+  let agent: J = {
+    session: { key: "chat:c-1", runtime: "codex", model: "gpt-5.4", effort: null, profile: "codex-1", profilePinned: true },
+    account: { id: "codex-1", name: "codex-1@example.test" },
+    profiles: [profiles[1]],
+    choices: models({ profiles: [profiles[1]] }, 1_000),
+  };
+  const choose = new Choose({ store, data, now: () => 1_000, agent: (_st, k) => (k === "chat:c-1" ? agent : null) });
+  store.watch({ topic: "stations", scope: "ws1" }, () => {});
+  store.set({ topic: "stations", scope: "ws1" }, { ok: [{ id: "st1", station, name: "Willow", online: true }] });
+  const ovTopic = { topic: "overview" as const, station };
+  store.watch(ovTopic, () => {});
+  store.set(ovTopic, { ok: { profiles, sessionRuntimeChange: true, accountSubsets: true } });
+  const partTopic = { topic: "stationPart" as const, scope: "ws1", station, part: "profiles" };
+  store.watch(partTopic, () => {});
+  store.set(partTopic, { ok: profiles });
+
+  const sessionOf = "session:chat:c-1";
+  const panel = (): J => {
+    const res = choose.compute({ topic: "pick", station, of: sessionOf });
+    assert.ok(res !== undefined && "ok" in res);
+    const shaped = conform("PickView", res.ok);
+    assert.ok("ok" in shaped, JSON.stringify(shaped));
+    return shaped.ok;
+  };
+  const listed = () => panel().options.map((o: J) => o.model).sort();
+  const row = (id: string): J => panel().options.find((o: J) => o.model === id);
+
+  // 1. sessionRuntimeChange: true — pressing a runtime narrows the list and holds the draft, sending NO session.settings op.
+  choose.set(station, sessionOf, { open: true });
+  assert.deepEqual(panel().runtimes, ["claude", "codex", "kiro"]);
+  assert.equal(panel().runtimeFixed, false);
+  const rtPick = choose.save(station, sessionOf, { runtime: "kiro" });
+  assert.ok("done" in rtPick && rtPick.done.saved === false, "pressing a runtime in an existing session must not send session.settings");
+  assert.deepEqual([panel().value.model, panel().value.runtime], ["gpt-5.4", "codex"]);
+  assert.deepEqual([panel().draft.model, panel().draft.runtime], ["claude-opus-5-5", "kiro"]);
+  assert.equal(panel().changed, true);
+  assert.deepEqual(listed(), ["claude-opus-5-5", "claude-sonnet-4-6", "kiro-auto"]);
+
+  // Picking an account subset on the narrowed runtime also stays in the held draft until a model row is pressed.
+  const subsetPick = choose.save(station, sessionOf, { profiles: ["kiro-1", "kiro-2"] });
+  assert.ok("done" in subsetPick && subsetPick.done.saved === false, "account subset while switching session runtime must stay drafted until a model is pressed");
+  assert.deepEqual(panel().draft.profiles, ["kiro-1", "kiro-2"]);
+
+  // Pressing a model row commits session.settings with the chosen runtime and account subset.
+  const committed = choose.save(station, sessionOf, { model: "claude-sonnet-4-6", ...row("claude-sonnet-4-6").usual });
+  assert.ok("op" in committed, "pressing a model row commits session.settings");
+  assert.equal(committed.op.path, "/sessions/chat%3Ac-1/settings");
+  const body = committed.op.body as J;
+  assert.deepEqual([body.model, body.runtime, body.profiles], ["claude-sonnet-4-6", "kiro", ["kiro-1", "kiro-2"]]);
+  choose.settled(station, sessionOf);
+
+  // Closing the panel without pressing a model drops the uncommitted runtime draft.
+  agent = {
+    session: { key: "chat:c-1", runtime: "claude", model: "claude-sonnet-4-6", effort: null, profile: "claude-1", profilePinned: true },
+    account: { id: "claude-1", name: "claude-1@example.test" },
+    profiles: [profiles[0]],
+    choices: models({ profiles: [profiles[0]] }, 1_000),
+  };
+  choose.set(station, sessionOf, { open: true });
+  const sameModelRt = choose.save(station, sessionOf, { runtime: "kiro" });
+  assert.ok("done" in sameModelRt && sameModelRt.done.saved === false);
+  assert.deepEqual([panel().value.runtime, panel().draft.runtime, panel().option], ["claude", "kiro", "claude-sonnet-4-6"]);
+  choose.set(station, sessionOf, { open: false });
+  assert.deepEqual([panel().draft.runtime, panel().changed], ["claude", false]);
+
+  // 2. sessionRuntimeChange: false — no runtime chips offered, and a runtime press sends nothing.
+  store.set(ovTopic, { ok: { profiles, sessionRuntimeChange: false, accountSubsets: true } });
+  choose.set(station, sessionOf, { open: true });
+  assert.deepEqual([panel().runtimes, panel().runtimeFixed], [[], true]);
+  const blockedRt = choose.save(station, sessionOf, { runtime: "kiro" });
+  assert.ok("done" in blockedRt && blockedRt.done.saved === false);
+  assert.equal(panel().draft.runtime, "claude");
+});
+
+test("runtime move drops an incompatible draft or borrowed model (including Devin Fusion) and supports account subsets and legacy tiered history", () => {
+  const { choose, data, store, setStations, view } = makeAllowlistRig();
+  const station = "ws1/st1";
+  const other = "ws1/st2";
+  const account = (id: string, runtimes: string[], models: string[]) => ({
+    id, name: `${id}@example.test`, runtime: runtimes[0], runtimes, models, efforts: ["low", "medium", "high"], access: { kind: "subscription" }, check: { state: "ok" },
+  });
+  const st1Profiles = [
+    account("shared-1", ["claude", "kiro"], ["claude-opus-5-5", "claude-sonnet-4-6"]),
+    account("shared-2", ["claude", "kiro"], ["claude-opus-5-5", "claude-sonnet-4-6"]),
+    account("claude-only", ["claude"], ["claude-opus-5-5"]),
+    account("kiro-only", ["kiro"], ["claude-opus-5-5", "claude-sonnet-4-6"]),
+    account("codex-1", ["codex"], ["gpt-5.4"]),
+    account("devin-1", ["devin"], ["claude-opus-5-5", "swe-2"]),
+    account("agy-1", ["agy"], ["gemini-3.5-pro", "gemini-3.5-flash"]),
+  ];
+  const st2Profiles = [
+    account("far-codex", ["codex"], ["gpt-6-far"]),
+  ];
+  setStations([
+    { id: "st1", station, name: "Willow", online: true },
+    { id: "st2", station: other, name: "Office", online: true },
+  ]);
+  const setFull = (st: string, profiles: J[]) => {
+    const ov = { topic: "overview" as const, station: st };
+    store.watch(ov, () => {});
+    store.set(ov, { ok: { profiles, accountSubsets: true } });
+    const part = { topic: "stationPart" as const, scope: "ws1", station: st, part: "profiles" };
+    store.watch(part, () => {});
+    store.set(part, { ok: profiles });
+  };
+  setFull(station, st1Profiles);
+  setFull(other, st2Profiles);
+  const panel = (): J => {
+    const res = choose.compute({ topic: "pick", station, of: "new" });
+    assert.ok(res !== undefined && "ok" in res);
+    const shaped = conform("PickView", res.ok);
+    assert.ok("ok" in shaped, JSON.stringify(shaped));
+    return shaped.ok;
+  };
+  const listed = () => panel().options.map((o: J) => o.model).sort();
+
+  // 1. Borrowed model drafted in panel, then runtime pressed: drops borrowable draft and switches cleanly without throwing borrow.first.
+  choose.pickNew("ws1", { station: "st1", model: "claude-opus-5-5", runtime: "claude" });
+  choose.set(station, "new", { open: true, otherStations: true });
+  choose.set(station, "new", { model: "gpt-6-far" });
+  assert.ok(panel().borrow !== null, "borrowed model drafted before runtime switch");
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.equal(panel().borrow ?? null, null);
+  assert.deepEqual([view().pick.value.model, view().pick.value.runtime], ["claude-opus-5-5", "kiro"]);
+  assert.deepEqual(listed(), ["claude-opus-5-5", "claude-sonnet-4-6"]);
+
+  // 2. Devin Fusion sidekick drafted in panel, then Codex pressed: drops incompatible Fusion draft and narrows to Codex.
+  choose.set(station, "new", { open: true });
+  choose.set(station, "new", { model: "fusion-claude-opus-5-5-sidekick-swe-2-medium", runtime: "devin" });
+  choose.save(station, "new", { runtime: "codex" });
+  assert.deepEqual([view().pick.value.model, view().pick.value.runtime], ["gpt-5.4", "codex"]);
+  assert.deepEqual(listed(), ["gpt-5.4"]);
+
+  // 3. Account subsets combined with a runtime choice: shared subset survives compatible runtime move, incompatible accounts drop cleanly.
+  choose.set(station, "new", { open: true });
+  choose.save(station, "new", { model: "claude-opus-5-5", runtime: "claude" });
+  choose.save(station, "new", { profiles: ["shared-1", "shared-2"] });
+  assert.deepEqual(view().pick.value.profiles, ["shared-1", "shared-2"]);
+  choose.save(station, "new", { runtime: "kiro" });
+  assert.deepEqual([view().pick.value.runtime, view().pick.value.profiles], ["kiro", ["shared-1", "shared-2"]]);
+  choose.save(station, "new", { runtime: "codex" });
+  assert.deepEqual([view().pick.value.runtime, view().pick.value.profile, view().pick.value.profiles], ["codex", null, undefined]);
+
+  // 4. modelOn matches older tiered agy/devin IDs in frequent history (not falling back to runs[0]).
+  data.put("choice", "ws:ws1:frequent", [
+    { model: "gemini-3.5-flash-high", runtime: "agy", effort: null, count: 2, last: 500 },
+    { model: "fusion-claude-opus-5-5-max-sidekick-swe-2-medium", runtime: "devin", effort: null, count: 2, last: 600 },
+  ], false);
+  choose.set(station, "new", { open: true });
+  choose.save(station, "new", { runtime: "agy" });
+  assert.deepEqual([view().pick.value.model, view().pick.value.runtime], ["gemini-3.5-flash", "agy"]);
+  choose.set(station, "new", { open: true });
+  choose.save(station, "new", { runtime: "devin" });
+  assert.deepEqual([view().pick.value.model, view().pick.value.runtime], ["fusion-claude-opus-5-5-sidekick-swe-2-medium", "devin"]);
+});

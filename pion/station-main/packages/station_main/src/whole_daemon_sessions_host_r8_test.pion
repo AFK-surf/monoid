@@ -1245,7 +1245,7 @@ test "dispose awaits exit -> done -> ended while holding claimed_runner_ids (pre
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   bridge.phase = SessionsHostPhase::Ready
-  let proc = b.agents.new_process("/tmp/disp-1.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let proc = b.agents.new_process("/tmp/disp-1.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(proc), "attach proc")
   let rid = "claude-disp-1"
   bridge.claimed_runner_ids.set(rid, true)
@@ -1279,7 +1279,7 @@ test "dispose escalates TERM -> KILL -> done -> bounded end fallback when child 
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   bridge.phase = SessionsHostPhase::Ready
-  let proc = b.agents.new_process("/tmp/disp-stuck.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let proc = b.agents.new_process("/tmp/disp-stuck.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(proc), "attach stuck proc")
   let rid = "claude-disp-stuck"
   bridge.claimed_runner_ids.set(rid, true)
@@ -1313,7 +1313,7 @@ test "dispose after natural exit skips TERM/double-done; ownership guard protect
   let (bridge, b) = r6_bridge(wire)
   bridge.phase = SessionsHostPhase::Ready
   // 1. Natural exit fires BEFORE dispose -> sends done right away; dispose arriving before ended waits without TERM or 2nd done.
-  let p1 = b.agents.new_process("/tmp/disp-nat.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p1 = b.agents.new_process("/tmp/disp-nat.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(p1), "attach p1")
   bridge.claimed_runner_ids.set("claude-nat", true)
   let _ = bridge.track_runner_dispose(p1.n, "claude-nat")
@@ -1328,8 +1328,8 @@ test "dispose after natural exit skips TERM/double-done; ownership guard protect
   bridge.on_runner_dispose_ended(p1.n)
   r8_assert(s1[0] == 1 && !bridge.claimed_runner_ids.contains("claude-nat"), "settled and unclaimed on ended")
   // 2. Newer proc_n sharing the same runner_id: old proc_n's ended MUST NOT unclaim the newer proc_n!
-  let p_old = b.agents.new_process("/tmp/disp-dup.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
-  let p_new = b.agents.new_process("/tmp/disp-dup.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p_old = b.agents.new_process("/tmp/disp-dup.sock", "claude", noop_hosted_process_callbacks())
+  let p_new = b.agents.new_process("/tmp/disp-dup.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(p_old) && b.agents.attach(p_new), "attach dup pair")
   bridge.claimed_runner_ids.set("claude-dup", true)
   let _ = bridge.track_runner_dispose(p_old.n, "claude-dup")
@@ -1339,7 +1339,7 @@ test "dispose after natural exit skips TERM/double-done; ownership guard protect
   bridge.on_runner_dispose_ended(p_new.n)
   r8_assert(!bridge.claimed_runner_ids.contains("claude-dup"), "released once last proc_n ends")
   // 3. clear_pending_disposes on Stopped settles callback without sending signals.
-  let p3 = b.agents.new_process("/tmp/disp-stop.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p3 = b.agents.new_process("/tmp/disp-stop.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(p3), "attach p3")
   let _ = bridge.track_runner_dispose(p3.n, "claude-stop")
   let s3 : Array[Int] = [0]
@@ -1354,9 +1354,9 @@ test "dispose R2: clear_pending_disposes(flush_disposing=true) sends KILL+done o
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   bridge.phase = SessionsHostPhase::Ready
-  let p_live = b.agents.new_process("/tmp/disp-live.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
-  let p_dying = b.agents.new_process("/tmp/disp-dying.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
-  let p_exited = b.agents.new_process("/tmp/disp-exited.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let p_live = b.agents.new_process("/tmp/disp-live.sock", "claude", noop_hosted_process_callbacks())
+  let p_dying = b.agents.new_process("/tmp/disp-dying.sock", "claude", noop_hosted_process_callbacks())
+  let p_exited = b.agents.new_process("/tmp/disp-exited.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(p_live) && b.agents.attach(p_dying) && b.agents.attach(p_exited), "attach trio")
   let _ = bridge.track_runner_dispose(p_live.n, "claude-live")
   let _ = bridge.track_runner_dispose(p_dying.n, "claude-dying")
@@ -1440,7 +1440,7 @@ test "dispose R2: delayed sweep after clock pause measures KILL and end waits fr
   let wire = r6_wire()
   let (bridge, b) = r6_bridge(wire)
   bridge.phase = SessionsHostPhase::Ready
-  let proc = b.agents.new_process("/tmp/disp-pause.sock", "claude", station_sessions_host::HostedProcessCallbacks::noop())
+  let proc = b.agents.new_process("/tmp/disp-pause.sock", "claude", noop_hosted_process_callbacks())
   r8_assert(b.agents.attach(proc), "attach proc")
   bridge.claimed_runner_ids.set("claude-pause", true)
   let _ = bridge.track_runner_dispose(proc.n, "claude-pause")
@@ -1573,7 +1573,7 @@ test "Wave 4 P0: legacy Node sessions/chat/c-.../workspace preserved by verify_l
   let legacy_ws = "/data/sessions/chat/c-legacy123/workspace"
   let other_ws = "/data/sessions/chat/c-other999/workspace"
   let fake_rp = fn(p : String) -> Result[String, station_ops::FsErr] { Ok(p) }
-  let base_ops = station_ops::MemFs::new().ops()
+  let base_ops = MemFs::new().ops()
   let fake_ops = station_ops::OpsFs::{
     ..base_ops,
     lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
@@ -1647,7 +1647,7 @@ test "Wave 4 R2 P1-7: unrelated external EACCES does not reject valid legacy wor
       Ok(p)
     }
   }
-  let base_ops = station_ops::MemFs::new().ops()
+  let base_ops = MemFs::new().ops()
   let fake_ops = station_ops::OpsFs::{
     ..base_ops,
     lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {

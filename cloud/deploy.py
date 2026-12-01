@@ -247,7 +247,7 @@ def read_template(name: str = "wrangler.jsonc") -> dict:
 # Cloudflare's own failures, not the request's: asked again (what is asked of it here is the same done twice). A
 # deploy's assets session said 10013 now and then (the share page's, 2026-10-29), an R2 put 10500 "Internal
 # authentication error: internal server error" (main's 43854c7b, 2026-10-30).
-CLOUDFLARE_FAILED = re.compile(r"\[code: 10013\]|\[code: 10500\]|internal server error|API returned a 5\d\d", re.I)
+CLOUDFLARE_FAILED = re.compile(r"\[code: (?:5\d\d|10013|10500)\]|(?:internal|authorization) server error|API returned a 5\d\d", re.I)
 
 
 def wrangler(*args, env=None, capture=False, input=None):

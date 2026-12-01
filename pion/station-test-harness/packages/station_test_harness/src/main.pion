@@ -54,12 +54,24 @@ fn run_vault_suite() -> Result[Unit, String] {
     Err(e) => return Err("vault store: " + e)
     Ok(_) => ()
   }
+  match run_vault_routes_sqlite_selftest() {
+    Err(e) => return Err("vault routes: " + e)
+    Ok(_) => ()
+  }
   match run_vault_decisions_sqlite_selftest() {
     Err(e) => return Err("vault decisions: " + e)
     Ok(_) => ()
   }
   match run_vault_daemon_e2e_selftest() {
     Err(e) => return Err("vault daemon e2e: " + e)
+    Ok(_) => ()
+  }
+  match run_vault_uses_index_sqlite_selftest() {
+    Err(e) => return Err("vault uses index: " + e)
+    Ok(_) => ()
+  }
+  match run_vault_uses_upgrade_and_triggers_sqlite_selftest() {
+    Err(e) => return Err("vault uses upgrade/triggers: " + e)
     Ok(_) => ()
   }
   match run_vault_mcp_sqlite_selftest() {

@@ -220,24 +220,18 @@ pub fn end_signin_asks_for_archived_session_tx(
       Ok(nb) => nb
       Err(_) => base_codec::json_obj([("id", base_codec::json_str(id)), ("status", base_codec::json_str("ended"))])
     }
-    let updated = match txdb.run(
+    let updated = txdb.run(
       "UPDATE signin_asks SET status = 'ended', body = ?1 WHERE id = ?2 AND status IN ('pending','filling','code','person','left')",
       [base_codec::json_str(base_codec::json_stringify(next_body)), base_codec::json_str(id)],
-    ) {
-      Ok(n) => n
-      Err(e) => return Err(e)
-    }
+    )?
     if updated > 0 {
       ended_ids.push(id)
       let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
       let cts_opt = station_common::json_str_field(next_body, "cardTs")
       match (tid_opt, cts_opt) {
         (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 => {
-          match station_store::install_card_outbox(txdb) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
-          match station_store::enqueue_card_outcome(
+          let _ = station_store::install_card_outbox(txdb)?
+          let _ = station_store::enqueue_card_outcome(
             txdb,
             tid,
             cts,
@@ -246,10 +240,7 @@ pub fn end_signin_asks_for_archived_session_tx(
             true,
             base_codec::json_stringify(signin_outcome_json(next_body)),
             dedup=true,
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         _ => ()
       }
@@ -304,10 +295,7 @@ pub fn DsbStorePort::sqlite(
   let home_ws = agents.config.home_ws
   DsbStorePort::{
     get_session_info: fn(session : String) -> Result[Option[DsbSessionInfo], String] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(e)
-      }
+      let st = whole_store.require_open()?
       let srow = match st.get_session(session) {
         Ok(Some(r)) => r
         Ok(None) => return Ok(None)
@@ -349,10 +337,7 @@ pub fn DsbStorePort::sqlite(
       }
     },
     get_signin_ask: fn(id : String) -> Result[Option[(String, String)], String] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(e)
-      }
+      let st = whole_store.require_open()?
       let _ = ensure_signin_asks_schema(st.db)
       match st.db.first(
         "SELECT status, body FROM signin_asks WHERE id = ?1 LIMIT 1",
@@ -368,10 +353,7 @@ pub fn DsbStorePort::sqlite(
       }
     },
     list_open_signin_asks: fn(session : String) -> Result[Array[(String, String)], String] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(e)
-      }
+      let st = whole_store.require_open()?
       let _ = ensure_signin_asks_schema(st.db)
       match st.db.all(
         "SELECT id, body FROM signin_asks WHERE session = ?1 AND status IN ('pending','filling','code','person','left') ORDER BY rowid DESC",
@@ -401,10 +383,7 @@ pub fn DsbStorePort::sqlite(
       card_json : String,
       now_ms : Int64,
     ) -> Result[Unit, String] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(e)
-      }
+      let st = whole_store.require_open()?
       let _ = ensure_signin_asks_schema(st.db)
       let msg = new_message(tid, "agent", session, now_ms, ts=Some(card_ts), text=Some(text), card=Some(card_json))
       // Single atomic SQLite transaction: check `CARD_OCCUPIED` + insert card message + `signin_asks` row!
@@ -420,11 +399,8 @@ pub fn DsbStorePort::sqlite(
         if occupied {
           return Err(sql_db::SqlError::{ code: 19, message: "CARD_OCCUPIED: this thread already has an unanswered card" })
         }
-        let (msg_n, _) = match st.insert_message(msg) {
-          Ok(pair) => pair
-          Err(e) => return Err(e)
-        }
-        let _ = match txdb.run(
+        let (msg_n, _) = st.insert_message(msg)?
+        let _ = txdb.run(
           "INSERT INTO signin_asks (id, session, owner, status, body) VALUES (?1, ?2, ?3, ?4, ?5)",
           [
             base_codec::json_str(id),
@@ -433,10 +409,7 @@ pub fn DsbStorePort::sqlite(
             base_codec::json_str(status),
             base_codec::json_str(raw_body),
           ],
-        ) {
-          Ok(n) => n
-          Err(e) => return Err(e)
-        }
+        )?
         Ok(msg_n)
       }) {
         Ok(n) => n
@@ -478,10 +451,7 @@ pub fn DsbStorePort::sqlite(
       close_card : Bool,
       now_ms : Int64,
     ) -> Result[Unit, String] {
-      let st = match whole_store.require_open() {
-        Ok(s) => s
-        Err(e) => return Err(e)
-      }
+      let st = whole_store.require_open()?
       match settle_signin_ask_tx(st, id, next_body, close_card) {
         Ok(_) => {
           let _ = drain_card_outbox_once(whole_store, Some(events), now_ms)
@@ -615,11 +585,9 @@ pub struct DeviceScreenBrowserRuntime {
   pub browser : BrowserOsManager
   pub screens : station_screens::ScreenHub
   pub ports : DeviceScreenBrowserPorts
-  /// In-memory held credentials by `ask_id` (15-min `SIGNIN_HELD_MS` TTL, zero SQLite persistence).
+  pub mut farview_tool : Option[station_browser::FarviewToolPort]
   held_creds : Map[String, HeldSigninCreds]
-  /// Non-blocking async CDP fill queue pumped from `tick_with_port(now_ms)`.
   pending_fills : Array[PendingSigninFill]
-  /// Rig-scoped devices loaded from SQLite (`(ws + "\x00" + device_id) -> true`) requiring owner approval.
   pub rig_device_ids : Map[String, Bool]
 }
 
@@ -634,6 +602,7 @@ pub fn DeviceScreenBrowserRuntime::new(
     browser: browser,
     screens: screens,
     ports: ports,
+    farview_tool: None,
     held_creds: Map::new(),
     pending_fills: [],
     rig_device_ids: Map::new(),
@@ -821,20 +790,14 @@ fn settle_signin_ask_tx(
   let tid_opt : Option[Int64] = station_common::json_int64_field(next_body, "thread")
   let cts_opt = station_common::json_str_field(next_body, "cardTs")
   let tx_res = st.db.tx(fn(txdb : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    let _ = match txdb.run(
+    let _ = txdb.run(
       "UPDATE signin_asks SET status = ?1, body = ?2 WHERE id = ?3",
       [base_codec::json_str(next_status), base_codec::json_str(body_str), base_codec::json_str(id)],
-    ) {
-      Ok(n) => n
-      Err(e) => return Err(e)
-    }
+    )?
     match (tid_opt, cts_opt) {
       (Some(tid), Some(cts)) if tid > 0L && cts.length() > 0 && session.length() > 0 => {
-        match station_store::install_card_outbox(txdb) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
-        match station_store::enqueue_card_outcome(
+        let _ = station_store::install_card_outbox(txdb)?
+        let _ = station_store::enqueue_card_outcome(
           txdb,
           tid,
           cts,
@@ -843,10 +806,7 @@ fn settle_signin_ask_tx(
           close_card,
           outcome_str,
           dedup=true,
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        )?
       }
       _ => ()
     }
@@ -954,17 +914,14 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
     return Err(station_api::ApiError::new(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
   }
 
-  let (ask_j, raw_body) = match load_and_authorize_signin_ask(
+  let (ask_j, raw_body) = load_and_authorize_signin_ask(
     self,
     store_port,
     viewer_email,
     viewer_ws,
     ask_id,
     now_ms,
-  ) {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+  )?
   let session_key = station_common::json_str_field(ask_j, "session").unwrap_or("")
   let site = station_common::json_str_field(ask_j, "site").unwrap_or("")
   let tab = station_common::json_str_field(ask_j, "tab").unwrap_or("")
@@ -1307,10 +1264,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
       if is_done {
         self.forget_held_cred(oid)
         let oowner = station_common::json_str_field(oj, "owner").unwrap_or("")
-        let keep_false = match base_codec::json_get(oj, "keep") {
-          Some(base_codec::Json::Bool(false)) => true
-          _ => false
-        }
+        let keep_false = (station_common::json_bool_field(oj, "keep") == Some(false))
         match patch_signin_ask_body(oraw, "done", None, true, None, None) {
           Ok(nb) => { let _ = (store_port.settle_signin_ask)(oid, nb, true, now_ms) }
           Err(e) => return station_tools::error_reply(e)
@@ -1430,15 +1384,12 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
   let ask_id = "g_" + (self.ports.random_hex)(6)
   let card_ts = now_ms.to_string() + "." + (self.ports.random_hex)(3)
   let has_fill_driver = (self.ports.async_signin_driver_available)() && self.ports.step_async_signin_fill is Some(_)
+  let lang = station_ops::station_lang()
+  let say = fn(k : String) -> base_codec::Json { base_codec::json_str(station_ops::tr(lang, "station.signin.card." + k)) }
   let card_options : Array[base_codec::Json] = if has_fill_driver {
-    [
-      base_codec::json_obj([("label", base_codec::json_str("在画面中登录")), ("detail", base_codec::json_str("打开此网页，自行输入"))]),
-      base_codec::json_obj([("label", base_codec::json_str("用密码管理器登录")), ("detail", base_codec::json_str("由 station 填入并提交")), ("recommended", base_codec::json_bool(true))]),
-    ]
+    [base_codec::json_obj([("label", say("onScreen")), ("detail", say("onScreenDetail"))]), base_codec::json_obj([("label", say("autofill")), ("detail", say("autofillDetail")), ("recommended", base_codec::json_bool(true))])]
   } else {
-    [
-      base_codec::json_obj([("label", base_codec::json_str("在画面中登录")), ("detail", base_codec::json_str("打开此网页，自行输入")), ("recommended", base_codec::json_bool(true))]),
-    ]
+    [base_codec::json_obj([("label", say("onScreen")), ("detail", say("onScreenDetail")), ("recommended", base_codec::json_bool(true))])]
   }
   let card_j = base_codec::json_obj([
     ("type", base_codec::json_str("options")),
@@ -1475,7 +1426,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signin_mcp_tool_with_port(
     base_codec::json_stringify(ask_body),
     tid,
     card_ts,
-    "要登录 " + site + "：" + reason,
+    station_ops::tr(lang, "station.signin.card.title", [("site", site), ("reason", reason)]),
     base_codec::json_stringify(card_j),
     now_ms,
   ) {
@@ -2032,7 +1983,7 @@ pub fn DeviceScreenBrowserRuntime::handle_browser_tool(
       Ok(())
     },
   }
-  match station_browser::dispatch_browser_tool(chrome_port, (self.ports.door_url)(), None, session, args) {
+  match station_browser::dispatch_browser_tool(chrome_port, (self.ports.door_url)(), self.farview_tool, session, args) {
     Ok(text) => station_tools::text_reply(text)
     Err(e) => station_tools::error_reply(e)
   }

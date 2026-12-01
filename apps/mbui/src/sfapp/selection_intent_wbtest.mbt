@@ -7,12 +7,17 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   new_run()
   let calls : Array[(String, Json)] = []
   let src = fixture("chat")
+  let reply = "## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传"
   let orig_call = src.call
   let src : Source = {
     ..src,
     call: fn(name, params, cb) {
       calls.push((name, params))
-      orig_call(name, params, cb)
+      if name == "chat.selectionIntent" {
+        cb(Ok({ "reply": Json::string(reply) }))
+      } else {
+        orig_call(name, params, cb)
+      }
     },
   }
   open_fixture_over("chat", src)
@@ -58,9 +63,10 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   // 4. `chat.selectionIntent` was called and the panel shows the direct reply with Pin and Copy actions.
   let asked = calls.filter(fn(c) { c.0 == "chat.selectionIntent" })
   assert_eq(asked.length(), 1, msg="expected one chat.selectionIntent call")
-  assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="reply not shown")
+  assert_true(t.find("打包并上传") is Some(_), msg="reply not shown")
+  assert_true(t.find("## 步骤") is None, msg="the heading renders without its markers")
   let drawn = @ui.view_tree().unwrap().drawn()
-  guard drawn.iter().find_first(fn(d) { d.words.contains("轻量模型结合当前对话上下文") }) is Some(reply_d) else {
+  guard drawn.iter().find_first(fn(d) { d.words.contains("打包并上传") }) is Some(reply_d) else {
     fail("reply node not drawn")
   }
   guard drawn.iter().find_first(fn(d) { d.words == "戳一下" }) is Some(title_d) else {
@@ -72,14 +78,23 @@ test "选中文本自动推测意图: off by default; when enabled, finger selec
   assert_true(t.query(Button, label="固定") is Some(_))
   assert_true(t.query(Button, label="复制") is Some(_))
 
+  assert_true(drawn.iter().any(fn(d) {
+    match d.glass {
+      Some(g) => g.ground_only && (g.solid & 0xFFL) == 0xFFL && d.w >= 300.0
+      None => false
+    }
+  }), msg="phone sheet hides the chat underneath")
+
   // 5. Clicking 固定 pins the reply into the chat, closes the panel, and supports collapse/unpin.
   t.click(Button, label="固定")
   t.run_for(@ui.move_most_ms)
   assert_eq(@sfbase.pinned_intents_for("ws1/st1:s-c1").length(), 1)
-  assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="pinned card not visible in chat")
+  assert_true(t.find("打包并上传") is Some(_), msg="pinned card not visible in chat")
+  assert_eq(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].reply, reply)
   t.click(Button, label="收起")
   t.run_for(@ui.move_most_ms)
   assert_true(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].collapsed)
+  assert_true(t.find("## 步骤") is None, msg="the preview renders the first Markdown block")
   t.click(Button, label="展开")
   t.run_for(@ui.move_most_ms)
   assert_false(@sfbase.pinned_intents_for("ws1/st1:s-c1")[0].collapsed)
@@ -188,6 +203,17 @@ test "大屏, 戳一下 kept on the words picked: they stay lit, its answer a no
   assert_true(nx > narrowed, msg="the note at the column's right: \{nx} past \{narrowed}")
   assert_true(ny >= wy - 40.0 && ny < wy + 120.0, msg="the note by its message: \{ny} by \{wy}")
   assert_true(wx > 0.0)
+  for dark in [false, true] {
+    t.set_dark(dark)
+    t.run_for(@ui.move_most_ms)
+    let card = @ui.view_tree().unwrap().drawn().iter().find_first(fn(d) {
+      d.radius == @sf.card_corner && d.x < nx && nx < d.x + d.w && d.y < ny && ny < d.y + d.h
+    })
+    guard card is Some(surface) else { fail("missing note card") }
+    assert_true(surface.glass is None)
+    assert_eq(surface.ground, @sf.panel_ground())
+    assert_eq(surface.ground & 0xFFL, 0xFFL)
+  }
   t.click(Button, label="关闭")
   t.run_for(@ui.move_most_ms)
   assert_eq(@sfbase.intent_notes_for("ws1/st1:s-c1").length(), 0, msg="taken off")
@@ -284,6 +310,10 @@ test "戳一下 open beside the words picked with the mouse, the list too narrow
   t.run_for(@ui.move_most_ms)
   assert_true(@sf.presented_drawn(), msg="the popover opened")
   assert_true(t.find("轻量模型结合当前对话上下文") is Some(_), msg="the answer shown")
+  let (dx, dy, dw, dh) = t.query(Dialog).unwrap().rect
+  assert_true(@ui.view_tree().unwrap().drawn().iter().any(fn(d) {
+    d.x == dx && d.y == dy && d.w == dw && d.h == dh && d.glass is None && d.ground == @sf.panel_ground()
+  }), msg="anchored Poke panel hides the chat underneath")
   // (over the words picked, clear of the panel under them: the chat moves under the pointer)
   t.wheel(px + 1.0, py + ph / 2.0, -40.0)
   t.run_for(@ui.move_most_ms)

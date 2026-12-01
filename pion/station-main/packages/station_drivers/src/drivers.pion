@@ -346,16 +346,14 @@ pub fn codex_host_args(profile : Profile) -> Array[String] {
   args
 }
 
-/// Per-session `thread/start` (or `thread/resume`) JSON params aligned 1:1 with `codex.ts:1205-1264`:
+/// Per-session `thread/start` and `thread/resume` JSON params.
 /// - `approvalPolicy`, `sandbox`, `developerInstructions`, `model` at top level (not inside `config`).
-/// - `config` carries `mcp_servers.stillfail.*`, `hooks` (`PostToolUse` + `PostCompact` using `hook_node()`),
-///   `bypass_hook_trust: true`, `skills.config`, `model_reasoning_effort`, `model_auto_compact_token_limit`.
-/// - `textOnly` disables all tool/feature flags, sets `sandbox: "read-only"`, `ephemeral: true`,
-///   `environments: []`, and disables every configured MCP server (`{ enabled: false }`).
+/// - `config` carries MCP, hook, skill, reasoning effort, and context settings.
+/// For text-only sessions, the apps flag removes the synthetic `codex_apps` server.
 pub fn codex_thread_start_params_json(
   opts : OpenOptions,
   host_skills_off : Array[String],
-  existing_mcp_servers : Array[String],
+  existing_mcp_servers : Array[(String, Option[String])],
 ) -> String {
   let config_entries : Array[(String, base_codec::Json)] = []
   if opts.text_only {
@@ -372,7 +370,10 @@ pub fn codex_thread_start_params_json(
     config_entries.push(("web_search", base_codec::json_str("disabled")))
     let disabled_mcps : Array[(String, base_codec::Json)] = []
     for i in 0..<existing_mcp_servers.length() {
-      disabled_mcps.push((existing_mcp_servers[i], base_codec::json_obj([("enabled", base_codec::json_bool(false))])))
+      let (name, runtime_status) = existing_mcp_servers[i]
+      if name != "codex_apps" || runtime_status is Some(_) {
+        disabled_mcps.push((name, base_codec::json_obj([("enabled", base_codec::json_bool(false))])))
+      }
     }
     config_entries.push(("mcp_servers", base_codec::json_obj(disabled_mcps)))
   } else {
@@ -463,42 +464,6 @@ pub fn codex_thread_start_params_json(
   base_codec::json_stringify(base_codec::json_obj(common))
 }
 
-/// Per-turn `turn/start` JSON params aligned 1:1 with `codex.ts:1635, 1660-1663`:
-/// `ultrafast` requires a subscription profile; `serviceTier` is set on `turn/start`
-/// (with explicit `null` clearing a previously selected tier).
-pub fn codex_turn_start_params_json(
-  thread_id : String,
-  text : String,
-  profile : Profile,
-  speed : Option[String],
-  fast : Option[Bool],
-) -> Result[String, String] {
-  if opt_str_eq(speed, Some("ultrafast")) && !access_kind_eq(profile.access_kind, AccessKind::Subscription) {
-    return Err("codex: ultrafast requires a subscription profile")
-  }
-  let params : Array[(String, base_codec::Json)] = [
-    ("threadId", base_codec::json_str(thread_id)),
-    ("input", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(text))])])),
-  ]
-  if access_kind_eq(profile.access_kind, AccessKind::Subscription) {
-    let tier = if opt_str_eq(speed, Some("ultrafast")) {
-      base_codec::json_str("ultrafast")
-    } else if opt_str_eq(speed, Some("fast")) {
-      base_codec::json_str("fast")
-    } else if opt_str_eq(speed, Some("standard")) {
-      base_codec::json_null()
-    } else {
-      let eff_fast = match fast {
-        Some(f) => f
-        None => profile.fast
-      }
-      if eff_fast { base_codec::json_str("fast") } else { base_codec::json_null() }
-    }
-    params.push(("serviceTier", tier))
-  }
-  Ok(base_codec::json_stringify(base_codec::json_obj(params)))
-}
-
 pub fn codex_thread_config_json(opts : OpenOptions) -> String {
   codex_thread_start_params_json(opts, [], [])
 }
@@ -560,10 +525,6 @@ pub fn agy_credential_lease(
   }
 }
 
-pub fn agy_lease_outlived(lease : CredentialLease, now_ms : Int64) -> Bool {
-  credential_lease_needs_eviction(lease, now_ms, AGY_LENT_RENEW_MS)
-}
-
 pub fn agy_lease_sign_in_expired(lease : CredentialLease, now_ms : Int64) -> Bool {
   credential_lease_expired(lease, now_ms, AGY_LENT_EXPIRE_MARGIN_MS)
 }
@@ -585,85 +546,6 @@ pub fn agy_scrubbed() -> Array[String] {
     "STILLFAIL_REPO_RULES",
     "STILLFAIL_AGY_STATE_DIR",
   ]
-}
-
-/// Build the `stillfail` hooks value (`PostToolUse`, flat `PostInvocation`, flat `Stop`)
-/// 1:1 aligned byte-for-byte with `station/src/agents/agy.ts:539-543`.
-pub fn agy_stillfail_hooks_json(
-  node : String,
-  repo_hook_file : String,
-  stop_hook_file : String,
-  os_name : String,
-) -> base_codec::Json {
-  let repo_cmd = agy_hook_command(node, repo_hook_file, os_name)
-  let stop_cmd = agy_hook_command(node, stop_hook_file, os_name)
-  base_codec::json_obj([
-    (
-      "PostToolUse",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("matcher", base_codec::json_str(AGY_REPO_RULES_TOOLS)),
-          (
-            "hooks",
-            base_codec::json_arr([
-              base_codec::json_obj([
-                ("type", base_codec::json_str("command")),
-                ("command", base_codec::json_str(repo_cmd)),
-                ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-              ]),
-            ]),
-          ),
-        ]),
-      ]),
-    ),
-    (
-      "PostInvocation",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(repo_cmd)),
-          ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-        ]),
-      ]),
-    ),
-    (
-      "Stop",
-      base_codec::json_arr([
-        base_codec::json_obj([
-          ("type", base_codec::json_str("command")),
-          ("command", base_codec::json_str(stop_cmd)),
-          ("timeout", base_codec::json_int(AGY_HOOK_SECONDS)),
-        ]),
-      ]),
-    ),
-  ])
-}
-
-/// Merge `stillfail` hooks into an existing `<gemini-dir>/config/hooks.json` while preserving
-/// all other top-level keys (`station/src/agents/agy.ts:528-545`).
-pub fn merge_agy_hooks_json(
-  existing_raw : Option[String],
-  node : String,
-  repo_hook_file : String,
-  stop_hook_file : String,
-  os_name : String,
-) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  match existing_raw {
-    Some(raw) => match json_parse_opt(raw) {
-      Some(base_codec::Json::Obj(entries)) => {
-        for i in 0..<entries.length() {
-          if entries[i].0 != "stillfail" {
-            out.push(entries[i])
-          }
-        }
-      }
-      _ => ()
-    }
-    None => ()
-  }
-  out.push(("stillfail", agy_stillfail_hooks_json(node, repo_hook_file, stop_hook_file, os_name)))
-  base_codec::json_obj(out)
 }
 
 pub fn agy_home(home : String, sep : String) -> String {
@@ -895,40 +777,6 @@ pub fn copilot_rules(instructions : String) -> String {
   } else {
     instructions + "\n\n" + suffix
   }
-}
-
-/// Extract usable chat model IDs from GitHub Copilot's model catalog JSON (`888341385d` #9022).
-/// GitHub omits `policy` for many available models (e.g. `gemini-4-hydrogen`); only a stated
-/// non-null `policy` whose `state` is not `"enabled"` excludes a chat model.
-pub fn copilot_chat_models(body : base_codec::Json) -> Array[String] {
-  let data = match json_get_arr(body, "data") {
-    Some(arr) => arr
-    None => return []
-  }
-  let out : Array[String] = []
-  for i in 0..<data.length() {
-    let m = data[i]
-    let policy_ok = match base_codec::json_get(m, "policy") {
-      None => true
-      Some(base_codec::Json::Null) => true
-      Some(pol) => opt_str_eq(station_common::json_str_field(pol, "state"), Some("enabled"))
-    }
-    if !policy_ok {
-      continue
-    }
-    let is_chat = match base_codec::json_get(m, "capabilities") {
-      Some(cap) => opt_str_eq(station_common::json_str_field(cap, "type"), Some("chat"))
-      None => false
-    }
-    if !is_chat {
-      continue
-    }
-    match station_common::json_str_field(m, "id") {
-      Some(id) => out.push(id)
-      None => ()
-    }
-  }
-  out
 }
 
 pub fn build_copilot_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, String] {
@@ -1806,92 +1654,6 @@ pub fn build_hermes_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     silent_subagents_enabled: false,
     pty_mode: false,
   })
-}
-
-/// Explicit capability table across all 10 runtime kinds (1:1 with `DRIVER_CAPABILITIES` in `station/src/agents/runtime.ts`).
-/// Note: `opening_meta` denotes runtime protocol `_meta` sent on session open/load (`agy` `_meta.antigravity.systemPrompt.append`,
-/// `grok` `_meta.rules`); `pi`'s `DriverLaunchSpec.opening_meta_json` carries host-side session file paths only, so `pi.opening_meta` is `false`.
-/// Wired into Pion runtime sessions in W2-B1 / W3-A.
-pub fn driver_capabilities(runtime : RuntimeKind) -> DriverCapabilities {
-  match runtime {
-    RuntimeKind::Claude => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Codex => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Dsh => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Grok => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: false,
-    }
-    RuntimeKind::Cursor => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Devin => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Hermes => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Agy => DriverCapabilities::{
-      outlived: true,
-      sign_in_expired: true,
-      set_model: true,
-      opening_meta: true,
-      notice_failure: true,
-    }
-    RuntimeKind::Pi => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: false,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Copilot => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-    RuntimeKind::Kiro => DriverCapabilities::{
-      outlived: false,
-      sign_in_expired: false,
-      set_model: true,
-      opening_meta: false,
-      notice_failure: false,
-    }
-  }
 }
 
 /// Unified dispatcher across all 11 concrete runtime kinds (+ shared ACP layer).

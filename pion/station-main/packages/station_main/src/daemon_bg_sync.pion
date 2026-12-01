@@ -78,10 +78,7 @@ pub fn validate_device_tools_admission(
 }
 
 fn dt_resolve_real(path : String) -> String {
-  match station_sys::realpath_err(path) {
-    Ok(r) => r
-    Err(_) => path
-  }
+  station_sys::realpath_err(path).unwrap_or(path)
 }
 
 /// Returns true iff `asked` (or its resolved realpath) falls inside any protected root.

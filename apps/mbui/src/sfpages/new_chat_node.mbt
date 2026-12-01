@@ -427,7 +427,7 @@ fn new_choosers_node(row : @view.View, on : NewOn, floating : Bool) -> Unit {
     if floating {
       @sf.style_node(r, fn() { new_choosers_row })
     } else {
-      r.row(Is(true)).gap(Is(@ui.Space::px(S1))).lines_up(Is(Some(Middle))) |> ignore
+      r.row(Is(true)).gap(Is(@ui.Space::px(S1))).lines_up(Is(Some(Middle))).shrink(Is(1.0)) |> ignore
     }
     // (short of room, what each choice may leave out leaves first, in the order they say (new_drop_station_name,
     // preset_drop_words, the model's parts): View::fits)
@@ -741,7 +741,12 @@ fn new_composer_place_node(c : @view.View, on : NewOn, roomy : () -> Bool) -> Un
         // (nothing said while it is away: its room alone)
         placeholder: fn() { if away() { "" } else { @sf.t("web-main.newChat.placeholder") } },
         roomy,
-        toolbar: Some(fn(t) { t.show(fn() { !(on.held)() }, fn(r) { new_choosers_node(r, on, false) }) }),
+        toolbar: Some(fn(t) {
+          t.show(fn() { !(on.held)() }, fn(r) {
+            r.row(Is(true)).grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+            new_choosers_node(r, on, false)
+          })
+        }),
         locked: fn() {
           if (on.held)() {
             address == "" || (on.error)() != ""

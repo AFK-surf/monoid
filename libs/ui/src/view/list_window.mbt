@@ -7374,7 +7374,10 @@ fn View::scrolls_window_ids(
       let hat = held.at
       slot.owns(fn() {
         match self.tree.section_slots.get(sat) {
-          Some((g, _, _)) if g == sgen => self.tree.section_slots.remove(sat)
+          Some((g, _, _)) if g == sgen => {
+            self.tree.section_slots.remove(sat)
+            self.tree.paint_map_clear(sat, PAINT_MAP_SECTION_SLOT)
+          }
           _ => ()
         }
       })
@@ -7386,6 +7389,7 @@ fn View::scrolls_window_ids(
             let _ = sec_indices_now(places(laid.untracked()))
             if sec_head_set.contains(k) {
               self.tree.section_slots[sat] = (sgen, hat, k)
+              self.tree.paint_map_set(sat, PAINT_MAP_SECTION_SLOT)
               bind_oob()
             }
           }

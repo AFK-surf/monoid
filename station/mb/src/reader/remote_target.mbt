@@ -1001,8 +1001,14 @@ async fn Actors::sweep(self : Actors, now : Double) -> Unit raise {
 
 ///|
 /// The disk of the station's data low (ops/disk.ts): mirrors go, the longest unused first, until there is enough again.
-/// One a task runs in or syncs to, or used within MIRROR_RECENT_MS, stays.
-async fn Actors::relieve(self : Actors, now : Double) -> Unit raise {
+/// One a task runs in or syncs to, or used within `recent_ms`, stays. When `evict_rooms` is true and the disk is still
+/// low after all eligible mirrors are dropped, idle remote session directories go oldest-used-first too.
+async fn Actors::relieve(
+  self : Actors,
+  now : Double,
+  recent_ms~ : Double = mirror_recent_ms,
+  evict_rooms~ : Bool = false,
+) -> Unit raise {
   // (over its budget too: `budget`)
   let low = async fn() -> Bool raise { self.remote.over > 0.0 || truthy(self.rnode("diskLow", [jstr(self.remote.root)])) }
   if !low() {
@@ -1015,7 +1021,7 @@ async fn Actors::relieve(self : Actors, now : Double) -> Unit raise {
     let (workspace, peer, session) = (text_of(meta, "workspace"), text_of(meta, "station"), text_of(meta, "session"))
     self.in_lane(self.room(workspace, peer, session), async fn() raise {
       for m in self.mirrors_of(workspace, peer, session, now) {
-        if !m.busy && now - m.used >= mirror_recent_ms {
+        if !m.busy && now - m.used >= recent_ms {
           candidates.push((workspace, peer, session, m.name, m.used))
         }
       }
@@ -1030,10 +1036,64 @@ async fn Actors::relieve(self : Actors, now : Double) -> Unit raise {
     let why = if self.remote.over > 0.0 { "over budget" } else { "disk low" }
     self.in_lane(self.room(workspace, peer, session), async fn() raise {
       let ms = self.mirrors_of(workspace, peer, session, now)
-      if ms.search_by(x => x.name == name) is Some(i) && !ms[i].busy && now - ms[i].used >= mirror_recent_ms {
+      if ms.search_by(x => x.name == name) is Some(i) && !ms[i].busy && now - ms[i].used >= recent_ms {
         ignore(self.drop_mirror(workspace, peer, session, name, why))
       }
     })
+  }
+  if evict_rooms && self.remote.over <= 0.0 && !self.remote.stopped && low() {
+    let rooms = self.rooms()
+    let running = self.running_owners()
+    rooms.sort_by((a, b) => a.seen.compare(b.seen))
+    for room in rooms {
+      if self.remote.stopped || !low() {
+        break
+      }
+      guard room.owner is Some((workspace, station, session)) else { continue }
+      let owner = js_text(Json::array([jstr(workspace), jstr(station), jstr(session)]))
+      if now - room.seen < recent_ms || running.contains(owner) {
+        continue
+      }
+      self.in_lane(room.dir, async fn() raise {
+        for t in self.tasks_of(workspace, station, session) {
+          let job = self.rstore("getJob", [jstr(self.job_of_task(t.dir))])
+          if str_of(job.value("state")) == Some("running") ||
+            (!(job is Null) && field_of(t.meta, "safe") is True && !(field_of(t.meta, "collected") is True)) {
+            return
+          }
+        }
+        if self.readdir_names(self.rjoin([room.dir, "sync"])).length() > 0 {
+          return
+        }
+        let moved = self.rnode("closeRoom", [jstr(room.dir), Json::array([]), jnum(now - recent_ms)])
+        if field_of(moved, "room") is String(gone) {
+          let removed = try {
+            ignore(self.rnode("removeTask", [jstr(gone)]))
+            true
+          } catch {
+            e => {
+              self.rlog("warn", "remote session directory not removed", fields={
+                "why": jstr("disk low"),
+                "workspace": jstr(workspace),
+                "station": jstr(station),
+                "session": jstr(session),
+                "error": jstr(FsError::of(e)),
+              })
+              false
+            }
+          }
+          if removed {
+            self.rlog("info", "remote session directory removed", fields={
+              "why": jstr("disk low"),
+              "bytes": jnum(room.bytes),
+              "workspace": jstr(workspace),
+              "station": jstr(station),
+              "session": jstr(session),
+            })
+          }
+        }
+      })
+    }
   }
 }
 

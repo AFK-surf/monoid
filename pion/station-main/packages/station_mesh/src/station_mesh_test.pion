@@ -139,7 +139,6 @@ test "serve endpoint enforces expires_unix=1 at now=1_000_000 and keeps conn ope
       conn_id: 100.to_int64(),
       remote_id: "dev-1",
       alpn: ALPN,
-      via: "relay",
       accepted_ms: 500.to_int64(),
     },
   )

@@ -1,0 +1,279 @@
+// Live Kiro subscription quota reader (`station_main`): opens `<home>/kiro/data/kiro-cli/data.sqlite3`
+// (or the shared macOS database for pre-isolation profiles) strictly read-only via `sqlite_ffi`, refreshes expired
+// or rejected tokens non-blockingly via `KiroRefreshRunner` (`kiro-cli whoami --format json`), and runs
+// `GET https://q.<region>.amazonaws.com/getUsageLimits` on `ctx.mux_role`.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "sqlite_ffi"
+import "station_api"
+import "station_common"
+import "station_http"
+import "station_ops"
+import "station_sys"
+import "station_whole"
+
+/// Result of reading a Kiro SQLite database: distinguishes a missing token (`SignedOut`) from transient SQLite
+/// open/busy/I/O errors (`Error`, reported as unanswered so valid cached quota is preserved).
+pub enum KiroDbRead {
+  Ok(String, String, Option[String], Option[Int64])
+  SignedOut
+  Error(String)
+}
+
+/// Read-only SQLite port for `live_read_kiro_auth_with` (real `sqlite_ffi` in production, injectable in pure tests).
+pub struct KiroSqlitePort {
+  pub query_auth : (String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)]
+}
+
+fn kiro_sqlite_query_prod(db_path : String) -> Result[(Array[(String, String)], Option[String]), (Bool, String)] {
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::OPEN_READONLY | sqlite_ffi::OPEN_FULLMUTEX, busy_timeout_ms=250) {
+    Ok(d) => d
+    Err(e) => return Err((false, e.message))
+  }
+  let rows : Array[(String, String)] = []
+  let auth_sql = "SELECT key, value FROM auth_kv WHERE key IN ('kirocli:social:token','kirocli:odic:token','codewhisperer:social:token','codewhisperer:odic:token','kirocli:odic:device-registration','codewhisperer:odic:device-registration')"
+  match db.prepare(auth_sql) {
+    Ok(stmt) => {
+      let mut rc = stmt.step()
+      while rc == sqlite_ffi::SQLITE_ROW {
+        rows.push((stmt.column_text(0), stmt.column_text(1)))
+        rc = stmt.step()
+      }
+      let _ = stmt.finalize()
+      if rc != sqlite_ffi::SQLITE_DONE {
+        let _ = db.close()
+        return Err((false, "sqlite step " + rc.to_string()))
+      }
+    }
+    Err(e) => {
+      let _ = db.close()
+      return Err((station_common::ascii_lower(e.message).contains("no such table"), e.message))
+    }
+  }
+  let mut state_profile : Option[String] = None
+  match db.prepare("SELECT value FROM state WHERE key = 'api.codewhisperer.profile' LIMIT 1") {
+    Ok(stmt) => {
+      let rc = stmt.step()
+      if rc == sqlite_ffi::SQLITE_ROW {
+        let raw = stmt.column_text(0)
+        if raw.length() > 0 { state_profile = Some(raw) }
+      }
+      let _ = stmt.finalize()
+      if rc != sqlite_ffi::SQLITE_ROW && rc != sqlite_ffi::SQLITE_DONE {
+        let _ = db.close()
+        return Err((false, "sqlite state step " + rc.to_string()))
+      }
+    }
+    Err(e) => {
+      if !station_common::ascii_lower(e.message).contains("no such table") {
+        let _ = db.close()
+        return Err((false, e.message))
+      }
+    }
+  }
+  let _ = db.close()
+  Ok((rows, state_profile))
+}
+
+pub fn live_read_kiro_auth_with(port : KiroSqlitePort, db_path : String) -> KiroDbRead {
+  match (port.query_auth)(db_path) {
+    Err((missing_table, msg)) => if missing_table { KiroDbRead::SignedOut } else { KiroDbRead::Error(msg) }
+    Ok((rows, state_profile)) => match station_whole::kiro_auth_from_kv(rows, state_profile) {
+      Some((tok, region, arn, exp)) => KiroDbRead::Ok(tok, region, arn, exp)
+      None => KiroDbRead::SignedOut
+    }
+  }
+}
+
+pub fn live_read_kiro_auth(db_path : String) -> KiroDbRead {
+  live_read_kiro_auth_with(KiroSqlitePort::{ query_auth: kiro_sqlite_query_prod }, db_path)
+}
+
+fn live_kiro_explicit_home(entry : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(entry, "env") {
+    Some(env_obj) => match station_common::json_str_field(env_obj, "HOME") {
+      Some(h) if h.trim().length() > 0 => Some(h.trim())
+      _ => None
+    }
+    None => None
+  }
+}
+
+fn live_kiro_db_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> Option[(String, Bool)] {
+  let home = live_profile_home_path(ctx, entry, id)
+  let exists = fn(p : String) -> Bool { station_sys::stat_raw(p).is_some() }
+  station_whole::kiro_resolve_db_path(home, station_sys::env_get("HOME"), live_kiro_explicit_home(entry), station_sys::os_name(), ctx.sep, exists)
+}
+
+fn live_kiro_preserve_if_stands(
+  st : WholeRuntimeState, profile_id : String, detail : String, now_w : Int64, req_seq : Int64,
+) -> station_http::HttpResponse {
+  let prev_stands = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
+    Some(prev) => {
+      let prev_at = match base_codec::json_get(prev, "checkedAt") { Some(base_codec::Json::Num(d, _)) => d.to_int64(), _ => 0L }
+      live_json_str_f(prev, "state") == Some("ok") && prev_at > 0L && (now_w - prev_at) < station_whole::ACCOUNTS_QUOTA_STANDS_MS
+    }
+    None => false
+  }
+  if !prev_stands {
+    let q_new = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
+    match live_save_quota_or_err(st, profile_id, q_new, now_w, req_seq) { Ok(_) => (), Err(db_resp) => return db_resp }
+  }
+  station_api::json_error(502, detail)
+}
+
+fn live_kiro_signed_out_resp(st : WholeRuntimeState, id : String, now_w : Int64, req_seq : Int64, ops_lang : station_ops::Lang) -> station_http::HttpResponse {
+  let q = station_whole::make_quota_json("unavailable", [], Some(station_ops::tr(ops_lang, "station.quota.signInExpired")), now_w)
+  match live_save_quota_or_err(st, id, q, now_w, req_seq) { Ok(_) => station_api::json_ok(q), Err(db_resp) => db_resp }
+}
+
+fn live_wait_kiro_refresh(st : WholeRuntimeState, pid : String, sid : Int64) -> Unit {
+  match st.kiro_refresh_waiters.get(pid) {
+    Some(xs) => xs.push(sid)
+    None => st.kiro_refresh_waiters.set(pid, [sid])
+  }
+}
+
+fn live_unwait_kiro_refresh(st : WholeRuntimeState, pid : String, sid : Int64) -> Unit {
+  match st.kiro_refresh_waiters.get(pid) {
+    Some(xs) => {
+      let kept : Array[Int64] = []
+      for i in 0..<xs.length() { if xs[i] != sid { kept.push(xs[i]) } }
+      if kept.length() == 0 { st.kiro_refresh_waiters.remove(pid) } else { st.kiro_refresh_waiters.set(pid, kept) }
+    }
+    None => ()
+  }
+}
+
+fn live_kiro_headers(tok : String) -> Array[(String, String)] {
+  [("authorization", "Bearer " + tok), ("accept", "application/json")]
+}
+
+fn live_start_kiro_quota(
+  ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, conn_id : Int64,
+  method_name : String, norm_path : String, entry : base_codec::Json, id : String,
+  cur_gen : Int64, req_seq : Int64, now_w : Int64,
+  viewer : station_api::Viewer, lang : station_api::Lang, ops_lang : station_ops::Lang,
+  idem_claim : Option[(String, String)],
+) -> Result[AsyncAdminHttpState, station_http::HttpResponse] {
+  let (db_path, isolated) = match live_kiro_db_path(ctx, entry, id) {
+    Some(loc) => loc
+    None => return Err(live_kiro_signed_out_resp(st, id, now_w, req_seq, ops_lang))
+  }
+  let (tok, region, profile_arn, exp_opt) = match live_read_kiro_auth(db_path) {
+    KiroDbRead::Ok(t, r, a, e) => (t, r, a, e)
+    KiroDbRead::SignedOut => return Err(live_kiro_signed_out_resp(st, id, now_w, req_seq, ops_lang))
+    KiroDbRead::Error(_) => return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+  }
+  let needs_pre = match exp_opt { Some(exp) => exp <= now_w + station_whole::KIRO_REFRESH_LEAD_MS, None => false }
+  if needs_pre {
+    let home = live_profile_home_path(ctx, entry, id)
+    if st.kiro_refreshes.start(id, home, isolated, ctx.sep, host_shim::now_ms(), explicit_home=live_kiro_explicit_home(entry)) {
+      live_wait_kiro_refresh(st, id, sid)
+      return Ok(AsyncAdminHttpState::{
+        sid: sid, conn_id: conn_id, method_name: method_name, norm_path: norm_path,
+        op: AsyncAdminOpKind::ProfileKiroRefresh(id, cur_gen, req_seq, db_path, isolated, tok, true),
+        viewer: viewer, lang: lang, tok_open: ACCOUNTS_TOK_HTTP_OPEN, tok_read: ACCOUNTS_TOK_HTTP_READ,
+        inflight_call_id: 0L, stream_id: None, status: 0, body_chunks: [], total_bytes: 0, max_bytes: 65536,
+        deadline_ms: host_shim::now_ms() + station_whole::KIRO_REFRESH_TIMEOUT_MS + 15000L, idem_claim: idem_claim,
+      })
+    }
+    return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+  }
+  let url = station_whole::kiro_quota_url(region, profile_arn, base_override=station_sys::env_get("STILLFAIL_KIRO_API_URL"))
+  Ok(start_async_http_stream(
+    ctx, sid, conn_id, method_name, norm_path,
+    AsyncAdminOpKind::ProfileQuota(id, "kiro", isolated, cur_gen, req_seq, false, Some(db_path), Some(tok), false),
+    viewer, lang, "GET", url, live_kiro_headers(tok), None, 65536, 15000L, idem_claim,
+    tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
+  ))
+}
+
+fn live_handle_kiro_token_rejected(
+  ctx : DaemonCtx, st : WholeRuntimeState, state : AsyncAdminHttpState,
+  profile_id : String, gen : Int64, req_seq : Int64,
+  retried_refresh : Bool, isolated : Bool,
+  cred_path_opt : Option[String], refresh_tok_opt : Option[String],
+  now_w : Int64, ops_lang : station_ops::Lang,
+) -> Option[station_http::HttpResponse] {
+  if !retried_refresh {
+    match (cred_path_opt, refresh_tok_opt, live_find_profile_by_id(ctx.config_file.raw(), profile_id)) {
+      (Some(db_path), Some(prev_tok), Some(entry)) => {
+        let home = live_profile_home_path(ctx, entry, profile_id)
+        if st.kiro_refreshes.start(profile_id, home, isolated, ctx.sep, host_shim::now_ms(), explicit_home=live_kiro_explicit_home(entry)) {
+          state.op = AsyncAdminOpKind::ProfileKiroRefresh(profile_id, gen, req_seq, db_path, isolated, prev_tok, false)
+          state.inflight_call_id = 0L
+          state.deadline_ms = host_shim::now_ms() + station_whole::KIRO_REFRESH_TIMEOUT_MS + 15000L
+          live_wait_kiro_refresh(st, profile_id, state.sid)
+          return None
+        }
+        return Some(finish_idem_claim(st, state, live_kiro_preserve_if_stands(st, profile_id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq)))
+      }
+      _ => ()
+    }
+  }
+  Some(finish_idem_claim(st, state, live_kiro_signed_out_resp(st, profile_id, now_w, req_seq, ops_lang)))
+}
+
+pub fn live_kiro_refreshes_ended(
+  ctx : DaemonCtx, st : WholeRuntimeState,
+  send_resp : (DaemonCtx, Int64, station_http::HttpResponse) -> Unit,
+) -> Unit {
+  let ended = st.kiro_refreshes.take_completed()
+  let now_w = host_shim::wall_ms()
+  for i in 0..<ended.length() {
+    let (pid, outcome) = ended[i]
+    let sids = match st.kiro_refresh_waiters.get(pid) { Some(xs) => xs, None => [] }
+    st.kiro_refresh_waiters.remove(pid)
+    for k in 0..<sids.length() {
+      let sid = sids[k]
+      match st.admin_streams.get(sid) {
+        Some(astream) => match astream.mode {
+          AdminStreamMode::WaitingAsyncOp(wstate) => match wstate.op {
+            AsyncAdminOpKind::ProfileKiroRefresh(wpid, gen, req_seq, db_path, isolated, prev_tok, is_pre) if wpid == pid => {
+              let ops_lang = station_whole::api_lang_to_ops(wstate.lang)
+              let cur_gen = match st.quota_generations.get(pid) { Some(g) => g, None => 0L }
+              if cur_gen != gen || !live_can_apply_quota_seq(st, pid, req_seq) {
+                astream.mode = AdminStreamMode::Done
+                let latest = match station_whole::load_profile_quota_sql(st.core.store, pid) { Some(q) => q, None => station_whole::make_quota_json("unavailable", [], None, now_w) }
+                let resp = finish_idem_claim(st, wstate, station_api::json_ok(latest))
+                if sid < 0L { st.admin_streams.remove(sid) } else { send_resp(ctx, sid, resp) }
+                continue
+              }
+              let (reread_ok, reread_err) = match live_read_kiro_auth(db_path) {
+                KiroDbRead::Ok(t, r, a, _) => (Some((t, r, a)), false)
+                KiroDbRead::SignedOut => (None, false)
+                KiroDbRead::Error(_) => (None, true)
+              }
+              match station_whole::kiro_decide_after_refresh(outcome, is_pre, prev_tok, reread_ok, reread_err) {
+                station_whole::KiroRefreshNext::Fetch(tok, region, arn) => {
+                  let url = station_whole::kiro_quota_url(region, arn, base_override=station_sys::env_get("STILLFAIL_KIRO_API_URL"))
+                  continue_async_http_step(
+                    ctx, wstate,
+                    AsyncAdminOpKind::ProfileQuota(pid, "kiro", isolated, gen, req_seq, true, Some(db_path), Some(tok), false),
+                    "GET", url, live_kiro_headers(tok), None,
+                  )
+                }
+                station_whole::KiroRefreshNext::SignedOut => {
+                  astream.mode = AdminStreamMode::Done
+                  let resp = finish_idem_claim(st, wstate, live_kiro_signed_out_resp(st, pid, now_w, req_seq, ops_lang))
+                  if sid < 0L { st.admin_streams.remove(sid) } else { send_resp(ctx, sid, resp) }
+                }
+                station_whole::KiroRefreshNext::Unanswered => {
+                  astream.mode = AdminStreamMode::Done
+                  let resp = finish_idem_claim(st, wstate, live_kiro_preserve_if_stands(st, pid, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+                  if sid < 0L { st.admin_streams.remove(sid) } else { send_resp(ctx, sid, resp) }
+                }
+              }
+            }
+            _ => ()
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+}

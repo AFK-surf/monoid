@@ -56,7 +56,6 @@ pub enum DoorAction {
   ResetStream(Int64, Int)
   FinishStream(Int64)
   CloseConn(Int, String)
-  DispatchRequest(Int64, mesh_wire::Asked)
 }
 
 /// Pure state machine for one mesh door connection (control stream + N request streams).

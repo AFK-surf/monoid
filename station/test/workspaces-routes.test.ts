@@ -14,7 +14,7 @@ import type { Request } from "../src/api/request.ts";
 import { jobSeen, sessionSeen, threadSeen } from "../src/api/seen.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
 import { Readers } from "../src/read/pool.ts";
-import { DEFAULT_POLICY, currentPolicy } from "../src/sessions/archive-policy.ts";
+import { currentPolicy, defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
@@ -166,15 +166,15 @@ test("each workspace keeps its own archive policy: its admins and its agents cha
   const r = rig();
   try {
     const c = await chats(r);
-    const options = DEFAULT_POLICY.options.filter((o) => o.id !== "uncertain");
+    const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
     // A member who is no admin changes none.
     assert.equal((await r.ask({ ...joined, role: "member" }, "PUT", "/automatic-decisions/policy", { policy: "x", options }))[0], 403);
     assert.equal((await r.ask(joined, "PUT", "/automatic-decisions/policy", { policy: "只看 B 的人要的", options }))[0], 200);
     assert.equal(currentPolicy(r.store, "B").policy, "只看 B 的人要的");
     assert.equal(r.store.archivePolicy(), null, "the home workspace's is as it was");
     assert.equal(policyOf(r.hub, c.b.key).policy, "只看 B 的人要的");
-    assert.deepEqual(policyOf(r.hub, c.w.key), DEFAULT_POLICY);
-    assert.deepEqual(policyOf(r.hub, c.old.key), DEFAULT_POLICY);
+    assert.deepEqual(policyOf(r.hub, c.w.key), defaultPolicy());
+    assert.deepEqual(policyOf(r.hub, c.old.key), defaultPolicy());
     // An agent reads and changes its own chat's workspace's.
     const [tool] = archiveTools(r.hub);
     assert.equal(JSON.parse(await tool!.run(c.b.key, {})).policy, "只看 B 的人要的");

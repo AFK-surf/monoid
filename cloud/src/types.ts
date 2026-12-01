@@ -54,6 +54,8 @@ export type AccountEvent =
    * fields put, `unset` those gone, `put` its lists' entries put, `gone` their keys taken out, ViewTold): a device
    * holding the version before patches it, reading nothing; without, or another version held, the view read again. */
   | ({ type: "workspace"; id: string; lock?: { head: LockHead | null; locked: boolean }; requests?: true; rev?: [number, number] } & ViewTold)
+  /** The account's own personal lock moved on or was replaced (GET /v1/me/personal-lock). */
+  | { type: "personal_lock"; head: LockHead | null }
   | { type: "release" }
   | { type: "relays" }
   /** The operator's console's lists changed (`/v1/admin/users`, `/workspaces`, `/invite-codes`, `/feedback`): those read
@@ -110,8 +112,12 @@ export interface AdminAuditEntry {
 }
 
 /** What a station's presence socket is told besides its state: a release is out (its feed, and its reporters' fixed
- * reports, read again); the models' catalog changed (read again). */
-export type StationEvent = { type: "release" } | { type: "models"; etag: string };
+ * reports, read again); the models' catalog changed (read again); a workspace member's personal lock changed
+ * (stateless wakeup hint: station fetches authoritative entries from Account DO via `person_lock.get`). */
+export type StationEvent =
+  | { type: "release" }
+  | { type: "models"; etag: string }
+  | { type: "person_lock"; sub: string };
 
 // ── the operator's console (/v1/admin/*, the admin account only) ──────────
 

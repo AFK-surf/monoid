@@ -54,6 +54,15 @@ pub let media_badge_words : @ui.TextStyle = @ui.text_style(
 )
 
 ///|
+/// Minimum width of a percentage label (`0%`..`100%`) drawn in `media_badge_words` at node `v`'s font scale,
+/// so media download capsules keep a steady width across `5%` -> `50%` -> `100%`.
+pub fn media_badge_percent_min_w(v : @view.View) -> Double {
+  v.words_redone() |> ignore
+  let size = node_sp(v, @ui.tree_theme().text_size(Caption).0)
+  @ui.text_advance("100%", size~, weight=500, style=@hostapi.style_tabular).ceil()
+}
+
+///|
 /// Crisp round-capped progress ring for compact dark media badges (`media_badge_ring` = 12pt full-bleed, `1.6pt`
 /// stroke): draws the translucent track as a smooth GPU SDF circle border (zero `@ui.line` segment-join beading)
 /// and the opaque white progress arc as a round-capped `@ui.line` starting at 12 o'clock clockwise, easing updates

@@ -147,10 +147,7 @@ pub fn write_private(
 ) -> Result[Unit, FsErr] {
   let dir = nodepath::dirname(sep, path)
   if dir != "" && dir != "." && dir != path {
-    match (fs.mkdir_p)(dir) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = (fs.mkdir_p)(dir)?
   }
   let tmp = path + "." + pid.to_string() + "." + seq.to_string() + ".tmp"
   match (fs.write_bytes)(tmp, data, 384) {

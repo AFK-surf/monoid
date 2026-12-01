@@ -34,6 +34,16 @@ pub fn dialog_surface_decorate(
 }
 
 ///|
+fn solid_panel_surface(v : @view.View) -> @view.View {
+  v
+  .ground(By(panel_ground))
+  .edge(By(fn() { (1.0, panel_edge()) }))
+  .shadow(By(glass_overlay_shadow))
+  .shadow_outside(Is(true))
+  .clips(Is(true))
+}
+
+///|
 /// Vertical margin for a centred panel of width `pw`: `dialog_room` (24pt top + 24pt bottom), or
 /// `2 * (ky + kh + 4 - clear_top)` on Windows when the centred panel horizontally reaches `[kx - 4, kx + kw]`,
 /// keeping its top close button clear of `- □ ×` while keeping symmetric bottom room and full height for narrow dialogs.
@@ -110,7 +120,13 @@ fn panel_centred_node(
       .padding(Is(if top_share > 0.0 { (top_pad, top_pad, top_pad, top_pad) } else { (dialog_pad, dialog_pad, dialog_pad, 0.0) }))
       .radius(Is(dialog_r))
       |> ignore
-      dialog_surface_decorate(d)
+      if x.solid_panel {
+        floating_host_lend(d)
+        solid_panel_surface(d) |> ignore
+      } else {
+        dialog_surface_decorate(d) |> ignore
+      }
+      d
       .alpha(By(fn() { look().alpha }))
       .scale(By(fn() { look().sx }))
       .offset(By(fn() { (look().dx, look().dy) }))
