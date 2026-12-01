@@ -50,12 +50,25 @@ fn wide_bar_at(
 ///|
 test "the composer shows the Fast and Ultrafast marks on small, medium and large screens" {
   for width in [390.0, 720.0, 1280.0] {
-    for (mode, speed) in [("chat-fast", "Fast"), ("chat-ultrafast", "Ultrafast")] {
-      let t = wide_bar_at([], mode~, w=width)
+    for speed in ["Fast", "Ultrafast"] {
+      let over = wide_bar_chat_field("agents", fn(was) {
+        match was {
+          Some(Array([Object(agent), ..])) => {
+            let updated = agent.copy()
+            updated["fastText"] = Json::string(speed)
+            Json::array([Json::object(updated)])
+          }
+          _ => Json::array([])
+        }
+      })
+      let t = wide_bar_at([], over~, w=width)
       let marks = t.all(Group, label=speed)
       assert_eq(marks.length(), 1, msg="\{speed} at width \{width}")
       guard t.rect_of("发消息") is Some(composer) else { fail("missing composer at width \{width}") }
       assert_true(marks[0].rect.1 < composer.1, msg="\{speed} is above the composer at width \{width}")
+      let buttons = t.all(Button).filter(fn(b) { b.label.has_suffix(" · " + speed) })
+      assert_eq(buttons.length(), 1, msg="the button announces \{speed} at width \{width}")
+      assert_eq(t.audit().filter(fn(f) { f.contains("chat_bar_node") || f.contains("chat_bar_wide_node") || f.contains("model_segments_node") }), [])
     }
   }
   let t = wide_bar_at([])

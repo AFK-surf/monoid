@@ -5668,7 +5668,7 @@ export class Views implements Owner {
     const lastTurn = get(get(detail, "session"), "lastTurn") ?? turns[turns.length - 1];
     const since = isObject(lastTurn) && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
     const fastText = forChat && isObject(session)
-      ? sessionSpeedMarkText(session, account, (id) => get(this.#core.data.overviewProfile(station, id), "fast") === true)
+      ? sessionSpeedMarkText(session, account, (id) => this.#core.data.overviewProfile(station, id))
       : null;
     return {
       status: present.shownStatus(session),

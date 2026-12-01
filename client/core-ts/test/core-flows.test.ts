@@ -19,7 +19,7 @@ import { SOCKET_RETRY_MS } from "../src/sync/cloud.ts";
 import { READ_RETRY_MS } from "../src/station/sync.ts";
 import { account, apply, call, nowS, readsOf, subscribe, v } from "./helpers.ts";
 import { run } from "./run.ts";
-import { base, chatsOf, entry, overview, session, started, stationHost, stationLater, stationReplies, status, threadView } from "./station-fixture.ts";
+import { base, chatsOf, entry, overview, session, started, stationHost, stationLater, stationReplies, status, threadView, type Answers } from "./station-fixture.ts";
 import { apply as applyOps } from "../src/delta.ts";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
@@ -4301,19 +4301,45 @@ test("an unavailable remembered speed works on an older station and its aliased 
   core.close();
 });
 
-test("the chat shows the saved Ultrafast speed with the legacy Fast flag off", async () => {
-  const saved = { ...session("k1"), runtime: "codex", model: "gpt-6-astra", speed: "ultrafast", fast: false };
-  const { host, core } = await started({
+test("the composer updates its speed mark when the account or model changes", async () => {
+  const saved = { ...session("k1"), runtime: "codex", profile: "subscription", model: null, fast: true };
+  const codexModel = "gpt-6.2-sol";
+  const profiles = [
+    profile("subscription", "codex", [codexModel, "gpt-6.2-astra"], true, 0, {
+      fast: false,
+      check: { state: "ok", detail: "", checkedAt: 1, codexUltrafastModels: [codexModel] },
+    }),
+    profile("api", "codex", [codexModel], true, 0, { fast: null, access: { kind: "env" } }),
+  ];
+  const answers: Answers = {
     ...base(),
+    "GET /overview": { ...overview, profiles, modelSpeeds: true },
     "GET /sessions": [saved],
     "GET /sessions/k1": { session: saved, threads: [], turns: [], jobs: [] },
-  });
+  };
+  const { host, core, push } = await started(answers);
   const ui = core.connect();
   subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
+  subscribe(core, ui, 2, { topic: "pick", station: "ws/st", of: "session:k1" });
   await host.settle();
   const values = new Map();
   apply(host, values);
-  assert.equal(v(values, 1).agents[0].fastText, "Ultrafast");
+  assert.equal(v(values, 1).agents[0].fastText, "Fast", "a chat on the account's default model shows Fast");
+  assert.equal(v(values, 2).fastText, "Fast");
+  for (const [changed, expected] of [
+    [{ ...saved, profile: "api" }, undefined],
+    [{ ...saved, profile: "api", model: codexModel, speed: "ultrafast", fast: false }, undefined],
+    [{ ...saved, model: codexModel, speed: "ultrafast", fast: false }, "Ultrafast"],
+    [{ ...saved, model: "gpt-6.2-astra", speed: "ultrafast", fast: false }, undefined],
+  ] as const) {
+    answers["GET /sessions"] = [changed];
+    answers["GET /sessions/k1"] = { session: changed, threads: [], turns: [], jobs: [] };
+    push("session", changed);
+    await host.settle();
+    apply(host, values);
+    assert.equal(v(values, 1).agents[0].fastText, expected);
+    assert.equal(v(values, 2).fastText, expected);
+  }
   core.close();
 });
 

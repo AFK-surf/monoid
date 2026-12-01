@@ -157,7 +157,7 @@ let rich_chat_pages : Int = 2
 
 ///|
 /// The first row's chat, its page of `older` pages back included.
-pub fn rich_chat(older : Int, speed? : String = "") -> Json {
+pub fn rich_chat(older : Int) -> Json {
   let claude = by_agent("anthropic", "claude", "s-c1")
   let early : Array[Json] = []
   // the pages before, oldest first: ten short messages each
@@ -264,35 +264,17 @@ pub fn rich_chat(older : Int, speed? : String = "") -> Json {
     "title": "整理发布清单",
     "people": [me, ana_faced],
     "agents": [
-      if speed != "" {
-        {
-          "session": {
-            "key": "s-c1",
-            "runtime": "codex",
-            "maker": { "id": "openai", "name": "OpenAI" },
-            "modelName": "GPT-6.2 Astra",
-            "modelShort": "Astra",
-            "effort": "medium",
-            "agentText": "GPT-6.2 Astra · 中",
-            "statusText": "未开始",
-            "tone": "neutral",
-          },
-          "status": "idle",
-          "fastText": speed,
-        }
-      } else {
-        {
-          "session": {
-            "key": "s-c1",
-            "runtime": "claude",
-            "maker": { "id": "anthropic", "name": "Anthropic" },
-            "agentText": "Claude",
-            // (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
-            "statusText": "未开始",
-            "tone": "neutral",
-          },
-          "status": "idle",
-        }
+      {
+        "session": {
+          "key": "s-c1",
+          "runtime": "claude",
+          "maker": { "id": "anthropic", "name": "Anthropic" },
+          "agentText": "Claude",
+          // (where it stands in words and its tone, as the core says an idle one: present.ts session, format.ts)
+          "statusText": "未开始",
+          "tone": "neutral",
+        },
+        "status": "idle",
       },
     ],
     "messages": Json::array(all),
@@ -554,10 +536,6 @@ pub fn fixture_chat_topic(f : Fixture, name : String, params : Map[String, Json]
             outline_chat(f.mode, around=f.older > 0)
           } else if f.mode == "chat-overload-before" || f.mode == "chat-overload-after" {
             with_overload_notice(rich_chat(f.older), f.mode == "chat-overload-after", f.step > 0)
-          } else if f.mode == "chat-fast" {
-            rich_chat(f.older, speed="Fast")
-          } else if f.mode == "chat-ultrafast" {
-            rich_chat(f.older, speed="Ultrafast")
           } else if f.mode == "chat-turn-failed" {
             with_failed_turn(rich_chat(f.older), f.step > 0)
           } else if f.mode == "chat-turn-failed-repeated" {

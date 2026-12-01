@@ -868,7 +868,10 @@ fn wide_station_group_tile(
       if i > 0 {
         @sf.segment_rule_node(t, segs, fn() { (i, i + 1) }, tall=10.0).margin(Is((1.0, 0.0, 1.0, 0.0))) |> ignore
       }
-      let said = fn() { @sf.t("web-pages.chat.historyOf", args=[("agent", a.who)]) }
+      let said = fn() {
+        let history = @sf.t("web-pages.chat.historyOf", args=[("agent", a.who)])
+        if a.fast_text == "" { history } else { history + " · " + a.fast_text }
+      }
       let badge = badge_of(i, a.key)
       let badge_said = fn() { text(field(agent_json(@sfbase.chat_head_json(src, r), a.key), "session"), "badgeText") }
       let toggle = fn() { side_toggle(src, r, a.key) }

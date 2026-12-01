@@ -1116,9 +1116,10 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
           guard n > 0 else { return }
           let label = if n == 1 {
             let ag = group.agents[0]
+            let name = if ag.fast_text == "" { ag.who } else { ag.who + " · " + ag.fast_text }
             match station {
-              Some(s) => s.name + " · " + ag.who
-              None => ag.who
+              Some(s) => s.name + " · " + name
+              None => name
             }
           } else {
             let names = group.agents.map(fn(ag) { ag.who }).join("、")
