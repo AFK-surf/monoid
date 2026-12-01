@@ -418,6 +418,7 @@ async function round(n: number) {
     assert.equal((await a.moves.scheduler.move(WS, B, { module: "repos", item: repo })).failed, null, "the repository moved");
     a.fails.add("counts");
     assert.notEqual((await a.moves.scheduler.move(WS, B, { module: "chats", item: key })).failed, null, "a hand-over failed");
+    assert.equal(a.fails.has("counts"), false, "the hand-over failed at counts, not earlier");
     const out = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
     assert.equal(out.failed, null, JSON.stringify(out.failed));
     assert.equal((await a.moves.scheduler.back(WS, B, { module: "chats", item: key })).failed, null, "the chat back");
@@ -496,4 +497,61 @@ test("station_move asked of a station from before told steps: it answers the req
 test("station_move asked of another station that refuses it: the refusal comes back in its words", async () => {
   const w = world([A, B], { answerMs: true });
   await assert.rejects(toolAcross(w)({ action: "move", to: "B", module: "chats", item: "chat:c-none" }), /c-none/);
+});
+
+test("owed handover.drop and move.unused on synchronous bus.heard callbacks never ping-pong or overflow the stack", async () => {
+  const w = world([A, B]);
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  // Seed an owed `move.unused` on B toward A (as left behind after a borrowed-profile chat drops/leaves while A is unreachable).
+  mkdirSync(join(b.rig.dir, "move"), { recursive: true });
+  writeFileSync(join(b.rig.dir, "move", "unused-owed.json"), JSON.stringify(["sh-cc\n" + A]));
+  await b.moves.close();
+  b.moves = b.make();
+  await b.moves.start();
+  const holdUnused = hold();
+  let unusedInFlight = 0;
+  let maxUnusedInFlight = 0;
+  let dropInFlight = 0;
+  let maxDropInFlight = 0;
+  const origHandleA = a.bus.handle.bind(a.bus);
+  a.bus.handle = ((ws: string, peer: string, request: Json) => {
+    if (request?.method === "move.unused") {
+      unusedInFlight++;
+      maxUnusedInFlight = Math.max(maxUnusedInFlight, unusedInFlight);
+      // Hold the first `move.unused` open until `handover.drop` arrives so `b.#unusedOwed` is still
+      // non-empty during A's failed-handover drop, deterministically exercising the `bus.heard` cycle.
+      const held = unusedInFlight === 1 ? holdUnused.wait() : Promise.resolve();
+      return held.then(() => origHandleA(ws, peer, request)).finally(() => void unusedInFlight--);
+    }
+    return origHandleA(ws, peer, request);
+  }) as typeof a.bus.handle;
+  const origHandleB = b.bus.handle.bind(b.bus);
+  b.bus.handle = ((ws: string, peer: string, request: Json) => {
+    if (request?.method === "handover.drop") {
+      dropInFlight++;
+      maxDropInFlight = Math.max(maxDropInFlight, dropInFlight);
+      return origHandleB(ws, peer, request).finally(() => {
+        dropInFlight--;
+        holdUnused.release();
+      });
+    }
+    return origHandleB(ws, peer, request);
+  }) as typeof b.bus.handle;
+
+  // Fail at counts so A owes `handover.drop` to B while B owes `move.unused` to A: previously
+  // `a.#drop -> b.bus.handle -> b.#tellUnused -> a.bus.handle -> a.handover.reached -> a.#go -> a.#drop`
+  // recursed synchronously until V8 threw `RangeError: Maximum call stack size exceeded`.
+  a.fails.add("counts");
+  const failed = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  assert.notEqual(failed.failed, null, "first move fails at injected counts fault");
+  assert.equal(a.fails.has("counts"), false, "counts fault was consumed");
+  await w.quiet();
+  assert.equal(maxUnusedInFlight, 1, "at most one move.unused in flight per owed share");
+  assert.equal(maxDropInFlight, 1, "at most one handover.drop in flight per failed handover");
+  const retry = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  await w.quiet();
+  assert.equal(retry.failed, null, JSON.stringify(retry.failed));
+  assert.deepEqual(inSightOn(w, key), ["B"]);
 });
