@@ -34,7 +34,7 @@ pub fn HubCounters::new(
   epoch : Int,
   write_stdout_line : (String) -> Bool,
   write_stderr_line : (String) -> Bool,
-  on_direct_frame : Option[(base_codec::Json, Option[Bytes]) -> Unit] = None,
+  on_direct_frame : Option[(base_codec::Json, Option[Bytes]) -> Unit],
 ) -> HubCounters {
   HubCounters::{
     epoch: epoch,
@@ -65,11 +65,11 @@ pub fn HubCounters::say_node(
   }
   out.push(("active", jint(self.active)))
   out.push(("seen", jint(self.seen)))
-  let msg = base_codec::json_obj(out)
+  let msg = normalize_direct_json(base_codec::json_obj(out))
   match self.on_direct_frame {
     Some(cb) => cb(msg, None)
     None => {
-      let _ = (self.write_stdout_line)(base_codec::json_stringify(builders_core::normalize_json(msg)))
+      let _ = (self.write_stdout_line)(base_codec::json_stringify(msg))
     }
   }
 }
@@ -393,7 +393,7 @@ pub fn HubGen::handle_due(self : HubGen, host : SessionHost, id : Int) -> Unit {
 
 /// Rotate from `old_gen` to a brand new `HubGen` on `{"db": place}` (`wave8-plan.md` v5 §2.2):
 /// 1. Synchronously seal `old_gen.counters` so no old fiber can emit frames, mutate counts, or issue new shell calls.
-/// 2. Construct `new_gen` (`seen = 1`, `active = 0`, `epoch = old_gen.counters.epoch + 1`) and attach DB (`wait_ms = 200` for String, silent `None` for Null).
+/// 2. Construct `new_gen` (`seen = 1`, `active = 0`, `epoch = old_gen.counters.epoch + 1`) and attach DB (`wait_ms = 30000` for String, silent `None` for Null; in-process hosts clamp `wait_ms` inside `HostTransport.attach_db`).
 /// 3. Drop (without failing) `host.hub_asked`, `host.hub_timers`, and `Hub(old_epoch)` shell waiters.
 /// 4. Call `old_gen.fibers.close_now()` (NEVER `close_k` on `main` fiber!).
 pub fn rotate_hub_gen(
@@ -411,7 +411,7 @@ pub fn rotate_hub_gen(
 
   match place {
     base_codec::Json::Str(path) => {
-      match (host.transport.attach_db)(path, 200) {
+      match (host.transport.attach_db)(path, 30000) {
         Ok(db) => new_gen.resources.db = Some(db)
         Err(err) => {
           host.note("actors: the station's database not opened: " + err.message)

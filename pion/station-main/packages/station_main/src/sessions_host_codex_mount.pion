@@ -1040,7 +1040,10 @@ pub fn WholeSessionsHostBridge::resume_interrupted_sessions(
   st : WholeRuntimeState,
   keys : Option[Array[String]],
 ) -> Result[Int, station_api::ApiError] {
-  let target_keys = keys.unwrap_or(self.actors_by_key.keys())
+  let target_keys = match keys {
+    Some(ks) => ks
+    None => self.actors_by_key.keys()
+  }
   let mut count = 0
   match self.bundle {
     Some(b) => {
@@ -1065,7 +1068,10 @@ pub fn WholeSessionsHostBridge::dismiss_interrupted_sessions(
   st : WholeRuntimeState,
   keys : Option[Array[String]],
 ) -> Result[Int, station_api::ApiError] {
-  let target_keys = keys.unwrap_or(self.actors_by_key.keys())
+  let target_keys = match keys {
+    Some(ks) => ks
+    None => self.actors_by_key.keys()
+  }
   let mut count = 0
   match self.bundle {
     Some(b) => {

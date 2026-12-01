@@ -111,6 +111,54 @@ test "InProcessSessionsTransport: direct binary frames preserve multi-byte UTF-8
   mem_tr.close()
 }
 
+test "InProcessSessionsTransport: real SessionHost::say_agent_frame -> AgentsHost decode_at_lines with retained bytes key" {
+  let mem_tr = InProcessMemTransport::new()
+  let actors = ActorsHost::new(mem_tr.as_transport(), fn() -> Int64 { mem_tr.mem.now })
+  let agents = AgentsHost::new(mem_tr.as_transport(), "linux")
+  actors.attach_transport()
+  agents.attach_to_actors_host(actors)
+  mem_tr.start()
+
+  let heard_lines : Array[LineSlice] = []
+  let proc = agents.new_process(
+    "/tmp/agent.sock",
+    "claude",
+    HostedProcessCallbacks::{
+      ..HostedProcessCallbacks::noop(),
+      on_heard: fn(b : HeardBatch, done : (Bool, Option[base_codec::Json]) -> Unit) -> Unit {
+        for i in 0..<b.lines.length() {
+          heard_lines.push(b.lines[i])
+        }
+        done(true, None)
+      },
+    },
+    None,
+  )
+  let _ = agents.attach(proc)
+
+  let line1 = "{\"msg\":\"你好\"}"
+  let line2 = "{\"msg\":\"🚀ok\"}"
+  let b1 = line1.to_bytes()
+  let b2 = line2.to_bytes()
+  let body = Bytes::new(b1.length() + b2.length())
+  for i in 0..<b1.length() {
+    body[i] = b1[i]
+  }
+  for i in 0..<b2.length() {
+    body[b1.length() + i] = b2[i]
+  }
+  let head_line = "{\"lines\":" + proc.n.to_string() + ",\"bytes\":" + body.length().to_string() +
+  ",\"to\":" + body.length().to_string() + ",\"at\":[[0," + b1.length().to_string() + "," + b1.length().to_string() +
+  "],[" + b1.length().to_string() + "," + body.length().to_string() + "," + b2.length().to_string() + "]]}"
+  mem_tr.inner.host.say_agent_frame(head_line, Some(body))
+  mem_tr.inner.drain()
+
+  expect(heard_lines.length() == 2, "expected 2 decoded lines from say_agent_frame")
+  expect(heard_lines[0].text == line1 && heard_lines[0].from == 0L, "line 0 decoded via at")
+  expect(heard_lines[1].text == line2 && heard_lines[1].to == body.length().to_int64(), "line 1 decoded via at")
+  mem_tr.close()
+}
+
 // ---------------------------------------------------------------------------
 // 4. P0, P1-2, P1-3, P2: Async Callback Ports, Async StateWriteBusy & Deadline,
 //    ActorShell.sent Parity on real `reader_sessions`, and Structured Error Registry

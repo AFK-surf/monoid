@@ -623,7 +623,10 @@ pub fn WholeSessionsHostBridge::adopt_or_create_codex_shared_host_with(
               Some(rid_key) => {
                 let err_opt : Option[String] = match base_codec::json_get(j, "error") {
                   Some(base_codec::Json::Null) | None => None
-                  Some(ev) => Some(station_common::json_str_field(ev, "message").unwrap_or(base_codec::json_stringify(ev)))
+                  Some(ev) => Some(match station_common::json_str_field(ev, "message") {
+                    Some(m) => m
+                    None => base_codec::json_stringify(ev)
+                  })
                 }
                 if rid_key == h.init_rpc_id && h.init_rpc_id.length() > 0 {
                   match h.init_state {

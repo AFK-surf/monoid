@@ -421,7 +421,7 @@ pub fn SessionHost::say(self : SessionHost, text : String) -> Unit {
   match self.transport.on_direct_frame {
     Some(cb) => match base_codec::json_parse(text) {
       base_codec::JsonParseResult::Ok(j) => cb(j, None)
-      base_codec::JsonParseResult::Err(_) => ()
+      base_codec::JsonParseResult::Err(err) => self.note("sessions: direct say parse error: " + err)
     }
     None => {
       let _ = (self.transport.write_stdout_line)(text)
@@ -430,10 +430,11 @@ pub fn SessionHost::say(self : SessionHost, text : String) -> Unit {
 }
 
 pub fn SessionHost::say_direct(self : SessionHost, head : base_codec::Json, body : Option[Bytes]) -> Unit {
+  let norm = normalize_direct_json(head)
   match self.transport.on_direct_frame {
-    Some(cb) => cb(head, body)
+    Some(cb) => cb(norm, body)
     None => {
-      let _ = (self.transport.write_stdout_line)(base_codec::json_stringify(builders_core::normalize_json(head)))
+      let _ = (self.transport.write_stdout_line)(base_codec::json_stringify(norm))
       match body {
         Some(b) if b.length() > 0 => self.out(b)
         _ => ()
@@ -446,7 +447,7 @@ pub fn SessionHost::say_agent_frame(self : SessionHost, head_line : String, body
   match self.transport.on_direct_frame {
     Some(cb) => match base_codec::json_parse(head_line) {
       base_codec::JsonParseResult::Ok(j) => cb(j, body)
-      base_codec::JsonParseResult::Err(_) => ()
+      base_codec::JsonParseResult::Err(err) => self.note("sessions: direct say_agent_frame parse error: " + err)
     }
     None => {
       self.say_bytes(head_line.to_bytes())

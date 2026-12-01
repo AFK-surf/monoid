@@ -526,7 +526,7 @@ function resolveRunnerBinary(): string | null {
   return null;
 }
 
-test("W3-A2 G3: default stillfail-station-pion (no env flag) auto-spawns stillfail-pion --sessions closed loop, handover, and fail-stop exit 70", { skip: process.platform === "win32" }, async () => {
+test("W3-A2 G3: default stillfail-station-pion (no env flag) in-process sessions host closed loop and hot handover", { skip: process.platform === "win32" }, async () => {
   const t0 = Date.now();
   const stationBin = resolveStationPionBinary();
   const pionReaderBin = resolvePionReaderBinary();
