@@ -431,7 +431,7 @@ test "editing a preset made on a station no longer up picks its model of the com
 ///|
 /// 浏览文件夹 on a Windows station whose home holds `folders` folders, with four disks, the folders it is asked for kept
 /// in `asked`.
-fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int) -> @ui.Tester raise {
+fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int, reported_home? : String) -> @ui.Tester raise {
   new_run()
   let base = fixture("newchat-preset-new-browse")
   let home = "C:\\Users\\lin"
@@ -463,7 +463,7 @@ fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int) -> @ui.Te
       }
       done(Ok(Json::object({
         "path": Json::string(here),
-        "home": Json::string(home),
+        "home": Json::string(reported_home.unwrap_or(home)),
         "entries": Json::array(entries),
         "crumbs": Json::array([]),
         "places": Json::array(places),
@@ -471,6 +471,19 @@ fn preset_browse_on(asked : Array[String], wide : Bool, folders : Int) -> @ui.Te
     },
   }
   preset_mode("newchat-preset-new-browse", wide~, src~)
+}
+
+///|
+test "a normalized Windows home path still offers the other drives in a preset" {
+  let asked : Array[String] = []
+  let t = preset_browse_on(asked, true, 1, reported_home="C:/Users/lin/")
+  assert_true(shows(t, "磁盘"), msg=runs(t))
+  assert_true(t.query(Button, label="选择「主目录」") is Some(_), msg=t.semantics_dump())
+  assert_true(shows(t, "主目录"), msg=runs(t))
+  t.tap_text("D:")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(asked.last(), Some("D:\\"))
+  assert_false(shows(t, "磁盘"), msg=runs(t))
 }
 
 ///|
