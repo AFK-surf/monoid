@@ -1126,6 +1126,8 @@ export type ViewsEnv = {
   /// How a workspace's members' devices reach its stations (views/ways.ts), from `/v1/me`; undefined while no account's
   /// is held.
   ways?: (workspace: string) => WaysView | undefined;
+  /// The signed-in person's own Git commit identity for `workspace` (views/git-identity.ts).
+  gitIdentityOf?: (workspace: string) => { gitName: string; gitEmail: string; outdated: string[]; error: string; seq: number };
   /// Whether a station's topic with no value yet waits on the station for what it shows (station/topics.ts `waits`);
   /// none does where not given.
   waits?: (topic: Topic) => boolean;
@@ -1164,6 +1166,7 @@ export function envOf(core: Inner): ViewsEnv {
     store: core.store,
     data: core.data,
     progressOf: (workspace) => core.progress.shown(workspace),
+    gitIdentityOf: (workspace) => core.gitIdentity.shown(workspace),
     waits: (topic) => core.stationTopics.waits(topic),
     linkDiag: (station) => core.stations.link(station)?.diag ?? null,
     peerDiag: (station) => {
@@ -2507,8 +2510,11 @@ export class Views implements Owner {
         return { ok: near(whole === null ? chat.ok : { messages, outbox: get(chat.ok, "outbox") }, view.path as string, view.at as string | undefined) };
       }
       case "workspaceWays": {
-        const ways = this.#core.ways?.(view.workspace as string);
-        return ways === undefined ? undefined : { ok: ways };
+        const ws = view.workspace as string;
+        const ways = this.#core.ways?.(ws);
+        if (ways === undefined) return undefined;
+        const gitIdentity = this.#core.gitIdentityOf?.(ws);
+        return { ok: gitIdentity ? { ...ways, gitIdentity } : ways };
       }
       case "adminList":
       case "adminItem":
