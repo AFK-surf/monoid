@@ -314,10 +314,122 @@ test("older stations (404) are skipped and named in outdated; upgrading clears o
   for (const s of [fresh, old, ro]) await d.resumed(s);
   assert.equal(d.asked.length, beforeResume);
 
-  // Station upgrades and opens a fresh link (`read`) -> outdated clears and fresh's confirmed value is not lost
+  // Station upgrades and opens a fresh link (`read`) -> outdated clears, Lin is preserved everywhere,
+  // and the upgraded station receives Lin <lin@example.com> via PUT.
   old.before = false;
   await d.read(old);
   assert.deepEqual(d.shown("me").outdated, []);
+  assert.deepEqual([d.shown("me").gitName, d.shown("me").gitEmail], ["Lin", "lin@example.com"]);
+  assert.deepEqual([old.kept.get("me")?.gitName, old.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+  assert.deepEqual([fresh.kept.get("me")?.gitName, fresh.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+
+  // Once the upgraded station has received Lin, resumed sends zero requests.
+  const afterUpgrade = d.asked.length;
+  for (const s of [fresh, old, ro]) await d.resumed(s);
+  assert.equal(d.asked.length, afterUpgrade);
+});
+
+test("newly joined station receives the saved identity and converges cleanly", async () => {
+  const existing = rig("w1/a", "Willow");
+  const rigs = [existing];
+  const d = device(rigs, { w1: "me" });
+
+  await d.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
+  assert.deepEqual([existing.kept.get("me")?.gitName, existing.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+
+  // A brand-new empty station joins the workspace later
+  const joined = rig("w1/b", "Birch");
+  rigs.push(joined);
+  d.up.add(joined.address);
+  await d.read(joined);
+
+  assert.deepEqual([joined.kept.get("me")?.gitName, joined.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+  assert.deepEqual([d.shown("me").gitName, d.shown("me").gitEmail], ["Lin", "lin@example.com"]);
+
+  // And another newly joined station synced via resumed (not yet met) also receives it
+  const joined2 = rig("w1/c", "Cedar");
+  rigs.push(joined2);
+  await d.resumed(joined2);
+  assert.deepEqual([joined2.kept.get("me")?.gitName, joined2.kept.get("me")?.gitEmail], ["Lin", "lin@example.com"]);
+
+  // Subsequent resumed across all stations sends zero requests
+  const before = d.asked.length;
+  for (const s of rigs) await d.resumed(s);
+  assert.equal(d.asked.length, before);
+});
+
+test("partial clear on one device reaching only some stations converges without flip-flop", async () => {
+  // Case 1: devA sees cleared st1 first while st2 is offline, then st2 comes back online
+  {
+    const [st1, st2] = [rig("w1/a", "Willow"), rig("w1/b", "Maple")];
+    const devA = device([st1, st2], { w1: "me" });
+    const devB = device([st1, st2], { w1: "me" });
+
+    await devA.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
+    await devB.read(st1);
+    await devB.read(st2);
+    assert.equal(devB.shown("me").gitName, "Lin");
+
+    // st2 goes offline; devB clears -> only st1 is deleted so far
+    devB.up.delete(st2.address);
+    await devB.clearMine("me");
+    assert.equal(st1.kept.size, 0);
+    assert.equal(st2.kept.get("me")?.gitName, "Lin");
+
+    // devA sees st1 empty while st2 is still offline -> adopts clear and owes st2
+    devA.up.delete(st2.address);
+    await devA.read(st1);
+    assert.deepEqual([devA.shown("me").gitName, devA.shown("me").gitEmail], ["", ""]);
+    assert.equal(st1.kept.size, 0);
+
+    // st2 comes back online -> devA propagates DELETE instead of re-adopting Lin and pushing it back to st1
+    await devA.resumed(st2);
+    assert.equal(st2.kept.size, 0, "st2 must be cleared rather than resurrected");
+    assert.equal(st1.kept.size, 0, "st1 must stay cleared");
+
+    // devB also reaches st2 -> sees empty, finishes owed, zero flip-flop
+    await devB.resumed(st2);
+    assert.equal(st1.kept.size, 0);
+    assert.equal(st2.kept.size, 0);
+
+    // Subsequent reads / firstShows on both devices keep everything empty with no PUT/DELETE
+    const aBefore = devA.asked.length;
+    const bBefore = devB.asked.length;
+    await devA.read(st1);
+    await devA.read(st2);
+    await devB.read(st1);
+    await devB.read(st2);
+    const writes = [...devA.asked.slice(aBefore), ...devB.asked.slice(bBefore)].filter((x) => !x.startsWith("GET "));
+    assert.deepEqual(writes, [], "no PUT or DELETE flip-flop once every station is reached");
+    assert.deepEqual([devA.shown("me").gitName, devB.shown("me").gitName], ["", ""]);
+  }
+
+  // Case 2: devA reads still-populated st2 BEFORE seeing cleared st1 -> still converges to empty without flip-flop
+  {
+    const [st1, st2] = [rig("w1/a", "Willow"), rig("w1/b", "Maple")];
+    const devA = device([st1, st2], { w1: "me" });
+    const devB = device([st1, st2], { w1: "me" });
+
+    await devA.setMine("me", { gitName: "Lin", gitEmail: "lin@example.com" });
+    await devB.read(st1);
+    await devB.read(st2);
+
+    devB.up.delete(st2.address);
+    await devB.clearMine("me");
+    assert.equal(st1.kept.size, 0);
+    assert.equal(st2.kept.get("me")?.gitName, "Lin");
+
+    // devA reads st2 first (still Lin), then reads st1 (empty) -> propagates clear to st2 immediately
+    await devA.read(st2);
+    await devA.read(st1);
+    assert.equal(st1.kept.size, 0);
+    assert.equal(st2.kept.size, 0);
+    assert.deepEqual([devA.shown("me").gitName, devA.shown("me").gitEmail], ["", ""]);
+
+    await devB.resumed(st2);
+    assert.equal(st1.kept.size, 0);
+    assert.equal(st2.kept.size, 0);
+  }
 });
 
 test("batches workspace writes once per workspace and touches marks once on setMine across multiple stations", async () => {
