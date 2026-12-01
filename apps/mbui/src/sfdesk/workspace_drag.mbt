@@ -28,7 +28,8 @@ fn workspace_drag(
   .alpha(By(fn() { if delta.get() == (0.0, 0.0) { 1.0 } else { 0.6 } }))
   |> ignore
   row.stacked(By(fn() { if delta.get() == (0.0, 0.0) { 0 } else { 1 } }))
-  .claims(fn(dx, dy) {
+  |> ignore
+  key.claims(fn(dx, dy) {
     if dx.abs() <= rail_slop && dy.abs() <= rail_slop { return false }
     claimed.val = (dx, dy)
     true
