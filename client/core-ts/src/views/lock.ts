@@ -1071,10 +1071,11 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             }
           }
           if (r._tag !== "Success" || !p.serving.has(id)) return null;
-          // Require an explicit `head` field (`head: null` or valid `Head`): never treat missing or malformed `head` as empty.
-          if (!isObject(r.success) || !("head" in r.success)) return null;
-          const head = r.success.head === null ? null : readHead(r.success.head);
-          if (r.success.head !== null && head === null) return null;
+          // Require an explicit `head: null` or complete valid `Head` (`seq >= 0`, 64-hex `hash` & `genesis`):
+          // never treat missing/malformed `head` or empty `genesis` as a valid head or reset evidence.
+          const classified = classifyLockHead(r.success);
+          if (classified.kind === "unknown") return null;
+          const head = classified.kind === "empty" ? null : classified.head;
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
           p.heads.set(id, head);
           const more = arr(get(r.success, "entries")) as Entry[];
@@ -1201,7 +1202,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
         // whose lock was confirmed on a station — never one read only from Cloud — drops the cloud's copy conditionally
         // by genesis so a concurrent owner's new genesis is never clobbered; not when `was` is already disabled, where
         // the disable entry itself is being mirrored and must not race DELETE)
-        if (was?.head && was.cloudOnly !== true) {
+        if (was?.head && was.cloudOnly !== true && HEX64.test(was.head.genesis)) {
           letPinnedGo(inner, ws);
           keepResetGenesis(inner, ws, was.head.genesis);
           if (!off && get(view(inner, ws), "role") === "owner") {
@@ -4219,13 +4220,29 @@ function letPinnedGo(inner: Inner, ws: string): void {
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
-/// Strict head classifier for delete-authorizing paths: explicit `head: null` is `"empty"`, a complete valid `Head`
-/// with non-empty `genesis` is `"head"`, and missing/malformed `head` (or missing `genesis`) is `"unknown"`.
+const HEX64 = /^[0-9a-f]{64}$/;
+/// Strict head classifier shared across `readLockOnce`, `open()` probes, and `#allCloudNamedReset`:
+/// explicit `head: null` is `"empty"`, a complete valid `Head` (`seq >= 0` with 64-hex `hash` and `genesis`) is
+/// `"head"`, and missing/malformed `head` (negative seq, empty/non-hex hash or genesis) is `"unknown"`.
 function classifyLockHead(v: unknown): { kind: "empty" } | { kind: "head"; head: Head } | { kind: "unknown" } {
   if (!isObject(v) || !("head" in v)) return { kind: "unknown" };
   if (v.head === null) return { kind: "empty" };
   const h = readHead(v.head);
-  return h !== null && h.genesis.length > 0 ? { kind: "head", head: h } : { kind: "unknown" };
+  return h !== null && h.seq >= 0 && HEX64.test(h.hash) && HEX64.test(h.genesis)
+    ? { kind: "head", head: h }
+    : { kind: "unknown" };
+}
+/// Tracks geneses committed by `open()` that had an uncertain/timed-out station POST, persisted beside `lockServes`
+/// so a same-second replay of the exact same genesis can NEVER earn automatic cleanup DELETE permission.
+function isUncertainOpen(inner: Inner, ws: string, genesis: string): boolean {
+  const u = get(inner.data.record(SERVES, ws), "uncertainOpens");
+  return Array.isArray(u) && u.includes(genesis);
+}
+function markUncertainOpen(inner: Inner, ws: string, genesis: string): void {
+  if (isUncertainOpen(inner, ws, genesis)) return;
+  const r = inner.data.record(SERVES, ws);
+  const prev = Array.isArray(get(r, "uncertainOpens")) ? (get(r, "uncertainOpens") as unknown[]).filter((x): x is string => typeof x === "string") : [];
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), uncertainOpens: [...prev.slice(-15), genesis] });
 }
 /// Genesis hash (and optional exact head hash for unconfirmed seq-0 `open()` cleanups) of a workspace lock that THIS
 /// device is authorized to conditionally DELETE on `409 lock_exists` once all named stations explicitly report `head: null`.
@@ -5346,7 +5363,7 @@ export class Lock {
                 (r) => {
                   if (r._tag === "Success") {
                     const h = readHead(get(r.success, "head")) ?? readHead(r.success);
-                    if (h !== null && h.genesis === head.genesis) {
+                    if (h !== null && h.seq >= 0 && HEX64.test(h.hash) && h.genesis === head.genesis) {
                       pinned[id] = h;
                       return "pinned" as const;
                     }
@@ -5394,7 +5411,7 @@ export class Lock {
               yield* self.#taken(head, [genesis], false);
             } else {
               const allDefiniteRefusal = outcomes.every((o) => o === "refused");
-              if (allDefiniteRefusal && probes.every((x) => x.kind === "empty" || x.kind === "other")) {
+              if (allDefiniteRefusal && !isUncertainOpen(inner, self.ws, head.genesis) && probes.every((x) => x.kind === "empty" || x.kind === "other")) {
                 // Atomically clean up ONLY our exact seq-0 genesis (`genesis` + `head`), so if another device already
                 // advanced the chain past seq 0, Cloud rejects DELETE with 409 and preserves the chain.
                 const del = yield* Effect.result(
@@ -5408,8 +5425,9 @@ export class Lock {
                 if (!delOk && !delConflict) keepResetGenesis(inner, self.ws, head.genesis, head.hash);
                 return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
               }
-              // Never authorize automatic DELETE after an uncertain/timed-out POST (a late in-flight POST could still
-              // land on a station while retry creates a second root on Cloud, causing a fork).
+              // Never authorize automatic DELETE after an uncertain/timed-out POST (and mark this genesis uncertain so
+              // even a same-second idempotent replay of the exact same genesis cannot earn cleanup DELETE permission).
+              if (outcomes.some((o) => o === "uncertain")) markUncertainOpen(inner, self.ws, head.genesis);
               return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
             }
           }

@@ -364,6 +364,14 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     assert.equal(wrongDeleteJson.error, "lock_exists");
     assert.equal(wrongDeleteJson.entries.length, 2);
 
+    // Explicit empty `?genesis=` or `?head=` MUST refuse without deleting anything (never bypass conditional check).
+    const emptyGenDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=`);
+    assert.equal(emptyGenDelete.status, 409);
+    assert.equal(((await emptyGenDelete.json()) as any).entries.length, 2);
+    const emptyHeadDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(entryHash(g as unknown as Entry))}&head=`);
+    assert.equal(emptyHeadDelete.status, 409);
+    assert.equal(((await emptyHeadDelete.json()) as any).entries.length, 2);
+
     // Conditional DELETE /lock?genesis=<exact>&head=<staleSeq0> refuses with 409 once seq 1 advanced Cloud past seq 0.
     const gHash = entryHash(g as unknown as Entry);
     const staleHeadDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(gHash)}`);

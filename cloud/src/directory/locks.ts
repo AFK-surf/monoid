@@ -288,14 +288,22 @@ export class DirectoryLocks {
     this.#db.role(sub, workspace, ["owner"]);
     let mismatch = false;
     this.#db.ctx.storage.transactionSync(() => {
-      if (typeof genesis === "string" && genesis.length > 0) {
+      if (genesis !== undefined) {
+        if (typeof genesis !== "string" || genesis.length === 0) {
+          mismatch = true;
+          return;
+        }
         const cur = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
         if (cur !== undefined && cur !== null && cur.hash !== genesis) {
           mismatch = true;
           return;
         }
       }
-      if (typeof head === "string" && head.length > 0) {
+      if (head !== undefined) {
+        if (typeof head !== "string" || head.length === 0) {
+          mismatch = true;
+          return;
+        }
         const curHead = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
         if (curHead !== undefined && curHead !== null && curHead.hash !== head) {
           mismatch = true;
