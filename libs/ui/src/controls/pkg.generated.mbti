@@ -1564,6 +1564,8 @@ pub fn menu(Array[MenuItem?], from~ : Beside, title? : String, along? : @view.Al
 
 pub fn menu_clean_items(Array[MenuItem?]) -> Array[MenuItem?]
 
+pub fn menu_drag_button(@view.View, count? : () -> Int32, presented? : Bool, search? : Bool, can? : () -> Bool, side? : @view.Side) -> @view.View
+
 pub fn menu_held_node() -> Unit
 
 pub fn menu_item_of(String, () -> Unit, icon? : String, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool) -> MenuItem
@@ -2489,7 +2491,7 @@ pub fn row_apart_node(@view.View, loc~ : SourceLoc) -> Unit
 pub fn row_below_inset(@view.View) -> (Double, Double, Double, Double)
 
 #callsite(autofill(loc))
-pub fn row_box_node(@view.View, () -> String, press? : () -> Unit, busy? : () -> Bool, (RowScope) -> Unit, loc~ : SourceLoc) -> Unit
+pub fn row_box_node(@view.View, () -> String, press? : () -> Unit, opener? : (@view.View) -> () -> Unit, busy? : () -> Bool, (RowScope) -> Unit, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
 pub fn row_chevron_node(@view.View, loc~ : SourceLoc) -> Unit
@@ -4438,6 +4440,7 @@ pub struct RowScope {
 }
 pub fn RowScope::below(Self, (@view.View) -> Unit, open? : () -> Double) -> Unit
 pub fn RowScope::chevron(Self, kind? : RowChevron) -> Unit
+pub fn RowScope::control(Self, (@view.View) -> Unit) -> Unit
 pub fn RowScope::has_under(Self) -> Bool
 pub fn RowScope::icon(Self, String) -> Unit
 pub fn RowScope::lead(Self, (@view.View) -> Unit, icon_line? : Bool) -> Unit

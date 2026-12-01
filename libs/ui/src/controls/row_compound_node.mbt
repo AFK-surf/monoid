@@ -60,6 +60,7 @@ pub struct RowScope {
   priv mut value_cut : Bool
   priv mut tail : ((@view.View) -> Unit)?
   priv mut tail_shown : () -> Bool
+  priv mut control : ((@view.View) -> Unit)?
   priv mut chevron : RowChevron?
   priv mut below : ((@view.View) -> Unit)?
   priv mut below_open : () -> Double
@@ -70,6 +71,12 @@ pub struct RowScope {
 /// its first line, not across the row's middle.
 pub fn RowScope::has_under(self : RowScope) -> Bool {
   (self.note)() != "" || (self.trouble)() != "" || self.below is Some(_)
+}
+
+///|
+/// An independent action beside the row.
+pub fn RowScope::control(self : RowScope, build : (@view.View) -> Unit) -> Unit {
+  self.control = Some(build)
 }
 
 ///|
@@ -162,6 +169,7 @@ pub fn row_box_node(
   parent : @view.View,
   label : () -> String,
   press? : () -> Unit,
+  opener? : (@view.View) -> () -> Unit,
   busy? : () -> Bool,
   body : (RowScope) -> Unit,
   loc~ : SourceLoc,
@@ -183,6 +191,7 @@ pub fn row_box_node(
     value_cut: false,
     tail: None,
     tail_shown: fn() { true },
+    control: None,
     chevron: None,
     below: None,
     below_open: fn() { 1.0 },
@@ -200,7 +209,7 @@ pub fn row_box_node(
     loc~,
     parent,
     label,
-    fn(_) { press.unwrap_or(fn() {  }) },
+    opener.unwrap_or(fn(_) { press.unwrap_or(fn() {  }) }),
     value=s.value,
     value_bad=fn() { value_tone is NoteBad },
     value_warn=fn() { value_tone is NoteWarn },
@@ -211,7 +220,8 @@ pub fn row_box_node(
     danger=s.tone is RowDanger,
     lacks=s.note_tone is NoteWarn,
     lead=s.lead,
-    goes=press is Some(_),
+    goes=opener is Some(_) || press is Some(_),
+    control?=s.control,
     chevron~,
     out~,
     acts=s.tone is RowAccent,
