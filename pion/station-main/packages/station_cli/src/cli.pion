@@ -205,32 +205,7 @@ pub fn cli_replace_all(haystack : String, needle : String, replacement : String)
   if needle.length() == 0 || !haystack.contains(needle) {
     return haystack
   }
-  let sb = StringBuilder::new()
-  let n = haystack.length()
-  let m = needle.length()
-  let mut i = 0
-  while i < n {
-    let mut matched = false
-    if i + m <= n {
-      matched = true
-      let mut j = 0
-      while j < m {
-        if (haystack.code_unit_at(i + j) & 0xFF) != (needle.code_unit_at(j) & 0xFF) {
-          matched = false
-          break
-        }
-        j = j + 1
-      }
-    }
-    if matched {
-      sb.write_string(replacement)
-      i = i + m
-    } else {
-      sb.write_byte((haystack.code_unit_at(i) & 0xFF) as Byte)
-      i = i + 1
-    }
-  }
-  sb.to_string()
+  station_common::join_strings(haystack.split(needle), replacement)
 }
 
 pub fn cli_split_lines(s : String) -> Array[String] {
