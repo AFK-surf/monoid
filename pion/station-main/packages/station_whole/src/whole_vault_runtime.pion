@@ -800,11 +800,14 @@ fn try_restore_plain_grant_row(
   now_sec : Int64,
   lock_of : Option[(String) -> Option[lock::LockState]],
 ) -> PlainRestoreOutcome {
-  // 1. `#plainHeld(ws)`: if security mode is active for `ws`, plain grants are no longer held.
+  // 1. `#plainHeld(ws)` (1:1 Node `secrets.ts:1864-1867`): plain grants hold whenever there is no
+  //    workspace lock or the lock is a personal lock (`genesis == ""`). Only a real security-mode
+  //    lock (`genesis.length() > 0`) invalidates plain grants.
   match lock_of {
     Some(f) => {
-      if f(ws).is_some() {
-        return PlainRestoreOutcome::Delete
+      match f(ws) {
+        Some(l) if l.genesis.length() > 0 => return PlainRestoreOutcome::Delete
+        _ => ()
       }
     }
     None => ()

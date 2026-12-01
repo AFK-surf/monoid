@@ -5,11 +5,47 @@ import "sql_db"
 import "station_api"
 import "station_common"
 
-/// Cursor-bounded scan over decided `(ws, status IN ('granted', 'denied'))` vault requests
-/// using `base_codec::json_parse` (recursive last-key-wins + NUL-safe) instead of SQLite
-/// `json_extract` (which is first-key-wins and truncates at NUL), capped at 500 matches / 2048
-/// scanned rows so reads stay strictly bounded.
-fn vault_list_decided_requests(
+let VAULT_USES_MAX_RESULTS : Int = 500
+let VAULT_USES_COMPACT_AT : Int = 1000
+
+fn vault_use_entry_gt(a : (Int64, String, base_codec::Json), b : (Int64, String, base_codec::Json)) -> Bool {
+  if a.0 != b.0 {
+    a.0 > b.0
+  } else {
+    a.1 > b.1
+  }
+}
+
+fn vault_use_sort_and_trim(items : Array[(Int64, String, base_codec::Json)], cap : Int) -> Array[(Int64, String, base_codec::Json)] {
+  // Insertion sort (array is bounded to <= VAULT_USES_COMPACT_AT entries).
+  for i in 1..<items.length() {
+    let cur = items[i]
+    let mut j = i - 1
+    while j >= 0 && vault_use_entry_gt(cur, items[j]) {
+      items[j + 1] = items[j]
+      j = j - 1
+    }
+    items[j + 1] = cur
+  }
+  if items.length() <= cap {
+    return items
+  }
+  let trimmed : Array[(Int64, String, base_codec::Json)] = []
+  for i in 0..<cap {
+    trimmed.push(items[i])
+  }
+  trimmed
+}
+
+/// Cursor-batched scan over decided `(ws, status IN ('granted', 'denied'))` vault requests using
+/// `base_codec::json_parse` (recursive last-key-wins + NUL-safe) instead of SQLite `json_extract`
+/// (which is first-key-wins and truncates at NUL).
+///
+/// Scans in 256-row SQLite cursor pages until exhaustion so newer rows from other vaults never
+/// silently hide older rows for the requested vault, keeps memory bounded to at most
+/// `VAULT_USES_COMPACT_AT` matched entries, and returns up to 500 matches ordered by
+/// `(at DESC, id DESC)` (1:1 Node `station/src/vault/use-index.ts:105-113`).
+pub fn vault_list_decided_requests(
   whole_store : WholeStore,
   ws : String,
   vault_opt : Option[String],
@@ -28,10 +64,9 @@ fn vault_list_decided_requests(
     Some(o) => Some(station_common::ascii_lower(o))
     None => None
   }
-  let out : Array[base_codec::Json] = []
+  let mut matched : Array[(Int64, String, base_codec::Json)] = []
   let mut cursor_rowid : Int64 = 9223372036854775807L
-  let mut scanned = 0
-  while out.length() < 500 && scanned < 2048 {
+  while true {
     let rows = match st.db.all(
       "SELECT rowid, status, body FROM vault_requests WHERE ws = ?1 AND status IN ('granted', 'denied') AND rowid < ?2 ORDER BY rowid DESC LIMIT 256",
       [base_codec::json_str(ws), sql_db::int64_to_json(cursor_rowid)],
@@ -43,7 +78,6 @@ fn vault_list_decided_requests(
       break
     }
     for i in 0..<rows.length() {
-      scanned = scanned + 1
       match rows[i].get("rowid") {
         Some(base_codec::Json::Num(n, _)) => cursor_rowid = n.to_int64()
         _ => ()
@@ -71,9 +105,12 @@ fn vault_list_decided_requests(
                 _ => continue
               }
             }
-            out.push(json_obj_set(j, "status", Some(base_codec::json_str(status))))
-            if out.length() >= 500 {
-              break
+            let at_val = vd_safe_int64(j, "at").unwrap_or(0L)
+            let id_val = station_common::json_str_field(j, "id").unwrap_or("")
+            let row_obj = json_obj_set(j, "status", Some(base_codec::json_str(status)))
+            matched.push((at_val, id_val, row_obj))
+            if matched.length() >= VAULT_USES_COMPACT_AT {
+              matched = vault_use_sort_and_trim(matched, VAULT_USES_MAX_RESULTS)
             }
           }
           _ => ()
@@ -84,6 +121,11 @@ fn vault_list_decided_requests(
     if rows.length() < 256 {
       break
     }
+  }
+  let top = vault_use_sort_and_trim(matched, VAULT_USES_MAX_RESULTS)
+  let out : Array[base_codec::Json] = []
+  for i in 0..<top.length() {
+    out.push(top[i].2)
   }
   Ok(out)
 }

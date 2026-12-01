@@ -510,7 +510,36 @@ pub fn run_vault_daemon_e2e_selftest() -> Result[Unit, String] {
     let _ = ws_store.close()
     return Err("R2 restore: disallowed mode/host/scope grant must be rejected")
   }
-  // Security mode active (`lock_of` returns Some) -> plain grant MUST NOT be restored and is deleted.
+  // Personal lock (`genesis == ""`) still counts as `#plainHeld(ws)` -> plain grant MUST be restored!
+  let _ = ws_store.vault_grants.revoke("r_R2_OK")
+  let personal_lock = lock::LockState::{
+    ws: r2_ws,
+    seq: 1.0,
+    head: "head-personal",
+    genesis: "",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: lock_s.members,
+    devices: lock_s.devices,
+    sign_keys: lock_s.sign_keys,
+    passkeys: form::OrderedMap::new(),
+    signed: form::OrderedMap::new(),
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: lock_s.persons,
+    disabled: false,
+    moved: None,
+  }
+  let personal_fn : (String) -> Option[lock::LockState] = fn(w : String) -> Option[lock::LockState] {
+    if w == r2_ws { Some(personal_lock) } else { None }
+  }
+  station_whole::restore_plain_vault_grants_on_startup(ws_store, st, now_sec, Some(personal_fn))
+  if !ws_store.vault_grants.is_active("r_R2_OK", now_sec) {
+    let _ = ws_store.close()
+    return Err("R2 restore: plain grant MUST be restored when lock is personal (genesis == \"\")")
+  }
+  // Security mode active (`lock_of` returns Some with non-empty genesis) -> plain grant MUST NOT be restored.
   let _ = ws_store.vault_grants.revoke("r_R2_OK")
   let locked_fn : (String) -> Option[lock::LockState] = fn(w : String) -> Option[lock::LockState] {
     if w == r2_ws { Some(lock_s) } else { None }
@@ -519,6 +548,58 @@ pub fn run_vault_daemon_e2e_selftest() -> Result[Unit, String] {
   if ws_store.vault_grants.is_active("r_R2_OK", now_sec) {
     let _ = ws_store.close()
     return Err("R2 restore: plain grant must NOT be restored when security mode is enabled")
+  }
+  // R3 P1-2: `vault_list_decided_requests` must NOT silently drop an older target-vault row behind
+  // 2048 newer rows of another vault, and must return results ordered by `(at DESC, id DESC)`.
+  let uses_ws = "ws-r3-uses"
+  let _ = st.db.tx(fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = db.run(
+      "INSERT OR REPLACE INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_target_a', 's-r2', 'granted', ?2)",
+      [
+        base_codec::json_str(uses_ws),
+        base_codec::json_str("{\"id\":\"r_target_a\",\"ws\":\"ws-r3-uses\",\"vault\":\"v_target\",\"owner\":\"alice@example.com\",\"at\":1000}"),
+      ],
+    )
+    let _ = db.run(
+      "INSERT OR REPLACE INTO vault_requests (ws, id, session, status, body) VALUES (?1, 'r_target_b', 's-r2', 'granted', ?2)",
+      [
+        base_codec::json_str(uses_ws),
+        base_codec::json_str("{\"id\":\"r_target_b\",\"ws\":\"ws-r3-uses\",\"vault\":\"v_target\",\"owner\":\"alice@example.com\",\"at\":1000}"),
+      ],
+    )
+    for idx in 0..<2048 {
+      let oid = "r_other_" + idx.to_string()
+      let body = "{\"id\":\"" + oid + "\",\"ws\":\"ws-r3-uses\",\"vault\":\"v_other\",\"owner\":\"alice@example.com\",\"at\":" + (2000 + idx).to_string() + "}"
+      let _ = db.run(
+        "INSERT OR REPLACE INTO vault_requests (ws, id, session, status, body) VALUES (?1, ?2, 's-r2', 'granted', ?3)",
+        [base_codec::json_str(uses_ws), base_codec::json_str(oid), base_codec::json_str(body)],
+      )
+    }
+    Ok(())
+  })
+  match station_whole::vault_list_decided_requests(ws_store, uses_ws, Some("v_target"), None, false) {
+    Ok(found) => {
+      if found.length() != 2 {
+        let _ = ws_store.close()
+        return Err("R3 P1-2: expected 2 v_target uses behind 2048 v_other rows, got " + found.length().to_string())
+      }
+      let first_id = match base_codec::json_get(found[0], "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      let second_id = match base_codec::json_get(found[1], "id") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if first_id != "r_target_b" || second_id != "r_target_a" {
+        let _ = ws_store.close()
+        return Err("R3 P1-2: expected (at DESC, id DESC) order [r_target_b, r_target_a], got [" + first_id + ", " + second_id + "]")
+      }
+    }
+    Err(e) => {
+      let _ = ws_store.close()
+      return Err("R3 P1-2: vault_list_decided_requests failed: " + e.message)
+    }
   }
   let _ = ws_store.close()
   // After store is closed (simulating DB/store error), `thread_seen` MUST fail closed (`false`)!

@@ -325,4 +325,44 @@ test "parse_ssh_private_key enforces strict PKCS#8 Ed25519 DER structure" {
     Ok(_) => panic("non-zero PKCS#8 version must be rejected")
     Err(_) => ()
   }
+  // Trailing garbage field INSIDE outer PKCS#8 SEQUENCE -> MUST reject (`p3 != seq_len`).
+  let inner_trailing = Bytes::new(50)
+  for i in 0..<48 { inner_trailing[i] = valid[i] }
+  inner_trailing[1] = 0x30 as Byte // outer SEQUENCE length +2
+  inner_trailing[48] = 0x05 as Byte // NULL tag
+  inner_trailing[49] = 0x00 as Byte
+  match parse_ssh_private_key(pem_encode(inner_trailing, "PRIVATE KEY")) {
+    Ok(_) => panic("trailing field inside PKCS#8 Ed25519 SEQUENCE must be rejected")
+    Err(_) => ()
+  }
+  // 32-bit DER length overflow (`0x84 0xFF 0xFF 0xFF 0xFF`) -> MUST reject without allocating.
+  let ovf = Bytes::new(8)
+  ovf[0] = 0x30 as Byte
+  ovf[1] = 0x84 as Byte
+  ovf[2] = 0xFF as Byte
+  ovf[3] = 0xFF as Byte
+  ovf[4] = 0xFF as Byte
+  ovf[5] = 0xFF as Byte
+  match der_read_tlv_exact(ovf, 0, 0x30) {
+    Ok(_) => panic("32-bit DER length overflow must be rejected")
+    Err(_) => ()
+  }
+  // Non-canonical long-form DER length (`0x81 0x20` for <128, `0x82 0x00 0x80` leading zero) -> MUST reject.
+  let non_canon_small = Bytes::new(35)
+  non_canon_small[0] = 0x04 as Byte
+  non_canon_small[1] = 0x81 as Byte
+  non_canon_small[2] = 0x20 as Byte
+  match der_read_tlv_exact(non_canon_small, 0, 0x04) {
+    Ok(_) => panic("non-canonical long-form DER length (<128) must be rejected")
+    Err(_) => ()
+  }
+  let non_canon_zero = Bytes::new(132)
+  non_canon_zero[0] = 0x04 as Byte
+  non_canon_zero[1] = 0x82 as Byte
+  non_canon_zero[2] = 0x00 as Byte
+  non_canon_zero[3] = 0x80 as Byte
+  match der_read_tlv_exact(non_canon_zero, 0, 0x04) {
+    Ok(_) => panic("non-canonical leading-zero DER length must be rejected")
+    Err(_) => ()
+  }
 }

@@ -261,6 +261,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Ok(b) => b
     Err(_) => return Err("not an OpenSSH private key")
   }
+  let res = parse_openssh_ed25519_raw(raw)
+  zero_bytes(raw)
+  res
+}
+
+fn parse_openssh_ed25519_raw(raw : Bytes) -> Result[SshEd25519Key, String] {
   let magic = "openssh-key-v1".to_bytes()
   if raw.length() < magic.length() + 1 {
     return Err("not an OpenSSH private key")
@@ -277,6 +283,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
   for i in 0..<rest.length() {
     rest[i] = raw[magic.length() + 1 + i]
   }
+  let res = parse_openssh_ed25519_rest(rest)
+  zero_bytes(rest)
+  res
+}
+
+fn parse_openssh_ed25519_rest(rest : Bytes) -> Result[SshEd25519Key, String] {
   let r = SshReader::new(rest)
   let cipher = match r.read_string() {
     Ok(s) => s
@@ -308,6 +320,12 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Ok(b) => b
     Err(_) => return Err("damaged OpenSSH key")
   }
+  let res = parse_openssh_ed25519_priv(priv_bytes)
+  zero_bytes(priv_bytes)
+  res
+}
+
+fn parse_openssh_ed25519_priv(priv_bytes : Bytes) -> Result[SshEd25519Key, String] {
   let p = SshReader::new(priv_bytes)
   let c1 = match p.read_u32_be() {
     Ok(v) => v
@@ -336,16 +354,21 @@ pub fn parse_openssh_ed25519_key(text : String) -> Result[SshEd25519Key, String]
     Err(_) => return Err("the SSH key is damaged")
   }
   if secret.length() < 32 {
+    zero_bytes(secret)
     return Err("the SSH key is damaged")
   }
   let comment = match p.read_string() {
     Ok(s) => s
-    Err(_) => return Err("the SSH key is damaged")
+    Err(_) => {
+      zero_bytes(secret)
+      return Err("the SSH key is damaged")
+    }
   }
   let seed = Bytes::new(32)
   for i in 0..<32 {
     seed[i] = secret[i]
   }
+  zero_bytes(secret)
   SshEd25519Key::from_seed(seed, comment)
 }
 
@@ -356,7 +379,7 @@ fn zero_bytes(b : Bytes) -> Unit {
 }
 
 fn der_read_tlv_exact(b : Bytes, pos : Int, want_tag : Int) -> Result[(Bytes, Int), String] {
-  if pos + 2 > b.length() || (b[pos].to_int() & 0xFF) != want_tag {
+  if pos < 0 || b.length() - pos < 2 || (b[pos].to_int() & 0xFF) != want_tag {
     return Err("unexpected DER tag")
   }
   let l0 = b[pos + 1].to_int() & 0xFF
@@ -364,16 +387,27 @@ fn der_read_tlv_exact(b : Bytes, pos : Int, want_tag : Int) -> Result[(Bytes, In
   let mut n = l0
   if (l0 & 0x80) != 0 {
     let k = l0 & 0x7F
-    if k == 0 || k > 4 || at + k > b.length() {
+    if k == 0 || k > 4 || b.length() - at < k {
       return Err("invalid DER length")
+    }
+    let first = b[at].to_int() & 0xFF
+    if first == 0 {
+      return Err("non-canonical DER length")
+    }
+    if k == 4 && (first & 0x80) != 0 {
+      return Err("DER length overflow")
     }
     n = 0
     for i in 0..<k {
       n = (n << 8) | (b[at + i].to_int() & 0xFF)
     }
+    if n < 128 {
+      return Err("non-canonical DER length")
+    }
     at = at + k
   }
-  if n < 0 || at + n > b.length() {
+  let rem = b.length() - at
+  if n < 0 || n > rem {
     return Err("truncated DER value")
   }
   let v = Bytes::new(n)
@@ -469,6 +503,7 @@ fn parse_pkcs8_ssh_der(der : Bytes) -> Result[SshEd25519Key, String] {
       return Err("invalid PKCS#8 OID: " + e)
     }
   }
+  let seq_len = seq.length()
   let (priv_oct, p3) = match der_read_tlv_exact(seq, p2, 0x04) {
     Ok(v) => v
     Err(e) => {
@@ -477,11 +512,12 @@ fn parse_pkcs8_ssh_der(der : Bytes) -> Result[SshEd25519Key, String] {
     }
   }
   zero_bytes(seq)
-  // OID 1.3.101.112 (Ed25519): exact 3-byte OID with no algorithm parameters.
+  // OID 1.3.101.112 (Ed25519): exact 3-byte OID with no algorithm parameters and no trailing
+  // fields in the outer PKCS#8 PrivateKeyInfo SEQUENCE.
   if der_bytes_eq(oid, [0x2B, 0x65, 0x70]) {
-    if alg_next != alg_seq.length() {
+    if alg_next != alg_seq.length() || p3 != seq_len {
       zero_bytes(priv_oct)
-      return Err("invalid PKCS#8 Ed25519 algorithm parameters")
+      return Err("invalid PKCS#8 Ed25519 structure")
     }
     let (seed, seed_end) = match der_read_tlv_exact(priv_oct, 0, 0x04) {
       Ok(v) => v
