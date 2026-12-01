@@ -29,10 +29,7 @@ pub fn viewer_key(viewer : Viewer, lang : Lang) -> String {
 }
 
 pub fn viewer_device_str(viewer : Viewer) -> String {
-  match viewer.device {
-    Some(d) => d
-    None => ""
-  }
+  viewer.device.unwrap_or("")
 }
 
 /// Per-device, per-privilege overview identity (`#9013` + Wave 17E-4C R2):
@@ -258,18 +255,9 @@ pub fn previous_disk_bucket(previous : Option[String]) -> Option[DiskBucket] {
         base_codec::JsonParseResult::Ok(v) => v
         base_codec::JsonParseResult::Err(_) => return None
       }
-      let disk = match base_codec::json_get(parsed, "disk") {
-        Some(d) => d
-        None => return None
-      }
-      let fb = match station_common::json_str_field(disk, "freeBytes") {
-        Some(s) => s
-        None => return None
-      }
-      let total = match station_common::json_int64_field(disk, "totalBytes") {
-        Some(t) => t
-        None => 0L
-      }
+      let disk = base_codec::json_get(parsed, "disk")?
+      let fb = station_common::json_str_field(disk, "freeBytes")?
+      let total = station_common::json_int64_field(disk, "totalBytes").unwrap_or(0L)
       disk_bucket_of(fb, total)
     }
   }
@@ -314,10 +302,7 @@ fn normalize_disk_value(
 ) -> (base_codec::Json, Option[DiskBucket]) {
   match v {
     base_codec::Json::Obj(dfields) => {
-      let total = match station_common::json_int64_field(v, "totalBytes") {
-        Some(t) => t
-        None => 0L
-      }
+      let total = station_common::json_int64_field(v, "totalBytes").unwrap_or(0L)
       match station_common::json_int64_field(v, "freeBytes") {
         Some(free) => {
           let (bucket, told) = if free <= LOW_DISK_BYTES {
@@ -423,10 +408,7 @@ fn normalize_copy_target(item : base_codec::Json, head_to : Int64) -> base_codec
 fn normalize_copies_value(v : base_codec::Json) -> base_codec::Json {
   match v {
     base_codec::Json::Obj(fields) => {
-      let head_to = match station_common::json_int64_field(v, "to") {
-        Some(n) => n
-        None => 0L
-      }
+      let head_to = station_common::json_int64_field(v, "to").unwrap_or(0L)
       let mut chats_val : Option[base_codec::Json] = None
       let out : Array[(String, base_codec::Json)] = []
       let mut i = 0
@@ -613,10 +595,7 @@ pub fn build_overview_key_memo(
 
 pub fn memo_to_text(memo : OverviewKeyMemo) -> String {
   match memo.key_values {
-    None => match memo.whole {
-      Some(w) => w
-      None => "null"
-    }
+    None => memo.whole.unwrap_or("null")
     Some(kv) => {
       let sb = StringBuilder::new()
       sb.write_string("{")

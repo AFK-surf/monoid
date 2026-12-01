@@ -14,10 +14,7 @@ import "station_tools"
 import "station_whole"
 
 fn wdc_str(j : base_codec::Json, key : String) -> String {
-  match base_codec::json_get(j, key) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  station_common::json_str_field(j, key).unwrap_or("")
 }
 
 fn wdc_opt_str(j : base_codec::Json, key : String) -> Option[String] {
@@ -843,10 +840,7 @@ pub fn handle_connect_call_full(
           if att_arr.length() > 20 {
             return Err("too many attachments")
           }
-          let real_root = match station_sys::realpath(uploads_root) {
-            Some(r) => r
-            None => uploads_root
-          }
+          let real_root = station_sys::realpath(uploads_root).unwrap_or(uploads_root)
           for i in 0..<att_arr.length() {
             let a = att_arr[i]
             let apath = wdc_str(a, "path")

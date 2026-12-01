@@ -587,10 +587,7 @@ pub fn RemoteManager::queue_info(
   pressure : Option[Pressure] = None,
   person_present : Bool = false,
 ) -> Option[RemoteQueueInfo] {
-  let target = match self.tasks.get(task_id) {
-    Some(t) => t
-    None => return None
-  }
+  let target = self.tasks.get(task_id)?
   match target.state {
     RemoteTaskState::Queued => ()
     _ => return None
@@ -758,10 +755,7 @@ pub fn RemoteManager::on_job_event(
       match self.mirrors_map.get(mk) {
         Some(m) => {
           m.last_used_at = now_ms
-          let was_stopped = match job.state {
-            JobState::Stopped => true
-            _ => false
-          }
+          let was_stopped = job.state is JobState::Stopped
           if was_stopped || results_saved {
             if match m.active_task { Some(at) => at == task.task_id; None => true } {
               m.state = MirrorState::Idle

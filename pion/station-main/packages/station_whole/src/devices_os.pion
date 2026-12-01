@@ -521,26 +521,17 @@ pub fn DevicesOsRuntime::control_device_with_fs(
   if action.trim() == "" {
     return Err("action is required.")
   }
-  let kept = match self.registry.find_by_name_or_id(ws, device_query) {
-    Ok(k) => k
-    Err(e) => return Err(e)
-  }
+  let kept = self.registry.find_by_name_or_id(ws, device_query)?
   let has_audio = match audio_path {
     Some(p) => p.trim() != ""
     None => false
   }
-  let dispatch = match station_devices::validate_device_control_request(kept.device, action, has_audio) {
-    Ok(d) => d
-    Err(e) => return Err(e)
-  }
+  let dispatch = station_devices::validate_device_control_request(kept.device, action, has_audio)?
   match dispatch {
     station_devices::DeviceControlDispatch::AirPlayAction(act) => {
       let ref_ap = AirPlayDeviceRefOs::{ id: kept.device.id, ws: kept.ws, target: kept.device.target, name: kept.device.name }
       let req_fields : Array[(String, base_codec::Json)] = [("action", base_codec::json_str(act))]
-      match args {
-        Some(a) => req_fields.push(("args", a))
-        None => ()
-      }
+      jpush_opt_json(req_fields, "args", args)
       let resp = self.handle_airplay_http(
         ref_ap,
         "POST",
@@ -559,17 +550,11 @@ pub fn DevicesOsRuntime::control_device_with_fs(
         None => return Err("stream_audio requires audio_path (a local audio file path on this station)")
       }
       // lstat size check BEFORE reading file into memory (rejects > 100 MB & non-regular files).
-      let file_size = match (fs.stat_size)(apath) {
-        Ok(sz) => sz
-        Err(e) => return Err(e)
-      }
+      let file_size = (fs.stat_size)(apath)?
       if file_size > station_devices::AIRPLAY_MAX_AUDIO_BYTES.to_int64() {
         return Err("audio file exceeds 100 MB limit")
       }
-      let audio_bytes = match (fs.read_file)(apath) {
-        Ok(b) => b
-        Err(e) => return Err(e)
-      }
+      let audio_bytes = (fs.read_file)(apath)?
       if audio_bytes.length() > station_devices::AIRPLAY_MAX_AUDIO_BYTES {
         return Err("audio file exceeds 100 MB limit")
       }
@@ -596,10 +581,7 @@ pub fn DevicesOsRuntime::control_device_with_fs(
         protocols: protos,
       }
       let req_fields : Array[(String, base_codec::Json)] = [("action", base_codec::json_str(act))]
-      match args {
-        Some(a) => req_fields.push(("args", a))
-        None => ()
-      }
+      jpush_opt_json(req_fields, "args", args)
       let resp = self.handle_android_tv_http(
         ref_atv,
         "POST",
@@ -627,16 +609,10 @@ pub fn DevicesOsRuntime::control_device_with_fs(
           Err(e) => return Err(e.message)
         }
       }
-      let dim = match station_devices::parse_png_dimensions(resp.body) {
-        Ok(d) => d
-        Err(e) => return Err(e)
-      }
+      let dim = station_devices::parse_png_dimensions(resp.body)?
       let dir = if session_workspace.trim() != "" { session_workspace.trim() } else { (fs.tmpdir)() }
       let dest_path = dir + "/android-tv-" + kept.device.id + "-" + (self.now_fn)().to_string() + ".png"
-      match (fs.write_file)(dest_path, resp.body) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.write_file)(dest_path, resp.body)?
       Ok(
         base_codec::json_stringify(
           base_codec::json_obj([

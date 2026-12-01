@@ -225,10 +225,7 @@ fn upd_restore_record_restore_history(
     }
   }
   let at_ms = host_shim::wall_ms()
-  let rand_id = match station_sys::random_hex(4) {
-    Ok(h) => h
-    Err(_) => "0000"
-  }
+  let rand_id = station_sys::random_hex(4).unwrap_or("0000")
   let entry = base_codec::json_obj([
     ("id", base_codec::json_str("restore-" + at_ms.to_string() + "-" + rand_id)),
     ("at", base_codec::json_int64(at_ms)),

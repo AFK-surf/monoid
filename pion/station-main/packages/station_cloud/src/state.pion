@@ -291,14 +291,8 @@ fn json_str_array(j : Option[base_codec::Json]) -> Array[String] {
 }
 
 pub fn parse_revocation(v : base_codec::Json) -> Option[Revocation] {
-  let kind = match base_codec::json_get(v, "kind") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let id = match base_codec::json_get(v, "id") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
+  let kind = station_common::json_str_field(v, "kind")?
+  let id = station_common::json_str_field(v, "id")?
   let at = match json_int64_opt(base_codec::json_get(v, "at")) {
     Some(n) => if n >= 0.to_int64() { n } else { return None }
     None => return None
@@ -351,10 +345,7 @@ pub fn parse_rigs(j : Option[base_codec::Json]) -> Array[Rig] {
         let id = json_str_or(base_codec::json_get(r, "id"), "")
         let owner = json_str_or(base_codec::json_get(r, "owner"), "")
         if station_rules_bridge::is_hex32(id) && owner != "" {
-          let ver = match base_codec::json_get(r, "version") {
-            Some(base_codec::Json::Str(v)) => Some(v)
-            _ => None
-          }
+          let ver = station_common::json_str_field(r, "version")
           out.push(Rig::{
             id: id,
             name: json_str_or(base_codec::json_get(r, "name"), ""),
@@ -404,10 +395,7 @@ pub fn parse_joined(j : Option[base_codec::Json]) -> Array[Joined] {
             Some(base_codec::Json::Arr(ps)) => ps
             _ => []
           }
-          let locked = match base_codec::json_get(item, "locked") {
-            Some(base_codec::Json::Bool(true)) => true
-            _ => false
-          }
+          let locked = station_common::json_bool_field(item, "locked").unwrap_or(false)
           let rigs_raw = parse_rigs(base_codec::json_get(item, "rigs"))
           let rigs_opt : Option[Array[Rig]] = if rigs_raw.length() > 0 { Some(rigs_raw) } else { None }
           out.push(Joined::{
@@ -1106,10 +1094,7 @@ pub fn write_person_chains_doc(
   sep : String = "/",
 ) -> Result[Unit, String] {
   let path = person_chains_path(data, sep=sep)
-  match (fs.mkdir_p)(nodepath::dirname(sep, path)) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let _ = (fs.mkdir_p)(nodepath::dirname(sep, path))?
   let fields : Array[(String, form::Json)] = []
   let mut i = 0
   while i < doc.chains.length() {
@@ -1562,10 +1547,7 @@ pub fn CloudStore::id_of(self : CloudStore, ws : Option[String]) -> String {
       None => ""
     }
   } else {
-    match ws {
-      Some(w) => w
-      None => ""
-    }
+    ws.unwrap_or("")
   }
 }
 
@@ -1981,10 +1963,7 @@ pub fn CloudStore::locked(
   now_secs : Double,
   ws : Option[String] = None,
 ) -> Option[EffectiveLock] {
-  let kl = match self.chain(ws=ws) {
-    Some(l) => l
-    None => return None
-  }
+  let kl = self.chain(ws=ws)?
   let st = match kl.state {
     Some(s) => s
     None => return Some(EffectiveLock::{ state: None, waiting: false, word: None })
@@ -2049,10 +2028,7 @@ pub fn CloudStore::list(
   now_secs : Double,
   ws : Option[String] = None,
 ) -> Option[EffectiveLock] {
-  let kl = match self.chain(ws=ws) {
-    Some(l) => l
-    None => return None
-  }
+  let kl = self.chain(ws=ws)?
   let st = match kl.state {
     Some(s) => s
     None => return Some(EffectiveLock::{ state: None, waiting: false, word: None })
@@ -2407,10 +2383,7 @@ pub fn CloudStore::unprotected(
 }
 
 pub fn CloudStore::rig_in(self : CloudStore, ws : String) -> Option[RigSelf] {
-  let s = match self.state {
-    Some(v) => v
-    None => return None
-  }
+  let s = self.state?
   if s.workspace == "" || self.removed() {
     return None
   }
@@ -2428,10 +2401,7 @@ pub fn CloudStore::rig_in(self : CloudStore, ws : String) -> Option[RigSelf] {
 }
 
 pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -> Option[String] {
-  let s = match self.state {
-    Some(v) => v
-    None => return None
-  }
+  let s = self.state?
   if s.workspace == "" || self.removed() || ws == s.workspace {
     return None
   }
@@ -2444,10 +2414,7 @@ pub fn CloudStore::left_out(self : CloudStore, ws : String, now_secs : Double) -
     }
     i = i + 1
   }
-  let j = match found {
-    Some(v) => v
-    None => return None
-  }
+  let j = found?
   match self.locked(now_secs, ws=Some(ws)) {
     Some(_) => return None
     None => ()
@@ -2897,10 +2864,7 @@ fn refusal_of(
     }
     ei = ei + 1
   }
-  let e = match first_off {
-    Some(x) => x
-    None => return None
-  }
+  let e = first_off?
   let h = hash_of_entry(e)
   let mut found_off : Option[OffChain] = None
   let mut k = 0
@@ -3014,10 +2978,7 @@ pub fn CloudStore::keep_lock(
               changed = true
             }
             OnAgainResult::KeptAside => {
-              match write_off(path, was_off, self.fs) {
-                Ok(_) => ()
-                Err(e) => return Err(e)
-              }
+              let _ = write_off(path, was_off, self.fs)?
               return Err("this lock was turned off by its owner here; it is not taken again")
             }
             OnAgainResult::NotReenabled => {
@@ -3169,10 +3130,7 @@ pub fn CloudStore::keep_lock(
   }
   let refusal = refusal_of(entries, on, off, state, now_secs, self.verify_fn)
   if changed {
-    match (self.fs.mkdir_p)(nodepath::dirname(self.sep, path)) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = (self.fs.mkdir_p)(nodepath::dirname(self.sep, path))?
     let lock_body = serialize_kept_lock(kept)
     match (self.fs.write_private_text)(path, lock_body) {
       Ok(_) => {
@@ -3198,10 +3156,7 @@ pub fn CloudStore::keep_lock(
         Ok(_) => ()
         Err(e) => return Err(e)
       }
-      match (self.fs.remove_file)(path) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (self.fs.remove_file)(path)?
       if home {
         self.lock = None
       } else {
@@ -3273,10 +3228,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     None => ""
   }
   if demote_old_home && old_home != "" && old_home != ws {
-    match (self.fs.mkdir_p)(nodepath::dirname(self.sep, joined_lock_path(self.data, old_home, sep=self.sep))) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = (self.fs.mkdir_p)(nodepath::dirname(self.sep, joined_lock_path(self.data, old_home, sep=self.sep)))?
     let pairs = [
       (lock_path(self.data, sep=self.sep), joined_lock_path(self.data, old_home, sep=self.sep)),
       (turned_off_path(lock_path(self.data, sep=self.sep)), turned_off_path(joined_lock_path(self.data, old_home, sep=self.sep))),
@@ -3286,10 +3238,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
     while i < pairs.length() {
       let (from, to) = pairs[i]
       if (self.fs.exists)(from) {
-        match (self.fs.rename_file)(from, to) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        let _ = (self.fs.rename_file)(from, to)?
       } else {
         let _ = (self.fs.remove_file)(to)
       }
@@ -3305,10 +3254,7 @@ pub fn CloudStore::succeed(self : CloudStore, ws : String, demote_old_home : Boo
   while j < promote.length() {
     let (from, to) = promote[j]
     if (self.fs.exists)(from) {
-      match (self.fs.rename_file)(from, to) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (self.fs.rename_file)(from, to)?
     } else {
       let _ = (self.fs.remove_file)(to)
     }
@@ -3368,17 +3314,11 @@ pub fn name_joined_lock(
     None => ()
   }
   let jp_pending = joined_pending_path(data, ws, sep=sep)
-  match (fs.mkdir_p)(nodepath::dirname(sep, jp_pending)) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
-  match (fs.write_private_text)(
+  let _ = (fs.mkdir_p)(nodepath::dirname(sep, jp_pending))?
+  let _ = (fs.write_private_text)(
     jp_pending,
     base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(hash))])),
-  ) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  )?
   match kept {
     None => Ok("pending")
     Some(_) => {
@@ -3487,10 +3427,7 @@ pub fn prepare_join_workspace(
   let mut pi = 0
   while pi < plane.enroll_prefixes.length() {
     let prefix = plane.enroll_prefixes[pi]
-    let sig = match enroll_token_signature(prefix, state.origin, token, key.id, key) {
-      Ok(s) => s
-      Err(e) => return Err(e)
-    }
+    let sig = enroll_token_signature(prefix, state.origin, token, key.id, key)?
     let req_fields : Array[(String, base_codec::Json)] = [
       ("token", base_codec::json_str(token)),
       ("station", base_codec::json_str(key.id)),
@@ -3595,10 +3532,7 @@ pub fn apply_join_workspace_response(
     }
     if now.workspace != joined_ws {
       let old_home = now.workspace
-      match (fs.mkdir_p)(nodepath::dirname(sep, joined_lock_path(data, old_home, sep=sep))) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.mkdir_p)(nodepath::dirname(sep, joined_lock_path(data, old_home, sep=sep)))?
       let move_pairs = [
         (lock_path(data, sep=sep), joined_lock_path(data, old_home, sep=sep)),
         (turned_off_path(lock_path(data, sep=sep)), turned_off_path(joined_lock_path(data, old_home, sep=sep))),
@@ -3690,37 +3624,25 @@ pub fn apply_join_workspace_response(
       }
       // `cloud.json` is now atomically promoted: remove old home lock files and write new home pending lock if needed.
       for ri in 0..<remove_after_commit.length() {
-        match (fs.remove_file)(remove_after_commit[ri]) {
-          Ok(_) => ()
-          Err(e) => return Err(e)
-        }
+        let _ = (fs.remove_file)(remove_after_commit[ri])?
       }
-      match (fs.remove_file)(pending_lock_path(data, sep=sep)) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = (fs.remove_file)(pending_lock_path(data, sep=sep))?
       match lock_hash {
         Some(h) => {
-          match (fs.write_private_text)(
+          let _ = (fs.write_private_text)(
             pending_lock_path(data, sep=sep),
             base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(h))])),
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         None => ()
       }
     } else {
       match lock_hash {
         Some(h) => {
-          match (fs.write_private_text)(
+          let _ = (fs.write_private_text)(
             pending_lock_path(data, sep=sep),
             base_codec::json_stringify(base_codec::json_obj([("hash", base_codec::json_str(h))])),
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          )?
         }
         None => ()
       }
@@ -3736,10 +3658,7 @@ pub fn apply_join_workspace_response(
   let named = match lock_hash {
     Some(h) => {
       if joined_ws != state.workspace {
-        match name_joined_lock(data, fs, joined_ws, h, at_machine, now_secs, sep=sep, verify_fn=eff_vf) {
-          Ok(v) => v
-          Err(e) => return Err(e)
-        }
+        name_joined_lock(data, fs, joined_ws, h, at_machine, now_secs, sep=sep, verify_fn=eff_vf)?
       } else {
         "pending"
       }
@@ -3774,10 +3693,7 @@ pub fn apply_join_workspace_response(
         ways: None,
         rig: rig_self,
       })
-      match write_state(data, now, fs, sep=sep) {
-        Ok(_) => ()
-        Err(e) => return Err(e)
-      }
+      let _ = write_state(data, now, fs, sep=sep)?
     } else {
       match (rig_self, now.joined[found_idx].rig) {
         (Some(rs), None) => {
@@ -3795,10 +3711,7 @@ pub fn apply_join_workspace_response(
             ways: ex.ways,
             rig: Some(rs),
           }
-          match write_state(data, now, fs, sep=sep) {
-            Ok(_) => ()
-            Err(e) => return Err(e)
-          }
+          let _ = write_state(data, now, fs, sep=sep)?
         }
         _ => ()
       }
@@ -3909,7 +3822,7 @@ pub fn join_workspace(
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
   sep : String = "/",
 ) -> Result[JoinWorkspaceResult, String] {
-  let prep = match prepare_join_workspace(
+  let prep = prepare_join_workspace(
     data,
     fs,
     key,
@@ -3921,18 +3834,12 @@ pub fn join_workspace(
     store=store,
     verify_fn=verify_fn,
     sep=sep,
-  ) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  )?
   let mut last_status = 0
   let mut last_text = ""
   let mut pi = 0
   while pi < prep.bodies.length() {
-    let (status, resp_text) = match post_redeem(prep.url, prep.bodies[pi]) {
-      Ok(r) => r
-      Err(e) => return Err(e)
-    }
+    let (status, resp_text) = post_redeem(prep.url, prep.bodies[pi])?
     last_status = status
     last_text = resp_text
     if pi == prep.bodies.length() - 1 || status != 401 {

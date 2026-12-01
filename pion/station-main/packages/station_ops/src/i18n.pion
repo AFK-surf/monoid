@@ -391,10 +391,7 @@ pub fn tr_with_product(
         }
       }
       if is_one {
-        match one_opt {
-          Some(o) => o
-          None => other
-        }
+        one_opt.unwrap_or(other)
       } else {
         other
       }

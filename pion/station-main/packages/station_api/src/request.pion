@@ -1,6 +1,7 @@
 // Request context, viewer/role/workspace auth, percent-decoding, query parsing,
 // bounded JSON body parsing, and HTTP response helpers for `station_api`.
 
+import "station_common"
 import "base_codec"
 import "http1"
 import "station_http"
@@ -225,10 +226,7 @@ pub fn ApiError::new(status : Int, message : String) -> ApiError {
 }
 
 pub fn ApiError::json(status : Int, body : base_codec::Json, no_cache : Bool = true) -> ApiError {
-  let msg = match base_codec::json_get(body, "error") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => "request failed"
-  }
+  let msg = station_common::json_str_field(body, "error").unwrap_or("request failed")
   ApiError::{ status: status, message: msg, no_cache: no_cache, raw_body: Some(body) }
 }
 
@@ -245,10 +243,7 @@ pub fn bytes_from_array(arr : Array[Byte]) -> Bytes {
 
 /// Whether `Option[Bool]` is `Some(true)`.
 pub fn opt_bool_true(v : Option[Bool]) -> Bool {
-  match v {
-    Some(true) => true
-    _ => false
-  }
+  v is Some(true)
 }
 
 /// Percent-decode `%XX` bytes and `+` as space (`station/src/api/request.ts` `percentDecode`).

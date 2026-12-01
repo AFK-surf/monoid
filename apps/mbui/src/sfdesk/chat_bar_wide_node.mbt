@@ -1435,9 +1435,7 @@ fn wide_composer_bar_node(
           })
           @sf.tip_node(tips, btn, label) |> ignore
         })
-        if @signals.untracked(own) {
-          chat_subchats_pop_node(b, src, r, view, Some(button))
-        }
+        chat_subchats_pop_node(b, src, r, view, Some(button))
       })
     })
     |> ignore

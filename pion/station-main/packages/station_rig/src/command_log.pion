@@ -102,10 +102,7 @@ pub fn parse_command(v : form::Json) -> Option[Command] {
   }
   let kind = match form::json_obj_get(entries, "kind") {
     Some(form::Json::Str(s)) => {
-      match parse_command_kind(s) {
-        Some(k) => k
-        None => return None
-      }
+      parse_command_kind(s)?
     }
     _ => return None
   }
@@ -189,10 +186,7 @@ pub fn MemLogFs::backend(self : MemLogFs) -> LogBackend {
       true
     },
     read_tail: fn(path : String, max_bytes : Int64) -> Option[(Bytes, Int64)] {
-      let buf = match self.files.get(path) {
-        Some(b) => b
-        None => return None
-      }
+      let buf = self.files.get(path)?
       let size = buf.length().to_int64()
       let from = if size > max_bytes { size - max_bytes } else { 0.to_int64() }
       let len = (size - from).to_int()

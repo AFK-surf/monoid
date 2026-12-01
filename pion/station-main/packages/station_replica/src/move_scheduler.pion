@@ -190,23 +190,14 @@ fn tarjan_visit(st : TarjanState, x : MoveItem) -> Unit {
     match st.index.get(j) {
       None => {
         tarjan_visit(st, y)
-        let lk = match st.low.get(k) {
-          Some(v) => v
-          None => 0
-        }
-        let lj = match st.low.get(j) {
-          Some(v) => v
-          None => 0
-        }
+        let lk = st.low.get(k).unwrap_or(0)
+        let lj = st.low.get(j).unwrap_or(0)
         st.low.set(k, if lk < lj { lk } else { lj })
       }
       Some(idx_j) => {
         match st.on_stack.get(j) {
           Some(true) => {
-            let lk = match st.low.get(k) {
-              Some(v) => v
-              None => 0
-            }
+            let lk = st.low.get(k).unwrap_or(0)
             st.low.set(k, if lk < idx_j { lk } else { idx_j })
           }
           _ => ()
@@ -214,14 +205,8 @@ fn tarjan_visit(st : TarjanState, x : MoveItem) -> Unit {
       }
     }
   }
-  let lk = match st.low.get(k) {
-    Some(v) => v
-    None => -1
-  }
-  let ik = match st.index.get(k) {
-    Some(v) => v
-    None => -2
-  }
+  let lk = st.low.get(k).unwrap_or(-1)
+  let ik = st.index.get(k).unwrap_or(-2)
   if lk != ik {
     return
   }
@@ -370,10 +355,7 @@ pub fn MoveScheduler::plan(self : MoveScheduler, ws : String, to : String) -> Re
       Some(x) => x
       None => continue
     }
-    let items = match (m.plan)(ws, to) {
-      Ok(xs) => xs
-      Err(e) => return Err(e)
-    }
+    let items = (m.plan)(ws, to)?
     for j in 0..<items.length() {
       let it = items[j]
       for k in 0..<it.needs.length() {
@@ -464,10 +446,7 @@ pub fn MoveScheduler::plan(self : MoveScheduler, ws : String, to : String) -> Re
     let p_state = states[i]
     let p_name = p.module_id + " " + p.id
     let p_mod = self.modules.get(p.module_id)
-    let is_there = match p_state {
-      MoveItemStateKind::There => true
-      _ => false
-    }
+    let is_there = p_state is MoveItemStateKind::There
     let usable_h = match p_mod {
       Some(m) => (m.usable_here)(p)
       None => false
@@ -476,10 +455,7 @@ pub fn MoveScheduler::plan(self : MoveScheduler, ws : String, to : String) -> Re
     if !is_there && !usable_h {
       for j in 0..<checked_items.length() {
         let other = checked_items[j]
-        let other_there = match states[j] {
-          MoveItemStateKind::There => true
-          _ => false
-        }
+        let other_there = states[j] is MoveItemStateKind::There
         if other_there {
           continue
         }
@@ -517,10 +493,7 @@ fn would_stop_others(
   let out : Array[PlannedItem] = []
   for i in 0..<all_items.length() {
     let y = all_items[i]
-    let y_there = match y.state {
-      MoveItemStateKind::There => true
-      _ => false
-    }
+    let y_there = y.state is MoveItemStateKind::There
     if y_there {
       continue
     }
@@ -584,10 +557,7 @@ fn enqueue_move_item(
       match by_name.get(dep_k) {
         Some(dep_p) => {
           let dep_mod = sched.modules.get(dep_p.item.module_id)
-          let already_there = match dep_p.state {
-            MoveItemStateKind::There => true
-            _ => false
-          }
+          let already_there = dep_p.state is MoveItemStateKind::There
           let usable_t = match dep_mod {
             Some(m) => (m.usable_there)(dep_p.item)
             None => false
@@ -640,10 +610,7 @@ pub fn MoveScheduler::move_forward(
     return Err("station move is disabled on this station")
   }
   self.stopping = false
-  let plan = match self.plan(ws, to) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let plan = self.plan(ws, to)?
   let by_name : Map[String, PlannedItem] = Map::new()
   for i in 0..<plan.items.length() {
     let p = plan.items[i]
@@ -746,14 +713,8 @@ pub fn MoveScheduler::move_forward(
       let dk = need_name(p.item.needs[j])
       match lending.get(dk) {
         Some(for_whom) => {
-          let already_lent = match lent_set.get(dk) {
-            Some(true) => true
-            _ => false
-          }
-          let already_failed = match failed_set.get(dk) {
-            Some(true) => true
-            _ => false
-          }
+          let already_lent = lent_set.get(dk) is Some(true)
+          let already_failed = failed_set.get(dk) is Some(true)
           if !already_lent && !already_failed {
             match by_name.get(dk) {
               Some(dp) => {
@@ -900,10 +861,7 @@ pub fn MoveScheduler::move_back(
     return Err("station move is disabled on this station")
   }
   self.stopping = false
-  let plan = match self.plan(ws, from) {
-    Ok(p) => p
-    Err(e) => return Err(e)
-  }
+  let plan = self.plan(ws, from)?
   let done : Array[MoveNeed] = []
   let refused : Array[MoveRefused] = []
   let stopped : Array[MoveStoppedEntry] = []
@@ -917,10 +875,7 @@ pub fn MoveScheduler::move_back(
   let mut idx = plan.items.length() - 1
   while idx >= 0 {
     let p = plan.items[idx]
-    let is_there = match p.state {
-      MoveItemStateKind::There => true
-      _ => false
-    }
+    let is_there = p.state is MoveItemStateKind::There
     if is_there {
       let matched = if sel.all {
         true
@@ -953,14 +908,8 @@ pub fn MoveScheduler::move_back(
     for j in 0..<plan.items.length() {
       let other = plan.items[j]
       let ok = other.item.module_id + " " + other.item.id
-      let other_there = match other.state {
-        MoveItemStateKind::There => true
-        _ => false
-      }
-      let other_back = match back_set.get(ok) {
-        Some(true) => true
-        _ => false
-      }
+      let other_there = other.state is MoveItemStateKind::There
+      let other_back = back_set.get(ok) is Some(true)
       if other_there && !other_back {
         for d in 0..<other.item.needs.length() {
           if need_name(other.item.needs[d]) == k {
