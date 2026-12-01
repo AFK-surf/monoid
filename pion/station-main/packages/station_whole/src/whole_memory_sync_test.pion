@@ -716,3 +716,96 @@ test "a3b: chunked memory.blobs and memory.put batching respects byte cap" {
   let put_reqs = mem_chunk_put_batches(give, fn(h : String) -> Option[Bytes] { blob_map.get(h) }, max_bytes=150)
   wms_assert(put_reqs.length() == 3, "3x 100B put entries with 150B cap produce 3 memory.put requests")
 }
+
+fn wms_scan(cfg : MemFsConfig, fs : WmsMemFs, ws : String, now : Int64) -> MemScanResult {
+  match mem_scan_workspace_with(cfg, fs.as_ops(), ws, now) {
+    Ok(r) => r
+    Err(e) => panic("scan " + ws + " failed: " + e)
+  }
+}
+
+fn wms_text(fs : WmsMemFs, path : String) -> String {
+  match fs.files.get(wms_norm(path)) {
+    Some(f) => f.bytes.to_string()
+    None => ""
+  }
+}
+
+test "fb97: a file made again as it was, or an edit undone, is not undone by the older record" {
+  let fs = WmsMemFs::new()
+  let st_a = crypto::sha256_hex("fb97-a".to_bytes())
+  let st_b = crypto::sha256_hex("fb97-b".to_bytes())
+  let cfg = MemFsConfig::{ data_dir: "/d97", sep: "/", station_id: st_a, home_workspace: "ws-1", allowed_workspaces: ["ws-1"], agent_home: "/d97/agent" }
+  let path = "skills/notes/SKILL.md"
+  let v1 = "---\nname: notes\n---\nv1\n"
+  fs.put_file("/d97/agent/" + path, v1)
+  let h1 = match wms_scan(cfg, fs, "ws-1", 1000L).files.get(path) { Some(r) => r.hash, None => panic("no record") }
+  fs.files.remove(wms_norm("/d97/agent/" + path))
+  fs.dirs.remove(wms_norm("/d97/agent/skills/notes"))
+  let tomb = match wms_scan(cfg, fs, "ws-1", 2000L).files.get(path) { Some(r) => r, None => panic("no tombstone") }
+  wms_assert(tomb.hash == "" && tomb.prev[0] == h1, "deleted")
+  fs.put_file("/d97/agent/" + path, v1)
+  let again = match wms_scan(cfg, fs, "ws-1", 3000L).files.get(path) { Some(r) => r, None => panic("no record") }
+  wms_assert(again.hash == h1 && again.at > tomb.at, "made again after the deletion")
+  // The old deletion from another station neither deletes it here nor keeps it from going there.
+  let old_tomb = MemRec::{ hash: "", at: tomb.at, by: st_b, prev: tomb.prev, size: 0, mode: 420, origin: false }
+  let res = match apply_memory_records_with(cfg, fs.as_ops(), "ws-1", [(path, old_tomb)], Map::new(), Map::new(), 3500L) {
+    Ok(r) => r
+    Err(e) => panic("apply failed: " + e)
+  }
+  wms_assert(wms_text(fs, "/d97/agent/" + path) == v1, "the file made again stays")
+  wms_assert(match res.files.get(path) { Some(r) => r.hash == h1, None => false }, "its record stays")
+  let theirs : Map[String, MemRec] = Map::new()
+  theirs.set(path, old_tomb)
+  wms_assert(mem_compute_push_entries(res.files, theirs, true).length() == 1, "the file made again goes to the station with the deletion")
+  // An edit undone is not overwritten by the version undone.
+  let v2 = "---\nname: notes\n---\nv2\n"
+  fs.put_file("/d97/agent/" + path, v2)
+  let r2 = match wms_scan(cfg, fs, "ws-1", 4000L).files.get(path) { Some(r) => r, None => panic("no record") }
+  fs.put_file("/d97/agent/" + path, v1)
+  let r3 = match wms_scan(cfg, fs, "ws-1", 5000L).files.get(path) { Some(r) => r, None => panic("no record") }
+  wms_assert(r3.hash == h1 && r3.at > r2.at, "undone")
+  let given : Map[String, Bytes] = Map::new()
+  given.set(r2.hash, v2.to_bytes())
+  let old_v2 = MemRec::{ hash: r2.hash, at: r2.at, by: st_b, prev: r2.prev, size: r2.size, mode: 420, origin: false }
+  let _ = apply_memory_records_with(cfg, fs.as_ops(), "ws-1", [(path, old_v2)], given, Map::new(), 5500L)
+  wms_assert(wms_text(fs, "/d97/agent/" + path) == v1, "the undo stays")
+  let wanted = mem_compute_wanted_blobs(wms_scan(cfg, fs, "ws-1", 6000L).files, [(path, old_v2)], fn(_h : String) -> Bool { false })
+  wms_assert(wanted.length() == 0, "the version undone is not fetched")
+}
+
+test "fb97: the home workspace changing brings each workspace's files where they now are, deleting nothing" {
+  let fs = WmsMemFs::new()
+  let st = crypto::sha256_hex("fb97-s".to_bytes())
+  let before = MemFsConfig::{ data_dir: "/h97", sep: "/", station_id: st, home_workspace: "ws-1", allowed_workspaces: ["ws-1", "ws-2"], agent_home: "/h97/agent" }
+  fs.put_file("/h97/agent/MEMORY.md", "# ws-1\n- ws-1 rule\n")
+  fs.put_file("/h97/agent/skills/alpha/SKILL.md", "---\nname: alpha\n---\nws-1 alpha\n")
+  fs.put_file("/h97/agent/workspaces/ws-2/MEMORY.md", "# ws-2\n- ws-2 rule\n")
+  for i in 0..<12 {
+    fs.put_file("/h97/agent/workspaces/ws-2/skills/team-" + i.to_string() + "/SKILL.md", "---\nname: team\n---\nws-2 " + i.to_string() + "\n")
+  }
+  let _ = wms_scan(before, fs, "ws-1", 1000L)
+  let _ = wms_scan(before, fs, "ws-2", 1000L)
+  // ws-2 takes over as the home workspace; ws-1 stays joined.
+  let after = MemFsConfig::{ data_dir: "/h97", sep: "/", station_id: st, home_workspace: "ws-2", allowed_workspaces: ["ws-1", "ws-2"], agent_home: "/h97/agent" }
+  let s2 = wms_scan(after, fs, "ws-2", 5000L)
+  let s1 = wms_scan(after, fs, "ws-1", 5000L)
+  let k2 = s2.files.keys()
+  for i in 0..<k2.length() {
+    wms_assert(match s2.files.get(k2[i]) { Some(r) => r.hash != "", None => false }, "nothing of ws-2 deleted: " + k2[i])
+  }
+  wms_assert(k2.length() == 13, "ws-2 keeps its 13 files")
+  wms_assert(wms_text(fs, "/h97/agent/MEMORY.md") == "# ws-2\n- ws-2 rule\n", "ws-2's MEMORY.md in the agents' home")
+  wms_assert(wms_text(fs, "/h97/agent/skills/team-7/SKILL.md").contains("ws-2 7"), "ws-2's skill in the agents' home")
+  wms_assert(wms_text(fs, "/h97/agent/skills/alpha/SKILL.md") == "", "ws-1's skill not left among ws-2's")
+  wms_assert(wms_text(fs, "/h97/share/memory/aside/ws-2-5000/skills/alpha/SKILL.md").contains("ws-1 alpha"), "ws-1's skill kept aside")
+  wms_assert(wms_text(fs, "/h97/agent/workspaces/ws-1/MEMORY.md") == "# ws-1\n- ws-1 rule\n", "ws-1's MEMORY.md where it now is")
+  wms_assert(wms_text(fs, "/h97/agent/workspaces/ws-1/skills/alpha/SKILL.md").contains("ws-1 alpha"), "ws-1's skill where it now is")
+  wms_assert(match s1.files.get("skills/alpha/SKILL.md") { Some(r) => r.hash != "", None => false }, "nothing of ws-1 deleted")
+  wms_assert(!s1.changed && !s2.changed, "no edit made of the move")
+  // A workspace never looked at here gives nothing of another's files in its directory to it.
+  let third = MemFsConfig::{ data_dir: "/h97", sep: "/", station_id: st, home_workspace: "ws-1", allowed_workspaces: ["ws-1", "ws-3"], agent_home: "/h97/agent" }
+  let _ = wms_scan(third, fs, "ws-1", 6000L)
+  let only3 = MemFsConfig::{ data_dir: "/h97", sep: "/", station_id: st, home_workspace: "ws-3", allowed_workspaces: ["ws-3"], agent_home: "/h97/agent" }
+  wms_assert(wms_scan(only3, fs, "ws-3", 7000L).files.length() == 0, "ws-3 takes none of ws-1's files")
+}
