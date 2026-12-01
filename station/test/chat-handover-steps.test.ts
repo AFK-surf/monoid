@@ -555,3 +555,57 @@ test("owed handover.drop and move.unused on synchronous bus.heard callbacks neve
   assert.equal(retry.failed, null, JSON.stringify(retry.failed));
   assert.deepEqual(inSightOn(w, key), ["B"]);
 });
+
+test("Handover.#fail still sends handover.drop after an overlapping in-flight #go run finishes without clearing dropOwed", async () => {
+  const w = world([A, B]);
+  const a = w.get(A);
+  const b = w.get(B);
+  const { key } = await stillfailChat(a);
+  await a.moves.start();
+  await b.moves.start();
+  // Trigger `reached(B)` as soon as `#fail` persists `dropOwed = true` (before `rm(scratch)` finishes),
+  // and fail that overlapping drop attempt once so `#fail` arrives while `#runs` holds a failing run.
+  let lostOnce = true;
+  let drops = 0;
+  const origHandleB = b.bus.handle.bind(b.bus);
+  b.bus.handle = ((ws: string, peer: string, request: Json) => {
+    if (request?.method === "handover.drop") {
+      drops++;
+      if (lostOnce) {
+        lostOnce = false;
+        // Stay in `#runs` until `#fail` finishes `rm(scratch)` and reaches line 1430, then fail once.
+        return new Promise<Json>((_, reject) => {
+          const waitRm = () => {
+            if (process.getActiveResourcesInfo().some((r) => r === "FSReqPromise" || r === "FSReqCallback" || r === "CloseReq")) setImmediate(waitRm);
+            else setImmediate(() => reject(new Error("transient drop failure")));
+          };
+          setImmediate(waitRm);
+        });
+      }
+    }
+    return origHandleB(ws, peer, request);
+  }) as typeof b.bus.handle;
+  // Fire `reached(B)` inside `releaseChat` (right after `#fail` persists `dropOwed = true` and before `rm(scratch)`),
+  // guaranteeing an overlapping `#go(o)` run is in `#runs` when `#fail` reaches the drop step.
+  let kicked = false;
+  const origRelease = a.rig.hub.releaseChat.bind(a.rig.hub);
+  a.rig.hub.releaseChat = ((k: string) => {
+    const res = origRelease(k);
+    if (!kicked && a.moves.handover.outOf(key)?.dropOwed === true) {
+      kicked = true;
+      a.moves.handover.reached(B);
+    }
+    return res;
+  }) as typeof a.rig.hub.releaseChat;
+  a.fails.add("counts");
+  const failed = await a.moves.scheduler.move(WS, B, { module: "chats", item: key });
+  assert.notEqual(failed.failed, null, "hand-over fails at counts");
+  assert.equal(a.fails.has("counts"), false, "counts fault consumed");
+  assert.equal(kicked, true, "overlapping reached(B) fired before rm(scratch)");
+  // Without awaiting the overlapping `#runs` entry and re-issuing `#go(o)` while `dropOwed` is true,
+  // `#fail` would return with `dropOwed === true` and `drops === 1` (deferred to retry backoff).
+  assert.equal(a.moves.handover.outOf(key)?.dropOwed, false, "dropOwed cleared before #fail returns");
+  assert.equal(drops, 2, "second drop sent immediately after overlapping in-flight run ended");
+  await w.quiet();
+  assert.deepEqual(b.moves.handover.ins().map((i) => i.step), ["dropped"]);
+});

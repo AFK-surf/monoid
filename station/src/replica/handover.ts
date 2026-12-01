@@ -1425,8 +1425,13 @@ export class Handover {
       }
     }
     await rm(scratch(this.#d.data, o.id), { recursive: true, force: true });
-    this.#go(o);
-    await this.#runs.get(o.id);
+    // If another `#go(o)` run is already in `#runs` (e.g. a no-op or failed attempt from `reached`),
+    // wait for it to clear and re-issue `#go(o)` while `dropOwed` is still set so the drop is never missed.
+    if (this.#runs.has(o.id)) await this.#runs.get(o.id);
+    if (o.dropOwed) {
+      this.#go(o);
+      await this.#runs.get(o.id);
+    }
   }
 
   async #drop(o: Out): Promise<void> {
