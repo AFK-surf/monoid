@@ -10,14 +10,12 @@
 //   bounded process registry (`MAX_PROCESSES = 32`, `PROCESS_KEEP = 4 MiB`).
 
 import "base_codec"
+import "station_common"
 import "crypto"
 
 pub let DEVICES_MAX : Int = 200
 pub let DEVICE_ADB_PORT : Int = 5037
 pub let DEVICE_BAUD_DEFAULT : Int = 115200
-pub let TIMEOUT_MIN_SECS : Int = 60
-pub let TIMEOUT_MAX_SECS : Int = 2592000 // 30 * 86400
-
 pub enum DeviceKind {
   Adb
   Tcp
@@ -95,7 +93,7 @@ pub fn is_valid_device_id(id : String) -> Bool {
   let mut i = 0
   while i < 16 {
     let b = raw[i].to_int() & 0xFF
-    if !(is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
+    if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
     i = i + 1
@@ -137,7 +135,7 @@ fn is_valid_host_target_chars(s : String) -> Bool {
   let mut i = 0
   while i < raw.length() {
     let b = raw[i].to_int() & 0xFF
-    if !(is_ascii_alnum(b) || b == 0x2E || b == 0x5F || b == 0x3A || b == 0x2D || b == 0x5B || b == 0x5D) {
+    if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x5F || b == 0x3A || b == 0x2D || b == 0x5B || b == 0x5D) {
       return false
     }
     i = i + 1
@@ -159,8 +157,8 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
   if last_colon <= 0 || last_colon + 1 >= raw.length() {
     return Some("a tcp device's target is host:port")
   }
-  let host = slice_bytes_str(raw, 0, last_colon)
-  let port_s = slice_bytes_str(raw, last_colon + 1, raw.length())
+  let host = station_common::slice_bytes_str(raw, 0, last_colon)
+  let port_s = station_common::slice_bytes_str(raw, last_colon + 1, raw.length())
   // Validate host: either `[ipv6]` or `[A-Za-z0-9.-]+`
   let hb = host.to_bytes()
   if hb.length() >= 3 && (hb[0].to_int() & 0xFF) == 0x5B && (hb[hb.length() - 1].to_int() & 0xFF) == 0x5D {
@@ -176,7 +174,7 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
     let mut k = 0
     while k < hb.length() {
       let b = hb[k].to_int() & 0xFF
-      if !(is_ascii_alnum(b) || b == 0x2E || b == 0x2D) {
+      if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x2D) {
         return Some("a tcp device's target is host:port")
       }
       k = k + 1
@@ -199,12 +197,12 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
 
 fn is_valid_com_port(s : String) -> Bool {
   let raw = s.to_bytes()
-  if raw.length() < 4 || slice_bytes_str(raw, 0, 3) != "COM" {
+  if raw.length() < 4 || station_common::slice_bytes_str(raw, 0, 3) != "COM" {
     return false
   }
   let mut i = 3
   while i < raw.length() {
-    if !is_ascii_digit(raw[i].to_int() & 0xFF) {
+    if !station_common::is_ascii_digit(raw[i].to_int() & 0xFF) {
       return false
     }
     i = i + 1
@@ -217,10 +215,10 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
   if !is_valid_device_id(d.id) {
     return Some("a device has an id of 16 hex digits")
   }
-  if d.name.length() > 80 || trim_ascii(d.name) == "" {
+  if d.name.length() > 80 || station_common::trim_ascii(d.name) == "" {
     return Some("a device has a name, up to 80 characters")
   }
-  if d.target.length() > 256 || trim_ascii(d.target) == "" || has_space_or_nul(d.target) {
+  if d.target.length() > 256 || station_common::trim_ascii(d.target) == "" || has_space_or_nul(d.target) {
     return Some("target: what it is reached at, with no spaces")
   }
   match d.kind {
@@ -319,18 +317,6 @@ fn has_duplicate_str(arr : Array[String]) -> Bool {
   false
 }
 
-/// Validate grant timeout (`idle` or `fixed`, whole minutes 60..30d).
-pub fn timeout_refusal(kind : String, seconds : Int) -> Option[String] {
-  if (kind != "idle" && kind != "fixed") ||
-  seconds < TIMEOUT_MIN_SECS ||
-  seconds > TIMEOUT_MAX_SECS ||
-  seconds % 60 != 0 {
-    Some("timeout must be idle or fixed, in whole minutes from 1 minute to 30 days")
-  } else {
-    None
-  }
-}
-
 // ── DeviceRegistry (`station/src/devices/registry.ts`) ──
 
 pub struct DeviceRegistry {
@@ -375,13 +361,13 @@ pub fn DeviceRegistry::add(
 ) -> Result[KeptDevice, String] {
   let normalized = DeviceSpec::{
     id: spec.id,
-    name: trim_ascii(spec.name),
+    name: station_common::trim_ascii(spec.name),
     kind: spec.kind,
-    target: trim_ascii(spec.target),
+    target: station_common::trim_ascii(spec.target),
     baud: spec.baud,
     model: match spec.model {
       Some(m) => {
-        let t = trim_ascii(m)
+        let t = station_common::trim_ascii(m)
         if t == "" { None } else { Some(t) }
       }
       None => None
@@ -405,10 +391,10 @@ pub fn DeviceRegistry::add(
   if all.length() >= DEVICES_MAX {
     return Err("a station holds " + DEVICES_MAX.to_string() + " devices at most")
   }
-  let name_lo = to_ascii_lower(normalized.name)
+  let name_lo = station_common::ascii_lower(normalized.name)
   let mut i = 0
   while i < all.length() {
-    if to_ascii_lower(all[i].device.name) == name_lo {
+    if station_common::ascii_lower(all[i].device.name) == name_lo {
       return Err("a device named " + normalized.name + " is attached here already")
     }
     i = i + 1
@@ -417,7 +403,7 @@ pub fn DeviceRegistry::add(
     device: normalized,
     ws,
     owner_sub,
-    owner_email: to_ascii_lower(owner_email),
+    owner_email: station_common::ascii_lower(owner_email),
     owner_name,
     at_secs,
   }
@@ -431,7 +417,7 @@ pub fn DeviceRegistry::generate_id(self : DeviceRegistry, seed_text : String, at
   while attempt < 64 {
     let material = seed_text + ":" + at_secs.to_string() + ":" + self.devices.length().to_string() + ":" + attempt.to_string()
     let digest = crypto::sha256_hex(material.to_bytes())
-    let id = slice_bytes_str(digest.to_bytes(), 0, 16)
+    let id = station_common::slice_bytes_str(digest.to_bytes(), 0, 16)
     let mut exists = false
     let mut i = 0
     while i < self.devices.length() {
@@ -585,26 +571,26 @@ pub fn open_device_credentials(
     base_codec::JsonParseResult::Ok(v) => v
     base_codec::JsonParseResult::Err(_) => return Err("corrupt device credentials envelope")
   }
-  let v_ok = match json_int_opt(j, "v") {
+  let v_ok = match station_common::json_int_field(j, "v") {
     Some(1) => true
     _ => false
   }
   if !v_ok {
     return Err("corrupt device credentials envelope")
   }
-  let salt_b64 = match json_str_opt(j, "salt") {
+  let salt_b64 = match station_common::json_str_field(j, "salt") {
     Some(s) => s
     None => return Err("corrupt device credentials envelope")
   }
-  let iv_b64 = match json_str_opt(j, "iv") {
+  let iv_b64 = match station_common::json_str_field(j, "iv") {
     Some(s) => s
     None => return Err("corrupt device credentials envelope")
   }
-  let tag_b64 = match json_str_opt(j, "tag") {
+  let tag_b64 = match station_common::json_str_field(j, "tag") {
     Some(s) => s
     None => return Err("corrupt device credentials envelope")
   }
-  let ct_b64 = match json_str_opt(j, "ciphertext") {
+  let ct_b64 = match station_common::json_str_field(j, "ciphertext") {
     Some(s) => s
     None => return Err("corrupt device credentials envelope")
   }
@@ -675,12 +661,12 @@ pub fn host_port(target : String) -> Option[HostPort] {
   if at <= 0 || at + 1 >= raw.length() {
     return None
   }
-  let mut host = slice_bytes_str(raw, 0, at)
+  let mut host = station_common::slice_bytes_str(raw, 0, at)
   let hb = host.to_bytes()
   if hb.length() >= 2 && (hb[0].to_int() & 0xFF) == 0x5B && (hb[hb.length() - 1].to_int() & 0xFF) == 0x5D {
-    host = slice_bytes_str(hb, 1, hb.length() - 1)
+    host = station_common::slice_bytes_str(hb, 1, hb.length() - 1)
   }
-  match parse_uint_decimal(slice_bytes_str(raw, at + 1, raw.length())) {
+  match parse_uint_decimal(station_common::slice_bytes_str(raw, at + 1, raw.length())) {
     Some(p) => Some(HostPort::{ host, port: p })
     None => None
   }
@@ -694,7 +680,7 @@ pub fn is_adb_frame_head(bytes : Bytes) -> Bool {
   let mut i = 0
   while i < 4 {
     let b = bytes[i].to_int() & 0xFF
-    if !(is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
+    if !(station_common::is_ascii_digit(b) || (b >= 0x61 && b <= 0x66)) {
       return false
     }
     i = i + 1
@@ -717,200 +703,13 @@ pub fn classify_android_tv_stream(first_bytes : Bytes, has_adb_protocol : Bool) 
 
 // ── Device tool formatting (`station/src/devices/tool.ts`) ──
 
-pub fn reached_at(d : DeviceSpec, port : Int) -> String {
-  match d.kind {
-    DeviceKind::Adb =>
-    d.name + " is reached here through the adb server of the machine it is on: `adb -P " + port.to_string() + " -s " + d.target + " …` (-P on every adb command; never adb kill-server on it). Only this chat's processes connect."
-    DeviceKind::Serial => {
-      let baud = match d.baud {
-        Some(b) => b
-        None => DEVICE_BAUD_DEFAULT
-      }
-      d.name + " (serial " + d.target + ", " + baud.to_string() + " baud, set raw there) is at 127.0.0.1:" + port.to_string() + ": its bytes both ways, e.g. `socat - TCP:127.0.0.1:" + port.to_string() + "` or a socket in a script. Only this chat's processes connect."
-    }
-    DeviceKind::AirPlay =>
-    d.name + " (AirPlay " + d.target + ") is at http://127.0.0.1:" + port.to_string() + ": use `device_control` for standard actions, or POST JSON `{\"action\":\"…\",\"args\":{…}}` to http://127.0.0.1:" + port.to_string() + "/action (GET /status, POST /stream-audio). Only this chat's processes connect."
-    DeviceKind::AndroidTv => {
-      let has_adb = match d.protocols {
-        Some(ps) => array_contains_str(ps, "adb")
-        None => false
-      }
-      let adb_hint = if has_adb {
-        let serial = if contains_substr(d.target, ":") { d.target } else { d.target + ":5555" }
-        " ADB is also multiplexed on this port: `adb -P " + port.to_string() + " -s " + serial + " …` (-P on every adb command; never adb kill-server)."
-      } else {
-        ""
-      }
-      d.name + " (Android TV " + d.target + ") is at http://127.0.0.1:" + port.to_string() + ": use `device_control` for remote/apps/screenshot, or POST JSON `{\"action\":\"…\",\"args\":{…}}` to http://127.0.0.1:" + port.to_string() + "/action (GET /status, POST /screenshot)." + adb_hint + " Only this chat's processes connect."
-    }
-    DeviceKind::Tcp =>
-    d.name + " (" + d.target + ") is at 127.0.0.1:" + port.to_string() + ": connect to it there as you would to " + d.target + " (http://127.0.0.1:" + port.to_string() + "/, ssh -p " + port.to_string() + " …). Only this chat's processes connect."
-  }
-}
-
 // ── Gateway device tools (`station/src/device/tools.ts`) ──
-
-pub let DEVICE_TOOL_OUTPUT_CAP : Int = 1048576 // 1 MiB
-pub let DEVICE_TOOL_READ_CAP : Int = 8388608 // 8 MiB
-pub let DEVICE_TOOL_PROCESS_KEEP : Int = 4194304 // 4 MiB
-pub let DEVICE_TOOL_MAX_PROCESSES : Int = 32
-
-pub enum DeviceToolAccess {
-  Off
-  Read
-  Full
-}
-
-pub fn parse_device_tool_access(s : String) -> DeviceToolAccess {
-  if s == "read" {
-    DeviceToolAccess::Read
-  } else if s == "full" {
-    DeviceToolAccess::Full
-  } else {
-    DeviceToolAccess::Off
-  }
-}
-
-pub fn is_known_device_tool_op(op : String) -> Bool {
-  op == "exec" ||
-  op == "fs.read" ||
-  op == "fs.write" ||
-  op == "fs.list" ||
-  op == "fs.stat" ||
-  op == "process.start" ||
-  op == "process.write" ||
-  op == "process.tail" ||
-  op == "process.stop" ||
-  op == "process.list" ||
-  op == "runtime.probe" ||
-  op == "session.start" ||
-  op == "session.say" ||
-  op == "session.status"
-}
-
-pub fn is_read_device_tool_op(op : String) -> Bool {
-  op == "fs.read" ||
-  op == "fs.list" ||
-  op == "fs.stat" ||
-  op == "runtime.probe" ||
-  op == "process.list" ||
-  op == "process.tail" ||
-  op == "session.status"
-}
-
-pub fn device_tool_permitted(access : DeviceToolAccess, op : String) -> Bool {
-  match access {
-    DeviceToolAccess::Full => is_known_device_tool_op(op)
-    DeviceToolAccess::Read => is_read_device_tool_op(op)
-    DeviceToolAccess::Off => false
-  }
-}
-
-fn normalize_path_seps(p : String) -> String {
-  let raw = p.to_bytes()
-  let out = StringBuilder::new()
-  let mut i = 0
-  while i < raw.length() {
-    let b = raw[i].to_int() & 0xFF
-    if b == 0x5C {
-      out.write_byte(0x2F.to_byte())
-    } else {
-      out.write_byte(raw[i])
-    }
-    i = i + 1
-  }
-  out.to_string()
-}
-
-pub fn is_within_path(path : String, root : String) -> Bool {
-  let p_norm = normalize_path_seps(path)
-  let r_norm = normalize_path_seps(root)
-  if p_norm == r_norm {
-    return true
-  }
-  let prefix = if str_ends_with_byte(r_norm, 0x2F) { r_norm } else { r_norm + "/" }
-  str_starts_with_ci(p_norm, to_ascii_lower(prefix)) && p_norm.to_bytes().length() >= prefix.to_bytes().length()
-}
-
-pub fn is_protected_path(asked : String, real_asked : String, protected_roots : Array[(String, String)]) -> Bool {
-  let mut i = 0
-  while i < protected_roots.length() {
-    let (root, real_root) = protected_roots[i]
-    if is_within_path(asked, root) ||
-    is_within_path(real_asked, real_root) ||
-    is_within_path(asked, real_root) ||
-    is_within_path(real_asked, root) {
-      return true
-    }
-    i = i + 1
-  }
-  false
-}
 
 // ── Capabilities, Admin Error Mapping & Lookup (`station/src/devices/module.ts`) ──
 
 fn push_unique_str(arr : Array[String], v : String) -> Unit {
   if !array_contains_str(arr, v) {
     arr.push(v)
-  }
-}
-
-/// Desensitized capability summary derived from an AirPlay device's paired/supported protocols.
-pub fn airplay_capabilities(protocols : Array[String]) -> Array[String] {
-  let caps : Array[String] = []
-  if array_contains_str(protocols, "companion") {
-    push_unique_str(caps, "remote")
-    push_unique_str(caps, "apps")
-    push_unique_str(caps, "power")
-    push_unique_str(caps, "keyboard")
-  }
-  if array_contains_str(protocols, "airplay") {
-    push_unique_str(caps, "play_url")
-    push_unique_str(caps, "playing")
-  }
-  if array_contains_str(protocols, "raop") {
-    push_unique_str(caps, "stream_audio")
-    push_unique_str(caps, "volume")
-  }
-  caps
-}
-
-/// Desensitized capability summary derived from an Android TV device's paired/supported protocols.
-pub fn android_tv_capabilities(protocols : Array[String]) -> Array[String] {
-  let caps : Array[String] = []
-  if array_contains_str(protocols, "atv_remote") {
-    push_unique_str(caps, "remote")
-    push_unique_str(caps, "power")
-    push_unique_str(caps, "launch")
-    push_unique_str(caps, "volume")
-    push_unique_str(caps, "keyboard")
-  }
-  if array_contains_str(protocols, "adb") {
-    push_unique_str(caps, "remote")
-    push_unique_str(caps, "power")
-    push_unique_str(caps, "apps")
-    push_unique_str(caps, "launch")
-    push_unique_str(caps, "volume")
-    push_unique_str(caps, "keyboard")
-    push_unique_str(caps, "play_url")
-    push_unique_str(caps, "screenshot")
-    push_unique_str(caps, "adb")
-  }
-  caps
-}
-
-/// Map AirPlay/Android TV error codes to Admin API HTTP statuses (`module.ts` `deviceErrorAnswer`).
-pub fn device_error_http_status(code : String) -> Int {
-  if code == "invalid_params" || code == "invalid_pin" || code == "invalid_pair_id" || code == "invalid_pair_token" {
-    422
-  } else if code == "adb_unauthorized" || code == "auth_failed" {
-    401
-  } else if code == "device_not_found" {
-    404
-  } else if code == "pyatv_missing" || code == "adb_missing" {
-    503
-  } else {
-    502
   }
 }
 
@@ -921,7 +720,7 @@ pub fn DeviceRegistry::find_by_name_or_id(
   given : String,
 ) -> Result[KeptDevice, String] {
   let list = self.of(ws)
-  let trimmed = trim_ascii(given)
+  let trimmed = station_common::trim_ascii(given)
   let by_id : Array[KeptDevice] = []
   let mut i = 0
   while i < list.length() {
@@ -933,11 +732,11 @@ pub fn DeviceRegistry::find_by_name_or_id(
   let found = if by_id.length() > 0 {
     by_id
   } else {
-    let lower = to_ascii_lower(trimmed)
+    let lower = station_common::ascii_lower(trimmed)
     let by_name : Array[KeptDevice] = []
     let mut j = 0
     while j < list.length() {
-      if to_ascii_lower(list[j].device.name) == lower {
+      if station_common::ascii_lower(list[j].device.name) == lower {
         by_name.push(list[j])
       }
       j = j + 1
@@ -955,7 +754,7 @@ pub fn DeviceRegistry::find_by_name_or_id(
         names.push(list[k].device.name)
         k = k + 1
       }
-      return Err("no device " + trimmed + " in this workspace; those it has: " + join_strings(names, ", "))
+      return Err("no device " + trimmed + " in this workspace; those it has: " + station_common::join_strings(names, ", "))
     }
     return Err("no device " + trimmed + " in this workspace")
   }
@@ -975,7 +774,7 @@ pub fn validate_device_control_request(
   action : String,
   has_audio_path : Bool,
 ) -> Result[DeviceControlDispatch, String] {
-  let act = trim_ascii(action)
+  let act = station_common::trim_ascii(action)
   if act == "" {
     return Err("action is required.")
   }
@@ -1082,56 +881,6 @@ pub fn device_http_json(status : Int, body : base_codec::Json) -> DeviceHttpResp
   }
 }
 
-pub fn device_http_reason(status : Int) -> String {
-  if status == 200 {
-    "OK"
-  } else if status == 400 {
-    "Bad Request"
-  } else if status == 401 {
-    "Unauthorized"
-  } else if status == 403 {
-    "Forbidden"
-  } else if status == 404 {
-    "Not Found"
-  } else if status == 413 {
-    "Payload Too Large"
-  } else if status == 422 {
-    "Unprocessable Entity"
-  } else if status == 501 {
-    "Not Implemented"
-  } else if status == 502 {
-    "Bad Gateway"
-  } else if status == 503 {
-    "Service Unavailable"
-  } else {
-    "Internal Server Error"
-  }
-}
-
-/// Serialize a `DeviceHttpResponse` into an HTTP/1.1 wire response (`Connection: close`).
-pub fn encode_device_http_response(resp : DeviceHttpResponse) -> Bytes {
-  let sb = StringBuilder::new()
-  sb.write_string("HTTP/1.1 ")
-  sb.write_string(resp.status.to_string())
-  sb.write_string(" ")
-  sb.write_string(device_http_reason(resp.status))
-  sb.write_string("\r\ncontent-type: ")
-  sb.write_string(resp.content_type)
-  sb.write_string("\r\ncontent-length: ")
-  sb.write_string(resp.body.length().to_string())
-  let mut i = 0
-  while i < resp.headers.length() {
-    let (k, v) = resp.headers[i]
-    sb.write_string("\r\n")
-    sb.write_string(k)
-    sb.write_string(": ")
-    sb.write_string(v)
-    i = i + 1
-  }
-  sb.write_string("\r\n\r\n")
-  concat_bytes([sb.to_string().to_bytes(), resp.body])
-}
-
 pub struct ParsedDeviceHttpRequest {
   pub method : String
   pub path : String
@@ -1157,46 +906,46 @@ pub fn parse_device_http_request(raw : Bytes) -> Result[ParsedDeviceHttpRequest,
   if header_end < 0 {
     return Err("incomplete HTTP/1.1 request headers")
   }
-  let head_str = slice_bytes_str(raw, 0, header_end)
+  let head_str = station_common::slice_bytes_str(raw, 0, header_end)
   let lines = split_by_byte(head_str, 0x0A)
   if lines.length() == 0 {
     return Err("empty HTTP request line")
   }
-  let req_line = trim_ascii(lines[0])
+  let req_line = station_common::trim_ascii(lines[0])
   let sp1 = find_substr(req_line, " ", 0)
   if sp1 <= 0 {
     return Err("malformed HTTP request line")
   }
   let sp2 = find_substr(req_line, " ", sp1 + 1)
   let rlb = req_line.to_bytes()
-  let method = slice_bytes_str(rlb, 0, sp1)
+  let method = station_common::slice_bytes_str(rlb, 0, sp1)
   let raw_target = if sp2 > sp1 {
-    slice_bytes_str(rlb, sp1 + 1, sp2)
+    station_common::slice_bytes_str(rlb, sp1 + 1, sp2)
   } else {
-    slice_bytes_str(rlb, sp1 + 1, rlb.length())
+    station_common::slice_bytes_str(rlb, sp1 + 1, rlb.length())
   }
   let q_idx = find_substr(raw_target, "?", 0)
   let path = if q_idx >= 0 {
-    slice_bytes_str(raw_target.to_bytes(), 0, q_idx)
+    station_common::slice_bytes_str(raw_target.to_bytes(), 0, q_idx)
   } else {
     raw_target
   }
   let headers : Array[(String, String)] = []
   let mut k = 1
   while k < lines.length() {
-    let line = trim_ascii(lines[k])
+    let line = station_common::trim_ascii(lines[k])
     if line != "" {
       let colon = find_substr(line, ":", 0)
       if colon > 0 {
         let lb = line.to_bytes()
-        let hk = to_ascii_lower(trim_ascii(slice_bytes_str(lb, 0, colon)))
-        let hv = trim_ascii(slice_bytes_str(lb, colon + 1, lb.length()))
+        let hk = station_common::ascii_lower(station_common::trim_ascii(station_common::slice_bytes_str(lb, 0, colon)))
+        let hv = station_common::trim_ascii(station_common::slice_bytes_str(lb, colon + 1, lb.length()))
         headers.push((hk, hv))
       }
     }
     k = k + 1
   }
-  let body = sub_bytes(raw, header_end + 4, n)
+  let body = station_common::bytes_slice(raw, header_end + 4, n)
   Ok(ParsedDeviceHttpRequest::{ method, path, headers, body })
 }
 
@@ -1204,7 +953,7 @@ pub fn device_http_header_get(headers : Array[(String, String)], name_lower : St
   let mut i = 0
   while i < headers.length() {
     let (k, v) = headers[i]
-    if to_ascii_lower(k) == name_lower {
+    if station_common::ascii_lower(k) == name_lower {
       return Some(v)
     }
     i = i + 1
@@ -1286,7 +1035,7 @@ pub fn AndroidTvHttpBuffer::push(self : AndroidTvHttpBuffer, chunk : Bytes, is_e
       return HttpAccumStep::NeedMore
     }
     self.header_end = he
-    let head_only = sub_bytes(self.buf, 0, he + 4)
+    let head_only = station_common::bytes_slice(self.buf, 0, he + 4)
     let head_parsed = match parse_device_http_request(head_only) {
       Ok(r) => r
       Err(msg) => {
@@ -1297,7 +1046,7 @@ pub fn AndroidTvHttpBuffer::push(self : AndroidTvHttpBuffer, chunk : Bytes, is_e
     }
     match device_http_header_get(head_parsed.headers, "content-length") {
       Some(cl_str) => {
-        match parse_uint_decimal(trim_ascii(cl_str)) {
+        match parse_uint_decimal(station_common::trim_ascii(cl_str)) {
           Some(cl) => {
             if cl < 0 || cl > self.max_body_bytes {
               self.responded = true
@@ -1332,7 +1081,7 @@ pub fn AndroidTvHttpBuffer::push(self : AndroidTvHttpBuffer, chunk : Bytes, is_e
     return HttpAccumStep::NeedMore
   }
   let exact_end = body_start + self.content_length
-  let full_req = sub_bytes(self.buf, 0, exact_end)
+  let full_req = station_common::bytes_slice(self.buf, 0, exact_end)
   self.responded = true
   self.buf = Bytes::new(0)
   match parse_device_http_request(full_req) {
@@ -1355,12 +1104,12 @@ pub enum DeviceCommitResult {
 }
 
 pub fn normalize_host_target(t : String) -> String {
-  let lower = to_ascii_lower(trim_ascii(t))
+  let lower = station_common::ascii_lower(station_common::trim_ascii(t))
   let first = find_substr(lower, ":", 0)
   if first > 0 {
     let second = find_substr(lower, ":", first + 1)
     if second < 0 {
-      return slice_bytes_str(lower.to_bytes(), 0, first)
+      return station_common::slice_bytes_str(lower.to_bytes(), 0, first)
     }
   }
   lower
@@ -1383,7 +1132,7 @@ pub fn commit_any_device_add(
 ) -> DeviceCommitResult {
   let pid = match pair_id {
     Some(s) => {
-      let t = trim_ascii(s)
+      let t = station_common::trim_ascii(s)
       if t == "" { None } else { Some(t) }
     }
     None => None
@@ -1427,7 +1176,7 @@ pub fn commit_any_device_add(
     spec
   } else {
     let eff_model = match spec.model {
-      Some(m) => if trim_ascii(m) != "" { Some(m) } else { peeked_model }
+      Some(m) => if station_common::trim_ascii(m) != "" { Some(m) } else { peeked_model }
       None => peeked_model
     }
     let eff_protocols = match peeked_protocols {
@@ -1498,7 +1247,7 @@ pub fn commit_device_rebind(
     DeviceKind::AndroidTv => false
     _ => return DeviceCommitResult::Err(422, "only airplay and android_tv devices can be re-paired")
   }
-  let target_low = to_ascii_lower(d.device.target)
+  let target_low = station_common::ascii_lower(d.device.target)
   let target_host = normalize_host_target(d.device.target)
 
   if is_airplay {
@@ -1506,9 +1255,9 @@ pub fn commit_device_rebind(
       Some(p) => p
       None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
     }
-    let id_match = to_ascii_lower(peeked.identifier) == target_low
+    let id_match = station_common::ascii_lower(peeked.identifier) == target_low
     let addr_match = match peeked.address {
-      Some(a) => a != "" && to_ascii_lower(a) == target_low
+      Some(a) => a != "" && station_common::ascii_lower(a) == target_low
       None => false
     }
     if !id_match && !addr_match {
@@ -1538,10 +1287,10 @@ pub fn commit_device_rebind(
       Some(p) => p
       None => return DeviceCommitResult::Err(422, "invalid or incomplete pairing session (pairId)")
     }
-    let id_match = to_ascii_lower(peeked.identifier) == target_low ||
+    let id_match = station_common::ascii_lower(peeked.identifier) == target_low ||
     normalize_host_target(peeked.identifier) == target_host
     let addr_match = match peeked.address {
-      Some(a) => a != "" && (to_ascii_lower(a) == target_low || normalize_host_target(a) == target_host)
+      Some(a) => a != "" && (station_common::ascii_lower(a) == target_low || normalize_host_target(a) == target_host)
       None => false
     }
     if !id_match && !addr_match {

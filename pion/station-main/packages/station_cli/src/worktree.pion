@@ -1,3 +1,5 @@
+import "station_common"
+
 // Lockless 2-generation immutable copy-on-write git worktree creation (`stillfail worktree add`).
 // Native Pion implementation in `station_cli` (primary Station engine): populates detached worktrees
 // by CoW-cloning a cached generation under `<common_git_dir>/cow/<oid>-<fp16>/` and running `git reset --hard -q`,
@@ -157,7 +159,7 @@ fn wt_posix_normalize(raw : String) -> String {
     }
     i = i + 1
   }
-  let joined = cli_join(parts, "/")
+  let joined = station_common::join_strings(parts, "/")
   if is_abs {
     "/" + joined
   } else if joined.length() == 0 {
@@ -362,10 +364,6 @@ pub fn wt_extract_filter_drivers(content : Option[String]) -> Array[String] {
   out
 }
 
-pub fn wt_has_filter_rule(content : Option[String]) -> Bool {
-  wt_extract_filter_drivers(content).length() > 0
-}
-
 fn wt_parse_configured_filter_drivers(raw : String) -> Map[String, Bool] {
   let drivers : Map[String, Bool] = Map::new()
   let lines = cli_split_lines(raw)
@@ -527,21 +525,6 @@ fn wt_read_attr_file(ports : CliPorts, file_path : String) -> Result[Option[Stri
     Err(station_ops::FsErr::NotFound) => Ok(None)
     Err(e) => Err(station_ops::fs_err_msg(e))
   }
-}
-
-fn wt_ascii_lower(s : String) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < s.length() {
-    let c = s.code_unit_at(i) & 0xFF
-    if c >= 65 && c <= 90 {
-      sb.write_byte((c + 32) as Byte)
-    } else {
-      sb.write_byte(c as Byte)
-    }
-    i = i + 1
-  }
-  sb.to_string()
 }
 
 fn wt_has_dotdot_segment(raw_path : String) -> Bool {
@@ -795,7 +778,7 @@ fn wt_run_preflight(
     Err(_) => return None
   }
   let hook_low_opt = match in_tree_hook_path {
-    Some(hp) => Some(wt_ascii_lower(hp))
+    Some(hp) => Some(station_common::ascii_lower(hp))
     None => None
   }
   let attr_blobs : Map[String, Bool] = Map::new()
@@ -812,7 +795,7 @@ fn wt_run_preflight(
       let path_part = station_ops::ops_slice_str(record, tab + 1, record.length())
       match hook_low_opt {
         Some(hp_low) => {
-          let p_low = wt_ascii_lower(path_part)
+          let p_low = station_common::ascii_lower(path_part)
           if p_low == hp_low {
             return None
           }

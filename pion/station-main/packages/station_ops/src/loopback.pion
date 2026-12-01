@@ -3,6 +3,7 @@
 // (zero `station_http` dependency).
 
 import "base_codec"
+import "station_common"
 import "js_json"
 
 pub struct LoopbackPlace {
@@ -28,10 +29,10 @@ fn plain_reply(status : Int, body : String) -> LoopbackReply {
 }
 
 fn header_get_ci(headers : Array[(String, String)], name : String) -> Option[String] {
-  let target = ascii_lower(name)
+  let target = station_common::ascii_lower(name)
   for i in 0..<headers.length() {
     let (k, v) = headers[i]
-    if ascii_lower(k) == target {
+    if station_common::ascii_lower(k) == target {
       return Some(v)
     }
   }
@@ -56,7 +57,7 @@ pub fn lang_of_browser(headers : Array[(String, String)]) -> Lang {
       break
     }
   }
-  let first = ascii_trim(ops_slice_str(raw, 0, end))
+  let first = station_common::trim_ascii(ops_slice_str(raw, 0, end))
   lang_of(Some(if first == "*" { "" } else { first }))
 }
 

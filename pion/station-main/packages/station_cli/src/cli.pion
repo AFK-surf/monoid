@@ -2,6 +2,7 @@
 // Implements the 9 non-`run` subcommands: id, status, lock, channel, enroll, update, heap, admin, worktree.
 
 import "base_codec"
+import "station_common"
 import "crypto"
 import "host_shim"
 import "jscase"
@@ -193,26 +194,7 @@ pub fn cli_ascii_lower(s : String) -> String {
 }
 
 pub fn cli_trim(s : String) -> String {
-  let n = s.length()
-  let mut start = 0
-  while start < n {
-    let c = s.code_unit_at(start) & 0xFF
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      start = start + 1
-    } else {
-      break
-    }
-  }
-  let mut end = n
-  while end > start {
-    let c = s.code_unit_at(end - 1) & 0xFF
-    if c == 32 || c == 9 || c == 10 || c == 13 {
-      end = end - 1
-    } else {
-      break
-    }
-  }
-  station_ops::ops_slice_str(s, start, end)
+  station_common::trim_ascii(s)
 }
 
 pub fn cli_strip_trailing_slashes(s : String) -> String {
@@ -268,19 +250,6 @@ pub fn cli_split_lines(s : String) -> Array[String] {
   }
   out.push(station_ops::ops_slice_str(s, start, s.length()))
   out
-}
-
-pub fn cli_join(items : Array[String], sep : String) -> String {
-  let sb = StringBuilder::new()
-  let mut i = 0
-  while i < items.length() {
-    if i > 0 {
-      sb.write_string(sep)
-    }
-    sb.write_string(items[i])
-    i = i + 1
-  }
-  sb.to_string()
 }
 
 fn pad2(n : Int) -> String {

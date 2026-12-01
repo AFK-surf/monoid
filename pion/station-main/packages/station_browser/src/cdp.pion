@@ -3,8 +3,8 @@
 // Deterministic virtual-clock timeouts (zero real sleeps, zero RC cycles).
 
 import "base_codec"
+import "station_common"
 
-pub let CDP_OPEN_MS : Int64 = 10000L
 pub let CDP_ANSWER_MS : Int64 = 30000L
 pub let CDP_MAX_PAYLOAD : Int = 268435456
 
@@ -45,13 +45,6 @@ pub struct CdpWsPort {
   pub close_ws : () -> Unit
 }
 
-pub fn CdpWsPort::noop() -> CdpWsPort {
-  CdpWsPort::{
-    send_text: fn(_text : String) -> Bool { true },
-    close_ws: fn() -> Unit {},
-  }
-}
-
 /// Encode a CDP JSON-RPC command frame.
 pub fn encode_cdp_request(
   id : Int64,
@@ -77,15 +70,15 @@ pub fn decode_cdp_message(raw : String) -> CdpMessage {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => return CdpMessage::Invalid
   }
-  match json_int64_field(m, "id") {
+  match station_common::json_int64_field(m, "id") {
     Some(id) => {
       match base_codec::json_get(m, "error") {
         Some(err_obj) => {
-          let msg = match json_str_field(err_obj, "message") {
+          let msg = match station_common::json_str_field(err_obj, "message") {
             Some(s) => s
             None => "CDP error"
           }
-          let full = match json_str_field(err_obj, "data") {
+          let full = match station_common::json_str_field(err_obj, "data") {
             Some(d) => {
               if d.length() > 0 {
                 msg + ": " + d
@@ -108,13 +101,13 @@ pub fn decode_cdp_message(raw : String) -> CdpMessage {
     }
     None => ()
   }
-  match json_str_field(m, "method") {
+  match station_common::json_str_field(m, "method") {
     Some(method) => {
       let params = match base_codec::json_get(m, "params") {
         Some(p) => p
         None => base_codec::json_obj([])
       }
-      let sid = json_str_field(m, "sessionId")
+      let sid = station_common::json_str_field(m, "sessionId")
       CdpMessage::Event(CdpEvent::{ method: method, params: params, session_id: sid })
     }
     None => CdpMessage::Invalid
@@ -151,43 +144,6 @@ pub fn CdpSession::new(ws : CdpWsPort) -> CdpSession {
   }
 }
 
-pub fn CdpSession::with_timeout(ws : CdpWsPort, answer_timeout_ms : Int64) -> CdpSession {
-  CdpSession::{
-    ws: ws,
-    next_id: 0L,
-    next_sub: 0,
-    closed: false,
-    open_deadline_ms: None,
-    pending: Map::new(),
-    attached_sessions: Map::new(),
-    listeners: Map::new(),
-    settled: [],
-    answer_timeout_ms: answer_timeout_ms,
-    max_payload: CDP_MAX_PAYLOAD,
-  }
-}
-
-/// Create a `CdpSession` in connecting state with `CDP_OPEN_MS` open deadline.
-pub fn CdpSession::connecting(ws : CdpWsPort, now_ms : Int64) -> CdpSession {
-  CdpSession::{
-    ws: ws,
-    next_id: 0L,
-    next_sub: 0,
-    closed: false,
-    open_deadline_ms: Some(now_ms + CDP_OPEN_MS),
-    pending: Map::new(),
-    attached_sessions: Map::new(),
-    listeners: Map::new(),
-    settled: [],
-    answer_timeout_ms: CDP_ANSWER_MS,
-    max_payload: CDP_MAX_PAYLOAD,
-  }
-}
-
-pub fn CdpSession::mark_open(self : CdpSession) -> Unit {
-  self.open_deadline_ms = None
-}
-
 pub fn CdpSession::is_closed(self : CdpSession) -> Bool {
   self.closed
 }
@@ -196,26 +152,12 @@ pub fn CdpSession::pending_count(self : CdpSession) -> Int {
   self.pending.length()
 }
 
-pub fn CdpSession::attached_target_of(self : CdpSession, session_id : String) -> Option[String] {
-  self.attached_sessions.get(session_id)
-}
-
 /// Register an event listener; returns a subscription token for `off`.
 pub fn CdpSession::on(self : CdpSession, listener : (CdpEvent) -> Unit) -> Int {
   self.next_sub = self.next_sub + 1
   let tok = self.next_sub
   self.listeners.set(tok, listener)
   tok
-}
-
-/// Remove an event listener by token.
-pub fn CdpSession::off(self : CdpSession, token : Int) -> Bool {
-  if self.listeners.contains(token) {
-    self.listeners.remove(token)
-    true
-  } else {
-    false
-  }
 }
 
 /// Send a CDP command; returns the assigned request id or an error if closed/send failed.
@@ -264,7 +206,7 @@ pub fn CdpSession::on_message(self : CdpSession, raw : String) -> Unit {
         Some(p) => {
           self.pending.remove(id)
           if p.method == "Target.attachToTarget" {
-            match json_str_field(result, "sessionId") {
+            match station_common::json_str_field(result, "sessionId") {
               Some(sid) => {
                 self.attached_sessions.set(sid, "")
               }
@@ -290,9 +232,9 @@ pub fn CdpSession::on_message(self : CdpSession, raw : String) -> Unit {
     }
     CdpMessage::Event(ev) => {
       if ev.method == "Target.attachedToTarget" {
-        let sid = json_str_field(ev.params, "sessionId")
+        let sid = station_common::json_str_field(ev.params, "sessionId")
         let tid = match base_codec::json_get(ev.params, "targetInfo") {
-          Some(ti) => json_str_field(ti, "targetId")
+          Some(ti) => station_common::json_str_field(ti, "targetId")
           None => None
         }
         match (sid, tid) {
@@ -300,7 +242,7 @@ pub fn CdpSession::on_message(self : CdpSession, raw : String) -> Unit {
           _ => ()
         }
       } else if ev.method == "Target.detachedFromTarget" {
-        match json_str_field(ev.params, "sessionId") {
+        match station_common::json_str_field(ev.params, "sessionId") {
           Some(s) => self.attached_sessions.remove(s)
           None => ()
         }
@@ -374,18 +316,6 @@ pub fn CdpSession::tick(self : CdpSession, now_ms : Int64) -> Array[CdpSettled] 
     }
     i = i + 1
   }
-  out
-}
-
-/// Drain response outcomes settled by `on_message`.
-pub fn CdpSession::take_settled(self : CdpSession) -> Array[CdpSettled] {
-  let out : Array[CdpSettled] = []
-  let mut i = 0
-  while i < self.settled.length() {
-    out.push(self.settled[i])
-    i = i + 1
-  }
-  self.settled.clear()
   out
 }
 

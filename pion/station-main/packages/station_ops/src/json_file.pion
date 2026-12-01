@@ -49,20 +49,3 @@ pub fn parse_json_text(
     base_codec::JsonParseResult::Err(_) => Err(invalid_json_file(path, lang, product, program))
   }
 }
-
-/// Read and strictly parse a JSON file via `OpsFs`.
-pub fn read_json_file(
-  fs : OpsFs,
-  path : String,
-  lang : Lang = station_lang(),
-  product : Product = stillfail_product(),
-  program : String = "stillfail",
-) -> Result[base_codec::Json, JsonFileError] {
-  match fs.read_text(path) {
-    Ok(text) => match parse_json_text(path, text, lang, product, program) {
-      Ok(v) => Ok(v)
-      Err(inv) => Err(JsonFileError::InvalidJson(inv))
-    }
-    Err(e) => Err(JsonFileError::Io(e))
-  }
-}
