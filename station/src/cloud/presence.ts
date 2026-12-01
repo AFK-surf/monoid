@@ -20,7 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
-import { type PersonLockAsk, type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound, sendPersonLockAsks } from "./person-sync.ts";
+import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -232,23 +232,13 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       // The workspaces' ways, to still.fail's cloud alone (Comma's plane keeps none: provider.ts).
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
       const askedBound = new Set<string>();
-      const personRetry = new Map<string, PersonLockAsk>();
-      let personRetryTimer: (() => void) | null = null;
-      const flushPersonRetry = () => {
-        personRetryTimer = null;
-        if (!open() || plane.provider !== "stillfail" || personRetry.size === 0) return;
-        const asks = [...personRetry.values()];
-        personRetry.clear();
-        sendPersonLockAsks(asks, send);
+      const personOpts: PersonSyncOptions = {
+        askedBound,
+        onPersistError: () => {
+          // Close the presence socket so the outer exponential-backoff loop reconnects and re-fetches from the durable cursor.
+          if (socket.readyState === WebSocket.OPEN) socket.close(1011, "person-chains-persist-failed");
+        },
       };
-      const schedulePersonRetry = (ask: PersonLockAsk) => {
-        if (plane.provider !== "stillfail") return;
-        personRetry.set(`${ask.sub}\0${ask.root}`, ask);
-        if (personRetryTimer === null) {
-          personRetryTimer = wall.after(2_000, flushPersonRetry); // timer: failure retry with backoff after durable person-chains write error
-        }
-      };
-      const personOpts: PersonSyncOptions = { askedBound, onPersistError: schedulePersonRetry };
       const askMissingBound = () => {
         if (plane.provider !== "stillfail" || !open()) return;
         sendPersonLockAsks(personLockAsksMissingBound(s, askedBound), send);
@@ -286,7 +276,6 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         tellWays();
         if (plane.provider === "stillfail") {
           askedBound.clear();
-          personRetry.clear();
           sendPersonLockAsks(personLockAsksAll(s, askedBound), (frame) => open() && send(frame));
         }
         // The cloud's answering is in the machine's time.
@@ -327,8 +316,6 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       });
       socket.on("close", (code, reason) => {
         ping?.();
-        personRetryTimer?.();
-        personRetryTimer = null;
         unlisten();
         unlistenWays();
         if (originChanged) {

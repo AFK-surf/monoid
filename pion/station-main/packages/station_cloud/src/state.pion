@@ -1008,7 +1008,6 @@ pub struct PersonChainsDoc {
   pub chains : Array[(String, Array[form::Json])]
   pub heard : Option[form::Json]
   pub aside : Option[form::Json]
-  pub scoped : Option[form::Json]
   /// Room granted past `PERSON_CHAINS_A_PERSON` by person (`{"<sub>": n}`, `lock reset --person`).
   pub room : Option[form::Json]
   /// The requests granted (their ids, the latest 256), so none is granted twice.
@@ -1023,13 +1022,13 @@ fn person_doc_obj_field(parsed : form::Json, has_wrapper : Bool, key : String) -
   }
 }
 
-/// Read persisted personal lock chains + `heard` + `aside` + `scoped` from `<data>/mesh/person-chains.json`.
+/// Read persisted personal lock chains + `heard` + `aside` from `<data>/mesh/person-chains.json`.
 pub fn read_person_chains_doc(
   data : String,
   fs : CloudFs,
   sep : String = "/",
 ) -> PersonChainsDoc {
-  let empty = PersonChainsDoc::{ chains: [], heard: None, aside: None, scoped: None, room: None, granted: None }
+  let empty = PersonChainsDoc::{ chains: [], heard: None, aside: None, room: None, granted: None }
   let text = match (fs.read_text)(person_chains_path(data, sep=sep)) {
     Ok(Some(t)) => t
     _ => return empty
@@ -1069,13 +1068,12 @@ pub fn read_person_chains_doc(
     chains: out,
     heard: person_doc_obj_field(parsed, has_chains_wrapper, "heard"),
     aside: person_doc_obj_field(parsed, has_chains_wrapper, "aside"),
-    scoped: person_doc_obj_field(parsed, has_chains_wrapper, "scoped"),
     room: person_doc_obj_field(parsed, has_chains_wrapper, "room"),
     granted: granted,
   }
 }
 
-/// Persist personal lock chains along with preserved `heard`, `aside`, and `scoped` metadata to `<data>/mesh/person-chains.json`.
+/// Persist personal lock chains along with preserved `heard` and `aside` metadata to `<data>/mesh/person-chains.json`.
 pub fn write_person_chains_doc(
   data : String,
   doc : PersonChainsDoc,
@@ -1092,7 +1090,6 @@ pub fn write_person_chains_doc(
   let root_fields : Array[(String, form::Json)] = [("chains", form::Json::Obj(fields))]
   match doc.heard { Some(h) => root_fields.push(("heard", h)); None => () }
   match doc.aside { Some(a) => root_fields.push(("aside", a)); None => () }
-  match doc.scoped { Some(sc) => root_fields.push(("scoped", sc)); None => () }
   match doc.room { Some(r) => root_fields.push(("room", r)); None => () }
   match doc.granted { Some(g) => root_fields.push(("granted", g)); None => () }
   (fs.write_private_text)(path, form::json_stringify(form::Json::Obj(root_fields)))
@@ -1235,7 +1232,6 @@ pub struct CloudStore {
   pub mut person_chains : Array[(String, Array[form::Json])]
   pub mut person_chains_heard : Option[form::Json]
   pub mut person_chains_aside : Option[form::Json]
-  pub mut person_chains_scoped : Option[form::Json]
   pub mut person_chains_room : Option[form::Json]
   pub mut person_chains_granted : Option[form::Json]
   mut lock_bodies : Map[String, LockBodies]
@@ -1310,7 +1306,6 @@ pub fn CloudStore::open(
     person_chains: pdoc.chains,
     person_chains_heard: pdoc.heard,
     person_chains_aside: pdoc.aside,
-    person_chains_scoped: pdoc.scoped,
     person_chains_room: pdoc.room,
     person_chains_granted: pdoc.granted,
     lock_bodies: Map::new(),
@@ -1880,7 +1875,6 @@ pub fn CloudStore::save_person_chains(self : CloudStore) -> Result[Unit, String]
       chains: self.person_chains,
       heard: self.person_chains_heard,
       aside: self.person_chains_aside,
-      scoped: self.person_chains_scoped,
       room: self.person_chains_room,
       granted: self.person_chains_granted,
     },

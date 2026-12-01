@@ -188,19 +188,9 @@ export function personChainsOf(cloud: Cloud): PersonChains {
     c.watch((genesis) => {
       const kept = c!.kept(genesis);
       const sub = kept ? personSubOf(kept) : null;
-      if (sub === null) return;
-      const scoped = c!.scopedWorkspaces(genesis);
-      if (scoped === null) {
-        void deviceKeysOf(cloud).clearSub(sub).catch((error) => {
-          log.warn("lock", "could not clear TOFU device keys after personal lock was recorded", { sub, error: String(error) });
-        });
-      } else {
-        for (const ws of scoped) {
-          void deviceKeysOf(cloud).clearSubInWorkspace(ws, sub).catch((error) => {
-            log.warn("lock", "could not clear workspace TOFU device keys after bound personal lock was recorded", { ws, sub, error: String(error) });
-          });
-        }
-      }
+      if (sub !== null) void deviceKeysOf(cloud).clearSub(sub).catch((error) => {
+        log.warn("lock", "could not clear TOFU device keys after personal lock was recorded", { sub, error: String(error) });
+      });
     });
     if (cloud instanceof Cloud) cloud.heardPersons(c);
   }
@@ -223,25 +213,14 @@ export function deviceKeysOf(cloud: Cloud): PreRegDeviceKeys {
   let d = preRegKeys.get(cloud);
   if (d === undefined) {
     preRegKeys.set(cloud, (d = new PreRegDeviceKeys(cloud.data === undefined ? null : join(meshDir(cloud.data), "device-keys.json"))));
-    const chains = personChainsOf(cloud);
-    const fullSubs = new Set<string>();
-    const scopedPairs: [string, string][] = [];
-    for (const [genesis, chain] of chains.every()) {
+    const subs = new Set<string>();
+    for (const [, chain] of personChainsOf(cloud).every()) {
       const sub = personSubOf(chain);
-      if (sub === null) continue;
-      const scoped = chains.scopedWorkspaces(genesis);
-      if (scoped === null) fullSubs.add(sub);
-      else for (const ws of scoped) scopedPairs.push([ws, sub]);
+      if (sub !== null) subs.add(sub);
     }
-    for (const sub of fullSubs) {
+    for (const sub of subs) {
       void d.clearSub(sub).catch((error) => {
         log.warn("lock", "could not reconcile TOFU device keys with persisted personal lock", { sub, error: String(error) });
-      });
-    }
-    for (const [ws, sub] of scopedPairs) {
-      if (fullSubs.has(sub)) continue;
-      void d.clearSubInWorkspace(ws, sub).catch((error) => {
-        log.warn("lock", "could not reconcile workspace TOFU device keys with persisted bound personal lock", { ws, sub, error: String(error) });
       });
     }
   }

@@ -579,10 +579,19 @@ pub struct ApplyFrameResult {
   pub control_frame : Option[(String, base_codec::Json)]
   pub person_changed : Array[(String, String, Int)]
   pub moved_ws_changed : Array[String]
+  pub person_persist_failed : Bool
 }
 
 fn plain_frame_res(out : Array[base_codec::Json]) -> ApplyFrameResult {
-  ApplyFrameResult::{ outbound: out, cloud_said: None, tool_call: None, control_frame: None, person_changed: [], moved_ws_changed: [] }
+  ApplyFrameResult::{
+    outbound: out,
+    cloud_said: None,
+    tool_call: None,
+    control_frame: None,
+    person_changed: [],
+    moved_ws_changed: [],
+    person_persist_failed: false,
+  }
 }
 
 pub fn apply_frame(
@@ -1206,8 +1215,13 @@ pub fn apply_frame(
       _ => ()
     }
   } else if typ == "person_lock" && provider_eq(store.provider(), Provider::Stillfail) {
-    let (changed, moved_ws) = handle_person_lock_frame(store, station_rules_bridge::base_to_form(body), now_secs.to_double(), out, asked_bound=asked_bound)
-    return ApplyFrameResult::{ ..plain_frame_res(out), person_changed: changed, moved_ws_changed: moved_ws }
+    let (changed, moved_ws, persist_failed) = handle_person_lock_frame(store, station_rules_bridge::base_to_form(body), now_secs.to_double(), out, asked_bound=asked_bound)
+    return ApplyFrameResult::{
+      ..plain_frame_res(out),
+      person_changed: changed,
+      moved_ws_changed: moved_ws,
+      person_persist_failed: persist_failed,
+    }
   }
   plain_frame_res(out)
 }

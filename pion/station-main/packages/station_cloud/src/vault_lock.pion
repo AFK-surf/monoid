@@ -282,13 +282,17 @@ fn choose_person_log(
     }
     ci = ci + 1
   }
-  // 3. Else pick the newest root (`genesis_at`, then `non_removal_at` ascending, take last) so later archived
-  // `device.remove` revocations on a retired root never reselect it over a newer replacement root.
+  // 3. Else pick the most recently actively updated root (`non_removal_at`, then `genesis_at`, then `genesis` hash
+  // ascending, take last) so later archived `device.remove` revocations never reselect a retired root and ties stay
+  // deterministic regardless of chain reinsertion/update order.
   let mut best = logs[0]
   let mut k = 1
   while k < logs.length() {
-    if logs[k].genesis_at > best.genesis_at || (logs[k].genesis_at == best.genesis_at && logs[k].non_removal_at >= best.non_removal_at) {
-      best = logs[k]
+    let cur = logs[k]
+    let better = cur.non_removal_at > best.non_removal_at ||
+    (cur.non_removal_at == best.non_removal_at && (cur.genesis_at > best.genesis_at || (cur.genesis_at == best.genesis_at && cur.genesis > best.genesis)))
+    if better {
+      best = cur
     }
     k = k + 1
   }

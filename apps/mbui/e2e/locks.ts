@@ -881,12 +881,15 @@ try {
     }
   });
   // (as a person does it: 移除 beside the device on 设置 › 安全 of a workspace, not the page of their own lock. That
-  // took it out of the workspace's lock alone, and it was let in still: 2026-11-10)
-  await must("B removes J on Dev's security page: off alice's own lock", async () => {
+  // took it out of the workspace's lock alone, and it was let in still: 2026-11-10. Stop Two's station while J is
+  // removed on Dev so Two catches up on reconnect via cloud presence `person_lock.get`.)
+  stationDo("second-stop", "third");
+  await must("B removes J on Dev's security page while Two's station is down: off alice's own lock", async () => {
     await b.call("lock.removeDevice", { workspace, device: await baseOf(j) });
     await b.personal((p) => !p.devices.some((x: J) => x.key === jKey), 60_000);
   });
-  await check("J refused by both workspaces' stations, out of both workspaces' locks", async () => {
+  stationDo("second-again", "third");
+  await check("J refused by both workspaces' stations (Two after reconnect catch-up), out of both workspaces' locks", async () => {
     for (const ws of [workspace, two]) {
       log(`  J in ${ws === two ? "Two" : "Dev"}: ${short(await j.stationState(ws, (s) => s.state !== "online" && s.state !== "connecting", 90_000))}`);
       await j.lock(ws, (l) => !l.signs, 60_000);

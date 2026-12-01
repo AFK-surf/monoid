@@ -1,10 +1,9 @@
 // Station personal-lock sync over the control-plane presence socket (src/cloud/person-sync.ts & presence.ts):
 // - stateless `{ type: "person_lock", sub }` wakeup -> `person_lock.get` (batched when >1 ask)
-// - reconnect catch-up on `stillfail` presence open (none on `comma`, skipping left-workspace chains)
-// - archived / multi-root sync with later-dated retired-root revocation preserving replacement root selection
+// - reconnect catch-up on `stillfail` presence open (none on `comma`, including unscoped roots still active in unlocked ws B after leaving ws A)
+// - archived / multi-root sync: `nonRemovalAt` primary + `genesisAt` + deterministic `genesis` tie-break across revocations & reloads
 // - workspace-lock bound / moved-root log fetch + transitive single-reconnect reconciliation + dedup
-// - workspace-scoped presence import isolation (vault selection, TOFU deviceKeys, GET /lock/person across workspaces)
-// - serialized durable-before-publish commits (zero side effects on disk write failure, retry from durable cursor)
+// - single serialized commit queue (presence N+1 never overwrites newer acknowledged take N+2; disk error triggers reconnect recovery)
 // - malicious cloud adversarial defenses (unpinned genesis refused, forged sig, rollback, fork/aside, cross-person)
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
@@ -18,11 +17,11 @@ import { type Entry, bodyHash, entryHash, personFold, signedBytes, wsTag } from 
 import { enroll } from "../src/cli.ts";
 import { loadKey } from "../src/cloud/key.ts";
 import { makeControlPlane } from "../src/cloud/plane.ts";
-import { type PersonLockAsk, applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound } from "../src/cloud/person-sync.ts";
+import { applyPersonLockFrame, personLockAsksAll, personLockAsksMissingBound } from "../src/cloud/person-sync.ts";
 import { applyState, presence } from "../src/cloud/presence.ts";
 import { Cloud, deviceKeysOf, personChainsOf, seenDevicesOf } from "../src/cloud/state.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
-import { ownChainsOf } from "../src/mesh/serve.ts";
+import { writePrivateSoon } from "../src/ops/files.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
 function ed() {
@@ -125,16 +124,13 @@ test("presence open batches kept personal locks on stillfail; later-dated archiv
   const dev1b = { key: ed(), base: ed() };
   g1.add("device", { key: dev1b.key.id, id: dev1b.base.hex, label: "new-laptop" }, g1.first.key, 1700001050);
 
-  // Also record a chain heard ONLY in a left workspace — reconnect must NOT spam Cloud for it.
-  const departed = personal("former", 1700000000);
-  chains.take(departed.genesis, "former", departed.chain, "ws-departed");
   chains.take(g0.genesis, "alice", g0.chain, ws);
   chains.take(g1.genesis, "alice", g1.chain, ws);
   await chains.written();
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
   assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g1.genesis, "G1 initially selected");
 
-  // On open, station sends ONE batched person_lock.get frame covering both active-workspace roots (not departed).
+  // On open, station sends ONE batched person_lock.get frame covering both kept roots.
   s.start();
   await s.barrier(1);
   assert.equal(s.personGetFrames().length, 1, "multi-root reconnect catch-up batched into 1 frame");
@@ -219,89 +215,87 @@ test("Comma provider ignores open catch-up AND inbound person_lock wakeups and r
   assert.equal(chains.kept(g0.genesis)?.length, 1, "Comma applies zero inbound person_lock replies");
 });
 
-test("workspace-binding-only presence import stays strictly scoped to authorizing workspace (vault, TOFU, GET /lock/person intact in workspace B)", async (t) => {
+test("vault-lock root ranking: actively updated older root beats abandoned newer root; equal timestamps stay stable across archived removal and reload", async (t) => {
   const s = await makeStation(t, "stillfail");
-  const wsB = s.state.home()!; // Unlocked workspace B where alice has TOFU pre-registered keys
-  const wsA = "ws-joined-a";   // Joined workspace A whose lock binds alice -> gA
-  s.state.update((st) => {
-    st.joined = [...(st.joined ?? []), {
-      workspace: wsA, workspace_name: "WS-A", name: "st",
-      peers: [], revocations: [], locked: true,
-    }];
-  });
-  const ownerA = { key: ed(), base: ed() };
-  const aliceDevA = { key: ed(), base: ed() };
-  const gA = personal("alice", 1700000100);
-  const wsALock = signed({
-    v: 1, ws: wsA, seq: 0, prev: null, at: 1700000000, kind: "genesis",
-    body: {
-      owner: "owner-a", origins: ["https://app.still.fail"], rp_id: "app.still.fail", cloud_keys: { keys: [] },
-      members: [
-        { sub: "owner-a", email: "owner-a@example.test", role: "owner" },
-        { sub: "alice", email: "alice@example.test", role: "member" },
-      ],
-      devices: [
-        { id: ownerA.base.hex, sub: "owner-a", kind: "app", label: "ownerA", sign_key: ownerA.key.id },
-        { id: aliceDevA.base.hex, sub: "alice", kind: "app", label: "aliceA", sign_key: aliceDevA.key.id },
-      ],
-      passkeys: [],
-      stations: [{ key: s.state.state!.station, name: "st" }],
-      gateways: [],
-    },
-  }, ownerA.key);
-  const wsABind = signed({
-    v: 1, ws: wsA, seq: 1, prev: entryHash(wsALock), at: 1700000010, kind: "person",
-    body: { sub: "alice", person: gA.genesis },
-  }, aliceDevA.key);
-  s.state.takeLock([wsALock, wsABind], wsA);
-
-  // Workspace B is unlocked, knows alice, and holds alice's TOFU pre-registered device key.
-  seenDevicesOf(s.state).remember(wsB, "alice", "alice@example.test", "owner");
-  const dk = deviceKeysOf(s.state);
-  const tofuBase = ed();
-  const tofuWork = ed();
-  await dk.put({
-    v: 1, ws: wsB, sub: "alice", base: tofuBase.hex, key: ed().id, sign_key: tofuWork.id, box: `x25519:${"22".repeat(32)}`, label: "Mac-B",
-    at: 1700000050, key_sig: "00".repeat(64), sign_sig: "00".repeat(64), base_sig: "00".repeat(64),
-    box_cert: { v: 1, ws: wsB, device: tofuBase.hex, box: `x25519:${"22".repeat(32)}`, at: 1700000050, sig: { key: tofuWork.id, alg: "Ed25519", sig: "00".repeat(64) } },
-  }, 1700000050);
-  await dk.written();
-  assert.equal(dk.of(wsB, "alice", 1700000050).length, 1, "TOFU key recorded in wsB");
-
-  // Import gA over untrusted Cloud presence authorized ONLY by wsA's workspace lock.
-  const sent: unknown[] = [];
-  const ok = await applyPersonLockFrame(s.state, {
-    type: "person_lock", sub: "alice", head: { seq: 0, hash: gA.genesis, genesis: gA.genesis }, entries: gA.chain,
-  }, (f) => sent.push(f));
-  assert.equal(ok, true);
-  await dk.written();
-
+  const ws = s.state.home()!;
+  seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
   const chains = personChainsOf(s.state);
-  assert.equal(chains.kept(gA.genesis)?.length, 1, "wsA's bound chain is kept for wsA lock verification");
-  assert.deepEqual([...(chains.scopedWorkspaces(gA.genesis) ?? [])], [wsA], "chain is strictly scoped to wsA");
-  assert.equal(s.state.vaultLock(wsB)?.persons.has("alice"), false, "wsB vaultLock MUST NOT adopt wsA-scoped presence import");
-  assert.deepEqual(ownChainsOf(s.state, "alice", wsB), [], "GET /lock/person in wsB MUST NOT surface wsA-scoped import");
-  assert.equal(ownChainsOf(s.state, "alice", wsA).length, 1, "GET /lock/person in wsA surfaces its bound chain");
-  assert.equal(dk.of(wsB, "alice", 1700000060).length, 1, "wsB TOFU pre-registered keys MUST stay intact");
 
-  // Reload from disk preserves the workspace scope.
-  const reloaded = new Cloud(s.data);
-  try {
-    seenDevicesOf(reloaded).remember(wsB, "alice", "alice@example.test", "owner");
-    assert.deepEqual([...(personChainsOf(reloaded).scopedWorkspaces(gA.genesis) ?? [])], [wsA]);
-    assert.equal(reloaded.vaultLock(wsB)?.persons.has("alice"), false);
-    assert.equal(deviceKeysOf(reloaded).of(wsB, "alice", 1700000060).length, 1);
-  } finally {
-    reloaded.close();
-  }
-
-  // Once alice's real device delivers gA directly (non-presence take), it promotes to account-wide trust.
-  chains.take(gA.genesis, "alice", gA.chain, wsB);
+  // 1. Pre-Wave-1 fork: older root G0 (at=100) actively adds a device at t=500; newer root G1 (at=200) is abandoned.
+  const g0 = personal("alice", 1700000100);
+  const g0d2 = { key: ed(), base: ed() };
+  g0.add("device", { key: g0d2.key.id, id: g0d2.base.hex, label: "active-old" }, g0.first.key, 1700000500);
+  const g1 = personal("alice", 1700000200);
+  chains.take(g0.genesis, "alice", g0.chain, ws);
+  chains.take(g1.genesis, "alice", g1.chain, ws);
   await chains.written();
-  await dk.written();
-  assert.equal(chains.scopedWorkspaces(gA.genesis), null, "direct device delivery promotes scoped chain to account-wide");
-  assert.equal(s.state.vaultLock(wsB)?.persons.get("alice"), gA.genesis);
-  assert.equal(dk.of(wsB, "alice", 1700000060).length, 0, "account-wide trusted chain clears TOFU keys");
+  assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g0.genesis, "actively updated older root wins by nonRemovalAt");
+
+  // 2. Equal-timestamp roots: deterministic genesis tie-break survives archived removal + reinsertion + reload.
+  const s2 = await makeStation(t, "stillfail");
+  const ws2 = s2.state.home()!;
+  seenDevicesOf(s2.state).remember(ws2, "bob", "bob@example.test", "owner");
+  const chains2 = personChainsOf(s2.state);
+  const rA = personal("bob", 1700001000);
+  const rB = personal("bob", 1700001000);
+  const rADev2 = { key: ed(), base: ed() };
+  const rBDev2 = { key: ed(), base: ed() };
+  rA.add("device", { key: rADev2.key.id, id: rADev2.base.hex, label: "a2" }, rA.first.key, 1700001000);
+  rB.add("device", { key: rBDev2.key.id, id: rBDev2.base.hex, label: "b2" }, rB.first.key, 1700001000);
+  chains2.take(rA.genesis, "bob", rA.chain, ws2);
+  chains2.take(rB.genesis, "bob", rB.chain, ws2);
+  await chains2.written();
+  const winner = rA.genesis > rB.genesis ? rA : rB;
+  const loser = rA.genesis > rB.genesis ? rB : rA;
+  const loserDev2 = rA.genesis > rB.genesis ? rBDev2 : rADev2;
+  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "deterministic genesis tie-break picks higher hash");
+
+  // Archived removal on the loser root reinserts it at the end of the map with a later timestamp — winner MUST NOT flip.
+  const rev = loser.add("device.remove", { key: loserDev2.key.id }, loser.first.key, 1700009000);
+  await applyPersonLockFrame(s2.state, {
+    type: "person_lock", sub: "bob", head: { seq: 2, hash: entryHash(rev), genesis: loser.genesis }, entries: [rev],
+  }, () => {});
+  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "winner survives archived removal reinsertion");
+  const rel = new Cloud(s2.data);
+  try {
+    seenDevicesOf(rel).remember(ws2, "bob", "bob@example.test", "owner");
+    assert.equal(rel.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "winner survives reload");
+  } finally {
+    rel.close();
+  }
+});
+
+test("leaving workspace A while staying in unlocked workspace B still refreshes alice's root on reconnect and delivers missed revocation", async (t) => {
+  const s = await makeStation(t, "stillfail");
+  const wsB = s.state.home()!;
+  const wsA = "ws-departed-a";
+  seenDevicesOf(s.state).remember(wsB, "alice", "alice@example.test", "owner");
+  const chains = personChainsOf(s.state);
+  const g0 = personal("alice", 1700000000);
+  const dev2 = { key: ed(), base: ed() };
+  g0.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "phone" }, g0.first.key);
+  // Root was originally heard ONLY in wsA, which this station has now left (only wsB remains in memberships).
+  chains.take(g0.genesis, "alice", g0.chain, wsA);
+  await chains.written();
+  assert.equal(s.state.vaultLock(wsB)?.persons.get("alice"), g0.genesis, "unscoped root is active for alice's vault in unlocked wsB");
+
+  const rev = g0.add("device.remove", { key: dev2.key.id }, g0.first.key);
+  s.start();
+  await s.barrier(1);
+  assert.deepEqual(
+    s.personGets(),
+    [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 1 }],
+    "reconnect MUST refresh alice's root even though it was heard only in departed wsA",
+  );
+  s.fake.sockets[0]!.send(JSON.stringify({
+    type: "person_lock",
+    sub: "alice",
+    head: { seq: 2, hash: entryHash(rev), genesis: g0.genesis },
+    entries: [rev],
+  }));
+  await s.barrier(1);
+  await chains.durableWritten();
+  assert.deepEqual(personFold(chains.kept(g0.genesis)!, "alice").devices.map((d) => d.label), ["first"], "missed revocation applied in wsB");
 });
 
 test("single reconnect on moved workspace reconciles transitive missing bound member log and deduplicates repeated lock frames", async (t) => {
@@ -400,7 +394,7 @@ test("single reconnect on moved workspace reconciles transitive missing bound me
   );
 });
 
-test("Node presence sync writes durably BEFORE publishing: write failure leaves cursor/SSE/TOFU untouched and recovers on retry + intervening update", async (t) => {
+test("Node presence sync shares single commit queue (N+1 never overwrites newer acknowledged take N+2) and triggers reconnect recovery on disk failure", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
@@ -415,38 +409,54 @@ test("Node presence sync writes durably BEFORE publishing: write failure leaves 
   t.after(async () => stopTell());
 
   const e1 = g0.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "dev-2" }, g0.first.key);
-  const retries: PersonLockAsk[] = [];
+  let persistErrors = 0;
 
-  // 1. Disk write fails (ENOSPC): must NOT mutate memory, emit SSE, or advance reconnect cursor.
+  // 1. Disk write fails (ENOSPC): must NOT mutate memory, emit SSE, or advance reconnect cursor; triggers onPersistError (reconnect).
   const okFail = await applyPersonLockFrame(
     s.state,
     { type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(e1), genesis: g0.genesis }, entries: [e1] },
     () => {},
     {
       write: async () => { throw new Error("ENOSPC: no space left on device"); },
-      onPersistError: (ask) => retries.push(ask),
+      onPersistError: () => { persistErrors++; },
     },
   );
   assert.equal(okFail, false, "failed disk write returns false");
   assert.equal(chains.kept(g0.genesis)?.length, 1, "in-memory head stayed at durable seq 0");
   assert.equal(events.length, 0, "zero SSE emitted before durability");
-  assert.deepEqual(retries, [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 0 }], "retry ask retains durable cursor after: 0");
-  assert.deepEqual(personLockAsksAll(s.state), [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 0 }], "reconnect also asks from durable cursor");
+  assert.equal(persistErrors, 1, "persistence error signals presence socket close/reconnect");
+  assert.deepEqual(personLockAsksAll(s.state), [{ sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 0 }], "reconnect asks from durable cursor");
 
-  // 2. Intervening newer update (e1 + e2) arrives once disk recovers -> commits durably, emits SSE, survives reload.
+  // 2. Concurrent write race: presence starts writing N+1 (e1), while ordinary HTTP/mesh take() writes N+2 (e1, e2) and awaits written().
+  // Disk MUST end up with N+2 (3 entries), NEVER overwritten by stale N+1 (2 entries)!
   const e2 = g0.add("device", { key: dev3.key.id, id: dev3.base.hex, label: "dev-3" }, g0.first.key);
-  const okRecover = await applyPersonLockFrame(
+  let releaseN1!: () => void;
+  const n1Gate = new Promise<void>((r) => { releaseN1 = r; });
+  let n1Entered!: () => void;
+  const n1Started = new Promise<void>((r) => { n1Entered = r; });
+  const slowN1 = applyPersonLockFrame(
     s.state,
-    { type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(e2), genesis: g0.genesis }, entries: [e1, e2] },
+    { type: "person_lock", sub: "alice", head: { seq: 1, hash: entryHash(e1), genesis: g0.genesis }, entries: [e1] },
     () => {},
+    {
+      write: async (path, data) => {
+        n1Entered();
+        await n1Gate;
+        await writePrivateSoon(path, data);
+      },
+    },
   );
-  assert.equal(okRecover, true);
-  assert.equal(chains.kept(g0.genesis)?.length, 3);
-  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3));
+  await n1Started;
+  // While presence is still mid-write on N+1, ordinary take() advances to N+2 and awaits written().
+  chains.take(g0.genesis, "alice", [e1, e2], ws);
+  const ackN2 = chains.written();
+  releaseN1();
+  await Promise.all([slowN1, ackN2]);
 
+  assert.equal(chains.kept(g0.genesis)?.length, 3, "in-memory head is N+2");
   const reloaded = new Cloud(s.data);
   try {
-    assert.equal(personChainsOf(reloaded).kept(g0.genesis)?.length, 3, "persisted on disk across restart");
+    assert.equal(personChainsOf(reloaded).kept(g0.genesis)?.length, 3, "disk MUST preserve acknowledged N+2, never overwritten by stale N+1");
   } finally {
     reloaded.close();
   }

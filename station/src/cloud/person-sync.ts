@@ -3,8 +3,7 @@
 // signature locally (`PersonChains.takeDurable` -> `personChain`), extends only from the active head (`fork = false`, no
 // rollbacks or fork/aside injection), writes durably BEFORE publishing in-memory state/SSE/TOFU updates, and accepts a
 // chain only when its genesis hash is already kept here or cryptographically pinned by an active workspace lock on this
-// station (scoping newly workspace-bound imports strictly to the authorizing workspace(s) so another workspace's vault
-// selection, `GET /lock/person`, and TOFU `deviceKeysOf` slots are never affected).
+// station (a binding import is neither more nor less trusted than a direct `POST /lock/person` delivery).
 import { type Entry, LockRefusal, type LockState, asEntry, entryHash } from "../../../shared/lock.ts";
 import { CHAIN_MOST, subOf } from "../mesh/person-chains.ts";
 import { log } from "../ops/log.ts";
@@ -19,7 +18,7 @@ export type PersonLockAsk = { sub: string; root: string; genesis?: string; after
 export type PersonSyncOptions = {
   askedBound?: Set<string>;
   write?: (path: string, data: string) => Promise<void>;
-  onPersistError?: (ask: PersonLockAsk) => void;
+  onPersistError?: () => void;
 };
 
 /// Emit `person_lock.get` asks over the presence socket: a single ask uses the flat frame (compatible with Wave 1
@@ -101,21 +100,18 @@ function missingBoundTargets(s: CloudState, onlySub?: string): { sub: string; ge
   return out;
 }
 
-/// `person_lock.get` asks to send on reconnect (once per socket open): every kept personal chain relevant to an active
-/// workspace on this station plus every missing personal log pinned by an active workspace lock.
+/// `person_lock.get` asks to send on reconnect (once per socket open): every kept personal chain (batched; Cloud's
+/// `stationSeesSub` filters out subs no longer sharing any active workspace with zero Account DO RPC, while keeping
+/// unscoped roots refreshed for members still active in another unlocked workspace after leaving the workspace where
+/// the root was first heard) plus every missing personal log pinned by an active workspace lock.
 export function personLockAsksAll(s: CloudState, askedBound?: Set<string>): PersonLockAsk[] {
-  const memberships = s.memberships();
-  if (memberships.length === 0) return [];
-  const activeWs = new Set(memberships.map((m) => m.workspace));
+  if (s.memberships().length === 0) return [];
   const chains = personChainsOf(s);
   const asks: PersonLockAsk[] = [];
   const seen = new Set<string>();
   for (const [genesis, chain] of chains.every()) {
     const sub = subOf(chain);
     if (sub === null || sub.length === 0 || sub.length > SUB_MAX || !HEX64.test(genesis) || chain.length === 0) continue;
-    const heard = chains.heardWorkspaces(genesis);
-    const activeHeard = heard.size === 0 || [...heard].some((w) => w === "" || activeWs.has(w));
-    if (!activeHeard && boundWorkspacesForGenesis(s, genesis, sub).length === 0) continue;
     const key = `${sub}\0${genesis}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -223,13 +219,9 @@ export async function applyPersonLockFrame(
     // Untrusted cloud cannot introduce an unpinned self-signed genesis onto a station.
     return false;
   }
-  const shouldScope = !alreadyKept || chains.scopedWorkspaces(genesis) !== null;
   const heardWs = !alreadyKept ? (boundWsList[0] ?? null) : null;
   try {
-    const res = await chains.takeDurable(genesis, sub, valid, heardWs, {
-      scopeWorkspaces: shouldScope ? boundWsList : null,
-      write: options?.write,
-    });
+    const res = await chains.takeDurable(genesis, sub, valid, heardWs, options?.write);
     if (res.changed) {
       // Reconcile transitive moved-workspace bindings revealed once this log is persisted.
       sendPersonLockAsks(personLockAsksMissingBound(s, options?.askedBound), send);
@@ -241,12 +233,7 @@ export async function applyPersonLockFrame(
       return false;
     }
     log.warn("lock", "failed to persist personal lock update from control plane", { sub, genesis, error: (e as Error).message });
-    const durable = chains.kept(genesis);
-    const retryAsk: PersonLockAsk =
-      durable !== null && durable.length > 0
-        ? { sub, root: genesis, genesis, after: durable.length - 1 }
-        : { sub, root: genesis, after: -1 };
-    options?.onPersistError?.(retryAsk);
+    options?.onPersistError?.();
     return false;
   }
 }

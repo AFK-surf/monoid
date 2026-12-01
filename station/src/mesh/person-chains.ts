@@ -87,9 +87,6 @@ export class PersonChains {
   readonly #aside = new Map<string, Entry[]>();
   /// The workspaces each chain was heard in (`""`: none said).
   readonly #heard = new Map<string, Set<string>>();
-  /// Chains imported solely via a workspace lock binding over untrusted cloud presence: scoped to those authorizing
-  /// workspace ids for vault selection, TOFU cleanup, and GET /lock/person until a device or peer brings them directly.
-  readonly #scoped = new Map<string, Set<string>>();
   readonly #path: string | null;
   /// What is to be written next (the latest only), and the writes on their way, which end once the latest asked of them
   /// is written: a write that failed with a newer one after it is made good by that one.
@@ -191,12 +188,6 @@ export class PersonChains {
       const chains = read?.chains !== undefined && typeof read.chains === "object" ? read.chains : read;
       for (const [genesis, chain] of Object.entries(chains ?? {})) if (Array.isArray(chain)) this.#kept.set(genesis, chain);
       for (const [genesis, ws] of Object.entries(read?.heard ?? {})) if (Array.isArray(ws)) this.#heard.set(genesis, new Set(ws.filter((w): w is string => typeof w === "string")));
-      for (const [genesis, ws] of Object.entries(read?.scoped ?? {})) {
-        if (Array.isArray(ws) && this.#kept.has(genesis)) {
-          const list = ws.filter((w): w is string => typeof w === "string" && w.length > 0);
-          if (list.length > 0) this.#scoped.set(genesis, new Set(list));
-        }
-      }
       for (const [sub, n] of Object.entries(read?.room ?? {})) if (typeof n === "number" && Number.isInteger(n) && n > 0) this.#room.set(sub, n);
       if (Array.isArray(read?.granted)) this.#granted = read.granted.filter((g: unknown): g is string => typeof g === "string").slice(-GRANTED_KEPT);
       // Absent from files of before 2026-11-12 and while none is: the entries kept off each chain, the chain chosen
@@ -263,7 +254,8 @@ export class PersonChains {
   /// taken past `CHAINS_A_PERSON` too.
   /// `spendRoom` false: past the cap refused whatever room is granted (a log taken before what decides whether it counts
   /// is known, moved-pin.ts `keep`).
-  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
+  /// Pure evaluation shared by `take` and `takeDurable` so rules, head-only filtering, and cap checks never diverge.
+  #evalTake(genesis: string, sub: string, brought: unknown[], ws: string | null, fork: boolean, uncapped: boolean) {
     const had = this.#kept.get(genesis);
     // (a new chain past the cap: refused, unless room was granted, which it uses as it is kept; judged once the rules
     // took it, so what does not hold is told so)
@@ -271,9 +263,13 @@ export class PersonChains {
     const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
     const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
     const { line, stop } = fork ? { line: all, stop: null } : this.#onHead(genesis, all);
-    const entries = line;
-    const t = keep(was, entries, personRules(genesis, `person:${sub}`));
+    const t = keep(was, line, personRules(genesis, `person:${sub}`));
     if (stop !== null) t.off.push(stop);
+    return { had, past, t, on: onChain(t.kept.entries, all) && all.length === brought.length };
+  }
+
+  take(genesis: string, sub: string, brought: unknown[], ws: string | null = null, fork = false, uncapped = false, spendRoom = true): PersonTook {
+    const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, fork, uncapped);
     if (t.kept.entries.length === 0) return { chain: had ?? [], taken: 0, off: t.off, on: false };
     if (past && (!spendRoom || this.roomOf(sub) === 0)) throw new PersonFull(sub);
     if (past) {
@@ -282,103 +278,74 @@ export class PersonChains {
       else this.#room.delete(sub);
     }
     this.#store(genesis, t.kept, ws, t.changed, t.moved);
-    return { chain: t.kept.entries, taken: t.taken, off: t.off, on: onChain(t.kept.entries, all) && all.length === brought.length };
+    return { chain: t.kept.entries, taken: t.taken, off: t.off, on };
   }
 
-  /// Serialized durable-before-publish commit for cloud presence sync: writes the candidate `person-chains.json`
-  /// snapshot to disk BEFORE updating in-memory state or notifying listeners (SSE, TOFU reconciliation), so a disk
-  /// write failure leaves the in-memory cursor at the durable head and emits zero side effects.
+  /// Serialized durable-before-publish commit for cloud presence sync: shares `#evalTake` and the single `#writing`
+  /// serialization slot with `#flush`, so a candidate write NEVER races with or overwrites a newer acknowledged `take`,
+  /// and a disk failure leaves memory and listeners untouched at the durable head.
   takeDurable(
     genesis: string,
     sub: string,
     brought: unknown[],
     ws: string | null = null,
-    options?: {
-      scopeWorkspaces?: readonly string[] | null;
-      write?: (path: string, data: string) => Promise<void>;
-    },
+    write: (path: string, data: string) => Promise<void> = writePrivateSoon,
   ): Promise<{ took: PersonTook; changed: boolean }> {
     const run = async (): Promise<{ took: PersonTook; changed: boolean }> => {
       for (let attempt = 0; attempt < 4; attempt++) {
-        if (this.#writing !== null) {
-          try {
-            await this.#writing;
-          } catch {
-            // Prior async write failure must not block a fresh durable commit attempt.
-          }
-        }
+        if (this.#writing !== null) await this.#writing.catch(() => {});
         const versionBefore = this.#version;
-        const had = this.#kept.get(genesis);
-        const past =
-          had === undefined
-          && !this.#needed(genesis)
-          && !(ws !== null && (this.needs(ws).has(genesis) || this.boundIn(ws, genesis, sub)))
-          && this.#countable(sub).length >= CHAINS_A_PERSON;
-        const was: Kept = { entries: had ?? [], aside: this.#aside.get(genesis) ?? [] };
-        const all = entriesOf(brought) ?? brought.map(asEntry).filter((e): e is Entry => e !== null);
-        const { line, stop } = this.#onHead(genesis, all);
-        const t = keep(was, line, personRules(genesis, `person:${sub}`));
-        if (stop !== null) t.off.push(stop);
-        if (t.kept.entries.length === 0) {
-          return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
-        }
+        const { had, past, t, on } = this.#evalTake(genesis, sub, brought, ws, false, false);
+        if (t.kept.entries.length === 0) return { took: { chain: had ?? [], taken: 0, off: t.off, on: false }, changed: false };
         if (past) throw new PersonFull(sub);
-
         const heardSet = new Set(this.#heard.get(genesis) ?? []);
         const newlyHeard = ws !== null && !heardSet.has(ws);
         if (newlyHeard) heardSet.add(ws);
-
-        const prevScoped = this.#scoped.get(genesis);
-        let nextScopedForGen: Set<string> | null = prevScoped ? new Set(prevScoped) : null;
-        let newlyScoped = false;
-        const scopeList = (options?.scopeWorkspaces ?? []).filter((w) => typeof w === "string" && w.length > 0);
-        if (had === undefined && scopeList.length > 0) {
-          nextScopedForGen = new Set(scopeList);
-          newlyScoped = true;
-        } else if (nextScopedForGen !== null && scopeList.length > 0) {
-          for (const sw of scopeList) {
-            if (!nextScopedForGen.has(sw)) {
-              nextScopedForGen.add(sw);
-              newlyScoped = true;
-            }
-          }
-        }
-
-        const took: PersonTook = {
-          chain: t.kept.entries,
-          taken: t.taken,
-          off: t.off,
-          on: onChain(t.kept.entries, all) && all.length === brought.length,
-        };
-        if (!t.changed && !newlyHeard && !newlyScoped) {
-          return { took, changed: false };
-        }
-
-        const nextKept = new Map(this.#kept);
-        if (t.changed) {
-          nextKept.delete(genesis);
-          nextKept.set(genesis, t.kept.entries);
-        }
-        const nextAside = new Map(this.#aside);
-        if (t.changed) {
-          if (t.kept.aside.length > 0) nextAside.set(genesis, t.kept.aside);
-          else nextAside.delete(genesis);
-        }
-        const nextHeard = new Map(this.#heard);
-        if (newlyHeard) nextHeard.set(genesis, heardSet);
-        const nextScoped = new Map(this.#scoped);
-        if (nextScopedForGen !== null && nextScopedForGen.size > 0) nextScoped.set(genesis, nextScopedForGen);
-        else nextScoped.delete(genesis);
+        const took: PersonTook = { chain: t.kept.entries, taken: t.taken, off: t.off, on };
+        if (!t.changed && !newlyHeard) return { took, changed: false };
 
         if (this.#path !== null) {
-          const snapshot = this.#serialize(nextKept, nextHeard, nextAside, nextScoped);
-          const writer = options?.write ?? writePrivateSoon;
-          await writer(this.#path, snapshot);
+          const nextKept = new Map(this.#kept);
+          const nextAside = new Map(this.#aside);
+          const nextHeard = new Map(this.#heard);
+          if (t.changed) {
+            nextKept.delete(genesis);
+            nextKept.set(genesis, t.kept.entries);
+            if (t.kept.aside.length > 0) nextAside.set(genesis, t.kept.aside);
+            else nextAside.delete(genesis);
+          }
+          if (newlyHeard) nextHeard.set(genesis, heardSet);
+          const snapshot = this.#serialize(nextKept, nextHeard, nextAside);
+          const path = this.#path;
+          let candidateErr: unknown = null;
+          let flushErr: unknown = null;
+          let flushedConcurrent = false;
+          const slot = (async () => {
+            try {
+              try {
+                await write(path, snapshot);
+              } catch (e) {
+                candidateErr = e;
+              }
+              if (this.#latest !== null) {
+                flushedConcurrent = true;
+                try {
+                  await this.#flushBody(path);
+                } catch (e) {
+                  flushErr = e;
+                }
+              }
+            } finally {
+              this.#writing = null;
+            }
+            if (flushErr !== null) throw flushErr;
+          })();
+          this.#writing = slot;
+          await slot;
+          if (candidateErr !== null) throw candidateErr;
+          if (flushedConcurrent) continue;
         }
-        if (this.#version !== versionBefore) {
-          // Concurrent synchronous mutation occurred while writing; re-evaluate and rewrite merged state.
-          continue;
-        }
+        if (this.#version !== versionBefore) continue;
 
         this.#version++;
         if (t.changed) {
@@ -388,9 +355,6 @@ export class PersonChains {
           else this.#aside.delete(genesis);
         }
         if (newlyHeard) this.#heard.set(genesis, heardSet);
-        if (nextScopedForGen !== null && nextScopedForGen.size > 0) this.#scoped.set(genesis, nextScopedForGen);
-        else this.#scoped.delete(genesis);
-
         if (t.moved) for (const f of [...this.#told]) f(genesis);
         for (const f of [...this.#changed]) f(genesis);
         return { took, changed: true };
@@ -405,25 +369,6 @@ export class PersonChains {
   /// Wait for all queued durable commits (used in tests and shutdown).
   durableWritten(): Promise<void> {
     return this.#durable;
-  }
-
-  /// Authorizing workspace set when `genesis` was imported solely from a workspace lock binding via cloud presence;
-  /// `null` when independently trusted account-wide.
-  scopedWorkspaces(genesis: string): ReadonlySet<string> | null {
-    const s = this.#scoped.get(genesis);
-    return s !== undefined && s.size > 0 ? s : null;
-  }
-
-  /// Whether `genesis` may be surfaced for personal vault selection or `GET /lock/person` in workspace `ws`.
-  visibleIn(genesis: string, ws: string | null | undefined): boolean {
-    const s = this.#scoped.get(genesis);
-    if (s === undefined || s.size === 0) return true;
-    return typeof ws === "string" && ws.length > 0 && s.has(ws);
-  }
-
-  /// Workspaces in which `genesis` was heard (or empty set if none recorded).
-  heardWorkspaces(genesis: string): ReadonlySet<string> {
-    return this.#heard.get(genesis) ?? new Set();
   }
 
   /// The chain gone by of the lock: none, none heard.
@@ -514,9 +459,7 @@ export class PersonChains {
   #store(genesis: string, kept: Kept, ws: string | null, changed: boolean, moved: boolean) {
     const heard = this.#heard.get(genesis) ?? new Set<string>();
     const newly = ws !== null && !heard.has(ws);
-    // A direct device/peer delivery promotes any workspace-only presence import to full account-wide trust.
-    const promoted = this.#scoped.delete(genesis);
-    if (!changed && !newly && !promoted) return;
+    if (!changed && !newly) return;
     this.#version++;
     if (changed) {
       this.#kept.delete(genesis);
@@ -534,21 +477,18 @@ export class PersonChains {
     kept: ReadonlyMap<string, Entry[]>,
     heard: ReadonlyMap<string, Set<string>>,
     aside: ReadonlyMap<string, Entry[]>,
-    scoped: ReadonlyMap<string, Set<string>>,
   ): string {
     const heardOut = Object.fromEntries([...heard].filter(([g]) => kept.has(g)).map(([g, s]) => [g, [...s]]));
     const asideOut = aside.size === 0 ? {} : { aside: Object.fromEntries([...aside].filter(([g]) => kept.has(g))) };
-    const scopedEntries = [...scoped].filter(([g, s]) => kept.has(g) && s.size > 0).map(([g, s]) => [g, [...s]]);
-    const scopedOut = scopedEntries.length === 0 ? {} : { scoped: Object.fromEntries(scopedEntries) };
     const roomOut = { ...(this.#room.size === 0 ? {} : { room: Object.fromEntries(this.#room) }), ...(this.#granted.length === 0 ? {} : { granted: this.#granted }) };
-    return JSON.stringify({ chains: Object.fromEntries(kept), heard: heardOut, ...asideOut, ...scopedOut, ...roomOut });
+    return JSON.stringify({ chains: Object.fromEntries(kept), heard: heardOut, ...asideOut, ...roomOut });
   }
 
   /// Kept in memory at once, so what is taken next is judged by it; written off the main thread, the latest only after
   /// a write on its way. What answers that it was kept waits for it first (`written`).
   #persist(): void {
     if (this.#path !== null) {
-      this.#latest = this.#serialize(this.#kept, this.#heard, this.#aside, this.#scoped);
+      this.#latest = this.#serialize(this.#kept, this.#heard, this.#aside);
       if (this.#writing === null) {
         const writing = this.#flush(this.#path);
         this.#writing = writing;
@@ -564,22 +504,27 @@ export class PersonChains {
     return this.#writing ?? Promise.resolve();
   }
 
+  /// Drains pending `#latest` snapshots to `path` sequentially; shared by `#flush` and `takeDurable`.
+  async #flushBody(path: string): Promise<void> {
+    let failed: unknown = null;
+    while (this.#latest !== null) {
+      const data = this.#latest;
+      this.#latest = null;
+      try {
+        await writePrivateSoon(path, data);
+        failed = null;
+      } catch (error) {
+        failed = error;
+      }
+    }
+    if (failed !== null) throw failed;
+  }
+
   /// Writes the latest asked until none is left; fails only where the last written failed (as `writeFileSync` threw
   /// here before: nobody is told what is not on disk was kept).
   async #flush(path: string): Promise<void> {
     try {
-      let failed: unknown = null;
-      while (this.#latest !== null) {
-        const data = this.#latest;
-        this.#latest = null;
-        try {
-          await writePrivateSoon(path, data);
-          failed = null;
-        } catch (error) {
-          failed = error;
-        }
-      }
-      if (failed !== null) throw failed;
+      await this.#flushBody(path);
     } finally {
       this.#writing = null;
     }

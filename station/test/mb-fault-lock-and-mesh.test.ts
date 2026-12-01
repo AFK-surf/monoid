@@ -120,6 +120,7 @@ type Peer = { id: string; name: string; ips: string[] };
 /// to a station as the plane would push them.
 async function controlPlane(ws: string, peers: () => Peer[]) {
   const sockets: { station: string; socket: WebSocket }[] = [];
+  const handlers: ((station: string, frame: any, reply: (f: unknown) => void) => void)[] = [];
   const server = httpServer((req, res) => {
     req.resume();
     req.on("end", () => res.writeHead(200, { "content-type": "application/json" }).end("{}"));
@@ -131,7 +132,18 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
     wss.handleUpgrade(req, socket, head, (w) => {
       sockets.push({ station, socket: w });
       w.on("message", (m) => {
-        if (String(m) === "ping") w.send("pong");
+        const text = String(m);
+        if (text === "ping") {
+          w.send("pong");
+          return;
+        }
+        try {
+          const parsed = JSON.parse(text);
+          const reply = (f: unknown) => {
+            if (w.readyState === 1) w.send(JSON.stringify(f));
+          };
+          for (const h of handlers) h(station, parsed, reply);
+        } catch {}
       });
       const me = peers().find((p) => p.id === station);
       w.send(JSON.stringify({ type: "state", workspace: ws, workspace_name: "Team", name: me?.name ?? "s", peers: peers(), relay_urls: [], revocations: [] }));
@@ -150,6 +162,9 @@ async function controlPlane(ws: string, peers: () => Peer[]) {
       const open = sockets.filter((s) => s.station === station && s.socket.readyState === 1);
       assert.ok(open.length > 0, `a presence socket of ${station.slice(0, 8)} open`);
       for (const s of open) s.socket.send(JSON.stringify(frame));
+    },
+    onMessage(fn: (station: string, frame: any, reply: (f: unknown) => void) => void) {
+      handlers.push(fn);
     },
   };
 }
@@ -655,4 +670,66 @@ test("two stations of one lock: an entry one takes reaches the other over the re
   assert.equal((await ask(laptopOnB.conn, "GET", "/admin/api/overview"))[0], 200);
   assert.equal((await ask(ownerA.conn, "GET", "/admin/api/overview"))[0], 200);
   for (const s of [a!, b!]) assert.doesNotMatch(s.run.err(), /panic|SQLITE_BUSY|database is locked/i);
+});
+
+test("presence person_lock sync on real Pion binary: wakeup evicts removed device live and reconnect catches up after offline removal", { skip, timeout: 120_000 }, async () => {
+  const WS = "01HPERSONPRESENCESYNC00004";
+  const { plane, grant, stations: [a], restart } = await stations(WS, ["alpha"]);
+  const alice = new Log("alice");
+  const dev2 = dev();
+  const dev3 = dev();
+  alice.add("device", { key: dev2.key.id, id: dev2.base.hex, label: "alice-dev2", sign_key: dev2.signer.id });
+  alice.add("device", { key: dev3.key.id, id: dev3.base.hex, label: "alice-dev3", sign_key: dev3.signer.id });
+
+  // Serve alice's current personal log on `person_lock.get` (flat or batched).
+  const seenGets: any[] = [];
+  plane.onMessage((_station, frame, reply) => {
+    if (frame?.type !== "person_lock.get") return;
+    const asks = Array.isArray(frame.asks) ? frame.asks : [frame];
+    for (const q of asks) {
+      seenGets.push(q);
+      if (q.sub !== "alice" || q.root !== alice.genesis) continue;
+      const after = typeof q.after === "number" ? q.after : -1;
+      const delta = alice.entries.filter((e) => e.seq > after);
+      if (delta.length === 0) continue;
+      const head = alice.entries.at(-1)!;
+      reply({ type: "person_lock", sub: "alice", head: { seq: head.seq, hash: entryHash(head), genesis: alice.genesis }, entries: delta });
+    }
+  });
+
+  const genesis = genesisOf(WS, alice.app.signer, [{ sub: "alice", role: "owner", dev: alice.app }], [a!], grant);
+  const bindAlice = after1(genesis, "person", { sub: "alice", person: alice.genesis }, alice.app.signer);
+  const device = async (d: Dev): Promise<Device> => ({ endpoint: await bindClient(), dev: d, sub: "alice" });
+  const [d1, d2, d3] = [await device(alice.app), await device(dev2), await device(dev3)];
+  const enter = (d: Device, person?: Entry[]) => hello(a!, d, memberCred(grant, WS, "alice", "owner", d.endpoint.id()), WS, person ? { person } : {});
+
+  const c1 = await enter(d1, alice.entries);
+  assert.equal(c1.line.ok, true, JSON.stringify(c1.line));
+  assert.equal((await ask(c1.conn, "POST", "/admin/api/lock", { entries: [genesis, bindAlice] }))[0], 200);
+  const c2 = await enter(d2);
+  assert.equal(c2.line.ok, true, JSON.stringify(c2.line));
+  const c3 = await enter(d3);
+  assert.equal(c3.line.ok, true, JSON.stringify(c3.line));
+
+  // 1. Live wakeup: dev2 is removed on Cloud; NO device pushes to station; presence wakeup -> person_lock.get -> live eviction!
+  const atLive = Date.now();
+  alice.add("device.remove", { key: dev2.key.id });
+  plane.push(a!.id, { type: "person_lock", sub: "alice" });
+  const end2 = await endOf(c2.conn, atLive, 15_000);
+  assert.deepEqual(end2.why, { kind: "application", reason: "lock_unconfirmed" }, JSON.stringify(end2));
+  await refusedForLock(await enter(d2), "dev2 refused after presence wakeup removal");
+  assert.ok(seenGets.some((q) => q.sub === "alice" && q.root === alice.genesis && q.after === 2), `expected after=2 ask: ${JSON.stringify(seenGets)}`);
+
+  // 2. Offline reconnect catch-up: dev3 is removed before restart (no wakeup sent); on reconnect station pulls delta and refuses dev3!
+  alice.add("device.remove", { key: dev3.key.id });
+  await restart(a!);
+  await given("station pulled dev3 removal on reconnect", () => {
+    const doc = readJson(join(a!.data, "mesh", "person-chains.json"));
+    const ch = doc?.chains?.[alice.genesis] ?? doc?.[alice.genesis];
+    return Array.isArray(ch) && ch.length === 5;
+  }, 20_000, () => a!.run.err().slice(-2000));
+  await refusedForLock(await enter(d3), "dev3 refused after reconnect catch-up");
+  const c1After = await enter(d1);
+  assert.equal(c1After.line.ok, true, "remaining device dev1 still admitted");
+  assert.doesNotMatch(a!.run.err(), /panic|SQLITE_BUSY|database is locked/i);
 });

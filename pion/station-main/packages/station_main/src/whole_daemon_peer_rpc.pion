@@ -86,6 +86,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
                 if lock_peer_rpc_changed(res_j, before_head, after_head) {
                   let (_, online) = ctx.current_front_and_online()
                   self.on_cloud_changed(ctx, now_w / 1000L, now_w, online)
+                  ctx.ask_missing_bound_person_locks(now_secs_sync)
                 }
               }
               let reply_b = station_mesh::encode_peer_answer_ok(res_j, false, v2_bytes)

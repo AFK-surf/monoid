@@ -220,7 +220,7 @@ fn lock_http_own_chains(
   let out : Array[(String, Array[form::Json])] = []
   for i in 0..<cloud.person_chains.length() {
     let (g, entries) = cloud.person_chains[i]
-    if entries.length() == 0 || !station_cloud::person_chain_visible_in(cloud, g, ws) {
+    if entries.length() == 0 {
       continue
     }
     let is_mine = match form::json_field(form::json_field(Some(entries[0]), "body"), "sub") {

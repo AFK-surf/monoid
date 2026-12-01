@@ -284,8 +284,7 @@ export class PreRegDeviceKeys {
     });
   }
 
-  /// Transactionally remove all pre-registration records and tombstones for `sub` once an independently trusted
-  /// personal chain is recorded.
+  /// Transactionally remove all pre-registration records and tombstones for `sub` once a personal chain is recorded.
   clearSub(sub: string): Promise<number> {
     return this.#commit((rows, revoked) => {
       let removed = 0;
@@ -298,29 +297,6 @@ export class PreRegDeviceKeys {
       let revRemoved = 0;
       for (const [k, r] of revoked) {
         if (r.sub === sub) {
-          revoked.delete(k);
-          revRemoved++;
-        }
-      }
-      return { dirty: removed > 0 || revRemoved > 0, result: removed };
-    });
-  }
-
-  /// Transactionally remove pre-registration records and tombstones for `sub` in workspace `ws` alone (used when a
-  /// personal chain is imported solely from a workspace lock binding via cloud presence, so other workspaces' TOFU
-  /// slots remain intact).
-  clearSubInWorkspace(ws: string, sub: string): Promise<number> {
-    return this.#commit((rows, revoked) => {
-      let removed = 0;
-      for (const [k, r] of rows) {
-        if (r.ws === ws && r.sub === sub) {
-          rows.delete(k);
-          removed++;
-        }
-      }
-      let revRemoved = 0;
-      for (const [k, r] of revoked) {
-        if (r.ws === ws && r.sub === sub) {
           revoked.delete(k);
           revRemoved++;
         }

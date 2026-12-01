@@ -321,13 +321,100 @@ test "person_sync: pinned workspace lock binding authorizes fetching missing per
     Some(ch) => assert_true(ch.length() == 2)
     None => assert_true(false)
   }
-  // Workspace-binding-only presence import is scoped strictly to `ws_bind` (invisible in other workspaces).
-  assert_true(person_chain_visible_in(store, carol_g, "ws_bind"))
-  assert_true(!person_chain_visible_in(store, carol_g, "ws_other"))
-  assert_true(person_chains_visible_in(store, "ws_other").length() == 0)
-  // Direct device/peer promotion clears scope and makes chain visible everywhere.
-  assert_true(persist_person_chain_update(store, carol_g, [carol_e0, carol_e1], [], "ws_other", false, [], true, 1700000130.0) is Ok(_))
-  assert_true(person_chain_visible_in(store, carol_g, "ws_other"))
+}
+
+test "person_sync: persist failure rolls back, flags person_persist_failed, and reconnect recovers without new wakeup" {
+  let mem = MemCloudFs::new()
+  let mut fail_writes = false
+  let base_fs = mem.as_fs()
+  let fs = CloudFs::{
+    ..base_fs,
+    write_private_text: fn(p : String, body : String) -> Result[Unit, String] {
+      if fail_writes && p.ends_with("person-chains.json") {
+        Err("ENOSPC")
+      } else {
+        (base_fs.write_private_text)(p, body)
+      }
+    },
+  }
+  let _ = write_state("/df", sample_cloud_state("ws_fail"), fs)
+  let store = CloudStore::open("/df", fs)
+  let e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "d1")
+  let g = hash_of_entry(e0)
+  let e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g, 1700000010.0, ps_pub_of(ps_dev2_seed), "d2")
+  store.set_person_chains([(g, [e0])])
+  assert_true(store.save_person_chains() is Ok(_))
+
+  let frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("alice")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(1.0)), ("hash", form::Json::Str(hash_of_entry(e1))), ("genesis", form::Json::Str(g))])),
+    ("entries", form::Json::Arr([e1])),
+  ]))
+  fail_writes = true
+  let r_fail = apply_text_frame(store, frame, 1700000020L)
+  assert_true(r_fail.person_persist_failed)
+  assert_true(r_fail.person_changed.length() == 0)
+  match store.person_chain_by_genesis(g) {
+    Some(ch) => assert_true(ch.length() == 1)
+    None => assert_true(false)
+  }
+  // On reconnect after disk recovers, person_lock_asks_all re-asks from durable cursor after=0 with no extra wakeup.
+  fail_writes = false
+  let asks = person_lock_asks_all(store, 1700000025.0)
+  assert_true(asks.length() == 1)
+  match base_codec::json_get(asks[0], "after") {
+    Some(base_codec::Json::Num(n, _)) => assert_true(n.to_int() == 0)
+    _ => assert_true(false)
+  }
+  let r_ok = apply_text_frame(store, frame, 1700000030L)
+  assert_true(!r_ok.person_persist_failed)
+  assert_true(r_ok.person_changed.length() == 1)
+  match store.person_chain_by_genesis(g) {
+    Some(ch) => assert_true(ch.length() == 2)
+    None => assert_true(false)
+  }
+}
+
+test "person_sync: leaving wsA while staying in unlocked wsB still refreshes kept root; vault ranking uses non_removal_at and deterministic genesis tie-break" {
+  let mem = MemCloudFs::new()
+  let fs = mem.as_fs()
+  let _ = write_state("/dl", sample_cloud_state("ws_b"), fs)
+  let store = CloudStore::open("/dl", fs)
+
+  // 1. Root heard only in departed ws_a MUST still be asked on reconnect when ws_b is active.
+  let e0 = ps_make_genesis("alice", ps_dev1_seed, 1700000000.0, "d1")
+  let g = hash_of_entry(e0)
+  assert_true(persist_person_chain_update(store, g, [e0], [], "ws_a", true, 1700000010.0) is Ok(_))
+  let asks = person_lock_asks_all(store, 1700000020.0)
+  assert_true(asks.length() == 1)
+  match base_codec::json_get(asks[0], "root") {
+    Some(base_codec::Json::Str(r)) => assert_true(r == g)
+    _ => assert_true(false)
+  }
+
+  // 2. Actively updated older root (non_removal_at=500) beats abandoned newer root (genesis_at=200).
+  let old_e0 = ps_make_genesis("bob", ps_dev1_seed, 1700000100.0, "o1")
+  let old_g = hash_of_entry(old_e0)
+  let old_e1 = ps_make_add_device("bob", ps_dev1_seed, 1.0, old_g, 1700000500.0, ps_pub_of(ps_dev2_seed), "o2")
+  let new_e0 = ps_make_genesis("bob", ps_dev3_seed, 1700000200.0, "n1")
+  let new_g = hash_of_entry(new_e0)
+  let members : Map[String, String] = Map::new()
+  members.set("bob", "bob@example.com")
+  let vl1 = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(old_g, [old_e0, old_e1]), (new_g, [new_e0])], member_emails: members })
+  assert_true(vl1.persons.get("bob") == Some(old_g))
+
+  // 3. Equal timestamps tie-break deterministically by genesis hash regardless of reinsertion order.
+  let eq_a0 = ps_make_genesis("carol", ps_dev1_seed, 1700001000.0, "ca")
+  let eq_ag = hash_of_entry(eq_a0)
+  let eq_b0 = ps_make_genesis("carol", ps_dev2_seed, 1700001000.0, "cb")
+  let eq_bg = hash_of_entry(eq_b0)
+  let expected_eq = if eq_ag > eq_bg { eq_ag } else { eq_bg }
+  members.set("carol", "carol@example.com")
+  let vl_ab = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(eq_ag, [eq_a0]), (eq_bg, [eq_b0])], member_emails: members })
+  let vl_ba = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(eq_bg, [eq_b0]), (eq_ag, [eq_a0])], member_emails: members })
+  assert_true(vl_ab.persons.get("carol") == Some(expected_eq))
+  assert_true(vl_ba.persons.get("carol") == Some(expected_eq))
 }
 
 test "person_sync: later-dated archived revocation on retired root keeps replacement root selected for personal_vault_lock across reload" {

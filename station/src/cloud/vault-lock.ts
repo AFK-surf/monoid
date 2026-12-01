@@ -20,7 +20,7 @@ export type VaultsHeld = { version(): number; vaults(ws: string): Vault[]; boxes
 
 /// What the lock is made of besides the vault: the person logs kept and the members known.
 export type PersonalSources = {
-  chains: { version(): number; every(): [string, unknown[]][]; heardIn?(ws: string): [string, unknown[]][]; visibleIn?(genesis: string, ws: string): boolean };
+  chains: { version(): number; every(): [string, unknown[]][]; heardIn?(ws: string): [string, unknown[]][] };
   members: { version(): number; members(ws: string): ReadonlyMap<string, string>; roles?(ws: string): ReadonlyMap<string, string> };
 };
 
@@ -105,7 +105,9 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
     const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
     if (by !== undefined) return by;
   }
-  return [...logs].sort((a, b) => (a.genesisAt - b.genesisAt) || (a.nonRemovalAt - b.nonRemovalAt)).at(-1)!;
+  return [...logs]
+    .sort((a, b) => (a.nonRemovalAt - b.nonRemovalAt) || (a.genesisAt - b.genesisAt) || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0))
+    .at(-1)!;
 }
 
 function selectLogs(
@@ -132,7 +134,6 @@ function selectLogs(
   for (const [genesis, chain] of from.chains.every()) {
     const sub = subOf(chain);
     if (sub === null) continue;
-    if (from.chains.visibleIn?.(genesis, ws) === false) continue;
     if (!allowedSubs.has(sub) && !(heard !== null && heard.has(genesis))) continue;
     const f = fold(genesis, chain, sub);
     if (f === null) continue;

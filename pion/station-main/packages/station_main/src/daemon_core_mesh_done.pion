@@ -1393,8 +1393,19 @@ fn DaemonLoop::on_presence_ws_next_done(self : DaemonLoop, owner_id : Int, kind 
         }
         match (res.control_frame, hooks.on_control_frame) { (Some((ctyp, cfj)), Some(on_cf)) => on_cf(ctx, ctyp, cfj, w_ms), _ => () }
         self.evict_revoked_outbound_conns(w_s.to_double())
-        (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
-        let _ = ws_client.recv_async(owner_id)
+        if res.person_persist_failed {
+          // Close the presence socket so `PresenceClient`'s existing exponential-backoff reconnect re-asks from the durable head.
+          let _ = ws_guard.clear_if_current(owner_id)
+          let _ = ws_client.close_async(owner_id)
+          let now_c = host_shim::now_ms()
+          let _ = presence.on_close(None, "person-chains-persist-failed", w_s, now_c)
+          self.write_presence_status_if_changed()
+          self.schedule_presence_lapse(now_c)
+          (hooks.on_cloud_changed)(ctx, w_s, w_ms, false)
+        } else {
+          (hooks.on_cloud_changed)(ctx, w_s, w_ms, true)
+          let _ = ws_client.recv_async(owner_id)
+        }
       }
       Ok(station_http::WsClientEvent::Closed(code_opt, why)) => {
         let _ = ws_guard.clear_if_current(owner_id)
