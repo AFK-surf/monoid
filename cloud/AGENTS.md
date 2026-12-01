@@ -35,13 +35,18 @@
   objects. Whether a station is up is not the cloud's to say: devices find out over the mesh.
 - A member's credential is a JWT the cloud signs (Ed25519, 30 days, bound to the device's key); stations check it
   offline with the key the presence socket's `state` frame gives, so a signed-in device works with the cloud down.
-  A workspace in safe mode (the lock, `src/lock.ts` over `shared/lock.ts` and `rules/`, kept as a station
-  keeps it by `shared/log-keep.ts`) is decided by
-  what its owners signed, not by the cloud: the cloud cannot add people or stations to it. It and the personal lock
-  are kept here only for the stations and devices from before the stations carried them (the root AGENTS.md, The
-  cloud is the account system): nothing new that is not the account system comes here. Once a chain moved (`moved`
-  its last entry) whether it is on is said in its root's log, never here: its `locked` stays true for those from before,
-  and nothing here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
+  Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
+  (`src/lock.ts`, `src/directory/locks.ts`, `/v1/workspaces/:id/lock`) are checked here by `rules/` (`shared/lock.ts`)
+  without trusting the cloud: devices and stations verify signatures locally and pin monotonically. Once a personal
+  lock receives a `cas: true` or `replace` write, it latches into strict linear CAS mode (`personal-lock-strict`):
+  conflicting writes return 409 with `{ head, entries }`, and replacing an existing genesis requires explicit
+  `replace: <currentGenesis>`. `Account` DO pushes `personal_lock` on `/v1/events` and sends a stateless
+  `person_lock` wakeup hint to member workspaces' stations (which read authoritative chains from `Account` DO via
+  `person_lock.get`). Workspace lock 409 conflicts return `{ head, entries }`, and a new root only restarts an
+  already-persisted `disable` chain (never in the same unverified batch). Plaintext moved-workspace statement bodies
+  never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
+  whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
+  here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).
 - One cloud answers as the other product too (`src/guests.ts`; the user, 2026-11-12: still.fail's accounts move into
   monoid's cloud, both apps staying, each its own name): still.fail's hosts stay in still.fail's account, its API
   Worker forwarding there (`FORWARD_TO`), monoid's answering a forwarded request as still.fail's (`GUESTS`, under

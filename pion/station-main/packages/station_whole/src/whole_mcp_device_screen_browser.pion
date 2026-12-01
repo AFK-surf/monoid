@@ -615,11 +615,9 @@ pub struct DeviceScreenBrowserRuntime {
   pub browser : BrowserOsManager
   pub screens : station_screens::ScreenHub
   pub ports : DeviceScreenBrowserPorts
-  /// In-memory held credentials by `ask_id` (15-min `SIGNIN_HELD_MS` TTL, zero SQLite persistence).
+  pub mut farview_tool : Option[station_browser::FarviewToolPort]
   held_creds : Map[String, HeldSigninCreds]
-  /// Non-blocking async CDP fill queue pumped from `tick_with_port(now_ms)`.
   pending_fills : Array[PendingSigninFill]
-  /// Rig-scoped devices loaded from SQLite (`(ws + "\x00" + device_id) -> true`) requiring owner approval.
   pub rig_device_ids : Map[String, Bool]
 }
 
@@ -634,6 +632,7 @@ pub fn DeviceScreenBrowserRuntime::new(
     browser: browser,
     screens: screens,
     ports: ports,
+    farview_tool: None,
     held_creds: Map::new(),
     pending_fills: [],
     rig_device_ids: Map::new(),
@@ -2032,7 +2031,7 @@ pub fn DeviceScreenBrowserRuntime::handle_browser_tool(
       Ok(())
     },
   }
-  match station_browser::dispatch_browser_tool(chrome_port, (self.ports.door_url)(), None, session, args) {
+  match station_browser::dispatch_browser_tool(chrome_port, (self.ports.door_url)(), self.farview_tool, session, args) {
     Ok(text) => station_tools::text_reply(text)
     Err(e) => station_tools::error_reply(e)
   }

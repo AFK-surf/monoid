@@ -1200,6 +1200,8 @@ test("ownLogsFor across two accounts on a fresh device creates both personal loc
     const all = origList();
     return [...all, { ...all.find((a) => a.sub === "s1")!, sub: "s2", email: "s2@x.com" }];
   };
+  const origToken = inner.accounts.accessToken.bind(inner.accounts);
+  inner.accounts.accessToken = (sub: string) => origToken(sub === "s2" ? "s1" : sub);
   const personal = inner.adb.personal();
   assert.equal(personal.keyId(), null, "fresh device starts with no personal signing key");
   const out = await run(ownLogsFor(inner, ["ws", "w2"]));

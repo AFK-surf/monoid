@@ -700,6 +700,8 @@ fn build_actor_dispatch_ports(
                     st.core.config.home_workspace,
                     bridge.data_dir,
                     bridge.sep,
+                    host_workspaces=pshare_current_host_workspaces(ctx),
+                    revoked_borrowed=Some(st.copilot.revoked_borrowed),
                   ) {
                     Ok(pol) => reply(Ok(base_codec::json_str(pol.profile.id)))
                     Err(_) => reply(Ok(base_codec::json_null()))

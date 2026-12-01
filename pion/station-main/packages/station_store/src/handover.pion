@@ -9,33 +9,6 @@ import "sql_db"
 
 pub let HANDOVER_PAGE : Int = 500
 
-pub fn chat_tables() -> Array[String] {
-  [
-    "threads",
-    "sessions",
-    "thread_sessions",
-    "entries",
-    "letters",
-    "turns",
-    "runtime_sessions",
-    "closed_cards",
-    "entry_proposals",
-    "proposal_outcomes",
-    "deferred_files",
-    "reads",
-    "hidden_chats",
-    "muted_chats",
-    "kept_chats",
-    "dismissed",
-    "pins",
-    "opened_chats",
-    "deliveries",
-    "usage",
-    "usage_files",
-    "session_usage",
-  ]
-}
-
 pub fn usage_columns() -> Array[String] {
   [
     "id",

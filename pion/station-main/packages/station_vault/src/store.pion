@@ -1242,36 +1242,6 @@ pub fn VaultStore::put_ask_if(
   }
 }
 
-pub fn VaultStore::prune_asks(
-  self : VaultStore,
-  ws : String,
-  vault : String,
-  keys : Array[(String, String)],
-  removed_devices : Array[String] = [],
-) -> Result[Unit, String] {
-  let db = self.db
-  for i in 0..<keys.length() {
-    let (dev, box_k) = keys[i]
-    match (db.run)(
-      "DELETE FROM vault_asks WHERE ws = ? AND vault = ? AND device = ? AND box = ?",
-      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(dev), base_codec::json_str(box_k)],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
-    }
-  }
-  for i in 0..<removed_devices.length() {
-    match (db.run)(
-      "DELETE FROM vault_asks WHERE ws = ? AND vault = ? AND device = ?",
-      [base_codec::json_str(ws), base_codec::json_str(vault), base_codec::json_str(removed_devices[i])],
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
-    }
-  }
-  Ok(())
-}
-
 /// Explicit per-vault key asks, newest first per vault.
 /// When `devices` is `Some`, probes PRIMARY KEY `(ws, vault, device)` in batches of 256 (0 revoked rows scanned).
 /// When `devices` is `None`, uses split-range keyset cursor on `vault_asks_vault_at`.

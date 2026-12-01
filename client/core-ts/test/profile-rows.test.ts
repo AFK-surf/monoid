@@ -15,7 +15,7 @@ import type { FakeHost } from "../src/testing.ts";
 import { KEPT } from "../src/db/kept.ts";
 import { work, workSince, type Work } from "../src/work.ts";
 import { held } from "./real-size-asked.ts";
-import { OPENS, UP, fixture, quotaChanged } from "./real-size.ts";
+import { OPENS, UP, fixture, overviewOf, quotaChanged } from "./real-size.ts";
 import { link, overview, setup, ui, workspace } from "./views-rig.ts";
 
 holdLanguage();
@@ -28,7 +28,7 @@ const LIST: Topic = { topic: "profiles", scope: "ws" };
 
 /// The rows of every station of the workspace as the list makes them in each language, and their digest (conform.ts
 /// textKey): another whenever rows are made otherwise, when KEPT.profileRow.making is to be raised with it.
-const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "59759.1vd21ed.njrp8e" };
+const MADE: Record<number, string> = { 3: "59701.12oepx.1df1wis", 4: "59759.1le97o7.1k8c4ka", 5: "59759.1vd21ed.njrp8e", 6: "61709.i2qwyd.ue6v2k" };
 
 /// The real-size workspace written to a database as a core holds it, the core then stopped; its host, and when.
 async function written(): Promise<{ host: FakeHost; base: number }> {
@@ -92,25 +92,31 @@ test("the accounts list keeps a locally withheld borrowed copy with its profile 
   try {
     const [source, borrower] = UP;
     const sourceId = source!.split("/")[1]!;
-    const shared = { id: "withheld-share", host: sourceId, allow: null };
-    const profile = { runtime: "claude", access: { kind: "subscription" }, enabled: true };
+    const shared = { id: "withheld-share", host: sourceId };
+    const [sourceOverview, borrowerOverview] = [overviewOf(base, 0), overviewOf(base, 1)];
+    const profile = { ...sourceOverview.profiles[0], email: "withheld@example.test", enabled: true };
     t.set(overview(source!), {
-      profileWithheld: true,
+      ...sourceOverview, profileWithheld: true,
       profiles: [{ ...profile, id: "withheld-host", serves: true, share: { ...shared, role: "host" } }],
     });
     const copy = {
       ...profile, id: "withheld-copy", serves: false, withheld: ["ws"],
       share: { ...shared, role: "user", reachable: true, workspaces: ["ws"] },
     };
-    t.set(overview(borrower!), { profiles: [copy] });
+    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy] });
     const u = ui();
     t.subscribe(2, LIST);
     await t.read(u, 2);
-    const place = () => u.value.items.find((item: J) => item.key === "share:withheld-share")
-      .places.find((p: J) => p.station === borrower);
+    const place = () => {
+      const value = t.views.value(LIST);
+      assert.ok(value && "ok" in value);
+      const account = (value.ok as J).items.find((item: J) => item.profile.id === "withheld-host");
+      assert.ok(account, "the shared account is listed");
+      return account.places.find((p: J) => p.station === borrower);
+    };
     assert.equal(place().profileId, "", "legacy stations omit copies that do not serve here");
 
-    t.set(overview(borrower!), { profiles: [copy], profileWithheld: true });
+    t.set(overview(borrower!), { ...borrowerOverview, profiles: [copy], profileWithheld: true });
     await t.read(u, 2);
     assert.equal((t.data.overviewProfiled(borrower!) as J).profileWithheld, true);
     assert.deepEqual(t.views.profileRowsNow(borrower!)?.rows.profiles[0].withheld, ["ws"]);
