@@ -256,7 +256,7 @@ fn make_sim_cloud(
   peers : Array[(String, String)],
   rig : Option[station_cloud::RigSelf] = None,
 ) -> station_cloud::CloudStore {
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cs = station_cloud::CloudStore::open("/cloud-" + self_name, mem.as_fs())
   let peers_json : Array[base_codec::Json] = []
   for i in 0..<peers.length() {

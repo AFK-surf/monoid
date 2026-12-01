@@ -35,31 +35,6 @@ pub fn signed_post_headers(
   ])
 }
 
-/// Headers for a signed telemetry POST (`traces` or `logs` in `station/src/cloud/plane.ts`).
-pub fn telemetry_post_headers(
-  prefixes : Array[String],
-  origin : String,
-  station : String,
-  body : String,
-  ts : Int64,
-  key : StationKey,
-) -> Result[Array[(String, String)], String] {
-  let digest = sha256_hex(body)
-  let out : Array[(String, String)] = [("content-type", "application/json")]
-  let signed = match signed_headers(prefixes, station, ts, fn(prefix : String) -> Result[String, String] {
-    key.sign(prefix + "-station-telemetry-v1:" + origin + ":" + station + ":" + ts.to_string() + ":" + digest)
-  }) {
-    Ok(h) => h
-    Err(e) => return Err(e)
-  }
-  let mut i = 0
-  while i < signed.length() {
-    out.push(signed[i])
-    i = i + 1
-  }
-  Ok(out)
-}
-
 /// Headers for opening the presence WebSocket (`station/src/cloud/presence.ts`).
 pub fn connect_ws_headers(
   spec : ProviderSpec,

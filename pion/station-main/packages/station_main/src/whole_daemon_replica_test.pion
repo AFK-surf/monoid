@@ -143,7 +143,7 @@ test "whole_daemon_replica: CloudStore full_memberships workspace and peer isola
   let peer_ok = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let peer_other_ws = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let peer_revoked = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-  let mem = station_cloud::MemCloudFs::new()
+  let mem = MemCloudFs::new()
   let cloud = ps_make_cloud("ws_alpha_01", self_id, [peer_ok], mem)
   wdr_assert(replica_peer_in_workspace(cloud, peer_ok, "ws_alpha_01", 1700000000.0), "member peer admitted in own workspace")
   wdr_assert(!replica_peer_in_workspace(cloud, peer_other_ws, "ws_alpha_01", 1700000000.0), "cross-workspace peer rejected")

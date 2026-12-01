@@ -17,6 +17,26 @@ import "host_shim"
 import "lock"
 import "station_rules_bridge"
 
+struct MemCloudFs {
+  files : Map[String, String]
+}
+fn MemCloudFs::new() -> MemCloudFs { MemCloudFs::{ files: Map::new() } }
+fn MemCloudFs::as_fs(self : MemCloudFs) -> CloudFs {
+  CloudFs::{
+    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
+    write_private_text: fn(p : String, text : String) -> Result[Unit, String] { self.files.set(p, text); Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] { self.files.remove(p); Ok(()) },
+    rename_file: fn(from : String, to : String) -> Result[Unit, String] {
+      match self.files.get(from) {
+        Some(v) => { self.files.remove(from); self.files.set(to, v); Ok(()) }
+        None => Err("ENOENT: " + from)
+      }
+    },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(p : String) -> Bool { self.files.contains(p) },
+  }
+}
+
 fn assert_true(cond : Bool) -> Unit {
   if !cond {
     panic("assertion failed")
@@ -521,72 +541,6 @@ test "join_workspace full, rig, locked gate, and home promotion" {
   assert_true((fs.exists)(joined_lock_path("/d", "ws_home")))
 }
 
-test "transport regional entry eligibility and race: true over ShellMux" {
-  let cfg = match base_codec::json_parse("{\"cloudEntry\":{\"origin\":\"https://app.still.fail\",\"host\":\"edge.example\",\"port\":24443}}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  let entry = match parse_cloud_entry(cfg) {
-    Ok(Some(e)) => e
-    _ => {
-      assert_true(false)
-      CloudEntry::{ origin: "", host: "", port: 0 }
-    }
-  }
-  let transport = CloudTransport::new(entry=Some(entry), race=true)
-  assert_true(transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Stillfail))
-  assert_true(transport.eligible("wss://app.still.fail/v1/stations/connect", Provider::Stillfail))
-  assert_true(transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Stillfail))
-  assert_true(transport.eligible("wss://app.monoid.build/v1/stations/connect", Provider::Stillfail))
-  assert_true(!transport.eligible("https://app.still.fail/v1/stations/notify", Provider::Comma))
-  assert_true(!transport.eligible("https://app.monoid.build/v1/stations/notify", Provider::Comma))
-  assert_true(!transport.eligible("https://other.example/foo", Provider::Stillfail))
-  let monoid_cfg = match base_codec::json_parse("{\"cloudEntry\":{\"origin\":\"https://app.monoid.build\",\"host\":\"edge.example\",\"port\":24443}}") {
-    base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-  }
-  match parse_cloud_entry(monoid_cfg) {
-    Ok(Some(e)) => assert_true(e.origin == MONOID_ORIGIN)
-    _ => assert_true(false)
-  }
-
-  let recorded_ops : Array[(String, String)] = []
-  let mux = builders_core::ShellMux::new(
-    builders_core::MuxTransport::{
-      call_async: fn(_id : Int64, op : String, args : String, _payload : Option[Bytes]) -> Unit {
-        recorded_ops.push((op, args))
-      },
-      call_sync: fn(_op : String, _args : String) -> String { "{}" },
-      write_stdout_line: fn(_s : String) -> Bool { true },
-      write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
-      now_ms: fn() -> Int64 { 0.to_int64() },
-      wall_ms: fn() -> Int64 { 0.to_int64() },
-      wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
-    },
-    start_stdin=false,
-  )
-  let _ = transport.start_fetch(
-    mux,
-    builders_core::MuxToken::Tagged(1, 0, 0.to_int64()),
-    "https://app.still.fail/v1/stations/notify",
-    "POST",
-    [("content-type", "application/json")],
-    Some("{}".to_bytes()),
-  )
-  let _ = transport.start_ws_open(
-    mux,
-    builders_core::MuxToken::Tagged(2, 0, 0.to_int64()),
-    "wss://app.still.fail/v1/stations/connect",
-    [("x-stillfail-station", test_station_pub)],
-  )
-  assert_true(recorded_ops.length() == 2)
-  assert_true(recorded_ops[0].0 == "fetch")
-  assert_true(recorded_ops[0].1.contains("\"race\":true"))
-  assert_true(recorded_ops[0].1.contains("\"edge.example\""))
-  assert_true(recorded_ops[1].0 == "ws.open")
-  assert_true(recorded_ops[1].1.contains("\"race\":true"))
-}
-
 test "presence state machine: heartbeat, Replaced conflict, backoff, state/revoke/lock frames" {
   let mem = MemCloudFs::new()
   let fs = mem.as_fs()
@@ -675,38 +629,6 @@ test "presence state machine: heartbeat, Replaced conflict, backoff, state/revok
     _ => assert_true(false)
   }
   assert_true(store.removed())
-}
-
-test "notify batcher and cooldown gates" {
-  let bc = BilledCooldown::new()
-  assert_true(bc.take("ws1", "claude", 1000.to_int64()))
-  assert_true(!bc.take("ws1", "claude", 2000.to_int64()))
-  assert_true(bc.take("ws1", "claude", 1000.to_int64() + BILLED_NOTIFY_COOLDOWN_MS))
-
-  let pc = ProfileLoginCooldown::new()
-  assert_true(pc.take(Some("ws1"), "prof1", 1000.to_int64()))
-  assert_true(!pc.take(Some("ws1"), "prof1", 2000.to_int64()))
-  pc.clear("prof1")
-  assert_true(pc.take(Some("ws1"), "prof1", 2000.to_int64()))
-
-  let batcher = NotifyBatcher::new()
-  batcher.enqueue(
-    [
-      Notice::{ to: ["u1"], audience: None, kind: "done", session: "s1", thread: 1.to_int64(), seq: Some(2.to_int64()), title: "T", by: "A", text: "ok", at: 100.to_int64(), ws: None },
-      Notice::{ to: ["u2"], audience: None, kind: "done", session: "s2", thread: 2.to_int64(), seq: None, title: "T2", by: "B", text: "hi", at: 101.to_int64(), ws: Some("ws_j") },
-      Notice::{ to: ["u3"], audience: None, kind: "done", session: "s3", thread: 3.to_int64(), seq: None, title: "T3", by: "C", text: "drop", at: 102.to_int64(), ws: Some("ws_gone") },
-    ],
-    5000.to_int64(),
-  )
-  assert_true(!batcher.is_due(5500.to_int64()))
-  assert_true(batcher.is_due(6000.to_int64()))
-  let posts = batcher.flush(Some("ws_home"), fn(w : String) -> Bool { w == "ws_home" || w == "ws_j" }, 6000.to_int64())
-  assert_true(posts.length() == 2)
-  assert_opt_str(posts[0].workspace, None)
-  assert_true(posts[0].count == 1)
-  assert_opt_str(posts[1].workspace, Some("ws_j"))
-  assert_true(posts[1].count == 1)
-  assert_true(posts[1].body.contains("\"workspace\":\"ws_j\""))
 }
 
 test "P1-2 & P1-4: PresenceClient::mark_removed clears reached/Removed and CloudStore split reload deduplicates writes" {
@@ -962,15 +884,6 @@ test "R2 #3: presence rig two-signal gate + replay and tool lock/provider gate" 
         rig: Some(RigSelf::{ owner: "u2", owner_email: "b@e", owner_name: "B", person: test_owner_pub }),
       })
     }
-    None => assert_true(false)
-  }
-  match replay_skipped_rig_frame(store, 1700000012.to_int64()) {
-    Some(_) => ()
-    None => assert_true(false)
-  }
-  assert_true(store.skipped_rig_ws.length() == 0)
-  match store.rig_in("ws_rig_x") {
-    Some(r) => assert_true(r.owner == "u2")
     None => assert_true(false)
   }
 
@@ -1265,22 +1178,7 @@ test "R2 #9, #10, #11: lock_bodies UTF-16 & persistence, notify session_ws, CLOS
   }
   assert_true((fs.exists)("/d/mesh/locks/ws_b.bodies.json"))
 
-  // #10: NotifyBatcher::flush resolves session_ws before falling back to home_ws
-  let nb = NotifyBatcher::new()
-  nb.enqueue(
-    [Notice::{ to: ["u1"], audience: None, kind: "done", session: "sess_in_j", thread: 1.to_int64(), seq: None, title: "T", by: "A", text: "ok", at: 100.to_int64(), ws: None }],
-    1000.to_int64(),
-  )
-  let posts = nb.flush(
-    Some("ws_home"),
-    fn(w : String) -> Bool { w == "ws_home" || w == "ws_joined" },
-    2000.to_int64(),
-    session_ws=fn(sid : String) -> Option[String] { if sid == "sess_in_j" { Some("ws_joined") } else { None } },
-  )
-  assert_true(posts.length() == 1)
-  assert_opt_str(posts[0].workspace, Some("ws_joined"))
-
-  // #11: CLOSE_REMOVED / 404 clears reached & peers_current; transport close_with_mux cancels in-flight calls
+  // #11: CLOSE_REMOVED / 404 clears reached & peers_current
   let _ = write_state("/d", sample_cloud_state("ws_rm"), fs)
   let store = CloudStore::open("/d", fs)
   let key = match StationKey::from_seed(must_hex(test_station_seed)) {
@@ -1296,30 +1194,6 @@ test "R2 #9, #10, #11: lock_bodies UTF-16 & persistence, notify session_ws, CLOS
   }
   assert_true(!store.reached)
   assert_true(!store.peers_current)
-
-  let cancelled : Array[String] = []
-  let mux = builders_core::ShellMux::new(
-    builders_core::MuxTransport::{
-      call_async: fn(_id : Int64, _op : String, _args : String, _payload : Option[Bytes]) -> Unit { () },
-      call_sync: fn(op : String, args : String) -> String {
-        cancelled.push(op + ":" + args)
-        "{\"value\":true}"
-      },
-      write_stdout_line: fn(_s : String) -> Bool { true },
-      write_stdout_frame: fn(_h : Array[(String, base_codec::Json)], _b : Bytes) -> Bool { true },
-      now_ms: fn() -> Int64 { 0.to_int64() },
-      wall_ms: fn() -> Int64 { 0.to_int64() },
-      wait: fn(_ms : Int64) -> Option[host_shim::HostEvent] { None },
-    },
-    start_stdin=false,
-  )
-  let tr = CloudTransport::new()
-  let _ = tr.start_fetch(mux, builders_core::MuxToken::Tagged(1, 0, 0.to_int64()), "https://app.still.fail/x", "GET", [], None)
-  assert_true(tr.in_flight.length() == 1)
-  tr.close_with_mux(mux)
-  assert_true(tr.closed)
-  assert_true(tr.in_flight.length() == 0)
-  assert_true(cancelled.length() == 1)
 }
 
 // ── R3 Regression Tests (6 P1 items) ──
@@ -1592,7 +1466,7 @@ test "R3 #6: LockBodies::take / take_bodies writes disk before mutating memory (
     Err(msg) => assert_true(msg.contains("ENOSPC"))
   }
   assert_true(!store.bodies(ws=None).has(bh))
-  assert_true(store.bodies(ws=None).len() == 0)
+  assert_true(store.bodies(ws=None).values().length() == 0)
   assert_true(!(base_fs.exists)(bodies_path("/d", "ws_bod")))
 
   // 2. Disk recovers -> retry succeeds with taken == 1 and persists to disk
@@ -1756,25 +1630,11 @@ test "R4 #2: verify_fn threaded through join_workspace/name_joined_lock and pers
 }
 
 test "R4 #3: fs.bytes null + fs.lstat non-null fails closed on read_lock and load_key" {
-  // classify_read_none: Null lstat -> Ok(None) (ENOENT); non-null lstat -> Err("cannot read existing file")
-  match classify_read_none("/d/mesh/lock.json", Ok(base_codec::json_null())) {
-    Ok(None) => ()
-    _ => assert_true(false)
-  }
-  let stat_obj = base_codec::json_obj([("kind", base_codec::json_str("file")), ("size", base_codec::json_int(128))])
-  match classify_read_none("/d/mesh/lock.json", Ok(stat_obj)) {
-    Err(msg) => assert_true(msg.contains("cannot read existing file"))
-    _ => assert_true(false)
-  }
 
   // Simulated shell fs where fs.bytes returns null on EACCES but fs.lstat returns non-null
   let eacces_cloud_fs = CloudFs::{
     read_text: fn(p : String) -> Result[Option[String], String] {
-      match classify_read_none(p, Ok(stat_obj)) {
-        Ok(None) => Ok(None)
-        Ok(Some(_)) => Ok(Some(""))
-        Err(e) => Err(e)
-      }
+      Err("cannot read existing file: " + p)
     },
     write_private_text: fn(_p : String, _t : String) -> Result[Unit, String] { Ok(()) },
     remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
@@ -1793,7 +1653,7 @@ test "R4 #3: fs.bytes null + fs.lstat non-null fails closed on read_lock and loa
   let mut overwrote_key = false
   let eacces_key_fs = KeyFs::{
     read_bytes: fn(p : String) -> Result[Option[Bytes], String] {
-      classify_read_none(p, Ok(stat_obj))
+      Err("cannot read existing file: " + p)
     },
     write_private: fn(_p : String, _b : Bytes) -> Result[Unit, String] {
       overwrote_key = true

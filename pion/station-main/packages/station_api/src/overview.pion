@@ -280,38 +280,6 @@ pub struct ProfileOverviewInput {
   pub login_command : String
 }
 
-pub fn ProfileOverviewInput::minimal(
-  id : String,
-  runtime : String,
-  label : String,
-  status : String,
-  models : Array[String],
-) -> ProfileOverviewInput {
-  ProfileOverviewInput::{
-    id: id,
-    runtime: runtime,
-    label: label,
-    status: status,
-    models: models,
-    api_key: None,
-    refresh_token: None,
-    quota: None,
-    login: None,
-    runtimes: if runtime.length() > 0 { [runtime] } else { [] },
-    access_kind: "subscription",
-    access_provider: None,
-    access_endpoint: None,
-    access_protocol: None,
-    access_login: false,
-    enabled: true,
-    machine: false,
-    model: None,
-    home: "homes/" + id,
-    serves: true,
-    login_command: "",
-  }
-}
-
 /// Redact a `LoginJob` JSON object for non-manager / read-only viewers:
 /// managers see full interactive sign-in fields (`url`, `userCode`, `error`); non-managers NEVER see
 /// authorize URLs, one-time device codes, OAuth tokens, or raw CLI stdout/stderr error tails.
@@ -431,11 +399,6 @@ pub fn sanitize_profiles_for_viewer(profiles : Array[ProfileOverviewInput], mana
     i = i + 1
   }
   base_codec::json_arr(out)
-}
-
-/// Sanitize account profiles (defaults to non-manager redaction for safety).
-pub fn sanitize_profiles(profiles : Array[ProfileOverviewInput]) -> base_codec::Json {
-  sanitize_profiles_for_viewer(profiles, false)
 }
 
 pub struct ConnectOverviewInput {

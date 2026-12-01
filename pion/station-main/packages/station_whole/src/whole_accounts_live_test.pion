@@ -928,7 +928,7 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
     ..station_api::OverviewInput::minimal(),
     profiles: [
       station_api::ProfileOverviewInput::{
-        ..station_api::ProfileOverviewInput::minimal("p-own", "claude", "Own Claude", "ok", ["claude-opus-5-5"]),
+        ..test_profile_minimal("p-own", "claude", "Own Claude", "ok", ["claude-opus-5-5"]),
         login: Some(base_codec::json_obj([
           ("profile", base_codec::json_str("p-own")),
           ("state", base_codec::json_str("needs_code")),
@@ -952,7 +952,7 @@ test "wave17e4c: borrowed profile 409, role gates 403, overview cache role parti
     ..station_api::OverviewInput::minimal(),
     profiles: [
       station_api::ProfileOverviewInput::{
-        ..station_api::ProfileOverviewInput::minimal("p-dis", "claude", "Disabled Claude", "ok", []),
+        ..test_profile_minimal("p-dis", "claude", "Disabled Claude", "ok", []),
         runtimes: [],
       },
     ],
