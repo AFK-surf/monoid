@@ -551,14 +551,6 @@ pub fn make_leaf(
   )
 }
 
-/// Verify that `cert` was signed by `issuer` using ECDSA P-256 + SHA-256.
-pub fn verify_cert_signature(cert : CertKeyPair, issuer : CertKeyPair) -> Bool {
-  match crypto::p256_verify_der(issuer.pub_uncompressed, cert.tbs_der, cert.sig_der) {
-    Ok(_) => true
-    Err(_) => false
-  }
-}
-
 /// Cached TLS leaf certificate entry ready for `tls.upgrade_server`.
 pub struct CachedLeaf {
   pub host : String

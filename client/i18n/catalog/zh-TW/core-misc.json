@@ -367,8 +367,10 @@
   "core-misc.vault.memberNotOnStation": "所選成員尚未連線過此 station，請先更新 station 或等該成員連線後再新增",
   "core-misc.vault.askStationOld": "目前 station 版本較舊，暫不支援傳送授權申請：請先更新 station，或請管理員在金鑰庫「裝置」中手動授權",
   "core-misc.vault.askNoStation": "目前沒有線上的 station 接收授權申請，請稍後重試，或請管理員在金鑰庫「裝置」中手動授權",
+  "core-misc.vault.askRefused": "station 拒絕了此裝置的授權申請（此裝置不在 station 目前認可的受信任裝置中）：請在「設定 › 金鑰」或「設定 › 安全」核對受信任裝置後重試",
   "core-misc.vault.joinStationOld": "目前 station 版本較舊，暫不支援申請加入團隊金鑰庫：請先更新 station，或請管理員直接將你加入",
   "core-misc.vault.joinNoStation": "目前沒有線上的 station 接收加入申請，請稍後重試",
+  "core-misc.vault.joinRefused": "station 拒絕了此裝置的加入申請（此裝置不在 station 目前認可的受信任裝置中）：請在「設定 › 金鑰」或「設定 › 安全」核對受信任裝置後重試",
   "core-misc.vault.joinCancelled": "該成員已取消或更新了加入申請，請重新整理後再試",
   "core-misc.vault.joinBoxMissing": "尚未同步到該裝置的加密公鑰，請稍後重試或先讓對方保持在線上",
   "core-misc.vault.reason.join": "準備本機金鑰以申請加入團隊金鑰庫",
@@ -376,6 +378,7 @@
   "core-misc.vault.browseEmpty": "其他工作區暫無可共享的個人金鑰",
   "core-misc.reader.gone": "這本書已經不在了，請重新開啟",
   "core-misc.personal.begunMeanwhile": "你的受信任裝置剛剛有了變化：請查看現在的狀態，仍然需要的話再操作一次",
+  "core-misc.personal.unheld": "你的 station 和 still.fail 都沒有給出能核實的受信任裝置紀錄，這台裝置不會照著它們來。請點「傳送核准請求」，讓你的其他受信任裝置核准它；如果它們都不在了，選「我的其他裝置都不在了」",
   "core-misc.personal.noKey": "這台裝置存不了裝置金鑰，請用桌面或 Android app",
   "core-misc.personal.outside": "此裝置尚未獲核准：先在這台裝置上傳送核准請求，輸入你的受信任裝置上顯示的安全碼",
   "core-misc.personal.outsideSafe": "此裝置尚未完成核准：先在這台裝置的「設定 › 安全」傳送核准請求，輸入你的受信任裝置上顯示的安全碼",
@@ -435,5 +438,9 @@
   "core-misc.connect.group.badRelay": "每個中繼位址都要以 https:// 或 http:// 開頭",
   "core-misc.connect.group.badCode": "加入碼是 16 碼，形如 XXXX-XXXX-XXXX-XXXX",
   "core-misc.lock.reason.switchToMonoid": "將工作區切換為 monoid",
-  "core-misc.lock.pending.act.switchToMonoid": "將工作區切換為 monoid"
+  "core-misc.lock.pending.act.switchToMonoid": "將工作區切換為 monoid",
+  "core-misc.gitIdentity.signedOut": "此帳號尚未登入，請先登入後再設定 Git 提交署名",
+  "core-misc.gitIdentity.valueRequired": "請至少填寫 Git 姓名或 Git 電子郵件",
+  "core-misc.gitIdentity.nameInvalid": "Git 姓名需為單行，且不超過 256 個字元",
+  "core-misc.gitIdentity.emailInvalid": "請填寫 name@example.com 這樣的電子郵件"
 }

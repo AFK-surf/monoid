@@ -23,7 +23,7 @@ test "wave17e4d: disjoint event_id range and MuxToken::Tagged range" {
 }
 
 test "wave17e4d: bundled installer pre-check, handed archive path, and full inherited env" {
-  let mfs = station_ops::MemFs::new()
+  let mfs = MemFs::new()
   // Non-executable `install.en.sh` (0644) is accepted because `/bin/sh` runs it; `zh` does NOT silently fall back to `en`!
   let _ = mfs.put_text("/app/bin/install.en.sh", "#!/bin/sh\nexit 0\n", 420)
   match upd_restore_bundled_installer_path(mfs.ops(), Some("/app"), "en", "/") {

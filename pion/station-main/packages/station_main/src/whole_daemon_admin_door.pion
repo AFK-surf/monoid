@@ -1258,7 +1258,6 @@ fn WholeDaemonRuntime::on_admin_conn_open(self : WholeDaemonRuntime, _ctx : Daem
         conn_id: conn_id,
         remote_id: remote_id,
         alpn: station_mesh::ALPN,
-        via: if is_front { "front" } else { "direct" },
         accepted_ms: host_shim::wall_ms(),
       })
       st.admin_conns.set(

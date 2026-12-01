@@ -1755,8 +1755,8 @@ fn test_ensure_conversation_chat_sqlite(db_path : String) -> Result[Unit, String
     "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (10, 's-slack', 'slack', 1000)",
     [],
   )
-  let alice = station_api::Viewer::member("alice@example.com", "ws-a")
-  let bob = station_api::Viewer::member("bob@example.com", "ws-b")
+  let alice = test_viewer_member("alice@example.com", "ws-a")
+  let bob = test_viewer_member("bob@example.com", "ws-b")
   // Cross-workspace viewer must be refused 404.
   match station_whole::ensure_conversation_chat_thread(s, "s-slack", bob, None, 2000L) {
     Err(e) if e.status == 404 => ()

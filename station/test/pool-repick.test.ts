@@ -61,7 +61,7 @@ test("repicking a spent model does not send it to an unreachable account and bac
   }
 });
 
-test("repick and runOn move off a quota-unavailable subscription to healthy subscriptions and never move crowded onto unavailable", async () => {
+test("repick prefers healthy subscriptions over quota-unavailable while runOn keeps an existing session on a working quota-unavailable account", async () => {
   const time = testClock();
   const r = new Rig({ clock: time.clock });
   try {
@@ -112,9 +112,17 @@ test("repick and runOn move off a quota-unavailable subscription to healthy subs
     r.store.setSessionProfile(key, "cc", false, null);
     // Holding stays on cc.
     assert.equal(r.hub.accounts.runOn(key, true).id, "cc");
-    // Not holding and not pinned: leaves unavailable cc immediately without cheapToLeave.
+    // Not holding and not pinned: stays on cc while login checks ok and only quota is unreadable.
+    assert.equal(r.hub.accounts.runOn(key, false).id, "cc");
+    // Once cc's check actually fails or its quota is blocked, runOn moves off cc immediately.
+    healths = { ...healths, cc: { check: { state: "failed" }, quota: unavailableQuota } };
     const switched = r.hub.accounts.runOn(key, false);
     assert.ok(["cc2", "cc3"].includes(switched.id), `expected cc2 or cc3, got ${switched.id}`);
+    // Blocked quota also moves off cc immediately.
+    r.store.setSessionProfile(key, "cc", false, null);
+    healths = { ...healths, cc: { check: { state: "ok" }, quota: { state: "blocked", checkedAt: now, windows: [], detail: "blocked" } } };
+    const blockedSwitched = r.hub.accounts.runOn(key, false);
+    assert.ok(["cc2", "cc3"].includes(blockedSwitched.id), `expected cc2 or cc3, got ${blockedSwitched.id}`);
 
     // Healthy crowded account (cc2 at 85% 5h) must never move onto unavailable cc even when cheapToLeave would allow it.
     r.store.setSessionProfile(key, "cc2", false, null);

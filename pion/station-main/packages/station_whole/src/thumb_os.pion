@@ -197,10 +197,7 @@ pub fn parse_image_thumb_response(
 /// aspect ratio rather than the thumbnail's resized dimensions), and falls back to `(width, height)`
 /// for `mode: "hash"` responses which only return `width` and `height`.
 pub fn extract_thumbhash_info(resp : ThumbResponse) -> Option[station_screens::ThumbHashInfo] {
-  let h = match resp.thumbhash {
-    Some(v) => v
-    None => return None
-  }
+  let h = resp.thumbhash?
   match (resp.original_width, resp.original_height) {
     (Some(ow), Some(oh)) => {
       if ow > 0 && oh > 0 {
@@ -235,10 +232,7 @@ pub fn invoke_image_thumb(
   shell : builders_core::ShellClient,
   req : ThumbRequest,
 ) -> Result[ThumbResponse, String] {
-  let args = match build_image_thumb_args(req) {
-    Ok(a) => a
-    Err(e) => return Err(e)
-  }
+  let args = build_image_thumb_args(req)?
   // sync: standalone helper for dedicated ShellClient callers; event loops use dispatch_image_thumb_mux
   let res = match shell.shell_call_wait("image.thumb", args, req.bytes) {
     Ok(r) => r

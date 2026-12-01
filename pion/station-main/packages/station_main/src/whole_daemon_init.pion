@@ -493,52 +493,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   let enabled_in_cfg = enabled_external_connects_in_config(ctx.cfg_raw).length()
   let replica_bs_cell : Array[Bool] = [false]
   core.api.edge_status_fn = Some(fn() -> base_codec::Json {
-    base_codec::json_obj([
-      (
-        "replica",
-        base_codec::json_obj([
-          ("ready", base_codec::json_bool(true)),
-          ("beforeStoreCalled", base_codec::json_bool(replica_bs_cell[0])),
-          ("inFlightMoves", base_codec::json_int(replica.in_flight_moves.length())),
-        ]),
-      ),
-      (
-        "devices",
-        base_codec::json_obj([
-          ("registered", base_codec::json_int(count_registered_devices_sql(core.store))),
-          // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
-          ("terminals", base_codec::json_int(0)),
-          ("logins", base_codec::json_int(logins.live_count())),
-          ("pendingKills", base_codec::json_int(devices.pending_kill_count() + logins.pending_kill_count())),
-        ]),
-      ),
-      (
-        "browser",
-        base_codec::json_obj([
-          ("running", base_codec::json_int(browser.running_count())),
-          ("pendingKills", base_codec::json_int(browser.pending_kill_count())),
-        ]),
-      ),
-      (
-        "connects",
-        base_codec::json_obj([
-          ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
-          ("total", base_codec::json_int(connects.connector_count())),
-          ("running", base_codec::json_int(connects.running_count())),
-          ("remote", base_codec::json_int(remote_connects.length())),
-          ("stopped", base_codec::json_bool(connects.is_stopped())),
-        ]),
-      ),
-      (
-        "mux",
-        base_codec::json_obj([
-          ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
-          ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
-          ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
-          ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
-        ]),
-      ),
-    ])
+    build_edge_status_json(ctx, core, replica, replica_bs_cell[0], devices, logins, browser, connects, remote_connects, enabled_in_cfg)
   })
 
   // Wave 17E-4A: Non-blocking Managed MCP runtime (stdio via station_sys + HTTP/SSE via ctx.mux_role).
@@ -577,7 +532,11 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
       on_mcp_conn_closed(ctx, core.agents.jobs.fs, mcp_pending, cid)
       local_preview_on_conn_closed(ctx, local_previews, cid)
       match self.state_opt {
-        Some(st) => st.sessions_host.on_mcp_conn_closed(cid)
+        Some(st) => {
+          disconnect_local_profile_checks(ctx, st, cid)
+          disconnect_local_events(st, cid)
+          st.sessions_host.on_mcp_conn_closed(cid)
+        }
         None => ()
       }
     }),
@@ -642,8 +601,10 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     )
   }
   let dsb = wire_whole_core_runtime_hooks(ctx, core, devices, logins, accounts_logins, browser, seen_members, managed_mcp=Some(managed_mcp))
+  let rig_req_cards : Map[String, (Int64, String)] = Map::new()
+  let rig_reqs = build_daemon_rig_requests(ctx, core, rig_req_cards)
   let move_sched = build_daemon_move_scheduler(core)
-  wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox)
+  wire_daemon_mcp_remote_system(ctx, core, logins, ctx.ways_store, move_sched, mcp_defer_capture, remote_outbox, rig_reqs=Some(rig_reqs))
   let marks_raw_opt : Option[String] = match ctx.ops_fs.read_text(nodepath::join(ctx.sep, [ctx.data, "mesh", "station-marks.json"])) {
     Ok(text) => Some(text)
     Err(_) => None
@@ -673,6 +634,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     claude_probes: station_whole::ClaudeProbeRunner::production(),
     claude_probe_waiters: Map::new(),
     claude_refresh_inflight: Map::new(),
+    kiro_refreshes: station_whole::KiroRefreshRunner::production(),
+    kiro_refresh_waiters: Map::new(),
     browser: browser,
     dsb: dsb,
     connects: connects,
@@ -700,6 +663,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     status_watch: StatusWatchState::new(),
     device_builds: DeviceBuildsCache::new(),
     local_previews: local_previews,
+    local_profile_checks: Map::new(),
+    local_events: Map::new(),
     mcp_pending: mcp_pending,
     remote_outbox: remote_outbox,
     serve: station_mesh::ServeEndpoint::new(),
@@ -735,6 +700,8 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     station_marks: station_marks,
     marks_write_seq: 0,
     rig_meet_tracker: RigMeetTracker::new(),
+    rig_reqs: rig_reqs,
+    rig_req_cards: rig_req_cards,
     sessions_host: WholeSessionsHostBridge::new(
       ctx.data,
       ctx.sep,
@@ -771,6 +738,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   })
   st_made.core.api.hooks.on_sessions_dismiss_interrupted = Some(fn(_viewer : station_api::Viewer, keys : Option[Array[String]]) -> Result[Int, station_api::ApiError] {
     st_made.sessions_host.dismiss_interrupted_sessions(ctx, st_made, keys)
+  })
+  st_made.core.api.hooks.on_git_identity_changed = Some(fn(email : String, workspace : String) -> Unit {
+    let _ = st_made.sessions_host.refresh_member_git_identity(ctx, st_made, email, workspace)
   })
   // P0-B: True async deferred cross-station `chat_post` (with or without attachments) over
   // `PEER_BYTES_ALPN` (`connect.call upload` -> `connect.call post`), preserving exact file
@@ -832,6 +802,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     from_id : String,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     start_copies_restore_job(ctx, st_made, ws, origin, gen, from_kind, from_id)
+  })
+  core.api.hooks.rigs_for = Some(fn(ws : String) -> base_codec::Json {
+    overview_rigs(ctx, ws, (host_shim::wall_ms() / 1000L).to_double())
   })
   core.api.hooks.copies_restoring_json = Some(fn(ws : String) -> Option[base_codec::Json] {
     upd_restore_copies_overview_json(ctx, st_made, ws)
@@ -1040,8 +1013,7 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           for fi in 0..<flush_errs.length() {
             ctx.log("[rigs] " + flush_errs[fi])
           }
-          rig_meet_look(st.rig_meet_tracker, ctx, (host_shim::wall_ms() / 1000L).to_double())
-          rig_outbox_flush_all(st.rig_meet_tracker, st.core, ctx)
+          on_rig_store_ready(st, ctx)
           // Put back any Kiro sign-in left set aside by a station that ended mid-sign-in once the predecessor is gone.
           st.accounts_logins.restore_kiro_profiles(live_config_raw(st.core, ctx.cfg_raw), ctx.data, ctx.sep)
           match st.sessions_host.begin_async_startup(ctx, st, live_runners.length()) {
@@ -1101,53 +1073,19 @@ fn WholeDaemonRuntime::on_predecessor_gone(self : WholeDaemonRuntime, ctx : Daem
           // Refresh edge status closure flag after `ReplicaOsRuntime::before_store` succeeds.
           let bs_ok = st.replica_before_store_ok
           st.core.api.edge_status_fn = Some(fn() -> base_codec::Json {
-            base_codec::json_obj([
-              (
-                "replica",
-                base_codec::json_obj([
-                  ("ready", base_codec::json_bool(true)),
-                  ("beforeStoreCalled", base_codec::json_bool(bs_ok)),
-                  ("inFlightMoves", base_codec::json_int(st.replica.in_flight_moves.length())),
-                ]),
-              ),
-              (
-                "devices",
-                base_codec::json_obj([
-                  ("registered", base_codec::json_int(count_registered_devices_sql(st.core.store))),
-                  // Kept at 0 for `/status` JSON schema compatibility after removing `TerminalsOsRuntime`.
-                  ("terminals", base_codec::json_int(0)),
-                  ("logins", base_codec::json_int(st.logins.live_count())),
-                  ("pendingKills", base_codec::json_int(st.devices.pending_kill_count() + st.logins.pending_kill_count())),
-                ]),
-              ),
-              (
-                "browser",
-                base_codec::json_obj([
-                  ("running", base_codec::json_int(st.browser.running_count())),
-                  ("pendingKills", base_codec::json_int(st.browser.pending_kill_count())),
-                ]),
-              ),
-              (
-                "connects",
-                base_codec::json_obj([
-                  ("enabledInConfig", base_codec::json_int(enabled_in_cfg)),
-                  ("total", base_codec::json_int(st.connects.connector_count())),
-                  ("running", base_codec::json_int(st.connects.running_count())),
-                  ("remote", base_codec::json_int(st.remote_connects.length())),
-                  ("stopped", base_codec::json_bool(st.connects.is_stopped())),
-                ]),
-              ),
-              ("sessionsHost", st.sessions_host.status_json()),
-              (
-                "mux",
-                base_codec::json_obj([
-                  ("deferredSys", base_codec::json_int(ctx.edge_hub.deferred_sys_count())),
-                  ("deferredDone", base_codec::json_int(ctx.edge_hub.deferred_done_count())),
-                  ("deferredSysDropped", base_codec::json_int64(ctx.edge_hub.deferred_sys_dropped_count())),
-                  ("deferredDoneDropped", base_codec::json_int64(ctx.edge_hub.deferred_done_dropped_count())),
-                ]),
-              ),
-            ])
+            build_edge_status_json(
+              ctx,
+              st.core,
+              st.replica,
+              bs_ok,
+              st.devices,
+              st.logins,
+              st.browser,
+              st.connects,
+              st.remote_connects,
+              enabled_in_cfg,
+              sessions_host_json=Some(st.sessions_host.status_json()),
+            )
           })
           let adopt_wall_ms = host_shim::wall_ms()
           let adopt_now_ms = host_shim::now_ms()

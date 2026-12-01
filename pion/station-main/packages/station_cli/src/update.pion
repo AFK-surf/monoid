@@ -130,10 +130,7 @@ fn copy_tree_ops(
   let mut i = 0
   while i < names.length() {
     let name = names[i]
-    match copy_tree_ops(fs, nodepath::join(sep, [src, name]), nodepath::join(sep, [dst, name]), sep, depth + 1) {
-      Ok(_) => ()
-      Err(e) => return Err(e)
-    }
+    let _ = copy_tree_ops(fs, nodepath::join(sep, [src, name]), nodepath::join(sep, [dst, name]), sep, depth + 1)?
     i = i + 1
   }
   Ok(())
@@ -238,22 +235,13 @@ pub fn delta_for(
   current : Option[Int64],
   base : String,
 ) -> Option[DeltaSpec] {
-  let cur = match current {
-    Some(c) => c
-    None => return None
-  }
-  let plat = match platform {
-    Some(p) => p
-    None => return None
-  }
+  let cur = current?
+  let plat = platform?
   let (raw_sha, raw_size) = match (build.raw_sha256, build.raw_size) {
     (Some(rs), Some(rsz)) => (rs, rsz)
     _ => return None
   }
-  let deltas_obj = match base_codec::json_get(said, "deltas") {
-    Some(v) => v
-    None => return None
-  }
+  let deltas_obj = base_codec::json_get(said, "deltas")?
   let list = match base_codec::json_get(deltas_obj, plat) {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return None
@@ -266,10 +254,7 @@ pub fn delta_for(
         if from == cur {
           let file = cli_json_str(base_codec::json_get(d, "file"), "")
           let sha = cli_json_str(base_codec::json_get(d, "sha256"), "")
-          let sz = match cli_json_i64(base_codec::json_get(d, "size")) {
-            Some(n) => n
-            None => 0L
-          }
+          let sz = cli_json_i64(base_codec::json_get(d, "size")).unwrap_or(0L)
           if is_safe_release_file(file) && station_rules_bridge::is_hex32(sha) && sz > 0L && sz < build.size {
             return Some(DeltaSpec::{
               from: cur,
@@ -355,10 +340,7 @@ pub fn plan_update(
   i18n : station_ops::I18nState,
   ports : CliPorts,
 ) -> Result[UpdatePlan, String] {
-  let said = match fetch_feed_json(channel, base, ports) {
-    Ok(j) => j
-    Err(e) => return Err(e)
-  }
+  let said = fetch_feed_json(channel, base, ports)?
   let release = match verify_feed(said, trusted, verify_fn=ports.verify_fn) {
     Ok(r) => r
     Err(why) => return Err(i18n.tr(i18n.lang, "station.updates.unverified", [("why", why)]))
@@ -373,15 +355,9 @@ pub fn plan_update(
     let cur_label = match override_meta {
       Some(ov) => match ov.base_version {
         Some(v) => v
-        None => match cur_ver {
-          Some(v) => v
-          None => ""
-        }
+        None => cur_ver.unwrap_or("")
       }
-      None => match cur_ver {
-        Some(v) => v
-        None => ""
-      }
+      None => cur_ver.unwrap_or("")
     }
     return Err(i18n.tr(i18n.lang, "station.updates.older", [("version", release.version), ("current", cur_label)]))
   }
@@ -627,10 +603,7 @@ pub fn prepare_replace(
   }
 
   if has_source {
-    let src = match source {
-      Some(s) => s
-      None => ""
-    }
+    let src = source.unwrap_or("")
     let st = match (ports.fs.stat)(src) {
       Ok(m) => m
       Err(_) => return fail_clean("source not found: " + src)
@@ -1174,10 +1147,7 @@ pub fn run_update_command(
     Err(e) => return CliResult::err(1, "Error: " + station_ops::fs_err_msg(e) + "\n")
   }
   let ch = channel_of(raw, ports.fs, app, sep=ports.sep)
-  let installed = match release_channel(ports.fs, app, sep=ports.sep) {
-    Some(rc) => rc
-    None => ch
-  }
+  let installed = release_channel(ports.fs, app, sep=ports.sep).unwrap_or(ch)
   let ov = read_override(ports.fs, app, sep=ports.sep)
   let trusted = trusted_release_keys(env)
   let plan = match plan_update(base, ch, app, installed, ov, trusted, i18n, ports) {

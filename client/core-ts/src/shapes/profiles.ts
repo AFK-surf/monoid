@@ -447,6 +447,9 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["online", "bool"],
     ["acceptAutoChats", "bool", { default: true, doc: "It takes automatically assigned chats: on the workspace's whitelist (a share following it reaches it)." }],
     ["tasksOnly", "bool", { default: true, doc: "It only runs tasks: never on the whitelist." }],
+    ["unprotected", opt("bool"), { doc: "The workspace is in safe mode and this station is not protected, so sharing with protected stations is paused." }],
+    ["tooOld", opt("bool"), { doc: "With `unprotected`: this station's version is too old to join safe mode until updated." }],
+    ["canProtect", opt("bool"), { doc: "With `unprotected`: this device can protect this station directly (`lock.joinStation`). Omitted when false." }],
   ], { doc: "A station a shared account's page may let use it (accounts.mbt pick_stations). Its address and whether it may now\n(`station`, `allowed`) are the core's: the page ticks those its profile's `share.allow` names." }),
   Picked: struct([
     ["model", opt("String")],
@@ -517,7 +520,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["account", opt("PickAccount"), { doc: "The account the control names; none: it names none (a new chat's, while the station's pick is fine)." }],
     ["draft", "Picked"],
     ["option", opt("String"), { doc: "The option picked in the panel, by its `model`." }],
-    ["runtimes", vec("RuntimeKind"), { doc: "The runtimes offered for it (none: not asked), how hard it can think there, who can run it." }],
+    ["runtimes", vec("RuntimeKind"), { doc: "The runtimes it can be set to run on, every one a model of the station runs on (none: one alone, or it cannot\nchange); then how hard it can think on the one picked, who can run it." }],
     ["efforts", vec("String")],
     ["contexts", vec("ContextLevel"), { default: true, doc: "How much context it can be kept to (a new chat's or a chat's), its whole window first; none: not\noffered (a runtime that cannot, a model whose window is not known, a station from before)." }],
     ["contextNow", "String", { default: true, doc: "The one of `contexts` picked, by its `id`." }],
@@ -544,6 +547,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["combos", vec("PickCombo"), { default: true, doc: "A new chat's or a chat's: the configurations new chats here started on most (a model with its runtime,\neffort, speed and context; the same model run two ways is two), most first, at most four, the station's own, starred\nor not, of its runtime alone where that is fixed: kept nearest what opened its panel, the rest past them." }],
     ["liked", vec("String"), { default: true, doc: "The models (their `model`) starred (`pick.like`), the first starred first, every one of them, one of\n`combos` or not: past `combos`, before the rest." }],
     ["makers", vec("ModelMaker"), { default: true, doc: "The makers of its options, in the order their models come, none known last: what the list of\nthem all is grouped by." }],
+    ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when this station is unprotected in a safe-mode workspace, so accounts and models shared from protected stations cannot reach it. Absent otherwise." }],
   ], { doc: "A model control (the `pick` topic): what runs it now (`value`), what is picked in its panel so far (`draft`,\nuntil `pick.save`), and what they say. An account kept to that does not run the model picked gives way to the\nstation's pick, said so (`dropped`, `force`)." }),
   ContextLevel: struct([
     ["id", "String", { doc: "Its tokens in digits; \"\" the model's whole window." }],

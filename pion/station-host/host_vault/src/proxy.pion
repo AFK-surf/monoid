@@ -1,0 +1,174 @@
+import "base_codec"
+import "host_runtime"
+import "http1"
+import "jscase"
+import "station_vault"
+
+// A fresh run has its own proxy password and CA. Only its command receives
+// the public CA and the password. The private CA never leaves this process.
+pub struct Proxy {
+  grant : RunGrant
+  ca : station_vault::CertKeyPair
+  auth : String
+  pub password : String
+}
+
+pub fn Proxy::open(grant : RunGrant, now_ms : Int64) -> Result[Proxy, String] {
+  if grant.mode != "proxy" || grant.hosts.length() == 0 { return Err("proxy grant required") }
+  let ca = station_vault::make_ca(now_ms, "still.fail station vault", entropy(32)?, entropy(16)?)?
+  let pass = base_codec::base64url_encode(entropy(24)?)
+  let auth = "Basic " + base_codec::base64_encode(("run:" + pass).to_bytes())
+  Ok(Proxy::{ grant: grant, ca: ca, password: pass, auth: auth })
+}
+
+pub fn Proxy::ca_pem(self : Proxy) -> String { self.ca.cert_pem() }
+pub fn RunGrant::scrubber(self : RunGrant) -> station_vault::Scrubber {
+  station_vault::Scrubber::new([self.secret])
+}
+
+fn equal_auth(a : String, b : String) -> Bool {
+  if a.length() != b.length() { return false }
+  let mut diff = 0
+  for i in 0..<a.length() { diff = diff | (a.code_unit_at(i) ^ b.code_unit_at(i)) }
+  diff == 0
+}
+
+fn http_error(c : Connection, w : World, status : String) -> Result[Unit, String] {
+  c.write(w, "HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+}
+
+fn Proxy::serve(self : Proxy, w : World, c : Connection, trust_file : String, active : () -> Bool) -> Result[Unit, String] {
+  let req = c.head(w, true)?
+  if req.method_name != "CONNECT" { return http_error(c, w, "405 Method Not Allowed") }
+  if !equal_auth(req.header_first("proxy-authorization").unwrap_or(""), self.auth) {
+    return http_error(c, w, "407 Proxy Authentication Required")
+  }
+  if !active() { return http_error(c, w, "403 Forbidden") }
+  let (host, port) = match station_vault::parse_authority(req.target) {
+    Ok(pair) => pair
+    Err(_) => return http_error(c, w, "400 Bad Request")
+  }
+  let url = "http://" + host + ":" + port.to_string() + "/"
+  let wake = host_runtime::subscribe(c.stop)
+  if wake < 0 { return Err("cannot subscribe to cancellation") }
+  let dial = vault_dial(url.as_cstr(), wake, remaining(c.end_us))
+  host_runtime::unsubscribe(w, c.stop, wake)
+  if ptr_is_null(dial) { return http_error(c, w, "502 Bad Gateway") }
+  let upstream = vault_dial_fd(dial)
+  let result : Result[Unit, String] = if upstream < 0 {
+    http_error(c, w, "502 Bad Gateway")
+  } else if !station_vault::host_allowed(host, self.grant.hosts) {
+    match c.write(w, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+      Ok(_) => host_runtime::io_copy_duplex(w, c.stop, host_runtime::Stream::new(c.fd), host_runtime::Stream::new(upstream), remaining(c.end_us))
+      Err(e) => Err(e)
+    }
+  } else {
+    match Connection::open(w, upstream, c.stop, c.end_us) {
+      Err(e) => Err(e)
+      Ok(up) => {
+        let r = self.forward(w, c, up, host, port, trust_file, active)
+        up.close(w)
+        r
+      }
+    }
+  }
+  vault_dial_close(dial)
+  result
+}
+
+fn Proxy::forward(self : Proxy, w : World, c : Connection, up : Connection, host : String, port : Int, trust_file : String, active : () -> Bool) -> Result[Unit, String] {
+  let server_name = if host.starts_with("[") { host.slice(1, host.length()-1) } else { host }
+  let tls = vault_tls_client(up.fd, server_name.as_cstr(), trust_file.as_cstr())
+  if !up.handshake(w, tls).is_ok() { return http_error(c, w, "502 Bad Gateway") }
+  let leaf = station_vault::make_leaf(self.ca, host, clock_now_ms(w), entropy(32)?, entropy(16)?)?
+  c.write(w, "HTTP/1.1 200 Connection Established\r\n\r\n")?
+  c.handshake(w, vault_tls_server(c.fd, leaf.cert_pem().as_cstr(), leaf.key_pem().as_cstr()))?
+  let req = c.head(w, false)?
+  if !active() { return http_error(c, w, "403 Forbidden") }
+  let run = station_vault::ProxyRun::{
+    token: self.password, grant_id: self.grant.id, hosts: self.grant.hosts, mode: station_vault::DeliveryMode::Proxy, placeholder: station_vault::placeholder(self.grant.id), value: self.grant.secret, expires_sec: self.grant.until, revoked: false, uses: 0
+  }
+  // Forward only this request. Extra bytes after the declared body never
+  // become a second request on the authenticated upstream socket.
+  let chunked = req.header_first("transfer-encoding").is_some()
+  let size = match parse_size(req.header_first("content-length").unwrap_or("0")) {
+    Some(n) => n
+    None => return http_error(c, w, "400 Bad Request")
+  }
+  if !chunked && req.tail.length().to_int64() > size { return http_error(c, w, "400 Bad Request") }
+  let headers : Array[(String, String)] = []
+  let mut expects = false
+  for header in req.headers {
+    if jscase::lower(header.0) == "expect" {
+      if jscase::lower(header.1) != "100-continue" { return http_error(c, w, "417 Expectation Failed") }
+      expects = true
+    } else { headers.push(header) }
+  }
+  let head = station_vault::ParsedHttpRequest::{
+    method_name: req.method_name, target: req.target, version: req.version, headers: headers, head_bytes_len: req.head_bytes_len, tail: Bytes::new(0)
+  }
+  let (bytes, _) = match station_vault::rewrite_mitm_request(head, host, port, run) {
+    Ok(x) => x
+    Err(_) => return http_error(c, w, "400 Bad Request")
+  }
+  if !active() { return http_error(c, w, "403 Forbidden") }
+  up.write(w, bytes.to_string())?
+  if expects { c.write(w, "HTTP/1.1 100 Continue\r\n\r\n")? }
+  if chunked { copy_chunks(w, c, up, req.tail)? } else {
+    up.write(w, req.tail.to_string())?
+    let mut left = size - req.tail.length().to_int64()
+    while left > 0L {
+      let part = c.read(w, if left < 16384L { left.to_int() } else { 16384 })?
+      if part == "" { return Err("short request body") }
+      up.write(w, part)?
+      left = left - part.length().to_int64()
+    }
+  }
+  while true {
+    let part = up.read(w, 16384)?
+    if part == "" { break }
+    c.write(w, part)?
+  }
+  Ok(())
+}
+
+fn copy_chunks(w : World, client : Connection, upstream : Connection, tail : Bytes) -> Result[Unit, String] {
+  let decoder = http1::ChunkedDecoder::new()
+  decoder.feed(tail)
+  while true {
+    match decoder.next() {
+      Ok(Data(b)) => upstream.write(w, http1::encode_chunk(b).to_string())?
+      Ok(NeedMore) => {
+        let more = client.read(w, 16384)?
+        if more == "" { return Err("short chunked body") }
+        decoder.feed(more.to_bytes())
+      }
+      Ok(Done(_)) => {
+        // The rewritten head drops Trailer. Do not forward client credentials in trailers.
+        return upstream.write(w, "0\r\n\r\n")
+      }
+      Err(_) => return Err("invalid chunked body")
+    }
+  }
+  Err("incomplete chunked body")
+}
+
+fn parse_size(s : String) -> Option[Int64] {
+  if s == "" { return None }
+  let mut n = 0L
+  for i in 0..<s.length() {
+    let b = s.code_unit_at(i)
+    if b < 48 || b > 57 || n > (9223372036854775807L - (b-48).to_int64()) / 10L { return None }
+    n = n * 10L + (b-48).to_int64()
+  }
+  Some(n)
+}
+
+// Called with an accepted loopback or private Unix socket. The caller owns fd.
+// The timeout bounds idle handshakes and slow peers. Cancellation wakes both.
+pub fn Proxy::connection(self : Proxy, w : World, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool, trust_file : String = "") -> Result[Unit, String] {
+  let c = Connection::open(w, fd, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
+  let result = self.serve(w, c, trust_file, active)
+  c.close(w)
+  result
+}

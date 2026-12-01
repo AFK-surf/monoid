@@ -90,6 +90,13 @@ test("words_in_english", () => {
   assert.equal(f.windowName("3 天", "en"), "3 days");
   assert.equal(f.windowName("每周 · Opus", "en"), "Weekly · Opus");
   assert.equal(f.windowName("每月", "en"), "Monthly");
+  assert.equal(f.windowName("试用", "en"), "Trial");
+  assert.equal(f.windowName("试用", "zh"), "试用");
+  assert.equal(f.windowName("试用", "zh-TW"), "試用");
+  assert.equal(f.windowName("试用", "ja"), "トライアル");
+  assert.equal(f.windowName("试用", "ko"), "체험");
+  assert.equal(f.windowName("赠送", "en"), "Bonus");
+  assert.equal(f.windowName("赠送", "zh"), "赠送");
   assert.equal(f.windowName("5 小时", "zh"), "5 小时");
   assert.equal(f.windowName("Spark", "en"), "Spark");
   assert.deepEqual(f.windowMark(f.windowName("3 天", "en")), ["3D", 1]);

@@ -1,6 +1,6 @@
-// Per-member Git commit identity on a shared station: each workspace member (identified by email) can set
-// their Git commit `user.name` and `user.email`, stored in `<data>/git-identities.json` and injected strictly
-// per-process via `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*` (or Codex's
+// Per-workspace, per-member Git commit identity on a shared station: each workspace member (identified by
+// `(workspace, email)`) can set their Git commit `user.name` and `user.email`, stored in `<data>/git-identities.json`
+// and injected strictly per-process via `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*` (or Codex's
 // `shell_environment_policy.set.*` for shared app-server processes), without modifying `~/.gitconfig`.
 //
 // Authentication stays station-wide (a dedicated bot/machine GitHub account signed in once on the station),
@@ -16,11 +16,13 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_FIELD = 256;
 
 export type MemberGitIdentity = {
+  /// Workspace id this commit identity belongs to.
+  workspace: string;
   /// Member's still.fail email (normalized lowercase).
   email: string;
-  /// Git `user.name` used for commits in this member's sessions.
+  /// Git `user.name` used for commits in this member's sessions in `workspace`.
   gitName: string;
-  /// Git `user.email` used for commits in this member's sessions.
+  /// Git `user.email` used for commits in this member's sessions in `workspace`.
   gitEmail: string;
   updatedAt: number;
 };
@@ -42,12 +44,21 @@ export type MemberGitStatus = {
 };
 
 export type GitIdentityInput = {
+  workspace: string;
   email: string;
   gitName?: string | null;
   gitEmail?: string | null;
 };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/// Normalizes a workspace id; returns null for empty or invalid values.
+export function normalizeWorkspace(raw: string | null | undefined): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.length > MAX_FIELD || /[\0\r\n]/.test(trimmed)) return null;
+  return trimmed;
+}
 
 /// Normalizes a member's email; returns null for non-email identifiers (e.g. `"local"` or `"slack:..."`).
 export function normalizeMemberEmail(raw: string | null | undefined): string | null {
@@ -97,8 +108,11 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   await rename(tmp, file);
 }
 
-/// Reads all stored member Git identities on this station.
-export async function readGitIdentities(dataDir: string): Promise<Record<string, MemberGitIdentity>> {
+type StoredByWorkspace = Record<string, Record<string, MemberGitIdentity>>;
+
+/// Reads all workspace-scoped member Git identities on this station.
+/// Entries without a workspace (from pre-workspace files) are ignored and dropped on next write.
+async function readAllWorkspaces(dataDir: string): Promise<StoredByWorkspace> {
   const file = gitIdentitiesFile(dataDir);
   let text: string;
   try {
@@ -110,21 +124,28 @@ export async function readGitIdentities(dataDir: string): Promise<Record<string,
   }
   try {
     const raw = JSON.parse(text);
-    const source = isRecord(raw) && isRecord(raw.members) ? raw.members : isRecord(raw) ? raw : {};
-    const out: Record<string, MemberGitIdentity> = {};
-    for (const [key, value] of Object.entries(source)) {
-      if (!isRecord(value)) continue;
-      const email = normalizeMemberEmail(typeof value.email === "string" ? value.email : key);
-      if (email === null) continue;
-      const gitName = typeof value.gitName === "string" ? value.gitName.trim() : "";
-      const gitEmail = typeof value.gitEmail === "string" ? value.gitEmail.trim() : "";
-      if (gitName === "" && gitEmail === "") continue;
-      out[email] = {
-        email,
-        gitName,
-        gitEmail,
-        updatedAt: typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
-      };
+    if (!isRecord(raw) || !isRecord(raw.workspaces)) return {};
+    const out: StoredByWorkspace = {};
+    for (const [rawWs, rawMembers] of Object.entries(raw.workspaces)) {
+      const ws = normalizeWorkspace(rawWs);
+      if (ws === null || !isRecord(rawMembers)) continue;
+      const wsOut: Record<string, MemberGitIdentity> = {};
+      for (const [key, value] of Object.entries(rawMembers)) {
+        if (!isRecord(value)) continue;
+        const email = normalizeMemberEmail(typeof value.email === "string" ? value.email : key);
+        if (email === null) continue;
+        const gitName = typeof value.gitName === "string" ? value.gitName.trim() : "";
+        const gitEmail = typeof value.gitEmail === "string" ? value.gitEmail.trim() : "";
+        if (gitName === "" && gitEmail === "") continue;
+        wsOut[email] = {
+          workspace: ws,
+          email,
+          gitName,
+          gitEmail,
+          updatedAt: typeof value.updatedAt === "number" && Number.isFinite(value.updatedAt) ? value.updatedAt : 0,
+        };
+      }
+      if (Object.keys(wsOut).length > 0) out[ws] = wsOut;
     }
     return out;
   } catch (error) {
@@ -133,21 +154,44 @@ export async function readGitIdentities(dataDir: string): Promise<Record<string,
   }
 }
 
-async function saveGitIdentities(dataDir: string, members: Record<string, MemberGitIdentity>): Promise<void> {
-  const sorted = Object.fromEntries(Object.entries(members).sort(([a], [b]) => a.localeCompare(b)));
-  await writeAtomic(gitIdentitiesFile(dataDir), `${JSON.stringify({ version: 1, members: sorted }, null, 2)}\n`);
+async function saveAllWorkspaces(dataDir: string, workspaces: StoredByWorkspace): Promise<void> {
+  const sortedWorkspaces: Record<string, Record<string, Omit<MemberGitIdentity, "workspace">>> = {};
+  for (const [ws, members] of Object.entries(workspaces).sort(([a], [b]) => a.localeCompare(b))) {
+    const entries = Object.entries(members).sort(([a], [b]) => a.localeCompare(b));
+    if (entries.length === 0) continue;
+    sortedWorkspaces[ws] = Object.fromEntries(
+      entries.map(([email, entry]) => [
+        email,
+        {
+          email: entry.email,
+          gitName: entry.gitName,
+          gitEmail: entry.gitEmail,
+          updatedAt: entry.updatedAt,
+        },
+      ]),
+    );
+  }
+  await writeAtomic(gitIdentitiesFile(dataDir), `${JSON.stringify({ version: 2, workspaces: sortedWorkspaces }, null, 2)}\n`);
 }
 
-/// Reads a single member's stored Git identity, or null if none is configured.
-export async function getGitIdentity(dataDir: string, email: string): Promise<MemberGitIdentity | null> {
+/// Reads all stored member Git identities for `workspace` on this station.
+export async function readGitIdentities(dataDir: string, workspace: string | null | undefined): Promise<Record<string, MemberGitIdentity>> {
+  const ws = normalizeWorkspace(workspace);
+  if (ws === null) return {};
+  return (await readAllWorkspaces(dataDir))[ws] ?? {};
+}
+
+/// Reads a single member's stored Git identity in `workspace`, or null if none is configured.
+export async function getGitIdentity(dataDir: string, workspace: string | null | undefined, email: string): Promise<MemberGitIdentity | null> {
+  const ws = normalizeWorkspace(workspace);
   const normalized = normalizeMemberEmail(email);
-  if (normalized === null) return null;
-  return (await readGitIdentities(dataDir))[normalized] ?? null;
+  if (ws === null || normalized === null) return null;
+  return (await readGitIdentities(dataDir, ws))[normalized] ?? null;
 }
 
-/// Lists all members who have a stored Git commit identity on this station.
-export async function listGitIdentities(dataDir: string): Promise<MemberGitStatus[]> {
-  const stored = await readGitIdentities(dataDir);
+/// Lists all members who have a stored Git commit identity for `workspace` on this station.
+export async function listGitIdentities(dataDir: string, workspace: string | null | undefined): Promise<MemberGitStatus[]> {
+  const stored = await readGitIdentities(dataDir, workspace);
   return Object.values(stored)
     .sort((a, b) => a.email.localeCompare(b.email))
     .map((entry) => toStatus(entry.email, entry));
@@ -162,20 +206,28 @@ function toStatus(email: string, entry: MemberGitIdentity | null): MemberGitStat
   };
 }
 
-/// Status summary for a single member on this station.
-export async function memberGitStatus(dataDir: string, email: string, existing?: MemberGitIdentity | null): Promise<MemberGitStatus> {
+/// Status summary for a single member in `workspace` on this station.
+export async function memberGitStatus(
+  dataDir: string,
+  workspace: string | null | undefined,
+  email: string,
+  existing?: MemberGitIdentity | null,
+): Promise<MemberGitStatus> {
   const normalized = normalizeMemberEmail(email);
   if (normalized === null) throw new Error(`invalid member email: ${email}`);
-  const entry = existing !== undefined ? existing : await getGitIdentity(dataDir, normalized);
+  const entry = existing !== undefined ? existing : await getGitIdentity(dataDir, workspace, normalized);
   return toStatus(normalized, entry);
 }
 
-/// Creates or updates a member's Git commit identity on this station.
+/// Creates or updates a member's Git commit identity for `(workspace, email)` on this station.
 export async function setGitIdentity(dataDir: string, input: GitIdentityInput, now = wall.now()): Promise<MemberGitIdentity> {
+  const ws = normalizeWorkspace(input.workspace);
+  if (ws === null) throw new Error("workspace is required");
   const email = normalizeMemberEmail(input.email);
   if (email === null) throw new Error(`invalid member email: ${input.email}`);
-  const all = await readGitIdentities(dataDir);
-  const prev = all[email];
+  const all = await readAllWorkspaces(dataDir);
+  const wsMap = all[ws] ?? {};
+  const prev = wsMap[email];
   const gitName = input.gitName === undefined ? (prev?.gitName ?? "") : input.gitName === null ? "" : checkLine("gitName", input.gitName);
   const gitEmail = input.gitEmail === undefined ? (prev?.gitEmail ?? "") : input.gitEmail === null ? "" : checkLine("gitEmail", input.gitEmail);
   if (gitEmail !== "" && !EMAIL_RE.test(gitEmail)) throw new Error(`invalid gitEmail: ${gitEmail}`);
@@ -183,39 +235,51 @@ export async function setGitIdentity(dataDir: string, input: GitIdentityInput, n
     throw new Error("provide at least gitName or gitEmail");
   }
   const next: MemberGitIdentity = {
+    workspace: ws,
     email,
     gitName,
     gitEmail,
     updatedAt: now,
   };
-  all[email] = next;
-  await saveGitIdentities(dataDir, all);
+  wsMap[email] = next;
+  all[ws] = wsMap;
+  await saveAllWorkspaces(dataDir, all);
   return next;
 }
 
-/// Removes a member's Git commit identity binding.
-export async function deleteGitIdentity(dataDir: string, email: string): Promise<boolean> {
+/// Removes a member's Git commit identity binding for `(workspace, email)`.
+export async function deleteGitIdentity(dataDir: string, workspace: string | null | undefined, email: string): Promise<boolean> {
+  const ws = normalizeWorkspace(workspace);
+  if (ws === null) throw new Error("workspace is required");
   const normalized = normalizeMemberEmail(email);
   if (normalized === null) throw new Error(`invalid member email: ${email}`);
-  const all = await readGitIdentities(dataDir);
-  if (!(normalized in all)) return false;
-  delete all[normalized];
-  await saveGitIdentities(dataDir, all);
+  const all = await readAllWorkspaces(dataDir);
+  const wsMap = all[ws];
+  if (!wsMap || !(normalized in wsMap)) return false;
+  delete wsMap[normalized];
+  if (Object.keys(wsMap).length === 0) delete all[ws];
+  await saveAllWorkspaces(dataDir, all);
   return true;
 }
 
-/// Resolves the effective per-session Git commit identity for a member email on this station.
-/// Returns null when the member has no saved identity (preserving station default git config).
-export async function resolveSessionGitIdentity(dataDir: string, memberEmail: string | null | undefined): Promise<SessionGitIdentity | null> {
+/// Resolves the effective per-session Git commit identity for `(workspace, memberEmail)` on this station.
+/// Returns null when `workspace` is absent or the member has no saved identity in that workspace
+/// (preserving station default git config).
+export async function resolveSessionGitIdentity(
+  dataDir: string,
+  workspace: string | null | undefined,
+  memberEmail: string | null | undefined,
+): Promise<SessionGitIdentity | null> {
+  const ws = normalizeWorkspace(workspace);
   const member = normalizeMemberEmail(memberEmail);
-  if (member === null) return null;
-  const entry = await getGitIdentity(dataDir, member);
+  if (ws === null || member === null) return null;
+  const entry = await getGitIdentity(dataDir, ws, member);
   if (entry === null) return null;
   const gitName = entry.gitName ? entry.gitName : undefined;
   const gitEmail = entry.gitEmail ? entry.gitEmail : undefined;
   if (gitName === undefined && gitEmail === undefined) return null;
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify([member, gitName ?? "", gitEmail ?? ""]))
+    .update(JSON.stringify([ws, member, gitName ?? "", gitEmail ?? ""]))
     .digest("hex")
     .slice(0, 16);
   return {

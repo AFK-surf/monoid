@@ -610,6 +610,62 @@ pub fn Db::all(
   Ok(rows)
 }
 
+/// Zero-allocation streaming cursor over the current SQLite result row inside `Db::each_row`.
+pub struct RowCursor {
+  stmt : sqlite_ffi::Stmt
+  len_buf : Ptr
+}
+
+pub fn RowCursor::is_null(self : RowCursor, index : Int) -> Bool {
+  self.stmt.column_type(index) == sqlite_ffi::COL_NULL
+}
+
+pub fn RowCursor::opt_i64(self : RowCursor, index : Int) -> Option[Int64] {
+  let ty = self.stmt.column_type(index)
+  if ty == sqlite_ffi::COL_INTEGER { Some(self.stmt.column_int64(index)) }
+  else if ty == sqlite_ffi::COL_NULL { None }
+  else if ty == sqlite_ffi::COL_FLOAT { Some(self.stmt.column_double(index).to_int64()) }
+  else if ty == sqlite_ffi::COL_TEXT { base_codec::parse_int64_str(self.str(index)) }
+  else { None }
+}
+
+pub fn RowCursor::raw_i64(self : RowCursor, index : Int) -> Int64 {
+  self.stmt.column_int64(index)
+}
+
+pub fn RowCursor::i64(self : RowCursor, index : Int, fallback : Int64) -> Int64 {
+  match self.opt_i64(index) { Some(v) => v; None => fallback }
+}
+
+pub fn RowCursor::str(self : RowCursor, index : Int) -> String {
+  if self.stmt.column_type(index) == sqlite_ffi::COL_TEXT { decode_utf8_lossy_bytes(self.stmt.column_text_bytes_with(index, self.len_buf)) } else { "" }
+}
+
+/// Stream every row directly from SQLite without allocating per-row `Json`/`Array`/`Map` containers.
+/// The callback must not re-execute the same `sql` string on `self` while iterating.
+pub fn Db::each_row(self : Db, sql : String, params : Array[base_codec::Json], on_row : (RowCursor) -> Unit) -> Result[Unit, SqlError] {
+  let kept = match self.prepared(sql, params) { Ok(k) => k; Err(e) => return Err(e) }
+  if !kept.reads_only { self.changed = self.changed + 1 }
+  let len_buf = sqlite_ffi::alloc_len_buf()
+  let cur = RowCursor::{ stmt: kept.stmt, len_buf: len_buf }
+  while true {
+    let rc = kept.stmt.step()
+    if rc == sqlite_ffi::SQLITE_ROW {
+      on_row(cur)
+    } else if rc == sqlite_ffi::SQLITE_DONE {
+      break
+    } else {
+      let err = SqlError::{ code: rc, message: self.errmsg() }
+      sqlite_ffi::free_ptr(len_buf)
+      reset_stmt(kept.stmt)
+      return Err(err)
+    }
+  }
+  sqlite_ffi::free_ptr(len_buf)
+  reset_stmt(kept.stmt)
+  Ok(())
+}
+
 /// Execute a query and return all rows as positional column arrays in SQL column order
 /// (avoids per-row `Map` allocations and string hashing on high-row-count fixed-schema queries).
 pub fn Db::all_rows(

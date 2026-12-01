@@ -39,6 +39,8 @@ pub struct ReadOffload {
   mut submit : Option[(String, String, (String) -> Unit) -> Int]
   /// Whether the request whose answer is being handled is still waited for (the daemon knows its stream).
   mut wanted : () -> Bool
+  /// Optional per-request liveness predicate bound by value to the originating stream/connection/RPC.
+  mut req_wanted : Option[() -> Bool]
   /// Whether the request being handled can be answered later (an admin stream that waits; not `/batch`).
   mut waiting : Bool
   mut armed : Bool
@@ -47,7 +49,7 @@ pub struct ReadOffload {
 }
 
 pub fn ReadOffload::off() -> ReadOffload {
-  ReadOffload::{ submit: None, wanted: fn() -> Bool { true }, waiting: false, armed: false, job: None, spoiled: false }
+  ReadOffload::{ submit: None, wanted: fn() -> Bool { true }, req_wanted: None, waiting: false, armed: false, job: None, spoiled: false }
 }
 
 pub fn ReadOffload::set_submit(
@@ -67,6 +69,18 @@ pub fn ReadOffload::clear_submit(self : ReadOffload) -> Unit {
 /// Whether the request about to be handled can be answered later.
 pub fn ReadOffload::set_waiting(self : ReadOffload, waiting : Bool) -> Unit {
   self.waiting = waiting
+}
+
+/// Bind a per-request liveness predicate captured by value for the current request.
+pub fn ReadOffload::set_request_wanted(self : ReadOffload, wanted : Option[() -> Bool]) -> Unit {
+  self.req_wanted = wanted
+}
+
+fn ReadOffload::capture_wanted(self : ReadOffload) -> () -> Bool {
+  match self.req_wanted {
+    Some(f) => f
+    None => self.wanted
+  }
 }
 
 fn ReadOffload::arm(self : ReadOffload) -> Unit {
@@ -159,10 +173,7 @@ fn offload_error(e : station_api::ApiError) -> String {
     ("message", base_codec::json_str(e.message)),
     ("noCache", base_codec::json_bool(e.no_cache)),
   ]
-  match e.raw_body {
-    Some(b) => fields.push(("raw", b))
-    None => ()
-  }
+  jpush_opt_json(fields, "raw", e.raw_body)
   "e" + base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -194,10 +205,7 @@ pub fn offload_read_later(
   if !offload.waiting {
     return None
   }
-  let submit = match offload.submit {
-    Some(f) => f
-    None => return None
-  }
+  let submit = offload.submit?
   offload.arm()
   let res = read_op(op, req, args)
   offload.disarm()
@@ -280,6 +288,7 @@ pub struct ReadWorker {
   sep : String
   mut db : Option[sql_db::Db]
   mut ckpt_db : Option[sql_db::Db]
+  mut vault_db : Option[sql_db::Db]
   mut gen : Int
   mut state : readops_core::ReaderState
 }
@@ -291,6 +300,7 @@ pub fn ReadWorker::new(db_path : String, data_dir : String, sep : String) -> Rea
     sep: sep,
     db: None,
     ckpt_db: None,
+    vault_db: None,
     gen: 0,
     state: readops_core::ReaderState::new(builders_core::ShellClient::new(), sep),
   }
@@ -308,6 +318,11 @@ fn ReadWorker::reset_for_gen(self : ReadWorker, opened : Int) -> Unit {
       None => ()
     }
     self.ckpt_db = None
+    match self.vault_db {
+      Some(old) => old.close()
+      None => ()
+    }
+    self.vault_db = None
     self.gen = opened
     // A store opened anew may be another database: what the readers cached of the old one goes.
     self.state = readops_core::ReaderState::new(builders_core::ShellClient::new(), self.sep)
@@ -353,10 +368,44 @@ fn ReadWorker::checkpoint_connection(self : ReadWorker, opened : Int) -> Result[
   match self.ckpt_db { Some(d) => Ok(d), None => Err("the station's store is not open yet") }
 }
 
-/// Runs one offloaded read (`name`, `ask_text`) or hard `TRUNCATE` WAL checkpoint (`"wal_checkpoint"`)
-/// matching `reader_data::Reader::checkpoint(hard=true)` (`busy_timeout=1000` -> `PRAGMA wal_checkpoint(TRUNCATE)`
-/// -> restore `busy_timeout=0`, closing the connection if reset fails) and answers its envelope (`o…`, `p…`, `e…`).
+fn ReadWorker::vault_connection(self : ReadWorker, opened : Int) -> Result[sql_db::Db, String] {
+  if opened <= 0 {
+    return Err("the station's store is not open yet")
+  }
+  self.reset_for_gen(opened)
+  if self.vault_db.is_none() {
+    match sql_db::Db::attach(self.db_path, wait_ms=5000) {
+      Ok(d) => self.vault_db = Some(d)
+      Err(e) => return Err("a read worker could not open the store for vault uses: " + e.message)
+    }
+  }
+  match self.vault_db { Some(d) => Ok(d), None => Err("the station's store is not open yet") }
+}
+
+/// Runs one offloaded read (`name`, `ask_text`), cold-path vault-uses/cross-uses backfill+read
+/// (`"vault_uses_prepare_read"` / `"vault_cross_uses_prepare_read"`), or hard `TRUNCATE` WAL checkpoint
+/// (`"wal_checkpoint"`) and answers its envelope (`o…`, `p…`, `e…`).
 pub fn ReadWorker::run(self : ReadWorker, opened : Int, name : String, ask_text : String) -> String {
+  if name == "vault_uses_prepare_read" || name == "vault_cross_uses_prepare_read" {
+    let ask = match base_codec::json_parse(ask_text) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => return offload_error(api_internal("vault uses worker ask did not parse"))
+    }
+    return match self.vault_connection(opened) {
+      Ok(db) => {
+        let res = if name == "vault_uses_prepare_read" {
+          run_vault_uses_prepare_read_worker(db, ask)
+        } else {
+          run_vault_cross_uses_prepare_read_worker(db, ask)
+        }
+        match res {
+          Ok(j) => "o" + base_codec::json_stringify(j)
+          Err(e) => offload_error(e)
+        }
+      }
+      Err(msg) => offload_error(api_unavail(msg))
+    }
+  }
   if name == "wal_checkpoint" {
     return match self.checkpoint_connection(opened) {
       Ok(db) => {
@@ -402,6 +451,11 @@ pub fn ReadWorker::close(self : ReadWorker) -> Unit {
     None => ()
   }
   self.ckpt_db = None
+  match self.vault_db {
+    Some(d) => d.close()
+    None => ()
+  }
+  self.vault_db = None
 }
 
 /// Single-flight gate for background WAL checkpoints with a monotonic timeout fallback

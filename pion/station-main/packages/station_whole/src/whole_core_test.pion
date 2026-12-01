@@ -82,7 +82,7 @@ fn make_test_core(
   clock : TestClock,
   config_fs : Option[station_ops::OpsFs] = None,
 ) -> WholeCore {
-  let mem_fs = station_screens::MemDriveFs::new()
+  let mem_fs = MemDriveFs::new()
   mem_fs.put_dir(data_dir)
   mem_fs.put_dir(drive_dir)
   let cfg = WholeCoreConfig::{
@@ -890,8 +890,8 @@ test "wave17b3 E2E: disabledRuntimes ConfigFile load, hot-reload, PUT /runtimes,
   let drive_dir = "/tmp/stillfail-w17b3-drive"
   let cfg_path = data_dir + "/config.json"
 
-  // Seed config.json in station_ops::MemFs before opening WholeCore
-  let mem_cfg = station_ops::MemFs::new()
+  // Seed config.json in MemFs before opening WholeCore
+  let mem_cfg = MemFs::new()
   let seeded = "{\n  \"otherKey\": 123,\n  \"disabledRuntimes\": [\n    \"agy\"\n  ]\n}\n"
   let _ = mem_cfg.put_text(cfg_path, seeded, 384)
   let ops_fs = mem_cfg.ops()
@@ -1164,7 +1164,7 @@ test "wave17b3 P1-A: unreadable config.json fails closed without overwriting dis
   let drive_dir = "/tmp/stillfail-w17b3-unreadable-drive"
   let cfg_path = data_dir + "/config.json"
 
-  let mem_cfg = station_ops::MemFs::new()
+  let mem_cfg = MemFs::new()
   let initial_raw = "{\n  \"secret\": \"keep-me\",\n  \"disabledRuntimes\": [\n    \"agy\"\n  ]\n}\n"
   let _ = mem_cfg.put_text(cfg_path, initial_raw, 384)
   let base_ops = mem_cfg.ops()
@@ -1251,7 +1251,7 @@ test "whole_core_on_tick_defers_port_service_restart_until_mcp_port_is_ready" {
   let rng = DetRng::new()
   let clock = TestClock::{ now_ms: 1700000000000L }
   let clock_fn = fn() -> Int64 { clock.now_ms }
-  let mem_fs = station_screens::MemDriveFs::new()
+  let mem_fs = MemDriveFs::new()
   let data_dir = "/mem/w15-tick-restart/data"
   let drive_dir = "/mem/w15-tick-restart/drive"
   mem_fs.put_dir(data_dir)
@@ -1414,7 +1414,7 @@ test "Wave 4: WholeCore with manage_jobs=false never runs JobManager poll_follow
   let rng = DetRng::new()
   let clock = TestClock::{ now_ms: 2000000L }
   let clock_fn = fn() -> Int64 { clock.now_ms }
-  let mem_fs = station_screens::MemDriveFs::new()
+  let mem_fs = MemDriveFs::new()
   let data_dir = "/mem/w4-manage-jobs-false/data"
   let drive_dir = "/mem/w4-manage-jobs-false/drive"
   mem_fs.put_dir(data_dir)
@@ -1507,7 +1507,7 @@ test "Wave 4 R2: manage_jobs=false gates remote drain_queue and on_job_stop rout
   let rng = DetRng::new()
   let clock = TestClock::{ now_ms: 2100000L }
   let clock_fn = fn() -> Int64 { clock.now_ms }
-  let mem_fs = station_screens::MemDriveFs::new()
+  let mem_fs = MemDriveFs::new()
   let data_dir = "/mem/w4-r2-remote/data"
   let drive_dir = "/mem/w4-r2-remote/drive"
   mem_fs.put_dir(data_dir)
@@ -1572,4 +1572,24 @@ test "Wave 4 R2: manage_jobs=false gates remote drain_queue and on_job_stop rout
   }
   wc_assert(stopped_ids.length() == 1 && stopped_ids[0] == "job-r2-1", "on_job_stop captured exact job id")
   core.shutdown_pre_handover()
+}
+
+// Test-only helpers moved out of `whole_agents.pion`.
+
+fn WholeAgents::runner_instance_id(
+  runner_id : String,
+  runner_pid : Int,
+  started_at : Int64,
+) -> String {
+  runner_id + ":" + runner_pid.to_string() + ":" + started_at.to_string()
+}
+
+fn is_builtin_skill(name : String) -> Bool {
+  let builtins = station_sessions::builtin_skill_names()
+  for i in 0..<builtins.length() {
+    if builtins[i] == name {
+      return true
+    }
+  }
+  false
 }

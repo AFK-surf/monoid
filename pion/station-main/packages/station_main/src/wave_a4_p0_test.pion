@@ -79,7 +79,7 @@ test "wave_a4_p1_1_pion_handover_reconciles_canonical_and_dead_claim" {
 test "wave_a4_p1_2_windows_post_restart_uses_launcher_pipe" {
   // Reproduces P1-2: Windows `POST /restart` previously returned 501 instead of sending handover
   // over the Windows launcher control pipe.
-  let mem_fs = station_ops::MemFs::new()
+  let mem_fs = MemFs::new()
   let ops_fs = mem_fs.ops()
   let data_dir = "C:\\Users\\lin\\.stillfail"
   let _ = mem_fs.put_text(data_dir + "\\run\\station.json", "{\"pid\":4242,\"handoff\":1}", 384)

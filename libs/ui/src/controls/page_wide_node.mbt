@@ -96,7 +96,8 @@ fn wide_page_node(
               _ => ""
             }
           }
-          lane_node(s, fn(col) {
+          s.grow(Is(1.0)) |> ignore
+          lane_grow_node(s, fn(col) {
             col.box(fn(room) {
               room
               .padding(By(fn() {
@@ -127,8 +128,10 @@ fn wide_page_node(
             words_node(col, lead, fn() { desk_muted }) |> ignore
           })
         // what it holds, at the column's edges, the first 28 under the head (its own 12 and these 16)
-        WideBlock(k) =>
-          lane_node(s, fn(col) {
+        WideBlock(k) => {
+          // Fill the pixel-rounded list slot so adjacent card pieces share an edge.
+          s.grow(Is(1.0)) |> ignore
+          lane_grow_node(s, fn(col) {
             col.box(fn(room) {
               room
               .padding(By(fn() {
@@ -139,6 +142,7 @@ fn wide_page_node(
             })
             |> ignore
           })
+        }
       }
     })
     |> ignore

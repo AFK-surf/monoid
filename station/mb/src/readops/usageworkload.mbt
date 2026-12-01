@@ -102,7 +102,46 @@ fn wl_merge_intervals(spans : Array[(Int64, Int64)]) -> Array[(Int64, Int64)] {
 }
 
 ///|
+fn wl_place_spans(
+  spans : Array[(Int64, Int64)],
+  kind : Int,
+  from_ms : Int64,
+  to_ms : Int64,
+  step_ms : Int64,
+  eff_as_of : Int64,
+  bucket_ms : Array[Int64],
+  bucket_events : Array[Array[(Int64, Int, Int)]],
+) -> Unit {
+  let n = bucket_ms.length()
+  for sp in spans {
+    let mut bi0 = ((sp.0 - from_ms) / step_ms).to_int()
+    let mut bi1 = ((sp.1 - 1L - from_ms) / step_ms).to_int()
+    if bi0 < 0 {
+      bi0 = 0
+    }
+    if bi1 >= n {
+      bi1 = n - 1
+    }
+    for bi = bi0; bi <= bi1; bi = bi + 1 {
+      let b0 = from_ms + bi.to_int64() * step_ms
+      if b0 >= eff_as_of {
+        break
+      }
+      let eff_b1 = wl_min64(wl_min64(to_ms, b0 + step_ms), eff_as_of)
+      let s = wl_max64(b0, sp.0)
+      let e = wl_min64(eff_b1, sp.1)
+      if e > s {
+        bucket_ms[bi] += e - s
+        bucket_events[bi].push((s, kind, 1))
+        bucket_events[bi].push((e, kind, -1))
+      }
+    }
+  }
+}
+
+///|
 priv struct HostQuarterRow {
+  quarter : Int64
   cpu_last_at : Int64
   cpu_up_ms : Int64
   cpu_core_ms : Int64
@@ -119,15 +158,17 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
   let to_ms = big_of(args.value("to"))
   let step_ms = big_of(args.value("stepMs"))
   let as_of = big_of(args.value("asOf"))
+  let n_buckets64 = (to_ms - from_ms + step_ms - 1L) / step_ms
   if step_ms < workload_quarter_ms ||
     step_ms % workload_quarter_ms != 0L ||
     from_ms % workload_quarter_ms != 0L ||
     to_ms % workload_quarter_ms != 0L ||
     to_ms <= from_ms ||
     to_ms - from_ms > 35L * 86400000L ||
-    (to_ms - from_ms + step_ms - 1L) / step_ms > 160L {
+    n_buckets64 > 160L {
     raise Refused(400, "invalid workload window")
   }
+  let n_buckets = n_buckets64.to_int()
   let eff_as_of = wl_max64(from_ms, wl_min64(to_ms, as_of))
   let viewer = args.value("viewer").unwrap_or(Json::null())
   let viewer_ws = match viewer.value("workspace") {
@@ -136,18 +177,16 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
   }
   let viewer_home = !(viewer.value("home") is Some(False))
 
-  let session_vis_cache : Map[String, Bool] = {}
-  let session_visible = fn(session_key : String) -> Bool raise {
-    match session_vis_cache.get(session_key) {
-      Some(v) => v
-      None => {
-        let vis = match one(db, "SELECT ws FROM sessions WHERE key = ?1", [Json::string(session_key)]) {
-          Some(r) => sees_ws(viewer, field(r, "ws"))
-          None => viewer_home
-        }
-        session_vis_cache[session_key] = vis
-        vis
+  let job_visible_row = fn(sk : String, s_key : Json, s_ws : Json) -> (Bool, Bool) {
+    if sk.has_prefix("remote:") {
+      match wl_remote_ws(sk) {
+        Some(w) => (w == viewer_ws && viewer_ws != "", true)
+        None => (false, true)
       }
+    } else if !(s_key is Null) {
+      (sees_ws(viewer, s_ws), false)
+    } else {
+      (viewer_home, false)
     }
   }
 
@@ -155,14 +194,11 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
   let by_session : Map[String, Array[(Int64, Int64)]] = {}
   if eff_as_of > from_ms {
     let ended_turns = db.all(
-      "SELECT t.session_key, t.kind, t.started_at, t.ended_at, s.ws FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key WHERE t.ended_at > ?1 AND t.started_at < ?2",
+      "SELECT t.session_key, t.started_at, t.ended_at, s.ws FROM turns t INDEXED BY turns_ended JOIN sessions s ON s.key = t.session_key WHERE t.ended_at > ?1 AND t.started_at < ?2 AND COALESCE(t.kind, '') != 'title' AND t.ended_at > t.started_at",
       [big_param(from_ms), big_param(eff_as_of)],
     )
     for r in ended_turns {
       if !sees_ws(viewer, field(r, "ws")) {
-        continue
-      }
-      if wl_str_field(r, "kind") == "title" {
         continue
       }
       let s0 = wl_i64_field(r, "started_at", 0L)
@@ -225,27 +261,26 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
   let task_spans : Array[(Int64, Int64)] = []
   let mut standing_count = 0
 
-  let job_cols = if has_ran_at {
-    "id, session_key, port, state, pgid, exit_code, started_at, ended_at, restarts, watch, queued, ran_at"
-  } else {
-    "id, session_key, port, state, pgid, exit_code, started_at, ended_at, restarts, watch, queued, NULL AS ran_at"
-  }
-
-  let job_visible = fn(sk : String) -> (Bool, Bool) raise {
-    if sk.has_prefix("remote:") {
-      match wl_remote_ws(sk) {
-        Some(w) => (w == viewer_ws && viewer_ws != "", true)
-        None => (false, true)
-      }
+  let ran_at_col = if has_ran_at { "j.ran_at" } else { "NULL AS ran_at" }
+  let sess_join = " LEFT JOIN sessions s ON substr(j.session_key, 1, 7) != 'remote:' AND s.key = j.session_key"
+  let rr_join = if has_remote_runs {
+    if has_ran_at {
+      " LEFT JOIN remote_runs rr ON j.ran_at IS NULL AND COALESCE(j.restarts, 0) = 0 AND substr(j.session_key, 1, 7) = 'remote:' AND rr.job = j.id AND rr.session = j.session_key"
     } else {
-      (session_visible(sk), false)
+      " LEFT JOIN remote_runs rr ON COALESCE(j.restarts, 0) = 0 AND substr(j.session_key, 1, 7) = 'remote:' AND rr.job = j.id AND rr.session = j.session_key"
     }
+  } else {
+    ""
   }
+  let rr_cols = if has_remote_runs { "rr.job AS rr_job, rr.at AS rr_at" } else { "NULL AS rr_job, NULL AS rr_at" }
 
-  let running_jobs = db.all("SELECT \{job_cols} FROM jobs INDEXED BY jobs_state WHERE state = 'running'", [])
+  let running_jobs = db.all(
+    "SELECT j.session_key, j.port, j.pgid, j.started_at, j.restarts, j.watch, j.queued, \{ran_at_col}, s.key AS s_key, s.ws AS s_ws, \{rr_cols} FROM jobs j INDEXED BY jobs_state\{sess_join}\{rr_join} WHERE j.state = 'running'",
+    [],
+  )
   for j in running_jobs {
     let sk = wl_str_field(j, "session_key")
-    let (vis, is_remote) = job_visible(sk)
+    let (vis, is_remote) = job_visible_row(sk, field(j, "s_key"), field(j, "s_ws"))
     if !vis {
       continue
     }
@@ -268,16 +303,7 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
         if wl_i64_field(j, "restarts", 0L) != 0L {
           None
         } else if is_remote {
-          let jid = wl_str_field(j, "id")
-          let r_at = if has_remote_runs {
-            match one(db, "SELECT at FROM remote_runs WHERE job = ?1 AND session = ?2", [Json::string(jid), Json::string(sk)]) {
-              Some(rr) => wl_opt_i64_field(rr, "at")
-              None => None
-            }
-          } else {
-            None
-          }
-          Some(match r_at { Some(ra) => wl_max64(started_at, ra); None => started_at })
+          Some(match wl_opt_i64_field(j, "rr_at") { Some(ra) => wl_max64(started_at, ra); None => started_at })
         } else {
           Some(started_at)
         }
@@ -295,49 +321,42 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
     }
   }
 
-  let exited_services = db.all("SELECT session_key FROM jobs INDEXED BY jobs_up WHERE state = 'exited' AND port IS NOT NULL", [])
+  let exited_services = db.all(
+    "SELECT j.session_key, s.key AS s_key, s.ws AS s_ws FROM jobs j INDEXED BY jobs_up\{sess_join} WHERE j.state = 'exited' AND j.port IS NOT NULL",
+    [],
+  )
   for sv in exited_services {
     let sk = wl_str_field(sv, "session_key")
-    let (vis, _) = job_visible(sk)
+    let (vis, _) = job_visible_row(sk, field(sv, "s_key"), field(sv, "s_ws"))
     if vis {
       standing_count += 1
     }
   }
 
   if eff_as_of > from_ms {
+    let ended_select = "SELECT j.session_key, j.state, j.exit_code, j.started_at, j.ended_at, j.restarts, \{ran_at_col}, s.key AS s_key, s.ws AS s_ws, \{rr_cols}"
     let ended_jobs : Array[Map[String, Json]] = if db.has_schema("table", "job_ended_time_meta") &&
       db.has_schema("table", "job_ended_by_time") {
       match one(db, "SELECT complete FROM job_ended_time_meta WHERE id = 1", []) {
-        Some(m) if wl_i64_field(m, "complete", 0L) == 1L => {
-          let jcols = if has_ran_at {
-            "j.id, j.session_key, j.port, j.state, j.exit_code, j.started_at, j.ended_at, j.restarts, j.watch, j.ran_at"
-          } else {
-            "j.id, j.session_key, j.port, j.state, j.exit_code, j.started_at, j.ended_at, j.restarts, j.watch, NULL AS ran_at"
-          }
+        Some(m) if wl_i64_field(m, "complete", 0L) == 1L =>
           db.all(
-            "SELECT \{jcols} FROM job_ended_by_time e CROSS JOIN jobs j ON j.id = e.id WHERE e.ended_at > ?1 AND j.started_at < ?2",
+            "\{ended_select} FROM job_ended_by_time e CROSS JOIN jobs j ON j.id = e.id\{sess_join}\{rr_join} WHERE e.ended_at > ?1 AND j.started_at < ?2 AND COALESCE(j.watch, 0) = 0 AND j.port IS NULL",
             [big_param(from_ms), big_param(eff_as_of)],
           )
-        }
         _ => raise Refused(503, job_ended_time_pending)
       }
     } else if one(db, "SELECT 1 AS x FROM jobs LIMIT 1 OFFSET 64", []) is Some(_) {
       raise Refused(503, job_ended_time_pending)
     } else {
       db.all(
-        "SELECT \{job_cols} FROM jobs WHERE ended_at > ?1 AND started_at < ?2 LIMIT 64",
+        "\{ended_select} FROM jobs j\{sess_join}\{rr_join} WHERE j.ended_at > ?1 AND j.started_at < ?2 AND COALESCE(j.watch, 0) = 0 AND j.port IS NULL LIMIT 64",
         [big_param(from_ms), big_param(eff_as_of)],
       )
     }
 
     for j in ended_jobs {
-      let watch = wl_i64_field(j, "watch", 0L) != 0L
-      let has_port = !(field(j, "port") is Null)
-      if watch || has_port {
-        continue
-      }
       let sk = wl_str_field(j, "session_key")
-      let (vis, is_remote) = job_visible(sk)
+      let (vis, is_remote) = job_visible_row(sk, field(j, "s_key"), field(j, "s_ws"))
       if !vis {
         continue
       }
@@ -349,20 +368,14 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
           if wl_i64_field(j, "restarts", 0L) != 0L {
             None
           } else if is_remote {
-            if !has_remote_runs {
+            if !has_remote_runs || field(j, "rr_job") is Null {
               None
             } else {
-              let jid = wl_str_field(j, "id")
-              match one(db, "SELECT at FROM remote_runs WHERE job = ?1 AND session = ?2", [Json::string(jid), Json::string(sk)]) {
-                Some(rr) => {
-                  let st = match wl_opt_i64_field(rr, "at") {
-                    Some(ra) => wl_max64(started_at, ra)
-                    None => started_at
-                  }
-                  if ended_at > st { Some(st) } else { None }
-                }
-                None => None
+              let st = match wl_opt_i64_field(j, "rr_at") {
+                Some(ra) => wl_max64(started_at, ra)
+                None => started_at
               }
+              if ended_at > st { Some(st) } else { None }
             }
           } else {
             let state = wl_str_field(j, "state")
@@ -389,11 +402,11 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
     }
   }
 
-  // 3. Machine `host_15m` quarters.
+  // 3. Machine `host_15m` quarters (already ordered by quarter ASC for O(1) cursor merge).
   let mut host_since : Json = Json::null()
   let mut host_cpus : Int64 = 0L
   let mut host_mem_total_kib : Int64 = 0L
-  let host_by_q : Map[Int64, HostQuarterRow] = {}
+  let host_rows : Array[HostQuarterRow] = []
   if db.has_schema("table", "host_15m") {
     match one(db, "SELECT quarter FROM host_15m ORDER BY quarter ASC LIMIT 1", []) {
       Some(r) =>
@@ -417,7 +430,8 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
     )
     for hr in hrows {
       let q = wl_i64_field(hr, "quarter", 0L)
-      host_by_q[q] = {
+      host_rows.push({
+        quarter: q,
         cpu_last_at: wl_i64_field(hr, "cpu_last_at", q * workload_quarter_ms),
         cpu_up_ms: wl_i64_field(hr, "cpu_up_ms", 0L),
         cpu_core_ms: wl_i64_field(hr, "cpu_core_ms", 0L),
@@ -426,14 +440,29 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
         mem_up_ms: wl_i64_field(hr, "mem_up_ms", 0L),
         mem_kib_ms: wl_i64_field(hr, "mem_kib_ms", 0L),
         mem_peak_kib: wl_i64_field(hr, "mem_peak_kib", 0L),
-      }
+      })
     }
   }
 
-  // 4. Aggregate display buckets `[b0, b1)`.
+  // 4. Direct O(spans) bucket placement + per-bucket sweep-line + O(quarters) cursor aggregation.
+  let bucket_agent_ms : Array[Int64] = Array::make(n_buckets, 0L)
+  let bucket_job_ms : Array[Int64] = Array::make(n_buckets, 0L)
+  let bucket_task_ms : Array[Int64] = Array::make(n_buckets, 0L)
+  let bucket_events : Array[Array[(Int64, Int, Int)]] = []
+  for _i = 0; _i < n_buckets; _i = _i + 1 {
+    bucket_events.push([])
+  }
+  if eff_as_of > from_ms {
+    wl_place_spans(agent_spans, 0, from_ms, to_ms, step_ms, eff_as_of, bucket_agent_ms, bucket_events)
+    wl_place_spans(job_spans, 1, from_ms, to_ms, step_ms, eff_as_of, bucket_job_ms, bucket_events)
+    wl_place_spans(task_spans, 2, from_ms, to_ms, step_ms, eff_as_of, bucket_task_ms, bucket_events)
+  }
+
   let buckets : Array[Json] = []
-  let mut b0 = from_ms
-  while b0 < to_ms {
+  let mut h_idx = 0
+  let h_len = host_rows.length()
+  for bi = 0; bi < n_buckets; bi = bi + 1 {
+    let b0 = from_ms + bi.to_int64() * step_ms
     let b1 = wl_min64(to_ms, b0 + step_ms)
     if b0 >= eff_as_of {
       buckets.push({
@@ -453,44 +482,13 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
         "memPeakKib": Json::null(),
         "memComplete": false,
       })
-      b0 = b1
       continue
     }
     let eff_b1 = wl_min64(b1, eff_as_of)
     let denom = eff_b1 - b0
 
     // Sweep-line events: `(at, kind, delta)` where kind 0=agent, 1=job, 2=task; delta -1 sorted before +1 at equal `at`.
-    let events : Array[(Int64, Int, Int)] = []
-    let mut agent_ms = 0L
-    for sp in agent_spans {
-      let s = wl_max64(b0, sp.0)
-      let e = wl_min64(eff_b1, sp.1)
-      if e > s {
-        agent_ms += e - s
-        events.push((s, 0, 1))
-        events.push((e, 0, -1))
-      }
-    }
-    let mut job_ms = 0L
-    for sp in job_spans {
-      let s = wl_max64(b0, sp.0)
-      let e = wl_min64(eff_b1, sp.1)
-      if e > s {
-        job_ms += e - s
-        events.push((s, 1, 1))
-        events.push((e, 1, -1))
-      }
-    }
-    let mut task_ms = 0L
-    for sp in task_spans {
-      let s = wl_max64(b0, sp.0)
-      let e = wl_min64(eff_b1, sp.1)
-      if e > s {
-        task_ms += e - s
-        events.push((s, 2, 1))
-        events.push((e, 2, -1))
-      }
-    }
+    let events = bucket_events[bi]
     events.sort_by((a, b) => if a.0 != b.0 { a.0.compare(b.0) } else { a.2.compare(b.2) })
 
     let mut cur_a = 0
@@ -521,9 +519,9 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
       if tot > peak_tot { peak_tot = tot }
     }
 
-    let agent_avg_milli = (agent_ms * 1000L + denom / 2L) / denom
-    let job_avg_milli = (job_ms * 1000L + denom / 2L) / denom
-    let task_avg_milli = (task_ms * 1000L + denom / 2L) / denom
+    let agent_avg_milli = (bucket_agent_ms[bi] * 1000L + denom / 2L) / denom
+    let job_avg_milli = (bucket_job_ms[bi] * 1000L + denom / 2L) / denom
+    let task_avg_milli = (bucket_task_ms[bi] * 1000L + denom / 2L) / denom
 
     let mut sum_cpu_guar = 0L
     let mut sum_cpu_obs_up = 0L
@@ -542,7 +540,11 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
       let eff_q_end = wl_min64((q + 1L) * workload_quarter_ms, eff_as_of)
       let q_target = eff_q_end - q_start
       if q_target > 0L {
-        if host_by_q.get(q) is Some(hr) {
+        while h_idx < h_len && host_rows[h_idx].quarter < q {
+          h_idx += 1
+        }
+        if h_idx < h_len && host_rows[h_idx].quarter == q {
+          let hr = host_rows[h_idx]
           if hr.cpu_last_at <= eff_q_end {
             let cpu_missing = wl_max64(0L, (hr.cpu_last_at - q_start) - hr.cpu_up_ms)
             let cpu_reached = wl_max64(0L, hr.cpu_last_at - q_start)
@@ -613,7 +615,6 @@ pub fn usage_workload(db : @sql.Db, args : Json) -> Json raise {
       "memPeakKib": mem_peak,
       "memComplete": Json::boolean(mem_complete),
     })
-    b0 = b1
   }
 
   {

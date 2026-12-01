@@ -364,7 +364,7 @@ export class Accounts {
   /// How profile `id` is doing for running `model` (null: its own default): spent as well while that model is passed
   /// over on its account, having run into its own limit there; where windows are split by model group (Antigravity's
   /// Gemini vs Claude / GPT), only that group's windows weigh on `model`.
-  private healthFor(id: string, model: string | null | undefined): ProfileHealth {
+  healthFor(id: string, model: string | null | undefined): ProfileHealth {
     const health = this.healthOf(id);
     const quota = this.modelQuota(id, health.quota, model);
     const scoped = quota !== health.quota ? { ...health, quota } : health;
@@ -389,6 +389,11 @@ export class Accounts {
     if (runs === null || quota?.state !== "ok" || !Array.isArray(quota.scoped)) return q;
     const own = quota.scoped.filter((w: any) => ownedBy(w, runs));
     return own.length > 0 ? { ...q, windows: [...windowsOf(q), ...own] } : q;
+  }
+
+  /// Whether profile `id` can run `model` now (pool.ts `usable`).
+  canRun(id: string, model: string | null | undefined): boolean {
+    return this.can(id, model);
   }
 
   /// Whether profile `id` can run `model` now (pool.ts `usable`).
@@ -662,10 +667,11 @@ export class Accounts {
         // It moves from one billed per use to one paid for already on the next turn without waiting for `cheapToLeave`
         // (provided the subscription has headroom below NEAR_EXHAUSTED_PERCENT or usable overage credits, so a dying
         // 96–99% subscription does not yank a warm fallback session back only to hit its limit again), and from a
-        // paid-for account whose included windows are used up (or whose allowance cannot be read) to one that is not,
-        // only when that loses little (`cheapToLeave`); never from one paid for already to one billed per use. A
-        // crowded window alone moves nothing: sessions moved on it whenever another account was a little emptier, back
-        // and forth between accounts, each move a notice in its chat; only a used-up allowance or a full account does.
+        // paid-for account whose included windows are used up to one that is not, only when that loses little
+        // (`cheapToLeave`); never from one paid for already to one billed per use. Neither a crowded window nor an
+        // unreadable allowance (`quota.state === "unavailable"` while the login still checks ok) moves an existing
+        // session off its account: transient quota poll failures would otherwise kill live sessions on healthy
+        // accounts (2026-12-01), while real auth or rate-limit failures still switch via `auth_retry` and `spend`.
         const unavailable = (p: Profile) => quotaUnavailable(this.healthOf(p.id));
         const higherApiPriority = (p: Profile) => !paid(current) && !paid(p) && apiKeyPriority(p) < apiKeyPriority(current);
         const returnable = (p: Profile) => canReturnToPaid(this.healthFor(p.id, row.model).quota, now);
@@ -674,10 +680,10 @@ export class Accounts {
           fits(p) &&
           this.can(p.id, row.model) &&
           (paid(p) === paid(current)
-            ? ((unavailable(current) && !unavailable(p)) || (!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
+            ? ((!unavailable(p) && overage(current) && !overage(p) && !crowded(p)) || higherApiPriority(p)) && (forceCap || !capped(p))
             : paid(p) && returnable(p) && (capOf(p) === undefined || (!capped(p) && !crowded(p))));
         among = candidates.filter(better);
-        why = !paid(current) ? "off a billed-per-use key" : unavailable(current) ? "its own allowance cannot be read" : "its own allowance is used up";
+        why = !paid(current) ? "off a billed-per-use key" : "its own allowance is used up";
         // Billed per use, none of its runtime's paid for able to take it: back to another runtime's paid for that can
         // (or a strictly higher-priority API key on another runtime when cheap to leave / fresh session), as above.
         if (among.length === 0 && !paid(current) && !holding) {
@@ -695,7 +701,7 @@ export class Accounts {
           const moved = elsewhere(keptProfiles, true, true, allowHigherKey ? curPrio : undefined);
           if (moved) return moved;
         }
-        const upgrading = (!paid(current) && among.some(paid)) || (unavailable(current) && among.some((p) => !unavailable(p)));
+        const upgrading = !paid(current) && among.some(paid);
         const freshIncludedOrHigherPriority = row.runtimeSessionId === null && (among.some(higherApiPriority) || (overage(current) && among.some((p) => paid(p) && !overage(p))));
         if (among.length === 0 || holding || (!upgrading && !freshIncludedOrHigherPriority && !this.cheapToLeave(key))) return withSpelling(current);
       }

@@ -27,12 +27,16 @@ function cloud() {
     kept,
     say,
     call: (_sub: string, method: string, _path: string, body: unknown) =>
-      Effect.suspend(() => say.down ? Effect.fail(new CoreError("network", "the cloud is down")) : Effect.sync(() => {
-        if (method === "GET") return { entries: kept.entries };
-        const adding = (body as { entries: Entry[] }).entries;
-        kept.entries = adding[0]!.seq === 0 ? adding : [...kept.entries.slice(0, adding[0]!.seq), ...adding];
-        return { entries: kept.entries };
-      })) as Effect.Effect<unknown, CoreError>,
+      Effect.suspend(() => {
+        const adding = method === "POST" ? ((body as { entries?: Entry[] })?.entries ?? []) : [];
+        // Cloud-first genesis CAS runs before station fork tests; keep post-genesis appends hitting `say.down` as before.
+        if (say.down && !(method === "POST" && adding[0]?.seq === 0)) return Effect.fail(new CoreError("network", "the cloud is down"));
+        return Effect.sync(() => {
+          if (method === "GET") return { entries: kept.entries };
+          kept.entries = adding[0]!.seq === 0 ? adding : [...kept.entries.slice(0, adding[0]!.seq), ...adding];
+          return { entries: kept.entries };
+        });
+      }) as Effect.Effect<unknown, CoreError>,
   };
 }
 

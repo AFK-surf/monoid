@@ -1,0 +1,15 @@
+import "proc"
+
+// One actor owns the process handle. A returning actor kills the owned group
+// before it reaps the leader and releases the pipes. Long-lived jobs that
+// survive station handover require a different owner.
+pub fn with_child(w : World, argv : Array[String], options : proc::SpawnOptions, use : (proc::Child) -> Result[Unit, String]) -> Result[Unit, String] {
+  let child = proc::child_spawn(w, argv, options)?
+  let result = use(child)
+  let killed = proc::child_kill_tree(w, child)
+  let waited = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  killed?
+  let _ = waited?
+  result
+}

@@ -273,28 +273,16 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
   if name == "" {
     return Err("backup.s3[" + index.to_string() + "].name is required")
   }
-  let endpoint_raw = match base_codec::json_get(raw, "endpoint") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let endpoint = match validate_endpoint(endpoint_raw) {
-    Ok(e) => e
-    Err(e) => return Err(e)
-  }
+  let endpoint_raw = station_common::json_str_field(raw, "endpoint").unwrap_or("")
+  let endpoint = validate_endpoint(endpoint_raw)?
   let region = match base_codec::json_get(raw, "region") {
     None => default_region
     Some(base_codec::Json::Null) => default_region
     Some(base_codec::Json::Str(s)) => if station_common::trim_ascii(s) == "" { default_region } else { station_common::trim_ascii(s) }
     _ => return Err("backup.s3[" + index.to_string() + "].region must be a string")
   }
-  let bucket_raw = match base_codec::json_get(raw, "bucket") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
-  let bucket = match validate_bucket(bucket_raw) {
-    Ok(b) => b
-    Err(e) => return Err(e)
-  }
+  let bucket_raw = station_common::json_str_field(raw, "bucket").unwrap_or("")
+  let bucket = validate_bucket(bucket_raw)?
   let prefix = match base_codec::json_get(raw, "prefix") {
     None => default_prefix
     Some(base_codec::Json::Null) => default_prefix
@@ -313,17 +301,11 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
   if access_key_id == "" {
     return Err("backup.s3[" + index.to_string() + "].accessKeyId is required")
   }
-  let secret_access_key = match base_codec::json_get(raw, "secretAccessKey") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let secret_access_key = station_common::json_str_field(raw, "secretAccessKey").unwrap_or("")
   if secret_access_key == "" {
     return Err("backup.s3[" + index.to_string() + "].secretAccessKey is required")
   }
-  let encryption_key = match base_codec::json_get(raw, "encryptionKey") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let encryption_key = station_common::json_str_field(raw, "encryptionKey").unwrap_or("")
   if !is_hex64(encryption_key) {
     return Err("backup.s3[" + index.to_string() + "].encryptionKey must be a 64-character lowercase hex string")
   }
@@ -386,10 +368,7 @@ pub fn read_backup_config(raw_config : base_codec::Json) -> NormalizedBackupConf
     }
     _ => ()
   }
-  let accept_others = match base_codec::json_get(b, "acceptOthers") {
-    Some(base_codec::Json::Bool(false)) => false
-    _ => true
-  }
+  let accept_others = station_common::json_bool_field(b, "acceptOthers").unwrap_or(true)
   let s3 : Array[NormalizedS3Target] = []
   match base_codec::json_get(b, "s3") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -561,10 +540,7 @@ pub fn apply_backup_update(
             None => ""
           }
         }
-        let raw_sk = match base_codec::json_get(item, "secretAccessKey") {
-          Some(base_codec::Json::Str(s)) => s
-          _ => ""
-        }
+        let raw_sk = station_common::json_str_field(item, "secretAccessKey").unwrap_or("")
         let secret_access_key = if raw_sk != "" {
           raw_sk
         } else {
@@ -608,10 +584,7 @@ pub fn apply_backup_update(
             None => ()
           }
         }
-        let norm = match normalize_s3_target(base_codec::json_obj(merged_fields), i) {
-          Ok(t) => t
-          Err(e) => return Err(e)
-        }
+        let norm = normalize_s3_target(base_codec::json_obj(merged_fields), i)?
         next_s3.push(norm)
       }
       s3_out = next_s3

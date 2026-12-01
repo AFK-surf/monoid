@@ -1,0 +1,19 @@
+import "base_codec"
+import "builders_core"
+import "readops_chats"
+import "readops_core"
+
+fn shared_event_reader(store : WholeStore, agents : WholeAgents) -> () -> Option[base_codec::Json] {
+  let client = builders_core::ShellClient::new()
+  fn() -> Option[base_codec::Json] {
+    let st = match store.require_open() { Ok(s) => s, Err(_) => return None }
+    if ro_ensure_chat_indexes(st.db) is Err(_) { return None }
+    let ask = ro_build_ask(agents, Map::new(), Map::new(), None, [])
+    match ro_run_with_pending(st.db, RoStepBudget::new(), fn() -> Result[base_codec::Json, readops_core::ReadError] {
+      readops_chats::shared_of(st.db, client, store.data_dir, agents.jobs.fs.sep, ask)
+    }) {
+      Ok(result) => base_codec::json_get(result, "rows")
+      Err(_) => None
+    }
+  }
+}

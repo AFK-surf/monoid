@@ -293,6 +293,8 @@ fn agent_prose_node(
   across_of? : (Int) -> @view.Scroll = fn(_) { @view.Scroll::across() },
   tracks_of? : (Int) -> @view.TracksKept? = fn(_) { None },
   files_too? : Bool = true,
+  in_poke? : Bool = false,
+  preview? : Bool = false,
   share? : MessageShare? = None,
 ) -> Unit {
   let place = message_files_at(here, fn() { m().said }, share=fn() { share })
@@ -353,7 +355,9 @@ fn agent_prose_node(
       w,
       fn() { m().text },
       tree=fn() { m().md },
-      size=fn() { body_size },
+      size=fn() { if in_poke { @sf.theme().t.meta } else { body_size } },
+      one_line=preview,
+      ink=fn() { if preview { @sf.theme().p.muted } else { @sf.theme().p.text } },
       typography=fn() {
         @sf.MdTypography::{
           ..@sf.md_typography_default,
@@ -367,7 +371,7 @@ fn agent_prose_node(
       lit~,
       // (its tables slid sideways out over the row's side to the pane's edge: the side as the list is laid out now, a
       // binding: the pane resized or the side panel opened moves its tables' ends, the same nodes; none in a picture)
-      bleed=fn() { if here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } },
+      bleed=fn() { if in_poke || here.picture is Some(_) { 0.0 } else { row_side((here.width)()) } },
       // (none of its tables' copy keys in a picture of the chat; its tables fitted to the picture taken)
       copy=here.picture is None,
       fit_tables=here.picture is Some({ taking: true, .. }),

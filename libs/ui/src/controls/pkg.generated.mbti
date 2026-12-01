@@ -1501,6 +1501,8 @@ pub let media_badge_optical_pr : @ui.Space
 
 pub fn media_badge_pad_for(Double) -> (@ui.Space, @ui.Space)
 
+pub fn media_badge_percent_min_w(@view.View) -> Double
+
 pub let media_badge_pl : @ui.Space
 
 pub let media_badge_pr : @ui.Space
@@ -1565,6 +1567,8 @@ pub fn menu_clean_items(Array[MenuItem?]) -> Array[MenuItem?]
 pub fn menu_held_node() -> Unit
 
 pub fn menu_item_of(String, () -> Unit, icon? : String, danger? : Bool, disabled? : Bool, chosen? : Bool, checked? : Bool, heading? : Bool, further? : Bool) -> MenuItem
+
+pub fn menu_pull_down(Double, Double) -> Bool
 
 pub fn menu_node(@view.View, () -> Bool, (@view.View) -> @view.View, () -> Array[MenuItem?], String, @view.Along, Double, Bool, Bool, (MenuItem) -> Unit, () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int32) -> MenuExtra, min_w? : Double, max_w? : Double, side? : @view.Side, modal? : Bool) -> Unit
 
@@ -1971,7 +1975,7 @@ pub fn panel_link_button_node(@view.View, () -> String, () -> Unit, tone? : Pane
 #callsite(autofill(loc))
 pub fn[K : Hash + Eq] panel_list_node(@view.View, () -> Array[K], (@view.View, K) -> Unit, est~ : Double, fills? : Bool, most? : () -> Double, place? : @view.ListPlace[K], stick_end? : Bool, loc~ : SourceLoc) -> @view.View
 
-pub fn panel_nodes(String, (@view.View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (@view.View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : @view.Side, along? : @view.Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int32, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (@view.View) -> Unit, head_end? : (@view.View) -> Unit, scrolls_under? : Bool) -> Unit
+pub fn panel_nodes(String, (@view.View, () -> Unit) -> Unit, from~ : Anchor, w? : Double, fits? : Bool, heads_itself? : Bool, fade_out_together? : Bool, description? : String, foot? : (@view.View, () -> Unit) -> Unit, wide? : Bool, live? : () -> (String, String, String), gone? : () -> Unit, tall? : Double, focus? : Bool, ruled? : Bool, form? : Bool, grows? : Bool, dock_first? : Bool, popover? : Bool, side? : @view.Side, along? : @view.Along, offset? : Double, hugs? : Bool, hugs_centred? : Bool, hugs_wide? : Bool, match_panel? : Int32, steps? : Bool, back? : () -> Unit, top_share? : Double, most? : () -> Double, stage? : Bool, above? : (@view.View) -> Unit, head_end? : (@view.View) -> Unit, scrolls_under? : Bool, solid_panel? : Bool) -> Unit
 
 #callsite(autofill(loc))
 pub fn panel_note_node(@view.View, () -> String, loc~ : SourceLoc) -> Unit

@@ -1574,6 +1574,7 @@ test "Small sheet_node: last_presented returns the reused sheet serial after pan
 
 ///|
 test "Large Menu -> Confirm: inline popover slide, no AsDialog/scrim, Dialog a11y, danger vs non-danger keyboard, Back/Esc/Cmd+., and single-shot execution" {
+  set_words(fn(key, _) { key })
   let back_label = t("common.back")
   let cancel_label = t("common.cancel")
   let runs = Ref(0)
@@ -1820,6 +1821,7 @@ test "Menu -> Confirm lifecycle: run() opening another confirm does not reuse cl
 
 ///|
 test "Small Sheet Menu -> Confirm: Escape/Back returns to menu page, Cancel closes menu sheet, Confirm executes once" {
+  set_words(fn(key, _) { key })
   let cancel_label = t("common.cancel")
   let ran = Ref(0)
   let t = presenting_tester(

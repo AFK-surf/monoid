@@ -352,7 +352,7 @@ test "wave_a1_p0_2_shared_rig_persistence_writes_and_rolls_back_on_error" {
   }
   test_wd_assert(station_cloud::write_state("/p02", cs, fs) is Ok(_), "write_state")
   let cloud = station_cloud::CloudStore::open("/p02", fs)
-  let ops_mem = station_ops::MemFs::new()
+  let ops_mem = MemFs::new()
 
   // 1) persist_rig_pending_lock writes joined pending lock file and does not overwrite
   let lock_h = "1111222233334444111122223333444411112222333344441111222233334444"
@@ -522,7 +522,7 @@ test "wave_a1_p1_3_lock_root_must_advertise_devices_and_refusal_must_include_loc
   // 2) Authenticate hello from unapproved new_dev_pub with SeenDevices wired:
   //    - refusal MUST include `lock`, `person`, and `entries`
   //    - SeenDevices MUST have recorded new_dev_pub BEFORE lock refusal and persisted to seen-devices.json!
-  let ops_mem = station_ops::MemFs::new()
+  let ops_mem = MemFs::new()
   let sd_path = "/wa1/mesh/seen-devices.json"
   let sd = SeenDevices::open(ops_mem.ops(), sd_path, 42, sep="/")
   let jwt = test_wd_make_jwt(cloud_seed, "k1", [
@@ -910,7 +910,7 @@ test "r2_p1_8_refusal_out_gives_removal_proof_to_removed_device_and_omits_for_na
 
 test "r2_p2_seen_devices_dirty_retry_and_per_sub_cap" {
   let fail_write : Array[Bool] = [true]
-  let ops_mem = station_ops::MemFs::new()
+  let ops_mem = MemFs::new()
   let base_fs = ops_mem.ops()
   let fs = station_ops::OpsFs::{
     read_bytes: base_fs.read_bytes,
@@ -1048,7 +1048,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
     rig_owner_name: "Lin",
     rig_person_lock_id: lin_lock,
   }
-  let drive_fs = station_screens::MemDriveFs::new().fs()
+  let drive_fs = MemDriveFs::new().fs()
   let core = test_init_pre_handover_with_deps(
     cfg,
     drive_fs,
@@ -1060,7 +1060,7 @@ test "r2_p1_6_and_p2_mixed_rig_per_ws_owner_sub_and_dynamic_rig_full" {
     fn() -> Int64 { now_ms },
     held_rig=false,
   )
-  let ops_mem = station_ops::MemFs::new()
+  let ops_mem = MemFs::new()
   wire_whole_rig_persistence(core, cloud, ops_mem.ops(), "/p16", "/", 99)
 
   // 1) Grant for ws-rig-a signed by sub-lin (sub != email!) MUST succeed!
@@ -1228,6 +1228,10 @@ fn r2_make_mock_proxy_io(
       }
       Ok(b)
     },
+    resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+      if host == "127.0.0.1" && reject_lo { station_sys::TunnelResolveResult::BlockedLoopback } else { station_sys::TunnelResolveResult::Allowed(host) }
+    },
+    resolve_host_async: fn(_ev : Int64, _host : String, _reject_lo : Bool) -> Bool { false },
     log: fn(_s : String) -> Unit {},
   }
 }
@@ -2017,10 +2021,10 @@ test "r3_p1_5_workspace_leave_and_rejoin_clears_old_open_and_grants_without_touc
     rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
   }
   let core = test_init_pre_handover_with_deps(
-    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
-  wire_whole_rig_persistence(core, cloud, station_ops::MemFs::new().ops(), "/r3p15", "/", 99)
+  wire_whole_rig_persistence(core, cloud, MemFs::new().ops(), "/r3p15", "/", 99)
   let prev_owners = snapshot_rig_owners(cloud, now_s.to_double())
 
   // Open ws-a + grant ws-a and ws-b
@@ -2114,10 +2118,10 @@ test "r4_p1_a_offline_rig_leave_clears_residual_disk_grants_on_reconcile" {
     rig_owner_email: "", rig_owner_name: "", rig_person_lock_id: "",
   }
   let core = test_init_pre_handover_with_deps(
-    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
-  wire_whole_rig_persistence(core, cloud, station_ops::MemFs::new().ops(), "/r4p1a", "/", 99)
+  wire_whole_rig_persistence(core, cloud, MemFs::new().ops(), "/r4p1a", "/", 99)
 
   // Seed open setting for ws-offline while it was a rig
   let open_off = wa1_make_rig_stmt(
@@ -2215,10 +2219,10 @@ test "r5_p1_1_whole_core_running_cancels_active_remote_tasks_on_close_and_leave"
     random_token: fn() -> Result[String, String] { Ok("test-token-only-unit-0123456789abcdef0123456789") },
   }
   let core = test_init_pre_handover_with_deps(
-    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), job_proc,
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), job_proc,
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
-  wire_whole_rig_persistence(core, cloud, station_ops::MemFs::new().ops(), "/r5p11", "/", 99)
+  wire_whole_rig_persistence(core, cloud, MemFs::new().ops(), "/r5p11", "/", 99)
 
   // Open ws-a & ws-b
   let open_a = wa1_make_rig_stmt(
@@ -2359,10 +2363,10 @@ test "r5_p1_6_held_prevents_advancing_prev_owners_until_persisted" {
   }
   // Seed disk grants with ws-h open under lin
   let core_seed = test_init_pre_handover_with_deps(
-    cfg, station_screens::MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
+    cfg, MemDriveFs::new().fs(), None, test_noop_fs(), test_noop_proc_backend(),
     fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) }, None, fn() -> Int64 { now_ms }, held_rig=false,
   )
-  wire_whole_rig_persistence(core_seed, cloud, station_ops::MemFs::new().ops(), "/r5p16", "/", 99)
+  wire_whole_rig_persistence(core_seed, cloud, MemFs::new().ops(), "/r5p16", "/", 99)
   let open_h = wa1_make_rig_stmt(
     lin_seed, lin_pub, station_rig::Kind::Settings,
     form::Json::Obj([
@@ -2443,6 +2447,10 @@ test "r5_p2_proxy_http_truncates_content_length_and_aborts_on_premature_eof_or_b
       stream_conn_id: fn(_s : Int64) -> Int64 { 1L },
       close_mesh_conn: fn(_cid : Int64, _f : Bool, _code : Int, _r : String) -> Unit {},
       random_bytes: fn(n : Int) -> Result[Bytes, String] { Ok(Bytes::new(n)) },
+      resolve_host: fn(host : String, reject_lo : Bool) -> station_sys::TunnelResolveResult {
+        if host == "127.0.0.1" && reject_lo { station_sys::TunnelResolveResult::BlockedLoopback } else { station_sys::TunnelResolveResult::Allowed(host) }
+      },
+      resolve_host_async: fn(_ev : Int64, _host : String, _reject_lo : Bool) -> Bool { false },
       log: fn(_m : String) -> Unit {},
     }
     let proxy = RigPeerHttpProxy::new()
@@ -2847,4 +2855,80 @@ test "r8_opus_p2_single_device_removal_preserves_valid_other_device_grants_and_s
     ]),
   )
   test_wd_assert(rig.grants.settings("ws-r8op", replay_a_5, None) is Err(_), "settings floor 10 MUST still block A open=true seq=5")
+}
+
+test "f6a_p1_1_commit_rig_due_stops_all_in_rig_only_and_leaves_workspace_in_mixed_mode" {
+  let now_s = 1796000000.0
+  let (_, st_pub, _) = test_wd_seed(140)
+
+  // Case 1: only 1 full workspace ("ws-home") -> transitioning to rig triggers `on_rig_only`, NOT `on_leave_ws`.
+  let cloud1 = r2_make_cloud_with_ws("ws-home", st_pub, "/f6a-rig-only")
+  let rig_self = station_cloud::RigSelf::{ owner: "sub-lin", owner_email: "lin@example.com", owner_name: "Lin", person: st_pub }
+  match cloud1.state {
+    Some(cs) => {
+      cs.rig_pending.set("ws-home", station_cloud::RigPendingEntry::{ rig: rig_self, at: 1796000000L })
+      cs.rig_due = ["ws-home"]
+    }
+    None => panic("missing cloud1 state")
+  }
+  let rig_only_calls : Array[String] = []
+  let leave_calls : Array[(String, Bool)] = []
+  let clear_calls : Array[String] = []
+  let changed1 = commit_rig_due_with(
+    cloud1,
+    now_s,
+    fn(ws : String) -> Unit { rig_only_calls.push(ws) },
+    fn(ws : String, is_home : Bool) -> Unit { leave_calls.push((ws, is_home)) },
+    fn(ws : String) -> Unit { clear_calls.push(ws) },
+  )
+  test_wd_assert(changed1, "rig-only transition must report changed")
+  test_wd_assert(rig_only_calls.length() == 1 && rig_only_calls[0] == "ws-home", "rig-only must stop all sessions/jobs/connects")
+  test_wd_assert(leave_calls.length() == 0, "rig-only must not take mixed-mode branch")
+  test_wd_assert(clear_calls.length() == 1 && clear_calls[0] == "ws-home", "must clear rig grants for ws-home")
+  match cloud1.state {
+    Some(cs) => {
+      test_wd_assert(cs.rig is Some(_), "cs.rig must be applied")
+      test_wd_assert(cs.rig_due.length() == 0 && !cs.rig_pending.contains("ws-home"), "rig_due and rig_pending cleared")
+    }
+    None => panic("missing cloud1 state after commit")
+  }
+
+  // Case 2: 2 full workspaces ("ws-home" + "ws-other") -> transitioning "ws-home" takes mixed-mode `on_leave_ws("ws-home", true)`.
+  let cloud2 = r2_make_cloud_with_ws("ws-home", st_pub, "/f6a-mixed")
+  match cloud2.state {
+    Some(cs) => {
+      cs.joined = [
+        station_cloud::Joined::{
+          workspace: "ws-other",
+          workspace_name: "Other",
+          workspace_emoji: None,
+          workspace_icon: None,
+          name: "St1",
+          peers: [],
+          revocations: [],
+          locked: false,
+          rigs: None,
+          ways: None,
+          rig: None,
+        },
+      ]
+      cs.rig_pending.set("ws-home", station_cloud::RigPendingEntry::{ rig: rig_self, at: 1796000000L })
+      cs.rig_due = ["ws-home"]
+    }
+    None => panic("missing cloud2 state")
+  }
+  let rig_only2 : Array[String] = []
+  let leave2 : Array[(String, Bool)] = []
+  let clear2 : Array[String] = []
+  let changed2 = commit_rig_due_with(
+    cloud2,
+    now_s,
+    fn(ws : String) -> Unit { rig_only2.push(ws) },
+    fn(ws : String, is_home : Bool) -> Unit { leave2.push((ws, is_home)) },
+    fn(ws : String) -> Unit { clear2.push(ws) },
+  )
+  test_wd_assert(changed2, "mixed-mode transition must report changed")
+  test_wd_assert(rig_only2.length() == 0, "mixed-mode must not stop all connects/other workspaces")
+  test_wd_assert(leave2.length() == 1 && leave2[0].0 == "ws-home" && leave2[0].1, "mixed-mode must leave ws-home with is_home=true")
+  test_wd_assert(clear2.length() == 1 && clear2[0] == "ws-home", "mixed-mode must clear rig grants for ws-home")
 }

@@ -790,10 +790,6 @@ pub fn VaultProxy::is_listening(self : VaultProxy) -> Bool {
   self.listener_id >= 0 && !self.closed
 }
 
-pub fn VaultProxy::active_runs(self : VaultProxy) -> Int {
-  self.runs.length()
-}
-
 pub fn VaultProxy::active_conns(self : VaultProxy) -> Int {
   self.conns.length()
 }

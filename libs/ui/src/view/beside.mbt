@@ -464,7 +464,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> (Double, Doubl
   }
   seen.push(at)
   let (ax, ay) = self.laid_window_at(b.anchor.at, seen)
-  seen.pop() |> ignore
+  seen.unsafe_pop() |> ignore
   let a = self.nodes[b.anchor.at]
   let (aw, ah) = (a.flex.width, a.flex.height)
   let (ax, ay, aw, ah) = match n.beside_piece {
@@ -505,7 +505,7 @@ fn Tree::beside_laid(self : Tree, at : Int, seen : Array[Int]) -> (Double, Doubl
       } else {
         seen.push(at)
         let (host_x, _) = self.laid_window_at(h.at, seen)
-        seen.pop() |> ignore
+        seen.unsafe_pop() |> ignore
         let hw = self.laid_width_of(h.at)
         let left_x = if rect.0 < host_x { rect.0 } else { host_x }
         let right_x = dmax(rect.0 + rect.2, host_x + hw)

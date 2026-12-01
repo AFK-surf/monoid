@@ -75,22 +75,31 @@ function parseBrand(src) {
 
 function formatEntry(val) {
   if (typeof val === "string") {
-    return `Some(CatalogEntry::Plain(${pionStr(val)}))`;
+    return `CatalogEntry::Plain(${pionStr(val)})`;
   }
   if (val && typeof val === "object" && typeof val.other === "string") {
     const oneExpr = typeof val.one === "string" ? `Some(${pionStr(val.one)})` : "None";
-    return `Some(CatalogEntry::Plural(${oneExpr}, ${pionStr(val.other)}))`;
+    return `CatalogEntry::Plural(${oneExpr}, ${pionStr(val.other)})`;
   }
   throw new Error(`gen-i18n.mjs: unsupported catalog entry: ${JSON.stringify(val)}`);
 }
 
-function emitLookupFn(name, dict) {
-  const keys = Object.keys(dict).sort();
+// One match arm per key carrying all five languages: a key costs one line however many
+// languages exist, and the catalogs' key parity (held by the client i18n tests) is checked here.
+function emitLookupFn(dicts) {
+  const keys = Object.keys(dicts.zh).sort();
+  for (const [lang, dict] of Object.entries(dicts)) {
+    const theirs = Object.keys(dict);
+    if (theirs.length !== keys.length || !keys.every((k) => Object.hasOwn(dict, k))) {
+      throw new Error(`gen-i18n.mjs: station.json keys of ${lang} do not match zh`);
+    }
+  }
   const lines = [];
-  lines.push(`pub fn ${name}(key : String) -> Option[CatalogEntry] {`);
+  lines.push(`pub fn catalog_entries(key : String) -> Option[LangEntries] {`);
   lines.push(`  match key {`);
   for (const k of keys) {
-    lines.push(`    ${pionStr(k)} => ${formatEntry(dict[k])}`);
+    const f = (lang) => formatEntry(dicts[lang][k]);
+    lines.push(`    ${pionStr(k)} => Some(LangEntries::{ zh: ${f("zh")}, zh_tw: ${f("zhTw")}, en: ${f("en")}, ja: ${f("ja")}, ko: ${f("ko")} })`);
   }
   lines.push(`    _ => None`);
   lines.push(`  }`);
@@ -114,6 +123,15 @@ function generate() {
   lines.push("pub enum CatalogEntry {");
   lines.push("  Plain(String)");
   lines.push("  Plural(Option[String], String)");
+  lines.push("}");
+  lines.push("");
+  lines.push("/// A key's words in every language (the five station.json files hold the same keys).");
+  lines.push("pub struct LangEntries {");
+  lines.push("  pub zh : CatalogEntry");
+  lines.push("  pub zh_tw : CatalogEntry");
+  lines.push("  pub en : CatalogEntry");
+  lines.push("  pub ja : CatalogEntry");
+  lines.push("  pub ko : CatalogEntry");
   lines.push("}");
   lines.push("");
   lines.push("pub struct Product {");
@@ -154,21 +172,9 @@ function generate() {
   lines.push("  ]");
   lines.push("}");
   lines.push("");
-  lines.push(`pub let CATALOG_ZH_COUNT : Int = ${Object.keys(zh).length}`);
-  lines.push(`pub let CATALOG_ZH_TW_COUNT : Int = ${Object.keys(zhTw).length}`);
-  lines.push(`pub let CATALOG_EN_COUNT : Int = ${Object.keys(en).length}`);
-  lines.push(`pub let CATALOG_JA_COUNT : Int = ${Object.keys(ja).length}`);
-  lines.push(`pub let CATALOG_KO_COUNT : Int = ${Object.keys(ko).length}`);
+  lines.push(`pub let CATALOG_COUNT : Int = ${Object.keys(zh).length}`);
   lines.push("");
-  lines.push(emitLookupFn("catalog_zh", zh));
-  lines.push("");
-  lines.push(emitLookupFn("catalog_zh_tw", zhTw));
-  lines.push("");
-  lines.push(emitLookupFn("catalog_en", en));
-  lines.push("");
-  lines.push(emitLookupFn("catalog_ja", ja));
-  lines.push("");
-  lines.push(emitLookupFn("catalog_ko", ko));
+  lines.push(emitLookupFn({ zh, zhTw, en, ja, ko }));
   lines.push("");
 
   return lines.join("\n");

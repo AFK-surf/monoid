@@ -347,38 +347,6 @@ pub fn canonicalize_with_existing_ancestor(
   Err("path depth limit exceeded: " + target)
 }
 
-/// Resolves and validates a session CWD against path traversal and workspace root containment.
-pub fn resolve_safe_session_cwd(
-  row_cwd : Option[String],
-  row_workspace : String,
-  data_dir : String,
-  sep : String,
-) -> Result[String, String] {
-  match row_cwd {
-    Some(c) => {
-      let trimmed = c.trim()
-      if trimmed.length() > 0 {
-        if path_has_parent_traversal(trimmed) {
-          return Err("session cwd contains path traversal")
-        }
-        if !nodepath::is_absolute(sep, trimmed) {
-          return Err("session cwd must be an absolute path")
-        }
-        return Ok(trimmed)
-      }
-    }
-    None => ()
-  }
-  let ws_dir = row_workspace.trim()
-  if ws_dir.length() > 0 {
-    if !is_path_within_root(ws_dir, data_dir, sep) {
-      return Err("session workspace escapes station data_dir")
-    }
-    return Ok(ws_dir)
-  }
-  Ok(data_dir)
-}
-
 /// Computes the server-owned collision-free default session workspace directory strictly from `(data_dir, ws, skey)`.
 pub fn server_session_workspace_dir(
   data_dir : String,
@@ -682,27 +650,6 @@ pub fn resolve_canonical_session_cwd(
   }
 }
 
-/// Pure newline-boundary ACK calculation (Abstraction 2):
-/// Returns `Some(nl_end_pos)` ONLY when `payload` contains at least one `\n` byte beyond `prev_acked`,
-/// ensuring neither fresh nor adopted runners ever ACK a partial JSON line across `SIGUSR2` handovers.
-pub fn compute_newline_acked_end(at : Int64, payload : Bytes, prev_acked : Int64) -> Option[Int64] {
-  let mut last_nl = -1
-  for i in 0..<payload.length() {
-    if (payload[i].to_int() & 0xFF) == 10 {
-      last_nl = i
-    }
-  }
-  if last_nl < 0 {
-    return None
-  }
-  let nl_end = at + (last_nl + 1).to_int64()
-  if nl_end > prev_acked {
-    Some(nl_end)
-  } else {
-    None
-  }
-}
-
 /// Escapes XML attribute values for `<message ...>` envelopes.
 fn escape_xml_attr(s : String) -> String {
   s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
@@ -770,24 +717,6 @@ pub fn query_thread_moved_to(
       _ => None
     }
     _ => None
-  }
-}
-
-/// Formats a prompt with an optional `<skill-invocation>` wrapper (1:1 with TS skill delivery).
-pub fn format_prompt_with_skill(
-  text : String,
-  skill_name : Option[String],
-  skill_body : Option[String],
-) -> String {
-  match (skill_name, skill_body) {
-    (Some(name), Some(body)) => {
-      if name.length() > 0 && body.length() > 0 {
-        "<skill-invocation name=\"" + name + "\">\n" + body + "\n</skill-invocation>\n\n" + text
-      } else {
-        text
-      }
-    }
-    _ => text
   }
 }
 
@@ -1568,44 +1497,6 @@ pub fn build_acp_set_model_frame_with_id(req_id : String, session_id : String, m
   ) + "\n"
 }
 
-/// Builds ACP `session/set_model` request frame.
-pub fn build_acp_set_model_frame(session_id : String, model : String) -> String {
-  build_acp_set_model_frame_with_id("set_model", session_id, model)
-}
-
-/// Builds Kiro CLI's `_kiro.dev/commands/options` request frame for its `effort` command (kiro.ts `kiroEffortAsked`):
-/// its answer lists the current model's effort levels, the one in use marked `[active]`.
-pub fn build_kiro_effort_options_frame(session_id : String) -> String {
-  station_drivers::acp_rpc_frame(
-    "effort_options",
-    "_kiro.dev/commands/options",
-    base_codec::json_obj([
-      ("sessionId", base_codec::json_str(session_id)),
-      ("command", base_codec::json_str("effort")),
-    ]),
-  ) + "\n"
-}
-
-/// Builds Kiro CLI's `_kiro.dev/commands/execute` request frame that sets the effort of a running session (kiro.ts
-/// `kiroEffortSet`): `command` is an object naming the command and its `args.value`, the one shape Kiro CLI parses.
-/// Sent only for a level the options frame's answer lists.
-pub fn build_kiro_effort_frame(session_id : String, effort : String) -> String {
-  station_drivers::acp_rpc_frame(
-    "effort",
-    "_kiro.dev/commands/execute",
-    base_codec::json_obj([
-      ("sessionId", base_codec::json_str(session_id)),
-      (
-        "command",
-        base_codec::json_obj([
-          ("command", base_codec::json_str("effort")),
-          ("args", base_codec::json_obj([("value", base_codec::json_str(effort))])),
-        ]),
-      ),
-    ]),
-  ) + "\n"
-}
-
 /// Parses any JSON-RPC 2.0 response line (with a string `id` and no `method`), returning
 /// `Some((rpc_id, Ok(result_json) | Err(error_message)))`.
 pub fn parse_jsonrpc_response_line(line : String) -> Option[(String, Result[base_codec::Json, String])] {
@@ -2357,6 +2248,8 @@ pub fn resolve_authorized_profile(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   profile_pinned~ : Bool = false,
+  host_workspaces~ : Option[Map[String, Array[String]]] = None,
+  revoked_borrowed~ : Option[Map[String, Bool]] = None,
 ) -> Result[station_drivers::Profile, String] {
   let rt_str = station_drivers::runtime_kind_to_str(runtime_kind)
   let disabled_rts = station_whole::disabled_runtimes_from_json(cfg_raw)
@@ -2387,15 +2280,14 @@ pub fn resolve_authorized_profile(
           let mut borrowed = false
           let mut share_id : Option[String] = None
           let mut share_host : Option[String] = None
-          let share_ws : Array[String] = []
+          let mut share_ws : Array[String] = []
           match base_codec::json_get(p, "share") {
             Some(sh) => {
               borrowed = station_common::json_bool_field(sh, "borrowed").unwrap_or(false)
               match station_common::json_str_field(sh, "id") { Some(s) if s.trim().length() > 0 => share_id = Some(s.trim()), _ => () }
               match station_common::json_str_field(sh, "host") { Some(s) if s.trim().length() > 0 => share_host = Some(s.trim()), _ => () }
-              if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) { enabled = false }
-              let ws_items = station_common::json_str_list(sh, "workspaces")
-              for wi in 0..<ws_items.length() { share_ws.push(ws_items[wi]) }
+              if station_common::json_bool_field(sh, "paused").unwrap_or(false) || station_common::json_bool_field(sh, "hostOff").unwrap_or(false) || (borrowed && pshare_is_borrowed_revoked(share_host, share_id, revoked_borrowed)) { enabled = false }
+              share_ws = pshare_effective_borrowed_workspaces(borrowed, share_host, sh, host_workspaces)
             }
             None => ()
           }
@@ -2509,7 +2401,8 @@ pub fn resolve_authorized_profile(
                 return resolve_authorized_profile(
                   cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
                   model=model, now_ms=now_ms, discovered_models=discovered_models,
-                  allowed_models=allowed_models, profile_pinned=true,
+                  allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
+                  revoked_borrowed=revoked_borrowed,
                 )
                 _ => ()
               }
@@ -2549,21 +2442,16 @@ pub fn resolve_authorized_profile(
     ) {
       Ok(picked_id) => if picked_id.length() > 0 && picked_id != "default" {
         return resolve_authorized_profile(
-          cfg_raw,
-          picked_id,
-          runtime_kind,
-          session_ws,
-          home_ws,
-          data_dir,
-          sep,
-          model=model,
-          now_ms=now_ms,
-          discovered_models=discovered_models,
-          allowed_models=allowed_models,
+          cfg_raw, picked_id, runtime_kind, session_ws, home_ws, data_dir, sep,
+          model=model, now_ms=now_ms, discovered_models=discovered_models,
+          allowed_models=allowed_models, host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
         )
       }
       Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
     }
+  }
+  if req_id.length() > 0 && req_id != "default" {
+    return Err("unknown profile: " + req_id)
   }
   Ok(station_drivers::Profile::default(safe_id, Some(runtime_kind), fallback_home))
 }
@@ -2600,23 +2488,18 @@ pub fn resolve_session_launch_policy(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   profile_pinned~ : Bool = false,
+  host_workspaces~ : Option[Map[String, Array[String]]] = None,
+  revoked_borrowed~ : Option[Map[String, Bool]] = None,
 ) -> Result[SessionLaunchPolicy, String] {
   let sess_ws = match row.ws {
     Some(w) => if w.length() > 0 { w } else { home_ws }
     None => home_ws
   }
   let profile = match resolve_authorized_profile(
-    cfg_raw,
-    row.profile,
-    runtime_kind,
-    sess_ws,
-    home_ws,
-    data_dir,
-    sep,
-    model=row.model,
-    discovered_models=discovered_models,
-    allowed_models=allowed_models,
-    profile_pinned=profile_pinned,
+    cfg_raw, row.profile, runtime_kind, sess_ws, home_ws, data_dir, sep,
+    model=row.model, discovered_models=discovered_models,
+    allowed_models=allowed_models, profile_pinned=profile_pinned,
+    host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
   ) {
     Ok(p) => p
     Err(e) => return Err(e)

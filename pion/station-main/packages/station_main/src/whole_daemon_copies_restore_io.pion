@@ -225,10 +225,7 @@ fn upd_restore_record_restore_history(
     }
   }
   let at_ms = host_shim::wall_ms()
-  let rand_id = match station_sys::random_hex(4) {
-    Ok(h) => h
-    Err(_) => "0000"
-  }
+  let rand_id = station_sys::random_hex(4).unwrap_or("0000")
   let entry = base_codec::json_obj([
     ("id", base_codec::json_str("restore-" + at_ms.to_string() + "-" + rand_id)),
     ("at", base_codec::json_int64(at_ms)),
@@ -420,7 +417,7 @@ fn upd_restore_parse_and_enqueue_head(
   job.head_raw = Some(plain)
   for i in 0..<head.batches.length() {
     let b = head.batches[i]
-    if !station_whole::is_safe_replica_id(b) {
+    if !station_replica::is_batch(b) {
       fail_copies_restore_job(ctx, st, "unsafe batch name in head.json", "error")
       return false
     }
@@ -595,6 +592,10 @@ fn upd_restore_handle_restore_item_bytes(
         Ok(p) => p
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
+      match station_replica::verify_restored_batch_prefix(b, crypto::sha256_hex(plain)) {
+        Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+        Ok(_) => ()
+      }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, job.gen, "log", b])
       match station_whole::rep_write_binary_atomic(dst, plain) {
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
@@ -605,6 +606,11 @@ fn upd_restore_handle_restore_item_bytes(
     }
 
     RestoreFetchItem::ChatFile(h) => {
+      if status == 404 {
+        bump_done()
+        upd_restore_pump_restore_job(ctx, st, job)
+        return
+      }
       if status < 200 || status >= 300 {
         fail_copies_restore_job(ctx, st, "chat file fetch failed (HTTP " + status.to_string() + ")", "error")
         return
@@ -613,9 +619,14 @@ fn upd_restore_handle_restore_item_bytes(
         Ok(p) => p
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
       }
-      if crypto::sha256_hex(plain) != h {
-        fail_copies_restore_job(ctx, st, "restored file sha256 mismatch for " + h, "error")
-        return
+      match station_replica::verify_restored_file_hash(h, crypto::sha256_hex(plain)) {
+        Err(e) => {
+          let _ = host_shim::write_stderr_line("[replica] warn: skipping SHA-256 mismatched restored chat file: " + e)
+          bump_done()
+          upd_restore_pump_restore_job(ctx, st, job)
+          return
+        }
+        Ok(_) => ()
       }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
       match station_whole::rep_write_binary_atomic(dst, plain) {
@@ -639,6 +650,15 @@ fn upd_restore_handle_restore_item_bytes(
       let plain = match decrypt_if_s3(job.origin, "files/" + h) {
         Ok(p) => p
         Err(e) => { fail_copies_restore_job(ctx, st, e, "error"); return }
+      }
+      match station_replica::verify_restored_file_hash(h, crypto::sha256_hex(plain)) {
+        Err(e) => {
+          let _ = host_shim::write_stderr_line("[replica] warn: skipping SHA-256 mismatched restored chat file: " + e)
+          bump_done()
+          upd_restore_pump_restore_job(ctx, st, job)
+          return
+        }
+        Ok(_) => ()
       }
       let dst = nodepath::join(ctx.sep, [job.stage_dir, "files", h])
       match station_whole::rep_write_binary_atomic(dst, plain) {

@@ -38,10 +38,7 @@ fn is_linux_help_reason(r : String) -> Bool {
 }
 
 pub fn access_shown(access : Option[ScreenAccess], lang : station_ops::Lang) -> Option[AccessShown] {
-  let a = match access {
-    Some(x) => x
-    None => return None
-  }
+  let a = access?
   if a.capture && a.control && a.unsupported is None && a.reason is None {
     return None
   }
@@ -506,6 +503,115 @@ fn ScreenHub::look_only_entry(
     released_gamepads: released_pads,
     stopped_mic: stopped_mic,
   })
+}
+
+/// Canonical device identity across mesh paths (mirrors `station/src/mesh/screens.ts`):
+/// prefers the verified `lock_id` shared across main/LAN/tailnet/relay endpoints, falling back to `endpoint_device`.
+pub fn canonical_screen_device(lock_id : Option[String], endpoint_device : String) -> String {
+  match lock_id {
+    Some(id) => if id != "" { id } else { endpoint_device }
+    None => endpoint_device
+  }
+}
+
+pub struct DriveResult {
+  pub control : Bool
+  pub took : Array[String]
+  pub taken_token : Option[Int]
+}
+
+/// Whether `device` opening `id` asking to drive may do so (mirrors `ScreenHub.mayDrive`).
+pub fn ScreenHub::may_drive(self : ScreenHub, id : String, device : String, taken : Bool, now : Int64) -> Bool {
+  let hk = hold_key(device, id)
+  match self.held.get(hk) {
+    None => true
+    Some(until) => {
+      if taken || until <= now {
+        self.held.remove(hk)
+        true
+      } else {
+        false
+      }
+    }
+  }
+}
+
+/// Exclusive driving negotiation for a screen view (mirrors `ScreenHub.drive`):
+/// views sharing the same canonical `device` (e.g. seamless link replacement across mesh paths)
+/// do not conflict with each other.
+pub fn ScreenHub::drive(
+  self : ScreenHub,
+  id : String,
+  device : String,
+  taken : Bool,
+  by : String,
+  now : Int64,
+) -> DriveResult {
+  if !self.may_drive(id, device, taken, now) {
+    return DriveResult::{ control: false, took: [], taken_token: None }
+  }
+  let others : Array[WatcherEntry] = []
+  match self.views.get(id) {
+    Some(list) => {
+      for i in 0..<list.length() {
+        let w = list[i]
+        if w.ended || !w.control || w.agent { continue }
+        let same_device = match w.device {
+          Some(d) => d == device
+          None => false
+        }
+        if !same_device {
+          others.push(w)
+        }
+      }
+    }
+    None => ()
+  }
+  if others.length() == 0 {
+    let tok = if device != "" && taken {
+      self.token_seq = self.token_seq + 1
+      let t = self.token_seq
+      self.taking.set(t, hold_key(device, id))
+      Some(t)
+    } else {
+      None
+    }
+    return DriveResult::{ control: true, took: [], taken_token: tok }
+  }
+  if !taken {
+    return DriveResult::{ control: false, took: [], taken_token: None }
+  }
+  let took : Array[String] = []
+  for i in 0..<others.length() {
+    let w = others[i]
+    self.look_only_entry(id, w, Some(by), true, now)
+    let mut seen = false
+    for j in 0..<took.length() {
+      if took[j] == w.name {
+        seen = true
+        break
+      }
+    }
+    if !seen {
+      took.push(w.name)
+    }
+  }
+  let tok = if device != "" && taken {
+    self.token_seq = self.token_seq + 1
+    let t = self.token_seq
+    self.taking.set(t, hold_key(device, id))
+    Some(t)
+  } else {
+    None
+  }
+  DriveResult::{ control: true, took: took, taken_token: tok }
+}
+
+pub fn ScreenHub::release_taking(self : ScreenHub, token : Option[Int]) -> Unit {
+  match token {
+    Some(t) => self.taking.remove(t)
+    None => ()
+  }
 }
 
 pub fn ScreenHub::take_control(self : ScreenHub, id : String, by : Option[String], now : Int64) -> Result[Int, ScreenRefused] {

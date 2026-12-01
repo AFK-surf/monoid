@@ -349,9 +349,9 @@ pub fn pop_owner(depth : Int) -> Unit {
   // Clear slots before popping so native RC releases any captured ReactiveNode/closure immediately.
   run.owner_stack[idx] = None
   run.owner_maker_stack[idx] = None
-  run.owner_stack.pop() |> ignore
-  run.owner_maker_stack.pop() |> ignore
-  run.owner_arg_stack.pop() |> ignore
+  run.owner_stack.unsafe_pop() |> ignore
+  run.owner_maker_stack.unsafe_pop() |> ignore
+  run.owner_arg_stack.unsafe_pop() |> ignore
 }
 
 ///|
@@ -1361,7 +1361,7 @@ pub fn[T, U] Computed::reading(self : Computed[T], f : () -> U) -> U {
   let v = f()
   run.active_sub = prev_sub
   computed_extra_reads[depth] = None
-  computed_extra_reads.pop() |> ignore
+  computed_extra_reads.unsafe_pop() |> ignore
   finish_computed_read(self.0)
   v
 }

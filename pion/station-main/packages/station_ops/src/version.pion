@@ -61,8 +61,5 @@ pub fn resolve_version(
     }
     None => ()
   }
-  match station_version(fs, default_app, sep) {
-    Some(v) => v
-    None => "0.1.0"
-  }
+  station_version(fs, default_app, sep).unwrap_or("0.1.0")
 }

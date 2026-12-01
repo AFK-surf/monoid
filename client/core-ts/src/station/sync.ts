@@ -777,6 +777,8 @@ export class StationsSync {
       else if (topic.topic === "profilePace" && this.#core.store.inUse(topic)) this.paceShown(address);
       else if (topic.topic === "presets" && this.#core.store.inUse(topic)) this.presetsShown(address);
       else if (topic.topic === "stationWorkload" && this.#core.store.inUse(topic)) this.workloadShown(topic);
+      // (the usage page reads every station's held usage, away or not: one asked for while away is read now)
+      else if (topic.topic === "stationUsage" && this.#core.store.inUse(topic)) this.usageShown(address);
       else if (topic.topic === "jobLog" && this.#core.store.inUse(topic) && typeof topic.job === "string" && typeof topic.lines === "number") {
         this.readLog(address, topic.job, topic.lines);
       } else if (topic.topic === "chatPeek" && this.#core.store.inUse(topic) && typeof topic.session === "string") {
@@ -2017,6 +2019,12 @@ export class StationsSync {
         const told = (value: unknown) => {
           if (!stillHere() || !this.#core.store.inUse(topic)) return false;
           link.errors.delete(topicKey(topic));
+          // A station still preparing its recent totals says them as unknown: what was read whole before stands until
+          // it says them, so a read again after a link came back never takes a station out of the totals meanwhile.
+          if (get(value, "detailsPreparing") === true) {
+            const held = this.#core.data.shared(topic);
+            if (held !== undefined && held !== null && get(held, "detailsPreparing") !== true) return true;
+          }
           this.#core.data.set(topic, shape ? shape(value) : value);
           this.#core.confirmWorkspaceAuth?.(ws, topic, readGen);
           return true;

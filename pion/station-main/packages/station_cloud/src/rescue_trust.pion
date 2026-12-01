@@ -701,14 +701,8 @@ pub fn verify_rescue_binding_v2(
   if validated.rejected.length() > 0 || validated.accepted.length() != raw_direct_addrs.length() {
     return None
   }
-  let pub_bytes = match rescue_hex_to_bytes(station_id) {
-    Some(b) => b
-    None => return None
-  }
-  let sig_bytes = match rescue_hex_to_bytes(sig_hex) {
-    Some(b) => b
-    None => return None
-  }
+  let pub_bytes = rescue_hex_to_bytes(station_id)?
+  let sig_bytes = rescue_hex_to_bytes(sig_hex)?
   let payload = rescue_binding_v2_payload(station_id, rescue_id, validated.accepted, expiry_ms)
   if crypto::ed25519_verify(pub_bytes, payload, sig_bytes) {
     Some(validated.accepted)
@@ -956,10 +950,7 @@ pub fn RescuePeerCache::record_from_describe(
     Some(base_codec::Json::Num(n, _)) => n.to_int64()
     _ => 0L
   }
-  let raw_v2_sig = match base_codec::json_get(described, "rescueBindV2Sig") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let raw_v2_sig = station_common::json_str_field(described, "rescueBindV2Sig").unwrap_or("")
   let (direct_addrs, direct_expiry_ms, v2_sig) = match verify_rescue_binding_v2(
     station_id,
     rescue_id,
@@ -1064,10 +1055,7 @@ pub fn RescuePeerCache::from_json(raw : String, now_ms : Int64 = 0L) -> RescuePe
       Some(base_codec::Json::Num(n, _)) => n.to_int64()
       _ => 0L
     }
-    let raw_v2_sig = match base_codec::json_get(p, "rescueBindV2Sig") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let raw_v2_sig = station_common::json_str_field(p, "rescueBindV2Sig").unwrap_or("")
     let (direct_addrs, direct_expiry_ms, v2_sig) = match verify_rescue_binding_v2(
       sid,
       rid,

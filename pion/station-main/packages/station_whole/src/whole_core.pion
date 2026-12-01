@@ -1452,14 +1452,13 @@ pub fn WholeCore::handle_mcp_http_or_defer(
 
 /// Periodic maintenance tick driven by `daemon_core`'s event loop (never spawns background timers).
 pub fn WholeCore::on_tick(self : WholeCore, now_ms : Int64) -> Unit {
-  if self.shut_down {
-    return
-  }
+  if self.shut_down { return }
   self.agents.read_only_handover = self.api.read_only_handover
   let eff_now = if now_ms > 0L { now_ms } else { (self.clock_ms)() }
   self.rig.grants.tick()
   let _ = self.store.vault_grants.purge_expired(eff_now / 1000L)
   let _ = self.store.backfill_vault_members_step(self.config.allowed_workspaces, limit=64, now_ms=eff_now)
+  let _ = self.store.backfill_vault_uses_step(workspaces=self.config.allowed_workspaces, now_ms=eff_now)
   let _ = self.store.backfill_job_ended_time_step(limit=64)
   if self.store.beat_host_workload(eff_now) {
     self.api.events.workload_changed(eff_now)

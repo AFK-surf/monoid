@@ -125,6 +125,28 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
     Some(e) => fields.push(("ended_at", base_codec::json_int64(e)))
     None => ()
   }
+  match task.pool {
+    Some(p) => fields.push(("pool", base_codec::json_str(p)))
+    None => ()
+  }
+  if task.slot_gen > 0 { fields.push(("slotGen", base_codec::json_int(task.slot_gen))) }
+  match task.sync_id {
+    Some(sid) => fields.push(("syncId", base_codec::json_str(sid)))
+    None => ()
+  }
+  match task.sync_version {
+    Some(sv) => fields.push(("syncVersion", base_codec::json_int(sv)))
+    None => ()
+  }
+  match task.synced_at {
+    Some(sa) => fields.push(("syncedAt", base_codec::json_int64(sa)))
+    None => ()
+  }
+  match task.upload_at {
+    Some(ua) => fields.push(("uploadAt", base_codec::json_int64(ua)))
+    None => ()
+  }
+  if task.uploads_invalidated { fields.push(("uploadsInvalidated", base_codec::json_bool(true))) }
   let path = nodepath::join(self.fs.sep, [dir, "task.json"])
   // Preserve unknown top-level fields from an existing on-disk `task.json` (e.g. Node's `safe`,
   // `sandbox`, `pushed`) so rollback/cutover never drops foreign metadata.
@@ -143,6 +165,13 @@ fn RemoteManager::persist_incoming_task(self : RemoteManager, task : RemoteTaskR
         managed.set("queued_at", true)
         managed.set("started_at", true)
         managed.set("ended_at", true)
+        managed.set("pool", true)
+        managed.set("slotGen", true)
+        managed.set("syncId", true)
+        managed.set("syncVersion", true)
+        managed.set("syncedAt", true)
+        managed.set("uploadAt", true)
+        managed.set("uploadsInvalidated", true)
         for oi in 0..<old_fields.length() {
           let (ok, ov) = old_fields[oi]
           if !managed.contains(ok) {
@@ -291,6 +320,9 @@ fn RemoteManager::start(
   }
   if self.has_incomplete_uploads(task) {
     return Err("input upload is incomplete; finish it before starting")
+  }
+  if !needs_sync {
+    let _ = self.validate_start_slot(task, now_ms)?
   }
   match task.mirror_name {
     Some(mname) => {
@@ -587,10 +619,7 @@ pub fn RemoteManager::queue_info(
   pressure : Option[Pressure] = None,
   person_present : Bool = false,
 ) -> Option[RemoteQueueInfo] {
-  let target = match self.tasks.get(task_id) {
-    Some(t) => t
-    None => return None
-  }
+  let target = self.tasks.get(task_id)?
   match target.state {
     RemoteTaskState::Queued => ()
     _ => return None
@@ -758,10 +787,7 @@ pub fn RemoteManager::on_job_event(
       match self.mirrors_map.get(mk) {
         Some(m) => {
           m.last_used_at = now_ms
-          let was_stopped = match job.state {
-            JobState::Stopped => true
-            _ => false
-          }
+          let was_stopped = job.state is JobState::Stopped
           if was_stopped || results_saved {
             if match m.active_task { Some(at) => at == task.task_id; None => true } {
               m.state = MirrorState::Idle

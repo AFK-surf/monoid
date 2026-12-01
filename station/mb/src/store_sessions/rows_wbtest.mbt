@@ -136,6 +136,36 @@ test "a hand-over's paths, surfaces and ts" {
       #|String(/thereafter)
     ),
   )
+  inspect(
+    moved_path(
+      jstr("C:\\Users\\alice\\.stillfail\\sessions\\chat\\c1\\workspace"),
+      "C:\\Users\\alice\\.stillfail",
+      "/Users/alice/.stillfail",
+    ),
+    content=(
+      #|String(/Users/alice/.stillfail/sessions/chat/c1/workspace)
+    ),
+  )
+  inspect(
+    moved_path(
+      jstr("C:\\Users\\alice\\.stillfail2\\a"),
+      "C:\\Users\\alice\\.stillfail",
+      "/Users/alice/.stillfail",
+    ),
+    content=(
+      #|String(C:\Users\alice\.stillfail2\a)
+    ),
+  )
+  inspect(
+    moved_path(
+      jstr("/Users/alice/.stillfail/sessions/chat/c1/workspace"),
+      "/Users/alice/.stillfail/",
+      "C:\\Users\\alice\\.stillfail",
+    ),
+    content=(
+      #|String(C:\Users\alice\.stillfail\sessions\chat\c1\workspace)
+    ),
+  )
   inspect(moved_path(jnum(1.0), "/there", "/here"), content="Number(1)")
   inspect(path_join("/here/", "a/../b//c/"), content="/here/b/c/")
   inspect(surface_here("feishu:c1", { "c1": "c2" }), content="feishu:c2")

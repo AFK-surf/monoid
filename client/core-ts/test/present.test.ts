@@ -493,6 +493,18 @@ test("a_decision_agent_passes_the_chat_shape", () => {
   assert.equal((conform("ChatAgent", legacy) as J).ok.status, "decision");
 });
 
+test("a session paused at the account cap stays queued without a failure footer", () => {
+  const turn = { outcome: "failed", detail: "other: session_cap", endedAt: 5 };
+  const paused = { process: "cold", pending: 0, lastTurn: turn };
+  const footer = (session: J) => p.rowStateLine({ agents: [p.agentStated(session)] }, false);
+  assert.equal(p.sessionStatus(paused), "queued");
+  assert.equal(footer(paused), null);
+  assert.equal(p.sessionStatus({ ...paused, process: "running" }), "running");
+  const failed = { ...paused, lastTurn: { ...turn, detail: "other: unexpected" } };
+  assert.equal(p.sessionStatus(failed), "failed");
+  assert.equal(footer(failed)?.[0], "出错：未知错误");
+});
+
 test("a failed start with undelivered messages is failed until another attempt starts", () => {
   const lastTurn = { outcome: "completed", ending: "waiting", declared: "waiting", endedAt: 5, waitFor: "old work" };
   const failed = { process: "cold", pending: 1, startFailed: true, lastTurn };

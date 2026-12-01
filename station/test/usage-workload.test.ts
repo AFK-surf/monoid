@@ -5,10 +5,15 @@
 // - `jobs` cleaning (`ran_at` vs legacy `remote_runs` start proof, `restarts > 0` & queued-cancel exclusion, `standingCount` watch/port);
 // - DST 167-hour week window acceptance.
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { wall } from "../src/ops/fibers.ts";
+import { mbReaderBinary } from "../src/read/mb-reader.ts";
 import { HOST_QUARTER_MS, HostWorkloadAccumulator, flushHost15m, hasActiveWorkload } from "../src/store/host-15m.ts";
 import { Store } from "../src/store/store.ts";
+import { readersOf } from "./reference.ts";
 import { usageWorkload } from "./reference/usage-workload.ts";
 
 const Q0 = 1_795_860_000_000; // aligned to 900,000 ms (quarter 1,995,400)
@@ -383,3 +388,102 @@ test("Host post-handover beat crossing a 15m quarter boundary resamples memory a
     store.close();
   }
 });
+
+const nativeReaderBinary = mbReaderBinary();
+
+test(
+  "native reader usageWorkload matches TypeScript reference bit-for-bit across viewer visibility modes and edge cases",
+  { skip: nativeReaderBinary === null ? "the native reader program is not built here" : false },
+  async () => {
+    const data = mkdtempSync(join(tmpdir(), "usage-workload-parity-"));
+    const store = Store.open(join(data, "stillfail.db"), join(data, "archive"));
+    const readers = readersOf(data, nativeReaderBinary);
+    try {
+      const db = store.db;
+      const from = Q0;
+      const stepMs = 2 * HOST_QUARTER_MS; // 30m buckets
+      const to = Q0 + 12 * HOST_QUARTER_MS; // 6 buckets (3h)
+      const asOf = to - 300_000; // partial final quarter
+
+      const insSess = db.prepare(
+        `INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, running, created_at, last_active_at, ws)
+         VALUES (?, 'chat', 's', 'claude', 'default', '/tmp', ?, ?, ?, ?, ?)`,
+      );
+      insSess.run("s-a-run", "tok-1", 1, from - 10_000, asOf, "ws-a");
+      insSess.run("s-null-run", "tok-2", 1, from - 10_000, asOf, null);
+      insSess.run("s-b-run", "tok-3", 1, from - 10_000, asOf, "ws-b");
+      insSess.run("s-a-stop", "tok-4", 0, from - 10_000, asOf, "ws-a");
+
+      const insTurn = db.prepare("INSERT INTO turns (id, session_key, kind, started_at, ended_at) VALUES (?, ?, ?, ?, ?)");
+      // >20 unsorted + overlapping spans on one session to exercise in-place sort & merge
+      for (let i = 0; i < 24; i++) {
+        const off = ((i * 7) % 24) * 300_000;
+        insTurn.run(`ta-${i}`, "s-a-run", i % 9 === 0 ? "title" : "turn", from + off, from + off + 420_000);
+        insTurn.run(`tn-${i}`, "s-null-run", "turn", from + off + 60_000, from + off + 360_000);
+      }
+      // Open live turns + zombie open turn on stopped session
+      insTurn.run("ta-open", "s-a-run", "turn", asOf - 120_000, null);
+      insTurn.run("tb-open", "s-b-run", "turn", from + 60_000, null);
+      insTurn.run("ta-zombie", "s-a-stop", "turn", from + 60_000, null);
+
+      const insJob = db.prepare(
+        `INSERT INTO jobs (id, session_key, name, command, cwd, port, token, state, pgid, exit_code, started_at, ended_at, restarts, log, watch, ran_at)
+         VALUES (?, ?, ?, 'cmd', '/tmp', ?, ?, ?, ?, ?, ?, ?, ?, '/tmp/l', ?, ?)`,
+      );
+      // Local compute jobs: modern ran_at, legacy exited, orphan session, restarted, standing watch/service
+      insJob.run("j-a-ran", "s-a-run", "j1", null, "jt-1", "stopped", null, null, from, from + 1_200_000, 0, 0, from + 300_000);
+      insJob.run("j-orphan", "orphan:key", "j2", null, "jt-2", "exited", null, 0, from + 100_000, from + 900_000, 0, 0, null);
+      insJob.run("j-null-ws", "s-null-run", "j3", null, "jt-3", "exited", null, 0, from + 200_000, from + 1_500_000, 0, 0, from + 250_000);
+      insJob.run("j-restarted", "s-a-run", "j4", null, "jt-4", "exited", null, 0, from, from + 600_000, 1, 0, null);
+      insJob.run("j-running", "s-a-run", "j5", null, "jt-5", "running", 1234, null, from + 3_600_000, null, 0, 0, from + 3_660_000);
+      insJob.run("j-watch", "s-a-run", "w1", null, "jt-6", "running", 1235, null, from, null, 0, 1, from);
+      insJob.run("j-srv-run", "s-null-run", "srv1", 8080, "jt-7", "running", 1236, null, from, null, 0, 0, from);
+      insJob.run("j-srv-exit", "orphan:srv", "srv2", 8081, "jt-8", "exited", null, 0, from, from + 60_000, 0, 0, from);
+      // Remote tasks: valid ws-a, valid ws-b, invalid slash ws, legacy remote_runs, queued-cancelled
+      insJob.run("r-a-ran", "remote:ws-a:peer1:s1", "r1", null, "jt-9", "exited", null, 0, from + 100_000, from + 2_000_000, 0, 0, from + 200_000);
+      insJob.run("r-a-rr", "remote:ws-a:peer1:s2", "r2", null, "jt-10", "stopped", null, null, from + 300_000, from + 1_800_000, 0, 0, null);
+      store.noteRemoteRun("r-a-rr", "remote:ws-a:peer1:s2", from + 450_000);
+      insJob.run("r-a-cancel", "remote:ws-a:peer1:s3", "r3", null, "jt-11", "stopped", null, null, from + 300_000, from + 1_800_000, 0, 0, null);
+      insJob.run("r-b-run", "remote:ws-b:peer1:s4", "r4", null, "jt-12", "running", 1237, null, from + 2_000_000, null, 0, 0, from + 2_100_000);
+      insJob.run("r-bad-slash", "remote:bad/ws:peer1:s5", "r5", null, "jt-13", "exited", null, 0, from + 100_000, from + 900_000, 0, 0, from + 100_000);
+
+      // Host quarters with a missing gap quarter + partial tail
+      for (let qi = 0; qi < 12; qi++) {
+        if (qi === 4) continue; // gap quarter
+        const qStart = from + qi * HOST_QUARTER_MS;
+        const qEnd = Math.min(qStart + HOST_QUARTER_MS, asOf);
+        flushHost15m(
+          db,
+          [{ startMs: qStart, endMs: qEnd, busyRatio: 0.4, peakMilli: 3200 + qi * 100, cpus: 8 }],
+          [{ startMs: qStart, endMs: qEnd, usedKib: 12_000_000 + qi * 500_000, totalKib: 64_000_000 }],
+          qEnd,
+        );
+      }
+
+      const viewers: Array<Record<string, unknown> | null> = [
+        { workspace: "ws-a", home: true },
+        { workspace: "ws-a", home: false },
+        { workspace: "ws-b", home: true },
+        { workspace: null, home: true },
+        { workspace: null, home: false },
+        null,
+      ];
+      for (const viewer of viewers) {
+        const args = {
+          from: String(from),
+          to: String(to),
+          stepMs: String(stepMs),
+          asOf: String(asOf),
+          viewer,
+        };
+        const expected = usageWorkload(store as any, args);
+        const actual = JSON.parse(await readers.read("usageWorkload", args, "en"));
+        assert.deepStrictEqual(actual, expected, `mismatch for viewer=${JSON.stringify(viewer)}`);
+      }
+    } finally {
+      readers.close();
+      store.close();
+      rmSync(data, { recursive: true, force: true });
+    }
+  },
+);

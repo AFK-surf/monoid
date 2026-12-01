@@ -384,14 +384,8 @@ pub fn RelayRanker::check_tick(
     }
   }
   let mut pub_change : Option[Bool] = None
-  let cur_pub_is_false = match self.public_added {
-    Some(false) => true
-    _ => false
-  }
-  let cur_pub_is_true = match self.public_added {
-    Some(true) => true
-    _ => false
-  }
+  let cur_pub_is_false = self.public_added is Some(false)
+  let cur_pub_is_true = self.public_added is Some(true)
   let want_pub : Option[Bool] = if !up && all_ours_off {
     if !cur_pub_is_false { Some(false) } else { None }
   } else if !up && !cur_pub_is_true {

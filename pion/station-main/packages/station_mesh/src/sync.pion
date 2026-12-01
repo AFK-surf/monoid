@@ -38,10 +38,7 @@ pub fn answer_lock(
   on_offer : (Array[base_codec::Json]) -> Result[LockWriteResult, String],
   chain_after : Option[(Int64) -> Array[base_codec::Json]] = None,
 ) -> Result[base_codec::Json, String] {
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   let head_json = match head {
     Some(h) => base_codec::json_str(h)
     None => base_codec::json_null()
@@ -165,10 +162,7 @@ pub fn answer_person(
   on_put : (Array[base_codec::Json]) -> Result[Int, String],
   on_offer : (String, Array[base_codec::Json]) -> Result[LockWriteResult, String],
 ) -> Result[base_codec::Json, String] {
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   if method == "lock.person.heads" {
     let fields : Array[(String, base_codec::Json)] = []
     for i in 0..<heard.length() {
@@ -188,10 +182,7 @@ pub fn answer_person(
     return Ok(base_codec::json_obj([("logs", base_codec::json_obj(fields))]))
   }
   if method == "lock.person.get" {
-    let gen = match base_codec::json_get(request, "genesis") {
-      Some(base_codec::Json::Str(g)) => g
-      _ => ""
-    }
+    let gen = station_common::json_str_field(request, "genesis").unwrap_or("")
     let mut found : Option[PersonChainView] = None
     for i in 0..<heard.length() {
       if heard[i].genesis == gen {
@@ -241,10 +232,7 @@ pub fn answer_person(
     }
   }
   if method == "lock.person.offer" {
-    let gen = match base_codec::json_get(request, "genesis") {
-      Some(base_codec::Json::Str(g)) => g
-      _ => ""
-    }
+    let gen = station_common::json_str_field(request, "genesis").unwrap_or("")
     let entries = match base_codec::json_get(request, "entries") {
       Some(base_codec::Json::Arr(arr)) => arr
       _ => return Err("a malformed lock entry")
@@ -283,10 +271,7 @@ pub fn answer_bodies(
   request : base_codec::Json,
   take_bodies : (Array[base_codec::Json]) -> Result[Int, String],
 ) -> Result[base_codec::Json, String] {
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   if method == "lock.bodies.kept" {
     let hs : Array[base_codec::Json] = []
     let keys = given.keys()
@@ -576,10 +561,7 @@ pub fn mark_emoji(raw : String) -> Option[String] {
     return None
   }
   let b = trimmed.to_bytes()
-  let (cp0, next0) = match decode_utf8_at(b, 0) {
-    Some(pair) => pair
-    None => return None
-  }
+  let (cp0, next0) = decode_utf8_at(b, 0)?
   let mut end_pos = next0
   if is_regional_indicator(cp0) {
     match decode_utf8_at(b, end_pos) {
@@ -768,32 +750,20 @@ pub fn mark_record_from_json(raw : base_codec::Json) -> Option[MarkRecord] {
   if at <= 0.to_int64() {
     return None
   }
-  let name_raw = match base_codec::json_get(raw, "name") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => return None
-  }
-  let name = match mark_name(name_raw) {
-    Some(n) => n
-    None => return None
-  }
+  let name_raw = station_common::json_str_field(raw, "name")?
+  let name = mark_name(name_raw)?
   let emoji_raw = match base_codec::json_get(raw, "emoji") {
     Some(base_codec::Json::Str(s)) => s
     None | Some(base_codec::Json::Null) => ""
     _ => return None
   }
-  let emoji = match mark_emoji(emoji_raw) {
-    Some(e) => e
-    None => return None
-  }
+  let emoji = mark_emoji(emoji_raw)?
   let icon_raw = match base_codec::json_get(raw, "icon") {
     Some(base_codec::Json::Str(s)) => s
     None | Some(base_codec::Json::Null) => ""
     _ => return None
   }
-  let icon = match mark_icon(icon_raw) {
-    Some(ic) => ic
-    None => return None
-  }
+  let icon = mark_icon(icon_raw)?
   Some(MarkRecord::{ name: name, emoji: emoji, icon: icon, at: at })
 }
 
@@ -917,10 +887,7 @@ pub fn answer_marks(
   allowed_ids : Array[String],
   request : base_codec::Json,
 ) -> Result[base_codec::Json, String] {
-  let method = match base_codec::json_get(request, "method") {
-    Some(base_codec::Json::Str(m)) => m
-    _ => ""
-  }
+  let method = station_common::json_str_field(request, "method").unwrap_or("")
   let allowed : Map[String, Bool] = Map::new()
   for i in 0..<allowed_ids.length() {
     allowed.set(allowed_ids[i], true)

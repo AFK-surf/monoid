@@ -120,6 +120,40 @@ pub fn is_batch(s : String) -> Bool {
   s.slice(30, 41) == ".ndjson.zst"
 }
 
+/// Extracts the 8-hex-char SHA-256 prefix from a valid batch filename (`0000000000-0000000001-<8hex>.ndjson.zst`).
+pub fn batch_sha256_prefix(s : String) -> Option[String] {
+  if !is_batch(s) {
+    return None
+  }
+  Some(s.slice(22, 30))
+}
+
+/// Verifies a restored batch's computed SHA-256 hex digest against its filename's 8-hex prefix
+/// (1:1 with Node `station/src/replica/copies.ts` `save`).
+pub fn verify_restored_batch_prefix(name : String, actual_sha256_hex : String) -> Result[Unit, String] {
+  let prefix = match batch_sha256_prefix(name) {
+    Some(p) => p
+    None => return Err("unsafe restored batch name: " + name)
+  }
+  if !is_hash(actual_sha256_hex) || !actual_sha256_hex.starts_with(prefix) {
+    let got = if actual_sha256_hex.length() >= 8 { actual_sha256_hex.slice(0, 8) } else { actual_sha256_hex }
+    return Err("restored batch sha256 prefix mismatch for " + name + ": got " + got)
+  }
+  Ok(())
+}
+
+/// Verifies a restored chat attachment or transcript chunk's full SHA-256 hex digest
+/// (1:1 with Node `station/src/replica/copies.ts` `save`).
+pub fn verify_restored_file_hash(expected : String, actual_sha256_hex : String) -> Result[Unit, String] {
+  if !is_hash(expected) {
+    return Err("unsafe restored file hash: " + expected)
+  }
+  if actual_sha256_hex != expected {
+    return Err("restored file sha256 mismatch for " + expected + ": got " + actual_sha256_hex)
+  }
+  Ok(())
+}
+
 pub fn str_cmp(a : String, b : String) -> Int {
   let na = a.length()
   let nb = b.length()
@@ -252,22 +286,13 @@ fn parse_file_map(v : base_codec::Json) -> Option[Map[String, Int64]] {
 
 /// Validates and decodes a `Head` from JSON; returns `None` if malformed or newer than `replica_version`.
 pub fn as_head(v : base_codec::Json) -> Option[Head] {
-  let ver64 = match station_common::json_strict_int64_field(v, "v") {
-    Some(n) => n
-    None => return None
-  }
+  let ver64 = station_common::json_strict_int64_field(v, "v")?
   if ver64 > replica_version.to_int64() || ver64 < 1L {
     return None
   }
   let ver = ver64.to_int()
-  let origin = match station_common::json_str_field(v, "origin") {
-    Some(s) => s
-    None => return None
-  }
-  let workspace = match station_common::json_str_field(v, "workspace") {
-    Some(s) => s
-    None => return None
-  }
+  let origin = station_common::json_str_field(v, "origin")?
+  let workspace = station_common::json_str_field(v, "workspace")?
   let gen = match station_common::json_str_field(v, "gen") {
     Some(s) => if is_gen(s) { s } else { return None }
     None => return None
@@ -295,10 +320,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
   }
   let files = match base_codec::json_get(v, "files") {
     Some(f) =>
-    match parse_file_map(f) {
-      Some(m) => m
-      None => return None
-    }
+    parse_file_map(f)?
     None => return None
   }
   let transcript_files = match base_codec::json_get(v, "transcriptFiles") {
@@ -318,10 +340,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
   match base_codec::json_get(v, "runs") {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
-        let r = match station_common::json_str_field(xs[i], "run") {
-          Some(s) => s
-          None => return None
-        }
+        let r = station_common::json_str_field(xs[i], "run")?
         let f = match station_common::json_strict_int64_field(xs[i], "from") {
           Some(n) => if n >= -9007199254740991L && n <= 9007199254740991L { n } else { return None }
           None => return None
@@ -331,22 +350,10 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     }
     _ => return None
   }
-  let partial = match base_codec::json_get(v, "partial") {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
-  let name = match station_common::json_str_field(v, "name") {
-    Some(s) => s
-    None => ""
-  }
-  let data_dir = match station_common::json_str_field(v, "dataDir") {
-    Some(s) => s
-    None => ""
-  }
-  let made = match station_common::json_int64_field(v, "made") {
-    Some(n) => n
-    None => 0.to_int64()
-  }
+  let partial = station_common::json_bool_field(v, "partial").unwrap_or(false)
+  let name = station_common::json_str_field(v, "name").unwrap_or("")
+  let data_dir = station_common::json_str_field(v, "dataDir").unwrap_or("")
+  let made = station_common::json_int64_field(v, "made").unwrap_or(0.to_int64())
   let chats = match station_common::json_int64_field(v, "chats") {
     Some(n) => n.to_int()
     None => 0
@@ -355,10 +362,7 @@ pub fn as_head(v : base_codec::Json) -> Option[Head] {
     Some(n) => n.to_int()
     None => 0
   }
-  let bytes = match station_common::json_int64_field(v, "bytes") {
-    Some(n) => n
-    None => 0.to_int64()
-  }
+  let bytes = station_common::json_int64_field(v, "bytes").unwrap_or(0.to_int64())
   Some(
     Head::{
       v: ver,
