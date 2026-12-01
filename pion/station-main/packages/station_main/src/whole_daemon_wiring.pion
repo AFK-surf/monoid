@@ -703,20 +703,9 @@ pub fn wire_whole_core_runtime_hooks(
     },
     device_fs: base_ports.device_fs,
   }
-  let dsb = station_whole::DeviceScreenBrowserRuntime::new(
-    devices,
-    browser,
-    core.api.screens,
-    dsb_ports,
-  )
-  station_whole::wire_device_screen_browser_runtime(
-    dsb,
-    core.store,
-    core.agents,
-    core.api,
-    ctx.station_key.id,
-    host_shim::wall_ms,
-  )
+  let dsb = station_whole::DeviceScreenBrowserRuntime::new(devices, browser, core.api.screens, dsb_ports)
+  dsb.farview_tool = Some(make_farview_tool_port(ctx))
+  station_whole::wire_device_screen_browser_runtime(dsb, core.store, core.agents, core.api, ctx.station_key.id, host_shim::wall_ms)
   core.api.hooks.on_vault_decision_notify = Some(fn(session_key : String, notice : String) -> Unit {
     station_whole::deliver_vault_decision_own_notice(
       core.agents,
@@ -890,6 +879,7 @@ pub fn wire_whole_core_runtime_hooks(
     }
   })
 
+  let share_auto_peers : Map[String, Bool] = Map::new()
   // Wave 17D-2 R6 + Wave 17E-4C: Live `accounts.profiles.createMachine` & `accounts.profiles.login*` executor.
   core.api.hooks.on_profile_live_op = Some(fn(
     op : String,
@@ -899,6 +889,10 @@ pub fn wire_whole_core_runtime_hooks(
     lang : station_api::Lang,
   ) -> Result[base_codec::Json, station_api::ApiError] {
     let ops_lang = station_whole::api_lang_to_ops(lang)
+    match profile_share_handle_live_op(ctx, core.agents.jobs.fs, share_auto_peers, op, params, body) {
+      Some(res) => return res
+      None => ()
+    }
     if op == "accounts.profiles.login" && params.length() >= 1 {
       let id = params[0]
       let rt = station_common::json_str_field(body, "runtime").unwrap_or("claude")

@@ -3500,29 +3500,11 @@ pub fn dispatch_wave17c3a_call_op(
     }
   }
 
-  // ── D. Drive mkdir (strictly workspace-scoped via `drive_for_ws`) & Shared Transfers cancel ──
-
-  if op == "drive.mkdir.post" {
-    let root = match station_common::json_str_field(body, "root") {
-      Some(r) => if r.length() > 0 { r } else { return Some(Err(api_bad("root is required"))) }
-      None => return Some(Err(api_bad("root is required")))
-    }
-    let rel = match station_common::json_str_field(body, "path") {
-      Some(p) => if p.length() > 0 { p } else { return Some(Err(api_bad("path is required"))) }
-      None => return Some(Err(api_bad("path is required")))
-    }
-    let _ = drive
-    let ws_drive = match hooks.drive_for_ws {
-      Some(f) => f(req.viewer.workspace)
-      None => return Some(Err(api_internal("workspace drive resolver not configured")))
-    }
-    // Home write members reach any non-protected root (`anywhere = !read_only`); joined workspaces are strictly
-    // confined to their own workspace-pinned Drive roots (`anywhere = false`).
-    let anywhere = req.viewer.home && !req.viewer.is_read_only()
-    match ws_drive.mkdir(root, rel, anywhere) {
-      Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
-      Err(e) => return Some(Err(station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)))
-    }
+  // ── D. Drive ops (`drive.view`, `drive.grant.post`, `drive.list/stat/mkdir/rename/remove/transfers`) & Transfers cancel ──
+  let _ = drive
+  match dispatch_drive_op(op, req, body, agents, ro, hooks, now_ms) {
+    Some(r) => return Some(r)
+    None => ()
   }
 
   if op == "transfers.cancel" && params.length() >= 1 {
