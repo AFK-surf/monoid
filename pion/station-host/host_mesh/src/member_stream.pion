@@ -1,0 +1,100 @@
+import "base_codec"
+import "mesh_door"
+import "mesh_wire"
+import "station_common"
+
+// A member's answer told as it goes (an event stream, serve.ts `answerRequest` with an iterable body): its head, then
+// each part written after the one before is, until the part that serves it ends it or it goes: the device closed it,
+// its door went, or it fell more than `STREAM_BEHIND` behind (its next stream goes on from the last id it heard).
+
+let STREAM_BEHIND : Int = 4194304
+
+struct MemberStream {
+  conn : Int64
+  sid : Int64
+  mut queue : Array[Bytes]
+  mut queued : Int
+  mut writing : Bool
+  mut ending : Bool
+}
+
+// Its head and first part: the request (`token`) answered as it goes from here.
+pub fn MemberAsk::stream(self : MemberAsk, status : Int, content_type : String, first : String) -> Bool {
+  let message = PlaneMessage::Streamed(self.token,status,content_type,first)
+  self.inbox.input.send(move message)
+}
+
+// More of a streamed answer; `end`: the last.
+pub fn MemberAsk::more(self : MemberAsk, text : String, end : Bool) -> Bool {
+  let message = PlaneMessage::More(self.token,text,end)
+  self.inbox.input.send(move message)
+}
+
+fn Plane::stream_open(self : Plane, token : Int64, status : Int, content_type : String, first : String) -> Unit {
+  let asked = match self.members.asked.get(token) { Some(a) => a; None => { self.stream_gone(token); return } }
+  let _ = self.members.asked.remove(token)
+  if !self.members.doors.contains(asked.conn) { self.stream_gone(token); return }
+  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj([("content-type",base_codec::json_str(content_type)),("cache-control",base_codec::json_str("no-cache"))]))]))
+  self.members.streams.set(token,MemberStream::{conn:asked.conn,sid:asked.stream,queue:[],queued:0,writing:false,ending:false})
+  self.stream_push(token,station_common::bytes_concat_all([head,first.to_bytes()]),false)
+}
+
+fn Plane::stream_more(self : Plane, token : Int64, text : String, end : Bool) -> Unit {
+  if !self.members.streams.contains(token) { return }
+  self.stream_push(token,text.to_bytes(),end)
+}
+
+fn Plane::stream_push(self : Plane, token : Int64, part : Bytes, end : Bool) -> Unit {
+  let st = match self.members.streams.get(token) { Some(s) => s; None => return }
+  if part.length() > 0 {
+    st.queue.push(part)
+    st.queued += part.length()
+  }
+  if end { st.ending = true }
+  if st.queued > STREAM_BEHIND {
+    let _ = self.issue(mesh_door::direct_istream_reset(st.sid,0))
+    self.stream_gone(token)
+    return
+  }
+  self.stream_next(token)
+}
+
+fn Plane::stream_next(self : Plane, token : Int64) -> Unit {
+  let st = match self.members.streams.get(token) { Some(s) => s; None => return }
+  if st.writing { return }
+  if st.queue.length() > 0 {
+    let next = station_common::bytes_concat_all(st.queue)
+    st.queue = []
+    st.queued = 0
+    st.writing = true
+    self.member_issue(st.conn,StreamWrite(token),mesh_door::direct_istream_write(st.sid,next))
+    return
+  }
+  if st.ending {
+    st.writing = true
+    self.member_issue(st.conn,StreamEnd(token),mesh_door::direct_istream_finish(st.sid))
+  }
+}
+
+fn Plane::stream_written(self : Plane, door : Door, token : Int64, ok : Bool) -> Unit {
+  let st = match self.members.streams.get(token) { Some(s) => s; None => return }
+  st.writing = false
+  if !ok {
+    door.state.finish_request_stream(st.sid)
+    self.stream_gone(token)
+    return
+  }
+  self.stream_next(token)
+}
+
+// A streamed answer gone: the part that serves it told, so it tells it no more.
+fn Plane::stream_gone(self : Plane, token : Int64) -> Unit {
+  let _ = self.members.streams.remove(token)
+  match self.members.sink {
+    Some((queue,wake)) => {
+      let note = MemberNote::Gone(token)
+      if queue.send(move note) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
+    }
+    None => ()
+  }
+}

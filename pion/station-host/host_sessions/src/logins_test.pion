@@ -1,0 +1,32 @@
+import "base_codec"
+import "sql_db"
+import "station_devices"
+import "station_sys"
+
+test "a station named for a login: by id or name, never this one, one name of two refused" {
+  let dir = scratch("logins")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh"), "mesh made")
+  let cloud = "{\"station\":\"me1\",\"name\":\"here\",\"workspace\":\"w1\",\"origin\":\"https://app.example\",\"peers\":[{\"id\":\"b1\",\"name\":\"Beta\"},{\"id\":\"c1\",\"name\":\"twin\"},{\"id\":\"c2\",\"name\":\"Twin\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes()), "cloud.json")
+  let l = open_logins(dir)
+  debug_assert(l.station_named("b1") == Ok("b1") && l.station_named("beta") == Ok("b1"), "by id, or by name in any case")
+  debug_assert(l.station_named("here").is_err() && l.station_named("me1").is_err(), "this station is no other one")
+  debug_assert(l.station_named("twin").is_err() && l.station_named("nobody").is_err(), "two of a name, or none: refused")
+  debug_assert(l.link(None, "lg1") == Some("https://app.example/w/w1/s/me1/login/lg1"), "its page, on the workspace's origin")
+}
+
+test "an ended login's record keeps no page, code or output; its cards closed once, for the sessions that posted them" {
+  let started = match station_devices::LoginsManager::new(None).start_words(["gh", "auth", "login"], station_devices::LoginStarter::{ by: station_devices::LoginPerson::{ email: "a@example.com", name: "A" }, workspace: Some("w1"), chat: Some("s1"), chat_title: None }, None, false, 1000L) { Ok(v) => v; Err(r) => panic(r.message) }
+  let shown = station_devices::LoginView::{ ..started, url: Some("https://github.com/login/device"), code: Some("1A2B-C3D4"), error: Some("secret output") }
+  let kept = base_codec::json_stringify(login_json(shown, true))
+  debug_assert(!kept.contains("github.com/login") && !kept.contains("1A2B") && !kept.contains("secret output"), "the record keeps none of it")
+  debug_assert(base_codec::json_stringify(login_json(shown, false)).contains("1A2B-C3D4"), "a member's view has its code")
+  let dir = scratch("login-cards")
+  let db = match sql_db::Db::create(dir + "/s.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, card TEXT)", [])
+  let _ = db.run("CREATE TABLE closed_cards (thread INTEGER, n INTEGER, viewer TEXT, at INTEGER, PRIMARY KEY(thread,n,viewer))", [])
+  let _ = db.run("INSERT INTO entries VALUES (1,1,'message','agent','s1','{\"type\":\"login\",\"login\":\"lg1\"}'),(2,1,'message','agent','s2','{\"type\":\"login\",\"login\":\"lg10\"}'),(3,1,'message','person','p','{\"type\":\"login\",\"login\":\"lg1\"}')", [])
+  debug_assert(close_login_cards(db, "lg1", 5L) == ["s1"], "the agent's card of that login alone")
+  debug_assert(close_login_cards(db, "lg1", 6L).length() == 0, "closed once")
+  db.close()
+}

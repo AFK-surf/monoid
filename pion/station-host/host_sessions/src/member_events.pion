@@ -1,0 +1,212 @@
+import "base_codec"
+import "host_http"
+import "host_mesh"
+import "host_shim"
+import "http"
+import "station_common"
+import "sql_db"
+import "station_sys"
+
+// Members' event streams (`GET /events` over the member door, api/events.ts): the log of what the station tells
+// (host_http's `EventLog`, Node's ids and handover), each event for whom its `to` says (events.ts `isFor`, within the
+// viewer's workspace), a stream going on from the last id its client heard. What goes over at a handover is
+// `run/events.json` as Node writes it: its log goes on here, and what this station does not make (the overviews and
+// chat list each viewer was told) is handed on as it came, so the next Node tells each viewer what changed since.
+
+// A stream with nothing to tell hears this often that it is alive.
+let PING_MS : Int64 = 25000L
+
+struct EventClient {
+  ask : host_mesh::MemberAsk
+  lang : String
+}
+
+struct MemberEvents {
+  data : String
+  db : sql_db::Db
+  mut log : host_http::EventLog
+  clients : Map[Int64,EventClient]
+  // What the process before handed over besides its log, handed on as it came.
+  mut handed : Map[String,base_codec::Json]
+  // When someone last followed (or what was taken up was told): a stream may come back within the log's keep.
+  mut listened : Int64
+  mut next_ping : Int64
+}
+
+fn events_now() -> Int64 { host_shim::wall_ms() }
+
+// The process before this one, which held the sessions (run/hub.json), if any but this.
+fn previous_pid(data : String) -> Option[Int64] {
+  match station_sys::read_file_strict(data + "/run/hub.json") {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+      Ok(j) => match base_codec::json_get(j,"pid") { Some(Num(n,_)) if n.to_int() != host_shim::pid() => Some(n.to_int64()); _ => None }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+}
+
+// The log, taken up from what the process before handed over (events.ts `takeUp`): its, when it held the sessions
+// before (`from`) and it is recent; else a run of its own.
+fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
+  let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),handed:Map::new(),listened:0L,next_ping:0L}
+  let file = data + "/run/events.json"
+  let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
+  let _ = station_sys::unlink(file)
+  let handed = match base_codec::json_parse(text) { Ok(Obj(fields)) => base_codec::json_obj(fields); _ => return ev }
+  let pid = match base_codec::json_get(handed,"pid") { Some(Num(n,_)) => n.to_int64(); _ => -1L }
+  let at = match base_codec::json_get(handed,"at") { Some(Num(n,_)) => n.to_int64(); _ => 0L }
+  let now = events_now()
+  match from { Some(p) if p != pid => return ev; _ => () }
+  if now - at > host_http::EVENTS_KEPT_MS { return ev }
+  match host_http::EventLog::from_kept(base_codec::json_get(handed,"log").unwrap_or(base_codec::json_null()),now) {
+    Ok(log) => {
+      ev.log = log
+      match handed { Obj(fields) => { for kv in fields { let (k,v) = kv; if k != "pid" && k != "at" && k != "log" { ev.handed.set(k,v) } } }; _ => () }
+      ev.listened = at
+    }
+    Err(_) => ()
+  }
+  ev
+}
+
+fn query_param(path : String, name : String) -> Option[String] {
+  let at = path.index_of("?")
+  if at < 0 { return None }
+  for pair in path.slice(at+1,path.length()).split("&") {
+    let eq = pair.index_of("=")
+    let k = if eq >= 0 { pair.slice(0,eq) } else { pair }
+    if k == name { return Some(if eq >= 0 { http_decode(pair.slice(eq+1,pair.length())) } else { "" }) }
+  }
+  None
+}
+
+fn http_decode(s : String) -> String { http::url_decode(s.replace("+"," ")) }
+
+// A member's stream opened (events.ts `open`): told again what came after the id it goes on from, or that it missed
+// something; then where the log is, and what is told from now.
+fn MemberEvents::open(self : MemberEvents, ask : host_mesh::MemberAsk) -> Unit {
+  let lang = query_param(ask.path,"lang").unwrap_or("")
+  let since = query_param(ask.path,"since")
+  let first = StringBuilder::new()
+  first.write_string("retry: 3000\n\n")
+  let resumes = match since { Some(s) => self.log.seq_of(s).is_some(); None => false }
+  match since { Some(_) if !resumes => first.write_string("event: missed\ndata: {}\n\n"); _ => () }
+  if resumes { for e in self.log.after(since.unwrap_or("")) { if self.reaches(ask.viewer,lang,e.to) { first.write_string(e.text) } } }
+  first.write_string("id: " + self.log.at() + "\n\n")
+  if !ask.stream(200,"text/event-stream",first.to_string()) { return }
+  if self.clients.length() == 0 { self.next_ping = events_now() + PING_MS }
+  self.clients.set(ask.token(),EventClient::{ask:ask,lang:lang})
+  self.listened = events_now()
+}
+
+// A stream gone (the plane told it).
+fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
+  if self.clients.contains(token) { let _ = self.clients.remove(token); self.listened = events_now() }
+}
+
+// Appends what is told to the log and tells it to each stream it is for.
+fn MemberEvents::tell(self : MemberEvents, name : String, data : base_codec::Json, to : base_codec::Json, of : Option[String]) -> Unit {
+  let logged = self.log.append(name,base_codec::json_stringify(data),to,events_now(),of)
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    if self.reaches(c.ask.viewer,c.lang,to) { let _ = c.ask.more(logged.text,false) }
+  }
+}
+
+// How long until the streams are due a ping (-1: none follows).
+fn MemberEvents::delay(self : MemberEvents, now : Int64) -> Int64 {
+  if self.clients.length() == 0 { return -1L }
+  if self.next_ping <= now { 0L } else { self.next_ping - now }
+}
+
+fn MemberEvents::tick(self : MemberEvents, now : Int64) -> Unit {
+  if self.clients.length() == 0 || now < self.next_ping { return }
+  self.next_ping = now + PING_MS
+  for token in self.clients.keys() { let _ = self.clients[token].ask.more(": keepalive\n\n",false) }
+}
+
+// Whether a viewer sees the chats of `ws` (rows.ts `sees`: none is the home's).
+fn sees_ws(viewer : host_mesh::Viewer, ws : base_codec::Json) -> Bool {
+  match ws { Str(w) => w == viewer.workspace; Null => viewer.home; _ => false }
+}
+
+// Whether what is told for `to` reaches a stream of `viewer` in `lang` (events.ts `isFor`). What cannot be decided
+// here (a vault's members) reaches nobody.
+fn MemberEvents::reaches(self : MemberEvents, viewer : host_mesh::Viewer, lang : String, to : base_codec::Json) -> Bool {
+  let fields = match to { Obj(f) => f; _ => return false }
+  for kv in fields {
+    let (k,v) = kv
+    let ok = match (k,v) {
+      ("lang",Str(l)) => l == lang
+      ("viewer",Str(key)) => key == viewer.email + "\u{0}" + viewer.workspace + "\u{0}" + lang
+      ("device",Str(d)) => d == viewer.device
+      ("email",Str(e)) => station_common::ascii_lower(e) == station_common::ascii_lower(viewer.email)
+      ("workspace",Str(w)) => w == viewer.workspace
+      ("subs",Arr(subs)) => { let mut any = false; for s in subs { match s { Str(x) if x == viewer.sub => any = true; _ => () } }; any }
+      ("readOnly",Bool(b)) => b == viewer.read_only()
+      ("managers",Bool(b)) => b == viewer.manages()
+      ("sees",Obj(_)) => self.sees(viewer,v)
+      _ => false
+    }
+    if !ok { return false }
+  }
+  true
+}
+
+// Whether a viewer sees the session, thread, job or workspace `of` names (seen.ts).
+fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base_codec::Json) -> Bool {
+  match base_codec::json_get(of,"ws") { Some(ws) => return sees_ws(viewer,ws); None => () }
+  let (sql,arg) = match (base_codec::json_get(of,"session"),base_codec::json_get(of,"thread"),base_codec::json_get(of,"job")) {
+    (Some(Str(key)),_,_) => ("SELECT ws FROM sessions WHERE key=?1",base_codec::json_str(key))
+    (_,Some(Num(n,_)),_) => ("SELECT s.ws FROM thread_sessions t JOIN sessions s ON s.key=t.session WHERE t.thread=?1 LIMIT 1",sql_db::int64_to_json(n.to_int64()))
+    (_,_,Some(Str(id))) => ("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1",base_codec::json_str(id))
+    _ => return false
+  }
+  match self.db.first(sql,[arg]) { Ok(Some(row)) => sees_ws(viewer,sql_db::row_val(row,"ws")); _ => false }
+}
+
+// What the sessions program says changed in the store (store/rows.ts `StoreChange`), told as Node's streams tell it
+// where it needs nothing read: a thread's entries as `chat-changed` (its client reads them).
+fn MemberEvents::changed(self : MemberEvents, rows : Array[base_codec::Json]) -> Unit {
+  let str = fn(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
+  let sees = fn(k : String, v : base_codec::Json) -> base_codec::Json { base_codec::json_obj([("sees",base_codec::json_obj([(k,v)]))]) }
+  for c in rows {
+    match base_codec::json_get(c,"type") {
+      Some(Str("session")) => match base_codec::json_get(c,"pending") {
+        Some(p) => self.tell("session-pending",base_codec::json_obj([("key",str(c,"key")),("pending",p)]),sees("session",str(c,"key")),None)
+        None => ()
+      }
+      Some(Str("sessionRemoved")) => self.tell("session-removed",base_codec::json_obj([("key",str(c,"key"))]),sees("ws",str(c,"ws")),Some("session\u{0}" + field(c,"key")))
+      Some(Str("thread")) => self.tell("chat-changed",base_codec::json_obj([("thread",str(c,"id"))]),sees("thread",str(c,"id")),None)
+      Some(Str("threadRemoved")) => self.tell("thread-removed",base_codec::json_obj([("id",str(c,"id"))]),sees("ws",str(c,"ws")),None)
+      Some(Str("moved")) => self.tell("chat-moved",base_codec::json_obj([("session",str(c,"key")),("station",str(c,"station")),("thread",str(c,"thread")),("there",str(c,"there"))]),sees("ws",str(c,"ws")),None)
+      Some(Str("read")) => self.tell("read",base_codec::json_obj([("viewer",str(c,"viewer")),("thread",str(c,"thread")),("n",str(c,"n"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)
+      Some(Str("hidden")) => self.tell("hidden",base_codec::json_obj([("thread",str(c,"thread")),("hidden",str(c,"hidden"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)
+      Some(Str("muted")) => self.tell("muted",base_codec::json_obj([("thread",str(c,"thread")),("muted",str(c,"muted"))]),base_codec::json_obj([("email",str(c,"viewer")),("sees",base_codec::json_obj([("thread",str(c,"thread"))]))]),None)
+      Some(Str("jobRemoved")) => self.tell("job-removed",base_codec::json_obj([("id",str(c,"id")),("session",str(c,"session"))]),sees("session",str(c,"session")),Some("job\u{0}" + field(c,"id")))
+      _ => ()
+    }
+  }
+}
+
+// The station stops (events.ts `handOver`): each stream ended, and, while one may come back, what is told written
+// for the next process to go on from; else nothing is left for it.
+fn MemberEvents::hand_over(self : MemberEvents) -> Unit {
+  for token in self.clients.keys() { let _ = self.clients[token].ask.more("",true) }
+  let now = events_now()
+  let file = self.data + "/run/events.json"
+  if self.clients.length() == 0 && (self.listened == 0L || now - self.listened > host_http::EVENTS_KEPT_MS) { let _ = station_sys::unlink(file); return }
+  self.clients.clear()
+  let fields : Array[(String,base_codec::Json)] = [("pid",base_codec::json_int(host_shim::pid())),("at",base_codec::json_int64(now)),("log",self.log.kept_json())]
+  for k in self.handed.keys() {
+    let v = self.handed[k]
+    // (the chat list as it was told, while it is the one a stream coming back was told)
+    if k == "shared" { match base_codec::json_get(v,"until") { Some(Num(u,_)) if u.to_int64() < now => continue; _ => () } }
+    fields.push((k,v))
+  }
+  if !self.handed.contains("overviews") { fields.push(("overviews",base_codec::json_arr([]))) }
+  if !self.handed.contains("last") { fields.push(("last",base_codec::json_null())) }
+  let _ = station_sys::write_file_atomic(file,base_codec::json_stringify(base_codec::json_obj(fields)).to_bytes())
+}

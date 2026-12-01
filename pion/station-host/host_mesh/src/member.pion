@@ -56,6 +56,9 @@ pub struct MemberAsk {
   inbox : PlaneInbox
 }
 
+// Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
+pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
+
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
   let message = PlaneMessage::Told(self.token,status,content_type,body)
   let _ = self.inbox.input.send(move message)
@@ -65,8 +68,15 @@ pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
   match base_codec::json_parse(self.body) { Ok(v) => v; Err(_) => base_codec::json_null() }
 }
 
+// What the plane hands the part that serves members: their requests, and the end of a stream it answers as it goes
+// (`MemberAsk::stream`), by the request's token: the device closed it, its door went, or it fell too far behind.
+pub enum MemberNote {
+  Asked(MemberAsk)
+  Gone(Int64)
+}
+
 // Members' requests go to `queue`, each followed by the system event `wake` (0: none). Give it room for 64.
-pub fn PlaneInbox::members(self : PlaneInbox, queue : Channel[MemberAsk], wake : Int64) -> Bool {
+pub fn PlaneInbox::members(self : PlaneInbox, queue : Channel[MemberNote], wake : Int64) -> Bool {
   let message = PlaneMessage::Members(queue,wake)
   self.input.send(move message)
 }
@@ -87,7 +97,7 @@ struct Door {
   mut sid : String
 }
 
-enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); Closing }
+enum MemberStep { Credentials; CredentialRead; CredentialWrite; NextAsk; AskRead(Int64); AnswerWrite(Int64); AnswerEnd(Int64); StreamWrite(Int64); StreamEnd(Int64); Closing }
 
 struct MemberCall {
   conn : Int64
@@ -109,10 +119,12 @@ struct Members {
   mut buffered : Int
   asked : Map[Int64,MemberAsked]
   joins : Map[Int64,Joining]
-  mut sink : Option[(Channel[MemberAsk],Int64)]
+  // Answers told as they go, by their request's token.
+  streams : Map[Int64,MemberStream]
+  mut sink : Option[(Channel[MemberNote],Int64)]
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),sink:None} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),sink:None} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -145,7 +157,7 @@ fn Plane::verify_member(self : Plane, line : base_codec::Json, device : String, 
   let (viewer,named,exp,iat,sid) = credential_member(line,station_cloud::spec_of(store.provider()).credential,store.full_memberships(secs.to_double()),store.home(),fn(ws : String, home : Bool) -> base_codec::Json {
     store.grant_keys(secs.to_double(),ws=if home { None } else { Some(ws) })
   },device,secs)?
-  let role = self.lock_role(viewer,named,secs)?
+  let role = lock_role_in(self.client.store,viewer,named,Some(line),secs)?
   Ok((Viewer::{..viewer,role:role},named,exp,iat,sid))
 }
 
@@ -201,16 +213,17 @@ fn rank(role : String) -> Int { match role { "owner" => 3; "admin" => 2; "member
 // With the workspace's lock pinned here, the member is let in only on a device the lock names, with the lower of the
 // lock's role and the credential's (serve.ts `inLock`); without one, as the credential says.
 fn Plane::lock_role(self : Plane, viewer : Viewer, named : String, secs : Int64) -> Result[String,(String,String)] {
-  lock_role_in(self.client.store,viewer,named,secs)
+  lock_role_in(self.client.store,viewer,named,None,secs)
 }
 
-fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, secs : Int64) -> Result[String,(String,String)] {
+// `hello`: the credential line that brought the member, with what it brings of their own lock.
+fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : String, hello : Option[base_codec::Json], secs : Int64) -> Result[String,(String,String)] {
   let ws = if viewer.home { None } else { Some(viewer.workspace) }
   let locked = match store.locked(secs.to_double(),ws=ws) {
     Some(l) => l
     // (a lock named to pin and not here yet: nobody is let in by the control plane's word meanwhile; a joined
     // workspace's is no membership until then, station_cloud `left_out`)
-    None => if store.pending_lock(ws=ws).is_some() { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
+    None => if pending_named(store,ws) { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) } else { return Ok(named) }
   }
   if locked.waiting { return Err((station_mesh::NOT_GIVEN_WAITING,"lock_station")) }
   let state = match locked.state { Some(s) => s; None => return Err(("this station's workspace lock is broken; run `stillfail lock reset` on it","lock_unconfirmed")) }
@@ -218,12 +231,23 @@ fn lock_role_in(store : station_cloud::CloudStore, viewer : Viewer, named : Stri
     Err(Refused(why)) => Err((why,"lock_unconfirmed"))
     Err(Refusal(why)) => Err((why,"lock_unconfirmed"))
     Ok((device,role)) => {
-      // (a member bound to a lock of their own goes by it on an app device: not kept here yet, refused)
+      // (a member bound to a lock of their own goes by it on an app device: member_person.pion)
       if device.kind == "app" && state.persons.contains(viewer.sub) && device.by != Some("chain") {
-        return Err(("this device goes by its person's own lock in this workspace, and it brought none","lock_unconfirmed"))
+        return personal_role(store,state,viewer,named,hello,secs)
       }
       Ok(if rank(role) < rank(named) { role } else { named })
     }
+  }
+}
+
+// Whether a lock is named to pin for `ws` (home: None) and not here yet: a pending file there that cannot be read, or
+// does not read as one, counts as one (nobody let in by the control plane's word until it is told apart).
+fn pending_named(store : station_cloud::CloudStore, ws : Option[String]) -> Bool {
+  let path = match ws { None => station_cloud::pending_lock_path(store.data,sep=store.sep); Some(w) => station_cloud::joined_pending_path(store.data,w,sep=store.sep) }
+  match (store.fs.read_text)(path) {
+    Ok(None) => false
+    Ok(Some(_)) => true
+    Err(_) => true
   }
 }
 
@@ -305,6 +329,7 @@ fn Plane::member_close(self : Plane, door : Door, code : Int, reason : String) -
   let _ = self.members.doors.remove(door.conn)
   for token in self.members.asked.keys() { if self.members.asked[token].conn == door.conn { let _ = self.members.asked.remove(token) } }
   for sid in self.members.frame_conns.keys() { if self.members.frame_conns[sid] == door.conn { self.drop_frame(sid) } }
+  for token in self.members.streams.keys() { if self.members.streams[token].conn == door.conn { self.stream_gone(token) } }
   self.member_issue(door.conn,Closing,mesh_door::direct_conn_close(door.conn,code,reason))
 }
 
@@ -369,6 +394,8 @@ fn Plane::member_completed(self : Plane, d : host_shim::ShellDone, now : Int64, 
     }
     AnswerWrite(sid) => self.member_issue(door.conn,AnswerEnd(sid),mesh_door::direct_istream_finish(sid))
     AnswerEnd(sid) => door.state.finish_request_stream(sid)
+    StreamWrite(token) => self.stream_written(door,token,d.error == "")
+    StreamEnd(token) => { match self.members.streams.get(token) { Some(st) => door.state.finish_request_stream(st.sid); None => () }; let _ = self.members.streams.remove(token) }
   }
   true
 }
@@ -408,7 +435,8 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS})
   let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))),body:frame.body().to_string(),token:token,inbox:self.inbox}
-  if queue.send(move ask) {
+  let note = MemberNote::Asked(ask)
+  if queue.send(move note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
   } else {
     let _ = self.members.asked.remove(token)

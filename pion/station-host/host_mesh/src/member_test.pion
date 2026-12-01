@@ -1,6 +1,8 @@
 import "base_codec"
 import "crypto"
 import "station_cloud"
+import "lock"
+import "station_rules_bridge"
 
 // The member door's credential check against forged, foreign and stale credentials (credential.ts `verifyMember`).
 
@@ -86,10 +88,10 @@ test "a home workspace whose lock is named and not here yet lets nobody in by th
   fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
   let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
   let open = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(open, viewer, "owner", 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
+  match lock_role_in(open, viewer, "owner", None, 1800000000L) { Ok(r) => debug_assert(r == "owner", "no lock: the credential's role"); Err((why, _)) => panic("refused without a lock: " + why) }
   fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"" + times("b", 64) + "\"}")
   let pending = station_cloud::CloudStore::open("/d", fs.as_fs())
-  match lock_role_in(pending, viewer, "owner", 1800000000L) {
+  match lock_role_in(pending, viewer, "owner", None, 1800000000L) {
     Ok(_) => panic("a pending lock let a member in by the cloud's role")
     Err((_, reason)) => debug_assert(reason == "lock_station", "refused as waiting for the lock")
   }
@@ -100,4 +102,52 @@ test "another station's programs never reach this station's own ports or the por
   debug_assert(reserved_port(4200, [4100, 4200], false).is_some(), "the admin port")
   debug_assert(reserved_port(5000, [4100], true).is_some(), "a forwarded port")
   debug_assert(reserved_port(8080, [4100, 4200], false).is_none(), "a service's port")
+}
+
+test "a pending lock file that cannot be read, or does not read as one, still lets nobody in by the control plane's word" {
+  let fs = MemFs::{ files: Map::new() }
+  fs.files.set(station_cloud::state_path("/d"), "{\"origin\":\"http://127.0.0.1:9\",\"station\":\"" + times("a", 64) + "\",\"workspace\":\"w1\",\"workspace_name\":\"Team\",\"name\":\"here\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: "d", home: true, lock_base: None, lock_proof: None }
+  fs.files.set(station_cloud::pending_lock_path("/d"), "{\"hash\":\"not hex")
+  match lock_role_in(station_cloud::CloudStore::open("/d", fs.as_fs()), viewer, "owner", None, 1800000000L) {
+    Ok(_) => panic("a corrupt pending lock let a member in")
+    Err((_, reason)) => debug_assert(reason == "lock_station", "corrupt: waiting for the lock")
+  }
+  let unreadable = station_cloud::CloudFs::{ ..fs.as_fs(), read_text: fn(p : String) -> Result[Option[String], String] { if p == station_cloud::pending_lock_path("/d") { Err("EACCES") } else { Ok(fs.files.get(p)) } } }
+  match lock_role_in(station_cloud::CloudStore::open("/d", unreadable), viewer, "owner", None, 1800000000L) {
+    Ok(_) => panic("an unreadable pending lock let a member in")
+    Err((_, reason)) => debug_assert(reason == "lock_station", "unreadable: waiting for the lock")
+  }
+}
+
+test "a member bound to a lock of their own is let in by none of what a hello may bring that is not their lock" {
+  let g = match make_signed_genesis("w1", "alice", "alice@example.com", [hex64("a")], test_seed(7)) { Ok(e) => e; Err(e) => panic(e) }
+  let entry = match base_codec::json_parse(g.raw_json) { Ok(j) => station_rules_bridge::base_to_form(j); Err(_) => panic("genesis json") }
+  let state = match lock::fold([entry], None, mesh_lock_crypto()) { Ok(s) => s; Err(_) => panic("genesis folds") }
+  let fs = MemFs::{ files: Map::new() }
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  let viewer = Viewer::{ sub: "alice", email: "alice@example.com", name: "", role: "owner", workspace: "w1", device: hex64("d"), home: true, lock_base: Some(hex64("b")), lock_proof: None }
+  let refused = fn(hello : Option[base_codec::Json], what : String) {
+    match personal_role(store, state, viewer, "owner", hello, 1800000000L) {
+      Ok(_) => panic("let in: " + what)
+      Err((_, reason)) => debug_assert(reason == "lock_unconfirmed", what)
+    }
+  }
+  refused(None, "not bound: no lock of their own to go by")
+  state.persons.set("alice", hex64("e"))
+  refused(None, "bound, none kept and none brought")
+  let brought = fn(person : base_codec::Json) -> Option[base_codec::Json] { Some(base_codec::json_obj([("lock", base_codec::json_obj([("person", person)]))])) }
+  refused(brought(base_codec::json_str("chain")), "a lock that is no list")
+  refused(brought(base_codec::json_arr([])), "an empty lock")
+  let many : Array[base_codec::Json] = []
+  for _ in 0..<65 { many.push(base_codec::json_obj([])) }
+  refused(brought(base_codec::json_arr(many)), "more than a hello may bring")
+  refused(brought(base_codec::json_arr([match base_codec::json_parse(g.raw_json) { Ok(j) => j; Err(_) => base_codec::json_null() }])), "the workspace's genesis is no person's lock")
+  debug_assert(store.person_chains.length() == 0, "nothing refused is kept")
+}
+
+test "/peer reads every Connection header a request says, not the first alone" {
+  let named = connection_named([("Host", "x"), ("Connection", "keep-alive"), ("connection", "Upgrade, X-Secret")])
+  debug_assert(named.contains("keep-alive") && named.contains("upgrade") && named.contains("x-secret"), "each one's names, in lower case")
+  debug_assert(connection_named([("Connection", "close"), ("CONNECTION", "Content-Length")]).contains("content-length"), "a body's length named by a later one is seen")
 }
