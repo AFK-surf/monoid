@@ -10,6 +10,7 @@ import { generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Clock, Effect, Exit, Fiber, Scope, Stream, SubscriptionRef } from "effect";
 import { TestClock } from "effect/testing";
@@ -23,6 +24,8 @@ import { Cloud, deviceKeysOf, personChainsOf, seenDevicesOf } from "../src/cloud
 import { personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
 import { writePrivateSoon } from "../src/ops/files.ts";
+import { type BoxCert, TAG as VAULT_TAG, certOk, newBoxPair, signedBytes as vaultSignedBytes } from "../src/vault/crypto.ts";
+import { VaultStore } from "../src/vault/store.ts";
 import { FakeControlPlane } from "./fake-control-plane.ts";
 
 function ed() {
@@ -372,13 +375,28 @@ test("moved workspace roster naming another member's unseen root NEVER imports i
   }
 });
 
-test("established vault root cannot be displaced by independently signed root declaring the same sign_key (newer or backdated), across revocations and restart", async (t) => {
+test("established vault root (vault_roots) resists independently signed roots across vault-signer removal, migrates unique pre-upgrade match, and box-cert removal retains root across reload", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
+  const dbPath = join(s.data, "vault.sqlite");
+  const db = new DatabaseSync(dbPath);
+  const vs = new VaultStore(db);
+  t.after(async () => {
+    try { db.close(); } catch {}
+  });
+  const heldOf = (store: VaultStore) => ({
+    version: () => store.version(),
+    vaults: (w: string) => store.vaults(w),
+    boxes: (w: string) => store.boxes(w),
+    roots: (w: string) => store.vaultRoots(w),
+    pinRoot: (w: string, id: string, genesis: string) => store.pinVaultRoot(w, id, genesis),
+    certOk: (l: any, c: BoxCert) => certOk(l, c) === null,
+  });
 
-  // Established root G0 has vaultSignerDev (which signed the vault) AND survivingDev (another trusted device).
+  // A. Established root G0 records its vault_roots binding on save; independent newer/backdated roots declaring
+  //    the same public `sign_key` cannot hijack even after the actual vault-signing device is removed from G0.
   const vaultLogKey = ed();
   const vaultBase = ed();
   const vaultSigner = ed();
@@ -394,8 +412,6 @@ test("established vault root cannot be displaced by independently signed root de
   addG0("device", { key: survivingDev.key.id, id: survivingDev.base.hex, label: "surviving", sign_key: survivingDev.key.id }, 1700000110);
   const g0Genesis = entryHash(g0E0);
 
-  // Two INDEPENDENTLY signed roots (different personal-log private keys!) that merely declare the SAME public
-  // `sign_key: vaultSigner.id` + an attacker device — one with a newer timestamp and one backdated.
   const mkIndependentClaim = (at: number, label: string) => {
     const otherLogKey = ed();
     const evilBase = ed();
@@ -408,46 +424,146 @@ test("established vault root cannot be displaced by independently signed root de
   const newerClaim = mkIndependentClaim(1700000900, "evil-newer");
   const backdatedClaim = mkIndependentClaim(1700000001, "evil-backdated");
 
-  // G0 is established first; independent roots arrive later through ordinary member route.
   chains.take(g0Genesis, "alice", g0Chain, ws);
+  // Save personal vault atomically with G0 recorded in `vault_roots`.
+  assert.equal(
+    vs.putVaultIf({ v: 1, ws, id: "v1", seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0, keys: [], at: 1700000120, sig: { key: vaultSigner.id, alg: "Ed25519", sig: "00".repeat(64) } }, null, g0Genesis),
+    true,
+  );
   chains.take(newerClaim.genesis, "alice", newerClaim.chain, ws);
   chains.take(backdatedClaim.genesis, "alice", backdatedClaim.chain, ws);
   await chains.written();
 
-  const held = {
-    version: () => 1,
-    vaults: () => [{ id: "v1", name: "Personal", owner: "alice", members: [], deleted: false, sig: { key: vaultSigner.id, alg: "Ed25519", sig: "00".repeat(64) } } as any],
-    boxes: () => [],
-    certOk: () => false,
-  };
   const sources = { chains, members: seenDevicesOf(s.state) };
-  const pre = personalVaultLock({}, ws, sources, held);
+  const pre = personalVaultLock({}, ws, sources, heldOf(vs));
   assert.equal(pre.persons.get("alice"), g0Genesis, "established G0 stays selected over independently signed newer/backdated roots");
-  assert.equal(pre.devices.has(newerClaim.evilBase), false, "newer attacker device NOT authorized");
-  assert.equal(pre.devices.has(backdatedClaim.evilBase), false, "backdated attacker device NOT authorized");
+  assert.equal(pre.devices.has(newerClaim.evilBase), false);
+  assert.equal(pre.devices.has(backdatedClaim.evilBase), false);
 
-  // Revoke the ACTUAL vault-signing device (vaultLogKey) on G0 via presence (signed by survivingDev):
-  // G0 MUST stay selected via its verified historical signers while authorizing ONLY survivingDev!
+  // Revoke the ACTUAL vault-signing device (vaultLogKey) on G0 via presence: vault_roots keeps G0 authoritative!
   const rev = addG0("device.remove", { key: vaultLogKey.id }, 1700001200, survivingDev.key);
   assert.equal(await applyPersonLockFrame(s.state, {
     type: "person_lock", sub: "alice", head: { seq: 2, hash: entryHash(rev), genesis: g0Genesis }, entries: [rev],
   }, () => {}), true);
-  const after = personalVaultLock({}, ws, sources, held);
-  assert.equal(after.persons.get("alice"), g0Genesis, "established G0 MUST stay selected even after its vault-signing device is removed");
+  const after = personalVaultLock({}, ws, sources, heldOf(vs));
+  assert.equal(after.persons.get("alice"), g0Genesis, "established G0 stays selected even after its vault-signing device is removed");
   assert.equal(after.devices.has(vaultBase.hex), false, "removed vault-signing device is no longer authorized");
   assert.equal(after.devices.has(survivingDev.base.hex), true, "surviving device on G0 remains authorized");
-  assert.equal(after.devices.has(newerClaim.evilBase), false, "newer attacker device still NOT authorized");
-  assert.equal(after.devices.has(backdatedClaim.evilBase), false, "backdated attacker device still NOT authorized");
+  assert.equal(after.devices.has(newerClaim.evilBase), false, "newer attacker device NOT authorized");
+  assert.equal(after.devices.has(backdatedClaim.evilBase), false, "backdated attacker device NOT authorized");
 
+  // B. Legacy pre-upgrade store: [G_retired (vault signer removed, staleDev still active), G_current (vault signer
+  //    active + currentSurviving)], NO `vault_roots` row yet -> selects G_current unambiguously & migrates vault_roots!
+  seenDevicesOf(s.state).remember(ws, "bob", "bob@example.test", "member");
+  const bobVaultSigner = ed();
+  const bobRetKey = ed();
+  const bobRetBase = ed();
+  const bobStale = { key: ed(), base: ed() };
+  const bobRetChain: Entry[] = [];
+  const addBobRet = (kind: string, body: unknown, ts: number, by = bobRetKey) => {
+    const last = bobRetChain.at(-1);
+    const e = signed({ v: 1, ws: "person:bob", seq: bobRetChain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, by);
+    bobRetChain.push(e);
+    return e;
+  };
+  const bobRetE0 = addBobRet("genesis", { sub: "bob", device: { key: bobRetKey.id, id: bobRetBase.hex, label: "ret-signer", sign_key: bobVaultSigner.id } }, 1700000100);
+  addBobRet("device", { key: bobStale.key.id, id: bobStale.base.hex, label: "stale-on-retired", sign_key: bobStale.key.id }, 1700000110);
+  addBobRet("device.remove", { key: bobRetKey.id }, 1700000120, bobStale.key);
+  const bobRetGen = entryHash(bobRetE0);
+
+  const bobCurKey = ed();
+  const bobCurBase = ed();
+  const bobCurSurviving = { key: ed(), base: ed() };
+  const bobCurChain: Entry[] = [];
+  const addBobCur = (kind: string, body: unknown, ts: number, by = bobCurKey) => {
+    const last = bobCurChain.at(-1);
+    const e = signed({ v: 1, ws: "person:bob", seq: bobCurChain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, by);
+    bobCurChain.push(e);
+    return e;
+  };
+  const bobCurE0 = addBobCur("genesis", { sub: "bob", device: { key: bobCurKey.id, id: bobCurBase.hex, label: "cur-signer", sign_key: bobVaultSigner.id } }, 1700000200);
+  addBobCur("device", { key: bobCurSurviving.key.id, id: bobCurSurviving.base.hex, label: "cur-surviving", sign_key: bobCurSurviving.key.id }, 1700000210);
+  const bobCurGen = entryHash(bobCurE0);
+
+  // Legacy file order: retired root FIRST, current root SECOND, legacy vault saved WITHOUT vault_roots row.
+  chains.take(bobRetGen, "bob", bobRetChain, ws);
+  chains.take(bobCurGen, "bob", bobCurChain, ws);
+  await chains.written();
+  vs.putVault({ v: 1, ws, id: "v_bob_legacy", seq: 0, owner: "bob", name: "Bob", members: ["bob"], epoch: 0, keys: [], at: 1700000220, sig: { key: bobVaultSigner.id, alg: "Ed25519", sig: "00".repeat(64) } });
+  assert.equal(vs.vaultRoots(ws).has("v_bob_legacy"), false, "no vault_roots row before upgrade selection");
+
+  const upgLock = personalVaultLock({}, ws, sources, heldOf(vs));
+  assert.equal(upgLock.persons.get("bob"), bobCurGen, "legacy upgrade MUST select current active-signer root, NOT retired root");
+  assert.equal(upgLock.devices.has(bobStale.base.hex), false, "stale device on retired root NOT authorized");
+  assert.equal(upgLock.devices.has(bobCurBase.hex), true);
+  assert.equal(vs.vaultRoots(ws).get("v_bob_legacy"), bobCurGen, "unique pre-upgrade active match migrated to vault_roots");
+
+  // Even after bobCur removes its vault signer and we reopen from disk, bobCur stays authoritative!
+  const bobCurRev = addBobCur("device.remove", { key: bobCurKey.id }, 1700000900, bobCurSurviving.key);
+  assert.equal(await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "bob", head: { seq: 2, hash: entryHash(bobCurRev), genesis: bobCurGen }, entries: [bobCurRev],
+  }, () => {}), true);
+
+  // C. Signed box certificate (no deciding vault): removing the box-cert device from every active head retains
+  //    the certificate's root across Node & reload (never flipping to a newer-timestamp root).
+  seenDevicesOf(s.state).remember(ws, "carol", "carol@example.test", "member");
+  const carolBoxLog = ed();
+  const carolBoxBase = ed();
+  const carolBoxSigner = ed();
+  const carolSurviving = { key: ed(), base: ed() };
+  const carolG0Chain: Entry[] = [];
+  const addCarolG0 = (kind: string, body: unknown, ts: number, by = carolBoxLog) => {
+    const last = carolG0Chain.at(-1);
+    const e = signed({ v: 1, ws: "person:carol", seq: carolG0Chain.length, prev: last ? entryHash(last) : null, at: ts, kind, body }, by);
+    carolG0Chain.push(e);
+    return e;
+  };
+  const carolG0E0 = addCarolG0("genesis", { sub: "carol", device: { key: carolBoxLog.id, id: carolBoxBase.hex, label: "box-dev", sign_key: carolBoxSigner.id } }, 1700000100);
+  addCarolG0("device", { key: carolSurviving.key.id, id: carolSurviving.base.hex, label: "carol-surviving", sign_key: carolSurviving.key.id }, 1700000110);
+  const carolG0Gen = entryHash(carolG0E0);
+  const carolG1 = personal("carol", 1700000900); // newer timestamp, different device
+  const carolBoxBody = { v: 1 as const, ws, device: carolBoxBase.hex, box: newBoxPair().pub, at: 1700000150 };
+  const carolCert: BoxCert = { ...carolBoxBody, sig: { key: carolBoxSigner.id, alg: "Ed25519", sig: carolBoxSigner.sign(vaultSignedBytes(carolBoxBody, VAULT_TAG.box)) } };
+  vs.putBox(carolCert);
+
+  chains.take(carolG0Gen, "carol", carolG0Chain, ws);
+  chains.take(carolG1.genesis, "carol", carolG1.chain, ws);
+  await chains.written();
+  assert.equal(personalVaultLock({}, ws, sources, heldOf(vs)).persons.get("carol"), carolG0Gen, "box cert initially selects G0 over newer G1");
+
+  const carolBoxRev = addCarolG0("device.remove", { key: carolBoxLog.id }, 1700001000, carolSurviving.key);
+  assert.equal(await applyPersonLockFrame(s.state, {
+    type: "person_lock", sub: "carol", head: { seq: 2, hash: entryHash(carolBoxRev), genesis: carolG0Gen }, entries: [carolBoxRev],
+  }, () => {}), true);
+  const carolPost = personalVaultLock({}, ws, sources, heldOf(vs));
+  assert.equal(carolPost.persons.get("carol"), carolG0Gen, "G0 stays selected after box-cert device is removed from every active head");
+  assert.equal(carolPost.devices.has(carolBoxBase.hex), false, "removed box-cert device not authorized");
+  assert.equal(carolPost.devices.has(carolSurviving.base.hex), true, "surviving device on G0 remains authorized");
+  assert.equal(carolPost.devices.has(carolG1.first.base.hex), false, "newer root G1 device not authorized");
+
+  // Reopen both Cloud and VaultStore from disk: all three invariants survive restart identically.
+  db.close();
   const reloaded = new Cloud(s.data);
+  const db2 = new DatabaseSync(dbPath);
+  const vs2 = new VaultStore(db2);
   try {
     seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
-    const relLock = personalVaultLock({}, ws, { chains: personChainsOf(reloaded), members: seenDevicesOf(reloaded) }, held);
-    assert.equal(relLock.persons.get("alice"), g0Genesis, "established G0 stays selected after restart");
-    assert.equal(relLock.devices.has(vaultBase.hex), false, "removed vault-signing device stays absent after restart");
-    assert.equal(relLock.devices.has(survivingDev.base.hex), true, "surviving device remains authorized after restart");
-    assert.equal(relLock.devices.has(newerClaim.evilBase), false, "attacker device stays absent after restart");
+    seenDevicesOf(reloaded).remember(ws, "bob", "bob@example.test", "member");
+    seenDevicesOf(reloaded).remember(ws, "carol", "carol@example.test", "member");
+    const relLock = personalVaultLock({}, ws, { chains: personChainsOf(reloaded), members: seenDevicesOf(reloaded) }, heldOf(vs2));
+    assert.equal(relLock.persons.get("alice"), g0Genesis, "alice G0 stays selected after restart");
+    assert.equal(relLock.devices.has(vaultBase.hex), false);
+    assert.equal(relLock.devices.has(survivingDev.base.hex), true);
+    assert.equal(relLock.devices.has(newerClaim.evilBase), false);
+    assert.equal(relLock.persons.get("bob"), bobCurGen, "bob migrated G_current stays selected after signer removal & restart");
+    assert.equal(relLock.devices.has(bobStale.base.hex), false);
+    assert.equal(relLock.devices.has(bobCurSurviving.base.hex), true);
+    assert.equal(relLock.persons.get("carol"), carolG0Gen, "carol G0 stays selected after box-cert device removal & restart");
+    assert.equal(relLock.devices.has(carolBoxBase.hex), false);
+    assert.equal(relLock.devices.has(carolSurviving.base.hex), true);
+    assert.equal(relLock.devices.has(carolG1.first.base.hex), false);
   } finally {
+    db2.close();
     reloaded.close();
   }
 });

@@ -28,6 +28,7 @@ export const PasswordsLive = Layer.effectDiscard(
       version: () => vaults.version(),
       vaults: (w: string) => vaults.vaults(w),
       boxes: (w: string) => vaults.boxes(w),
+      roots: (w: string) => vaults.vaultRoots(w),
       certOk: (l: LockState, c: BoxCert) => certOk(l, c) === null,
     };
     const lock = (ws: string, viewer?: { workspace: string; sub: string; email: string; role?: string }): LockState | null => {

@@ -309,12 +309,19 @@ fn build_personal_lock_sources(
   }
   let vault_summaries : Array[station_cloud::VaultRecordSummary] = []
   let box_summaries : Array[station_cloud::BoxCertSummary] = []
+  let mut on_pin_vault_root : Option[(String, String) -> Unit] = None
   match vault_store {
     Some(vs) => {
+      let root_map = vs.vault_roots(ws).unwrap_or(Map::new())
+      on_pin_vault_root = Some(fn(vid : String, genesis : String) -> Unit {
+        let _ = vs.pin_vault_root(ws, vid, genesis)
+      })
       match vs.vaults(ws) {
         Ok(vs_list) => {
           for i in 0..<vs_list.length() {
             let v = vs_list[i]
+            let vid = match form::json_field(Some(v), "id") { Some(form::Json::Str(s)) => s, _ => "" }
+            let vault_scope = match form::json_field(Some(v), "scope") { Some(form::Json::Str(s)) => s, _ => "" }
             let owner = match form::json_field(Some(v), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
@@ -338,10 +345,13 @@ fn build_personal_lock_sources(
                 _ => ()
               }
               vault_summaries.push(station_cloud::VaultRecordSummary::{
+                id: vid,
+                vault_scope: vault_scope,
                 owner: owner,
                 deleted: false,
                 sig_key: sk,
                 members: mem_arr,
+                root: root_map.get(vid),
               })
             }
           }
@@ -385,6 +395,7 @@ fn build_personal_lock_sources(
     cert_ok: fn(l : lock::LockState, b : station_cloud::BoxCertSummary) -> Bool {
       station_vault::cert_ok_for_lock(l, b.raw, verify_fn=verify_fn)
     },
+    on_pin_vault_root: on_pin_vault_root,
   }
 }
 

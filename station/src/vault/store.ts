@@ -35,6 +35,12 @@ CREATE TABLE IF NOT EXISTS vault_boxes (
   body TEXT NOT NULL,
   PRIMARY KEY (ws, device)
 );
+CREATE TABLE IF NOT EXISTS vault_roots (
+  ws TEXT NOT NULL,
+  id TEXT NOT NULL,
+  genesis TEXT NOT NULL,
+  PRIMARY KEY (ws, id)
+) WITHOUT ROWID;
 -- Active workspace vault discovery index: vaults holds one row per vault (typically tens of rows per workspace, not an
 -- append-only log), so creating this partial index is sub-millisecond and guarantees 0 temp B-trees on discovery.
 CREATE INDEX IF NOT EXISTS vaults_workspace_active ON vaults (ws, id DESC)
@@ -227,6 +233,7 @@ export class VaultStore {
       this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(v.ws, v.id);
       this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
+      this.#db.prepare("DELETE FROM vault_roots WHERE ws = ? AND id = ?").run(v.ws, v.id);
       this.#db.exec("RELEASE vault_delete");
     } catch (error) {
       try { this.#db.exec("ROLLBACK TO vault_delete; RELEASE vault_delete"); } catch { /* SQLite may already have rolled back. */ }
@@ -234,9 +241,24 @@ export class VaultStore {
     }
   }
 
+  /// Recorded authoritative personal-lock genesis for each personal vault in `ws` (`vault_id -> genesis`).
+  vaultRoots(ws: string): Map<string, string> {
+    const rows = this.#db.prepare("SELECT id, genesis FROM vault_roots WHERE ws = ?").all(ws) as { id: string; genesis: string }[];
+    const out = new Map<string, string>();
+    for (const r of rows) out.set(r.id, r.genesis);
+    return out;
+  }
+
+  /// Record the authoritative personal-lock genesis for a personal vault once (`INSERT OR IGNORE`);
+  /// never overwrites an established association without an explicit authenticated transition.
+  pinVaultRoot(ws: string, id: string, genesis: string): void {
+    if (!id || !/^[0-9a-f]{64}$/.test(genesis)) return;
+    this.#db.prepare("INSERT OR IGNORE INTO vault_roots (ws, id, genesis) VALUES (?, ?, ?)").run(ws, id, genesis);
+  }
+
   /// Save only if the version checked by the caller is still the one held. `null` means there was no vault.
-  putVaultIf(v: Vault, previous: string | null): boolean {
-    return this.putVaultChecked(v, previous) === "saved";
+  putVaultIf(v: Vault, previous: string | null, rootGenesis?: string): boolean {
+    return this.putVaultChecked(v, previous, rootGenesis !== undefined ? { rootGenesis } : undefined) === "saved";
   }
 
   /// Atomic vault CAS write with optional join-request approval precondition (`approveJoin`, requiring exact
@@ -252,16 +274,18 @@ export class VaultStore {
       approveJoin?: { sub: string; at: number; device: string; box: string; sig: string };
       isValidAsk?: (a: JoinAsk) => boolean;
       isActiveDismiss?: (d: JoinDismiss) => boolean;
+      rootGenesis?: string;
     },
   ): "saved" | "conflict" | "join_cancelled" {
     const body = JSON.stringify(v);
+    const pinGenesis = !v.deleted && opts?.rootGenesis !== undefined && /^[0-9a-f]{64}$/.test(opts.rootGenesis) ? opts.rootGenesis : null;
     const save = () => previous === null
       ? this.#db.prepare(`INSERT INTO vaults (ws, id, seq, body)
           SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ?)`)
         .run(v.ws, v.id, v.seq, body, v.ws, v.id).changes > 0
       : this.#db.prepare("UPDATE vaults SET seq = ?, body = ? WHERE ws = ? AND id = ? AND body = ?")
         .run(v.seq, body, v.ws, v.id, previous).changes > 0;
-    const needsTx = Boolean(v.deleted) || opts?.approveJoin !== undefined || (opts?.addedSubs !== undefined && opts.addedSubs.length > 0);
+    const needsTx = Boolean(v.deleted) || pinGenesis !== null || opts?.approveJoin !== undefined || (opts?.addedSubs !== undefined && opts.addedSubs.length > 0);
     if (!needsTx) {
       this.#version++;
       return save() ? "saved" : "conflict";
@@ -304,11 +328,17 @@ export class VaultStore {
         this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(v.ws, v.id);
         this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(v.ws, v.id);
-      } else if (opts?.addedSubs && opts.addedSubs.length > 0) {
-        const bump = this.#db.prepare(
-          "UPDATE vault_joins SET joined_up_to = CASE WHEN at > joined_up_to THEN at ELSE joined_up_to END WHERE ws = ? AND vault = ? AND sub = ?",
-        );
-        for (const sub of opts.addedSubs) bump.run(v.ws, v.id, sub);
+        this.#db.prepare("DELETE FROM vault_roots WHERE ws = ? AND id = ?").run(v.ws, v.id);
+      } else {
+        if (pinGenesis !== null) {
+          this.#db.prepare("INSERT OR IGNORE INTO vault_roots (ws, id, genesis) VALUES (?, ?, ?)").run(v.ws, v.id, pinGenesis);
+        }
+        if (opts?.addedSubs && opts.addedSubs.length > 0) {
+          const bump = this.#db.prepare(
+            "UPDATE vault_joins SET joined_up_to = CASE WHEN at > joined_up_to THEN at ELSE joined_up_to END WHERE ws = ? AND vault = ? AND sub = ?",
+          );
+          for (const sub of opts.addedSubs) bump.run(v.ws, v.id, sub);
+        }
       }
       this.#db.exec("COMMIT");
       return "saved";
@@ -350,6 +380,7 @@ export class VaultStore {
     this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_asks WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(ws, id);
+    this.#db.prepare("DELETE FROM vault_roots WHERE ws = ? AND id = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vaults WHERE ws = ? AND id = ?").run(ws, id);
   }
 

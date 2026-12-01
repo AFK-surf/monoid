@@ -760,6 +760,11 @@ pub fn handle_put_vault(
         _ => ()
       }
     }
+    let root_genesis : Option[String] = if json_str_f(next, "scope") != "workspace" && !json_is_deleted(next) {
+      l.persons.get(json_str_f(next, "owner"))
+    } else {
+      None
+    }
     let write_res = if !(approve_join is None) || added_subs.length() > 0 || key_pairs.length() > 0 || gone_devs.length() > 0 {
       ctx.store.put_vault_checked(
         next,
@@ -770,9 +775,10 @@ pub fn handle_put_vault(
         is_active_dismiss=Some(fn(d : form::Json) -> Bool { join_dismiss_ok(lv, target_vault, d, verify_fn=ctx.verify_fn) is None }),
         prune_key_pairs=key_pairs,
         prune_removed_devices=gone_devs,
+        root_genesis=root_genesis,
       )
     } else {
-      ctx.store.put_vault_if(next, prev_body)
+      ctx.store.put_vault_if(next, prev_body, root_genesis=root_genesis)
     }
     match write_res {
       VaultWriteResult::JoinCancelled => return route_refuse(409, "join_cancelled", "that join request was cancelled or superseded before approval")

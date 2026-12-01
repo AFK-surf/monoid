@@ -16,7 +16,16 @@ import type { BoxCert, Vault } from "../vault/crypto.ts";
 /// whose signatures say which of a person's logs is theirs) and its box certificates; `version` moves on as either is
 /// written (vault/store.ts); `certOk` the vault's check of a box certificate against a lock (vault/crypto.ts, given:
 /// the platform imports none of the parts but their types).
-export type VaultsHeld = { version(): number; vaults(ws: string): Vault[]; boxes(ws: string): BoxCert[]; certOk(lock: LockState, cert: BoxCert): boolean };
+export type VaultsHeld = {
+  version(): number;
+  vaults(ws: string): Vault[];
+  boxes(ws: string): BoxCert[];
+  /// Recorded authoritative personal-lock genesis per personal vault (`vault_id -> genesis`).
+  roots?(ws: string): ReadonlyMap<string, string>;
+  /// One-time migration hook persisting a unique pre-upgrade active-signer match into `vault_roots`.
+  pinRoot?(ws: string, id: string, genesis: string): void;
+  certOk(lock: LockState, cert: BoxCert): boolean;
+};
 
 /// What the lock is made of besides the vault: the person logs kept and the members known.
 export type PersonalSources = {
@@ -112,24 +121,62 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
 }
 
 /// Which of `sub`'s logs is theirs here:
-/// 1. First-seen / established log whose verified history ever held the signer of an active own vault (immutable
-///    first-seen order in `person-chains.json`, retained even after that vault-signing device is later removed,
-///    so a later independently signed root declaring the same `sign_key` can never displace an established root);
-/// 2. Else first-seen / established log whose verified history checks against their newest box certificate;
+/// 1. Active own vaults of `sub`:
+///    a) Recorded authoritative genesis (`vault_roots`) if present in `logs` (retained across vault-signer revocation
+///       and restart so an independently signed root declaring the same `sign_key` can never hijack the vault);
+///    b) Else active head signer match (`l.devices` in first-seen order — unambiguously preserves pre-upgrade legacy
+///       selection when a retired root removed the signer and the current root still holds it active; migrates a
+///       unique active match into `vault_roots` via `pinRoot`);
+///    c) Else historical verified signer fallback (`l.historicalDevices` in first-seen order).
+/// 2. Else newest box certificate (`at` descending): active device match first, then historical device fallback
+///    (so removing the box-cert signing device retains the certificate's root across Node & Pion identically).
 /// 3. Else (no active vault or box yet) highest `(nonRemovalAt, genesisAt, genesis)` descending so an archived
 ///    root receiving a late `device.remove` never flips selection back to the retired root.
-function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
+function chosen(
+  ws: string,
+  sub: string,
+  logs: Folded[],
+  vaults: Vault[] | null,
+  roots: ReadonlyMap<string, string> | null,
+  pinRoot: ((ws: string, id: string, genesis: string) => void) | undefined,
+  boxes: BoxCert[] | null,
+  certOk: (lock: LockState, cert: BoxCert) => boolean,
+): Folded {
   if (logs.length === 1) return logs[0]!;
-  for (const v of vaults ?? []) {
-    if (v.owner !== sub || v.deleted) continue;
+  const ownVaults = (vaults ?? []).filter((v) => v.owner === sub && !v.deleted);
+  // 1a. Recorded authoritative vault-to-genesis association (`vault_roots`).
+  if (roots !== null) {
+    for (const v of ownVaults) {
+      const pinned = roots.get(v.id);
+      if (pinned === undefined) continue;
+      const by = logs.find((l) => l.genesis === pinned);
+      if (by !== undefined) return by;
+    }
+  }
+  // 1b. Pre-upgrade / unrecorded vaults: active head signer match first (migrate unique match to `vault_roots`).
+  for (const v of ownVaults) {
     const key = v.sig?.key;
+    if (!key) continue;
+    const matches = logs.filter((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
+    if (matches.length > 0) {
+      if (matches.length === 1 && v.scope !== "workspace" && v.id) pinRoot?.(ws, v.id, matches[0]!.genesis);
+      return matches[0]!;
+    }
+  }
+  // 1c. Historical verified signer fallback when no root holds the vault signer active.
+  for (const v of ownVaults) {
+    const key = v.sig?.key;
+    if (!key) continue;
     const by = logs.find((l) => l.historicalDevices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
     if (by !== undefined) return by;
   }
+  // 2. Box certificates (newest first): active device match, then verified historical device fallback.
   const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
   for (const cert of certs) {
-    const by = logs.find((l) => l.historicalDevices.some((d) => d.id === cert.device) && certOk(lockOfDevices(ws, sub, l.genesis, l.historicalDevices), cert));
-    if (by !== undefined) return by;
+    const active = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfDevices(ws, sub, l.genesis, l.devices), cert));
+    if (active !== undefined) return active;
+    const hist = logs.find((l) => l.historicalDevices.some((d) => d.id === cert.device) && certOk(lockOfDevices(ws, sub, l.genesis, l.historicalDevices), cert));
+    if (hist !== undefined) return hist;
   }
   return [...logs].sort(
     (a, b) => (b.nonRemovalAt - a.nonRemovalAt) || (b.genesisAt - a.genesisAt) || (a.genesis < b.genesis ? 1 : a.genesis > b.genesis ? -1 : 0),
@@ -145,6 +192,7 @@ function selectLogs(
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
+  const roots = held?.roots === undefined ? null : held.roots(ws);
   const allowedSubs = new Set<string>(knownSubs);
   if (knownSubs === undefined) {
     for (const sub of from.members.members(ws).keys()) allowedSubs.add(sub);
@@ -172,7 +220,32 @@ function selectLogs(
   const boxes = held === undefined || !several ? null : held.boxes(ws);
   const picked = new Map<string, Folded>();
   for (const [sub, of] of logs) {
-    picked.set(sub, chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false)));
+    // Also persist unique pre-upgrade vault->root matches even when only 1 log is currently kept,
+    // so an attacker importing a second root later cannot race an unmigrated vault.
+    if (of.length === 1 && vaults !== null && held?.pinRoot !== undefined) {
+      const only = of[0]!;
+      for (const v of vaults) {
+        if (v.owner !== sub || v.deleted || v.scope === "workspace" || !v.id) continue;
+        if (roots?.has(v.id)) continue;
+        const key = v.sig?.key;
+        if (key && only.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key)) {
+          held.pinRoot(ws, v.id, only.genesis);
+        }
+      }
+    }
+    picked.set(
+      sub,
+      chosen(
+        ws,
+        sub,
+        of,
+        vaults,
+        roots,
+        held?.pinRoot,
+        boxes?.filter((c) => of.some((l) => l.historicalDevices.some((d) => d.id === c.device))) ?? null,
+        held?.certOk ?? (() => false),
+      ),
+    );
   }
   return { vaults, picked };
 }

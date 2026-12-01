@@ -536,14 +536,22 @@ test "person_sync: established vault root resists independently signed newer roo
   let v_members : Map[String, String] = Map::new()
   v_members.set("alice", "alice@example.com")
   let shared_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + shared_pub, members: [] },
+    VaultRecordSummary::{
+      id: "v1",
+      vault_scope: "",
+      owner: "alice",
+      deleted: false,
+      sig_key: "ed25519:" + shared_pub,
+      members: [],
+      root: Some(g0_h),
+    },
   ]
   let vl_pre = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: shared_vaults })
   assert_true(vl_pre.persons.get("alice") == Some(g0_h))
   assert_true(!vl_pre.devices.contains(evil_pub))
 
   // Revoke the ACTUAL vault-signing device (ps_dev1_seed / shared_pub), signed by surviving device ps_dev2_seed!
-  // Established G0 MUST remain selected (via historical signers) while authorizing ONLY surviving rev_pub (not shared_pub or evil_pub).
+  // Established G0 MUST remain selected (via recorded `vault_roots`) while authorizing ONLY surviving rev_pub.
   let g0_rev = ps_make_remove_device("alice", ps_dev2_seed, 2.0, hash_of_entry(g0_e1), 1700001200.0, shared_pub)
   let rev_frame = form::json_stringify(form::Json::Obj([
     ("type", form::Json::Str("person_lock")),
@@ -565,6 +573,100 @@ test "person_sync: established vault root resists independently signed newer roo
   assert_true(!vl_rel.devices.contains(shared_pub))
   assert_true(vl_rel.devices.contains(rev_pub))
   assert_true(!vl_rel.devices.contains(evil_pub))
+
+  // 1a-upgrade. Legacy pre-upgrade store: retired root FIRST (vault signer removed, stale device active),
+  //             current root SECOND (vault signer active + surviving device), NO recorded `root` yet!
+  //             Must select current root unambiguously and migrate via `on_pin_vault_root`.
+  let mem_u = MemCloudFs::new()
+  let fs_u = mem_u.as_fs()
+  let _ = write_state("/du", sample_cloud_state("ws_u"), fs_u)
+  let su = CloudStore::open("/du", fs_u)
+  let ret_e0 = ps_make_genesis("bob", ps_dev1_seed, 1700000100.0, "ret-signer")
+  let ret_h = hash_of_entry(ret_e0)
+  let ret_e1 = ps_make_add_device("bob", ps_dev1_seed, 1.0, ret_h, 1700000110.0, rev_pub, "stale-ret")
+  let ret_e2 = ps_make_remove_device("bob", ps_dev2_seed, 2.0, hash_of_entry(ret_e1), 1700000120.0, shared_pub)
+  let cur_e0 = ps_make_genesis("bob", ps_dev1_seed, 1700000200.0, "cur-signer")
+  let cur_h = hash_of_entry(cur_e0)
+  let cur_e1 = ps_make_add_device("bob", ps_dev1_seed, 1.0, cur_h, 1700000210.0, evil_pub, "cur-surviving")
+  su.set_person_chains([(ret_h, [ret_e0, ret_e1, ret_e2]), (cur_h, [cur_e0, cur_e1])])
+  assert_true(su.save_person_chains() is Ok(_))
+  let u_members : Map[String, String] = Map::new()
+  u_members.set("bob", "bob@example.com")
+  let pinned_roots : Map[String, String] = Map::new()
+  let legacy_vaults : Array[VaultRecordSummary] = [
+    VaultRecordSummary::{ id: "v_bob", vault_scope: "", owner: "bob", deleted: false, sig_key: "ed25519:" + shared_pub, members: [], root: None },
+  ]
+  let vl_upg = personal_vault_lock(
+    "ws_u",
+    PersonalLockSources::{
+      ..PersonalLockSources::empty(),
+      chains: su.person_chains,
+      member_emails: u_members,
+      vaults: legacy_vaults,
+      on_pin_vault_root: Some(fn(vid : String, g : String) -> Unit { pinned_roots.set(vid, g) }),
+    },
+  )
+  assert_true(vl_upg.persons.get("bob") == Some(cur_h))
+  assert_true(!vl_upg.devices.contains(rev_pub))
+  assert_true(vl_upg.devices.contains(shared_pub))
+  assert_true(pinned_roots.get("v_bob") == Some(cur_h))
+  // Reopen after revoking cur's vault signer with migrated root recorded -> cur stays selected, stale-ret never authorized!
+  let cur_e2 = ps_make_remove_device("bob", ps_dev3_seed, 2.0, hash_of_entry(cur_e1), 1700000900.0, shared_pub)
+  let cur_rev_frame = form::json_stringify(form::Json::Obj([
+    ("type", form::Json::Str("person_lock")),
+    ("sub", form::Json::Str("bob")),
+    ("head", form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str(hash_of_entry(cur_e2))), ("genesis", form::Json::Str(cur_h))])),
+    ("entries", form::Json::Arr([cur_e2])),
+  ]))
+  assert_true(apply_text_frame(su, cur_rev_frame, 1700000905L).person_changed.length() == 1)
+  let su_rel = CloudStore::open("/du", fs_u)
+  let migrated_vaults : Array[VaultRecordSummary] = [
+    VaultRecordSummary::{ id: "v_bob", vault_scope: "", owner: "bob", deleted: false, sig_key: "ed25519:" + shared_pub, members: [], root: pinned_roots.get("v_bob") },
+  ]
+  let vl_upg_rel = personal_vault_lock("ws_u", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: su_rel.person_chains, member_emails: u_members, vaults: migrated_vaults })
+  assert_true(vl_upg_rel.persons.get("bob") == Some(cur_h))
+  assert_true(!vl_upg_rel.devices.contains(rev_pub))
+  assert_true(!vl_upg_rel.devices.contains(shared_pub))
+  assert_true(vl_upg_rel.devices.contains(evil_pub))
+
+  // 1a-box. Box certificate (no vault): removing the box-cert device from every active head retains G0 over newer G1 after reload!
+  let mem_b = MemCloudFs::new()
+  let fs_b = mem_b.as_fs()
+  let _ = write_state("/dbx", sample_cloud_state("ws_bx"), fs_b)
+  let sb = CloudStore::open("/dbx", fs_b)
+  let b0_e0 = ps_make_genesis("carol", ps_dev1_seed, 1700000100.0, "box-dev")
+  let b0_h = hash_of_entry(b0_e0)
+  let b0_e1 = ps_make_add_device("carol", ps_dev1_seed, 1.0, b0_h, 1700000110.0, rev_pub, "carol-surviving")
+  let b0_e2 = ps_make_remove_device("carol", ps_dev2_seed, 2.0, hash_of_entry(b0_e1), 1700000200.0, shared_pub)
+  let b1_e0 = ps_make_genesis("carol", ps_dev3_seed, 1700000900.0, "newer-other")
+  let b1_h = hash_of_entry(b1_e0)
+  sb.set_person_chains([(b0_h, [b0_e0, b0_e1, b0_e2]), (b1_h, [b1_e0])])
+  assert_true(sb.save_person_chains() is Ok(_))
+  let sb_rel = CloudStore::open("/dbx", fs_b)
+  let bx_members : Map[String, String] = Map::new()
+  bx_members.set("carol", "carol@example.com")
+  let bx_certs : Array[BoxCertSummary] = [
+    BoxCertSummary::{ device: shared_pub, at: 1700000150L, raw: form::Json::Null },
+  ]
+  let vl_bx = personal_vault_lock(
+    "ws_bx",
+    PersonalLockSources::{
+      ..PersonalLockSources::empty(),
+      chains: sb_rel.person_chains,
+      member_emails: bx_members,
+      boxes: bx_certs,
+      cert_ok: fn(l : lock::LockState, c : BoxCertSummary) -> Bool {
+        match l.devices.get(c.device) {
+          Some(d) => d.sign_key == Some("ed25519:" + shared_pub)
+          None => false
+        }
+      },
+    },
+  )
+  assert_true(vl_bx.persons.get("carol") == Some(b0_h))
+  assert_true(!vl_bx.devices.contains(shared_pub))
+  assert_true(vl_bx.devices.contains(rev_pub))
+  assert_true(!vl_bx.devices.contains(evil_pub))
 
   // 1b. Wakeup arrives before first local import -> ignored; when local path durably saves the older prefix,
   //     `on_person_chains_saved` + `person_lock_asks_for_new_kept` emits exactly one catch-up ask (after=1).
