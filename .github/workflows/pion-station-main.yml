@@ -137,14 +137,15 @@ jobs:
           PY
           } > "$exporter"
           chmod +x "$exporter"
-          # Run only the 6 host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
-          # (enroll needs mesh; the combined lifecycle case calls session MCP tools; the remaining 7
-          # cases in mb-station-e2e.test.ts exercise the frozen MoonBit reader-harness).
+          # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
+          # (enroll needs mesh; the combined lifecycle case calls session MCP tools; the 7 frozen
+          # MoonBit reader-harness cases skip via harnessSkip when STILLFAIL_MB_HARNESS is unset).
+          # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
           STILLFAIL_MB_READER="$exporter" node --test --test-reporter=tap \
-            --test-name-pattern='^(stillfail-reader admin|channel:|run: (a stop|a database)|run on its own)' \
+            --test-skip-pattern='^(enroll and --join|run: ready, serving)' \
             station/test/mb-admin-cli.test.ts station/test/mb-station-e2e.test.ts | tee "$RUNNER_TEMP/host.tap"
           grep -Fx '# pass 6' "$RUNNER_TEMP/host.tap"
-          grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
+          grep -Fx '# skipped 7' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
       - name: Warn if job exceeded 60s budget
         if: always()
