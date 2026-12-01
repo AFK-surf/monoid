@@ -1974,7 +1974,7 @@ let en : Map[String, String] = {
   "web-pages.security.pairEnter": "Enter the security code shown on your trusted device",
   "web-pages.security.pairFinding": "Reaching your trusted devices",
   "web-pages.security.pairGrantHead": "Approving will grant",
-  "web-pages.security.pairGrantSign": "Become a trusted device for the requester (can approve other devices and actions)",
+  "web-pages.security.pairGrantSign": "The requester can approve other devices and actions from this device",
   "web-pages.security.pairGrantVaultPersonal": "Personal vault “{name}” · {n} secrets",
   "web-pages.security.pairGrantVaultPersonal.one": "Personal vault “{name}” · {n} secret",
   "web-pages.security.pairGrantVaultPersonalIn": "Personal vault “{name}” ({workspace}) · {n} secrets",
