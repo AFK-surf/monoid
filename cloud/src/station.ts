@@ -6,6 +6,7 @@ import { DurableObject } from "cloudflare:workers";
 import { nowSeconds } from "./auth";
 import { header } from "./compat";
 import { CLOSE, SILENT_MS, sockets, type Delivery } from "./directory";
+import { readPersonalLockWithRetry } from "./directory/sockets";
 import type { Env } from "./env";
 
 /** How long a station's socket opening is taken as noted (`fetch`): one replacing it meanwhile, same version, only reads its state. */
@@ -215,10 +216,7 @@ export class Station extends DurableObject<Env> {
       if (asks.length === 0) return;
       const results = await Promise.allSettled(
         asks.map(async (q) => {
-          const state = (await this.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
-            head: unknown;
-            entries: unknown[];
-          };
+          const state = await readPersonalLockWithRetry(this.env.ACCOUNTS, q);
           if (ws.readyState !== WebSocket.OPEN || (ws.deserializeAttachment() as Attachment).dropped) return;
           try {
             ws.send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
@@ -227,13 +225,10 @@ export class Station extends DurableObject<Env> {
           }
         }),
       );
-      if (results.some((r) => r.status === "rejected") && ws.readyState === WebSocket.OPEN && !(ws.deserializeAttachment() as Attachment).dropped) {
-        // After delivering every successful reply, close with 1011 so the station's existing exponential-backoff
-        // reconnect automatically re-asks any root whose Account DO transiently failed.
-        try {
-          ws.close(1011, "person_lock_unavailable");
-        } catch {
-          // Already closing.
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i]!;
+        if (r.status === "rejected") {
+          console.warn(`person_lock.get failed for ${asks[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
         }
       }
       return;

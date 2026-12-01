@@ -1,3 +1,4 @@
+import type { Env } from "../env";
 import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, verifyKeySignature } from "../grants";
@@ -11,6 +12,29 @@ import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
 const STALE_LIVE_BATCH = 64;
+const PERSON_LOCK_RETRY_MS = [100, 300];
+
+/** Reads one root's personal lock from its Account DO with bounded backoff retries (never closes the station socket). */
+export async function readPersonalLockWithRetry(
+  accounts: Env["ACCOUNTS"],
+  q: PersonLockAsk,
+): Promise<{ head: ReturnType<typeof personalHead>; entries: PersonalEntry[] }> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= PERSON_LOCK_RETRY_MS.length; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, PERSON_LOCK_RETRY_MS[attempt - 1]!)); // timer: failure retry with backoff
+    }
+    try {
+      return (await accounts.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
+        head: ReturnType<typeof personalHead>;
+        entries: PersonalEntry[];
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
 
 export class DirectorySockets {
   #db: DirectoryDb;
@@ -504,22 +528,11 @@ export class DirectorySockets {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     const attachment = ws.deserializeAttachment() as Attachment;
     if (typeof message !== "string" || !("station" in attachment)) return;
-    await this.said(
-      attachment.station,
-      message,
-      (frame) => ws.send(frame),
-      () => {
-        if (ws.readyState === WebSocket.OPEN && !attachment.dropped) {
-          try {
-            ws.close(1011, "person_lock_unavailable");
-          } catch {}
-        }
-      },
-    );
+    await this.said(attachment.station, message, (frame) => ws.send(frame));
   }
 
   /** What a station said (here or on its object), answered with `send`. */
-  async said(station: string, message: string, send: (frame: string) => void, onFailure?: () => void): Promise<void> {
+  async said(station: string, message: string, send: (frame: string) => void): Promise<void> {
     let body: {
       type?: unknown;
       after?: unknown;
@@ -557,14 +570,16 @@ export class DirectorySockets {
       if (valid.length === 0) return;
       const results = await Promise.allSettled(
         valid.map(async (q) => {
-          const state = (await this.#db.env.ACCOUNTS.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
-            head: ReturnType<typeof personalHead>;
-            entries: PersonalEntry[];
-          };
+          const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
           send(JSON.stringify({ type: "person_lock", sub: q.sub, head: state.head, entries: state.entries, ...(q.named === null ? {} : { workspace: q.named }) }));
         }),
       );
-      if (results.some((r) => r.status === "rejected")) onFailure?.();
+      for (let i = 0; i < results.length; i++) {
+        const r = results[i]!;
+        if (r.status === "rejected") {
+          console.warn(`person_lock.get failed for ${valid[i]!.sub}: ${r.reason instanceof Error ? r.reason.message : String(r.reason)}`);
+        }
+      }
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

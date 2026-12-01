@@ -601,10 +601,11 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
       "station joining ws2 sends stateless person_lock wakeup for ws2's existing member carol on same open socket",
     );
 
-    // 3. Batched person_lock.get through Station DO when bob's Account DO fails once:
-    //    alice and carol STILL arrive independently, then Station DO closes with 1011 so the station's backoff
-    //    reconnect automatically catches up bob (no manual retry on the old socket).
-    const closed = new Promise<number>((resolve) => socket.addEventListener("close", (ev) => resolve(ev.code), { once: true }));
+    // 3a. Transient single-Account DO failure (`losePersonLock(1)` on bob): Station DO fans out independently and
+    //     automatically retries bob with bounded backoff -> alice, carol, AND bob all arrive on the SAME open socket
+    //     with zero manual retry and zero socket close!
+    let closedEarly = false;
+    socket.addEventListener("close", () => { closedEarly = true; }, { once: true });
     await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(1);
     socket.send(JSON.stringify({
       type: "person_lock.get",
@@ -614,38 +615,20 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
         { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
       ],
     }));
-    const closeCode = await closed;
-    assert.equal(closeCode, 1011, "Station DO closes with 1011 after flushing successful replies so backoff reconnect heals failed root");
-    const batchReplies = frames.splice(0).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const batchReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
     const replySubs = new Set(batchReplies.map((f) => f.sub));
-    assert.equal(replySubs.has(aliceTok.subject), true, "alice succeeds despite bob Account DO failure");
-    assert.equal(replySubs.has(carolTok.subject), true, "carol succeeds despite bob Account DO failure");
-    assert.equal(replySubs.has(bobTok.subject), false, "failed bob Account DO omitted on first socket");
+    assert.equal(closedEarly, false, "transient single-Account failure must not close the station presence socket");
+    assert.equal(replySubs.has(aliceTok.subject), true, "alice succeeds");
+    assert.equal(replySubs.has(bobTok.subject), true, "bob automatically recovers via bounded per-root retry");
+    assert.equal(replySubs.has(carolTok.subject), true, "carol succeeds");
     assert.equal(batchReplies.find((f) => f.sub === aliceTok.subject)?.entries[0]?.kind, "device.remove");
+    assert.equal(batchReplies.find((f) => f.sub === bobTok.subject)?.entries[0]?.kind, "device.remove");
     assert.equal(batchReplies.find((f) => f.sub === carolTok.subject)?.entries[0]?.kind, "device.remove");
 
-    // Reconnecting (as the station's backoff loop does) sends standard reconnect catch-up and retrieves bob's revocation!
-    const ts2 = h.now();
-    const reconnRes = await h.fetch("/v1/stations/connect", {
-      headers: {
-        upgrade: "websocket",
-        "x-stillfail-station": stKey.id,
-        "x-stillfail-ts": String(ts2),
-        "x-stillfail-signature": await stKey.sign(`stillfail-station-connect-v1:${h.origin}:${stKey.id}:${ts2}`),
-      },
-    });
-    assert.equal(reconnRes.status, 101);
-    const socket2 = reconnRes.webSocket!;
-    const frames2: any[] = [];
-    socket2.addEventListener("message", (event) => {
-      if (event.data !== "pong") frames2.push(JSON.parse(event.data as string));
-    });
-    socket2.accept();
-    await h.heard(socket2);
-    await h.settled();
-    await h.heard(socket2);
-    frames2.splice(0);
-    socket2.send(JSON.stringify({
+    // 3b. Persistent single-Account DO failure (`losePersonLock(10)` on bob): alice and carol STILL succeed, bob gives
+    //     up after bounded retries, and the presence socket stays OPEN (one broken account never disconnects the station).
+    await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(10);
+    socket.send(JSON.stringify({
       type: "person_lock.get",
       asks: [
         { sub: aliceTok.subject, root: aLock.gh, genesis: aLock.gh, after: 2 },
@@ -653,16 +636,12 @@ test("real Cloud DOs: regaining shared workspace wakes open station socket for p
         { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 2 },
       ],
     }));
-    await h.heard(socket2);
-    await h.settled();
-    await h.heard(socket2);
-    const reconnReplies = frames2.splice(0).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
-    const bobReconn = reconnReplies.find((f) => f.sub === bobTok.subject);
-    assert.equal(bobReconn?.entries.length, 1, "bob revocation arrives automatically on reconnect catch-up");
-    assert.equal(bobReconn?.entries[0]?.kind, "device.remove");
-    assert.equal(reconnReplies.find((f) => f.sub === aliceTok.subject)?.entries.length, 0);
-    assert.equal(reconnReplies.find((f) => f.sub === carolTok.subject)?.entries.length, 0);
-    socket2.close();
+    const persistReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    assert.equal(closedEarly, false, "persistent single-Account failure must NOT close the presence socket");
+    assert.equal(persistReplies.some((f) => f.sub === aliceTok.subject), true, "alice still answered under persistent bob outage");
+    assert.equal(persistReplies.some((f) => f.sub === carolTok.subject), true, "carol still answered under persistent bob outage");
+    assert.equal(persistReplies.some((f) => f.sub === bobTok.subject), false, "persistently failing bob omitted after bounded retries");
+    socket.close();
   } finally {
     await h.close();
   }
