@@ -364,9 +364,17 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     assert.equal(wrongDeleteJson.error, "lock_exists");
     assert.equal(wrongDeleteJson.entries.length, 2);
 
-    // Conditional DELETE /lock?genesis=<exact> clears the lock cleanly.
+    // Conditional DELETE /lock?genesis=<exact>&head=<staleSeq0> refuses with 409 once seq 1 advanced Cloud past seq 0.
     const gHash = entryHash(g as unknown as Entry);
-    const exactDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}`);
+    const staleHeadDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(gHash)}`);
+    assert.equal(staleHeadDelete.status, 409);
+    const staleHeadJson = (await staleHeadDelete.json()) as any;
+    assert.equal(staleHeadJson.error, "lock_exists");
+    assert.equal(staleHeadJson.entries.length, 2);
+
+    // Conditional DELETE /lock?genesis=<exact>&head=<exactHead> clears the lock cleanly.
+    const e1Hash = entryHash(e1 as unknown as Entry);
+    const exactDelete = await alice("DELETE", `/v1/workspaces/${ws1}/lock?genesis=${encodeURIComponent(gHash)}&head=${encodeURIComponent(e1Hash)}`);
     assert.equal(exactDelete.status, 200);
     const afterDelete = (await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any;
     assert.equal(afterDelete.head, null);

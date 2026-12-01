@@ -276,12 +276,14 @@ export class DirectoryLocks {
   /**
    * The owner lets the kept lock go (its signers lost: each station is reset on its own machine). When `genesis` is
    * given, deletes only if the current lock's genesis matches (or none exists), returning 409 `{ head, entries }`
-   * otherwise so a concurrent owner's new genesis is never clobbered.
+   * otherwise so a concurrent owner's new genesis is never clobbered. When `head` is also given, additionally requires
+   * the current head hash to equal `head` (atomically refusing cleanup if another device already advanced the chain).
    */
   clearLock(
     sub: string,
     workspace: string,
     genesis?: string,
+    head?: string,
   ): { ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] } {
     this.#db.role(sub, workspace, ["owner"]);
     let mismatch = false;
@@ -289,6 +291,13 @@ export class DirectoryLocks {
       if (typeof genesis === "string" && genesis.length > 0) {
         const cur = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
         if (cur !== undefined && cur !== null && cur.hash !== genesis) {
+          mismatch = true;
+          return;
+        }
+      }
+      if (typeof head === "string" && head.length > 0) {
+        const curHead = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
+        if (curHead !== undefined && curHead !== null && curHead.hash !== head) {
           mismatch = true;
           return;
         }

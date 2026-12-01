@@ -1018,6 +1018,229 @@ test("Astra R7 P1 #1/#2/#3 + Opus R7: partial station answer keeps cloudOnly (0 
   assert.equal(held(inner4, "ws")?.head?.genesis, retry4.head.genesis, "retry open() succeeds cleanly");
 });
 
+test("Astra R8 P1 #1/#2 + P2 #3/#4 + Opus R8 #1/#2: Cloud CAS/409 keep cloudOnly (0 DELETE), uncertain POST / malformed probe / advanced Cloud preserve G, failed cleanup DELETE retries, 0-station open stays signable, and other/offline recover", async () => {
+  const S1 = "aa".repeat(32);
+  const g = grant();
+  const ownerView = { members: [{ sub: "s1", email: "a@x.com", role: "owner" }, { sub: "s2", email: "b@x.com", role: "member" }] };
+
+  // --- 1. Astra R8 P1 #1: Cloud CAS append AND 409 conflict readback on a cloudOnly root MUST keep cloudOnly: true -> subsequent empty stations send 0 DELETEs! ---
+  let signer1: Signer | null = null;
+  const r1 = await rig((signer) => {
+    signer1 = signer;
+    return { ws: wsGenesis("ws", signer, true, [{ key: S1, name: "s1" }], g.keys, ME, [{ id: PHONE, sub: "s2", kind: "app", label: "Phone" }]) };
+  }, undefined, S1, [], undefined, [], ownerView);
+  const inner1 = r1.core.inner;
+  const g1 = entryHash(r1.cloud.chains.get("ws")![0]!);
+  let st1Up = false;
+  let deletes1 = 0;
+  inner1.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && st1Up && method === "GET" && path.startsWith("/lock")) {
+      return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r1.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes1++;
+      r1.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r1.cloud.reply(req);
+  });
+  // Read from Cloud while station offline -> cloudOnly: true.
+  await inner1.runner.run(read(inner1, "ws"));
+  assert.equal(held(inner1, "ws")?.cloudOnly, true);
+  // Normal Cloud CAS mutation while station offline -> MUST preserve cloudOnly: true!
+  await r1.ask("lock.removeDevice", { workspace: "ws", device: PHONE });
+  assert.equal(held(inner1, "ws")?.head?.seq, 1);
+  assert.equal(held(inner1, "ws")?.cloudOnly, true, "Cloud CAS append MUST preserve cloudOnly: true");
+  // Inject seq 2 on Cloud so next append hits 409 conflict readback -> MUST STILL preserve cloudOnly: true!
+  const chain1 = [...r1.cloud.chains.get("ws")!];
+  const seq2 = signer1!.sign(next("ws", { seq: 1, hash: entryHash(chain1[1]!), genesis: g1 }, r1.host.nowMs() / 1000 + 2, "member", { sub: "s3", email: "c@x.com", role: "member" }));
+  r1.cloud.chains.set("ws", [...chain1, seq2]);
+  await r1.ask("lock.disable", { workspace: "ws" });
+  assert.equal(held(inner1, "ws")?.head?.seq, 3);
+  assert.equal(held(inner1, "ws")?.cloudOnly, true, "409 conflict readback + CAS MUST preserve cloudOnly: true");
+  // Station comes online reporting head: null -> MUST send 0 DELETEs!
+  st1Up = true;
+  await inner1.runner.run(read(inner1, "ws"));
+  await r1.host.time.pass(200);
+  assert.equal(deletes1, 0, "cloudOnly root after CAS & 409 readback MUST send 0 DELETEs when station reports empty");
+  assert.equal(entryHash(r1.cloud.chains.get("ws")![0]!), g1, "Cloud root and mutations preserved");
+
+  // --- 2. Astra R8 P1 #2: (a) uncertain/timed-out POST, (b) missing/malformed probe head, (c) Cloud advanced to seq 1 before DELETE -> ALL preserve G! ---
+  const r2 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner2 = r2.core.inner;
+  let postMode: "timeout" | "refuse" = "timeout";
+  let probePayload: unknown = { head: null, entries: [], serves: ["told", "forks"] };
+  let deletes2 = 0;
+  let advanceCloudOnDelete = false;
+  let s2Signer: Signer | null = null;
+  inner2.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed(probePayload);
+      if (method === "POST") {
+        if (postMode === "timeout") return Effect.fail(new CoreError("network", "timed out after send"));
+        return Effect.fail(new CoreError("lock_refused", "refused", 409));
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r2.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes2++;
+      const u = new URL(req.url);
+      const wantHead = u.searchParams.get("head");
+      const cur = r2.cloud.chains.get("ws") ?? [];
+      if (advanceCloudOnDelete && cur.length === 1 && s2Signer) {
+        const gHead = { seq: 0, hash: entryHash(cur[0]!), genesis: entryHash(cur[0]!) };
+        const e1 = s2Signer.sign(next("ws", gHead, r2.host.nowMs() / 1000 + 5, "member", { sub: "s9", email: "s9@x.com", role: "member" }));
+        r2.cloud.chains.set("ws", [...cur, e1]);
+      }
+      const nowCur = r2.cloud.chains.get("ws") ?? [];
+      const curHeadHash = nowCur.length > 0 ? entryHash(nowCur.at(-1)!) : null;
+      if (wantHead && curHeadHash !== null && curHeadHash !== wantHead) {
+        return new Status(409, { error: "lock_exists", head: { seq: nowCur.length - 1, hash: curHeadHash, genesis: entryHash(nowCur[0]!) }, entries: nowCur });
+      }
+      r2.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r2.cloud.reply(req);
+  });
+  s2Signer = await inner2.runner.run(Signer.make(r2.host));
+  // (a) Uncertain POST timeout even though follow-up GET returns head: null -> 0 DELETEs!
+  postMode = "timeout";
+  probePayload = { head: null, entries: [], serves: ["told", "forks"] };
+  await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+  assert.equal(deletes2, 0, "uncertain/timed-out POST MUST send 0 DELETEs even when probe returns head: null");
+  assert.equal(r2.cloud.chains.get("ws")?.length, 1, "Cloud genesis preserved after uncertain POST");
+  // Opus R8 #2: station later recovers empty -> retry open() cleans up own seq-0 genesis via resetGenesis and succeeds!
+  let st2Chain: Entry[] = [];
+  inner2.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") {
+        const h = st2Chain.length === 0 ? null : { seq: 0, hash: entryHash(st2Chain[0]!), genesis: entryHash(st2Chain[0]!) };
+        return Effect.succeed({ head: h, entries: [...st2Chain], serves: ["told", "forks"] });
+      }
+      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        st2Chain = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: st2Chain.length, head: { seq: 0, hash: entryHash(st2Chain[0]!), genesis: entryHash(st2Chain[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  // Advance clock so retry generates a distinct genesis hash (triggering 409 lock_exists -> resetGenesis conditional DELETE).
+  await r2.host.time.pass(2_000);
+  const recoveredOffline = (await r2.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.equal(deletes2, 1, "retry after offline recovery conditionally cleaned up own unconfirmed seq-0 genesis");
+  assert.equal(held(inner2, "ws")?.head?.genesis, recoveredOffline.head.genesis, "retry open() succeeded cleanly");
+
+  // (b) Missing/malformed `head` in probe response after definite refusal -> treated as unknown, 0 DELETEs!
+  r2.cloud.chains.delete("ws");
+  inner2.data.put("lock", "ws", { head: null, entries: [] });
+  deletes2 = 0;
+  inner2.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed({ entries: [], serves: ["told", "forks"] }); // missing `head` field!
+      if (method === "POST") return Effect.fail(new CoreError("lock_refused", "refused", 409));
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_offline");
+  assert.equal(deletes2, 0, "probe missing `head` field MUST send 0 DELETEs");
+  assert.equal(r2.cloud.chains.get("ws")?.length, 1, "Cloud genesis preserved on malformed probe");
+
+  // (c) Cloud advanced from seq 0 to seq 1 right before cleanup DELETE -> atomic `&head=` rejects with 409 and preserves chain!
+  r2.cloud.chains.delete("ws");
+  inner2.data.put("lock", "ws", { head: null, entries: [] });
+  deletes2 = 0;
+  advanceCloudOnDelete = true;
+  inner2.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+      if (method === "POST") return Effect.fail(new CoreError("lock_refused", "refused", 409));
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  await assert.rejects(r2.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_refused");
+  assert.equal(deletes2, 1);
+  assert.equal(r2.cloud.chains.get("ws")?.length, 2, "atomic &head= DELETE refused when chain already advanced to seq 1");
+  advanceCloudOnDelete = false;
+
+  // --- 3. Opus R8 #1 (`"other"` head on station) + Astra R8 P2 #3 (cleanup DELETE fails transiently then retries) ---
+  const r3 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner3 = r3.core.inner;
+  const otherHead: Head = { seq: 0, hash: "fe".repeat(32), genesis: "fe".repeat(32) };
+  let failDeleteOnce = true;
+  let st3Mode: "other" | "accept" = "other";
+  let draft3Done = false;
+  let deletes3 = 0;
+  let st3Chain: Entry[] = [];
+  inner3.stations.requests.call = (addr, method, path, body) => {
+    if (addr.station === S1 && path.startsWith("/lock")) {
+      if (method === "GET") {
+        if (!draft3Done) {
+          draft3Done = true;
+          return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+        }
+        if (st3Chain.length > 0) {
+          return Effect.succeed({ head: { seq: 0, hash: entryHash(st3Chain[0]!), genesis: entryHash(st3Chain[0]!) }, entries: [...st3Chain], serves: ["told", "forks"] });
+        }
+        return Effect.succeed(st3Mode === "other" ? { head: otherHead, entries: [], serves: ["told", "forks"] } : { head: null, entries: [], serves: ["told", "forks"] });
+      }
+      if (method === "POST" && body && typeof body === "object" && Array.isArray((body as { entries?: Entry[] }).entries)) {
+        if (st3Mode === "other") return Effect.fail(new CoreError("lock_refused", "holds other lock", 409));
+        st3Chain = [...(body as { entries: Entry[] }).entries];
+        return Effect.succeed({ taken: st3Chain.length, head: { seq: 0, hash: entryHash(st3Chain[0]!), genesis: entryHash(st3Chain[0]!) } });
+      }
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r3.host, (req) => {
+    if (req.url.endsWith("/.well-known/stillfail-grant-keys")) return g.keys;
+    if (/\/v1\/workspaces\/ws\/lock(\?.*)?$/.test(req.url) && req.method === "DELETE") {
+      deletes3++;
+      if (failDeleteOnce) {
+        failDeleteOnce = false;
+        return new Status(503, { error: "unavailable" });
+      }
+      r3.cloud.chains.delete("ws");
+      return { ok: true };
+    }
+    return r3.cloud.reply(req);
+  });
+  // Definite refusal + probe "other" attempts cleanup DELETE; transient 503 records resetGenesis for retry!
+  await assert.rejects(r3.ask("lock.open", { workspace: "ws" }), (e: unknown) => (e as { code?: string })?.code === "lock_station_refused");
+  assert.equal(deletes3, 1, "station holding `other` genesis triggers atomic cleanup DELETE");
+  assert.equal(r3.cloud.chains.get("ws")?.length, 1, "transient 503 left Cloud genesis for retry");
+  // Station now empty & Cloud healthy -> advance clock so retry generates a new genesis, cleans up via resetGenesis, and succeeds!
+  st3Mode = "accept";
+  await r3.host.time.pass(2_000);
+  const retried3 = (await r3.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.equal(deletes3, 2, "retry completed previously failed cleanup DELETE");
+  assert.equal(held(inner3, "ws")?.head?.genesis, retried3.head.genesis, "retry open() succeeded cleanly");
+
+  // --- 4. Astra R8 P2 #4: user excludes all stations (`targetIds.length === 0`) while excluded station answers head: null -> local chain held as cloudOnly & subsequent signed mutation works! ---
+  const r4 = await rig(() => ({}), undefined, S1, [], undefined, [], ownerView);
+  const inner4 = r4.core.inner;
+  inner4.stations.requests.call = (addr, method, path) => {
+    if (addr.station === S1 && method === "GET" && path.startsWith("/lock")) {
+      return Effect.succeed({ head: null, entries: [], serves: ["told", "forks"] });
+    }
+    return Effect.fail(new CoreError("offline", "offline"));
+  };
+  stationReplies(r4.host, (req) => (req.url.endsWith("/.well-known/stillfail-grant-keys") ? g.keys : r4.cloud.reply(req)));
+  await r4.ask("lock.toggle", { workspace: "ws", id: S1 }); // exclude S1 -> targetIds = []
+  const openedZero = (await r4.ask("lock.open", { workspace: "ws" })) as { head: Head };
+  assert.equal(held(inner4, "ws")?.head?.genesis, openedZero.head.genesis, "0-station open() retains local chain even with excluded empty station");
+  assert.equal(held(inner4, "ws")?.cloudOnly, true, "0-station open() marks chain cloudOnly: true");
+  // Subsequent signed mutation MUST succeed (NOT fail with lock_none)!
+  await r4.ask("lock.disable", { workspace: "ws" });
+  assert.equal(held(inner4, "ws")?.entries.at(-1)?.kind, "disable", "signed mutation after 0-station open() succeeds cleanly");
+});
+
 test("pre-Wave-2 upgraded device holding an unmoved lock recovers cleanly when all stations reset while offline, and open() rejects invalid local genesis with 0 Cloud/station POSTs (Astra R6 P1 #2 & P2 #3)", async () => {
   const ST = "aa".repeat(32);
   const g = grant();

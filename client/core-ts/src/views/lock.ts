@@ -4216,17 +4216,25 @@ function letPinnedGo(inner: Inner, ws: string): void {
   const { pinned: _, ...rest } = r;
   inner.data.put(SERVES, ws, rest);
 }
-/// Genesis hash of a station-confirmed workspace lock (`was.cloudOnly !== true`) whose reset across all named stations
-/// THIS device directly observed in `readLockOnce`, kept beside `lockServes` so `open()` can retry a missed conditional
-/// `DELETE /lock?genesis=<hash>` without ever deleting an unconfirmed or unreset genesis.
-function resetGenesisHeld(inner: Inner, ws: string): string | null {
-  const g = get(inner.data.record(SERVES, ws), "resetGenesis");
-  return typeof g === "string" && g.length > 0 ? g : null;
+/// Whether a station `GET /lock` response explicitly says `head: null` (never treating missing or malformed `head` as empty).
+function isExplicitNullHead(v: unknown): boolean {
+  return isObject(v) && "head" in v && v.head === null;
 }
-function keepResetGenesis(inner: Inner, ws: string, genesis: string): void {
-  if (resetGenesisHeld(inner, ws) === genesis) return;
+/// Genesis hash (and optional exact head hash for unconfirmed seq-0 `open()` cleanups) of a workspace lock that THIS
+/// device is authorized to conditionally DELETE on `409 lock_exists` once all named stations explicitly report `head: null`.
+function resetGenesisHeld(inner: Inner, ws: string): { genesis: string; head?: string } | null {
+  const g = get(inner.data.record(SERVES, ws), "resetGenesis");
+  if (typeof g === "string" && g.length > 0) return { genesis: g };
+  if (isObject(g) && typeof g.genesis === "string" && g.genesis.length > 0) {
+    return typeof g.head === "string" && g.head.length > 0 ? { genesis: g.genesis, head: g.head } : { genesis: g.genesis };
+  }
+  return null;
+}
+function keepResetGenesis(inner: Inner, ws: string, genesis: string, head?: string): void {
+  const cur = resetGenesisHeld(inner, ws);
+  if (cur !== null && cur.genesis === genesis && cur.head === head) return;
   const r = inner.data.record(SERVES, ws);
-  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: genesis });
+  inner.data.put(SERVES, ws, { ...(isObject(r) ? r : {}), resetGenesis: head ? { genesis, head } : genesis });
 }
 function clearResetGenesis(inner: Inner, ws: string): void {
   const r = inner.data.record(SERVES, ws);
@@ -5099,7 +5107,7 @@ export class Lock {
           (id) =>
             Effect.map(
               Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
-              (r) => r._tag === "Success" && readHead(get(r.success, "head")) === null,
+              (r) => r._tag === "Success" && isExplicitNullHead(r.success),
             ),
           { concurrency: 4 },
         ),
@@ -5149,7 +5157,7 @@ export class Lock {
           const was = held(inner, self.ws);
           if (adding[0]!.seq > 0 && was?.head != null && cloudHead.genesis !== was.head.genesis) return false;
           if (got.length > chain.length && chain.every((e, i) => entryHash(e) === entryHash(got[i]!))) {
-            yield* hold(inner, self.ws, self.sub, cloudHead, got, was?.seen ?? null);
+            yield* hold(inner, self.ws, self.sub, cloudHead, got, was?.seen ?? null, [], false, false, true);
           }
           return true;
         });
@@ -5195,13 +5203,23 @@ export class Lock {
       if (cloudEntries === null || !verifiedWorkspaceChain(self.ws, cloudEntries, now(inner))) return yield* Effect.fail(err);
       const cloudHead: Head = { seq: cloudEntries.length - 1, hash: entryHash(cloudEntries.at(-1)!), genesis: entryHash(cloudEntries[0]!) };
       if (adding[0]!.seq === 0) {
-        // Retry a missed conditional `DELETE /lock?genesis=...` ONLY when THIS device directly observed this exact
-        // station-confirmed genesis reset across all named stations (`resetGenesisHeld === cloudHead.genesis`), and
-        // every named station still answers `head === null`. Never auto-delete or auto-adopt any other genesis.
+        // Retry a missed conditional `DELETE /lock?genesis=...(&head=...)` ONLY when THIS device recorded `resetGenesis`
+        // (verified station reset or own unconfirmed seq-0 `open()`), optional `head` still matches Cloud's current head,
+        // and every named station explicitly answers `head: null`. Never auto-delete or auto-adopt any other genesis.
         const remReset = yield* remaining();
-        if (resetGenesisHeld(inner, self.ws) === cloudHead.genesis && remReset > 1_000 && (yield* self.#allCloudNamedReset(cloudEntries, remReset))) {
+        const resetRec = resetGenesisHeld(inner, self.ws);
+        if (
+          resetRec !== null
+          && resetRec.genesis === cloudHead.genesis
+          && (resetRec.head === undefined || resetRec.head === cloudHead.hash)
+          && remReset > 1_000
+          && (yield* self.#allCloudNamedReset(cloudEntries, remReset))
+        ) {
+          const delPath = resetRec.head
+            ? `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`
+            : `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}`;
           const del = yield* Effect.result(
-            Effect.timeoutOption(self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}`), Math.min(ASKED_MS, yield* remaining())),
+            Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
           );
           if (del._tag === "Success" && del.success._tag === "Some") {
             clearResetGenesis(inner, self.ws);
@@ -5216,11 +5234,11 @@ export class Lock {
       }
       if (was?.head != null && cloudHead.genesis !== was.head.genesis) return yield* Effect.fail(err);
       if (allPresent(cloudEntries)) {
-        yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null);
+        yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null, [], false, false, true);
         return "ok" as const;
       }
       const beforeHash = was?.head?.hash ?? null;
-      yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null);
+      yield* hold(inner, self.ws, self.sub, cloudHead, cloudEntries, was?.seen ?? null, [], false, false, true);
       const afterHash = held(inner, self.ws)?.head?.hash ?? null;
       if (afterHash !== beforeHash) {
         return { conflict: true as const, error: err };
@@ -5297,45 +5315,81 @@ export class Lock {
         // re-installs a genesis onto a station that was reset via `stillfail lock reset`).
         yield* self.#commitToCloud([genesis], [genesis]);
         const targetIds = stations.map((s) => s.key);
-        const pinned = yield* self.#bring([genesis], targetIds);
-        const pinnedIds = Object.entries(pinned)
-          .filter(([, v]) => {
-            const h = readHead(get(v, "head")) ?? readHead(v);
-            return h !== null && h.genesis === head.genesis;
-          })
-          .map(([id]) => id);
-        if (pinnedIds.length > 0) {
-          keepPinned(inner, self.ws, head.genesis, pinnedIds);
-          yield* self.#taken(head, [genesis]);
-        } else if (targetIds.length > 0) {
-          // Verify whether any target station actually persisted `genesis` (lost POST ACK) or all positively report
-          // `head === null` (definite non-persistence -> safe to conditionally DELETE our own just-committed genesis).
-          const probes = yield* Effect.forEach(
+        const pinned: Record<string, unknown> = {};
+        if (targetIds.length === 0) {
+          // Zero-station lock: Cloud CAS succeeded, so store locally as Cloud-only so subsequent signed writes work
+          // immediately even when an excluded online station answers `head: null`.
+          yield* self.#taken(head, [genesis], true);
+        } else {
+          const isDefiniteRefusal = (e: CoreError) =>
+            e.code === "lock_refused"
+            || e.code === "lock_station"
+            || e.code === "forbidden"
+            || e.code === "invalid_params"
+            || (typeof e.status === "number" && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429);
+          const outcomes = yield* Effect.forEach(
             targetIds,
             (id) =>
               Effect.map(
-                Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
+                Effect.result(self.#station(id, "POST", "/lock", { entries: [genesis] })),
                 (r) => {
-                  if (r._tag !== "Success" || r.success._tag !== "Some") return "unreachable" as const;
-                  const h = readHead(get(r.success.value, "head"));
-                  if (h !== null && h.genesis === head.genesis) return "pinned" as const;
-                  return h === null ? ("empty" as const) : ("other" as const);
+                  if (r._tag === "Success") {
+                    pinned[id] = r.success;
+                    const h = readHead(get(r.success, "head")) ?? readHead(r.success);
+                    return h !== null && h.genesis === head.genesis ? ("pinned" as const) : ("uncertain" as const);
+                  }
+                  pinned[id] = { error: r.failure.message };
+                  return isDefiniteRefusal(r.failure) ? ("refused" as const) : ("uncertain" as const);
                 },
               ),
             { concurrency: 4 },
           );
-          const confirmedAfter = targetIds.filter((_, i) => probes[i] === "pinned");
-          if (confirmedAfter.length > 0) {
-            keepPinned(inner, self.ws, head.genesis, confirmedAfter);
-            yield* self.#taken(head, [genesis]);
+          const pinnedIds = targetIds.filter((_, i) => outcomes[i] === "pinned");
+          if (pinnedIds.length > 0) {
+            keepPinned(inner, self.ws, head.genesis, pinnedIds);
+            yield* self.#taken(head, [genesis], false);
           } else {
-            if (probes.every((x) => x === "empty")) {
-              yield* Effect.ignore(
-                Effect.timeoutOption(self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(head.genesis)}`), ASKED_MS),
-              );
-              return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
+            // Probe target stations with strict head parsing: only explicit `head: null` counts as `"empty"`,
+            // a valid different-genesis `Head` counts as `"other"`, and missing/malformed `head` counts as `"unknown"`.
+            const probes = yield* Effect.forEach(
+              targetIds,
+              (id) =>
+                Effect.map(
+                  Effect.result(Effect.timeoutOption(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true }), ASKED_MS)),
+                  (r) => {
+                    if (r._tag !== "Success" || r.success._tag !== "Some") return "unknown" as const;
+                    const v = r.success.value;
+                    if (isExplicitNullHead(v)) return "empty" as const;
+                    const h = readHead(get(v, "head"));
+                    if (h === null) return "unknown" as const;
+                    return h.genesis === head.genesis ? ("pinned" as const) : ("other" as const);
+                  },
+                ),
+              { concurrency: 4 },
+            );
+            const confirmedAfter = targetIds.filter((_, i) => probes[i] === "pinned");
+            if (confirmedAfter.length > 0) {
+              keepPinned(inner, self.ws, head.genesis, confirmedAfter);
+              yield* self.#taken(head, [genesis], false);
+            } else {
+              const allDefiniteRefusal = outcomes.every((o) => o === "refused");
+              if (allDefiniteRefusal && probes.every((x) => x === "empty" || x === "other")) {
+                // Atomically clean up ONLY our exact seq-0 genesis (`genesis` + `head`), so if another device already
+                // advanced the chain past seq 0, Cloud rejects DELETE with 409 and preserves the chain.
+                const del = yield* Effect.result(
+                  Effect.timeoutOption(
+                    self.#cloud("DELETE", `/lock?genesis=${encodeURIComponent(head.genesis)}&head=${encodeURIComponent(head.hash)}`),
+                    ASKED_MS,
+                  ),
+                );
+                const delOk = del._tag === "Success" && del.success._tag === "Some";
+                const delConflict = del._tag === "Failure" && (del.failure.status === 409 || del.failure.code === "lock_exists");
+                if (!delOk && !delConflict) keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+                return yield* Effect.fail(new CoreError("lock_station_refused", "no station accepted the new workspace lock"));
+              }
+              keepResetGenesis(inner, self.ws, head.genesis, head.hash);
+              return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
             }
-            return yield* Effect.fail(new CoreError("lock_station_offline", "no station confirmed the new workspace lock"));
           }
         }
         p.excluded.clear();
@@ -5709,13 +5763,14 @@ export class Lock {
     return part(inner, ws).turn.withPermits(1)(once);
   }
 
-  /// What a station took (`#signed`), held here and known shown (`carry`): the next entry signed in the turn goes on
-  /// from it. Where what is held moved on meanwhile, it is kept with that, the rules choosing (`hold`).
-  #taken(signed: Head, chain: Entry[]): Effect.Effect<void> {
+  /// What was committed to Cloud or taken by a station (`#signed`, `open`), held here and known shown (`carry`):
+  /// defaults `cloudOnly = true` so Cloud-side commits/readbacks never promote a Cloud-only root to station-confirmed
+  /// (only station ACKs / matching station reads pass `cloudOnly = false`).
+  #taken(signed: Head, chain: Entry[], cloudOnly = true): Effect.Effect<void> {
     return Effect.suspend(() => {
       part(this.#inner, this.ws).shown.add(signed.hash);
       this.#mine = null;
-      return hold(this.#inner, this.ws, this.sub, signed, chain, held(this.#inner, this.ws)?.seen ?? null);
+      return hold(this.#inner, this.ws, this.sub, signed, chain, held(this.#inner, this.ws)?.seen ?? null, [], false, false, cloudOnly);
     });
   }
 
