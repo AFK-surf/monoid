@@ -178,7 +178,9 @@ for (const [name, what] of [
   ["done-lost", "a hand-over done there with its answer lost stays done, is not shown again nor dropped"],
 ]) {
   test(`handover: ${what}`, async (t) => {
-    const data = await sandbox(t);
+    // (as the station names it, links resolved: macOS's temporary directory is under a link, and Claude names a
+    // project by the path it really is)
+    const data = await realpath(await sandbox(t));
     if (name === "back-prune") {
       // (the chat's room a checkout, with a file git ignores: never carried, never taken away)
       const ws = join(data,"alpha","sessions","chat","c-1","workspace");
