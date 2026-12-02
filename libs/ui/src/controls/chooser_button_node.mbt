@@ -78,6 +78,7 @@ pub fn chooser_button_node(
     },
   )
   // (its menu made as it opens, in the layer, living as long as the choice does: ChooserMenu::menu)
+  menu_drag_button(b, side~, presented=false, count=fn() { choices().length() }) |> ignore
   menu.menu(b, choices, chosen, choose, side, true, loc~)
   b
 }
