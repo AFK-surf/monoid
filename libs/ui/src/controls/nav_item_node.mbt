@@ -261,7 +261,7 @@ pub fn nav_title_node(
     match after {
       None => words_node(w, words, look) |> ignore
       Some(a) => {
-        w.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(true)) |> ignore
+        w.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(true)) |> ignore
         // (the title kept whole while what follows may leave for it: cut short only once that has gone)
         w.box(fn(x) {
           x.shrink(Is(1.0)).min_width(Is(Some(0.0))).fit_whole(Is(true)) |> ignore

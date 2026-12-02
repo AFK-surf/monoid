@@ -883,9 +883,9 @@ fn wide_link_row_node(
         let title_line = fn(at : @view.View) {
           at.box(fn(t) {
             t.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-            // (what follows its title on its line while it is said, 8 apart across their middle, the title cut short where
+            // (what follows its title on its line while it is said, 8 apart on one baseline, the title cut short where
             // the line leaves it less: link_row's title_line; its title the same words all along)
-            t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
+            t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(title_after is Some(_))) |> ignore
             // (hidden by dots where it says so: a picture shared, masked_words_box)
             masked_words_box(t, title_masked, fn(w) {
               w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore

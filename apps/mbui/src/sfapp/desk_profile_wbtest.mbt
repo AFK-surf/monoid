@@ -782,3 +782,42 @@ test "wide & phone: API key sorting toggles sort mode, moves keys via arrows, pe
   p.click(Button, label="完成")
   p.run_for(@ui.move_most_ms)
 }
+
+///|
+test "profiles list account name and plan tag share the same typographic baseline on 小屏 and 大屏 across 1.0x and 1.3x font scale" {
+  for cfg in [("phone", 390.0, 960.0, 2), ("wide", 1280.0, 1080.0, 0)] {
+    for scale in [1.0, 1.3] {
+      let src = fixture_app("settings-profiles")
+      let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=cfg.1, h=cfg.2, platform=cfg.3)
+      if scale != 1.0 {
+        t.set_font_scale(scale)
+      }
+      t.draw()
+      let runs = t.text_runs()
+      let pairs = [("Claude 主账号", "Ultra"), ("ChatGPT 团队", "Pro 200"), ("Codex", "Plus")]
+      for pair in pairs {
+        let names = runs.filter(fn(r) { r.text == pair.0 })
+        let tags = runs.filter(fn(r) { r.text == pair.1 })
+        assert_true(names.length() >= 1 && tags.length() >= 1, msg="\{cfg.0} scale=\{scale}: missing \{pair.0} or \{pair.1}")
+        // Match the tag on the same row as the name (closest vertical position)
+        let mut matched = false
+        for nr in names {
+          for tr_run in tags {
+            if (nr.top - tr_run.top).abs() < 12.0 {
+              assert_true(
+                (nr.base - tr_run.base).abs() < 0.05,
+                msg="\{cfg.0} scale=\{scale} \{pair.0} vs \{pair.1}: base \{nr.base} vs \{tr_run.base}",
+              )
+              matched = true
+            }
+          }
+        }
+        assert_true(matched, msg="\{cfg.0} scale=\{scale}: no paired row for \{pair.0} / \{pair.1}")
+      }
+      if scale == 1.0 {
+        assert_eq(t.corner_faults(), [], msg="\{cfg.0} scale=\{scale}: corner_faults")
+      }
+      t.set_font_scale(1.0)
+    }
+  }
+}

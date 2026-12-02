@@ -1699,10 +1699,10 @@ fn link_row_made(
               // the title's and what it says')
               t.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
               let plain = fn() { if under() && value() != "" { titled_in } else { titled } }
-              // (what follows its title on its line while it is said, 8 apart across their middle: the title cut short
+              // (what follows its title on its line while it is said, 8 apart on one baseline: the title cut short
               // where the line leaves it less, link_row's title_line; its title the same words all along)
               let after_now = fn() { title_after is Some(_) && title_after_shown() }
-              t.row(Is(true)).lines_up(Is(Some(Middle))).fits(Is(title_after is Some(_))) |> ignore
+              t.row(Is(true)).lines_up_baseline(Is(true)).fits(Is(title_after is Some(_))) |> ignore
               // (hidden by dots where it says so: a picture shared, masked_words_box)
               masked_words_box(t, title_masked, fn(w) {
                 w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore

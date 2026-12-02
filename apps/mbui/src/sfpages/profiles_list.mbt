@@ -1614,7 +1614,7 @@ let pl_mark_box : @ui.Style = @ui.css("w=S5 h=S5 align=ACenter justify=JCenter")
 
 ///|
 // kept across runs: a value (no field of it changes)
-let pl_name_row : @ui.Style = @ui.css("row gap=S1_5 align=ACenter")
+let pl_name_row : @ui.Style = @ui.css("row gap=S1_5 align=ABaseline")
 
 ///|
 // kept across runs: a value (no field of it changes)
