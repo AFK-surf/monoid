@@ -481,10 +481,8 @@ fn apply_rig_downgrade_in_actor(
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)
         let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, k)
-        if owner.left.contains(rid) {
-          end_left_runner_hard(runners, rid)?
-          let _ = owner.left.remove(rid)
-        }
+        end_left_runner_hard(runners, rid)?
+        let _ = owner.left.remove(rid)
       }
     }
     wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?

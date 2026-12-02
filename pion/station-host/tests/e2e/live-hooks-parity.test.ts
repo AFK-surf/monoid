@@ -314,12 +314,19 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   assert.ok(rj.ok === true && typeof rj.pid === "number" && rj.pid > 0 && !t.programs.includes(rj.pid), `replica.export respawned a fresh exporter pid: ${restarted.body} (prev: ${JSON.stringify(t.programs)})`);
   const kidsAfter = childrenOf(a.child.pid!);
   assert.ok(kidsAfter.includes(rj.pid), `respawned exporter ${rj.pid} is a live child of the station (${kidsAfter.join(",")})`);
-  // P2-3: Verify the respawned exporter stays healthy, answers a subsequent export + memory sample with valid RSS, and overview stays valid.
+  // P2-3: Verify the respawned exporter stays healthy, answers a subsequent export, auto-recovers if killed, and overview/memory stay valid.
   const reused = await ask(door, "/parts/ask/replica.export", { body: {} });
   assert.equal(reused.status, 200, reused.body);
   const reusedJson = JSON.parse(reused.body);
   assert.equal(reusedJson.ok, true, reused.body);
   assert.equal(reusedJson.pid, rj.pid, `subsequent replica.export reused live respawned exporter: ${reused.body}`);
+  process.kill(rj.pid, "SIGKILL");
+  await new Promise((r) => setTimeout(r, 150));
+  const recovered = await ask(door, "/parts/ask/replica.export", { body: {} });
+  assert.equal(recovered.status, 200, recovered.body);
+  const recoveredJson = JSON.parse(recovered.body);
+  assert.ok(recoveredJson.ok === true && typeof recoveredJson.pid === "number" && recoveredJson.pid > 0 && recoveredJson.pid !== rj.pid, `Ensure recovered after exporter crash with fresh pid: ${recovered.body}`);
+  assert.ok(childrenOf(a.child.pid!).includes(recoveredJson.pid), `recovered exporter ${recoveredJson.pid} is a live child`);
   const sampleAfter = JSON.parse((await ask(door, "/parts/ask/memory.sample", { body: {} })).body);
   assert.ok(typeof sampleAfter.wholeRssMb === "number" && sampleAfter.wholeRssMb > 0, JSON.stringify(sampleAfter));
   assert.ok(typeof sampleAfter.mbChildrenRssMb === "number" && sampleAfter.mbChildrenRssMb >= 0, JSON.stringify(sampleAfter));
