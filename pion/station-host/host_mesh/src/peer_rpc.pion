@@ -119,6 +119,20 @@ fn select_sink(sinks : Array[Sink], method : String) -> Option[Sink] {
   best
 }
 
+fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerRequest) -> Option[Bool] {
+  match select_sink(sinks, method) {
+    Some(s) => {
+      if s.queue.send(move asked) {
+        if s.wake != 0L { sth_push_sys(s.wake, ptr_null(), 0L) }
+        Some(true)
+      } else {
+        Some(false)
+      }
+    }
+    None => None
+  }
+}
+
 enum Step { Connect; Open; Write; WriteBody; Finish; Read; AcceptStream; Handle; Reply; ReplyBody; End }
 
 // Bytes read on a stream: the head line, then what follows it.
@@ -538,22 +552,19 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     self.reply(q,station_mesh::encode_peer_answer_ok(self.described(),false,true),None)
     return
   }
-  match select_sink(self.net.sinks, method) {
-    Some(s) => {
-      self.serial-=1L
-      let token=self.serial
-      let raw=if env.has_bytes { Some(q.frame.body().to_string()) } else { None }
-      let asked=PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,token:token,inbox:self.inbox}
-      q.stage=Handle
-      q.deadline=now+HANDLE_MS
-      self.net.waiting.set(token,q)
-      // (never more waiting than MAX_EXCHANGES: a queue that large never holds this thread)
-      if s.queue.send(move asked) {
-        if s.wake!=0L { sth_push_sys(s.wake,ptr_null(),0L) }
-      } else {
-        let _=self.net.waiting.remove(token)
-        self.reply(q,station_mesh::encode_peer_answer_err("station stopping",true),None)
-      }
+  let token = self.serial - 1L
+  let raw = if env.has_bytes { Some(q.frame.body().to_string()) } else { None }
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,token:token,inbox:self.inbox}
+  match dispatch_peer_request(self.net.sinks, method, move asked) {
+    Some(true) => {
+      self.serial = token
+      q.stage = Handle
+      q.deadline = now + HANDLE_MS
+      self.net.waiting.set(token, q)
+      return
+    }
+    Some(false) => {
+      self.reply(q, station_mesh::encode_peer_answer_err("station stopping", true), None)
       return
     }
     None => ()

@@ -133,7 +133,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
           Some(Hold(key,ch)) => { let _ = ch.send(hold_for_move(db,jobs,owner,key)) }
           Some(Moved(keys)) => {
-            for key in keys.split("\n") { match owner.warm.get(key) { Some(r) if key != "" => { host_runtime::cancel(r.stop); let _ = owner.warm.remove(key) }; _ => () } }
+            for key in keys.split("\n") { if key != "" { detach_warm_for_retry(owner,key) } }
             publish_overview(w, db, data, connects, owner, admin, events)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }

@@ -56,10 +56,10 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     Some(s) => debug_assert(s.wake == 2L, "specific prefix move.vault. wins over broad move.")
     None => panic("overlapping move.vault.put matched nothing")
   }
-  // P2-2: Exercise real `PlaneInbox::serve` registration path for both MoveHandle and remote `move.vault.`.
+  // P2-2: Exercise real `PlaneInbox::serve` registration + real `dispatch_peer_request` queue delivery!
   let plane = PlaneInbox::new()
-  debug_assert(plane.serve(["handover.", "move.open", "move.back", "session.message", "session.read"], base_codec::json_obj([("move", base_codec::json_int(1))]), q_move, 11L), "register MoveHandle via PlaneInbox::serve")
-  debug_assert(plane.serve(["task.", "file.", "move.vault."], base_codec::json_obj([]), q_vault, 22L), "register remote via PlaneInbox::serve")
+  debug_assert(plane.serve(["handover.", "move.open", "move.back", "session.message", "session.read"], base_codec::json_obj([("move", base_codec::json_int(1))]), q_move, 0L), "register MoveHandle via PlaneInbox::serve")
+  debug_assert(plane.serve(["task.", "file.", "move.vault."], base_codec::json_obj([]), q_vault, 0L), "register remote via PlaneInbox::serve")
   let registered : Array[Sink] = []
   while true {
     match plane.input.try_recv() {
@@ -73,16 +73,24 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     }
   }
   debug_assert(registered.length() == 2, "PlaneInbox::serve enqueued both sinks")
-  match select_sink(registered, "move.vault.put") {
-    Some(s) => debug_assert(s.wake == 22L, "PlaneInbox::serve dispatches move.vault.put to remote")
-    None => panic("registered move.vault.put matched nothing")
+  let req_vault = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.vault.put\"}", raw: None, token: 1L, inbox: plane }
+  debug_assert(dispatch_peer_request(registered, "move.vault.put", move req_vault) == Some(true), "dispatch_peer_request delivered move.vault.put")
+  match q_vault.try_recv() {
+    Ok(Some(r)) => debug_assert(r.method() == "move.vault.put", "move.vault.put arrived in vault queue")
+    _ => panic("move.vault.put missing from vault queue")
   }
-  match select_sink(registered, "move.vault.back") {
-    Some(s) => debug_assert(s.wake == 22L, "PlaneInbox::serve dispatches move.vault.back to remote")
-    None => panic("registered move.vault.back matched nothing")
+  match q_move.try_recv() {
+    Ok(Some(_)) => panic("move.vault.put must NOT arrive in move queue")
+    _ => ()
   }
-  match select_sink(registered, "move.open") {
-    Some(s) => debug_assert(s.wake == 11L, "PlaneInbox::serve dispatches move.open to MoveHandle")
-    None => panic("registered move.open matched nothing")
+  let req_open = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.open\"}", raw: None, token: 2L, inbox: plane }
+  debug_assert(dispatch_peer_request(registered, "move.open", move req_open) == Some(true), "dispatch_peer_request delivered move.open")
+  match q_move.try_recv() {
+    Ok(Some(r)) => debug_assert(r.method() == "move.open", "move.open arrived in move queue")
+    _ => panic("move.open missing from move queue")
+  }
+  match q_vault.try_recv() {
+    Ok(Some(_)) => panic("move.open must NOT arrive in vault queue")
+    _ => ()
   }
 }

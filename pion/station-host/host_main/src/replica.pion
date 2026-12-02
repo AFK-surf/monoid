@@ -95,6 +95,7 @@ fn step_exporter_cmd[T](
   cmd : ExporterCmd,
   alive : Option[T],
   pid_of : (T) -> Int,
+  is_alive : (T) -> Bool,
   spawn_fn : () -> Result[T, String],
   close_fn : (T) -> Result[Unit, String],
 ) -> (Option[T], Bool) {
@@ -110,20 +111,30 @@ fn step_exporter_cmd[T](
         (None, true)
       }
     }
-    Ensure(reply) => match alive {
-      Some(ch) => {
-        let _ = reply.send(Ok(pid_of(ch)))
-        (Some(ch), true)
+    Ensure(reply) => {
+      let mut current = alive
+      match current {
+        Some(ch) => if !is_alive(ch) {
+          let _ = close_fn(ch)
+          current = None
+        }
+        None => ()
       }
-      None => match spawn_fn() {
-        Ok(ch) => {
-          let p = pid_of(ch)
-          let _ = reply.send(Ok(p))
+      match current {
+        Some(ch) => {
+          let _ = reply.send(Ok(pid_of(ch)))
           (Some(ch), true)
         }
-        Err(e) => {
-          let _ = reply.send(Err(e))
-          (None, true)
+        None => match spawn_fn() {
+          Ok(ch) => {
+            let p = pid_of(ch)
+            let _ = reply.send(Ok(p))
+            (Some(ch), true)
+          }
+          Err(e) => {
+            let _ = reply.send(Err(e))
+            (None, true)
+          }
         }
       }
     }
@@ -151,6 +162,7 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : C
           cmd,
           alive,
           fn(ch : proc::Child) -> Int { proc::child_pid(ch) },
+          fn(ch : proc::Child) -> Bool { match proc::child_try_wait(w, ch) { Ok(None) => true; _ => false } },
           fn() -> Result[proc::Child, String] { spawn_exporter_child(w, argv, pid) },
           fn(ch : proc::Child) -> Result[Unit, String] { close_exporter_child(w, ch, pid) },
         )

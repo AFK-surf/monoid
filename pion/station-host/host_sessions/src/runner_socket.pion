@@ -25,25 +25,46 @@ fn RunnerSocket::send(self : RunnerSocket, line : String) -> Result[Unit,String]
   if host_runner_write(self.fd,line.as_cstr(),line.to_bytes().length().to_int64()) < 0 { Err("runner connection closed") } else { Ok(()) }
 }
 
-fn runner_attach(w : World, child : proc::Child, stop : host_runtime::CancelToken) -> Result[RunnerSocket,String] {
+enum AttachOutcome {
+  Attached(RunnerSocket)
+  CancelledAttached(RunnerSocket)
+  NaturalEof(String)
+  TimedOut(String)
+}
+
+fn runner_attach_ex(w : World, child : proc::Child, stop : host_runtime::CancelToken) -> AttachOutcome {
   let parts = pieces::Pieces::new()
-  let until = clock_monotonic_us()+30000000L
+  let mut until = clock_monotonic_us() + 30000000L
+  let mut draining_cancel = false
   while clock_monotonic_us() < until {
-    match proc::child_read_stdout_timeout(w,child,8192,100)? {
+    if !draining_cancel && host_runtime::cancelled(stop) {
+      // Do NOT kill a handshaking parent before it emits `ready` or exits naturally:
+      // stillfail-runner forks+setsid first, so killing the parent mid-handshake can leave a detached daemon.
+      draining_cancel = true
+      let drain_end = clock_monotonic_us() + 5000000L
+      if drain_end < until { until = drain_end }
+    }
+    let read_res = match proc::child_read_stdout_timeout(w,child,8192,100) {
+      Ok(v) => v
+      Err(e) => return AttachOutcome::TimedOut(e)
+    }
+    match read_res {
       Timeout => ()
-      Eof => return Err("runner closed before ready")
+      Eof => return AttachOutcome::NaturalEof("runner closed before ready")
       Data(bytes) => {
         for line in parts.lines(bytes) {
           let ready = match RunnerReady::from_json(line.to_string()) { Ok(f) => f; _ => continue }
           if !ready.ready { continue }
-          return runner_link(w,ready.socket,ready.runner,stop)
+          return match runner_link(w,ready.socket,ready.runner,stop) {
+            Ok(link) => if draining_cancel || host_runtime::cancelled(stop) { AttachOutcome::CancelledAttached(link) } else { AttachOutcome::Attached(link) }
+            Err(e) => AttachOutcome::TimedOut(e)
+          }
         }
-        if parts.size > 1048576 { return Err("oversized runner ready frame") }
+        if parts.size > 1048576 { return AttachOutcome::TimedOut("oversized runner ready frame") }
       }
     }
-    if host_runtime::cancelled(stop) { return Err("agent stopped") }
   }
-  Err("runner did not start")
+  AttachOutcome::TimedOut(if draining_cancel { "agent stopped" } else { "runner did not start" })
 }
 
 // The runner `pid` serving on `socket` attached: what its agent says from what was acknowledged on.

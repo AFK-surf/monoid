@@ -428,11 +428,25 @@ fn apply_rig_downgrade_in_actor(
     for key in owner.warm.keys() {
       stop_warm_runner_hard(owner, key, wait_chs)
     }
+    wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
+    // Whole-station downgrade uses disk `<data>/runners/` as single source of truth (fail-closed on unreadable dir),
+    // unioned with `owner.left` so no detached/unconfirmed runner can ever escape cleanup.
+    let disk_names = read_runners_dir_strict(runners)?
+    let seen : Map[String, Bool] = Map::new()
+    let all_left : Array[String] = []
     for id in owner.left.keys() {
+      if !seen.contains(id) { seen.set(id, true); all_left.push(id) }
+    }
+    for name in disk_names {
+      if name.starts_with("claude-") && name.ends_with(".json") {
+        let id = name.slice(0, name.length() - 5)
+        if !seen.contains(id) { seen.set(id, true); all_left.push(id) }
+      }
+    }
+    for id in all_left {
       end_left_runner_hard(runners, id)?
       let _ = owner.left.remove(id)
     }
-    wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
     let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now")?
     let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("UPDATE sessions SET running=0 WHERE running<>0", [])?

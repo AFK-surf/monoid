@@ -314,14 +314,18 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   assert.ok(rj.ok === true && typeof rj.pid === "number" && rj.pid > 0 && !t.programs.includes(rj.pid), `replica.export respawned a fresh exporter pid: ${restarted.body} (prev: ${JSON.stringify(t.programs)})`);
   const kidsAfter = childrenOf(a.child.pid!);
   assert.ok(kidsAfter.includes(rj.pid), `respawned exporter ${rj.pid} is a live child of the station (${kidsAfter.join(",")})`);
-  // P2-3: Verify the respawned exporter stays healthy and answers a subsequent export + memory sample cleanly.
+  // P2-3: Verify the respawned exporter stays healthy, answers a subsequent export + memory sample with valid RSS, and overview stays valid.
   const reused = await ask(door, "/parts/ask/replica.export", { body: {} });
   assert.equal(reused.status, 200, reused.body);
   const reusedJson = JSON.parse(reused.body);
   assert.equal(reusedJson.ok, true, reused.body);
   assert.equal(reusedJson.pid, rj.pid, `subsequent replica.export reused live respawned exporter: ${reused.body}`);
   const sampleAfter = JSON.parse((await ask(door, "/parts/ask/memory.sample", { body: {} })).body);
-  assert.equal(typeof sampleAfter.mbChildrenRssMb, "number", JSON.stringify(sampleAfter));
+  assert.ok(typeof sampleAfter.wholeRssMb === "number" && sampleAfter.wholeRssMb > 0, JSON.stringify(sampleAfter));
+  assert.ok(typeof sampleAfter.mbChildrenRssMb === "number" && sampleAfter.mbChildrenRssMb >= 0, JSON.stringify(sampleAfter));
+  const overviewAfter = await ask(door, "/admin-api/overview");
+  assert.equal(overviewAfter.status, 200, overviewAfter.body);
+  assert.equal(JSON.parse(overviewAfter.body).counts?.sessions, 1, overviewAfter.body);
 
   // ── the moves: an owner's plain secret is an item of the vault's module ──
   const db = new DatabaseSync(join(data, "stillfail.db"));

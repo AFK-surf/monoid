@@ -110,24 +110,64 @@ fn handle_warm_closed(owner : TurnOwner, key : String, stamp : String, retry_lef
   }
 }
 
-fn finalize_spawned_exit(attached : Bool, link_exited : Bool, child_waited : Bool, runners : String, id : String) -> Bool {
-  if attached {
+fn detach_warm_for_retry(owner : TurnOwner, key : String) -> Unit {
+  match owner.warm.get(key) {
+    Some(r) => {
+      host_runtime::cancel(r.stop)
+      let _ = owner.warm.remove(key)
+      let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+      owner.left.set(id, clock_monotonic_us() / 1000L)
+    }
+    None => ()
+  }
+}
+
+fn read_runners_dir_strict(runners : String) -> Result[Array[String], String] {
+  match station_sys::read_dir(runners) {
+    Some(names) => Ok(names)
+    None => match station_sys::lstat_raw_err(runners) {
+      // station_sys normalized error code: -2 == ENOENT (cross-platform Linux/macOS/Windows).
+      Err(code) if code == -2 => Ok([])
+      _ => Err("cannot read runners directory: " + runners)
+    }
+  }
+}
+
+enum SpawnedOutcome {
+  AttachedLink(Bool)
+  NaturalEof
+  ForcedKill
+}
+
+fn finalize_spawned_exit(outcome : SpawnedOutcome, child_waited : Bool, runners : String, id : String) -> Bool {
+  match outcome {
     // Never overwrite real daemon exit confirmation with launcher `child_wait` status.
-    link_exited
-  } else {
-    child_waited && end_left_runner_hard(runners, id).is_ok()
+    AttachedLink(link_exited) => link_exited
+    // Handshaking parent exited naturally before emitting `ready`: confirm child waited and no residual `.json`.
+    NaturalEof => child_waited && end_left_runner_hard(runners, id).is_ok()
+    // Forced-killed a stuck non-ready parent: fail closed (`false`) so `owner.left` + disk scan catch any delayed `.json`.
+    ForcedKill => {
+      let _ = end_left_runner_hard(runners, id)
+      false
+    }
   }
 }
 
 // A new runner for the session's agent, its turns run on it.
 fn spawned(w : World, runners : String, id : String, argv : Array[String], options : proc::SpawnOptions, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken, box : host_runtime::Mailbox[ClaudeTurn], first : ClaudeTurn, token : Option[String]) -> (Result[Unit,String], Bool) {
   let child = match proc::child_spawn(w,move argv,move options) { Ok(c) => c; Err(e) => return (Err(e), true) }
-  let (ran, attached, link_exited) = match runner_attach(w,child,stop) {
-    Ok(link) => {
+  let (ran, outcome) = match runner_attach_ex(w,child,stop) {
+    Attached(link) => {
       let (r, ex) = warm_session(w,link,stop,leave,box,first,ActiveCredential::{token:token})
-      (r, true, ex)
+      (r, SpawnedOutcome::AttachedLink(ex))
     }
-    Err(e) => (Err(e), false, false)
+    CancelledAttached(link) => {
+      // Cancel drain received `ready`: immediately close the real daemon and use its exit confirmation!
+      let ex = link.close(w)
+      (Err("agent stopped"), SpawnedOutcome::AttachedLink(ex))
+    }
+    NaturalEof(e) => (Err(e), SpawnedOutcome::NaturalEof)
+    TimedOut(e) => (Err(e), SpawnedOutcome::ForcedKill)
   }
   // (left running as the station stops, for the next process: neither ended nor waited for)
   let mut child_waited = false
@@ -139,7 +179,7 @@ fn spawned(w : World, runners : String, id : String, argv : Array[String], optio
   let exited = if host_runtime::cancelled(leave) && ran.is_ok() {
     false
   } else {
-    finalize_spawned_exit(attached, link_exited, child_waited, runners, id)
+    finalize_spawned_exit(outcome, child_waited, runners, id)
   }
   (ran, exited)
 }
@@ -150,10 +190,11 @@ fn forget_runner(w : World, runners : String, id : String) -> Unit {
 
 // The agents' runners the process before left running (`claude-…`, never a person's terminal's): each taken up as its
 // session goes on, or ended once it was not for as long as an idle one is kept (hub.ts `endOrphans`, `warmMs`).
-// Fails closed: includes unreadable/corrupt/invalid-PID records so `owner.left` retains them instead of silently dropping.
-fn left_runners_sys(runners : String) -> Array[String] {
+// Fails closed: distinguishes ENOENT from unreadable dir, and includes unreadable/corrupt/invalid-PID records.
+fn left_runners_sys(runners : String) -> Result[Array[String], String] {
+  let names = read_runners_dir_strict(runners)?
   let out : Array[String] = []
-  for name in station_sys::read_dir(runners).unwrap_or([]) {
+  for name in names {
     if !name.starts_with("claude-") || !name.ends_with(".json") { continue }
     let id = name.slice(0,name.length()-5)
     let raw = match station_sys::read_file_strict(runners + "/" + name) {
@@ -175,12 +216,12 @@ fn left_runners_sys(runners : String) -> Array[String] {
       _ => out.push(id)
     }
   }
-  out
+  Ok(out)
 }
 
 fn take_up_left_from(db : sql_db::Db, owner : TurnOwner, keep : Int64, now : Int64) -> Unit {
   let runners = station_drivers::runners_dir(owner.data,"/")
-  let left = left_runners_sys(runners)
+  let left = match left_runners_sys(runners) { Ok(v) => v; Err(_) => return }
   if left.length() == 0 { return }
   let held : Map[String,Bool] = Map::new()
   match db.all("SELECT key FROM sessions WHERE runtime='claude' AND archived_at IS NULL",[]) {
