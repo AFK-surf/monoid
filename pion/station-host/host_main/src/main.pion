@@ -5,6 +5,7 @@ import "host_http"
 import "host_mesh"
 import "station_cloud"
 import "host_sessions"
+import "host_upkeep"
 import "host_runtime"
 import "sqlite_ffi"
 import "json"
@@ -171,10 +172,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   }
   scope(w, fn(owners : Scope) -> Unit {
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
+    let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -198,11 +200,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin)
+              host_sessions::register(routes,sessions,local_admin,share=Some(share))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
-              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts)
+              register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
               register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
@@ -241,6 +243,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       })
     } else { failed.store(1) }
     plane.input.close()
+    share.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()

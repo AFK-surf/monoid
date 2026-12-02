@@ -16,7 +16,7 @@ fn reply(status : Int, body : String) -> host_http::Reply {
   host_http::Reply::{status:status,body:body}
 }
 
-pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None) -> Result[Unit,String] {
+pub fn run(w : World, data : String, assets : String, port : Int, admin : host_runtime::Mailbox[host_http::Publication], events : host_runtime::Mailbox[host_http::Publication], box : host_runtime::Mailbox[Request], ready : Channel[Bool], stop : host_runtime::CancelToken, plane : Option[host_mesh::PlaneInbox] = None, upkeep : Option[host_upkeep::UpkeepHandle] = None, vault : Option[host_vault::VaultDoor] = None, devices : Option[host_devices::DevicesService] = None, connects : Option[host_connects::ConnectsHandle] = None, share : Option[host_upkeep::ShareHandle] = None) -> Result[Unit,String] {
   let engine = match attach(data,admin) {
     Ok(e) => e
     Err(e) => { let _ = ready.send(false); return Err(e) }
@@ -31,7 +31,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[]}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share)}
   take_up_left(w,db,owner,grace)
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
@@ -100,6 +100,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w)
+          owner.borrow.renew(owner)
+          if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           while true {
             let ask = match remoting.members_in.try_recv() {
               Ok(Some(Asked(a))) => a
@@ -108,9 +110,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask); continue }
             let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,ask) { Some(r) => r; None => continue }
-            ask.answer(r.status,"application/json",r.body)
+            // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
+            ask.answer(r.status,"application/json",r.body)
             if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
         }
@@ -260,11 +263,12 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Message(id,body) => message(w,db,id,body,"local")
               SignInAction(sid,act,viewer_email,raw) => handle_signin_action_in_db(db,clock_now_ms(w),sid,act,viewer_email,raw)
             }
-            let _ = done.send(r)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
+            let _ = done.send(r)
             if r.status == 200 && owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
+          Some(Renewed(profile,why)) => owner.borrow.renewed(profile,why)
           Some(WarmClosed(key,stamp)) => match owner.warm.get(key) { Some(r) if r.stamp==stamp => { let _ = owner.warm.remove(key) }; _ => () }
           Some(AccountClosed(id)) => match owner.accounts.get(id) { Some(a) => { a.box.release(w); let _ = owner.accounts.remove(id) }; None => () }
           Some(Usage(key,turn,generation,info)) => match keep_usage(w,db,owner,key,turn,generation,info) { Err(err) => io_eprintln(w,err.message); _ => () }

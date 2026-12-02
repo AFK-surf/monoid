@@ -25,9 +25,12 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
   once instead of waiting out QUIC's idle timeout.
 - `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
-  connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker);
+  connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker;
+  `PeerReply.unreached` sets a transport failure apart from a refusal by type, never by its words);
   `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A part that serves requests
-  registers there and says what it serves in `describe`; never open a second transport beside it.
+  registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
+  every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
+  changed, so it reads them again then instead of on a timer.
 - `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
   tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
   the mesh front, so it cannot carry a plain TCP socket.

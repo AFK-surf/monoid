@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "http"
 import "json"
 
@@ -62,6 +63,8 @@ pub enum Request {
   Read(String,String)
   Declared(String,String,Channel[Bool])
   Ended(String,String,Option[String])
+  // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
+  Renewed(String,String)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -77,7 +80,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None) -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -156,6 +159,16 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PutDecisionPolicy(ws, text), done) })
     }))
+    match share {
+      // Shared with the workspace's other stations, or no longer (accounts.ts `profiles/:id/share`): the share actor's.
+      Some(sh) => routes.pattern("POST","/admin-api/profiles/:id/share",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+        host_http::Handler::Later(fn(body : json::JsonValue, done : host_http::Pending) -> Unit {
+          if !sh.send(host_upkeep::ShareMsg::Profile(id,json::stringify(body),"",done)) { let _ = done.send(host_http::Reply::{status:503,body:"station is stopping"}) }
+        })
+      }))
+      None => ()
+    }
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetOverview(ws), done) })
