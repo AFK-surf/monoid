@@ -139,6 +139,15 @@ pub fn plan_profile_check_non_claude(
         _ => None
       }
     } else { live_key_check_http_spec(acc_kind, Some(src.id), ep_opt, proto_opt, acc_key) }
+    // OpenRouter lists its models to anyone: its key is read at `/key` first (step 2), its list after (profiles.ts
+    // `checkApi`).
+    match (src.id == "openrouter", endpoints.chat) {
+      (true, Some(base)) => {
+        let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: src.name, is_login: is_login, step: 2, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
+        return ProfileCheckPlan::Http(base + "/key", [("authorization", "Bearer " + acc_key)], op)
+      }
+      _ => ()
+    }
     match spec {
       Some((url, hdrs)) => {
         let op = ProfileCheckOp::{ id: id, acc_kind: acc_kind, rt: rt, provider_label: src.name, is_login: is_login, step: 0, retried_refresh: false, cred_path_opt: None, refresh_tok_opt: None, key: acc_key }
@@ -222,6 +231,25 @@ fn live_complete_profile_check(
       return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w), now_w))
       Err(e) =>
       return Some(live_save_check_and_answer(st, op.id, station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", e)]), None, now_w), now_w))
+    }
+  }
+  // OpenRouter step 2 (`/key`) -> its model list, unless the key was refused
+  if op.acc_kind == "api-provider" && op.step == 2 {
+    let answer = fn(cj : base_codec::Json) -> Option[station_http::HttpResponse] { Some(live_save_check_and_answer(st, op.id, cj, now_w)) }
+    match fetch_res {
+      Ok((status, _)) if status >= 200 && status < 300 => match live_key_check_http_spec(op.acc_kind, Some("openrouter"), None, None, op.key) {
+        Some((url, hdrs)) => {
+          continue_async_http_step(ctx, state, AsyncAdminOpKind::ProfileCheck(ProfileCheckOp::{ ..op, step: 3 }), "GET", url, hdrs, None)
+          return None
+        }
+        None => return answer(station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w))
+      }
+      Ok((status, _)) if status == 401 || status == 403 =>
+      return answer(station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.keyRefused", [("provider", op.provider_label), ("status", status.to_string())]), None, now_w))
+      Ok(_) =>
+      return answer(station_whole::make_profile_check_json("unknown", station_ops::tr(ops_lang, "station.profile.noModelList", [("provider", op.provider_label)]), None, now_w))
+      Err(e) =>
+      return answer(station_whole::make_profile_check_json("failed", station_ops::tr(ops_lang, "station.profile.checkError", [("error", e)]), None, now_w))
     }
   }
   // Claude subscription 401/403 -> refresh once via shared OAuth refresh lock before declaring login expired
