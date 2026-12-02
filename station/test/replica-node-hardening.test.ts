@@ -233,6 +233,8 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
         ask: async () => ({ ok: true }), carry: {} as any, configs: {} as any,
         roster: () => [], peers: () => [], changed: () => {},
         git: async () => "",
+        // (nothing told goes on here: settle() waits on the drops alone)
+        told: { settle: async () => {} },
         fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
       } as any);
       const answer = handover.answers(() => true);
@@ -266,7 +268,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       mkdirSync(hoGitDir, { recursive: true });
       writeFileSync(join(hoGitDir, "gits.jsonl"), `${JSON.stringify({ dir: repoDir, repo: join(dataDir, "repos", "r"), branch: null, ref: null, beside: recordedBeside })}\n`);
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: idGit }, HOME);
-      await new Promise((r) => setTimeout(r, 80));
+      await handover.settle();
       assert.equal(readFileSync(join(bystander, "keep.txt"), "utf8"), "DO-NOT-DELETE", "rollback must never delete unrelated <dir>.git-carrying");
       assert.equal(existsSync(recordedBeside), false, "rollback must clean recorded mkdtemp beside dir");
 
@@ -291,7 +293,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       writeFileSync(join(ho1, "made.txt"), `${madeFile}\n`);
       writeFileSync(join(aside1, "list.txt"), `${origFile}\tbak-1\n${JSON.stringify({ path: intentOnlyFile, name: "never-renamed" })}\n`);
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: id1 }, HOME);
-      await new Promise((r) => setTimeout(r, 80));
+      await handover.settle();
       assert.equal(existsSync(madeFile), false);
       assert.equal(readFileSync(origFile, "utf8"), "LEGACY-ORIG");
       assert.equal(readFileSync(intentOnlyFile, "utf8"), "STILL-AT-DEST");
@@ -321,7 +323,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       assert.equal(readFileSync(dstR, "utf8"), newP);
       assert.equal(readFileSync(join(asideR, "slot-before-crash"), "utf8"), "ORIG-BEFORE-CRASH");
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: idRetry }, HOME);
-      await new Promise((r) => setTimeout(r, 80));
+      await handover.settle();
       assert.equal(readFileSync(dstR, "utf8"), "ORIG-BEFORE-CRASH", "full retry + #dropIn rollback must restore original losslessly");
 
       // P1-7: non-empty aside/ with untracked file refuses deletion and preserves the untracked file
@@ -337,7 +339,7 @@ describe("Node replica hardening (Opus + Astra R1/R2)", () => {
       writeFileSync(untracked, "PRESERVE-ME");
       writeFileSync(join(aside2, "list.txt"), "");
       await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id: id2 }, HOME);
-      await new Promise((r) => setTimeout(r, 80));
+      await handover.settle();
       assert.equal(readFileSync(untracked, "utf8"), "PRESERVE-ME");
     } finally {
       store.close();
