@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.82 | 134.56 |
 | [7f55afcfd](https://github.com/AFK-surf/monoid/commit/7f55afcfdb090c2a64701ec4c77889cba5c10f01) fix(core,mbui): allow staging and sending files wh | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 | [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.65 | 131.22 |
 | [bd026700c](https://github.com/AFK-surf/monoid/commit/bd026700c42507c53d3e89e3bb3aab7a519150d7) feat(pion): wire stillfail_web to Invar's browser  | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.55 | 143.82 |
-| [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.35 | 123.55 | 143.82 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.34 |
 | [7f55afcfd](https://github.com/AFK-surf/monoid/commit/7f55afcfdb090c2a64701ec4c77889cba5c10f01) fix(core,mbui): allow staging and sending files wh | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.98 |
 | [3b4c90230](https://github.com/AFK-surf/monoid/commit/3b4c90230484c93c41bdbf61c312626643908453) fix(station): stop flipping an agy chat onto a dea | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.84 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [7e7cce2f0](https://github.com/AFK-surf/monoid/commit/7e7cce2f00703dcac425d5f08bdb724c461e8174) test(core): align carried-member concurrent admiss | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
 | [aa87d999f](https://github.com/AFK-surf/monoid/commit/aa87d999fad0ba589b8db126ff1738cb2490f1be) feat(station): add same-room CoW blob reuse (3A) a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.95 |
 | [bd026700c](https://github.com/AFK-surf/monoid/commit/bd026700c42507c53d3e89e3bb3aab7a519150d7) feat(pion): wire stillfail_web to Invar's browser  | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.87 |
-| [78d9de28c](https://github.com/AFK-surf/monoid/commit/78d9de28c1ac944059fc3e50993a2118e8ba0be6) feat(station-host): admit members over stillfail/a | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.8 |
