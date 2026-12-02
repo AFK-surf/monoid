@@ -18,4 +18,8 @@ int32_t mb_stillfail_core_linked(void) { return 1; }
 // the app got past, MetricKit's reports of crashes and hangs (macOS 12+ / iOS 14+), and the >2s main-thread watchdog.
 // A build without PostHog's key in its Info.plist sends nothing (`hello` 0). moon does not track the included file:
 // touch this one after changing it.
+#if !TARGET_OS_IPHONE
+extern void mb_host_update_mark_ready(void);
+#define MB_SF_ON_BOOT_READY() mb_host_update_mark_ready()
+#endif
 #include "../host/apple_reports.m"
