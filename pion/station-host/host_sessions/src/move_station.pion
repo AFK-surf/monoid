@@ -28,34 +28,37 @@ fn stations_in(plane : host_mesh::PlaneInbox, ws : String) -> Array[String] {
   out
 }
 
-// What a told station of another's is told (`connect.moved`): asked, its answer not waited on by the turn's end.
-fn tell_of(lang : host_upkeep::Words, plane : host_mesh::PlaneInbox) -> (String,base_codec::Json) -> Unit {
+// What another station is told (`connect.moved`): asked, its answer never waited on (workspace.ts `handedOff`: `void`).
+fn tell_of(plane : host_mesh::PlaneInbox) -> (String,base_codec::Json) -> Unit {
   fn(peer : String, request : base_codec::Json) -> Unit {
-    let _ = ask_peer(lang,plane,field(request,"workspace"),peer,request)
+    let queue : Channel[host_mesh::PeerReply] = Channel::new(1)
+    let _ = plane.ask_to(Some(field(request,"workspace")),peer,request,None,host_mesh::Reply::{queue:queue,token:0L,wake:0L})
   }
 }
 
-// The profiles chats `keys` run on now, before they go (a whole move takes their logins' hosts after them).
-fn profiles_of(data : String, keys : Array[String]) -> Array[String] {
+// The profiles the chats of `ws` run on (`home`: the one a chat of no workspace is of), here or handed away (a whole
+// move asked again takes the hosts of the logins of chats that went before too: move/station.ts `used`), every one,
+// a page at a time; the store not read, none guessed.
+fn profiles_in(data : String, home : String, ws : String) -> Result[Array[String],String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
   let out : Array[String] = []
-  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
-    Ok(db) => {
-      for k in keys {
-        match db.first("SELECT profile FROM sessions WHERE key=?1",[base_codec::json_str(k)]) {
-          Ok(Some(r)) => match sql_db::row_val(r,"profile") { Str(p) if p != "" && !out.contains(p) => out.push(p); _ => () }
-          _ => ()
-        }
-      }
-      db.close()
+  let mut after = ""
+  while true {
+    let rows = match db.all("SELECT key, profile FROM sessions WHERE key>?1 AND archived_at IS NULL AND (ws=?2 OR ws='handed:' || ?2 OR (?2=?3 AND ws IS NULL)) ORDER BY key LIMIT 500",[base_codec::json_str(after),base_codec::json_str(ws),base_codec::json_str(home)]) { Ok(r) => r; Err(e) => { db.close(); return Err(e.message) } }
+    for r in rows {
+      after = text_column(r,"key")
+      let p = text_column(r,"profile")
+      if p != "" && !out.contains(p) { out.push(p) }
     }
-    Err(_) => ()
+    if rows.length() < 500 { break }
   }
-  out
+  db.close()
+  Ok(out)
 }
 
-// Once a whole station's chats went to `to`: its connects of `ws` (move/connects.ts), then the hosts of the logins those
-// chats ran on (`used`, move/accounts.ts `moveProfile`), each said in `done`; the first that does not go, and why.
-fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, used : Array[String], done : Array[base_codec::Json]) -> base_codec::Json {
+// Once a whole station's chats went to `to`: its connects of `ws` (move/connects.ts), then the hosts of the logins its
+// chats ran on (`profiles_in`, move/accounts.ts `moveProfile`), each said in `done`; the first that does not go, and why.
+fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, done : Array[base_codec::Json]) -> base_codec::Json {
   let (here,home) = here_of(plane)
   let lang = host_upkeep::config_lang(w,data)
   let connects = match host_upkeep::connects_in(w,data,home,ws) { Ok(c) => c; Err(e) => return failed_item("connects",ws,e) }
@@ -63,12 +66,13 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
     let id = field(c,"id")
     let item = if id.contains("@") { id } else { id + "@" + here }
     self.set("moving",base_codec::json_obj([("module",base_codec::json_str("connects")),("id",base_codec::json_str(item)),("label",base_codec::json_str(field(c,"name"))),("progress",base_codec::json_null()),("ws",base_codec::json_str(ws))]))
-    let r = host_upkeep::connect_move(w,data,here,home,id,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(lang,plane),stations_in(plane,ws))
+    let r = host_upkeep::connect_move(w,data,here,home,id,to,fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
     match r { Ok(_) => done.push(base_codec::json_str("connects " + item)); Err(e) => return failed_item("connects",item,e) }
   }
   let share = match self.share { Some(s) => s; None => return base_codec::json_null() }
+  let used = match profiles_in(data,home,ws) { Ok(u) => u; Err(e) => return failed_item("accounts",ws,"the chats' logins could not be read: " + e) }
   let own = match host_upkeep::own_profiles(w,data,here) { Ok(o) => o; Err(e) => return failed_item("accounts",ws,e) }
   for p in own {
     let (pid,label,item) = p
@@ -81,7 +85,7 @@ fn MoveHandle::move_rest(self : MoveHandle, w : World, data : String, plane : ho
       Ok(Some(Ok(went))) => {
         let (_,s) = went
         // (lent there before for its chats: its host is there now, no longer lent)
-        if s != "" { match host_upkeep::lent_drop(w,data,s) { Err(e) => io_eprintln(w,"move: a login whose host moved still noted as lent: " + e); Ok(_) => () } }
+        if s != "" { match host_upkeep::lent_host_moved(w,data,s) { Err(e) => return failed_item("accounts",item,"its host moved, what was lent of it not kept: " + e); Ok(_) => () } }
         done.push(base_codec::json_str("accounts " + item))
       }
       Ok(Some(Err(e))) => return failed_item("accounts",item,e)
@@ -122,7 +126,7 @@ fn settle_connects(w : World, data : String, plane : host_mesh::PlaneInbox, box 
   let (here,_) = here_of(plane)
   if here == "" { return }
   let lang = host_upkeep::config_lang(w,data)
-  let went = host_upkeep::settle_connect_moves(w,data,here,peer,fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(lang,plane),fn(ws : String) -> Array[String] { stations_in(plane,ws) })
+  let went = host_upkeep::settle_connect_moves(w,data,here,peer,fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),fn(ws : String) -> Array[String] { stations_in(plane,ws) })
   if went && box.send(Request::ConnectsChanged) { wake() }
 }
 
@@ -164,11 +168,30 @@ fn retire_answer(w : World, lang : host_upkeep::Words, data : String, plane : ho
     Err(e) => return move_error(500,e)
   }
   let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return move_error(500,e.message) }
-  let jobs : Array[upkeep_move_wire::NamedJob] = []
   let in_ws = if ws == home { "(s.ws=?1 OR s.ws IS NULL)" } else { "s.ws=?1" }
-  match db.all("SELECT j.name, j.session_key FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE (j.state='running' OR (j.state='exited' AND j.port IS NOT NULL)) AND j.session_key NOT LIKE 'remote:%' AND " + in_ws + " ORDER BY j.started_at DESC LIMIT 500",[base_codec::json_str(ws)]) {
-    Ok(rows) => { for r in rows { jobs.push(upkeep_move_wire::NamedJob::{name:text_column(r,"name"),session:text_column(r,"session_key")}) } }
-    Err(e) => { db.close(); return move_error(500,e.message) }
+  // (every job up of the workspace's chats, a page at a time, the latest first as `jobsUp` gives them)
+  let up : Array[(Int64,String,String)] = []
+  let mut after = ""
+  while true {
+    let rows = match db.all("SELECT j.id, j.name, j.session_key, j.started_at FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id>?2 AND (j.state='running' OR (j.state='exited' AND j.port IS NOT NULL)) AND j.session_key NOT LIKE 'remote:%' AND " + in_ws + " ORDER BY j.id LIMIT 500",[base_codec::json_str(ws),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => { db.close(); return move_error(500,e.message) } }
+    for r in rows {
+      after = text_column(r,"id")
+      up.push((match sql_db::row_val(r,"started_at") { Num(n,_) => n.to_int64(); _ => 0L },text_column(r,"name"),text_column(r,"session_key")))
+    }
+    if rows.length() < 500 { break }
+  }
+  let jobs : Array[upkeep_move_wire::NamedJob] = []
+  let at : Array[Int64] = []
+  for j in up {
+    let (t,name,session) = j
+    let mut i = 0
+    while i < at.length() && at[i] >= t { i += 1 }
+    at.push(t)
+    jobs.push(upkeep_move_wire::NamedJob::{name:name,session:session})
+    let mut k = at.length() - 1
+    while k > i { at[k] = at[k - 1]; jobs[k] = jobs[k - 1]; k -= 1 }
+    at[i] = t
+    jobs[i] = upkeep_move_wire::NamedJob::{name:name,session:session}
   }
   let r = host_upkeep::retire_preview(db,host_runtime::CancelToken::new(),data,ws,ws == home,accounts,connects,jobs)
   db.close()

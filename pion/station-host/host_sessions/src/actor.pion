@@ -112,6 +112,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w)
           owner.borrow.renew(owner)
+          owner.borrow.homes_made(w,data)
           if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           while true {
             let ask = match remoting.members_in.try_recv() {

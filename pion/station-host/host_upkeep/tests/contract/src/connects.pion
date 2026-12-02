@@ -15,29 +15,51 @@ fn moving_left(w : World, data : String) -> Int { fs_list_dir(w,data + "/replica
 
 pub fn connect_case(w : World, a : String, b : String, case : String) -> Result[Unit,String] {
   fs_write(w,a + "/config.json","{\"language\":\"en\",\"connects\":[" + CONNECT + "]}")?
-  // (a thread of the connect whose chat runs on a third station: its station goes along)
-  match sql_db::Db::attach(a + "/stillfail.db") {
-    Ok(db) => { let r = db.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_1','t1','C')",[]); db.close(); match r { Err(e) => return Err(e.message); Ok(_) => () } }
-    Err(e) => return Err(e.message)
+  // (a thread of the connect whose chat went to the station it goes to: that station's own, not handed on)
+  let sql = fn(q : String) -> Result[Unit,String] {
+    match sql_db::Db::attach(a + "/stillfail.db") { Ok(db) => { let r = db.exec(q); db.close(); match r { Err(e) => Err(e.message); Ok(_) => Ok(()) } }; Err(e) => Err(e.message) }
   }
+  sql("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_1','t1','B')")?
   let told : Array[String] = []
   let tell = fn(peer : String, req : base_codec::Json) -> Unit { told.push(peer + " " + jstr(req,"method") + " " + jstr(req,"station")) }
   let take = fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] {
     match host_upkeep::connect_take(w,b,"B","w1","A","w1",req) { Ok(v) => Ok(v); Err(e) => Err(host_upkeep::PeerFail::Refused(e)) }
   }
   if case == "connect-move" {
+    // (a chat here of the connect: its thread would come back here, which the taker cannot route, so it is not taken)
+    sql("UPDATE thread_sessions SET connect='f1' WHERE session='" + KEY + "'")?
+    debug_assert(host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"]).is_err() && connects_of(w,a).contains("\"id\":\"f1\""),"not taken while its chat is here")
+    // (that chat handed to the station it goes to: its thread is that station's own, nothing routed back)
+    sql("INSERT INTO handed_over (session, station, ws, thread, there, at) VALUES ('" + KEY + "','B',NULL,NULL,NULL,1)")?
     host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"])?
     debug_assert(connects_of(w,a) == "[]","gone from here: " + connects_of(w,a))
     let there = connects_of(w,b)
     debug_assert(there.contains("\"id\":\"f1@A\"") && there.contains("\"appId\":\"cli_a\"") && !there.contains("workspace"),"there as the workspace knows it, of its home workspace: " + there)
     debug_assert(told.join(",") == "C connect.moved B","the third station told where it runs: " + told.join(","))
+    // (none of its threads is another's: none routed there)
     debug_assert(moving_left(w,a) == 0,"its move no longer kept")
     let holds = host_upkeep::connect_holds(w,b,"B",base_codec::json_obj([("connect",host_upkeep::known_of("f1@A","B"))]))?
     debug_assert(base_codec::json_stringify(holds) == "{\"holds\":true}","held there")
     let threads = match sql_db::Db::attach(b + "/stillfail.db") { Ok(db) => { let r = db.all("SELECT connect, station FROM connect_threads",[]); db.close(); match r { Ok(rs) => rs.length(); Err(e) => return Err(e.message) } }; Err(e) => return Err(e.message) }
-    debug_assert(threads == 1,"its thread on the third station kept there")
+    debug_assert(threads == 0,"its thread is the taker's own: none routed")
     // (asked again: that station has it already, and refuses; this one has nothing more to undo)
     debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("f1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("f1")),("workspace",base_codec::json_str("w1"))]))])).is_err(),"one held there is not taken twice")
+    return Ok(())
+  }
+  if case == "connect-elsewhere" {
+    // (a thread routed to a chat on a third station: this station hands no connect's messages on, so takes it not)
+    sql("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES ('f1','oc_2','t2','C')")?
+    let r = host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B","C"])
+    debug_assert(r.is_err() && connects_of(w,a).contains("\"id\":\"f1\"") && connects_of(w,b) == "null" && moving_left(w,a) == 0,"refused there, still here: " + connects_of(w,b))
+    // (a Comma connect, or one with chats still on their way: not taken either)
+    let comma = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("c1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("c1")),("kind",base_codec::json_str("comma")),("workspace",base_codec::json_str("w1"))]))])
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",comma).is_err(),"a Comma connect not taken")
+    let waits = base_codec::json_obj([("workspace",base_codec::json_str("w1")),("connect",host_upkeep::known_of("s1","A")),("entry",base_codec::json_obj([("id",base_codec::json_str("s1")),("kind",base_codec::json_str("slack")),("workspace",base_codec::json_str("w1"))])),("awaiting",base_codec::json_arr([base_codec::json_str("chat:c-1")]))])
+    debug_assert(host_upkeep::connect_take(w,b,"B","w1","A","w1",waits).is_err(),"one whose chats are on their way not taken")
+    // (a move to another station not settled: none to a third meanwhile)
+    let _ = host_upkeep::connect_move(w,a,"A","w1","f1","D",fn(_ : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { Err(host_upkeep::PeerFail::Unreached("lost")) },tell,["A","D"])
+    let again = host_upkeep::connect_move(w,a,"A","w1","f1","B",take,tell,["A","B"])
+    debug_assert(again.is_err() && connects_of(w,b) == "null","not to a second station while the first is unsettled")
     return Ok(())
   }
   if case == "connect-refused" {

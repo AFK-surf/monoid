@@ -408,7 +408,6 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         let chats = if item != "" { [item] } else { chats_here(data,home,ws) }
         // (a whole move: what its chats need lent first, the logins' hosts moved after them)
         let whole = item == ""
-        let used = if whole { profiles_of(data,chats) } else { [] }
         let with_needs = with_needs || whole
         let done : Array[base_codec::Json] = []
         let lent : Array[String] = []
@@ -443,7 +442,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
             Err(e) => { failed = base_codec::json_obj([("item",named(key)),("error",base_codec::json_str(e))]); break }
           }
         }
-        if whole && (match failed { Null => true; _ => false }) { failed = self.move_rest(w,data,plane,box,to,ws,used,done) }
+        if whole && (match failed { Null => true; _ => false }) { failed = self.move_rest(w,data,plane,box,to,ws,done) }
         self.ended(w,data,ws,"move",to,by,done,failed,lent)
       }
       Some(Back(from,_,ws,key,by)) => {

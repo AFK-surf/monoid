@@ -99,19 +99,32 @@ fn moves_kept(w : World, data : String, peer : String) -> Array[ConnectMoving] {
 }
 
 // The threads connect `id` hands on (workspace.ts `move`): those routed elsewhere already, then those its chats here
-// take part in, theirs counted as `locals_to`'s; none of `to`'s own.
+// take part in, theirs counted as `locals_to`'s (one handed to another station since, that one's); none of `to`'s own.
+// Every one, a page at a time: one left out would be routed nowhere once the connect is gone from here.
 fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
-  let seen : Array[String] = []
-  let routed = match db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1 LIMIT 10000",[base_codec::json_str(id)]) { Ok(r) => r; Err(e) => return Err(e.message) }
-  let local = match db.all("SELECT DISTINCT t.channel, t.thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.connect=?1 LIMIT 10000",[base_codec::json_str(id)]) { Ok(r) => r; Err(e) => return Err(e.message) }
-  for pass in [true,false] {
-    for r in if pass { routed } else { local } {
-      let (ch,ts) = (text_of(r,"channel"),text_of(r,"thread_ts"))
-      let station = if pass { text_of(r,"station") } else { locals_to }
-      if ch == "" || ts == "" || seen.contains(ch + "\n" + ts) { continue }
-      seen.push(ch + "\n" + ts)
-      if station != to { out.push(base_codec::json_obj([("channel",base_codec::json_str(ch)),("threadTs",base_codec::json_str(ts)),("station",base_codec::json_str(station))])) }
+  let seen : Map[String,Bool] = Map::new()
+  let take = fn(ch : String, ts : String, station : String) -> Unit {
+    if ch == "" || ts == "" || seen.contains(ch + "\n" + ts) { return }
+    seen.set(ch + "\n" + ts,true)
+    if station != to { out.push(base_codec::json_obj([("channel",base_codec::json_str(ch)),("threadTs",base_codec::json_str(ts)),("station",base_codec::json_str(station))])) }
+  }
+  for routed in [true,false] {
+    let mut ch = ""
+    let mut ts = ""
+    while true {
+      let rows = match if routed {
+        db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1 AND (channel>?2 OR (channel=?2 AND thread_ts>?3)) ORDER BY channel, thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
+      } else {
+        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
+      } { Ok(r) => r; Err(e) => return Err(e.message) }
+      for r in rows {
+        ch = text_of(r,"channel")
+        ts = text_of(r,"thread_ts")
+        let station = text_of(r,"station")
+        take(ch,ts,if station != "" { station } else { locals_to })
+      }
+      if rows.length() < 500 { break }
     }
   }
   Ok(out)
@@ -124,6 +137,8 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // its move stays kept and is settled as that station is heard (`settle_connect_moves`).
 pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String]) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
+  // (one whose move to another station is not settled yet goes nowhere else meanwhile: two could take it)
+  for m in moves_kept(w,data,"") { if m.id == id && m.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") } }
   let ws = connect_ws(entry,home)
   let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here}
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
@@ -193,11 +208,22 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
   let entry = jget(request,"entry")
   let fields = match entry { Obj(f) => f; _ => return Err("no such connect") }
   if id == "" || ws == "" || jstr(entry,"workspace") != ws || jstr(request,"workspace") != ws { return Err("no such connect") }
+  // (one that is not routed comes with what its platform said for chats still on their way, kept for them as they
+  // come; and a thread of one routed to a chat on another station has its messages handed on there: this station does
+  // neither yet, so it takes neither, and the connect stays where it runs)
+  let kind = if jstr(entry,"kind") != "" { jstr(entry,"kind") } else { "slack" }
+  if (kind != "slack" && kind != "feishu") || jstr(entry,"mode") == "single-session" { return Err("this station does not take a " + kind + " connect or a single-session one from another station yet") }
+  match jget(request,"awaiting") { Arr(xs) if xs.length() > 0 => return Err("this station does not keep a connect's messages for chats still on their way yet"); _ => () }
+  match jget(request,"threads") {
+    Arr(ts) => { for t in ts { if jstr(t,"station") != "" && jstr(t,"station") != here { return Err("this station does not hand a connect's messages on to chats on other stations yet: move those chats here first") } } }
+    _ => ()
+  }
   match entry_of(w,data,id)? { Some(_) => return Err("that connect runs on this station already"); None => () }
   let placed : Array[(String,base_codec::Json)] = []
   for kv in fields { let (k,_) = kv; if k != "workspace" && k != "id" { placed.push(kv) } }
   placed.push(("id",base_codec::json_str(id)))
   if ws != home { placed.push(("workspace",base_codec::json_str(ws))) }
+  // (its entry the one step that makes it this station's: `connect.holds` says so once it is written, not before)
   update_config(w,data,fn(cfg : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(cfg,"connects") { Some(Arr(a)) => a; _ => [] }
     for c in list { if jstr(c,"id") == id { return Err("that connect runs on this station already") } }
@@ -205,18 +231,6 @@ pub fn connect_take(w : World, data : String, here : String, home : String, peer
     base_codec::json_obj_set(cfg,"connects",base_codec::json_arr(list))
     Ok(true)
   })?
-  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
-  match jget(request,"threads") {
-    Arr(ts) => {
-      for t in ts {
-        let (ch,th,st) = (jstr(t,"channel"),jstr(t,"threadTs"),jstr(t,"station"))
-        if ch == "" || th == "" || st == "" || st == here { continue }
-        match db.run("INSERT INTO connect_threads (connect, channel, thread_ts, station) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (connect, channel, thread_ts) DO UPDATE SET station=?4",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(th),base_codec::json_str(st)]) { Err(e) => { db.close(); return Err(e.message) }; Ok(_) => () }
-      }
-    }
-    _ => ()
-  }
-  db.close()
   io_eprintln(w,"connects: connect " + id + " moved here from " + short_id(peer))
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }

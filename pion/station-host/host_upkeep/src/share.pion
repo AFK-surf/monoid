@@ -25,8 +25,9 @@ pub enum ShareMsg {
   Lend(String,String,Bool,host_mesh::Reply)
   // A Codex login renewed by the Codex running on it here ("": done; else why not).
   Renewed(String,String)
-  // Where the sessions actor takes renewals of Codex logins it runs: a queue and the system event that wakes it.
-  Sessions(Channel[String],Int64)
+  // Where the sessions actor takes renewals of Codex logins it runs, and word of profile homes made here (their
+  // transcripts linked): the queues and the system event that wakes it.
+  Sessions(Channel[String],Channel[Bool],Int64)
   // A login lent to a station for a move (`share_move.pion`): the profile, the station, the chat's workspace, where
   // what it changed is told.
   LendTo(String,String,String,Channel[Result[LentShare,String]])
@@ -74,6 +75,8 @@ enum Asked {
   Borrow(String,String,base_codec::Json,Bool,Bool,Channel[Result[LentShare,String]])
   // A profile handed to a station to host, its `share.take` asked (`share_take.pion`).
   TakeAsked(HostMove)
+  // A station told where a share that moved went (`share.changed` `host`): the share, the station.
+  MovedTold(String,String)
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -102,7 +105,7 @@ struct Sharing {
   // Each copy's generation, raised whenever its host says something of it: an answer asked before is not placed.
   gens : Map[String,Int]
   lending : Lending
-  mut sessions : Option[(Channel[String],Int64)]
+  mut sessions : Option[(Channel[String],Channel[Bool],Int64)]
   // What this station said of itself last (`share.autoChats`), the stations yet to be told it, and those told.
   mut auto_said : String
   auto_untold : Map[String,Bool]
@@ -149,7 +152,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Profile(id,body,by,done))) => { let _ = done.send(self.share_profile(w,id,body,by)) }
       Ok(Some(Lend(id,ws,rejected,to))) => self.borrow_lend(w,id,ws,rejected,to)
       Ok(Some(Renewed(id,why))) => self.renewed(w,id,why)
-      Ok(Some(Sessions(queue,wake))) => self.sessions = Some((queue,wake))
+      Ok(Some(Sessions(queue,homes,wake))) => self.sessions = Some((queue,homes,wake))
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,reply))) => self.move_host(w,profile,to,reply)
@@ -361,6 +364,7 @@ fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::
     }
     if told.length() == 0 { let _ = self.state.hosted.remove(id) }
   }
+  self.tell_moved()
   self.tell_auto(w)
   // What this station borrows: fetched when its host said it changed, asked once a run, taken away when its host left.
   for id in self.state.borrowed.keys() {
@@ -410,6 +414,7 @@ fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[h
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
     TakeAsked(m) => { self.took(w,m,result); return }
+    MovedTold(id,peer) => match result { Ok(_) => self.moved_told(id,peer); Err(_) => self.pending = true }
     AutoTold(peer) => match result {
       Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
       // (a station from before, which knows no such request: not told again)

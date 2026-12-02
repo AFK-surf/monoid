@@ -47,7 +47,9 @@ pub fn link_transcripts(data : String, config : String, say : (String) -> Unit) 
         let home = if h.starts_with("/") { h } else if h == "" { data + "/homes/" + id } else { data + "/" + h }
         let _ = station_sys::mkdir_p(home)
         named.push(real_or(home))
-        let runtime = if field(p,"runtime") != "" { field(p,"runtime") } else { "claude" }
+        let runtime = field(p,"runtime")
+        // (a runtime this station knows, its shared place under `<data>/transcripts/` alone; a service's runs none)
+        if !RUNTIME_KINDS.contains(runtime) { continue }
         share(say,home + "/" + transcript_dir(runtime),data + "/transcripts/" + runtime,within(real_or(home),real_data))
       }
     }
@@ -72,51 +74,94 @@ fn some_dir(dir : String) -> Bool {
 }
 
 // Transcript directory `dir` made a link to the shared place `shared` (agent-home.ts `share`): a real one, where it
-// `gathers`, has what it holds put there and is moved aside for the link, what was written meanwhile gathered too, and
-// what is aside goes unless some of it could not be put there.
+// `gathers`, has what it holds put there and is moved aside for the link (back where it was when no link can be made),
+// what was written meanwhile gathered too, and what is aside goes only where all of it is there.
 fn share(say : (String) -> Unit, dir : String, shared : String, gathers : Bool) -> Unit {
   let _ = station_sys::mkdir_p(shared)
   let mut slash = -1
   let b = dir.to_bytes()
   for i in 0..<b.length() { if b[i].to_int() == 47 { slash = i } }
   if slash > 0 { let _ = station_sys::mkdir_p(dir.slice(0,slash)) }
+  // (a runtime writing there in the moment it is moved aside makes it again: gathered again)
   for _ in 0..<3 {
     let kind = kind_of(dir)
     if kind == "" { if station_sys::symlink(shared,dir,is_dir=true) { return }; continue }
     if (kind == "link" || kind == "dir_link") && real_or(dir) == real_or(shared) { return }
     if !gathers || kind != "dir" { say("agent home: a profile's transcripts are not in the shared place: " + dir); return }
-    let _ = gather(dir,shared)
+    let _ = gather(dir,shared,[],[])
     let mut aside = dir + ".unshared"
     let mut n = 2
     while kind_of(aside) != "" { aside = dir + ".unshared-" + n.to_string(); n += 1 }
-    if !station_sys::rename(dir,aside) { return }
-    let _ = station_sys::symlink(shared,dir,is_dir=true)
-    if gather(aside,shared) { let _ = station_jobs::remove_tree_bounded(station_jobs::sys_fs(),aside) }
-    return
+    if !station_sys::rename(dir,aside) { say("agent home: a home's transcripts not moved to the shared place: " + dir); return }
+    let made = station_sys::symlink(shared,dir,is_dir=true)
+    if !made && kind_of(dir) == "" {
+      // (no link made, nothing there: the directory put back as it was)
+      let _ = station_sys::rename(aside,dir)
+      say("agent home: a home's transcripts could not be linked to the shared place: " + dir)
+      return
+    }
+    let left = gather(aside,shared,[],[])
+    if left.length() == 0 { let _ = station_jobs::remove_tree_bounded(station_jobs::sys_fs(),aside) }
+    else { say("agent home: transcripts kept aside, the shared place has others of the same names: " + aside + " (" + left.length().to_string() + ", first " + left[0] + ")") }
+    if made { return }
   }
 }
 
-// What `from` holds put in `to`, each file moved where `to` has none (one it has already, the same size, is that one):
-// true when all of it was.
-fn gather(from : String, to : String) -> Bool {
-  let mut all = true
-  for e in station_sys::read_dir(from).unwrap_or([]) {
-    let (src,dst) = (from + "/" + e,to + "/" + e)
-    let kind = kind_of(src)
-    if kind == "dir" {
-      let _ = station_sys::mkdir_p(dst)
-      if !gather(src,dst) { all = false }
-    } else if kind == "file" {
-      match kind_of(dst) {
-        "" => if !station_sys::rename(src,dst) { all = false }
-        "file" => if size_of(src) != size_of(dst) { all = false }
-        _ => all = false
+extern "C" fn link(old : Ptr, new : Ptr) -> Int
+
+fn hard_link(from : String, to : String) -> Bool { link(from.as_cstr(),to.as_cstr()) == 0 }
+
+fn stat_of(path : String) -> Option[station_jobs::FsStat] {
+  match station_sys::lstat_raw(path) { Some(raw) => station_jobs::parse_lstat_str(raw); None => None }
+}
+
+// Every file under `from` put at the same place under `to` as well (agent-home.ts `gather`): the same file, a hard link,
+// so a runtime that goes on writing it by either path writes both; through a link, what it links to. A file of the same
+// name there that is not the same file stays, unless it is a copy of this one from before it grew: then this one takes
+// its place; one that holds all this one does and more is that copy further along. What is left out, each by its path:
+// where one went its own way, or could not be read (a directory that cannot be listed is left out whole).
+fn gather(from : String, to : String, left : Array[String], seen : Array[String]) -> Array[String] {
+  let names = match station_sys::read_dir(from) { Some(n) => n; None => { left.push(from); return left } }
+  for name in names {
+    let path = from + "/" + name
+    let there = to + "/" + name
+    let real = match station_sys::realpath(path) { Some(r) => r; None => { left.push(path); continue } }
+    let st = match stat_of(real) { Some(s) => s; None => { left.push(path); continue } }
+    if st.kind == "dir" {
+      if seen.contains(real) || Some(real) == station_sys::realpath(there) { continue }
+      seen.push(real)
+      let _ = station_sys::mkdir_p(there)
+      let _ = gather(real,there,left,seen)
+      continue
+    }
+    if st.kind != "file" { left.push(path); continue }
+    match station_sys::stat_raw(there) {
+      None => if !hard_link(real,there) { left.push(path) }
+      Some(raw) => match station_jobs::parse_lstat_str(raw) {
+        Some(other) if other.dev == st.dev && other.ino == st.ino => ()
+        Some(other) if st.size > other.size && begins(real,there,other.size) => {
+          let next = there + ".sharing"
+          let _ = station_sys::unlink(next)
+          if !hard_link(real,next) || !station_sys::rename(next,there) { left.push(path) }
+        }
+        Some(other) if other.size >= st.size && begins(there,real,st.size) => ()
+        _ => left.push(path)
       }
     }
   }
-  all
+  left
 }
 
-fn size_of(path : String) -> Int64 {
-  match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.size; None => -1L }; None => -1L }
+// Whether file `a` begins with the first `n` bytes of file `b`, read a piece at a time.
+fn begins(a : String, b : String, n : Int64) -> Bool {
+  let mut at = 0L
+  while at < n {
+    let want = if n - at > 1048576L { 1048576L } else { n - at }
+    match (station_sys::read_range(a,at,want),station_sys::read_range(b,at,want)) {
+      (Some(x),Some(y)) => if x.length().to_int64() != want || y.length().to_int64() != want || x.to_string() != y.to_string() { return false }
+      _ => return false
+    }
+    at += want
+  }
+  true
 }

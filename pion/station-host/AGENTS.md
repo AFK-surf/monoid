@@ -57,14 +57,18 @@ station_ops' process-wide cells, which other threads cannot read.
 
 A whole station's move (`all`, `move_station.pion`) is every chat of the workspace (their logins lent first), then
 its connects (host_upkeep `connects_move.pion`: `connect.take`, `connect.holds`, `connect.moved`, the move kept in
-`<data>/replica/connects-moving/` until either answer settles it), then the hosts of the logins those chats ran on (the
-share actor's `share_take.pion`: `share.take`, the login's files let go here only once the other has them, a copy
-borrowed back). A connect that is not routed (Comma, single-session) goes before its chats in Node, keeping what its
-platform says meanwhile, which this host does not do: such a whole move is refused before anything goes. Live connects
-run as config.json says, again on each change a move makes (`Request::ConnectsChanged`). `GET /retire/preview` says
-what retiring would move; `POST /retire` stays refused (replica/module.ts `RETIRE_STARTS`). Each profile home's
-transcript directory is a link to `<data>/transcripts/<runtime>` (`agent_transcripts.pion`, made as the station
-starts), so a hand-over carries every transcript of a chat whichever home wrote it.
+`<data>/replica/connects-moving/` until either answer settles it, none to another station meanwhile), then the hosts
+of the logins its chats run on (the share actor's `share_take.pion`: `share.take` with every sign-in file of the login,
+refused whole for one it does not know; the login let go of here only after the copy borrowed back is written; a
+share the move made kept in `<data>/move/accounts-shared.json` and undone as it comes home, unless a person opened it
+further). This host does not hand a connect's messages on to another station nor keep them for chats on their way: it
+takes no connect that is not routed (Comma, single-session), none whose threads are routed to chats on other stations,
+and a whole move with a connect that is not routed is refused before anything goes. Live connects run as config.json
+says, again on each change a move makes (`Request::ConnectsChanged`). `GET /retire/preview` says what retiring would
+move; `POST /retire` stays refused (replica/module.ts `RETIRE_STARTS`). Each profile home's transcript directory is a
+link to `<data>/transcripts/<runtime>` (`agent_transcripts.pion`: as the station starts and as the share actor makes a
+home), so a hand-over carries every transcript of a chat whichever home wrote it; a file there of its own bytes is kept
+aside, never taken for another.
 
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
 station_file) through station_sessions_host's hosts; their asks are answered in

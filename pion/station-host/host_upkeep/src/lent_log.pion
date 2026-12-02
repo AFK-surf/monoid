@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_common"
 
 // What a station lent of its logins for moves (move/kept.ts `LentLog`, `<data>/move/accounts-lent.log`): a line a record,
 // `s:<share>` its base (to, item, pid, made, widened, hostMoved; and the workspace it was lent in, `ws`, this host's), `f:<share>\n<item>` an item it is lent for; and, this
@@ -123,10 +124,48 @@ pub fn LentLog::save(self : LentLog, w : World) -> Result[Unit,String] {
   Ok(())
 }
 
-// Share `share` no longer lent (its host moved where it was lent: move/accounts.ts `move`).
-pub fn lent_drop(w : World, data : String, share : String) -> Result[Unit,String] {
+// Share `share`'s host moved where it was lent (move/accounts.ts `move`): one lending made is a move's own share from
+// now on (kept in `accounts-shared.json`, undone as its login comes home: `shared_add`); one widened for it keeps the
+// other station in it till then (`hostMoved`, lent for nothing).
+pub fn lent_host_moved(w : World, data : String, share : String) -> Result[Unit,String] {
   let l = lent_load(w,data)?
-  if l.base(share).is_none() { return Ok(()) }
-  l.delete(share)
+  let b = match l.base(share) { Some(b) if !jtrue(b,"hostMoved") => b; _ => return Ok(()) }
+  if jtrue(b,"made") {
+    shared_add(w,data,share)?
+    l.delete(share)
+  } else {
+    let fields = match b { Obj(f) => f; _ => [] }
+    base_codec::json_obj_set(fields,"hostMoved",base_codec::json_bool(true))
+    l.set_base(share,base_codec::json_obj(fields))
+    let _ = l.items.remove(share)
+  }
   l.save(w)
+}
+
+// The shares moves made from here (move/kept.ts `KeptSet`, `<data>/move/accounts-shared.json`: a JSON array of ids),
+// undone as their logins come home; one that cannot be read is refused, never taken as none.
+fn shared_load(w : World, data : String) -> Result[Array[String],String] {
+  let path = data + "/move/accounts-shared.json"
+  if !fs_exists(w,path) { return Ok([]) }
+  match base_codec::json_parse(fs_read(w,path)?) { Ok(Arr(xs)) => { let out : Array[String] = []; for x in xs { match x { Str(s) => out.push(s); _ => () } }; Ok(out) }; _ => Err("cannot read " + path) }
+}
+
+fn shared_save(w : World, data : String, ids : Array[String]) -> Result[Unit,String] {
+  if !fs_mkdir_p(w,data + "/move") { return Err("cannot make " + data + "/move") }
+  write_private(data + "/move/accounts-shared.json",base_codec::json_stringify(station_common::json_str_arr(ids)))
+}
+
+fn shared_add(w : World, data : String, share : String) -> Result[Unit,String] {
+  let ids = shared_load(w,data)?
+  if ids.contains(share) { return Ok(()) }
+  ids.push(share)
+  shared_save(w,data,ids)
+}
+
+fn shared_remove(w : World, data : String, share : String) -> Result[Unit,String] {
+  let ids = shared_load(w,data)?
+  if !ids.contains(share) { return Ok(()) }
+  let rest : Array[String] = []
+  for id in ids { if id != share { rest.push(id) } }
+  shared_save(w,data,rest)
 }
