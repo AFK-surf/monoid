@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
 | [c371c806c](https://github.com/AFK-surf/monoid/commit/c371c806c093de0d7c041ad06e9e02f71d8b6244) feat(app): align sub-chat counts and bar pill mark | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 123.98 | 129.53 |
 | [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 124.04 | 122.4 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 120.85 | 120.29 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
-| [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [68840ad55](https://github.com/AFK-surf/monoid/commit/68840ad558702d287fa5f6d733de4d1b4439a883) refactor(pion-core): extract stateless packages/pr | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
 | [c371c806c](https://github.com/AFK-surf/monoid/commit/c371c806c093de0d7c041ad06e9e02f71d8b6244) feat(app): align sub-chat counts and bar pill mark | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.89 |
 | [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.25 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.51 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [0b8825814](https://github.com/AFK-surf/monoid/commit/0b8825814f2b0817bb0eb467622d716dd38d8bb2) feat(pion/client-core): port adb grants, the refre | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
 | [afd99cc9d](https://github.com/AFK-surf/monoid/commit/afd99cc9dedc693e8917c1d979d20610d57f882b) fix(station): list Copilot models via Copilot SDK  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.28 |
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.03 |
-| [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.18 |
