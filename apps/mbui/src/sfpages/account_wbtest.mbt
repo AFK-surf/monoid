@@ -254,6 +254,9 @@ test "账号's 退出登录 in its first row's end keeps the corner rule at each
 test "the account page shows workspaces and can hide or restore another one" {
   for (width, platform) in [(390.0, 2), (1200.0, 0)] {
     let t = setting_tester(Me, width, platform~, h=1500.0)
+    assert_true(t.find("此设备显示的 Workspace") is Some(_))
+    assert_true(t.find("关闭后仅从此设备侧栏和切换列表隐藏") is Some(_))
+    assert_true(t.find("当前使用") is Some(_))
     assert_true(t.get(Switch, label="星火工作室").disabled)
     assert_eq(t.get(Switch, label="星火工作室").check, Some(On))
     assert_eq(t.get(Switch, label="个人").check, Some(On))
@@ -263,6 +266,50 @@ test "the account page shows workspaces and can hide or restore another one" {
     t.click(Switch, label="个人")
     t.frame()
     assert_eq(t.get(Switch, label="个人").check, Some(On))
-    assert_true(t.find("隐藏的 workspace 仍会发送通知") is Some(_))
+    assert_eq(t.corner_faults(), [])
   }
+}
+
+///|
+test "the account page omits workspace visibility switches when the person has only one workspace" {
+  let t = setting_tester(Me, 1200.0, platform=0, h=1500.0, over=fn(s) {
+    {
+      ..s,
+      topic_read: fn(name, params) {
+        let got = s.topic(name, params).get().snapshot()
+        match got.value {
+          Some(Array(entries)) if name == "workspaces" =>
+            {
+              ..got,
+              value: Some(
+                Json::array(
+                  entries.map(fn(e) {
+                    match e {
+                      Object(m) => {
+                        let o = m.copy()
+                        if m.get("workspaces") is Some(Array(list)) && list.length() > 1 {
+                          o["workspaces"] = Json::array([list[0]])
+                        }
+                        Json::object(o)
+                      }
+                      _ => e
+                    }
+                  }),
+                ),
+              ),
+            }
+          _ => got
+        }
+      },
+    }
+  })
+  assert_true(t.find("此设备显示的 Workspace") is None)
+}
+
+///|
+test "the account page shows workspace owner emails when multiple accounts are signed in" {
+  let calls : Array[(String, Json)] = []
+  let t = own_picture_tester(1200.0, 0, false, calls, others=[{ "sub": "u2", "email": "lin@work.example", "name": "" }])
+  assert_true(t.find("当前使用") is Some(_))
+  assert_eq(t.words().filter(fn(w) { w.0 == "lin@example.com" }).length(), 2)
 }

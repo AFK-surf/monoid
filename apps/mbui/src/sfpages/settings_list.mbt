@@ -533,6 +533,7 @@ fn settings_children_of(
   match row.key {
     "me" =>
       [
+        ("workspaces", @sf.t("android-misc.workspace.show"), Me, "隐藏 显示 侧栏 工作区 workspace hide show sidebar switcher"),
         ("devices", @sf.t("web-pages.settings.account.sessions"), Me, "登录设备 会话 session device"),
         ("sign-out", @sf.t("android-settings.me.signOutOnly"), Me, "登出 切换账号 logout sign out"),
         ("delete-account", @sf.t("android-settings.me.delete"), Me, "删除账号 销户 delete account"),

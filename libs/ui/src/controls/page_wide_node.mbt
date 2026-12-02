@@ -981,6 +981,7 @@ fn wide_control_row_node(
   note : () -> String,
   lead : ((@view.View) -> Unit)?,
   control : (@view.View) -> Unit,
+  title_after? : ((@view.View) -> Unit)? = None,
   looks? : (() -> @ui.TextStyle, () -> @ui.TextStyle),
   first_line? : Bool = false,
   first_line_while? : () -> Bool = fn() { true },
@@ -1004,7 +1005,7 @@ fn wide_control_row_node(
     |> ignore
     r.box(fn(words) {
       words.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))).gap(Is(desk_list_gap)) |> ignore
-      led_title_node(words, title, title_look, lead) |> ignore
+      led_title_node(words, title, title_look, lead, title_after~) |> ignore
       words.show(fn() { note() != "" }, fn(n) {
         styled_words(n, note, fn() { note_look().then(control_row_note_even) }) |> ignore
       })

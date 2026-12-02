@@ -117,10 +117,10 @@ pub fn me_node(
   }
   let memberships = fn() { @sfbase.workspaces_of((core.topic)("workspaces", {}).get().value).0 }
   let blocks = fn() {
-    if memberships().is_empty() {
-      ["accounts", "sessions", "delete"]
-    } else {
+    if memberships().length() > 1 {
       ["accounts", "workspaces", "sessions", "delete"]
+    } else {
+      ["accounts", "sessions", "delete"]
     }
   }
   @sf.page_node(v, fn() { @sf.t("android-settings.me.title") }, on_back~, frame~, said?, width?, blocks, fn(
@@ -183,34 +183,52 @@ pub fn me_node(
             @sf.row_lead_mark_node(l, "plus")
           }))
         })
-      "workspaces" => {
-        @sf.section_heading_node(b, fn() { @sf.t("android-misc.workspace.show") }, note=fn() { @sf.t("android-misc.workspace.visibilityNote") })
-        let switches = fn(g : @view.View) {
-          g.each(memberships, fn(w) { w.id }, fn(row, workspace) {
-            let id = workspace.untracked().id
-            let name = fn() { workspace.get().name }
-            let current = fn() { here().workspace == id }
-            @sf.switch_row_node(row, name,
-              fn() { current() || !flag(field((core.topic)("prefs", {}).get().value, "hiddenWorkspaces"), id) },
-              fn(show) {
-                if !show && @signals.untracked(current) { return }
-                let entries = Map::from_array([(id, if show { Json::null() } else { Json::boolean(true) })])
-                @settings.act(core, @sf.t("android-misc.workspace.show"), "prefs.set", { "hiddenWorkspaces": Json::object(entries) })
-              }, disabled=current,
-            )
-          })
-        }
-        if b.lent(@sf.pane_lent).unwrap_or(false) {
-          @sf.list_card_node(b, fn(card) {
-            // Use the pane card's inset on all four sides.
-            let inset = @sf.corner_inset
-            card.padding(Is((inset, inset, inset, inset))) |> ignore
-            switches(card)
-          })
-        } else {
-          @sf.group_node(b, switches)
-        }
-      }
+      "workspaces" =>
+        @sf.section_node(
+          b,
+          fn() { @sf.t("android-misc.workspace.show") },
+          note=fn() { @sf.t("android-misc.workspace.visibilityNote") },
+          fn(sec) {
+            @sf.page_card_node(sec, fn(k) {
+              k.each(memberships, fn(w) { w.id }, fn(row, workspace) {
+                let id = workspace.untracked().id
+                let name = fn() { workspace.get().name }
+                let emoji = fn() { workspace.get().emoji }
+                let icon = fn() { workspace.get().icon }
+                let current = fn() { here().workspace == id }
+                let email = fn() { if accounts().length() > 1 { workspace.get().email } else { "" } }
+                row.pick(at_once=true, fn() { (@sf.has_station_mark(emoji(), icon()), current()) }, fn(r, kind) {
+                  let (marked, is_cur) = kind
+                  @sf.switch_row_node(
+                    r,
+                    name,
+                    fn() { current() || !flag(field((core.topic)("prefs", {}).get().value, "hiddenWorkspaces"), id) },
+                    fn(show) {
+                      if !show && @signals.untracked(current) {
+                        return
+                      }
+                      let entries = Map::from_array([(id, if show { Json::null() } else { Json::boolean(true) })])
+                      @settings.act(core, @signals.untracked(name), "prefs.set", { "hiddenWorkspaces": Json::object(entries) })
+                    },
+                    note=email,
+                    disabled=current,
+                    in_words=true,
+                    lead?=if marked {
+                      Some(fn(l) { @sf.station_mark_node(l, emoji, icon, profile_ws_mark, fn() { @sf.theme().p.text }, stint) })
+                    } else {
+                      None
+                    },
+                    title_after?=if is_cur {
+                      Some(fn(a) { ws_you_node(a, fn() { @sf.t("android-misc.workspace.current") }) })
+                    } else {
+                      None
+                    },
+                  )
+                })
+              })
+            })
+          },
+        )
       "sessions" =>
         @sf.section_node(
           b,

@@ -181,19 +181,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   // iOS 27.0 .soft scroll-edge backdrop (tint 0.96, +24/28pt feather) on narrow page_node and shell bars.
   // The settings' list has one more row, 插件.
+  // The account page uses section_node + page_card_node for workspace visibility with an inline current badge.
   inspect(out.to_string(), content=(
     #|settings narrow 134505:1ba4883f
     #|station narrow 97535:3e5f85b2
-    #|me-reading narrow 40802:85b5a596
-    #|settings wide 237730:deb8bb24
+    #|me-reading narrow 41631:4a38d18
+    #|settings wide 238419:20874615
     #|station wide 303173:a1a417b
-    #|me-reading wide 232449:86906715
+    #|me-reading wide 233138:5f4d5e45
     #|settings-dark narrow 134736:c8aefe28
     #|station-dark narrow 97346:3d9a8e07
-    #|me-reading-dark narrow 40963:3cb178e2
-    #|settings-dark wide 237662:6f47c9c0
+    #|me-reading-dark narrow 41774:9b680784
+    #|settings-dark wide 238333:98578027
     #|station-dark wide 302819:6fb7f069
-    #|me-reading-dark wide 232447:9f21dbee
+    #|me-reading-dark wide 233118:903b7d52
     #|
 
 

@@ -132,8 +132,8 @@ let wide_cold_open_budgets : Map[String, (Int, Int, Int, Int, Int)] = {
   "large/usage": (606, 69, 783, 221, 924),
   "large/vault": (378, 69, 783, 57, 508),
   "large/settings(home/Me)": (476, 0, 408, 82, 563),
-  // Budget-raise: Leaving Account releases its visible workspace switches, their heading and notification note.
-  "large/settings/appearance": (323, 203, 262, 78, 504),
+  // Budget-raise: Leaving Account releases the workspace visibility section_node, page_card_node, inline current badge, and optional mark wrappers.
+  "large/settings/appearance": (323, 211, 262, 78, 504),
   "large/settings/workspace": (430, 323, 305, 66, 350),
   "large/settings/security": (285, 430, 231, 38, 287),
   "large/settings/memories": (244, 285, 188, 75, 238),

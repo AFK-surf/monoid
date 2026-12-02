@@ -375,9 +375,9 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-home": (984, 635, 78),
   "phone settings-appearance": (579, 395, 51),
   "phone settings-experimental": (444, 314, 41),
-  // Budget-raise: Account now displays a workspace visibility switch for each membership and explains which notifications still arrive.
+  // Budget-raise: Account uses section_node + page_card_node with an inline current-workspace badge and clearer copy.
   "phone settings-me": (572, 388, 55),
-  "phone settings-me-reading": (554, 385, 53),
+  "phone settings-me-reading": (592, 401, 59),
   "phone settings-workspace": (673, 445, 68),
   "phone settings-security": (504, 343, 40),
   "phone settings-vault": (645, 432, 62),

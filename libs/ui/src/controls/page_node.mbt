@@ -2136,6 +2136,7 @@ pub fn control_row_node(
   control : (@view.View) -> Unit,
   note? : () -> String = fn() { "" },
   lead? : (@view.View) -> Unit,
+  title_after? : (@view.View) -> Unit,
   in_words? : Bool = false,
   loc~ : SourceLoc,
 ) -> Unit {
@@ -2152,12 +2153,13 @@ pub fn control_row_node(
         note,
         lead,
         control,
+        title_after~,
         looks=(fn() { setting_title() }, fn() { if in_overlay { field_hint_overlay } else { theme().rows.note } }),
         first_line=true,
         first_line_while=noted,
       )
     } else {
-      wide_control_row_node(parent, title, note, lead, control, first_line=true, first_line_while=noted)
+      wide_control_row_node(parent, title, note, lead, control, title_after~, first_line=true, first_line_while=noted)
     }
     return
   }
@@ -2170,6 +2172,7 @@ pub fn control_row_node(
       note,
       lead,
       control,
+      title_after~,
       looks=(fn() { pg_switch_title }, fn() { (if in_overlay { field_hint_overlay } else { meta }).then(full_words) }),
       first_line=true,
       first_line_while=noted,
@@ -2193,7 +2196,10 @@ pub fn control_row_node(
       .lies_along(Is(End))
       .lines_up(Is(Some(Middle)))
       |> ignore
-      led_title_node(head, title, fn() { pg_switch_title }, lead).grow(Is(1.0)) |> ignore
+      let t = led_title_node(head, title, fn() { pg_switch_title }, lead, title_after~).grow(Is(1.0))
+      if title_after is Some(_) {
+        t.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      }
       head.box(fn(end) {
         end
         .row(Is(true))
@@ -2236,6 +2242,7 @@ pub fn switch_row_node(
   note? : () -> String = fn() { "" },
   disabled? : () -> Bool = fn() { false },
   lead? : (@view.View) -> Unit,
+  title_after? : (@view.View) -> Unit,
   in_words? : Bool = false,
   busy? : () -> Bool = fn() { false },
   loc~ : SourceLoc,
@@ -2244,27 +2251,50 @@ pub fn switch_row_node(
     r.show(busy, fn(s) { spinner_node(s, size=spinner_size) |> ignore })
     switch_node(r, on, turn, title, disabled=fn() { disabled() || busy() })
   }
-  control_row_node(parent, title, control, note~, lead?, in_words~, loc~)
+  control_row_node(parent, title, control, note~, lead?, title_after?, in_words~, loc~)
 }
 
 ///|
-/// A row's title (led_title's), `lead` before it on its line where given (a workspace's mark), 6 apart.
+/// A row's title (led_title's), `lead` before it on its line where given (a workspace's mark) and `title_after` after
+/// it on its line where given (a tag, e.g. 当前使用), 6 apart.
 #callsite(autofill(loc))
 fn led_title_node(
   parent : @view.View,
   title : () -> String,
   look : () -> @ui.TextStyle,
   lead : ((@view.View) -> Unit)?,
+  title_after? : ((@view.View) -> Unit)? = None,
   loc~ : SourceLoc,
 ) -> @view.View {
-  match lead {
-    Some(make) =>
+  match (lead, title_after) {
+    (None, None) => words_node(parent, title, look)
+    _ =>
       parent.box(made_for=loc, fn(l) {
         l.row(Is(true)).gap(Is(led_title_gap)).lines_up(Is(Some(Middle))) |> ignore
-        make(l)
-        words_node(l, title, look) |> ignore
+        match lead {
+          Some(make) => make(l)
+          None => ()
+        }
+        let w = words_node(l, title, fn() {
+          if title_after is Some(_) {
+            look().then(cut_words)
+          } else {
+            look()
+          }
+        })
+        if title_after is Some(_) {
+          w.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+        }
+        match title_after {
+          Some(after) =>
+            l.box(fn(a) {
+              a.shrink(Is(0.0)) |> ignore
+              after(a)
+            })
+            |> ignore
+          None => ()
+        }
       })
-    None => words_node(parent, title, look)
   }
 }
 
