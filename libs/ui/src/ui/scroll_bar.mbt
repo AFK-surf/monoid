@@ -396,7 +396,13 @@ fn Ctx::side_bar(
 ) -> BarAt? {
   // (where the hand has its bar: read so)
   self.bar_hand(id) |> ignore
-  let ((cx0, cy0, cx1, cy1), (_, r_tr, r_br, _), _) = clip_at(clip_top())
+  let ck = clip_top()
+  let cx0 = clip_stack[ck]
+  let cy0 = clip_stack[ck + 1]
+  let cx1 = clip_stack[ck + 2]
+  let cy1 = clip_stack[ck + 3]
+  let r_tr = clip_stack[ck + 5]
+  let r_br = clip_stack[ck + 6]
   let x0 = dmax(x, cx0)
   let y0 = dmax(y, cy0)
   let x1 = dmin(x + w, cx1)
@@ -441,7 +447,13 @@ fn Ctx::bar_where(self : Ctx, n : Node) -> BarAt? {
   let side = fn(content : Double, off : Double) -> BarAt? {
     self.side_bar(n.id, n.x, n.y, n.fw, n.fh, content, off, fn() { self.floated(Some(n), n.x, n.y, n.x + n.fw, n.y + n.fh) })
   }
-  let ((cx0, cy0, cx1, cy1), (_, _, r_br, r_bl), _) = clip_at(clip_top())
+  let ck = clip_top()
+  let cx0 = clip_stack[ck]
+  let cy0 = clip_stack[ck + 1]
+  let cx1 = clip_stack[ck + 2]
+  let cy1 = clip_stack[ck + 3]
+  let r_br = clip_stack[ck + 6]
+  let r_bl = clip_stack[ck + 7]
   let x0 = dmax(n.x, cx0)
   let y0 = dmax(n.y, cy0)
   let x1 = dmin(n.x + n.fw, cx1)
@@ -532,7 +544,13 @@ fn Ctx::across_found(self : Ctx, n : Node, from : Int) -> Array[BarAt] {
   if self.across_seen.length() <= from {
     return found
   }
-  let ((cx0, cy0, cx1, cy1), (_, _, r_br, r_bl), _) = clip_at(clip_top())
+  let ck = clip_top()
+  let cx0 = clip_stack[ck]
+  let cy0 = clip_stack[ck + 1]
+  let cx1 = clip_stack[ck + 2]
+  let cy1 = clip_stack[ck + 3]
+  let r_br = clip_stack[ck + 6]
+  let r_bl = clip_stack[ck + 7]
   let done : Array[Int] = []
   for k in from..<self.across_seen.length() {
     let (id, x, w) = self.across_seen[k]
@@ -608,7 +626,11 @@ fn Ctx::paint_bar(self : Ctx, b : BarAt, alpha : Double, target? : Bool = true, 
 /// Bar `b`'s thumb a target for a mouse where it shows (Ctx::paint_bar draws it so): as the frame's targets are found.
 fn Ctx::bar_target(self : Ctx, b : BarAt) -> Unit {
   if pointing() is Mouse {
-    let ((cx0, cy0, cx1, cy1), _, _) = clip_at(clip_top())
+    let ck = clip_top()
+    let cx0 = clip_stack[ck]
+    let cy0 = clip_stack[ck + 1]
+    let cx1 = clip_stack[ck + 2]
+    let cy1 = clip_stack[ck + 3]
     let g = scroll_bar_grab
     self.push_hit(
       b.thumb,

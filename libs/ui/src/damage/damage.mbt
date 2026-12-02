@@ -462,15 +462,17 @@ fn Damage::units_of(self : Damage, inst : FixedArray[Double], count : Int) -> (F
   // (each run up to a header and the header copied as one: the frame's instances moved a run at a time, not one by one)
   while k < count {
     let mut e = k
-    while e < count && inst.unsafe_get(e * inst_size + 5).to_int() != 13 {
+    let mut off = k * inst_size + 5
+    while e < count && inst.unsafe_get(off) != 13.0 {
       e = e + 1
+      off = off + inst_size
     }
     let run = if e < count { e - k + 1 } else { e - k }
     inst.blit_to(u, len=run * inst_size, src_offset=k * inst_size, dst_offset=n * inst_size)
     n = n + run
     if e < count {
       self.heads_at.push((e, n - 1))
-      k = e + inst.unsafe_get(e * inst_size + 14).to_int()
+      k = e + inst.unsafe_get(off + 9).to_int()
     } else {
       k = e
     }
@@ -1237,8 +1239,8 @@ fn same_pieces(
 }
 
 ///|
-/// An instance's numbers as one (4-way unrolled FNV-1a over their bits): equal where they are, nearly never where not
-/// (a match is checked whole: same_pair).
+/// An instance's numbers as one (8-way unrolled 4-lane FNV-1a over their bits, identical hash to the 4-way loop):
+/// equal where they are, nearly never where not (a match is checked whole: same_pair).
 fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let o = k * inst_size
   guard k >= 0 && o + inst_size <= a.length() else { @halt.saying("damage: an instance past its frame") }
@@ -1248,9 +1250,20 @@ fn inst_hash(a : FixedArray[Double], k : Int) -> Int64 {
   let mut h2 = -3750763034362895579L ^ 0x517cc1b727220a95L
   let mut h3 = -3750763034362895579L ^ 0x2545f4914f6cdd1dL
   let end = o + inst_size
-  let end4 = end - 3
+  let end8 = end - 7
   let mut p = o
-  while p < end4 {
+  while p < end8 {
+    h0 = (h0 ^ a.unsafe_get(p).reinterpret_as_int64()) * prime
+    h1 = (h1 ^ a.unsafe_get(p + 1).reinterpret_as_int64()) * prime
+    h2 = (h2 ^ a.unsafe_get(p + 2).reinterpret_as_int64()) * prime
+    h3 = (h3 ^ a.unsafe_get(p + 3).reinterpret_as_int64()) * prime
+    h0 = (h0 ^ a.unsafe_get(p + 4).reinterpret_as_int64()) * prime
+    h1 = (h1 ^ a.unsafe_get(p + 5).reinterpret_as_int64()) * prime
+    h2 = (h2 ^ a.unsafe_get(p + 6).reinterpret_as_int64()) * prime
+    h3 = (h3 ^ a.unsafe_get(p + 7).reinterpret_as_int64()) * prime
+    p = p + 8
+  }
+  if p + 3 < end {
     h0 = (h0 ^ a.unsafe_get(p).reinterpret_as_int64()) * prime
     h1 = (h1 ^ a.unsafe_get(p + 1).reinterpret_as_int64()) * prime
     h2 = (h2 ^ a.unsafe_get(p + 2).reinterpret_as_int64()) * prime
@@ -1616,8 +1629,10 @@ fn pieces_from(a : FixedArray[Double], count : Int) -> Int {
     @halt.saying("damage: pieces_from out of bounds")
   }
   let mut d = count
-  while d > 0 && a.unsafe_get((d - 1) * inst_size + 5).to_int() == 12 {
+  let mut off = (count - 1) * inst_size + 5
+  while d > 0 && a.unsafe_get(off) == 12.0 {
     d = d - 1
+    off = off - inst_size
   }
   d
 }
@@ -1660,16 +1675,17 @@ fn Damage::changed(
   // differing chunk (streams return `0` so `pair_step_from` inspects them from slot 0).
   let same_diff = fn(k_old : Int, k : Int) -> Int {
     let o = k * inst_size
-    if inst[o + 20] >= stream_tex_base && inst[o + 20] < view_tex_base {
+    let t = inst.unsafe_get(o + 20)
+    if t >= stream_tex_base && t < view_tex_base {
       return 0
     }
     let diff = same_pair_diff(prev, k_old, inst, k)
     if diff >= 0 {
       return diff
     }
-    if kind_at(inst, k) != 11 ||
-      inst[o + 13] <= 0.0 ||
-      same_pieces(prev, seg_old, n_old, inst, seg, count, inst[o + 12].to_int(), inst[o + 13].to_int()) {
+    if inst.unsafe_get(o + 5) != 11.0 ||
+      inst.unsafe_get(o + 13) <= 0.0 ||
+      same_pieces(prev, seg_old, n_old, inst, seg, count, inst.unsafe_get(o + 12).to_int(), inst.unsafe_get(o + 13).to_int()) {
       -2
     } else {
       -1

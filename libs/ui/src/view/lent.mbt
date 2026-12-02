@@ -125,6 +125,76 @@ fn lent_push_view(idx : LentIndex, v : View) -> Unit {
 }
 
 ///|
+/// Removes unique key `at` from `(keys, vals)` using linear-probing backward-shift deletion. Returns `false` if `at`
+/// is negative, missing, or marked `-2` (multi-tree duplicate `at`), in which case the caller falls back to
+/// `idx.idx_dirty = true`.
+fn lent_delete_slot(keys : FixedArray[Int], vals : FixedArray[Int], at : Int) -> Bool {
+  if at < 0 {
+    return false
+  }
+  let mask = keys.length() - 1
+  let mut slot = (at * 0x9e3779b1) & mask
+  while true {
+    let k = keys.unsafe_get(slot)
+    if k < 0 {
+      return false
+    }
+    if k == at {
+      if vals.unsafe_get(slot) == -2 {
+        return false
+      }
+      break
+    }
+    slot = (slot + 1) & mask
+  }
+  let mut hole = slot
+  let mut next = (hole + 1) & mask
+  while true {
+    let nk = keys.unsafe_get(next)
+    if nk < 0 {
+      keys.unsafe_set(hole, -1)
+      vals.unsafe_set(hole, -1)
+      return true
+    }
+    let home = (nk * 0x9e3779b1) & mask
+    if ((hole - home) & mask) < ((next - home) & mask) {
+      keys.unsafe_set(hole, nk)
+      vals.unsafe_set(hole, vals.unsafe_get(next))
+      hole = next
+    }
+    next = (next + 1) & mask
+  }
+  true
+}
+
+///|
+/// Updates `at`'s slot value from `old_idx` to `new_idx` after a swap-remove. Multi-tree duplicate slots (`-2`) remain
+/// valid without modification because the set of views sharing `at` still has at least two entries.
+fn lent_update_slot(keys : FixedArray[Int], vals : FixedArray[Int], at : Int, old_idx : Int, new_idx : Int) -> Bool {
+  if at < 0 {
+    return false
+  }
+  let mask = keys.length() - 1
+  let mut slot = (at * 0x9e3779b1) & mask
+  while true {
+    let k = keys.unsafe_get(slot)
+    if k < 0 {
+      return false
+    }
+    if k == at {
+      let cur = vals.unsafe_get(slot)
+      if cur == old_idx {
+        vals.unsafe_set(slot, new_idx)
+        return true
+      }
+      return cur == -2
+    }
+    slot = (slot + 1) & mask
+  }
+  false
+}
+
+///|
 /// Swap-removes `target` from `idx.views`, returning `(removed_index, last_index)` so the caller can mirror the swap
 /// on `values`, or `(-1, -1)` if `target` was already absent.
 fn lent_remove_view(idx : LentIndex, target : View) -> (Int, Int) {
@@ -133,8 +203,12 @@ fn lent_remove_view(idx : LentIndex, target : View) -> (Int, Int) {
     return (-1, -1)
   }
   let last = idx.views.length() - 1
-  if i != last {
-    idx.views[i] = idx.views.unsafe_get(last)
+  let moved_at = if i != last {
+    let moved = idx.views.unsafe_get(last)
+    idx.views[i] = moved
+    moved.at
+  } else {
+    -1
   }
   if last == 0 {
     idx.views.unsafe_pop() |> ignore
@@ -151,7 +225,13 @@ fn lent_remove_view(idx : LentIndex, target : View) -> (Int, Int) {
     if i == 0 {
       idx.views.release_unused(placeholder=live0)
     }
-    idx.idx_dirty = true
+    if !idx.idx_dirty && idx.idx_keys.length() > 0 {
+      let ok = lent_delete_slot(idx.idx_keys, idx.idx_vals, target.at) &&
+        (i == last || lent_update_slot(idx.idx_keys, idx.idx_vals, moved_at, last, i))
+      if !ok {
+        idx.idx_dirty = true
+      }
+    }
   }
   (i, last)
 }

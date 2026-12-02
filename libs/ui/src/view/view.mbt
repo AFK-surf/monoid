@@ -1143,7 +1143,10 @@ pub struct Tree {
   /// was, a run of it moved whole, is that node's, not one made at its index since (Tree::order_from)
   order_gen : Array[Int]
   /// by each node's index, where it was in the run of the order being made again (Tree::order_from), and whether
-  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again)
+  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again).
+  /// Note: `Tree::order_holders` also borrows `order_changed` with a temporary `order_stamp` increment to memoize
+  /// ancestor walks; `Tree::order_again` always increments `order_stamp` again before populating `order_changed` for
+  /// `ordered_keeping`, so do not read `order_changed` between `order_holders` and `order_again`'s next stamp bump.
   priv order_was : Array[Int]
   priv order_changed : Array[Int]
   priv mut order_stamp : Int
@@ -4172,6 +4175,8 @@ fn Tree::order_again(self : Tree) -> Unit {
     self.tops.push(-2)
     self.order_gen.push(-1)
     self.order_was.push(-1)
+  }
+  while self.order_changed.length() < n {
     self.order_changed.push(-1)
   }
   // (nodes made and let go by themselves, nothing else changed in it: their own runs put in and taken out, the rest as
@@ -4239,7 +4244,14 @@ fn Tree::order_holders(self : Tree) -> Array[Int]? {
   let hs : Array[Int] = []
   let nodes = self.nodes
   let nlen = nodes.length()
+  while self.order_changed.length() < nlen {
+    self.order_changed.push(-1)
+  }
+  self.order_stamp = self.order_stamp + 1
+  let stamp = self.order_stamp
+  let order_changed = self.order_changed
   let order_of = self.order_of
+  let of_len = order_of.length()
   let olen = self.order.length()
   let mut prev_r = -1
   for r in self.order_in {
@@ -4248,20 +4260,36 @@ fn Tree::order_holders(self : Tree) -> Array[Int]? {
     }
     prev_r = r
     // (let go of since: its going said by what held it as it went)
-    guard r >= 0 && r < nlen && nodes.unsafe_get(r).live else { continue }
+    guard r >= 0 && r < nlen else { continue }
+    if order_changed.unsafe_get(r) == stamp || !nodes.unsafe_get(r).live {
+      continue
+    }
     let mut h = r
-    while h > 0 && (nodes.unsafe_get(h).slot || order_of[h] < 0) {
+    let mut already = false
+    while h > 0 && (nodes.unsafe_get(h).slot || h >= of_len || order_of.unsafe_get(h) < 0) {
+      if order_changed.unsafe_get(h) == stamp {
+        already = true
+        break
+      }
+      order_changed.unsafe_set(h, stamp)
       h = nodes.unsafe_get(h).parent
+    }
+    if already {
+      continue
     }
     // (held by nothing: in no order)
     guard h >= 0 else { continue }
-    guard h > 0 && order_of[h] < olen && self.order.unsafe_get(order_of[h]) == h else { return None }
-    if !hs.contains(h) {
-      if hs.length() >= 4 {
-        return None
-      }
-      hs.push(h)
+    if order_changed.unsafe_get(h) == stamp {
+      continue
     }
+    guard h > 0 && h < of_len else { return None }
+    let oh = order_of.unsafe_get(h)
+    guard oh >= 0 && oh < olen && self.order.unsafe_get(oh) == h else { return None }
+    order_changed.unsafe_set(h, stamp)
+    if hs.length() >= 4 {
+      return None
+    }
+    hs.push(h)
   }
   let firsts = hs.filter(fn(h) {
     let i = self.order_of[h]
@@ -12281,21 +12309,24 @@ fn Tree::rest_subtree_dfs(
     }
   }
   let has_hook = rest_bit_has(book.hook_bits, at)
-  let mut node_touched = has_hook
+  let mut node_touched = has_hook || rest_bit_has(book.sig_bits, at)
   // 1. Pre-order freeze of reactive bindings on `at` (skipped for visible `covered` panes with `freeze_bindings=false`).
   if freeze_bindings {
     match n.owner {
-      Some(o) => {
-        node_touched = true
-        let w = @signals.rest(o, drop_holds~)
-        match book.signal_wakes.get(at) {
-          Some((g, ws)) if g == node_gen => ws.push(w)
-          _ => {
-            book.signal_wakes[at] = (node_gen, [w])
-            rest_bit_set(book.sig_bits, at)
+      Some(o) =>
+        match @signals.rest_opt(o, drop_holds~) {
+          Some(w) => {
+            node_touched = true
+            match book.signal_wakes.get(at) {
+              Some((g, ws)) if g == node_gen => ws.push(w)
+              _ => {
+                book.signal_wakes[at] = (node_gen, [w])
+                rest_bit_set(book.sig_bits, at)
+              }
+            }
           }
+          None => ()
         }
-      }
       None => ()
     }
   }
