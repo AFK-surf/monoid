@@ -362,8 +362,9 @@ fn run_term_runner_io(
   let mut eof = false
 
   while !host_runtime::cancelled(stop) && !saw_exit && !eof && !write_err && !detached {
-    // Release next 512 B paced chunk when its 3 ms interval elapses (macOS XNU TTYHOG protection).
-    while paced_head < paced.length() && clock_monotonic_us() >= next_pace_us {
+    // Release at most one 256 B paced chunk per 3 ms interval (1/4 of macOS XNU's 1024 B TTYHOG)
+    // once the prior outbound buffer has drained, preventing BSD PENDIN re-echo amplification.
+    if paced_head < paced.length() && out_off >= out_q.length() && clock_monotonic_us() >= next_pace_us {
       out_q = out_q + paced[paced_head]
       paced_head += 1
       if paced_head >= paced.length() {
@@ -432,13 +433,13 @@ fn run_term_runner_io(
             drained += 1
             match tx_box.try_recv() {
               Ok(Some(RunnerTx::Write(data))) => {
-                if data.length() <= 512 && paced_head >= paced.length() {
+                if data.length() <= 256 && paced_head >= paced.length() {
                   out_q = out_q + runner_write_chunk_line(data)
                 } else {
                   let mut off = 0
                   let total = data.length()
                   while off < total {
-                    let end = if off + 512 < total { off + 512 } else { total }
+                    let end = if off + 256 < total { off + 256 } else { total }
                     let line = runner_write_chunk_line(data.slice(off, end))
                     if off == 0 && paced_head >= paced.length() {
                       out_q = out_q + line
