@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [5d1cc38e6](https://github.com/AFK-surf/monoid/commit/5d1cc38e631ef3ded91dcad070c926d77ebde6cb) feat(pion/client-core): read this device's keys th | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.49 | 127.82 |
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.7 | 128.92 |
 | [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 3.06 | 4.19 | 17.82 | 40.47 | 63.13 | 35.57 | 72.37 | 123.72 | 132.18 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b09cee4f8](https://github.com/AFK-surf/monoid/commit/b09cee4f805a16488f14c1ead7270aa30e6f0c2f) feat(station): carry tasks, files and forwarded po | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.24 | 136.36 |
 | [800ffa50a](https://github.com/AFK-surf/monoid/commit/800ffa50a8fc51c91b3736decc5a99aea79ab908) fix(ci): reset pion/station-main/size-ratchet.json | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.24 | 136.36 |
-| [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.49 | 136.76 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4d9743bc7](https://github.com/AFK-surf/monoid/commit/4d9743bc759f66265de002f4debb21a1a6bd1ede) chore(station): delete the MoonBit reader and stat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.95 |
 | [5d1cc38e6](https://github.com/AFK-surf/monoid/commit/5d1cc38e631ef3ded91dcad070c926d77ebde6cb) feat(pion/client-core): read this device's keys th | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
 | [e4b840a73](https://github.com/AFK-surf/monoid/commit/e4b840a738f8a8caae6b255dbb650e1ffa5f4983) feat(pion): pin pion@c7e6f256f9 + invar@284a4f372b | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.13 |
 | [db14f31b9](https://github.com/AFK-surf/monoid/commit/db14f31b9b9e3cbfd684ceb5ea39bce339369500) fix(pion,i18n): match TS for pending role text, ca | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.64 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b09cee4f8](https://github.com/AFK-surf/monoid/commit/b09cee4f805a16488f14c1ead7270aa30e6f0c2f) feat(station): carry tasks, files and forwarded po | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59 |
 | [53e54186e](https://github.com/AFK-surf/monoid/commit/53e54186ed2c7fd62b406da0b79c8a66747928ae) chore(ci): remove Pion station line limits (#9752) | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.23 |
 | [800ffa50a](https://github.com/AFK-surf/monoid/commit/800ffa50a8fc51c91b3736decc5a99aea79ab908) fix(ci): reset pion/station-main/size-ratchet.json | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.15 |
-| [4a529af85](https://github.com/AFK-surf/monoid/commit/4a529af8580d3cde0395c11ee16b5310e938be9f) fix(core): throttle last-seen writes, isolate clos | 0.61 | 0.8 | 3.12 | 4.14 | 7.72 | 2.31 | 6.49 | 59.03 |
