@@ -73,7 +73,6 @@ fn files_side_node(s : @view.View, src : Source, tips : @sf.TipLayer, at : () ->
             }
           },
           fn() { update_pressed(src) },
-          offered=fn() { update_now() is Offered(_, waiting=_) },
         )
       })
       // (no update in the band: its room kept, as 新建对话's band keeps its filter's, so its row ends where it does,
