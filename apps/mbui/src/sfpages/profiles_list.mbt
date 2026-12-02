@@ -733,6 +733,7 @@ fn pl_station_slot_node(parent : @view.View, st_info : () -> PlStationInfo?) -> 
   let name = fn() { st_info().map(fn(s) { s.name }).unwrap_or("") }
   parent.show(at_once=true, fn() { name() != "" }, fn(st) {
     @sf.style_node(st, fn() { pl_station_slot })
+    // No fixed width cap: share remaining row space proportionally with inline siblings.
     st.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
     @sfbase.station_mark_at_node(
       st,
@@ -989,7 +990,7 @@ fn pl_account_row_node(
             .row(Is(true))
             .gap(Is(@ui.Space::S2.px()))
             .lines_up(Is(Some(Middle)))
-            .basis(By(fn() { if text(quota(), "detail") != "" { Some(88.0) } else { None } }))
+            .basis(By(fn() { if text(quota(), "detail") != "" { Some(@sf.node_sp(rest, 88.0)) } else { None } }))
             .grow(Is(1.0))
             .shrink(Is(1.0))
             .min_width(Is(Some(0.0)))

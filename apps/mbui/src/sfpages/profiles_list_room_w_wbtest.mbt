@@ -745,7 +745,8 @@ test "workspace profiles list: station name uses available row width and keeps c
       },
     },
   ]
-  for w in [390.0, 320.0] {
+  for cfg in [(390.0, 1.0), (320.0, 1.0), (390.0, 1.3)] {
+    let (w, scale) = cfg
     @sfbase.reset()
     reset()
     @settings.reset()
@@ -765,6 +766,7 @@ test "workspace profiles list: station name uses available row width and keeps c
     let here = fn() { @settings.here_of(core, ws.id, ws.name) }
     let frame = fn() -> PageFrame { { back: None, top: 0.0, foot: 0.0, named: false } }
     let t = @ui.Tester::new(fn(ctx) { @sf.begin(ctx) |> ignore }, w~, h=844.0, platform=2)
+    t.set_font_scale(scale)
     @ui.set_view_app(fn(root) {
       @ui.set_tree_theme(@sf.ui_theme_now)
       root.box(fn(p) {
@@ -774,12 +776,12 @@ test "workspace profiles list: station name uses available row width and keeps c
       |> ignore
     })
     t.draw()
-    assert_eq(t.audit(), [], msg="audit failed at w=\{w}: " + t.audit().join("; "))
+    assert_eq(t.audit(), [], msg="audit failed at w=\{w} scale=\{scale}: " + t.audit().join("; "))
     let studio_full = t.words().filter(fn(x) { x.0 == "mac-studio-east-01" })
-    assert_eq(studio_full.length(), 2, msg="mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{w}: \{Repr(t.words())}")
-    assert_true(t.words().iter().any(fn(x) { x.0 == "2,500 CU" }), msg="2,500 CU shown in full at w=\{w}")
-    assert_true(t.words().iter().any(fn(x) { x.0 == "Office-Host-2" }), msg="Office-Host-2 shown in full beside credits + detail at w=\{w}")
-    assert_true(t.words().iter().any(fn(x) { x.0 == "2,438.85 CU" }), msg="2,438.85 CU kept intact beside detail at w=\{w}: \{Repr(t.words())}")
+    assert_eq(studio_full.length(), 2, msg="mac-studio-east-01 must not truncate on Gemini or Colab rows at w=\{w} scale=\{scale}: \{Repr(t.words())}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "2,500 CU" }), msg="2,500 CU shown in full at w=\{w} scale=\{scale}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "Office-Host-2" }), msg="Office-Host-2 shown in full beside credits + detail at w=\{w} scale=\{scale}")
+    assert_true(t.words().iter().any(fn(x) { x.0 == "2,438.85 CU" }), msg="2,438.85 CU kept intact beside detail at w=\{w} scale=\{scale}: \{Repr(t.words())}")
   }
 }
 
