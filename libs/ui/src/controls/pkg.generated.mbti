@@ -1698,7 +1698,7 @@ pub fn native_over_up(String, alive~ : () -> Bool, owner? : String, over? : Int3
 pub fn native_side() -> Bool
 
 #callsite(autofill(loc))
-pub fn nav_bar_node(@view.View, () -> String, () -> String, () -> Unit, sub? : () -> String, top? : () -> Double, trailing? : (@view.View) -> Unit, trailing_shown? : () -> Bool, trailing_pill? : Bool, trailing_pad? : Double, back_most? : () -> Double, loc~ : SourceLoc) -> Unit
+pub fn nav_bar_node(@view.View, () -> String, () -> String, () -> Unit, sub? : () -> String, top? : () -> Double, trailing? : (@view.View) -> Unit, trailing_shown? : () -> Bool, trailing_pill? : Bool, trailing_pad? : Double, dismiss? : Bool, loc~ : SourceLoc) -> Unit
 
 pub let nav_fade : @motion.Spec
 
