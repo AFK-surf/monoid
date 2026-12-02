@@ -430,7 +430,9 @@ fn station_peek_node(v : @view.View, core : Core, address : String, close : () -
   let screens = (core.topic)("screens", { "station": str(address) })
   let net = (core.topic)("stationNet", { "station": str(address) })
   let s = fn() { peek_station_of(stations.get().value, address) }
-  v.box(fn(b) {
+  // (hold the body until stations has answered and titled the panel, or an offline note sits above its rows: showing
+  // the foot rows alone directly below the 25pt grabber violates dialog_r=38 concentricity and jumps when stations arrives)
+  v.show(fn() { peek_name_of(stations.get().value, address) != "" || offline_note() != "" }, at_once=true, fn(b) {
     @sf.style_node(b, fn() { peek_body })
     b.show(fn() { s() is Some(_) || offline_note() != "" }, fn(w) {
       // (its words as far in as its rows' words: a dialog's, a small panel's)
@@ -468,7 +470,6 @@ fn station_peek_node(v : @view.View, core : Core, address : String, close : () -
       }, end="panel-open", plain=true)
     })
   })
-  |> ignore
 }
 
 ///|

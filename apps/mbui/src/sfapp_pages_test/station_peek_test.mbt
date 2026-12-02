@@ -785,3 +785,54 @@ test "a station's card in a phone's window, the system's words at 1.3: each way'
     assert_true(arrows[1].x >= speeds[0].x + speeds[0].w, msg="\{lang}: ↓ after ↑'s speed (\{arrows[1].x}, \{speeds[0].x + speeds[0].w})")
   }
 }
+
+///|
+test "a station's card on a phone while stations has not answered yet: holds its body until stations answers (no corner fault), then shows its name and rows together; an offline note still shows at once" {
+  let ready = @signals.signal(false, same=fn(a, b) { a == b })
+  let here = @signals.signal(false, same=fn(a, b) { a == b })
+  let (t, src) = peek_core_later_tester(here)
+  let w = workspace_in_view(src).0.unwrap()
+  let base = settings_core(src, w)
+  let delayed : @settings.Core = {
+    ..base,
+    topic: fn(name, params) {
+      if name == "stations" {
+        let underlying = (base.topic)(name, params)
+        @signals.computed(fn(_) {
+          if ready.get() {
+            underlying.get()
+          } else {
+            { value: None, error: None, version: 0 }
+          }
+        })
+      } else {
+        (base.topic)(name, params)
+      }
+    },
+  }
+  @settings.panels_frame(delayed, w.id)
+  t.frame()
+  @settings.open_station_peek("ws1/st1", from=Unanchored)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sf.presenting(), msg="the card is up while stations loads")
+  assert_eq(t.corner_faults(), [], msg="no corner fault while stations loads")
+  assert_true(
+    t.find("st1") is None && t.find("Willow") is None && t.find("屏幕") is None && t.find("机器详情") is None,
+    msg="nothing of the body drawn before stations answers",
+  )
+  ready.set(true)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.corner_faults(), [], msg="no corner fault once stations answers")
+  assert_true(t.find("Willow") is Some(_), msg="name shown once stations answers")
+  assert_true(t.find("屏幕") is Some(_) && t.find("机器详情") is Some(_), msg="rows shown once stations answers")
+  assert_true(t.find("直连") is Some(_), msg="network shown once stations answers")
+  // (with an offline note while stations has not answered yet: note renders above the rows with no corner fault)
+  ready.set(false)
+  @sf.close_presented()
+  t.run_for(@ui.move_most_ms)
+  @settings.open_station_peek("ws1/st1", from=Unanchored, offline_note=fn() { "该 station 已离线" })
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.corner_faults(), [], msg="no corner fault with offline note before stations answers")
+  assert_true(t.find("该 station 已离线") is Some(_), msg="offline note shown immediately")
+  assert_true(t.find("屏幕") is Some(_) && t.find("机器详情") is Some(_), msg="rows shown below offline note")
+}
