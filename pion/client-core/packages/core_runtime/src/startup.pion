@@ -157,6 +157,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   if !secure_open(dir) {
     log_runtime_warn("secure.* unavailable: data directory not named")
   }
+  start_device_identity(sess)
   // Emit authoritative startup handshake `{"id": 0, "auth": {"conn": N, ...}}` via host sink.
   let _ = core.emit_auth_handshake()
   if sess.startup_sync_pending {

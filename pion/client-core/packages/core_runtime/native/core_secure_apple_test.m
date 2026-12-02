@@ -6,7 +6,11 @@
 //   2. MBUI_KEYS_IN_FILES=1: secure.set → get (the same bytes, a 0600 file named by the key's hex) → get as the
 //      person's ({none}) → getMany ({sizes:[n,-1]}) → delete → get ({none}), each answer taken as the core takes it
 //      (pion_core_secure_take, after mb_core_wake);
-//   3. with CORE_SECURE_TEST_KEYCHAIN=1 (a login Keychain unlocked: run by hand, never in CI), the Keychain: a key the
+//   3. a desktop app's sealed file there that does not open (its Safe Storage password locked or asked about, gone, or
+//      another; the file cut short, not read, a directory) is an error, never none: only no file, or one kept with the
+//      other `user` (its password then not asked for), is none; a file of MBUI_KEYS_IN_FILES=1 there but not read is
+//      an error too;
+//   4. with CORE_SECURE_TEST_KEYCHAIN=1 (a login Keychain unlocked: run by hand, never in CI), the Keychain: a key the
 //      Keychain lacks is taken from the desktop app's sealed file beside the data directory (its password in
 //      "<userData> Safe Storage") and kept in the Keychain again, read from there once the sealed file is gone, and
 //      none once deleted.
@@ -21,6 +25,23 @@ static void (*before_write_back)(void);
     before_write_back = NULL;                          \
     if (f) f();                                        \
   } while (0)
+// The desktop app's Safe Storage password as the test says the Keychain gives it (electron_sealed's one Keychain
+// read), and how many times it was asked for.
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+// (only while `safe_storage_stub` is on, in sealed_errors: else the real Keychain, as CORE_SECURE_TEST_KEYCHAIN=1 needs)
+static BOOL safe_storage_stub = NO;
+static OSStatus safe_storage_status = errSecItemNotFound;
+static NSData *safe_storage_password;
+static int safe_storage_asked;
+static OSStatus safe_storage_copy(CFDictionaryRef query, CFTypeRef *out) {
+  if (!safe_storage_stub) return SecItemCopyMatching(query, out);
+  safe_storage_asked++;
+  *out = NULL;
+  if (safe_storage_status == errSecSuccess) *out = CFBridgingRetain(safe_storage_password);
+  return safe_storage_status;
+}
+#define CORE_SECURE_SAFE_STORAGE_COPY(query, out) safe_storage_copy((query), (out))
 #include "core_secure_apple.m"
 
 #include <sys/stat.h>
@@ -263,6 +284,128 @@ static void reopened_meanwhile(NSString *root) {
   printf("reopened meanwhile: %s\n", bad ? "FAILED" : "ok");
 }
 
+// What still.fail's desktop app kept that is there but does not open is the call's failure, never none: taken as none, a
+// caller would make a key anew in place of the person's (the lock's signing key).
+static void sealed_errors(NSString *root) {
+  NSString *user_data = [root stringByAppendingPathComponent:@"sealed-errors"];
+  NSString *sdir = [[user_data stringByAppendingPathComponent:@"core"] stringByAppendingPathComponent:@"secure"];
+  NSString *sealed = [user_data stringByAppendingPathComponent:@"sealed"];
+  [NSFileManager.defaultManager createDirectoryAtPath:sealed withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *key = @"lock-signer";
+  NSString *file = [sealed stringByAppendingPathComponent:electron_sealed_name(key)];
+  NSData *blob = hex("534653310076313095f3ab3ac370a692be22e6b09c1fcd9cb1ace3de2db8781f85792464a7c8a7ed");
+  NSData *value = hex("61206b6579206f662074686520636f7265c3a9");
+  NSData *password = [@"cGFzc3dvcmQtZm9yLXRlc3Q=" dataUsingEncoding:NSUTF8StringEncoding];
+  NSString *error = nil;
+  safe_storage_stub = YES;
+  // no file: none, nothing asked
+  safe_storage_asked = 0;
+  CHECK(electron_sealed(sdir, key, NO, &error) == nil && error == nil && safe_storage_asked == 0, "no file: %s", error.UTF8String);
+  // kept with the other `user`: none only once it opened and its sealed text says so too (asking nobody)
+  [blob writeToFile:file atomically:YES];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error != nil, "the other `user`'s file, its password not had, taken as none");
+  safe_storage_status = errSecSuccess;
+  safe_storage_password = password;
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error == nil, "a `false` file asked as the person's: %s", error.UTF8String);
+  // its outer `user` byte flipped 0 → 1 (not sealed: changed or damaged): the key is there, never none
+  NSMutableData *flipped_user = [blob mutableCopy];
+  ((uint8_t *)flipped_user.mutableBytes)[4] = 1;
+  [flipped_user writeToFile:file atomically:YES];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "outer user byte 0 → 1 taken as none for `false`");
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error != nil, "outer user byte 0 → 1 taken as the person's none");
+  [blob writeToFile:file atomically:YES];
+  // opened with its password
+  error = nil;
+  CHECK([electron_sealed(sdir, key, NO, &error) isEqualToData:value] && error == nil, "not opened: %s", error.UTF8String);
+  // the password not given: locked (or asked about), gone, another Keychain failure
+  OSStatus refusals[] = {errSecInteractionNotAllowed, errSecItemNotFound, errSecAuthFailed};
+  for (size_t i = 0; i < sizeof refusals / sizeof *refusals; i++) {
+    safe_storage_status = refusals[i];
+    error = nil;
+    NSData *got = electron_sealed(sdir, key, NO, &error);
+    CHECK(got == nil && error != nil, "Safe Storage %d taken as none", (int)refusals[i]);
+  }
+  // another password, a file cut short or changed, one that is no sealed file
+  safe_storage_status = errSecSuccess;
+  safe_storage_password = [@"another" dataUsingEncoding:NSUTF8StringEncoding];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "another password taken as none");
+  safe_storage_password = password;
+  NSMutableData *flipped = [blob mutableCopy];
+  ((uint8_t *)flipped.mutableBytes)[flipped.length - 1] ^= 0x5a;
+  NSArray<NSData *> *broken = @[
+    [blob subdataWithRange:NSMakeRange(0, blob.length - 1)], [blob subdataWithRange:NSMakeRange(0, 7)], flipped,
+    [@"SFS1" dataUsingEncoding:NSUTF8StringEncoding], [@"not sealed at all" dataUsingEncoding:NSUTF8StringEncoding], [NSData data],
+  ];
+  for (NSUInteger i = 0; i < broken.count; i++) {
+    [broken[i] writeToFile:file atomically:YES];
+    error = nil;
+    CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "broken sealed file %lu taken as none", (unsigned long)i);
+  }
+  // its outer `user` byte changed to the one asked for: the inner one says otherwise
+  NSMutableData *other = [blob mutableCopy];
+  ((uint8_t *)other.mutableBytes)[4] = 1;
+  [other writeToFile:file atomically:YES];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, YES, &error) == nil && error != nil, "outer user byte changed taken as none");
+  // a file not read: a directory in its place, one not readable
+  [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+  [NSFileManager.defaultManager createDirectoryAtPath:file withIntermediateDirectories:YES attributes:nil error:nil];
+  error = nil;
+  CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "a directory in the sealed file's place taken as none");
+  [NSFileManager.defaultManager removeItemAtPath:file error:nil];
+  if (geteuid() != 0) {
+    [blob writeToFile:file atomically:YES];
+    chmod(file.fileSystemRepresentation, 0000);
+    error = nil;
+    CHECK(electron_sealed(sdir, key, NO, &error) == nil && error != nil, "an unreadable sealed file taken as none");
+    chmod(file.fileSystemRepresentation, 0600);
+  }
+  safe_storage_status = errSecItemNotFound;
+  safe_storage_password = nil;
+  safe_storage_stub = NO;
+  [NSFileManager.defaultManager removeItemAtPath:user_data error:nil];
+  printf("sealed file errors: %s\n", bad ? "FAILED" : "ok");
+}
+
+// MBUI_KEYS_IN_FILES=1: a value's file there but not read is an error, never none.
+static void unreadable_files(NSString *root) {
+  setenv("MBUI_KEYS_IN_FILES", "1", 1);
+  NSString *data = [root stringByAppendingPathComponent:@"unreadable/core"];
+  open_dir(data);
+  NSString *sdir = [data stringByAppendingPathComponent:@"secure"];
+  [NSFileManager.defaultManager createDirectoryAtPath:sdir withIntermediateDirectories:YES attributes:nil error:nil];
+  NSString *path = secure_path(sdir, @"lock-signer", NO, @"");
+  [NSFileManager.defaultManager createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
+  pion_core_secure_get(1, KEY("lock-signer"), 0, KEY(""));
+  taken t = take_one(1);
+  CHECK(t.kind == 2, "a directory in a value's place taken as %s", t.text.UTF8String);
+  [NSFileManager.defaultManager removeItemAtPath:path error:nil];
+  if (geteuid() != 0) {
+    const uint8_t v[32] = {1};
+    [[NSData dataWithBytes:v length:sizeof v] writeToFile:path atomically:YES];
+    chmod(path.fileSystemRepresentation, 0000);
+    pion_core_secure_get(2, KEY("lock-signer"), 0, KEY(""));
+    t = take_one(2);
+    CHECK(t.kind == 2, "an unreadable value taken as %s", t.text.UTF8String);
+    const char keys[] = "lock-signer\0";
+    pion_core_secure_get_many(3, keys, sizeof keys - 1, 0, KEY(""));
+    t = take_one(3);
+    CHECK(t.kind == 2, "getMany of an unreadable value taken as %s", t.text.UTF8String);
+    chmod(path.fileSystemRepresentation, 0600);
+  }
+  pion_core_secure_get(4, KEY("lock-signer-missing"), 0, KEY(""));
+  t = take_one(4);
+  CHECK(t.kind == 0 && [t.text isEqualToString:@"{\"none\":true}"], "no file is not none: %s", t.text.UTF8String);
+  pion_core_secure_close();
+  unsetenv("MBUI_KEYS_IN_FILES");
+  printf("unreadable files: %s\n", bad ? "FAILED" : "ok");
+}
+
 static const char *overlap_key;
 static void delete_overlap(void) { pion_core_secure_delete(13, overlap_key, (int64_t)strlen(overlap_key)); }
 
@@ -383,6 +526,8 @@ int main(void) {
     no_directory();
     files_round_trip(root);
     reopened_meanwhile(root);
+    sealed_errors(root);
+    unreadable_files(root);
     const char *kc = getenv("CORE_SECURE_TEST_KEYCHAIN");
     if (kc && strcmp(kc, "1") == 0) keychain_migration(root);
     else printf("keychain electron_sealed migration: not run (CORE_SECURE_TEST_KEYCHAIN=1 runs it)\n");

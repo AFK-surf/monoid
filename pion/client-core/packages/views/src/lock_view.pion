@@ -1393,7 +1393,7 @@ pub fn project_safe_mode(
         manages: is_manager,
         owner: is_owner,
         can_sign: is_app,
-        signs: is_app && inp.device_sign_key.is_some() && !inp.signer_unsaid && inp.personal_standing != "outside" && inp.personal_standing != "replaced",
+        signs: false,
         me: SafeModeMe::{
           device: if inp.device_id.length() > 0 { Some(inp.device_id) } else { None },
           kind: inp.device_kind,
@@ -1432,19 +1432,14 @@ pub fn project_safe_mode(
       }
       let confirmed = if locked { admitted } else { true }
 
+      // views/lock.ts `signs`: the lock names this device with the very key it keeps (none held: none signs)
+      let names_key = match (dev_opt, inp.device_sign_key) { (Some(d), Some(sk)) => d.sign_key == Some(sk); _ => false }
       let signs = if !locked {
-        is_app && inp.device_sign_key.is_some() && !inp.signer_unsaid && inp.personal_standing != "replaced"
+        is_app && names_key && !inp.signer_unsaid && inp.personal_standing != "replaced"
       } else if !confirmed || !is_app {
         false
       } else {
-        match (dev_opt, inp.device_sign_key) {
-          (Some(d), Some(sk)) =>
-          match d.sign_key {
-            Some(dsk) => dsk == sk && !inp.signer_unsaid
-            None => false
-          }
-          _ => false
-        }
+        names_key && !inp.signer_unsaid
       }
 
       // Check whether the viewer has any app device in the effective state (for web devices).
