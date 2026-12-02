@@ -119,7 +119,15 @@ test "runtime: account.switch mounts the other account with the tokens disk hold
   account_switch_runtime_must(sess.session_gen > old_cloud_gen, "its generation fenced")
   reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
-  reply_storage(h, sync::person_lock_storage_key("u-b"), None)
+  let last_read = match h.take_storage_get(sync::person_lock_storage_key("u-b")) {
+    Some(c) => c
+    None => panic("missing staged account read")
+  }
+  h.sh.answer(last_read.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+  let next = drain_and_emit(sess)
+  account_switch_runtime_must(next == Some(h.rt.now()) && sess.mention_backfill_pending, "the install schedules its own backfill wake")
+  let _ = drain_and_emit(sess)
+  account_switch_runtime_must(!sess.mention_backfill_pending, "an idle account finishes its empty backfill on that wake")
   account_switch_runtime_must(sess.core.db_account_sub == Some("u-b") && !sess.core.membership.is_unauthenticated(), "u-b mounted")
   account_switch_runtime_must(emitted("\"id\":81") > 0 && emitted("\"sub\":\"u-b\"") > 0, "answered with the account switched to")
   account_switch_runtime_must(emitted("acc-ref-b2") == 0 && emitted("ref-b2") == 0, "no token in any frame")

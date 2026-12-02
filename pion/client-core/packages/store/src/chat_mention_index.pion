@@ -19,7 +19,7 @@ fn mention_tables() -> String {
   "CREATE INDEX mention_post_doc ON mention_post(field); "
 }
 
-// Store literal text (0 and 3), full spellings (1) and initials (2). A phrase consumes two Han characters.
+// Derive the literal title (0), full spelling (1) and initials (2). A phrase consumes two Han characters.
 // Carry its second syllable to the next position so both syllables have searchable starts.
 fn mention_index_fields() -> String {
   "CREATE TRIGGER mention_derive AFTER INSERT ON mention_text BEGIN " +
@@ -30,8 +30,8 @@ fn mention_index_fields() -> String {
   "      coalesce(nullif(carry,''),pair.first,single.first,' '), " +
   "      CASE WHEN carry='' THEN coalesce(pair.second,'') ELSE '' END " +
   "    FROM chars LEFT JOIN mention_case f ON f.letter=substr(NEW.raw,pos+1,1) " +
-  "    LEFT JOIN mention_reading pair ON NEW.kind=0 AND pair.token=substr(NEW.raw,pos+1,2) AND pair.second IS NOT NULL " +
-  "    LEFT JOIN mention_reading single ON NEW.kind=0 AND single.token=substr(NEW.raw,pos+1,1) " +
+  "    LEFT JOIN mention_reading pair ON pair.token=substr(NEW.raw,pos+1,2) AND pair.second IS NOT NULL " +
+  "    LEFT JOIN mention_reading single ON single.token=substr(NEW.raw,pos+1,1) " +
   "    WHERE pos<length(NEW.raw)), " +
   "  letters AS (SELECT pos,ch,reading, " +
   "    sum(length(reading)) OVER (ORDER BY pos ROWS UNBOUNDED PRECEDING)-length(reading)+1 AS start " +
@@ -40,8 +40,8 @@ fn mention_index_fields() -> String {
   "    coalesce(group_concat(reading,'' ORDER BY pos),'') AS full,coalesce(group_concat(substr(reading,1,1),'' ORDER BY pos),'') AS initials, " +
   "    json_group_array(start ORDER BY pos) FILTER (WHERE reading<>' ') AS starts FROM letters) " +
   "  SELECT NEW.station,NEW.id,NEW.kind,literal,NULL FROM fields " +
-  "  UNION ALL SELECT NEW.station,NEW.id,1,full,starts FROM fields WHERE NEW.kind=0 AND starts<>'[]' " +
-  "  UNION ALL SELECT NEW.station,NEW.id,2,initials,NULL FROM fields WHERE NEW.kind=0 AND starts<>'[]'; " +
+  "  UNION ALL SELECT NEW.station,NEW.id,1,full,starts FROM fields WHERE starts<>'[]' " +
+  "  UNION ALL SELECT NEW.station,NEW.id,2,initials,NULL FROM fields WHERE starts<>'[]'; " +
   "END; " +
   "CREATE TRIGGER mention_index AFTER INSERT ON mention_field WHEN NEW.kind<>3 BEGIN " +
   "  INSERT INTO mention_post " +
@@ -55,12 +55,17 @@ fn mention_index_fields() -> String {
   "CREATE TRIGGER mention_drop_field AFTER DELETE ON mention_field BEGIN " +
   "  DELETE FROM mention_post WHERE field=OLD.field; " +
   "END; " +
-  "CREATE TRIGGER mention_drop_text AFTER DELETE ON mention_text BEGIN " +
+  mention_drop_triggers()
+}
+
+fn mention_drop_triggers() -> String {
+  "CREATE TRIGGER mention_drop_text AFTER DELETE ON mention_text WHEN OLD.kind=0 BEGIN " +
   "  DELETE FROM mention_field WHERE station=OLD.station AND id=OLD.id " +
-  "    AND kind BETWEEN OLD.kind AND CASE OLD.kind WHEN 0 THEN 2 ELSE 3 END; " +
+  "    AND kind BETWEEN 0 AND 2; " +
   "END; " +
   "CREATE TRIGGER mention_drop_doc AFTER DELETE ON mention_doc BEGIN " +
   "  DELETE FROM mention_text WHERE station=OLD.station AND id=OLD.id; " +
+  "  DELETE FROM mention_field WHERE station=OLD.station AND id=OLD.id AND kind=3; " +
   "END; "
 }
 
@@ -88,18 +93,7 @@ fn mention_index_chats() -> String {
   "trim(" + mention_metadata() + ",char(10)) AS preview, " + mention_aliases() + " AS agents " +
   "  FROM chat c LEFT JOIN log_use o ON o.kind='entry' AND o.station=c.station AND o.id=cast(c.thread AS TEXT) " +
   "  WHERE c.archived=0; " +
-  "CREATE TRIGGER mention_put INSTEAD OF INSERT ON mention_source BEGIN " +
-  "  INSERT INTO mention_station(station) SELECT NEW.station WHERE NOT EXISTS (SELECT 1 FROM mention_station WHERE station=NEW.station); " +
-  "  INSERT INTO mention_doc VALUES(NEW.station,NEW.id,NEW.thread,NEW.session,NEW.agents,NEW.last_active,NEW.opened) " +
-  "    ON CONFLICT(station,id) DO UPDATE SET thread=excluded.thread,session=excluded.session, " +
-  "    agents=excluded.agents,last_active=excluded.last_active,opened=excluded.opened; " +
-  "  DELETE FROM mention_text WHERE station=NEW.station AND id=NEW.id " +
-  "    AND raw IS NOT CASE kind WHEN 0 THEN NEW.title ELSE NEW.preview END; " +
-  "  INSERT INTO mention_text SELECT NEW.station,NEW.id,0,NEW.title " +
-  "    WHERE NOT EXISTS (SELECT 1 FROM mention_text WHERE station=NEW.station AND id=NEW.id AND kind=0); " +
-  "  INSERT INTO mention_text SELECT NEW.station,NEW.id,3,NEW.preview " +
-  "    WHERE NEW.preview<>'' AND NOT EXISTS (SELECT 1 FROM mention_text WHERE station=NEW.station AND id=NEW.id AND kind=3); " +
-  "END; " +
+  mention_put_trigger() +
   "CREATE TRIGGER mention_chat_insert AFTER INSERT ON chat WHEN NEW.archived=0 BEGIN " +
   "  INSERT INTO mention_source SELECT * FROM mention_source WHERE station=NEW.station AND id=NEW.id; " +
   "END; " +
@@ -123,6 +117,29 @@ fn mention_index_chats() -> String {
   "END; " +
   "CREATE TRIGGER mention_open_delete AFTER DELETE ON log_use WHEN OLD.kind='entry' BEGIN " +
   "  UPDATE mention_doc SET opened=NULL WHERE station=OLD.station AND thread=cast(OLD.id AS INTEGER) AND cast(thread AS TEXT)=OLD.id; " +
+  "END; "
+}
+
+// Only the folded metadata is persisted. A metadata edit never changes the title postings.
+fn mention_put_trigger() -> String {
+  "CREATE TRIGGER mention_put_v3 INSTEAD OF INSERT ON mention_source BEGIN " +
+  "  INSERT INTO mention_station(station) SELECT NEW.station WHERE NOT EXISTS (SELECT 1 FROM mention_station WHERE station=NEW.station); " +
+  "  INSERT INTO mention_doc VALUES(NEW.station,NEW.id,NEW.thread,NEW.session,NEW.agents,NEW.last_active,NEW.opened) " +
+  "    ON CONFLICT(station,id) DO UPDATE SET thread=excluded.thread,session=excluded.session, " +
+  "    agents=excluded.agents,last_active=excluded.last_active,opened=excluded.opened; " +
+  "  DELETE FROM mention_text WHERE station=NEW.station AND id=NEW.id " +
+  "    AND kind=0 AND raw IS NOT NEW.title; " +
+  "  INSERT INTO mention_text SELECT NEW.station,NEW.id,0,NEW.title " +
+  "    WHERE NOT EXISTS (SELECT 1 FROM mention_text WHERE station=NEW.station AND id=NEW.id AND kind=0); " +
+  "  DELETE FROM mention_field WHERE station=NEW.station AND id=NEW.id AND kind=3 AND NEW.preview=''; " +
+  "  INSERT INTO mention_field(station,id,kind,text) " +
+  "  WITH RECURSIVE chars(pos,ch) AS (" +
+  "    SELECT 0,'' WHERE NEW.preview<>'' AND NOT EXISTS (SELECT 1 FROM mention_field " +
+  "      WHERE station=NEW.station AND id=NEW.id AND kind=3 AND text=NEW.preview) " +
+  "    UNION ALL SELECT pos+1,coalesce(f.folded,substr(NEW.preview,pos+1,1)) " +
+  "    FROM chars LEFT JOIN mention_case f ON f.letter=substr(NEW.preview,pos+1,1) WHERE pos<length(NEW.preview)) " +
+  "  SELECT NEW.station,NEW.id,3,group_concat(ch,'' ORDER BY pos) FROM chars HAVING count(*)>0 " +
+  "  ON CONFLICT(station,id,kind) DO UPDATE SET text=excluded.text WHERE text<>excluded.text; " +
   "END; "
 }
 
@@ -188,12 +205,26 @@ fn mention_version_check() -> String {
   "SELECT 1 FROM sqlite_master WHERE type='index' AND name='mention_recent_v2'"
 }
 
+// The v2 index remains readable while v3 cleans up its raw previews.
+fn mention_writer_check() -> String {
+  "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='mention_put_v3'"
+}
+
 fn ensure_mention_index(db : sql::Sql) -> sql::SqlResult[Unit] {
-  match db.all(mention_version_check()) {
+  match db.all(mention_writer_check()) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => if rows.length() > 0 { return sql::SqlResult::Ok(()) }
   }
   sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // v2 already has the folded fields. Keep its postings and discard the raw duplicates in batches.
+    match b.all(mention_version_check()) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => if rows.length() > 0 {
+        return b.exec("DROP TRIGGER mention_put; DROP TRIGGER mention_drop_doc; DROP TRIGGER mention_drop_text; " +
+          mention_put_trigger() + mention_drop_triggers() +
+          "DELETE FROM mention_cursor; INSERT INTO mention_cursor VALUES('',-1,'');")
+      }
+    }
     // v1 was used by pre-release clients of this PR. Its postings are entirely derived.
     match b.all("SELECT 1 FROM sqlite_master WHERE name='mention_recent_v1'") {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -259,9 +290,15 @@ pub fn backfill_mention_batch(db : sql::Sql) -> sql::SqlResult[Bool] {
     let keys : Array[base_codec::Json] = []
     for row in rows { if sql::col_int(row, 1) == 0 { keys.push(base_codec::json_arr([row[0], row[2]])) } }
     if keys.length() > 0 {
+      let batch_keys = json_list_text(keys)
+      match b.run("DELETE FROM mention_text WHERE (station,id,kind) IN (SELECT value->>0,value->>1,3 FROM json_each(?))",
+        params=[batch_keys]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        _ => ()
+      }
       match b.run("INSERT INTO mention_source SELECT s.* FROM json_each(?1) k CROSS JOIN mention_source s " +
         "ON s.station=k.value->>0 AND s.id=k.value->>1 WHERE NOT EXISTS (SELECT 1 FROM mention_doc d WHERE d.station=s.station AND d.id=s.id)",
-        params=[json_list_text(keys)]) {
+        params=[batch_keys]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         _ => ()
       }

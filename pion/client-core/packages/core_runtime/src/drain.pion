@@ -77,9 +77,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let secure_took = secure_drain()
     shell_took || secure_took
   })
-  if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
+  if sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
     sess.core.outbox.clear()
     return next_due
+  }
+  if sess.core.account_epoch != captured_epoch {
+    sess.core.outbox.clear()
+    // The shell just installed another account. Give its pending work a fresh host turn.
+    return if sess.mention_backfill_pending { Some(sess.sh.rt.now()) } else { next_due }
   }
   if sess.live_sync_enabled {
     let evs = sess.core.drain_frame()

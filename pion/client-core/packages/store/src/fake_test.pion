@@ -254,7 +254,7 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     for i in 0..<info.length() {
       rows.push(info[i])
     }
-  } else if stmt == mention_version_check() {
+  } else if stmt == mention_version_check() || stmt == mention_writer_check() {
     // The persistent mention migration runs against real SQLite in schema-chat-tag.test.mjs.
     rows.push(base_codec::json_arr([base_codec::json_int(1)]))
   } else if stmt == sql_chat_triggers_had() {

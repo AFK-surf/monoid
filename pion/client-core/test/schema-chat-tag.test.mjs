@@ -290,6 +290,11 @@ test("mention search uses indexed candidates and exact chat keys at 3,000 chats"
   sql.exec("DROP TRIGGER detect_reindex");
   putChat(sql, "trip", { title: "CAFÉ", agents: [{ session: { agentText: "Test Agent" } }], originText: "Canal", last: { preview: "Réponse" } });
   assert.deepEqual(await find("café réponse agent canal"), ["trip"]);
+  assert.deepEqual(sql.all("SELECT raw FROM mention_text WHERE station='ws/st' AND id='trip' AND kind=3"), []);
+  assert.deepEqual(sql.all("SELECT text FROM mention_field WHERE station='ws/st' AND id='trip' AND kind=3"), [["réponse\ncanal\ntest agent"]]);
+  putChat(sql, "trip", { title: "CAFÉ", last: { preview: "" } });
+  assert.deepEqual(await find("réponse"), []);
+  assert.deepEqual(sql.all("SELECT text FROM mention_field WHERE station='ws/st' AND id='trip' AND kind=3"), []);
   putChat(sql, "trip", { title: "CAFÉ", connect: "slack", origin: { teamName: "Atelier", channelName: "planning" },
     agents: [{ model: "gpt-6-sol", effort: "high" }] });
   assert.deepEqual(await find("slack atelier planning gpt high"), ["trip"]);
@@ -365,6 +370,40 @@ test("a 3,000-chat backfill resumes in bounded transactions and stores postings 
   assert.deepEqual(await find("atelier 旅行清单 2995"), during);
   assert.equal(count(), 3000);
   assert.equal(sql.all("SELECT count(*) FROM mention_post WHERE kind=3")[0][0], 0);
+  assert.equal(sql.all("SELECT count(*) FROM mention_text WHERE kind=3")[0][0], 0);
+  assert.equal(sql.all("SELECT count(*) FROM mention_field WHERE kind=3")[0][0], 3000);
   assert.ok(sql.all("PRAGMA page_count")[0][0] * sql.all("PRAGMA page_size")[0][0] < 10_000_000);
+  sql.close();
+});
+
+test("upgrading the preview writer discards old raw copies in batches and keeps the searchable fields", async () => {
+  const sql = nodeSql(":memory:");
+  await pion.open(sql);
+  for (let i = 0; i < 70; i++) putChat(sql, String(i), { title: "旅行清单", last: { preview: "ÉTÉ " + i } });
+
+  // Reproduce the previous writer's on-disk state: title postings, both preview copies, a finished cursor.
+  const [[derive]] = sql.all("SELECT sql FROM sqlite_master WHERE name='mention_derive'");
+  sql.exec("DROP TRIGGER mention_derive; DROP TRIGGER mention_put_v3; DELETE FROM mention_cursor");
+  sql.exec("INSERT INTO mention_text SELECT station,id,3,preview FROM mention_source");
+  sql.exec(derive);
+  sql.exec("CREATE TRIGGER mention_put INSTEAD OF INSERT ON mention_source BEGIN SELECT 1; END");
+  const copies = () => sql.all("SELECT count(*) FROM mention_text WHERE kind=3")[0][0];
+  const postings = () => sql.all("SELECT count(*) FROM mention_post")[0][0];
+  const before = postings();
+  await pion.open(sql);
+  assert.equal(copies(), 70);
+  assert.equal((await pion.call(sql, "l5real.mentionBackfill", {})).more, true);
+  assert.equal(copies(), 6);
+  await pion.open(sql);
+  assert.equal((await pion.call(sql, "l5real.mentionBackfill", {})).more, false);
+  assert.equal(copies(), 0);
+  assert.equal(postings(), before);
+  assert.equal(sql.all("SELECT count(*) FROM mention_field WHERE kind=3")[0][0], 70);
+  const find = async query => (await pion.call(sql, "l5real.mentionSearch", { station: "ws/st", query })).items.map(i => i.id);
+  assert.deepEqual(await find("été 69"), ["69"]);
+  putChat(sql, "69", { title: "旅行清单", last: { preview: "HIVER" } });
+  assert.deepEqual(await find("hiver"), ["69"]);
+  assert.deepEqual(await find("été 69"), []);
+  assert.equal(copies(), 0);
   sql.close();
 });
