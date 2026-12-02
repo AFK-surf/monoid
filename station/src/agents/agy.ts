@@ -9,10 +9,11 @@
 // - the station keeps the transcript (acp.ts KeptTranscript), with each turn's usage: the prompt's answer says it.
 import { execFile } from "node:child_process";
 import { watch, type FSWatcher, type Stats } from "node:fs";
-import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, link as hardLink, lstat, mkdir, mkdtemp, open as openFile, readdir, readFile, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Duration, Effect, type Clock } from "effect";
 import { liveClock, wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
@@ -128,6 +129,139 @@ async function lastWritten(cli: string, id: string): Promise<number | null> {
 }
 
 const there = (path: string): Promise<boolean> => stat(path).then(() => true, () => false);
+
+/// The conversation's workspace as its CLI keeps it: a `file://` URI, field 7 of `trajectory_metadata_blob` (and 1.1).
+const AGY_WORKSPACE_FIELD = 7;
+
+/// A protobuf message's fields, each its key and where its bytes are; null where `b` is not one whole message.
+function protoFields(b: Uint8Array): { key: number; wire: number; start: number; end: number; value?: [number, number] }[] | null {
+  const varint = (i: number): [number, number] | null => {
+    let v = 0;
+    for (let shift = 1; i < b.length; shift *= 128) {
+      const x = b[i++]!;
+      v += (x & 0x7f) * shift;
+      if ((x & 0x80) === 0) return [v, i];
+      if (shift > 2 ** 42) return null;
+    }
+    return null;
+  };
+  const out: { key: number; wire: number; start: number; end: number; value?: [number, number] }[] = [];
+  for (let i = 0; i < b.length; ) {
+    const start = i;
+    const k = varint(i);
+    if (k === null || k[0] < 8) return null;
+    const wire = k[0] % 8;
+    i = k[1];
+    if (wire === 0) {
+      const v = varint(i);
+      if (v === null) return null;
+      i = v[1];
+    } else if (wire === 1 || wire === 5) i += wire === 1 ? 8 : 4;
+    else if (wire === 2) {
+      const l = varint(i);
+      if (l === null || l[1] + l[0] > b.length) return null;
+      out.push({ key: k[0], wire, start, end: l[1] + l[0], value: [l[1], l[1] + l[0]] });
+      i = l[1] + l[0];
+      continue;
+    } else return null;
+    if (i > b.length) return null;
+    out.push({ key: k[0], wire, start, end: i });
+  }
+  return out;
+}
+
+function protoVarint(n: number): number[] {
+  const out: number[] = [];
+  do {
+    let x = n % 128;
+    n = Math.floor(n / 128);
+    if (n > 0) x |= 0x80;
+    out.push(x);
+  } while (n > 0);
+  return out;
+}
+
+/// Protobuf message `blob` with every string field that is URI `from`, or a path under it, said under `to` instead,
+/// in messages nested at any depth (their lengths written again); null where none is.
+export function agyRebased(blob: Uint8Array, from: string, to: string): Uint8Array | null {
+  const f = Buffer.from(from);
+  const t = Buffer.from(to);
+  const walk = (b: Uint8Array, depth: number): Buffer | null => {
+    const fields = protoFields(b);
+    if (fields === null) return null;
+    const parts: Uint8Array[] = [];
+    let changed = false;
+    for (const x of fields) {
+      if (x.value === undefined) {
+        parts.push(b.subarray(x.start, x.end));
+        continue;
+      }
+      const v = Buffer.from(b.buffer, b.byteOffset + x.value[0], x.value[1] - x.value[0]);
+      let next: Buffer | null = null;
+      if (v.equals(f) || (v.length > f.length && v[f.length] === 0x2f && v.subarray(0, f.length).equals(f))) next = Buffer.concat([t, v.subarray(f.length)]);
+      else if (depth < 32 && v.includes(f)) next = walk(v, depth + 1);
+      if (next === null) {
+        parts.push(b.subarray(x.start, x.end));
+        continue;
+      }
+      changed = true;
+      parts.push(Uint8Array.from([...protoVarint(x.key), ...protoVarint(next.length)]), next);
+    }
+    return changed ? Buffer.concat(parts) : null;
+  };
+  return walk(blob, 0);
+}
+
+/// The workspace conversation `id` of profile home `home` keeps for itself said as `cwd`, where it keeps another: one
+/// moved from another station (or another data directory) under its old path. `session/load` takes `cwd` and its
+/// `run_command` still runs in the kept one ("Command failed to run: <old>: no such directory", agy 1.5.22,
+/// FB-109). Only before a process opens it; nothing where it keeps none, or that same one. Whether it was said anew.
+export async function agyRebase(home: string, id: string, cwd: string): Promise<boolean> {
+  if (!SESSION_ID.test(id)) return false;
+  const file = join(agyConversations(home), `${id}.db`);
+  if (!(await there(file))) return false;
+  // (not a database: left as it is; one read without writing, so that its -wal stays as the CLI left it, written only
+  // where it keeps another workspace)
+  const head = await openFile(file, "r").then(async (f) => {
+    try {
+      const { buffer, bytesRead } = await f.read(Buffer.alloc(16), 0, 16, 0);
+      return buffer.subarray(0, bytesRead).toString("latin1");
+    } finally {
+      await f.close();
+    }
+  }, () => "");
+  if (head !== "SQLite format 3\u0000") return false;
+  let read: DatabaseSync | null = null;
+  let write: DatabaseSync | null = null;
+  try {
+    read = new DatabaseSync(file, { readOnly: true, timeout: 1000 });
+    const row = read.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get() as { data: Uint8Array | null } | undefined;
+    read.close();
+    read = null;
+    if (row?.data == null) return false;
+    const blob = Uint8Array.from(row.data);
+    const kept = protoFields(blob)?.find((x) => x.key >> 3 === AGY_WORKSPACE_FIELD && x.value !== undefined);
+    if (kept?.value === undefined) return false;
+    const from = Buffer.from(blob.subarray(kept.value[0], kept.value[1])).toString("utf8");
+    if (!from.startsWith("file://")) return false;
+    const to = pathToFileURL(cwd).href;
+    if (from === to) return false;
+    const next = agyRebased(blob, from, to);
+    if (next === null) return false;
+    write = new DatabaseSync(file, { timeout: 1000 });
+    write.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = 'main'").run(next);
+    log.info("agy", "a conversation's kept workspace said as its chat's working directory here", { id, from, to });
+    return true;
+  } catch (error) {
+    // (not the CLI's database as known: left as it is, the process says what it finds)
+    log.warn("agy", "a conversation's kept workspace could not be read or said anew", { id, error: (error as Error).message });
+    return false;
+  } finally {
+    read?.close();
+    write?.close();
+  }
+}
+
 export function agyEmailIn(text: string): string | null {
   try {
     const email = JSON.parse(text)?.id_token_email;
@@ -987,6 +1121,8 @@ export class AgyDriver extends AcpDriver<AgySession> {
     // Failed here, before anything starts, so the session goes on in a new conversation and reads back.
     if (options.resume !== undefined) await this.ensureConversation(options.profile.home, options.resume);
     const textOnly = options.textOnly === true;
+    // (a conversation moved here from another data directory: its kept workspace said as its cwd here, FB-109)
+    if (options.resume !== undefined && !textOnly) await agyRebase(options.profile.home, options.resume, options.cwd);
     const tempDir = textOnly ? await mkdtemp(join(tmpdir(), "stillfail-agy-text-")) : null;
     let openOptions = textOnly ? { ...options, cwd: tempDir!, skills: undefined } : options;
     try {

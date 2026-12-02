@@ -20,6 +20,7 @@ import type { Request } from "../src/api/request.ts";
 import { plainStore } from "../src/vault/plain.ts";
 import { vaultStore } from "../src/vault/store.ts";
 import { METHOD, fromPeer } from "../src/sessions/messages.ts";
+import { NOTICE, noticeForPeer } from "../src/sessions/opened.ts";
 import { READ, forPeer } from "../src/sessions/others.ts";
 import { Rig, testClock } from "./hub-fakes.ts";
 import { MANUAL } from "../src/store/rows.ts";
@@ -273,6 +274,7 @@ export function world(ids: string[] = [A, B], o: { answerMs?: boolean; packMost?
     // (a letter to a chat of another station's, and one there coming here: messages.ts)
     rig.hub.onPeer((station, request) => st.bus.ask(station, request));
     st.bus.on(METHOD, (peer, request, ws) => fromPeer(rig.hub, peer, request, ws ?? null));
+    st.bus.on(NOTICE, (peer, request, ws) => noticeForPeer(rig.hub, peer, request, ws ?? null));
     st.bus.on(READ, (peer, request, ws) => forPeer(rig.hub, peer, request, ws ?? null));
     // (a station heard from again: what is owed to it is told now, as move/live.ts has it)
     st.bus.heard((peer) => {

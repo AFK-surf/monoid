@@ -1800,5 +1800,81 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
   match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
   match test_ensure_conversation_chat_sqlite(temp_dir + "/ensure_chat.db") { Ok(_) => (), Err(e) => return Err("ensure_conversation_chat: " + e) }
+  match test_fb109_opened_chats_import(temp_dir + "/fb109_opened.db") { Ok(_) => (), Err(e) => return Err("fb109_opened_chats_import: " + e) }
+  Ok(())
+}
+
+fn fb109_opened(child_station : String, child : String, parent_station : String, parent : String) -> Map[String, base_codec::Json] {
+  let r : Map[String, base_codec::Json] = Map::new()
+  r.set("child_station", base_codec::json_str(child_station))
+  r.set("child", base_codec::json_str(child))
+  r.set("parent_station", base_codec::json_str(parent_station))
+  r.set("parent", base_codec::json_str(parent))
+  r.set("key", base_codec::json_str("drill"))
+  r.set("created_at", sql_db::int64_to_json(1000.to_int64()))
+  r.set("led", base_codec::json_int(1))
+  r
+}
+
+fn fb109_rows(db : sql_db::Db) -> String {
+  match db.all("SELECT child_station, child, parent_station, parent FROM opened_chats ORDER BY child_station, child", []) {
+    Ok(rows) => {
+      let sb = StringBuilder::new()
+      for i in 0..<rows.length() {
+        let r = rows[i]
+        sb.write_string(row_str(r, "child_station", "") + "|" + row_str(r, "child", "") + "|" + row_str(r, "parent_station", "") + "|" + row_str(r, "parent", "") + ";")
+      }
+      sb.to_string()
+    }
+    Err(e) => "error: " + e.message
+  }
+}
+
+/// FB-109 (1:1 with `station/test/chat-handover-opener.test.ts`): `opened_chats` rows of a chat handed here from
+/// st-a, as this station (st-b) names each station: a leader that comes, the chats it leads where they are (its own
+/// row of a chat led on st-b the chat's own row here, now naming its leader here); a led chat that comes to its
+/// leader's station, one row of it; and an aborted import puts back what it changed.
+fn test_fb109_opened_chats_import(db_path : String) -> Result[Unit, String] {
+  let dst = match station_store::Store::open(db_path, wait_ms=2000, now_ms=1000.to_int64()) {
+    Ok(s) => s
+    Err(e) => return Err(e.message)
+  }
+  // Here: chat c-here led from st-a's c-lead; c-kid's row of the leader here (it was opened on st-a).
+  let seed = [fb109_opened("", "chat:c-here", "st-a", "chat:c-lead"), fb109_opened("st-a", "chat:c-kid", "", "chat:c-boss")]
+  for i in 0..<seed.length() {
+    match station_store::insert_row_tolerant(dst.db, "opened_chats", seed[i]) { Ok(_) => (), Err(e) => { dst.close(); return Err(e.message) } }
+  }
+  let before = fb109_rows(dst.db)
+  let st0 = station_store::HandoverImportState::new("st-a", "/away", "/here", station_store::coming_ws("ws"), here_station=Some("st-b"))
+  st0.session_befores.push(("chat:c-lead", None))
+  let rows = [
+    fb109_opened("st-b", "chat:c-here", "", "chat:c-lead"),
+    fb109_opened("", "chat:c-stays", "", "chat:c-lead"),
+    fb109_opened("st-c", "chat:c-far", "", "chat:c-lead"),
+  ]
+  let st1 = match station_store::import_rows_tx(dst.db, st0, "opened_chats", rows) {
+    Ok((_, s1)) => s1
+    Err(e) => { dst.close(); return Err(e.message) }
+  }
+  let want1 = "|chat:c-here||chat:c-lead;st-a|chat:c-kid||chat:c-boss;st-a|chat:c-stays||chat:c-lead;st-c|chat:c-far||chat:c-lead;"
+  let got1 = fb109_rows(dst.db)
+  if got1 != want1 { dst.close(); return Err("leader come: " + got1) }
+  // A led chat, c-kid, comes from st-a to its leader's station.
+  let st2 = st1.clone()
+  st2.session_befores.push(("chat:c-kid", None))
+  let st3 = match station_store::import_rows_tx(dst.db, st2, "opened_chats", [fb109_opened("", "chat:c-kid", "st-b", "chat:c-boss")]) {
+    Ok((_, s3)) => s3
+    Err(e) => { dst.close(); return Err(e.message) }
+  }
+  let want2 = "|chat:c-here||chat:c-lead;|chat:c-kid||chat:c-boss;st-a|chat:c-stays||chat:c-lead;st-c|chat:c-far||chat:c-lead;"
+  let got2 = fb109_rows(dst.db)
+  if got2 != want2 { dst.close(); return Err("led chat come: " + got2) }
+  match dst.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, st3) }) {
+    Ok(_) => ()
+    Err(e) => { dst.close(); return Err("drop_import failed: " + e.message) }
+  }
+  let got3 = fb109_rows(dst.db)
+  dst.close()
+  if got3 != before { return Err("abort did not put back: " + got3 + " (was " + before + ")") }
   Ok(())
 }
