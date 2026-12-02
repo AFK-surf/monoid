@@ -45,11 +45,14 @@
   `person_lock.get`). Workspace locks latch into strict linear CAS (`workspaces.lock_strict = 1`) on their first
   `cas: true` write (rejecting `keep: true` forks with 409 `{ head, entries }`), and a new root only restarts an
   already-persisted `disable` chain (never in the same unverified batch). Conditional `DELETE /v1/workspaces/:id/lock?genesis=...&head=...`
-  on a moved lock (`kind === "moved"`) enforces defense-in-depth against stale/buggy clients (while keeping Cloud zero-`lock_bodies`,
-  and distinct from unconditional owner `DELETE`): it requires 1..64 Ed25519-verified station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`)
-  from allowed workspace stations (currently enrolled full stations `fullStationsIn` or pre-move lock stations — non-member or rig
-  receipts fail 409), with every supplied receipt verified and re-checked atomically inside SQLite `transactionSync` after WebCrypto
-  verification (client core enforces receipts from EVERY in-force `inForce.f.stations` member). Plaintext moved-workspace statement bodies
+  on a moved lock (`kind === "moved"`) enforces defense-in-depth against stale/buggy clients and post-move roster races
+  (while keeping Cloud zero-`lock_bodies`, distinct from unconditional owner `DELETE`): it requires 1..64 Ed25519-verified
+  station reset receipts (`stillfail-lock-reset-v1:<ws>:<station>:<genesis>:<at>`) from allowed workspace stations
+  (`fullStationsIn` or pre-move lock stations — non-member or rig receipts fail 409) AND 1..64 personal-log head
+  preconditions `logs: [{ sub, root, seq, head }]` (including `moved.body.root`, every `sub` a workspace/pre-move member),
+  checking every supplied personal log against its `Account` DO (refusing 409 if any log advanced on Cloud) and
+  atomically re-verifying station authorization and Directory's `#personSeq` inside SQLite `transactionSync` (client
+  core enforces receipts from EVERY in-force `inForce.f.stations` member). Plaintext moved-workspace statement bodies
   never enter `cloud/` (they stay workspace-only per `rules/AGENTS.md`). Once a chain moved (`moved` its last entry)
   whether it is on is said in its root's log, never here: its `locked` stays true for those from before, and nothing
   here refuses by it as if it knew (`enroll`; the stations and the core go by the lock they hold).

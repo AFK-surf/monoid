@@ -1,6 +1,6 @@
 import { nowSeconds } from "../auth";
 import { verifyKeySignature } from "../grants";
-import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockResetReceipt, type LockState } from "../lock";
+import { apply, asEntry, entryHash, fold, genesis, keepLockAt, LockAppendRefused, lockResetMessage, parseLockLogHead, parseLockResetReceipt, shortCode, type Entry, type LockEntry, type LockLogHead, type LockResetReceipt, type LockState } from "../lock";
 import { relays } from "../relays";
 import type { DeviceView, LockHead, LockRequestView, Role } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
@@ -40,6 +40,7 @@ export class DirectoryLocks {
    * read by the day, and a device asks again within the hour.
    */
   #pendingDevices = new Map<string, PendingDevice>();
+  #personSeq = new Map<string, number>();
   /** When flushDevices last wrote (null: not since this object started, or since a move). */
   #lastDevicesKeptAt: number | null = null;
 
@@ -234,6 +235,7 @@ export class DirectoryLocks {
    * Directory: stations read the authoritative chain directly from `Account` DO via `person_lock.get`.
    */
   personalLockChanged(sub: string, head: LockHead | null, notifyAccount = true): void {
+    this.#personSeq.set(sub, (this.#personSeq.get(sub) ?? 0) + 1);
     if (notifyAccount && sockets.where(this.#db.env) === "primary") {
       this.#host.sendPrimaryAccount(sub, { type: "personal_lock", head });
     }
@@ -281,6 +283,7 @@ export class DirectoryLocks {
     genesis?: string,
     head?: string,
     resets?: unknown,
+    logs?: unknown,
   ): Promise<{ ok: true } | { refused: string; status: number; head: LockHead | null; entries: any[] }> {
     this.#db.role(sub, workspace, ["owner"]);
     const hex64 = /^[0-9a-f]{64}$/;
@@ -289,12 +292,14 @@ export class DirectoryLocks {
     if (genesis !== undefined && (typeof genesis !== "string" || !hex64.test(genesis))) return conflict();
     if (head !== undefined && (typeof head !== "string" || !hex64.test(head))) return conflict();
 
-    const isMovedEntry = (entryJson: unknown): boolean => {
-      if (typeof entryJson !== "string") return false;
+    const movedRootOf = (entryJson: unknown): string | null => {
+      if (typeof entryJson !== "string") return null;
       try {
-        return (JSON.parse(entryJson) as { kind?: unknown })?.kind === "moved";
+        const parsed = JSON.parse(entryJson) as { kind?: unknown; body?: { root?: unknown } };
+        if (parsed?.kind !== "moved") return null;
+        return typeof parsed.body?.root === "string" && hex64.test(parsed.body.root) ? parsed.body.root : "";
       } catch {
-        return false;
+        return null;
       }
     };
     const allowedResetStations = (): Set<string> => {
@@ -307,17 +312,36 @@ export class DirectoryLocks {
       }
       return allowed;
     };
+    const allowedLogSubs = (): Set<string> => {
+      const allowed = new Set<string>(
+        this.#db.rows("SELECT sub FROM members WHERE workspace = ?", workspace).map((r) => r.sub as string),
+      );
+      const entries = this.lockAfter(workspace, -1) as Entry[];
+      if (entries.length > 0) {
+        try {
+          for (const memberSub of fold(entries, null).members.keys()) allowed.add(memberSub);
+        } catch {}
+      }
+      return allowed;
+    };
 
-    // Pre-verify Ed25519 reset receipts outside `transactionSync` when deleting a moved lock conditionally.
+    // Pre-verify Ed25519 reset receipts AND moved personal-log head preconditions outside `transactionSync` when
+    // deleting a moved lock conditionally (no plaintext statement bodies ever enter Cloud).
     let verifiedForGenesis: string | null = null;
+    let verifiedMovedRoot: string | null = null;
     const verifiedStations = new Set<string>();
+    const verifiedLogs: LockLogHead[] = [];
+    const beforePersonSeq = new Map<string, number>();
     if (conditional) {
       const preHead = this.#db.one("SELECT hash, entry FROM lock_entries WHERE workspace = ? ORDER BY seq DESC LIMIT 1", workspace);
       const preGen = this.#db.one("SELECT hash FROM lock_entries WHERE workspace = ? AND seq = 0", workspace);
-      if (preHead !== undefined && preHead !== null && isMovedEntry(preHead.entry)) {
+      const preMovedRoot = preHead !== undefined && preHead !== null ? movedRootOf(preHead.entry) : null;
+      if (preHead !== undefined && preHead !== null && preMovedRoot !== null) {
         const curGenesis = typeof preGen?.hash === "string" ? preGen.hash : "";
         if ((genesis !== undefined && curGenesis !== genesis) || (head !== undefined && preHead.hash !== head)) return conflict();
+        if (preMovedRoot.length === 0) return conflict();
         if (!Array.isArray(resets) || resets.length === 0 || resets.length > 64) return conflict();
+        if (!Array.isArray(logs) || logs.length === 0 || logs.length > 64) return conflict();
         const allowed = allowedResetStations();
         const parsed: LockResetReceipt[] = [];
         for (const item of resets) {
@@ -325,12 +349,38 @@ export class DirectoryLocks {
           if (r === null || r.ws !== workspace || r.genesis !== curGenesis || !allowed.has(r.station)) return conflict();
           parsed.push(r);
         }
-        const ok = await Promise.all(
+        const allowedSubs = allowedLogSubs();
+        const seenRoots = new Set<string>();
+        const parsedLogs: LockLogHead[] = [];
+        for (const item of logs) {
+          const l = parseLockLogHead(item);
+          if (l === null || seenRoots.has(l.root) || !allowedSubs.has(l.sub)) return conflict();
+          seenRoots.add(l.root);
+          parsedLogs.push(l);
+        }
+        if (!seenRoots.has(preMovedRoot)) return conflict();
+        for (const l of parsedLogs) {
+          if (!beforePersonSeq.has(l.sub)) beforePersonSeq.set(l.sub, this.#personSeq.get(l.sub) ?? 0);
+        }
+        const sigOk = await Promise.all(
           parsed.map((r) => verifyKeySignature(r.station, r.sig, lockResetMessage(workspace, r.station, curGenesis, r.at))),
         );
-        if (ok.includes(false)) return conflict();
+        if (sigOk.includes(false)) return conflict();
+        const accountHeads: (LockHead | null)[] = await Promise.all(
+          parsedLogs.map(async (l): Promise<LockHead | null> => {
+            const st = await this.#db.env.ACCOUNTS.getByName(l.sub).personalLockState(l.root, l.root, Number.MAX_SAFE_INTEGER);
+            return st.head;
+          }),
+        );
+        for (let i = 0; i < parsedLogs.length; i += 1) {
+          const l = parsedLogs[i]!;
+          const cur = accountHeads[i] ?? null;
+          if (cur !== null && (cur.seq > l.seq || (cur.seq === l.seq && cur.hash !== l.head))) return conflict();
+        }
         verifiedForGenesis = curGenesis;
+        verifiedMovedRoot = preMovedRoot;
         for (const r of parsed) verifiedStations.add(r.station);
+        verifiedLogs.push(...parsedLogs);
       }
     }
 
@@ -348,13 +398,18 @@ export class DirectoryLocks {
         mismatch = true;
         return;
       }
-      if (conditional && hasLock && isMovedEntry(curHead.entry)) {
+      const curMovedRoot = hasLock ? movedRootOf(curHead.entry) : null;
+      if (conditional && hasLock && curMovedRoot !== null) {
         const curGenesis = typeof curGen?.hash === "string" ? curGen.hash : "";
         const allowedNow = allowedResetStations();
+        const allowedSubsNow = allowedLogSubs();
         if (
           verifiedForGenesis !== curGenesis
+          || verifiedMovedRoot !== curMovedRoot
           || verifiedStations.size === 0
+          || verifiedLogs.length === 0
           || ![...verifiedStations].every((id) => allowedNow.has(id))
+          || !verifiedLogs.every((l) => allowedSubsNow.has(l.sub) && (this.#personSeq.get(l.sub) ?? 0) === beforePersonSeq.get(l.sub))
         ) {
           mismatch = true;
           return;

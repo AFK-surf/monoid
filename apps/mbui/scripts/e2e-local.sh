@@ -590,6 +590,7 @@ if (chain.moved !== undefined && !chain.disabled) {
 console.log(s.disabled ? 'LOCK off' : 'LOCK on ' + s.seq);
 for (const [id, d] of s.devices) console.log('DEVICE ' + id.slice(0, 12) + ' ' + d.sub + ' ' + d.kind + ' own=' + d.own + ' exp=' + (d.exp ?? '-') + ' ' + (d.label ?? ''));
 console.log('STATIONS ' + s.stations.size);
+console.log('GENESIS ' + s.genesis);
 console.log('HEAD ' + s.head);
 console.log('PERSONS ' + s.persons.size);
 for (const [sub, m] of s.members) console.log('MEMBER ' + sub + ' ' + (m?.role ?? m));

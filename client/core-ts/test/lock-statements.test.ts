@@ -1038,6 +1038,9 @@ test("moved workspace reset receipts: Pion serves (without `told`), bringMoved n
             key(MINE),
           ) as unknown as Entry;
           const nextOwn = [...ownLog, addEntry];
+          // Advance Cloud's authoritative Account DO personal-lock head BEFORE Cloud processes DELETE (as real CAS does),
+          // and deliver the updated personal log + body to local Core as well.
+          w.r.cloud.personHeads.set(`s1\n${ownGen}`, { seq: addEntry.seq, hash: entryHash(addEntry) });
           await Effect.runPromise(w.inner.adb.personal().heardFrom("s1", [nextOwn]));
           const prevBodies = ((w.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | null)?.bodies ?? []) as Record<string, unknown>[];
           w.inner.data.put("lockBodies", "ws", { bodies: [...prevBodies, addBody] });
@@ -1053,8 +1056,18 @@ test("moved workspace reset receipts: Pion serves (without `told`), bringMoved n
   await w.run(read(w.inner, "ws"));
   assert.equal(deleteCalls, 1, "Pion stations without `told` produced a real conditional DELETE");
   assert.equal(held(w.inner, "ws")?.head?.hash, beforeHead, "in-flight roster growth adding s3Id preserves local confirmed lock");
+  assert.equal(w.r.cloud.chains.get("ws")?.length, 2, "Cloud ALSO refused stale DELETE 409 and preserved the moved lock");
+  assert.equal(entryHash(w.r.cloud.chains.get("ws")![0]!), movedGenesis, "Cloud still holds original moved genesis");
+  // Competing open on Cloud MUST fail while s3Id has not reset (no artificial backfill!).
+  const competingGenesis = w.inner.provider.request("s1", "POST", "/v1/workspaces/ws/lock", {
+    entries: [{ v: 1, ws: "ws", seq: 0, prev: null, at: T + 400, kind: "genesis", body: {}, sig: { alg: "Ed25519", key: "11".repeat(32), sig: "22".repeat(64) } }],
+    cas: true,
+  }, null);
+  const competingRes = await w.run(competingGenesis);
+  assert.equal(competingRes.error?.code, "lock_exists", "Cloud rejects any competing new genesis while original moved lock stays preserved");
 
-  // 3. Once s3Id also resets with a verified Pion receipt, cleanup finishes cleanly even without prior `pinnedHeld`!
+  // 3. Once s3Id also resets with a verified Pion receipt, the next read sends updated `logs` (covering s3Id) + all 3
+  //    verified Pion receipts -> BOTH Cloud and local Core clear cleanly without any manual Cloud backfill!
   const st3 = resetStation(w, s3Id, PION_SERVES);
   st3.keeps = "none";
   st3.reset = signReceipt(s3Seed, s3Id, "ws", movedGenesis);
@@ -1067,10 +1080,8 @@ test("moved workspace reset receipts: Pion serves (without `told`), bringMoved n
       { id: s3Id, name: "pion-3", online: true, last_seen: null },
     ],
   }));
-  // Re-seed cloud chain so DELETE verifies all 3 receipts end-to-end.
-  w.r.cloud.chains.set("ws", [...chainNow]);
   await w.run(read(w.inner, "ws"));
-  assert.equal(deleteCalls, 2, "DELETE sent with all 3 verified Pion receipts");
+  assert.equal(deleteCalls, 2, "DELETE sent with updated personal-log heads and all 3 verified Pion receipts");
   assert.equal(held(w.inner, "ws")?.head, null, "local moved lock cleared once all 3 stations verified");
-  assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved lock cleared");
+  assert.equal(w.r.cloud.chains.has("ws"), false, "cloud moved lock cleared naturally on Cloud");
 });

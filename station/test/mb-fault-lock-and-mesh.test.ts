@@ -781,24 +781,36 @@ test("real Pion binary `lock reset` signs Ed25519 reset receipt served on GET /l
   const receiptPath = join(a!.data, "mesh", "lock.json.reset-receipt");
   assert.equal(existsSync(receiptPath), true, "reset receipt written beside lock.json");
 
+  const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(a!.id, "hex")]);
+  const pubKey = createPublicKey({ key: spki, format: "der", type: "spki" });
+  const verifyServedReceipt = (bodyReset: any, label: string) => {
+    assert.equal(bodyReset?.head, null, `${label}: head is null`);
+    const parsed = parseLockResetReceipt(bodyReset?.reset);
+    assert.ok(parsed !== null, `${label}: GET /lock served invalid reset receipt: ${JSON.stringify(bodyReset)}`);
+    assert.equal(parsed.ws, WS);
+    assert.equal(parsed.station, a!.id);
+    assert.equal(parsed.genesis, genesisHash);
+    assert.equal(
+      nodeVerify(null, Buffer.from(lockResetMessage(WS, a!.id, genesisHash, parsed.at), "utf8"), pubKey, Buffer.from(parsed.sig, "hex")),
+      true,
+      `${label}: real Pion reset receipt verifies with station Ed25519 public key`,
+    );
+  };
+
+  // 1. Live daemon reload WITHOUT restarting `a`: GET /admin/api/lock immediately observes the reset & serves the signed receipt.
+  const liveBody = await given("live Pion daemon serves reset receipt without restart", async () => {
+    const [st, body] = await ask(c1.conn, "GET", "/admin/api/lock");
+    return st === 200 && body?.head === null && body?.reset ? body : null;
+  }, 15_000, () => a!.run.err().slice(-2000));
+  verifyServedReceipt(liveBody, "live no-restart reload");
+
+  // 2. Receipt also persists across daemon restart.
   await restart(a!);
   const c2 = await enter();
   assert.equal(c2.line.ok, true, JSON.stringify(c2.line));
   const [stReset, bodyReset] = await ask(c2.conn, "GET", "/admin/api/lock");
   assert.equal(stReset, 200);
-  assert.equal(bodyReset?.head, null);
-  const parsed = parseLockResetReceipt(bodyReset?.reset);
-  assert.ok(parsed !== null, `GET /lock served invalid reset receipt: ${JSON.stringify(bodyReset)}`);
-  assert.equal(parsed.ws, WS);
-  assert.equal(parsed.station, a!.id);
-  assert.equal(parsed.genesis, genesisHash);
-  const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(a!.id, "hex")]);
-  const pubKey = createPublicKey({ key: spki, format: "der", type: "spki" });
-  assert.equal(
-    nodeVerify(null, Buffer.from(lockResetMessage(WS, a!.id, genesisHash, parsed.at), "utf8"), pubKey, Buffer.from(parsed.sig, "hex")),
-    true,
-    "real Pion reset receipt verifies with station Ed25519 public key",
-  );
+  verifyServedReceipt(bodyReset, "after restart");
 
   // Re-pinning a fresh genesis immediately clears the receipt on disk and omits it from GET /lock.
   const owner2 = dev();
