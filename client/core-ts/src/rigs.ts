@@ -131,6 +131,8 @@ export class Rigs {
   readonly #env: RigsEnv;
   /// What each station last said of its workspace's rigs (`GET /rigs`, the `rigs` event), by the station's address.
   readonly #said = new Map<string, { workspace: string; rigs: J[] }>();
+  /// How many events of its list each station told: a read begun before the last one is older than it.
+  readonly #told = new Map<string, number>();
   /// The number of the settings signed here last, by rig.
   readonly #numbered = new Map<string, number>();
 
@@ -144,8 +146,10 @@ export class Rigs {
   read(station: string): Effect.Effect<void, CoreError> {
     return Effect.suspend(() => {
       const at = StationAddr.parse(station);
+      // (an event told while it was on its way says what is newer: its answer is dropped then)
+      const told = this.#told.get(station) ?? 0;
       return Effect.map(Effect.orElseSucceed(this.#env.call(at, "GET", "/rigs", null), () => null), (r) => {
-        if (r !== null) this.#take(station, at.workspace, r);
+        if (r !== null && (this.#told.get(station) ?? 0) === told) this.#take(station, at.workspace, r);
       });
     });
   }
@@ -153,6 +157,7 @@ export class Rigs {
   /// A station's event: `rigs`, the workspace's rigs as it has them now.
   heard(station: string, name: string, data: unknown): void {
     if (name !== "rigs") return;
+    this.#told.set(station, (this.#told.get(station) ?? 0) + 1);
     let workspace: string;
     try {
       workspace = StationAddr.parse(station).workspace;

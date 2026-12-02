@@ -298,7 +298,8 @@ export class LogsStore {
   evict(station: string, session: string): void {
     this.#evicted.add(K("transcript", station, session));
     this.#env.write(() => {
-      this.#logCache.clear();
+      // (its items alone: every chat's messages read lately stay)
+      this.#logCache.deletePrefix(`${K("transcript", station, session)}\u0001`);
       if (this.#env.sql.run("DELETE FROM transcript WHERE station = ? AND session = ?", [station, session]) > 0) this.tellLog("transcript", station, session);
       this.#env.sql.run("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1", [station, session]);
     });

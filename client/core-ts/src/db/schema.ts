@@ -873,7 +873,7 @@ export function ensureSharedSidecar(sql: Sql, snapshot?: SchemaSnapshot): void {
 }
 
 /// What is kept of each log (a thread's entries, `entry`; an agent's transcript, `transcript`) as the device holds
-/// within its room (data.ts KEPT): when its chat was last opened here, and whether its items were let go for room.
+/// within its room (data.ts TRANSCRIPTS_KEPT_DESKTOP, TRANSCRIPTS_KEPT_PHONE): when its chat was last opened here, and whether its items were let go for room.
 /// Made where missing at every open, as `said`.
 export function ensureKept(sql: Sql, snapshot?: SchemaSnapshot): void {
   const has = snapshot ? snapshot.tables.has("log_use") : sql.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'log_use'").length > 0;
