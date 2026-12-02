@@ -122,6 +122,9 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
         self.personal_loaded_k(fence, fn() -> Unit {
           match self.personal_fence_broken(fence) {
             Some(e) => answer(protocol::CoreEvent::Err(id, e))
+            // (not read: no page of a lock not known, read again by the next ask)
+            None if !self.lock_writes.personal.loaded =>
+            answer(protocol::CoreEvent::Err(id, personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
             None => match state_now() {
               Some(ev) => answer(ev)
               None => answer(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "not a workspace of the signed-in accounts" }))

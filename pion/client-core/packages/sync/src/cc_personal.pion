@@ -477,7 +477,7 @@ fn personal_pending_kept(v : base_codec::Json) -> Option[Array[base_codec::Json]
 /// that holds; None where it is not that.
 fn personal_genesis_kept(g : base_codec::Json, sub : String) -> Option[(Option[String], form::Json)] {
   let replace = match base_codec::json_get(g, "replace") {
-    Some(base_codec::Json::Str(r)) => Some(r)
+    Some(base_codec::Json::Str(r)) => if is_hex64(r) { Some(r) } else { return None }
     Some(base_codec::Json::Null) => None
     _ => return None
   }
@@ -960,7 +960,8 @@ fn ClientCore::personal_bound_in(self : ClientCore, effective : Option[views::Ef
 fn ClientCore::personal_load_shown(self : ClientCore) -> Unit {
   let st = self.lock_writes.personal
   // (once a page asked it: a read that failed is read again by the next act, never by the page it would tell again)
-  if st.loaded || st.loading || st.shown_read || self.lock_writes.personal_host.is_none() {
+  // (a read on its way already: this page waits on it too, told as it lands)
+  if st.loaded || st.shown_read || self.lock_writes.personal_host.is_none() {
     return
   }
   let fence = self.personal_fence()
