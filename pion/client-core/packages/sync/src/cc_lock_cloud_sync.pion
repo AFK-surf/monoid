@@ -115,10 +115,20 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
   if sub.length() == 0 || self.person_lock_entries.length() == 0 {
     return
   }
+  self.keep_person_lock_pinned_k(sub, fn(_ : Bool) -> Unit { () })
+}
+
+/// The same, `k` told whether what is pinned now (or one pinned after it) was written: the one way the chain pinned
+/// reaches the disk, a chain let go of (`forget`, none pinned) written as none.
+fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (Bool) -> Unit) -> Unit {
+  if sub.length() == 0 || self.lock_writes.on_person_lock_pinned.is_none() {
+    k(false)
+    return
+  }
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [] }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -130,6 +140,7 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
   }
   w.latest = snap
   w.kept = false
+  w.waiting.push(k)
   if w.writing {
     w.again = true
     return
@@ -144,13 +155,22 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
   }
   w.writing = true
   w.again = false
+  let told = w.waiting.copy()
+  w.waiting.clear()
   cb(sub, w.latest, fn(ok : Bool) -> Unit {
     w.writing = false
     if w.again {
+      // (those told of this write wait for the one after it, which writes what was pinned since)
+      for i in 0..<told.length() {
+        w.waiting.push(told[i])
+      }
       self.write_person_lock(sub, w)
       return
     }
     w.kept = ok
+    for i in 0..<told.length() {
+      (told[i])(ok)
+    }
   })
 }
 
@@ -158,7 +178,7 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
 /// put in its place.
 fn ClientCore::retry_person_write(self : ClientCore, sub : String) -> Unit {
   match self.lock_writes.person_writes.get(sub) {
-    Some(w) => if !w.kept && !w.writing && w.latest.length() > 0 {
+    Some(w) => if !w.kept && !w.writing {
       self.write_person_lock(sub, w)
     }
     None => ()
@@ -185,7 +205,7 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
 }
 
 /// The genesis hash of the person's own lock pinned here, "" where none is.
-fn ClientCore::person_lock_root(self : ClientCore) -> String {
+pub fn ClientCore::person_lock_root(self : ClientCore) -> String {
   if self.person_lock_entries.length() == 0 {
     return ""
   }

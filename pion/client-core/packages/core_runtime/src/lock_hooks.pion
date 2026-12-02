@@ -3,6 +3,8 @@
 
 import "base_codec"
 import "effect"
+import "mesh"
+import "shell"
 import "sync"
 
 /// An event of account `sub`'s `/v1/events` socket, for the core (a lock that moved on at the cloud).
@@ -16,15 +18,29 @@ fn runtime_cloud_event(sess : RuntimeSession, sub : String, ev : sync::CloudEven
 
 /// The person's own lock as it is pinned now, written to host storage (`keptAs(sub)`, read at start by
 /// `load_person_lock_json`) in a task of its own, `done` told whether it was (the core writes one at a time, and again
-/// where one failed); the `lock` and `vaults` topics told at once, as what they show of the person's devices moved on.
+/// where one failed); none pinned (`forget`) deletes it. The `lock` and `vaults` topics told at once, as what they show
+/// of the person's devices moved on.
 fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
-  if sess.stopped || sub.length() == 0 || entries.length() == 0 {
+  if sess.stopped || sub.length() == 0 {
     done(false)
     return
   }
   emit_topic_refresh(sess, "lock")
   emit_topic_refresh(sess, "vaults")
   let key = sync::person_lock_storage_key(sub)
+  if entries.length() == 0 {
+    storage_put_json_k(sess.sh, key, None, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Err(e) => {
+          log_runtime_warn("personal lock not let go of: " + e)
+          done(false)
+        }
+        Ok(_) => done(true)
+      }
+      let _ = drain_and_emit(sess)
+    })
+    return
+  }
   let doc = base_codec::json_arr(entries)
   let _ = sess.core.rt.fork_quiet_named("person-lock:storage.set", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     write_storage_json_k(sess.sh, key, doc, fn(r : Result[Unit, String]) -> Unit {
@@ -39,4 +55,86 @@ fn keep_person_lock(sess : RuntimeSession, sub : String, entries : Array[base_co
       let _ = drain_and_emit(sess)
     })
   })
+}
+
+/// One JSON record of the person's own lock kept in host storage (`personal-lock.ts` `#read`), in a task of its own:
+/// Ok(None) where none is kept or what is kept is not JSON (as the TypeScript core reads it: `parseJson` of it null).
+fn storage_get_json_k(sh : shell::Shell, key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
+  storage_get_k(sh, key, fn(r : Result[Option[Bytes], String]) -> Unit {
+    match r {
+      Err(e) => k(Err(e))
+      Ok(None) => k(Ok(None))
+      Ok(Some(b)) =>
+      match base_codec::json_parse(bytes_to_str(b)) {
+        base_codec::JsonParseResult::Ok(j) => k(Ok(Some(j)))
+        base_codec::JsonParseResult::Err(_) => k(Ok(None))
+      }
+    }
+  })
+}
+
+/// One JSON record written to host storage, or deleted (None), in a task of its own.
+fn storage_put_json_k(sh : shell::Shell, key : String, v : Option[base_codec::Json], k : (Result[Unit, String]) -> Unit) -> Unit {
+  match v {
+    Some(doc) => storage_set_k(sh, key, base_codec::json_stringify(doc).to_bytes(), k)
+    None => storage_delete_k(sh, key, k)
+  }
+}
+
+/// The core's host for the person's own lock (`ClientCore::set_personal_host`): this device's key on it through
+/// `DeviceIdentity` (the seed never leaves it), the records kept beside it in host storage.
+fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sync::PersonalHost {
+  sync::PersonalHost::{
+    key_id: fn() -> Result[Option[String], String] { identity.personal_id() },
+    make: fn(reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+      identity.make_personal_k(reason, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    unseal: fn(reason : String, k : (Result[Int, String]) -> Unit) -> Unit {
+      identity.unseal_personal_k(reason, fn(r : Result[Int, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    sign: fn(h : Int, bytes : Bytes) -> Option[Bytes] { identity.sign_personal(h, bytes) },
+    release: fn(h : Int) -> Unit { identity.release_personal(h) },
+    // (the mesh's base key, read in a task of its own as every mesh of the session reads it, `device_seed_k`; its id
+    // the one this device is known by, else nothing signed)
+    sign_base: fn(bytes : Bytes, k : (Option[Bytes]) -> Unit) -> Unit {
+      let _ = sess.core.rt.fork_quiet_named("personal-lock:sign-base", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        device_seed_k(sess, fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+          fk(effect::Exit::Succeeded(()))
+          let sig = match ex {
+            effect::Exit::Succeeded(Some(seed)) =>
+            match device_id_of_base(seed) {
+              Some(id) => if id == identity.base_id() {
+                let (_, s) = mesh::ed25519_sign(seed, bytes)
+                if s.length() == 64 { Some(s) } else { None }
+              } else {
+                None
+              }
+              None => None
+            }
+            _ => None
+          }
+          k(sig)
+          let _ = drain_and_emit(sess)
+        })
+      })
+    },
+    read: fn(key : String, k : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
+      storage_get_json_k(sess.sh, key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    write: fn(key : String, v : Option[base_codec::Json], k : (Result[Unit, String]) -> Unit) -> Unit {
+      storage_put_json_k(sess.sh, key, v, fn(r : Result[Unit, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+  }
 }
