@@ -148,10 +148,47 @@ fn message_keys_sql(range : String, limit : String, legacy : Bool) -> String {
   limit
 }
 
+fn is_blank_js(s : String) -> Bool {
+  let raw = s.to_bytes()
+  let n = raw.length()
+  let mut i = 0
+  while i < n {
+    let b0 = raw[i].to_int() & 0xFF
+    if b0 < 0x80 {
+      if !jscase::is_space(b0) {
+        return false
+      }
+      i = i + 1
+    } else if b0 != 0xC2 && b0 != 0xE1 && b0 != 0xE2 && b0 != 0xE3 && b0 != 0xEF {
+      // Every non-ASCII JS whitespace code point starts with one of these 5 UTF-8 lead bytes.
+      return false
+    } else {
+      return jscase::trim(s) == ""
+    }
+  }
+  true
+}
+
 fn messages_sql(range : String, limit : String, legacy : Bool) -> String {
-  "SELECT * FROM merged WHERE thread = ?1 AND n IN (" +
+  "SELECT n, author_kind, author, text, attachments, agent_identity, created_at FROM merged WHERE thread = ?1 AND n IN (" +
   message_keys_sql(range, limit, legacy) +
   "\n) ORDER BY n"
+}
+
+fn needs_first_text(row : Map[String, base_codec::Json]) -> Bool {
+  let non_blank = fn(k : String) -> Bool {
+    match row.get(k) {
+      Some(base_codec::Json::Str(s)) => jscase::trim_white(s) != ""
+      _ => false
+    }
+  }
+  if non_blank("title") || non_blank("auto_title") {
+    return false
+  }
+  match row.get("surface") {
+    Some(base_codec::Json::Str("chat")) | Some(base_codec::Json::Str("ember")) | Some(base_codec::Json::Str("stillfail")) => false
+    _ => true
+  }
 }
 
 fn message_times_sql(range : String, limit : String, legacy : Bool) -> String {
@@ -268,11 +305,7 @@ fn with_runtime(identity : Option[js_json::JValue], runtime : String) -> base_co
   base_codec::json_obj(fields)
 }
 
-fn original_runtime(db : sql_db::Db, key : base_codec::Json) -> Result[Option[String], String] {
-  let ordered = match db_exists(db, "index", "runtime_sessions_ordered") {
-    Ok(v) => v
-    Err(e) => return Err(e)
-  }
+fn original_runtime_with(db : sql_db::Db, key : base_codec::Json, ordered : Bool) -> Result[Option[String], String] {
   let sql = if ordered {
     "SELECT COALESCE(s.original_runtime,\n  (SELECT r.runtime FROM runtime_sessions r INDEXED BY runtime_sessions_ordered WHERE r.session_key = s.key ORDER BY r.at, r.rowid LIMIT 1),\n  s.runtime) AS runtime FROM sessions s WHERE s.key = ?"
   } else {
@@ -761,6 +794,7 @@ pub struct ReadingStepper {
   words : Array[String]
   pub pages : Pages
   mut legacy : Bool
+  mut has_runtime_sessions_ordered : Option[Bool]
   mut phase : ReadingPhase
   pub mut scope_pending : Bool
   pub mut session_list_pending : Bool
@@ -787,11 +821,27 @@ pub fn ReadingStepper::new(
     words: words,
     pages: Pages::new(words, asker, limit, offset),
     legacy: false,
+    has_runtime_sessions_ordered: None,
     phase: ReadingPhase::Init,
     scope_pending: false,
     session_list_pending: false,
     said_scope_pending: false,
     said_session_list_pending: false,
+  }
+}
+
+fn ReadingStepper::runtime_sessions_ordered(self : ReadingStepper, db : sql_db::Db) -> Result[Bool, String] {
+  match self.has_runtime_sessions_ordered {
+    Some(v) => Ok(v)
+    None => {
+      match db_exists(db, "index", "runtime_sessions_ordered") {
+        Ok(v) => {
+          self.has_runtime_sessions_ordered = Some(v)
+          Ok(v)
+        }
+        Err(e) => Err(e)
+      }
+    }
   }
 }
 
@@ -1151,14 +1201,18 @@ fn ReadingStepper::init_thread(
   } else {
     "slack"
   }
-  let first_text = match db_one(
-    db,
-    "SELECT m.text FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?",
-    [id],
-  ) {
-    Ok(Some(r)) => json_text_of(row_field(r, "text"))
-    Ok(None) => None
-    Err(e) => return Err(e)
+  let first_text = if needs_first_text(row) {
+    match db_one(
+      db,
+      "SELECT m.text FROM thread_state t JOIN merged m ON m.thread = t.thread AND m.n = t.person_n WHERE t.thread = ?",
+      [id],
+    ) {
+      Ok(Some(r)) => json_text_of(row_field(r, "text"))
+      Ok(None) => None
+      Err(e) => return Err(e)
+    }
+  } else {
+    None
   }
   let title = title_of(row, first_text)
   let wants_messages = self.wants("message")
@@ -1315,18 +1369,28 @@ fn ReadingStepper::step_thread_batch(
       None => ""
     }
     let files : Array[String] = []
-    match parsed_jval(row_field(r, "attachments")) {
-      Some(js_json::JValue::Arr(xs)) => {
-        for j in 0..<xs.length() {
-          match jv_string_of(xs[j].get("name")) {
-            Some(n) => if n != "" { files.push(n) }
-            None => ()
+    match row_field(r, "attachments") {
+      base_codec::Json::Str(att_s) if att_s != "" && att_s != "[]" => {
+        match js_json::jval_try_parse(att_s) {
+          Some(js_json::JValue::Arr(xs)) => {
+            for j in 0..<xs.length() {
+              match jv_string_of(xs[j].get("name")) {
+                Some(n) => if n != "" { files.push(n) }
+                None => ()
+              }
+            }
           }
+          _ => ()
         }
       }
       _ => ()
     }
-    if jscase::trim(text) == "" && files.length() == 0 {
+    if is_blank_js(text) && files.length() == 0 {
+      continue
+    }
+    let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
+    // Skip non-matching messages before parsing `agent_identity`, querying `original_runtime`, or allocating refs.
+    if !has(doc_body, self.words) {
       continue
     }
     let author_kind = row_field(r, "author_kind")
@@ -1350,7 +1414,11 @@ fn ReadingStepper::step_thread_batch(
       match st.origins.get(a) {
         Some(_) => ()
         None => {
-          let found = match original_runtime(db, author) {
+          let ordered = match self.runtime_sessions_ordered(db) {
+            Ok(v) => v
+            Err(e) => return Err(e)
+          }
+          let found = match original_runtime_with(db, author, ordered) {
             Ok(Some(rt)) => Some(rt)
             Ok(None) => {
               let mut fallback : Option[String] = None
@@ -1398,7 +1466,6 @@ fn ReadingStepper::step_thread_batch(
       }
       None => ()
     }
-    let doc_body = if files.length() > 0 { text + "\n" + host_shim::join_strings(files, "\n") } else { text }
     self.pages.add(
       Doc::{
         key: "m:" + sql_db::stringify_json(st.id) + ":" + sql_db::stringify_json(msg_n),

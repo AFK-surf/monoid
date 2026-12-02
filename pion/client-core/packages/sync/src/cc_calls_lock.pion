@@ -1,10 +1,14 @@
 // The workspace lock's calls (`lock.<name>` with `workspace`, `client/core-ts/src/core/calls.ts` `LOCK_CALLS`,
-// `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, and the changes
-// this device signs on a chain that has not moved (`renew`, `disable`, `addStation`). The others (`open`, `toggle`,
-// `removeDevice`, `joinStation`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`, `handOver`, `confirmSigner`)
-// and every change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall
-// through to the router's `unknown_call`, never to a weaker path. (`removeDevice` waits for the vaults' keying anew
-// of what the device held, `tookOut`: answered without it, the device taken out would still open them.)
+// `client/core-ts/src/views/lock.ts` `run`) this core answers: `state`, `dismiss`, `pendingDismiss`, `toggle` (the
+// draft's), `open` (a genesis, `cc_lock_open.pion`), the changes this device signs on a chain that has not moved
+// (`renew`, `disable`, `addStation`, `joinStation`), and `handOver` / `confirmSigner` as far as this core goes without a
+// person's own lock in hand (`handOver` as the TypeScript core answers it before its time; on a moved chain answered
+// as done; else refused as a change not allowed, as for a device not on its person's own lock; `confirmSigner` refused
+// as for such a device). The others (`removeDevice`, `pair*`, `restartOwn`, `forgetOwn`, `switchToMonoid`) and every
+// change of a moved workspace or one that goes through a person's own lock are not answered yet: they fall through to
+// the router's `unknown_call`, or are refused (`lock_moved`), never a weaker path. (`removeDevice` waits for the
+// vaults' keying anew of what the device held, `tookOut`: answered without it, the device taken out would still open
+// them.)
 
 import "base_codec"
 import "crypto"
@@ -16,8 +20,13 @@ import "protocol"
 /// The lock's calls answered here.
 pub fn is_lock_call_here(name : String) -> Bool {
   name == "lock.state" || name == "lock.dismiss" || name == "lock.pendingDismiss" || name == "lock.renew" ||
-  name == "lock.disable" || name == "lock.addStation"
+  name == "lock.disable" || name == "lock.addStation" || name == "lock.toggle" || name == "lock.open" || name == "lock.joinStation" ||
+  name == "lock.handOver" || name == "lock.confirmSigner"
 }
+
+/// From when (unix seconds) a workspace's chain is handed over by itself (`client/core-ts/src/lock-handover.ts`
+/// `HAND_OVER_FROM`): before it `lock.handOver` is no call at all.
+let HAND_OVER_FROM : Double = 1794614400.0
 
 /// What a lock call that answers later says (`reply_later`): what the write was asked under no longer standing, the
 /// error it stands on (an account let go of is told nothing it did).
@@ -91,6 +100,52 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
+    // A device or station of the draft left out, or put back.
+    "lock.toggle" => {
+      self.lock_toggle(ws, param("id"))
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+    // The owner turns the lock on, as the draft stands (a moved or pinned lock refused: `lock_open_refusal`).
+    "lock.open" => {
+      let fence = self.lock_fence(ws, sub)
+      // (its answer is taken under what it was asked under, `open_fence_broken`, in `bring_genesis_k`: the genesis held
+      // moves the authorization, as it enters safe mode)
+      self.lock_open_k(fence, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        if self.account_epoch != fence.epoch {
+          self.reply_later(protocol::CoreEvent::Err(id, signed_out_error(self.lang)))
+          return
+        }
+        match r {
+          Ok(v) => {
+            if ws == self.workspace {
+              self.sync.schedule_lock_refresh(self.rt)
+            }
+            self.reply_later(protocol::CoreEvent::Ok(id, v, None))
+          }
+          Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
+        }
+      })
+      return None
+    }
+    // Handed over by itself from HAND_OVER_FROM on (`handsOver`), else no such call; moved already, done. Its plan and
+    // its `moved` need this device on its person's own lock (`personal.standing`, its key), which this core does not
+    // hold: refused as for a device not on it (`notAllowed`), nothing signed.
+    "lock.handOver" => {
+      if self.rt.now().to_double() / 1000.0 < HAND_OVER_FROM {
+        return Some(protocol::CoreEvent::Err(id, lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "lock.handOver")]))))
+      }
+      match self.held_lock_state(ws) {
+        Some(st) => if st.moved.is_some() {
+          return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        }
+        None => ()
+      }
+      return Some(protocol::CoreEvent::Err(id, lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
+    }
+    // This device's signer said on its person's own log (`personal-lock.ts` `confirmSigner`): only a device on that
+    // log says it, which this core does not hold (`personal_outside`).
+    "lock.confirmSigner" =>
+    return Some(protocol::CoreEvent::Err(id, lock_err("personal_outside", i18n::tr(self.lang, "core-misc.personal.outside"))))
     _ => ()
   }
   // The changes signed on the chain: none where it moved, none here where it goes through a person's own lock.
@@ -174,6 +229,11 @@ fn ClientCore::call_lock(self : ClientCore, req : protocol::CoreRequest, id : In
       ) -> Unit {
         self.lock_call_done(id, fence, r)
       })
+      None
+    }
+    // A station of the workspace from before taken in (`joinStation`, `cc_lock_open.pion`).
+    "lock.joinStation" => {
+      self.lock_join_station_k(fence, param("station"), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit { self.lock_call_done(id, fence, r) })
       None
     }
     _ => self.router.handle(req)

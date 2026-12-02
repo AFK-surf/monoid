@@ -120,18 +120,40 @@ fn ClientCore::persist_lock_state_for_workspace(
   kept_entries : Array[form::Json],
   kept_aside : Array[form::Json],
   seen : Option[base_codec::Json],
+  cloud_only : Bool = false,
 ) -> Result[Unit, String] {
-  let raw = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
+  let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
     None => return Ok(())
   }
+  // (marked as the cloud's alone, `cloudOnly`, in the same write as the chain, as the caller says it is now)
+  let keep_mark = cloud_only
+  let raw = if keep_mark {
+    match base_codec::json_parse(raw0) {
+      base_codec::JsonParseResult::Ok(nj) => base_codec::json_stringify(with_field(nj, "cloudOnly", Some(base_codec::json_bool(true))))
+      base_codec::JsonParseResult::Err(_) => return Err("failed to persist lock state: unreadable record")
+    }
+  } else {
+    raw0
+  }
   match store::put_workspace_pref(self.db, target_ws, "lock", raw) {
-    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Ok(_) => {
+      self.lock_writes.cloud_only.set(target_ws, keep_mark)
+      Ok(())
+    }
     sql::SqlResult::Err(e) => {
       let msg = "failed to persist lock state: " + e.to_string()
       self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
       Err(msg)
     }
+  }
+}
+
+/// A kept lock record's own `cloudOnly` (`Held.cloudOnly`): its top-level field alone.
+fn cloud_only_of(doc : base_codec::Json) -> Bool {
+  match base_codec::json_get(doc, "cloudOnly") {
+    Some(base_codec::Json::Bool(true)) => true
+    _ => false
   }
 }
 
@@ -153,6 +175,8 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       return Ok(slot)
     }
   }
+  // (whether it is the cloud's alone: its own top-level `cloudOnly`, nothing it carries inside)
+  self.lock_writes.cloud_only.set(target_ws, cloud_only_of(doc))
   let root : String = match base_codec::json_get(doc, "head") {
     Some(base_codec::Json::Null) => {
       // Valid TS unlocked workspace record: `{"head": null, "entries": [], "seen": [...]}` (`views/lock.ts:1249`).

@@ -112,6 +112,9 @@ fn chooser_by(
       |> ignore
     },
   )
+  if press is None {
+    menu_drag_button(b, side~, presented=false, count=fn() { choices().length() }, can=fn() { !disabled() }) |> ignore
+  }
   menu.menu(b, choices, chosen, choose, side, false, loc~)
   // (what is told as its menu opens and shuts (`on_open`): shut as it goes, open or not)
   match on_open {
