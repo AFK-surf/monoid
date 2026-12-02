@@ -85,7 +85,7 @@ case "$PLATFORM" in
     sh "$SCRIPT_DIR/build-stillfail.sh" android "$LIB"
     check_syms "$BIN/llvm-nm" "$LIB" \
       invar_main JNI_OnLoad Java_dev_invar_Native_start \
-      pion_stillfail_host_attach pion_core_runtime_start \
+      pion_stillfail_host_attach pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_host_web_auth mb_host_app_scheme mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       bsh_start bsh_random
@@ -125,7 +125,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
 
     sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB"
     check_syms llvm-nm "$LIB" \
-      main pion_stillfail_host_attach pion_core_runtime_start \
+      main pion_stillfail_host_attach pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       stillfail_host_station_win_init bsh_start bsh_random
@@ -139,7 +139,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
       -ld3d11 -ldxgi -ld3dcompiler -ldwrite -ld2d1 -lwindowscodecs -lole32 -loleaut32 -luser32 -lgdi32 \
       -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
-      -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject \
+      -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
       -Wl,/STACK:16777216
     echo "OK: Windows x64 staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
     ;;

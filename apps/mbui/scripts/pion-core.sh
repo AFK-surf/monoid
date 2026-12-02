@@ -110,6 +110,21 @@ cmd_build() {
     -c "$SF_SRC/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" \
     -o "$out_dir/core_runtime_bridge.o"
 
+  # secure.* (pion/client-core/packages/core_runtime/native/core_secure.h): the Keychain on Apple, files on Linux
+  case "$target" in
+    darwin-*)
+      "$CC" -O2 -Wall -Wextra -Werror -fobjc-arc \
+        -I"$ROOT/src/host" \
+        -c "$SF_SRC/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
+        -o "$out_dir/core_secure.o"
+      ;;
+    *)
+      "$CC" -O2 -Wall -Wextra -Werror \
+        -c "$SF_SRC/pion/client-core/packages/core_runtime/native/core_secure_posix.c" \
+        -o "$out_dir/core_secure.o"
+      ;;
+  esac
+
   rm -f "$out_dir/libpion_core.a"
   case "$target" in
     darwin-*)
@@ -118,7 +133,8 @@ cmd_build() {
         "$out_dir/pion_rt.o" \
         "$out_dir/shell_pion.o" \
         "$out_dir/core_pion.o" \
-        "$out_dir/core_runtime_bridge.o"
+        "$out_dir/core_runtime_bridge.o" \
+        "$out_dir/core_secure.o"
       ;;
     linux-*)
       ar -M <<EOF
@@ -128,6 +144,7 @@ ADDMOD $out_dir/pion_rt.o
 ADDMOD $out_dir/shell_pion.o
 ADDMOD $out_dir/core_pion.o
 ADDMOD $out_dir/core_runtime_bridge.o
+ADDMOD $out_dir/core_secure.o
 SAVE
 END
 EOF
@@ -160,6 +177,7 @@ cmd_smoke() {
         "$out_dir/libpion_core.a" \
         "$shell_dir/libstillfail_shell.a" \
         $shell_libs \
+        -framework Foundation -framework Security -framework LocalAuthentication \
         -lpthread \
         -o "$smoke_bin"
       ;;

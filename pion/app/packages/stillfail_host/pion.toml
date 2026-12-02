@@ -18,6 +18,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
 cc_flags = [
   "-O2",
@@ -36,6 +37,7 @@ frameworks = [
   "MetricKit",
   "SystemConfiguration",
   "Security",
+  "LocalAuthentication",
   "CoreFoundation",
 ]
 libs = ["iconv", "resolv", "pthread"]
@@ -47,6 +49,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
 cc_flags = [
   "-O2",
@@ -64,6 +67,7 @@ frameworks = [
   "AuthenticationServices",
   "MetricKit",
   "Security",
+  "LocalAuthentication",
   "CoreFoundation",
 ]
 libs = ["iconv", "resolv", "pthread"]
@@ -75,6 +79,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
 cc_flags = [
   "-O2",
@@ -109,6 +114,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_win.c",
 ]
 cc_flags = [
   "-O2",
@@ -119,7 +125,7 @@ cc_flags = [
   "-I../core/native",
   "-I../../../base/packages/shell/native",
 ]
-libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd"]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32"]
 
 [link.android]
 c_sources = [
@@ -127,6 +133,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
 cc_flags = [
   "-O2",

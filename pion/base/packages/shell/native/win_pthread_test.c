@@ -1,7 +1,7 @@
 // Checks `win_pthread.h` on an MSVC-ABI build (`clang --target=x86_64-pc-windows-msvc`):
 //   clang -O2 -Wall -Wextra -Werror win_pthread_test.c -o win_pthread_test.exe && win_pthread_test.exe
 // Mutual exclusion under contention, signal/broadcast hand-offs, a timed wait that never ends before its deadline
-// and ends on a signal before it, one-time init run once across threads, and thread identity.
+// and ends on a signal before it, one-time init run once across threads, thread identity, and a detached thread.
 #include "win_pthread.h"
 
 #include <stdio.h>
@@ -50,6 +50,15 @@ static void *worker(void *arg) {
         g_count += 1;
         pthread_mutex_unlock(&g_lock);
     }
+    return NULL;
+}
+
+static void *detached(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_lock);
+    g_go = 3;
+    pthread_cond_broadcast(&g_cond);
+    pthread_mutex_unlock(&g_lock);
     return NULL;
 }
 
@@ -125,6 +134,16 @@ int main(void) {
     CHECK(pthread_join(s, NULL) == 0);
     CHECK(pthread_equal(g_signaller_self, s));
     CHECK(mono_ns() < later_ns);
+
+    // A detached thread runs on and is never joined.
+    pthread_t d;
+    pthread_mutex_lock(&g_lock);
+    CHECK(pthread_create(&d, NULL, detached, NULL) == 0);
+    CHECK(pthread_detach(d) == 0);
+    while (g_go != 3) {
+        pthread_cond_wait(&g_cond, &g_lock);
+    }
+    pthread_mutex_unlock(&g_lock);
 
     // The realtime clock reads the calendar (after 2020-01-01).
     struct timespec wall;
