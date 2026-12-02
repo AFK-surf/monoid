@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fromBefore, linkedSession, linkedStation, named, peersOf, reachable, scopeOf, sessionThreadOf } from "./others.ts";
+import { fromBefore, linkedSession, linkedStation, linkedWorkspace, named, peersOf, reachable, scopeOf, sessionThreadOf } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -106,14 +106,15 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   if (there !== null && there !== here) {
     const target = handed !== null ? named0 : linkedSession(to)?.[0];
     if (target === undefined) throw new Error(`${to} names no chat`);
+    const toWorkspace = handed !== null ? null : linkedWorkspace(to);
     const call = peersOf(hub, key);
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     const files = await sendable(hub, key, paths);
-    const request: Json = { method: METHOD, session: key, to: target, text, from: { title, link } };
+    const request: Json = { method: METHOD, session: key, to: target, text, from: { title, link }, ...(toWorkspace !== null ? { toWorkspace } : {}) };
     let answer: Json;
     try {
       // The files first, the message naming them after (peer-files.ts).
-      if (files.length > 0) request.files = await sendAlong(call, there, key, target, files);
+      if (files.length > 0) request.files = await sendAlong(call, there, key, target, files, toWorkspace);
       answer = await call(there, request);
     } catch (error) {
       // What a station from before session.message answers it with (it took it for a task).

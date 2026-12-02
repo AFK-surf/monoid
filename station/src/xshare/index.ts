@@ -202,9 +202,15 @@ export class ChatShares {
     return this.deps.cloud.membership(ws)?.workspace_name ?? ws;
   }
 
-  /// The workspace a chat of this station is in.
+  /// The workspace a chat of this station is in, or null when its session row is gone (unknown).
   private chatWs(chat: string): string | null {
-    return this.deps.chatWs?.(chat) ?? this.home();
+    if (typeof this.deps.store.sessionWs === "function") {
+      const ws = this.deps.store.sessionWs(chat);
+      if (ws === undefined) return null;
+      return ws ?? this.home();
+    }
+    if (this.deps.chatWs) return this.deps.chatWs(chat);
+    return this.home();
   }
 
   /// The workspace of this station's a chat borrowed or a host said is for.
@@ -240,30 +246,30 @@ export class ChatShares {
     const a = as === undefined ? this.home() : as;
     const host = this.hostOf(station, a);
     if (host) return host[1].workspace;
-    const borrowed = Object.values(this.readState().borrowed).find((b) => b.station === station && this.asOf(b) === a);
-    if (borrowed) return borrowed.workspace;
     return this.guestOf(station);
   }
 
-  /// The workspace on `station` that `request` targets for this station's workspace `as`: from the request's link or
-  /// borrowed chat when `station` is trusted for multiple workspaces, else `workspaceOf(station, as)`.
+  /// The workspace on `station` that `request` targets for this station's workspace `as`: from the request's explicit
+  /// target workspace, link, or approved borrowed chat when `station` is trusted for multiple workspaces, else
+  /// `workspaceOf(station, as)`.
   private targetWorkspaceFor(station: string, as: string | null, request: Json): string | null {
+    const toWorkspace = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
+    if (toWorkspace !== null) return this.reachesFor(station, as, toWorkspace) ? toWorkspace : null;
     const ref = typeof request?.args?.chat === "string" ? request.args.chat : typeof request?.chat === "string" ? request.chat : "";
     const linked = ref !== "" ? linkParts(ref) : null;
     if (linked !== null && linked.station === station && this.reachesFor(station, as, linked.workspace)) return linked.workspace;
     if (typeof request?.to === "string" && as !== null) {
-      const matches = this.borrowedMatches(station, request.to, as);
+      const matches = this.borrowedMatches(station, request.to, as).filter(([, b]) => this.hostOf(station, as, b.workspace) !== null);
       if (matches.length === 1) return matches[0]![1].workspace;
     }
     return this.workspaceOf(station, as);
   }
 
-  /// Whether workspace `as` of this station's may address `station` in `workspace` (trusted/borrowed for `as`, or a
-  /// guest station of `workspace`).
+  /// Whether workspace `as` of this station's may address `station` in `workspace` (explicitly approved in `hosts` for
+  /// `as`, or a guest station of `workspace`). Unapproved `borrowed`-only rows never grant network access.
   private reachesFor(station: string, as: string | null, workspace: string): boolean {
     if (this.hostOf(station, as, workspace) !== null) return true;
     const state = this.readState();
-    if (Object.values(state.borrowed).some((b) => b.station === station && b.workspace === workspace && this.asOf(b) === as)) return true;
     return station in (state.guests[workspace]?.stations ?? {});
   }
 
@@ -281,35 +287,46 @@ export class ChatShares {
     return Object.entries(guests).flatMap(([workspace, g]) => (station in g.stations ? [workspace] : []));
   }
 
-  /// Whether this station may ask `target` of workspace `workspace` (not its own) anything: a station chats are
-  /// shared from or with.
+  /// Whether this station may ask `target` of workspace `workspace` (not its own) anything: a station approved in
+  /// `hosts` or a guest station chats are shared with. Unapproved `borrowed`-only rows never grant reachability.
   reaches(target: string, workspace: string): boolean {
     const state = this.readState();
     if (Object.entries(state.hosts).some(([key, h]) => this.hostKey(key, h)[1] === target && h.workspace === workspace)) return true;
-    if (Object.values(state.borrowed).some((b) => b.station === target && b.workspace === workspace)) return true;
     return target in (state.guests[workspace]?.stations ?? {});
+  }
+
+  private addressOf(station: string, request: Json): { addressed: Json; outside: boolean } {
+    const as = typeof request?.workspace === "string" ? request.workspace : this.home();
+    const clean =
+      request !== null && typeof request === "object" && !Array.isArray(request) && "toWorkspace" in request
+        ? (() => {
+            const { toWorkspace: _tw, ...rest } = request;
+            return rest;
+          })()
+        : request;
+    const own = as === null ? null : this.deps.cloud.membership(as);
+    // Out of it (or a station of it): the transport says.
+    if (own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: clean, outside: false };
+    const workspace = this.targetWorkspaceFor(station, as, request);
+    if (workspace === null) return { addressed: clean, outside: false };
+    // For which of this station's workspaces, when it is not plain: not the home one, or the host's is one of this
+    // station's too (it would take the request for one of that workspace's).
+    const addressed = as !== this.home() || this.deps.cloud.membership(workspace) !== null ? { ...clean, workspace, as } : { ...clean, workspace };
+    return { addressed, outside: true };
   }
 
   /// A request to another station as it is sent (`send` sends it): to one of another workspace with that workspace.
   /// `request.workspace`, when given, is the one of this station's it is asked for (a session's); a station of another
   /// goes the shared way only, saying for which (`as`).
   address(station: string, request: Json): Json {
-    const as = typeof request?.workspace === "string" ? request.workspace : this.home();
-    const own = as === null ? null : this.deps.cloud.membership(as);
-    // Out of it (or a station of it): the transport says.
-    if (own === null || own.peers.some((p: Json) => p?.id === station)) return request;
-    const workspace = this.targetWorkspaceFor(station, as, request);
-    if (workspace === null) return request;
-    // For which of this station's workspaces, when it is not plain: not the home one, or the host's is one of this
-    // station's too (it would take the request for one of that workspace's).
-    return as !== this.home() || this.deps.cloud.membership(workspace) !== null ? { ...request, workspace, as } : { ...request, workspace };
+    return this.addressOf(station, request).addressed;
   }
 
   /// A request to another station as `address` makes it, sent (`send`). A message of a session to another workspace's
   /// lets that station answer it from then; one not taken, no more than before.
   async send(station: string, request: Json, send: (request: Json) => Promise<Json>): Promise<Json> {
-    const addressed = this.address(station, request);
-    const session = request?.method === "session.message" && addressed !== request && typeof request?.session === "string" ? (request.session as string) : null;
+    const { addressed, outside } = this.addressOf(station, request);
+    const session = request?.method === "session.message" && outside && typeof request?.session === "string" ? (request.session as string) : null;
     if (session === null) return send(addressed);
     const state = this.readState();
     const before = { replies: state.replies[session], answered: state.answered[session] };
@@ -464,7 +481,7 @@ export class ChatShares {
     for (const [chat, hosted] of Object.entries(state.hosted)) {
       if (shares.has(chat)) continue;
       this.expandLegacyTold(hosted);
-      const from = hosted.from ?? (this.deps.link(chat) !== null ? (this.chatWs(chat) ?? "") : "");
+      const from = hosted.from ?? (this.chatWs(chat) ?? "");
       const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
         const [workspace, station] = this.toldTarget(key);
@@ -503,9 +520,25 @@ export class ChatShares {
       const id = as === null ? "" : `${as}/${host}/${h.workspace}`;
       if (as !== null && !hosts.has(id)) hosts.set(id, { as, host, workspace: h.workspace });
     }
+    const authorized = new Set<string>();
     for (const [key, { as, host, workspace }] of hosts) {
       // A workspace this station is out of (or this station itself, whose own shares are listed directly) asks nothing.
-      if (host === me || this.deps.cloud.membership(as) === null) continue;
+      if (host === me || this.deps.cloud.membership(as) === null) {
+        if (this.hostOf(host, as, workspace) !== null) authorized.add(key);
+        continue;
+      }
+      // Require an explicit host approval for `(as, host, workspace)` (or a peer of workspace `as` vouching via
+      // `xshare.trusts`) before dialing, listing, or sending workspace `as`'s roster for a legacy `borrowed`-only row.
+      if (this.hostOf(host, as, workspace) === null) {
+        const vouched = await this.askTrust(host, as, workspace);
+        if (vouched !== null) {
+          for (const [k] of this.hostsOf(host, as, vouched.workspace)) delete state.hosts[k];
+          state.hosts[`${as}/${host}/${vouched.workspace}`] = { ...vouched, as };
+          this.writeState();
+        }
+        if (this.hostOf(host, as, workspace) === null) continue;
+      }
+      authorized.add(key);
       const ofHost = (b: Borrowed) => b.station === host && b.workspace === workspace && this.asOf(b) === as;
       if (!this.listed.has(key)) {
         const mark = this.heard.get(key) ?? 0;
@@ -539,7 +572,7 @@ export class ChatShares {
         }
       }
     }
-    for (const key of Object.keys(state.roster)) if (!hosts.has(key)) delete state.roster[key];
+    for (const key of Object.keys(state.roster)) if (!authorized.has(key)) delete state.roster[key];
     this.writeState();
 
     if (!pending) this.retryMs = RETRY_MS;
@@ -843,7 +876,7 @@ export class ChatShares {
     this.deps.prepareIndex?.();
     const of = as ?? this.home();
     const state = this.readState();
-    const theirs = Object.values(state.borrowed).filter((b) => this.asOf(b) === of);
+    const theirs = Object.values(state.borrowed).filter((b) => this.asOf(b) === of && this.hostOf(b.station, of, b.workspace) !== null);
     const me = this.station();
     const ours: Borrowed[] = [];
     if (of !== null && me !== null) {

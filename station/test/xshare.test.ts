@@ -767,3 +767,190 @@ test("stale xshare.list arriving after a revocation is discarded and re-requeste
 
   await p.close();
 });
+
+test("upgrade: legacy borrowed-only row requires hosts approval or W2 peer vouch before list/roster", async () => {
+  const W3 = "01W3";
+  const W4 = "01W4";
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }, { id: Q, name: "desk" }]);
+  const w4 = new Roster(W4, "Other", [{ id: P, name: "laptop" }]);
+  const makeMultiCloud = (id: string, rosters: Roster[]) => {
+    const [home, ...joined] = rosters;
+    return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() {
+        return {
+          station: id,
+          workspace: home!.workspace,
+          workspace_name: home!.name,
+          peers: home!.stations,
+          revocations: [],
+          joined: joined.map((r) => ({ workspace: r.workspace, workspace_name: r.name, peers: r.stations, revocations: [] })),
+        } as any;
+      },
+      listen: () => () => {},
+    })) as any;
+  };
+
+  // Pre-seed legacy state from old Pion receiver: W2 has a borrowed row for (X, W3) without any W2 hosts entry,
+  // even though W4 on the same receiver trusts (X, W3).
+  const legacyBorrowed = {
+    [`${W2}/${X}/c3`]: {
+      workspace: W3,
+      workspaceName: "Beta",
+      station: X,
+      chat: "c3",
+      title: "Legacy W3",
+      link: `https://app.still.fail/o/${W3}/${X}/c3`,
+      write: false,
+      version: 1,
+      as: W2,
+    },
+  };
+
+  // Case 1: W2 peer refuses to vouch -> startup reconcile must NOT dial X for list or roster,
+  // reaches stays false when no other workspace approves it, and borrowed(W2) does not expose it.
+  const dir1 = mkdtempSync(join(tmpdir(), "xshare-upgrade-unvouched-"));
+  mkdirSync(join(dir1, "xshare"), { recursive: true });
+  writeFileSync(
+    join(dir1, "xshare", "state.json"),
+    JSON.stringify({
+      hosts: { [`${W4}/${X}/${W3}`]: { workspace: W3, name: "Beta", stationName: "studio", as: W4 } },
+      borrowed: legacyBorrowed,
+    }),
+  );
+  const asked1: { to: string; method: string; workspace?: string; from?: string }[] = [];
+  const p1 = new ChatShares({
+    data: dir1,
+    store: new Shares() as any,
+    cloud: makeMultiCloud(P, [w2, w4]),
+    ask: async (to, req) => {
+      asked1.push({ to, method: req.method, workspace: req.workspace, from: req.from });
+      if (req.method === "xshare.trusts") return { trusted: false };
+      if (req.method === "xshare.list" && req.as === W4) return { from: W3, fromName: "Beta", chats: [] };
+      throw new Error(`unexpected ask ${req.method} as=${req.as}`);
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  await p1.reconcile();
+  // W2 asked Q via xshare.trusts(from=W3) and sent ZERO list/roster requests as W2.
+  assert.ok(asked1.some((a) => a.to === Q && a.method === "xshare.trusts" && a.workspace === W2 && a.from === W3));
+  assert.equal(asked1.filter((a) => a.to === X && (a.method === "xshare.list" || a.method === "xshare.roster") && a.workspace === W3).length, 1); // only W4's approved list
+  assert.deepEqual(p1.borrowed(W2), []);
+  assert.equal(p1.workspaceOf(X, W2), null);
+  await p1.close();
+
+  // Case 2: W2-only station with borrowed-only row and NO hosts entries: reaches(X, W3) is false before vouch;
+  // once W2 peer Q vouches via xshare.trusts, hosts is persisted BEFORE list/roster and list/roster succeed.
+  const dir2 = mkdtempSync(join(tmpdir(), "xshare-upgrade-vouched-"));
+  mkdirSync(join(dir2, "xshare"), { recursive: true });
+  writeFileSync(join(dir2, "xshare", "state.json"), JSON.stringify({ borrowed: legacyBorrowed }));
+  const events2: string[] = [];
+  let reachesAtList = false;
+  const p2 = new ChatShares({
+    data: dir2,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    ask: async (to, req) => {
+      if (to === Q && req.method === "xshare.trusts" && req.station === X && req.from === W3) {
+        events2.push("trusts");
+        return { trusted: true, workspace: W3, name: "Beta", stationName: "studio" };
+      }
+      if (to === X && req.method === "xshare.list" && req.workspace === W3 && req.as === W2) {
+        reachesAtList = p2.reaches(X, W3);
+        events2.push("list");
+        return {
+          from: W3,
+          fromName: "Beta",
+          chats: [{ chat: "c3", title: "Refreshed W3", link: `https://app.still.fail/o/${W3}/${X}/c3`, write: true, version: 2 }],
+        };
+      }
+      if (to === X && req.method === "xshare.roster" && req.workspace === W3 && req.as === W2) {
+        events2.push("roster");
+        return { ok: true };
+      }
+      throw new Error(`unexpected ask ${to} ${req.method}`);
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  assert.equal(p2.reaches(X, W3), false);
+  assert.deepEqual(p2.borrowed(W2), []);
+  await p2.reconcile();
+  assert.equal(reachesAtList, true);
+  assert.deepEqual(events2, ["trusts", "list", "roster"]);
+  assert.deepEqual(p2.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]), [[W3, "c3", "Refreshed W3"]]);
+  await p2.close();
+});
+
+test("pre-upgrade hosted entry for deleted W3 session revokes without bogus home workspace from", async () => {
+  const { Store } = await import("../src/store/store.ts");
+  const W3 = "01W3";
+  const dir = mkdtempSync(join(tmpdir(), "xshare-deleted-hosted-"));
+  mkdirSync(join(dir, "xshare"), { recursive: true });
+  writeFileSync(
+    join(dir, "xshare", "state.json"),
+    JSON.stringify({
+      guests: { [W2]: { name: "Target", stations: { [P]: "laptop" } } },
+      hosted: {
+        // Pre-upgrade entries lacking `from`: c_deleted was a W3 session now deleted from SQLite; c_home still exists in W1.
+        c_deleted: { version: 1, hash: "old-w3", told: { [`${W2}/${P}`]: 1 } },
+        c_home: { version: 1, hash: "old-w1", told: { [`${W2}/${P}`]: 1 } },
+      },
+    }),
+  );
+  const store = Store.open(join(dir, "stillfail.db"), join(dir, "archive"));
+  store.insertSession({ key: "c_home", connect: "ds", runtime: "claude", profile: "cc", workspace: "/w/c_home", token: "t1", createdAt: 1, lastActiveAt: 1 });
+  // Note: c_deleted is NOT in `sessions` (deleted).
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const sent: { to: string; chat: string; gone: boolean; hasFrom: boolean; from?: string }[] = [];
+  const x = new ChatShares({
+    data: dir,
+    store,
+    cloud: w1.cloudFor(X),
+    // Deliberately pass a fallback-to-home link & chatWs (like agents.ts pageOf/hub.wsOf) to prove store.sessionWs prevents home fallback.
+    link: (chat) => `https://app.still.fail/o/${W1}/${X}/${chat}`,
+    chatWs: () => W1,
+    title: (chat) => chat,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+    ask: async (to, req) => {
+      sent.push({ to, chat: req.chat, gone: req.gone === true, hasFrom: "from" in req, from: req.from });
+      return { heard: true };
+    },
+  });
+
+  await x.reconcile();
+  const delRev = sent.find((s) => s.chat === "c_deleted");
+  const homeRev = sent.find((s) => s.chat === "c_home");
+  assert.deepEqual(delRev, { to: P, chat: "c_deleted", gone: true, hasFrom: false, from: undefined });
+  assert.deepEqual(homeRev, { to: P, chat: "c_home", gone: true, hasFrom: true, from: W1 });
+
+  // End-to-end: a W2 receiver holding c_deleted under W3 accepts the legacy revocation without `from` and deletes c_deleted.
+  const dirP = mkdtempSync(join(tmpdir(), "xshare-deleted-recv-"));
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }]);
+  const recv = new ChatShares({
+    data: dirP,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    ask: async () => ({ from: W3, fromName: "Beta", chats: [] }),
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  await recv.trust(W3, "Beta", X, "studio", W2);
+  await recv.outside(X, { method: "xshare.changed", chat: "c_deleted", from: W3, link: `https://app.still.fail/o/${W3}/${X}/c_deleted`, version: 1 }, W2);
+  assert.deepEqual(recv.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_deleted"]]);
+  await recv.outside(X, { method: "xshare.changed", chat: "c_deleted", gone: true }, W2);
+  assert.deepEqual(recv.borrowed(W2), []);
+
+  await recv.close();
+  await x.close();
+  store.close();
+});

@@ -210,15 +210,16 @@ export async function sendable(hub: Hub, key: string, given: string[]): Promise<
 
 /// Sends `files` ahead of a message from session `key` to session `to` on station `station`, each whole after one
 /// request (to a station from before, in chunks): what the message names them by.
-export async function sendAlong(call: Call, station: string, key: string, to: string, files: { path: string; name: string }[]): Promise<{ id: string; name: string }[]> {
+export async function sendAlong(call: Call, station: string, key: string, to: string, files: { path: string; name: string }[], toWorkspace: string | null = null): Promise<{ id: string; name: string }[]> {
   const sent: { id: string; name: string }[] = [];
+  const targetWs = toWorkspace !== null && toWorkspace !== "" ? { toWorkspace } : {};
   let after = true;
   for (const file of files) {
     const id = randomUUID();
     if (after) {
       try {
         const size = (await stat(file.path)).size;
-        await call(station, withBytes({ method: PUT, session: key, to, id, name: file.name, size }, fileBytes(file.path, 0, size)));
+        await call(station, withBytes({ method: PUT, session: key, to, id, name: file.name, size, ...targetWs }, fileBytes(file.path, 0, size)));
         sent.push({ id, name: file.name });
         continue;
       } catch (error) {
@@ -233,7 +234,7 @@ export async function sendAlong(call: Call, station: string, key: string, to: st
       for (let offset = 0; ; ) {
         const { bytesRead: n } = await fd.read(buffer, 0, CHUNK, offset);
         const final = n === 0 || offset + n >= size;
-        await call(station, { method: PUT, session: key, to, id, name: file.name, offset, data: buffer.subarray(0, n).toString("base64"), final });
+        await call(station, { method: PUT, session: key, to, id, name: file.name, offset, data: buffer.subarray(0, n).toString("base64"), final, ...targetWs });
         offset += n;
         if (final) break;
       }

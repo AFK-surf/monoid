@@ -605,7 +605,10 @@ export const AgentsLive = (control: Control) =>
         },
         touches: (request) => chatsTouched(hub, request),
         inbox: (peer, request) => local(peer, request),
-        chatWs: (chat) => hub.wsOf(chat),
+        chatWs: (chat) => {
+          const ws = store.sessionWs(chat);
+          return ws === undefined ? null : (ws ?? hub.wsOf(null));
+        },
       });
       hub.onPeer((station, request) => xshare.send(station, request, (r) => remote.ask(station, r)));
       hub.onOutsideChats((ws) => xshare.borrowed(ws));

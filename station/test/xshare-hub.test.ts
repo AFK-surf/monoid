@@ -190,3 +190,78 @@ test("a share lapses once its agents have not read or written for six hours, unt
   await far.rig.close();
   await near.rig.close();
 });
+
+test("session_send preserves link source workspace on same-id collision regardless of trust order", async () => {
+  const { writeFileSync } = await import("node:fs");
+  for (const order of [["W1", "W3"], ["W3", "W1"]] as const) {
+    const rig = new Rig({ link: true, place: { workspace: "W2", station: "near" } });
+    const hub = rig.hub;
+    const cloud: any = Object.assign(Object.create(Cloud.prototype), {
+      peersCurrent: true,
+      lock: null,
+      state: { station: "near", workspace: "W2", workspace_name: "Home", peers: [{ id: "near", name: "laptop" }], revocations: [] },
+      listen: () => () => {},
+    });
+    const sent: any[] = [];
+    const xshare = new ChatShares({
+      data: mkdtempSync(join(tmpdir(), "xshare-send-collide-")),
+      store: rig.store,
+      cloud,
+      ask: async (_to, req) => {
+        if (req.method === "xshare.list") return { from: req.workspace, fromName: req.workspace, chats: [] };
+        if (req.method === "xshare.roster") return { ok: true };
+        throw new Error(`unexpected ask ${req.method}`);
+      },
+      link: (chat) => hub.link(chat) ?? null,
+      title: (chat) => sender(hub, chat)[0],
+      touches: (request) => chatsTouched(hub, request),
+      inbox: async () => ({ ok: true }),
+    });
+    hub.onPeer((to, request) =>
+      xshare.send(to, request, async (addressed) => {
+        if (!xshare.reaches(to, addressed.workspace)) throw new Error("that station is of another workspace that shares no chat with this one");
+        sent.push(addressed);
+        if (addressed.method === PUT) return { bytes: 5 };
+        return { thread: "CHAT/1.0", title: `Title-${addressed.workspace}`, link: `https://app.still.fail/o/${addressed.workspace}/${to}/${addressed.to}` };
+      }),
+    );
+    hub.onOutsideChats(() => xshare.borrowed());
+
+    for (const ws of order) await xshare.trust(ws, ws, "far", "studio", "W2");
+    await xshare.reconcile();
+    await xshare.outside("far", { method: "xshare.changed", chat: "same-chat", from: "W1", link: "https://app.still.fail/o/W1/far/same-chat", write: true, version: 1 }, "W2");
+    await xshare.outside("far", { method: "xshare.changed", chat: "same-chat", from: "W3", link: "https://app.still.fail/o/W3/far/same-chat", write: true, version: 2 }, "W2");
+
+    const n = say("<@UBOT> ping W3 same-chat");
+    await rig.accept(n);
+    await settle();
+    const keyN = sessionKey("cl", "C1", n.threadTs);
+    const sessionRow = rig.store.getSession(keyN)!;
+    const notePath = join(sessionRow.workspace, "note.txt");
+    writeFileSync(notePath, "hello");
+
+    // 1. Sending to the W3 link (with a file attachment too) must target W3 for BOTH session.put and session.message,
+    //    stripping internal `toWorkspace`, regardless of whether W1 or W3 was trusted first.
+    await rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W3/far/same-chat", text: "hello w3", files: ["note.txt"] });
+    const putReq = sent.find((r) => r.method === PUT);
+    const msgW3 = sent.find((r) => r.method === "session.message" && r.text === "hello w3");
+    assert.equal(putReq?.workspace, "W3", `order=${order.join(",")}: PUT must target W3`);
+    assert.equal("toWorkspace" in putReq, false, "PUT must not leak internal toWorkspace");
+    assert.equal(msgW3?.workspace, "W3", `order=${order.join(",")}: message must target W3`);
+    assert.equal(msgW3?.to, "same-chat");
+    assert.equal("toWorkspace" in msgW3, false, "message must not leak internal toWorkspace");
+
+    // 2. Sending to the W1 link targets W1.
+    await rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W1/far/same-chat", text: "hello w1" });
+    const msgW1 = sent.find((r) => r.method === "session.message" && r.text === "hello w1");
+    assert.equal(msgW1?.workspace, "W1", `order=${order.join(",")}: message must target W1`);
+
+    // 3. Sending to an untrusted W9 link must NOT fall back to W1 or W3; it must be refused.
+    const beforeCount = sent.length;
+    await assert.rejects(rig.call(keyN, "session_send", { to: "https://app.still.fail/o/W9/far/same-chat", text: "evil" }));
+    assert.equal(sent.length, beforeCount, "untrusted W9 link must never dispatch to W1/W3");
+
+    await xshare.close();
+    await rig.close();
+  }
+});

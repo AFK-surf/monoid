@@ -204,9 +204,9 @@ pub fn xshare_hosts_for_peer(
   out
 }
 
-/// Whether receiving workspace `own_ws` explicitly trusts `(host_station, target_ws)` in `hosts`
-/// or already holds a borrowed chat for `(own_ws, host_station, target_ws)`.
-pub fn xshare_workspace_trusts_or_borrows(
+/// Whether receiving workspace `own_ws` explicitly trusts `(host_station, target_ws)` in `state.hosts`.
+/// Legacy `borrowed`-only rows are never accepted as authority without a matching `hosts` approval.
+pub fn xshare_workspace_trusts(
   state : base_codec::Json,
   own_ws : String,
   home_ws : String,
@@ -216,8 +216,19 @@ pub fn xshare_workspace_trusts_or_borrows(
   if own_ws.length() == 0 || host_station.length() == 0 || target_ws.length() == 0 {
     return false
   }
-  if xshare_hosts_for_peer(state, host_station, own_ws, home_ws, target_ws).length() > 0 {
-    return true
+  xshare_hosts_for_peer(state, host_station, own_ws, home_ws, target_ws).length() > 0
+}
+
+/// Whether `state.borrowed` contains a row for `(own_ws, host_station, target_ws)`.
+fn xshare_workspace_has_borrowed(
+  state : base_codec::Json,
+  own_ws : String,
+  home_ws : String,
+  host_station : String,
+  target_ws : String,
+) -> Bool {
+  if own_ws.length() == 0 || host_station.length() == 0 || target_ws.length() == 0 {
+    return false
   }
   match base_codec::json_get(state, "borrowed") {
     Some(base_codec::Json::Obj(fs)) => {
@@ -719,83 +730,215 @@ pub fn xshare_finish_reconcile(
   }
 }
 
-/// Trigger real xshare reconciliation for a trusted host (`station/src/xshare/index.ts:448-524`):
-/// - Enforces at most 1 in-flight `xshare.list` + 1 coalesced dirty flag per `(own_ws, host_station)`.
-/// - Snapshots `xshare_heard[list_key]` before dispatch; if `cur_heard > mark` on reply, discards the
-///   stale snapshot AND schedules ONE coalesced follow-up `xshare.list` re-query so other chats on the
-///   same host never stall on stale state.
-/// - Unwraps `{"result": ...}`, performs whole replacement of `borrowed` (clearing stale entries on
-///   empty list or refusal), pushes `xshare.roster` when roster hash changes, and retries with
-///   exponential backoff on transient errors.
-pub fn xshare_reconcile_host(
-  ctx : DaemonCtx,
-  st : WholeRuntimeState,
+/// Shared async `xshare.trusts` peer-vouching fan-out for workspace `here`.
+fn xshare_ask_trust_async_with(
+  peers_current : Bool,
+  workspace_peers : Array[String],
+  ask_peer : (String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Int64,
+  cancel_ask : (Int64) -> Unit,
+  peer_id : String,
+  here : String,
+  from_ws : String,
+  on_done : (Option[XshareTrustedHost]) -> Unit,
+) -> Unit {
+  if !peers_current || workspace_peers.length() == 0 {
+    on_done(None)
+    return
+  }
+  let trust_fields : Array[(String, base_codec::Json)] = [
+    ("method", base_codec::json_str("xshare.trusts")),
+    ("station", base_codec::json_str(peer_id)),
+    ("workspace", base_codec::json_str(here)),
+  ]
+  if from_ws.length() > 0 {
+    trust_fields.push(("from", base_codec::json_str(from_ws)))
+  }
+  let trust_req = base_codec::json_obj(trust_fields)
+  let rem : Array[Int] = [workspace_peers.length()]
+  let settled : Array[Bool] = [false]
+  let ask_ids : Array[Int64] = []
+  for i in 0..<workspace_peers.length() {
+    if settled[0] {
+      break
+    }
+    let pid = workspace_peers[i]
+    let aid = ask_peer(pid, trust_req, fn(res : Result[base_codec::Json, String]) -> Unit {
+      if settled[0] {
+        return
+      }
+      match res {
+        Ok(raw_env) => match xshare_parse_trust_answer(raw_env, from_ws) {
+          Some(host) => {
+            settled[0] = true
+            for k in 0..<ask_ids.length() {
+              if ask_ids[k] > 0L {
+                cancel_ask(ask_ids[k])
+              }
+            }
+            on_done(Some(host))
+            return
+          }
+          None => ()
+        }
+        Err(_) => ()
+      }
+      rem[0] = rem[0] - 1
+      if rem[0] == 0 && !settled[0] {
+        settled[0] = true
+        on_done(None)
+      }
+    })
+    ask_ids.push(aid)
+  }
+}
+
+/// Injectable xshare host reconciliation (1:1 with Node `xshare/index.ts`):
+/// - Requires a matching `state.hosts` approval for `(own_ws, host_station, target_ws)`.
+/// - For a legacy `borrowed`-only tuple with no `state.hosts` entry, asks peers of `own_ws` via
+///   `xshare.trusts`, persisting the confirmed `hosts` entry BEFORE dialing `xshare.list` or `xshare.roster`.
+///   If unvouched, does NOT dial, list, or send `own_ws`'s roster.
+/// - Enforces at most 1 in-flight `xshare.list` + 1 coalesced dirty flag per `(own_ws, host_station, target_ws)`.
+/// - Discards stale replies when `xshare.changed` arrived in flight, re-verifies `state.hosts` before applying,
+///   and pushes `xshare.roster` when the roster hash changes.
+pub fn xshare_reconcile_host_with(
+  xshare : XshareState,
+  read_state : () -> Result[base_codec::Json, String],
+  write_state : (base_codec::Json) -> Result[Unit, String],
+  self_station : String,
+  enrolled : Bool,
+  peers_current : Bool,
+  workspace_peers : Array[String],
+  workspace_roster : () -> Option[(Array[base_codec::Json], String)],
+  ask_peer_trust : (String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Int64,
+  cancel_ask : (Int64) -> Unit,
+  ask_host_rpc : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  on_overview : () -> Unit,
+  on_retry : (String, String, String) -> Unit,
   own_ws : String,
+  home_ws : String,
   host_station : String,
   target_ws : String,
 ) -> Unit {
-  let self_station = match ctx.cloud.state {
-    Some(cs) if cs.station.length() > 0 => cs.station
-    _ => ctx.station_key.id
-  }
-  if host_station == self_station {
+  if host_station == self_station || !enrolled {
     return
   }
-  if xshare_workspace_peer_ids(ctx, own_ws).is_none() {
-    return
-  }
-  let home_ws = st.core.config.home_workspace
-  match xshare_read_state_anchored(ctx.data, ctx.sep) {
-    Ok(pre_state) => {
-      if !xshare_workspace_trusts_or_borrows(pre_state, own_ws, home_ws, host_station, target_ws) {
-        return
-      }
-    }
+  let pre_state = match read_state() {
+    Ok(j) => j
     Err(_) => return
   }
-  let list_key = own_ws + "/" + host_station + "/" + target_ws
-  st.updates_restore.xshare.listed.remove(list_key)
-  st.updates_restore.xshare.reconcile_count = st.updates_restore.xshare.reconcile_count + 1L
-  st.core.api.events.overview_changed("xshare")
-  if !xshare_try_start_reconcile(st.updates_restore.xshare.inflight, st.updates_restore.xshare.dirty, list_key, own_ws, host_station, target_ws) {
+  if !xshare_workspace_trusts(pre_state, own_ws, home_ws, host_station, target_ws) {
+    if !xshare_workspace_has_borrowed(pre_state, own_ws, home_ws, host_station, target_ws) {
+      return
+    }
+    xshare_ask_trust_async_with(
+      peers_current,
+      workspace_peers,
+      ask_peer_trust,
+      cancel_ask,
+      host_station,
+      own_ws,
+      target_ws,
+      fn(vouched_opt : Option[XshareTrustedHost]) -> Unit {
+        match vouched_opt {
+          None => ()
+          Some(host) => {
+            let latest = match read_state() {
+              Ok(j) => j
+              Err(_) => return
+            }
+            let next_st = xshare_put_host_in_state(latest, own_ws, home_ws, host_station, host)
+            match write_state(next_st) {
+              Err(_) => return
+              Ok(_) => {
+                on_overview()
+                xshare_reconcile_host_with(
+                  xshare,
+                  read_state,
+                  write_state,
+                  self_station,
+                  enrolled,
+                  peers_current,
+                  workspace_peers,
+                  workspace_roster,
+                  ask_peer_trust,
+                  cancel_ask,
+                  ask_host_rpc,
+                  on_overview,
+                  on_retry,
+                  own_ws,
+                  home_ws,
+                  host_station,
+                  target_ws,
+                )
+              }
+            }
+          }
+        }
+      },
+    )
     return
   }
-  let heard_mark = match st.updates_restore.xshare.heard.get(list_key) { Some(n) => n, None => 0L }
+  let list_key = own_ws + "/" + host_station + "/" + target_ws
+  xshare.listed.remove(list_key)
+  xshare.reconcile_count = xshare.reconcile_count + 1L
+  on_overview()
+  if !xshare_try_start_reconcile(xshare.inflight, xshare.dirty, list_key, own_ws, host_station, target_ws) {
+    return
+  }
+  let heard_mark = match xshare.heard.get(list_key) { Some(n) => n, None => 0L }
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("xshare.list")),
     ("workspace", base_codec::json_str(target_ws)),
     ("as", base_codec::json_str(own_ws)),
   ])
-  ctx.ask_peer_rpc(host_station, target_ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
-    let cur_heard = match st.updates_restore.xshare.heard.get(list_key) { Some(n) => n, None => 0L }
+  ask_host_rpc(host_station, target_ws, req, fn(res : Result[base_codec::Json, String]) -> Unit {
+    let cur_heard = match xshare.heard.get(list_key) { Some(n) => n, None => 0L }
     let stale = xshare_list_reply_stale(heard_mark, cur_heard)
     let follow_up = xshare_finish_reconcile(
-      st.updates_restore.xshare.inflight,
-      st.updates_restore.xshare.dirty,
+      xshare.inflight,
+      xshare.dirty,
       list_key,
       own_ws,
       host_station,
       target_ws,
       stale,
     )
-    if stale {
+    let run_follow_up = fn() -> Unit {
       match follow_up {
-        Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
+        Some((f_ws, f_st, f_target)) => xshare_reconcile_host_with(
+          xshare,
+          read_state,
+          write_state,
+          self_station,
+          enrolled,
+          peers_current,
+          workspace_peers,
+          workspace_roster,
+          ask_peer_trust,
+          cancel_ask,
+          ask_host_rpc,
+          on_overview,
+          on_retry,
+          f_ws,
+          home_ws,
+          f_st,
+          f_target,
+        )
         None => ()
       }
+    }
+    if stale {
+      run_follow_up()
       return
     }
-    let existing = match xshare_read_state_anchored(ctx.data, ctx.sep) {
+    let existing = match read_state() {
       Ok(j) => j
       Err(_) => {
-        match follow_up {
-          Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
-          None => ()
-        }
+        run_follow_up()
         return
       }
     }
-    if !xshare_workspace_trusts_or_borrows(existing, own_ws, home_ws, host_station, target_ws) {
+    if !xshare_workspace_trusts(existing, own_ws, home_ws, host_station, target_ws) {
       return
     }
     let (next_state, has_borrowed, should_retry) = xshare_apply_list_reply(
@@ -808,22 +951,19 @@ pub fn xshare_reconcile_host(
     )
     if should_retry {
       match follow_up {
-        Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
-        None => xshare_schedule_retry(st, own_ws, host_station, target_ws)
+        Some(_) => run_follow_up()
+        None => on_retry(own_ws, host_station, target_ws)
       }
       return
     }
-    st.updates_restore.xshare.listed.set(list_key, true)
-    st.updates_restore.xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
-    let _ = xshare_write_state_anchored(ctx.data, ctx.sep, next_state)
-    st.core.api.events.overview_changed("xshare")
-    match follow_up {
-      Some((f_ws, f_st, f_target)) => xshare_reconcile_host(ctx, st, f_ws, f_st, f_target)
-      None => ()
-    }
+    xshare.listed.set(list_key, true)
+    xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
+    let _ = write_state(next_state)
+    on_overview()
+    run_follow_up()
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
     if has_borrowed {
-      match xshare_workspace_roster(ctx, own_ws) {
+      match workspace_roster() {
         Some((stations_j, r_hash)) => {
           let prev_hash = match base_codec::json_get(next_state, "roster") {
             Some(r_obj) => live_json_str_f(r_obj, list_key)
@@ -836,12 +976,12 @@ pub fn xshare_reconcile_host(
               ("stations", base_codec::json_arr(stations_j)),
               ("as", base_codec::json_str(own_ws)),
             ])
-            ctx.ask_peer_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
+            ask_host_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
               match r_res {
                 Err(e) => if !xshare_is_refusal(e) {
-                  xshare_schedule_retry(st, own_ws, host_station, target_ws)
+                  on_retry(own_ws, host_station, target_ws)
                 }
-                Ok(_) => match xshare_read_state_anchored(ctx.data, ctx.sep) {
+                Ok(_) => match read_state() {
                   Ok(cur_st) => {
                     let cur_r = match base_codec::json_get(cur_st, "roster") {
                       Some(base_codec::Json::Obj(fs)) => fs
@@ -852,7 +992,7 @@ pub fn xshare_reconcile_host(
                       if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
                     }
                     next_r.push((list_key, base_codec::json_str(r_hash)))
-                    let _ = xshare_write_state_anchored(ctx.data, ctx.sep, xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
+                    let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
                   }
                   Err(_) => ()
                 }
@@ -864,6 +1004,47 @@ pub fn xshare_reconcile_host(
       }
     }
   })
+}
+
+/// Live xshare reconciliation wired to `DaemonCtx` and `WholeRuntimeState`.
+pub fn xshare_reconcile_host(
+  ctx : DaemonCtx,
+  st : WholeRuntimeState,
+  own_ws : String,
+  host_station : String,
+  target_ws : String,
+) -> Unit {
+  let self_station = match ctx.cloud.state {
+    Some(cs) if cs.station.length() > 0 => cs.station
+    _ => ctx.station_key.id
+  }
+  let (enrolled, peers_current, peers) = match xshare_workspace_peer_ids(ctx, own_ws) {
+    Some((pc, ps)) => (true, pc, ps)
+    None => (false, false, [])
+  }
+  xshare_reconcile_host_with(
+    st.updates_restore.xshare,
+    fn() -> Result[base_codec::Json, String] { xshare_read_state_anchored(ctx.data, ctx.sep) },
+    fn(next_st : base_codec::Json) -> Result[Unit, String] { xshare_write_state_anchored(ctx.data, ctx.sep, next_st) },
+    self_station,
+    enrolled,
+    peers_current,
+    peers,
+    fn() -> Option[(Array[base_codec::Json], String)] { xshare_workspace_roster(ctx, own_ws) },
+    fn(pid : String, t_req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      ctx.ask_peer_rpc_cancellable(pid, own_ws, t_req, cb, timeout_ms=XSHARE_ASK_TRUST_TIMEOUT_MS)
+    },
+    fn(aid : Int64) -> Unit { let _ = ctx.cancel_peer_rpc(aid) },
+    fn(peer : String, target : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      ctx.ask_peer_rpc(peer, target, req, cb)
+    },
+    fn() -> Unit { st.core.api.events.overview_changed("xshare") },
+    fn(w : String, h : String, t : String) -> Unit { xshare_schedule_retry(st, w, h, t) },
+    own_ws,
+    st.core.config.home_workspace,
+    host_station,
+    target_ws,
+  )
 }
 
 /// Summary of a hosted shared chat read from `chat_shares` JOIN `sessions` for `xshare.list`.
@@ -1144,7 +1325,7 @@ fn xshare_load_hosted_chats_from_store(
     return Err("station origin or id not ready")
   }
   let rows = match st_db.db.all(
-    "SELECT cs.session, cs.shared, cs.write, cs.at, COALESCE(s.title, cs.session) AS title, COALESCE(s.ws, '') AS ws FROM chat_shares cs LEFT JOIN sessions s ON s.key = cs.session",
+    "SELECT cs.session, cs.shared, cs.write, cs.at, COALESCE(s.title, cs.session) AS title, COALESCE(s.ws, '') AS ws FROM chat_shares cs INNER JOIN sessions s ON s.key = cs.session",
     [],
   ) {
     Err(e) => return Err("chat_shares query failed: " + e.message)
@@ -1275,79 +1456,49 @@ pub fn xshare_handle_changed_async_with(
       on_outcome(XsharePeerRpcOutcome::Refused("no member of this workspace said to take chats from your station"))
     }
   }
-  if !peers_current || workspace_peers.length() == 0 {
-    refuse_untrusted(existing)
-    return
-  }
-  let trust_fields : Array[(String, base_codec::Json)] = [
-    ("method", base_codec::json_str("xshare.trusts")),
-    ("station", base_codec::json_str(peer_id)),
-    ("workspace", base_codec::json_str(here)),
-  ]
-  if from_ws.length() > 0 {
-    trust_fields.push(("from", base_codec::json_str(from_ws)))
-  }
-  let trust_req = base_codec::json_obj(trust_fields)
-  let rem : Array[Int] = [workspace_peers.length()]
-  let settled : Array[Bool] = [false]
-  let ask_ids : Array[Int64] = []
-  for i in 0..<workspace_peers.length() {
-    if settled[0] {
-      break
-    }
-    let pid = workspace_peers[i]
-    let aid = ask_peer(pid, trust_req, fn(res : Result[base_codec::Json, String]) -> Unit {
-      if settled[0] {
-        return
-      }
-      match res {
-        Ok(raw_env) => match xshare_parse_trust_answer(raw_env, from_ws) {
-          Some(host) => {
-            settled[0] = true
-            for k in 0..<ask_ids.length() {
-              if ask_ids[k] > 0L {
-                cancel_ask(ask_ids[k])
-              }
+  xshare_ask_trust_async_with(
+    peers_current,
+    workspace_peers,
+    ask_peer,
+    cancel_ask,
+    peer_id,
+    here,
+    from_ws,
+    fn(vouched_opt : Option[XshareTrustedHost]) -> Unit {
+      match vouched_opt {
+        None => {
+          let latest = match read_state() {
+            Ok(j) => j
+            Err(_) => existing
+          }
+          refuse_untrusted(latest)
+        }
+        Some(host) => {
+          let latest = match read_state() {
+            Ok(j) => j
+            Err(e) => {
+              on_outcome(XsharePeerRpcOutcome::TransientUnavailable(e))
+              return
             }
-            let latest = match read_state() {
-              Ok(j) => j
-              Err(e) => {
-                on_outcome(XsharePeerRpcOutcome::TransientUnavailable(e))
-                return
-              }
-            }
-            match xshare_apply_changed_trusted(latest, peer_id, here, home_ws, req, host, true) {
-              Err(msg) => on_outcome(XsharePeerRpcOutcome::Refused(msg))
-              Ok((reply, next_st, resolved_from)) => {
-                match write_state(next_st) {
-                  Err(e) => on_outcome(XsharePeerRpcOutcome::TransientUnavailable(e))
-                  Ok(_) => {
-                    on_heard(here + "/" + peer_id + "/" + resolved_from)
-                    on_overview()
-                    on_outcome(XsharePeerRpcOutcome::Reply(reply))
-                    on_reconcile(here, peer_id, resolved_from)
-                  }
+          }
+          match xshare_apply_changed_trusted(latest, peer_id, here, home_ws, req, host, true) {
+            Err(msg) => on_outcome(XsharePeerRpcOutcome::Refused(msg))
+            Ok((reply, next_st, resolved_from)) => {
+              match write_state(next_st) {
+                Err(e) => on_outcome(XsharePeerRpcOutcome::TransientUnavailable(e))
+                Ok(_) => {
+                  on_heard(here + "/" + peer_id + "/" + resolved_from)
+                  on_overview()
+                  on_outcome(XsharePeerRpcOutcome::Reply(reply))
+                  on_reconcile(here, peer_id, resolved_from)
                 }
               }
             }
-            return
           }
-          None => ()
         }
-        Err(_) => ()
       }
-      rem[0] = rem[0] - 1
-      if rem[0] == 0 && !settled[0] {
-        settled[0] = true
-        let latest = match read_state() {
-          Ok(j) => j
-          Err(_) => existing
-        }
-        refuse_untrusted(latest)
-      }
-    })
-    ask_ids.push(aid)
-  }
+    },
+  )
 }
 
 /// Live inbound `xshare.*` / outside `describe` peer RPC handler wired into `whole_daemon_peer_rpc.pion`.

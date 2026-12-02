@@ -1114,10 +1114,10 @@ test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps
     ),
   ])
 
-  // 3 positive cases (hosts, borrowed, guests[ws].stations)
+  // 2 positive cases (`hosts`, `guests[ws].stations`); unapproved `borrowed`-only rows must NOT grant reachability
   rsec_assert(xshare_state_reaches(state, "st-host-1", "ws-host-1"), "hosts exact match")
   rsec_assert(xshare_state_reaches(state, "st-host-1", "ws-host-2"), "hosts 3-part key exact match")
-  rsec_assert(xshare_state_reaches(state, "st-bor-1", "ws-bor-1"), "borrowed exact match")
+  rsec_assert(!xshare_state_reaches(state, "st-bor-1", "ws-bor-1"), "borrowed-only without hosts approval must be rejected")
   rsec_assert(xshare_state_reaches(state, "st-guest-1", "ws-guest-1"), "guests[ws].stations exact match")
 
   // 3+ negative cases (substring spoof, wrong workspace, empty state)
@@ -1139,7 +1139,7 @@ test "R3 P1-1: xshare_state_reaches 3 positive + 3 negative cases and pool keeps
   }
   let has_xshare = Some(fn(p : String) -> Bool { xshare_state_has_peer(state, p) })
   rsec_assert(should_keep_pooled_peer(roster, "st-host-1", outside_has_peer=has_xshare), "keep xshare host conn")
-  rsec_assert(should_keep_pooled_peer(roster, "st-bor-1", outside_has_peer=has_xshare), "keep xshare borrowed conn")
+  rsec_assert(!should_keep_pooled_peer(roster, "st-bor-1", outside_has_peer=has_xshare), "do not keep unapproved borrowed-only conn")
   rsec_assert(should_keep_pooled_peer(roster, "st-guest-1", outside_has_peer=has_xshare), "keep xshare guest conn")
   rsec_assert(!should_keep_pooled_peer(roster, "st-revoked", outside_has_peer=has_xshare), "evict non-xshare revoked conn")
 }

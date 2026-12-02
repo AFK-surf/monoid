@@ -64,8 +64,9 @@ fn xshare_host_station_of(key : String) -> String {
   }
 }
 
-/// Pure testable cross-workspace reachability predicate 1:1 with Node `station/src/xshare/index.ts:240-245`
-/// (`reaches(target, workspace)`): checks exact `(station, workspace)` in `hosts`, `borrowed`, or `guests[ws].stations`.
+/// Pure testable cross-workspace reachability predicate 1:1 with Node `station/src/xshare/index.ts`
+/// (`reaches(target, workspace)`): checks exact `(station, workspace)` in `hosts` or `guests[ws].stations`.
+/// Unapproved `borrowed`-only rows never grant network reachability.
 pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : String) -> Bool {
   if target.length() == 0 || ws.length() == 0 {
     return false
@@ -77,19 +78,6 @@ pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : Stri
         let h_st = xshare_host_station_of(hk)
         let h_ws = match live_json_str_f(hv, "workspace") { Some(s) => s, None => "" }
         if h_st == target && h_ws == ws {
-          return true
-        }
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(state, "borrowed") {
-    Some(base_codec::Json::Obj(fs)) => {
-      for i in 0..<fs.length() {
-        let bv = fs[i].1
-        let b_st = match live_json_str_f(bv, "station") { Some(s) => s, None => "" }
-        let b_ws = match live_json_str_f(bv, "workspace") { Some(s) => s, None => "" }
-        if b_st == target && b_ws == ws {
           return true
         }
       }
@@ -110,7 +98,8 @@ pub fn xshare_state_reaches(state : base_codec::Json, target : String, ws : Stri
 }
 
 /// Pure testable check of whether `peer` is any live cross-workspace xshare peer in `state.json`
-/// (`hosts`, `borrowed`, or any `guests[*].stations`), used to avoid evicting legitimate xshare pooled conns.
+/// (`hosts` or any `guests[*].stations`), used to avoid evicting legitimate xshare pooled conns.
+/// Unapproved `borrowed`-only rows never retain pooled connections.
 pub fn xshare_state_has_peer(state : base_codec::Json, peer : String) -> Bool {
   if peer.length() == 0 {
     return false
@@ -120,17 +109,6 @@ pub fn xshare_state_has_peer(state : base_codec::Json, peer : String) -> Bool {
       for i in 0..<fs.length() {
         let (hk, _) = fs[i]
         if xshare_host_station_of(hk) == peer {
-          return true
-        }
-      }
-    }
-    _ => ()
-  }
-  match base_codec::json_get(state, "borrowed") {
-    Some(base_codec::Json::Obj(fs)) => {
-      for i in 0..<fs.length() {
-        let b_st = match live_json_str_f(fs[i].1, "station") { Some(s) => s, None => "" }
-        if b_st == peer {
           return true
         }
       }
