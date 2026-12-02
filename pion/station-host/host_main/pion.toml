@@ -31,3 +31,7 @@ http = { workspace = true }
 [link.linux]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
 libs = ["sqlite3", "pthread", "curl", "util"]
+
+[link.macos]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
+libs = ["sqlite3", "pthread", "curl"]

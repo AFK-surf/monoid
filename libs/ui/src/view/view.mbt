@@ -1650,8 +1650,94 @@ let bound_gone : Bound = {
 let run_gone : () -> Unit = fn() {  }
 
 ///|
-/// Placeholders for `Node.props` and `Node.drops` `release_unused`.
+/// Placeholders for `Node.props` and `Node.drops` exact-range slot release.
 let prop_gone : (Int, () -> Unit) = (-1, run_gone)
+
+///|
+/// Clear `arr` after overwriting only its active `[0, len)` slots with `prop_gone`, maintaining the invariant that no
+/// slot past `len` retains a closure while avoiding O(capacity) `release_unused` sweeps on high-water arrays.
+fn clear_props(arr : Array[(Int, () -> Unit)]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, prop_gone)
+  }
+  arr.clear()
+}
+
+///|
+/// Remove index `idx` from `arr`, shifting `[idx + 1, len)` down and overwriting the vacated tail slot with `prop_gone`.
+fn remove_prop(arr : Array[(Int, () -> Unit)], idx : Int) -> Unit {
+  let last = arr.length() - 1
+  for i = idx; i < last; i = i + 1 {
+    arr.unsafe_set(i, arr.unsafe_get(i + 1))
+  }
+  arr.unsafe_set(last, prop_gone)
+  arr.unsafe_pop() |> ignore
+}
+
+///|
+fn clear_runs(arr : Array[() -> Unit]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, run_gone)
+  }
+  arr.clear()
+}
+
+///|
+fn truncate_runs(arr : Array[() -> Unit], to : Int) -> Unit {
+  let n = arr.length()
+  for i = to; i < n; i = i + 1 {
+    arr.unsafe_set(i, run_gone)
+  }
+  arr.truncate(to)
+}
+
+///|
+fn remove_run(arr : Array[() -> Unit], idx : Int) -> () -> Unit {
+  let out = arr.unsafe_get(idx)
+  let last = arr.length() - 1
+  for i = idx; i < last; i = i + 1 {
+    arr.unsafe_set(i, arr.unsafe_get(i + 1))
+  }
+  arr.unsafe_set(last, run_gone)
+  arr.unsafe_pop() |> ignore
+  out
+}
+
+///|
+fn clear_bounds(arr : Array[Bound]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, bound_gone)
+  }
+  arr.clear()
+}
+
+///|
+/// Compact `arr` in place to entries with `b.live && b.marked`, overwriting only vacated `[w, len)` slots with `bound_gone`.
+fn compact_live_marked_bounds(arr : Array[Bound]) -> Unit {
+  let n = arr.length()
+  if n == 0 {
+    return
+  }
+  let mut w = 0
+  for i = 0; i < n; i = i + 1 {
+    let b = arr.unsafe_get(i)
+    if b.live && b.marked {
+      if w != i {
+        arr.unsafe_set(w, b)
+      }
+      w = w + 1
+    }
+  }
+  if w < n {
+    for i = w; i < n; i = i + 1 {
+      arr.unsafe_set(i, bound_gone)
+    }
+    arr.truncate(w)
+  }
+}
 
 ///|
 /// Shared immutable default values for `Node` / `Look` initialization and reset (avoiding per-node heap allocs).
@@ -1745,7 +1831,7 @@ let let_go_kids_gen : Array[Int] = []
 
 ///|
 /// Scratch stack for draining `Node.props` and `Node.drops` callbacks without per-node array allocation.
-// kept across runs: truncated back to base and cleared with `release_unused(placeholder=run_gone)` on exit
+// kept across runs: truncated back to base with `truncate_runs` (vacated slots cleared to `run_gone`) on exit
 let stop_scratch : Array[() -> Unit] = []
 
 ///|
@@ -3240,25 +3326,27 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   }
   let now = self.beat.untracked()
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
-  let gone = []
+  let mut gone : Array[Int]? = None
+  let mut visible = false
   for at, r in readers {
     let (gen, read) = r
     if !self.alive_id(({ at, gen } : NodeId)) || (settled && read != now) {
-      gone.push(at)
+      match gone {
+        Some(g) => g.push(at)
+        None => gone = Some([at])
+      }
+    } else if !visible && self.node_visible(at, allow_self_alpha_zero=true) {
+      visible = true
     }
   }
-  for at in gone {
-    readers.remove(at)
+  match gone {
+    Some(g) =>
+      for at in g {
+        readers.remove(at)
+      }
+    None => ()
   }
-  if readers.is_empty() {
-    return false
-  }
-  for at, _ in readers {
-    if self.node_visible(at, allow_self_alpha_zero=true) {
-      return true
-    }
-  }
-  false
+  visible
 }
 
 ///|
@@ -4456,8 +4544,7 @@ fn Tree::pull(self : Tree) -> Unit {
   self.bindings_timing += 1
   while self.pulls_marked.length() > 0 {
     let marked = self.pulls_marked.copy()
-    self.pulls_marked.clear()
-    self.pulls_marked.release_unused(placeholder=bound_gone)
+    clear_bounds(self.pulls_marked)
     for b in marked {
       match b.watch {
         Some(w) if b.live && b.marked => {
@@ -7983,8 +8070,7 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  self.bindings_due.release_unused(placeholder=bound_gone)
+  clear_bounds(self.bindings_due)
   self.after_bindings_run()
 }
 
@@ -7992,8 +8078,7 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
 fn Tree::after_bindings_run(self : Tree) -> Unit {
   while !self.after_bindings.is_empty() {
     let batch = self.after_bindings.copy()
-    self.after_bindings.clear()
-    self.after_bindings.release_unused(placeholder=run_gone)
+    clear_runs(self.after_bindings)
     for f in batch {
       f()
     }
@@ -10532,8 +10617,7 @@ fn View::bump_going(self : View) -> Unit {
 fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   for i, p in self.props {
     if p.0 == ord {
-      self.props.remove(i) |> ignore
-      self.props.release_unused(placeholder=prop_gone)
+      remove_prop(self.props, i)
       (p.1)()
       return
     }
@@ -11133,7 +11217,7 @@ pub fn View::owns_while(self : View, stop : () -> Unit) -> () -> Unit {
     let m = tree.nodes[at]
     if m.gen == gen {
       match m.drops.search_by(fn(d) { d.0 == key }) {
-        Some(i) => m.drops.remove(i) |> ignore
+        Some(i) => remove_prop(m.drops, i)
         None => ()
       }
     }
@@ -11339,51 +11423,45 @@ fn View::let_go(self : View) -> Unit {
   }
   // (each taken out before any is run: one may say another of it again, or let go of one)
   if n.props.length() == 1 {
-    let stop = n.props[0].1
+    let stop = n.props.unsafe_get(0).1
+    n.props.unsafe_set(0, prop_gone)
     n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
     stop()
   } else if !n.props.is_empty() {
     let base = stop_scratch.length()
     for p in n.props {
       stop_scratch.push(p.1)
     }
-    n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
+    clear_props(n.props)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   if n.drops.length() == 1 {
-    let drop = n.drops[0].1
+    let drop = n.drops.unsafe_get(0).1
+    n.drops.unsafe_set(0, prop_gone)
     n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
     drop()
   } else if !n.drops.is_empty() {
     let base = stop_scratch.length()
     for d in n.drops {
       stop_scratch.push(d.1)
     }
-    n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
+    clear_props(n.drops)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   // (a node let go is made another's (Tree's `free`): what these held let go of with it, not kept in their slots)
   if !n.leavings.is_empty() {
-    n.leavings.clear()
-    n.leavings.release_unused(placeholder=run_gone)
+    clear_runs(n.leavings)
   }
   if !n.backs.is_empty() {
-    n.backs.clear()
-    n.backs.release_unused(placeholder=run_gone)
+    clear_runs(n.backs)
   }
   n.leave_told = false
   n.on_press = None
@@ -11595,42 +11673,38 @@ fn View::retire_parked(self : View) -> Unit {
     n.takes_ver = None
   }
   if n.props.length() == 1 {
-    let stop = n.props[0].1
+    let stop = n.props.unsafe_get(0).1
+    n.props.unsafe_set(0, prop_gone)
     n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
     stop()
   } else if !n.props.is_empty() {
     let base = stop_scratch.length()
     for p in n.props {
       stop_scratch.push(p.1)
     }
-    n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
+    clear_props(n.props)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   if n.drops.length() == 1 {
-    let drop = n.drops[0].1
+    let drop = n.drops.unsafe_get(0).1
+    n.drops.unsafe_set(0, prop_gone)
     n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
     drop()
   } else if !n.drops.is_empty() {
     let base = stop_scratch.length()
     for d in n.drops {
       stop_scratch.push(d.1)
     }
-    n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
+    clear_props(n.drops)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   match self.tree.backing {
     Some((b, _)) if b.at == self.at && b.gen == self.gen => self.tree.backing = None
@@ -14939,7 +15013,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.modals_settled(withins=!more)
   // (what waits for it committed whole, each a change of its own of this moment, in order)
   while self.afters.length() > 0 {
-    let next = self.afters.remove(0)
+    let next = remove_run(self.afters, 0)
     self.committing += 1
     @signals.start_batch()
     @signals.untracked(next)
@@ -14947,7 +15021,6 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     self.committing -= 1
     self.modals_settled(withins=!more)
   }
-  self.afters.release_unused(placeholder=run_gone)
   // (what was let go of and made in it with one id paired, as it is committed whole: shared.mbt)
   if was < 0.0 {
     self.pairs_now()
@@ -15029,11 +15102,11 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
   let at = self.unsettled_at
   self.clear_unsettled()
   let saved_bindings = self.bindings_due.copy()
-  self.bindings_due.clear()
+  clear_bounds(self.bindings_due)
   let saved_pulls = self.pulls_marked.copy()
-  self.pulls_marked.clear()
+  clear_bounds(self.pulls_marked)
   let saved_after = self.after_bindings.copy()
-  self.after_bindings.clear()
+  clear_runs(self.after_bindings)
   let cause_was = self.cause_at
   self.cause_at = at
   self.settle_layout_at(at)
@@ -15070,12 +15143,10 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
       continue
     }
     if !n.leavings.is_empty() {
-      n.leavings.clear()
-      n.leavings.release_unused(placeholder=run_gone)
+      clear_runs(n.leavings)
     }
     if !n.backs.is_empty() {
-      n.backs.clear()
-      n.backs.release_unused(placeholder=run_gone)
+      clear_runs(n.backs)
     }
     n.leave_told = false
     n.on_press = None
@@ -15224,12 +15295,8 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
         i = i + 1
       }
       self.draining -= 1
-      self.bindings_due.clear()
-      self.bindings_due.release_unused(placeholder=bound_gone)
-      let still = self.pulls_marked.filter(fn(b) { b.live && b.marked })
-      self.pulls_marked.clear()
-      self.pulls_marked.append(still)
-      self.pulls_marked.release_unused(placeholder=bound_gone)
+      clear_bounds(self.bindings_due)
+      compact_live_marked_bounds(self.pulls_marked)
       self.after_bindings_run()
       self.bindings_timing -= 1
       self.part_ended("tree bindings", t_bound)
@@ -15928,13 +15995,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  self.bindings_due.release_unused(placeholder=bound_gone)
+  clear_bounds(self.bindings_due)
   // (those marked that ran so, no longer to be pulled; one marked in a change not ended yet still is)
-  let still = self.pulls_marked.filter(fn(b) { b.live && b.marked })
-  self.pulls_marked.clear()
-  self.pulls_marked.append(still)
-  self.pulls_marked.release_unused(placeholder=bound_gone)
+  compact_live_marked_bounds(self.pulls_marked)
   self.after_bindings_run()
   self.bindings_timing -= 1
   self.part_ended("tree bindings", t_bound)
@@ -17775,7 +17838,13 @@ fn Tree::each_drawn_in_order(
   let has_stickies = !self.stickies.is_empty()
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
-  let paint_bits = if want_flags { self.perf_aux().paint_map_bits } else { empty_paint_bits }
+  let has_map_checks = has_stickies || has_sec_stickies || has_reveals
+  let paint_bits = if want_flags || has_map_checks {
+    self.paint_map_bits_arr()
+  } else {
+    empty_paint_bits
+  }
+  let paint_bits_len = paint_bits.length()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
@@ -17913,24 +17982,27 @@ fn Tree::each_drawn_in_order(
       }
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
-    // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if has_stickies && self.stickies.contains(at) {
-      let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
-      if dy != 0.0 {
-        y = y + dy
-        ly = ly + dy
+    if has_map_checks {
+      let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
+      // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
+      if has_stickies && (map_bits & PAINT_MAP_STICKY) != 0 && self.stickies.contains(at) {
+        let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
+      } else if has_sec_stickies && (map_bits & PAINT_MAP_SEC_STICKY) != 0 && self.section_stickies.contains(at) {
+        let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
       }
-    } else if has_sec_stickies && self.section_stickies.contains(at) {
-      let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
-      if dy != 0.0 {
-        y = y + dy
-        ly = ly + dy
+      // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+      // and all it holds, as the paint draws none of it: View::spatial_reveal)
+      if has_reveals && (map_bits & PAINT_MAP_REVEAL) != 0 && self.reveal_waits(at, n.gen) {
+        a = 0.0
       }
-    }
-    // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
-    // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if has_reveals && self.reveal_waits(at, n.gen) {
-      a = 0.0
     }
     wx.unsafe_set(i, x)
     wy.unsafe_set(i, y)
@@ -17941,7 +18013,8 @@ fn Tree::each_drawn_in_order(
     match n.content {
       Some(c) => {
         let pflags = if want_flags && at != 0 {
-          self.node_paint_flags(at, n, look, paint_bits, paint_bits.length())
+          let holder_at = if h >= 0 { order.unsafe_get(h) } else { -1 }
+          self.node_paint_flags_fast(at, holder_at, n, look, paint_bits, paint_bits_len)
         } else {
           0
         }

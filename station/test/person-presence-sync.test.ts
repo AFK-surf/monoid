@@ -102,7 +102,7 @@ async function makeStation(t: { after: (f: () => Promise<void>) => void }, provi
     await time.close();
     state.close();
     await fake.close();
-    rmSync(data, { recursive: true, force: true });
+    rmSync(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 25 });
   });
   const personGetFrames = () => fake.heard.filter((f) => f?.type === "person_lock.get");
   const personGets = () => flattenPersonGets(fake.heard);

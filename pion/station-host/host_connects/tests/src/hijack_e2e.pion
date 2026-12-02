@@ -286,14 +286,15 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       let max_req = "POST /admin/api/terminals/new/view HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n" + head_json + "\n"
       let _ = tcp_write(w, fd_max, max_req)
       let payload_sb = StringBuilder()
-      // 64 comment lines of 1020 bytes each (65,280 B) + trailing command so Linux canonical PTY (4096 B line limit) accepts all 65,536 B!
-      for _l in 0..<64 {
+      // 1023 comment lines of 64 bytes each (65,472 B) + 40-byte comment + 24-byte trailing command = 65,536 B
+      // (stays under both canonical PTY line limits and 80-col readline horizontal-scroll redraw on macOS /bin/sh).
+      for _l in 0..<1023 {
         payload_sb.write_string("# ")
-        for _i in 0..<1017 { payload_sb.write_string("z") }
+        for _i in 0..<61 { payload_sb.write_string("z") }
         payload_sb.write_string("\n")
       }
       payload_sb.write_string("# ")
-      for _i in 0..<229 { payload_sb.write_string("z") }
+      for _i in 0..<37 { payload_sb.write_string("z") }
       payload_sb.write_string("\nprintf '%s%s\\n' MAX_ OK\n")
       let big_payload = payload_sb.to_string()
       if big_payload.length() != 65536 {

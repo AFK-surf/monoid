@@ -33,7 +33,7 @@ import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
-import { CARRY_BYTES, type Entry, type Head, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes } from "../lock.ts";
+import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as format from "../format.ts";
 import * as prefs from "../prefs.ts";
 import type { Topic } from "../protocol.ts";
@@ -48,7 +48,7 @@ import { laterSleep } from "../runtime.ts";
 import { Marks } from "../reactive.ts";
 import { ofAddress } from "../workspace.ts";
 import { type Device as PersonDevice, type PersonalEnv, type Stated, type Statements, checkChain, personOf, personRules } from "../personal-lock.ts";
-import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, movedRoot, wsTag } from "../lock-moved.ts";
+import { CHAIN_MOST, type Folded, type InForce, bodyHash, bodyRefused, fold, goodFor, inForce, lackingOf, movedRoot, wsTag } from "../lock-moved.ts";
 import { type Said, bindBytes, bodiesOf, byHash, plan, prevOf, rootOf as rootNamed } from "../lock-statements.ts";
 import { HAND_OVER_FIRST_SECS, HAND_OVER_FROM, type HandOverPlan, type Who, ableBuild, ableLarge, handOverPlan, mayHandOver } from "../lock-handover.ts";
 import { LOGS_BEFORE, MOVED_FROM_BUILD } from "../../../../shared/moved-from.ts";
@@ -1088,11 +1088,27 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               probesChanged = true;
             }
           }
-          if (r._tag !== "Success" || !p.serving.has(id)) return null;
+          if (r._tag !== "Success") return null;
           // Require an explicit `head: null` or complete valid `Head` (`seq >= 0`, 64-hex `hash` & `genesis`):
           // never treat missing/malformed `head` or empty `genesis` as a valid head or reset evidence.
           const classified = classifyLockHead(r.success);
           if (classified.kind === "unknown") return null;
+          if (!p.serving.has(id)) {
+            // Pion stations omit `"told"` from `serves` while still serving explicit `head: null` + a signed `reset`
+            // receipt. Accept ONLY an explicit `head: null` with a cryptographically verified `LockResetReceipt` for
+            // our active moved root, keeping the `"told"` capability gate intact for all other responses.
+            const verifiedReset =
+              classified.kind === "empty"
+              && was?.head != null
+              && movedRoot(was.entries) !== null
+              && HEX64.test(was.head.genesis)
+                ? verifyLockResetReceipt(ws, id, was.head.genesis, get(r.success, "reset"))
+                : null;
+            if (verifiedReset === null) return null;
+            if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, null)) headsMoved = true;
+            p.heads.set(id, null);
+            return { id, head: null, entries: [], parts: false, known: [], seen: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
+          }
           const head = classified.kind === "empty" ? null : classified.head;
           if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, head)) headsMoved = true;
           p.heads.set(id, head);
@@ -1131,7 +1147,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           // alone, `mayHandOver`)
           const owns = handsOver(inner) && (entries ?? was?.entries ?? []).length > 0 && fold(entries ?? was!.entries).members.get(sub)?.role === "owner";
           const { bodies, lacking, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: moves || owns });
-          return { id, head: named, entries: shown, parts, known, seen: devices._tag === "Success" ? arr(get(devices.success, "devices")) : [], bodies, lacking, logs };
+          const reset = head === null ? get(r.success, "reset") : null;
+          return { id, head: named, entries: shown, parts, known, seen: devices._tag === "Success" ? arr(get(devices.success, "devices")) : [], bodies, lacking, logs, reset, receiptOnly: false };
         }),
       ),
       () => OTHERS_MS,
@@ -1196,12 +1213,6 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // members in and answers that it keeps none) says nothing of it: asked alone as its link opened, its answer was
     // every station's asked, and the device forgot a lock the others kept, with nothing to read it again (#5540).
     const none = new Set(served.filter((a) => a.head === null).map((a) => a.id));
-    // (where the chain moved, the stations the state in force names: those the chain named as it moved may have been
-    // taken out since, and others taken in; 2026-11-17, every station in force reset on its machine and the lock held
-    // here for good, as the chain's own were gone; or one of those gone keeping none taken for the lock's end. Its
-    // chain's where the state is not said here)
-    const wasForce = was?.head && movedRoot(was.entries) !== null ? inForceOf(inner, ws, was.entries) : null;
-    const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : [...fold(was.entries).stations.keys()];
     const latestHeld = held(inner, ws);
     // If local lock state changed while station reads were in flight (cleared, advanced, or newly confirmed), never
     // apply stale all-empty station answers on top of it (neither resurrecting an ended root nor clobbering a new one).
@@ -1210,8 +1221,40 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       || (latestHeld?.head?.hash ?? null) !== (was?.head?.hash ?? null)
       || (latestHeld?.head != null && latestHeld.cloudOnly !== true && was?.cloudOnly === true);
     const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
+    // Snapshot pre-read `inForce` BEFORE merging this round's logs/bodies so `newlyOff` still detects an `off`
+    // transition delivered in this read and clears stale `left` refusals across offline stations too.
+    const wasForceBefore = isMovedWas ? inForceOf(inner, ws, was!.entries) : null;
+    // Merge logs and bodies returned in this read BEFORE evaluating the moved roster (`wasForce`), so a newly added
+    // station in a personal log received during this round cannot be missed by moved-lock reset cleanup.
+    let preMergedMoved = false;
+    let preLogsKept = false;
+    let preBodiesKept = false;
+    if (!changedWhileReading && isMovedWas) {
+      preMergedMoved = true;
+      preLogsKept = keepLogs(inner, ws, served.flatMap((a) => a.logs));
+      preBodiesKept = keepBodies(inner, ws, served.flatMap((a) => a.bodies));
+    }
+    // (where the chain moved, the stations the state in force names: those the chain named as it moved may have been
+    // taken out since, and others taken in; 2026-11-17, every station in force reset on its machine and the lock held
+    // here for good, as the chain's own were gone; or one of those gone keeping none taken for the lock's end. Its
+    // chain's where the state is not said here)
+    const wasForce = isMovedWas ? inForceOf(inner, ws, was!.entries) : null;
+    const named = !was?.head ? [] : wasForce !== null && wasForce.said !== "waiting" ? [...wasForce.f.stations.keys()] : isMovedWas ? [] : [...fold(was.entries).stations.keys()];
+    const resetByStation = new Map<string, LockResetReceipt>();
+    if (isMovedWas && was?.head != null && HEX64.test(was.head.genesis)) {
+      for (const a of served) {
+        if (a.head !== null) continue;
+        const verified = verifyLockResetReceipt(ws, a.id, was.head.genesis, a.reset);
+        if (verified !== null) resetByStation.set(a.id, verified);
+      }
+    }
+    const resetStationIds = new Set(resetByStation.keys());
+    const movedResets =
+      isMovedWas && named.length > 0 && named.every((id) => resetByStation.has(id)) && movedRosterCovered(inner, ws, was!.entries, resetStationIds)
+        ? named.map((id) => resetByStation.get(id)!)
+        : null;
     let preserveReset = false;
-    if (served.every((a) => a.head === null) && (was?.head == null || (!isMovedWas && named.length > 0 && named.every((id) => none.has(id))))) {
+    if (served.every((a) => a.head === null) && (was?.head == null || (named.length > 0 && named.every((id) => none.has(id)) && (!isMovedWas || movedResets !== null)))) {
       if (changedWhileReading) {
         return true;
       } else if (was?.head == null || was.cloudOnly === true) {
@@ -1221,22 +1264,35 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       } else if (HEX64.test(was.head.genesis) && HEX64.test(was.head.hash)) {
         // Automatic cleanup requires proof sufficient to end the old root AND Cloud confirmation BEFORE clearing the
         // confirmed local root (so 409, 503, offline restarts, or unconfirmed stations never drop the verified local
-        // lock or degrade `safeNow` back to workspace view). Moved locks stay fail-closed until Wave 3 station reset
-        // receipts land.
+        // lock or degrade `safeNow` back to workspace view). For moved locks, every `named` station in `inForce.f.stations`
+        // must additionally present a cryptographically verified `LockResetReceipt` bound to `(ws, station, genesis)`
+        // (which also proves that station previously held `genesis`, so freshly signed-in owner devices without prior
+        // local `pinnedHeld` history can still complete cleanup).
         const seenPinned = pinnedHeld(inner, ws, was.head.genesis);
-        const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id));
+        const allNamedConfirmed = named.length > 0 && named.every((id) => seenPinned.has(id) || (isMovedWas && resetByStation.has(id)));
         if (allNamedConfirmed && !isUncertainOpen(inner, ws, was.head.genesis)) {
           if (off) {
+            const cur = held(inner, ws);
+            if (isMovedWas && (cur?.head == null || !movedRosterCovered(inner, ws, cur.entries, resetStationIds))) return true;
             if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
             head = null;
             entries = [];
           } else if (get(view(inner, ws), "role") === "owner") {
             const delPath = `/v1/workspaces/${encodeURIComponent(ws)}/lock?genesis=${encodeURIComponent(was.head.genesis)}&head=${encodeURIComponent(was.head.hash)}`;
+            const delBody = isMovedWas ? { resets: movedResets } : null;
             const del = yield* Effect.timeoutOption(
-              Effect.result(inner.provider.request(sub, "DELETE", delPath, null, null)),
+              Effect.result(inner.provider.request(sub, "DELETE", delPath, delBody, null)),
               ASKED_MS,
             );
             if (del._tag === "Some" && del.value._tag === "Success") {
+              const afterDel = held(inner, ws);
+              if (
+                afterDel?.head?.genesis !== was.head.genesis
+                || afterDel.head.hash !== was.head.hash
+                || (isMovedWas && !movedRosterCovered(inner, ws, afterDel.entries, resetStationIds))
+              ) {
+                return true;
+              }
               if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
               head = null;
               entries = [];
@@ -1247,8 +1303,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               if (del._tag === "None" || (del.value._tag === "Failure" && isUncertainCloudTransport(del.value.failure))) {
                 // Cloud transiently unreachable (503 / timeout / network): preserve local confirmed lock & pinnedHeld,
                 // recording exact (genesis, head) resetGenesis so open() or next read() can complete cleanup later.
-                keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
-                preserveReset = true;
+                if (!isMovedWas || movedRosterCovered(inner, ws, afterDel.entries, resetStationIds)) {
+                  keepResetGenesis(inner, ws, was.head.genesis, was.head.hash, false);
+                  preserveReset = true;
+                }
               }
             }
             // On 409 / 4xx refusal: preserve local confirmed lock & pinnedHeld and record NO resetGenesis.
@@ -1258,6 +1316,14 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
               ASKED_MS,
             );
             if (got._tag === "Some" && got.value._tag === "Success" && classifyLockHead(got.value.success).kind === "empty") {
+              const afterGet = held(inner, ws);
+              if (
+                afterGet?.head?.genesis !== was.head.genesis
+                || afterGet.head.hash !== was.head.hash
+                || (isMovedWas && !movedRosterCovered(inner, ws, afterGet.entries, resetStationIds))
+              ) {
+                return true;
+              }
               if (!endConfirmedLock(inner, ws, was.head.genesis, was.head.hash)) return true;
               head = null;
               entries = [];
@@ -1268,7 +1334,11 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
           }
         }
       }
-    } else if (!off && !isMovedWas && named.some((id) => none.has(id)) && named.some((id) => !stations.includes(id))) {
+    } else if (
+      !off
+      && (isMovedWas ? named.some((id) => resetByStation.has(id)) : named.some((id) => none.has(id)))
+      && named.some((id) => !stations.includes(id))
+    ) {
       // One the held lock names keeps none, and not all it names were asked (it told so, or its link opened): they
       // are, now. Each of them reset on its own machine tells it alone, and no such read by itself is the lock's end.
       // (Only of a lock held and on: one turned off was read of every station already, readLockOf, and would wait on
@@ -1278,17 +1348,17 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // The devices that came, as those read say: with what was held where not every station of the lock answered this
     // read (one read alone as its link opened told only who came to it, and the others' devices lost their last use
     // on 设置 › 安全 until all were read again).
-    const whole = lockStations(inner, ws).every((id) => served.some((a) => a.id === id));
+    const whole = lockStations(inner, ws).every((id) => served.some((a) => a.id === id && !a.receiptOnly));
     // What the state in force is made of, as these stations of the workspace gave it: the logs first, whose entries
     // the bodies are taken against (a lock held, its own or none); then told as the lock is.
-    const logsKept = head === null ? false : keepLogs(inner, ws, served.flatMap((a) => a.logs));
-    const bodiesKept = head === null ? false : keepBodies(inner, ws, served.flatMap((a) => a.bodies));
+    const logsKept = head === null ? false : preMergedMoved ? preLogsKept : keepLogs(inner, ws, served.flatMap((a) => a.logs));
+    const bodiesKept = head === null ? false : preMergedMoved ? preBodiesKept : keepBodies(inner, ws, served.flatMap((a) => a.bodies));
     // Admitted by stations that served a known state (not still waiting for bodies/logs): any earlier `left` refusal
     // from them (e.g. before safe mode was turned off or this device was approved) no longer stands. A newly verified
     // `off` state (from non-`off`, or from an advanced root log head) supersedes all pre-`off` `left` refusals across
     // stations, including stations that are now offline or removed.
     const forceAfter = head !== null && movedRoot(entries) !== null ? inForceOf(inner, ws, entries) : null;
-    const newlyOff = forceAfter?.said === "off" && (wasForce === null || wasForce.said !== "off" || wasForce.checked?.head !== forceAfter.checked?.head);
+    const newlyOff = forceAfter?.said === "off" && (wasForceBefore === null || wasForceBefore.said !== "off" || wasForceBefore.checked?.head !== forceAfter.checked?.head);
     let leftCleared = false;
     if (newlyOff) {
       if (p.left.size > 0 || p.leftApps.size > 0 || p.leftFirst.size > 0) leftCleared = true;
@@ -1500,7 +1570,7 @@ function carry(inner: Inner, ws: string, served: readonly { id: string; head: He
 /// the press, or refusing it then, is protected as it is next read, nothing pressed again (the lead, 2026-11-14). An
 /// owner's device only (the station refuses any other); once for each station and what is brought, this run, unless it
 /// failed; forked, waited on by no one, never tried again on a timer (the next read tries again).
-function bringMoved(inner: Inner, ws: string, served: readonly { id: string; head: Head | null }[]): void {
+function bringMoved(inner: Inner, ws: string, served: readonly { id: string; head: Head | null; reset?: unknown }[]): void {
   const h = held(inner, ws);
   const sub = inner.workspaces.owner(ws);
   if (!h?.head || sub === null || !movedHere(inner, ws)) return;
@@ -1511,12 +1581,19 @@ function bringMoved(inner: Inner, ws: string, served: readonly { id: string; hea
   const what = `moved/${h.head.hash}/${logs.map((l) => `${l.length}:${l.length > 0 ? hashOf(l[l.length - 1]!) : ""}`).join(",")}/${bodies.length}`;
   const p = part(inner, ws);
   // (only to one that keeps no lock and never held this one: one the chain named as it moved, or seen keeping it since,
-  // that keeps none now was reset on its machine, and is protected again only as an owner says so, `stationMoved`;
-  // 2026-11-17: an app left open brought it back as it read the lock, so `stillfail lock reset` never held)
+  // or presenting a verified signed reset receipt for this genesis was reset on its machine, and is protected again only
+  // as an owner explicitly says so, `stationMoved`; 2026-11-17: an app left open brought it back as it read the lock, so
+  // `stillfail lock reset` never held)
   const chain = fold(h.entries).stations;
   const pinned = pinnedHeld(inner, ws, h.head.genesis);
   for (const a of served) {
-    if (!f.stations.has(a.id) || a.head !== null || chain.has(a.id) || pinned.has(a.id)) continue;
+    if (
+      !f.stations.has(a.id)
+      || a.head !== null
+      || chain.has(a.id)
+      || pinned.has(a.id)
+      || verifyLockResetReceipt(ws, a.id, h.head.genesis, a.reset) !== null
+    ) continue;
     const at = `${a.id}/${what}`;
     if (p.carried.has(at)) continue;
     p.carried.add(at);
@@ -3763,9 +3840,18 @@ function run(inner: Inner, c: Of, ctx: SpanContext | null): Effect.Effect<unknow
         lockSeen(inner).touch(`draft ${c.workspace}`);
         return null;
       }
-      case "open":
-        result = movedHere(inner, c.workspace) ? yield* onOffMoved(inner, sub, c.workspace, true) : yield* lock.open();
+      case "open": {
+        const curHeld = held(inner, c.workspace);
+        const retryMovedReset =
+          curHeld?.head != null
+          && curHeld.cloudOnly !== true
+          && movedHere(inner, c.workspace)
+          && canRetryResetDelete(inner, c.workspace, curHeld.head) !== null;
+        result = movedHere(inner, c.workspace) && !retryMovedReset
+          ? yield* onOffMoved(inner, sub, c.workspace, true)
+          : yield* lock.open(retryMovedReset);
         break;
+      }
       // Approved face to face (views/pair.ts): asked, the code typed, given up.
       case "pair":
         // Its person bound a lock of their own here that this device is not on: approved into this one it would still be
@@ -4336,6 +4422,33 @@ function endConfirmedLock(inner: Inner, ws: string, genesis: string, headHash: s
   moved(inner, ws);
   lockSeen(inner).touch(`lock ${ws}`, `draft ${ws}`, "prompts");
   inner.views?.vaultChanged(ws);
+  return true;
+}
+/// Returns `true` iff `entries`'s live `inForceOf` state is complete (known `said !== "waiting"`, zero `lackingOf`
+/// missing statement bodies across known workspace logs, every active `owner`/`admin`'s bound personal log held
+/// locally), names >= 1 station, and EVERY in-force station is present in `receipts` (verified for `(ws, id, genesis)`).
+function movedRosterCovered(
+  inner: Inner,
+  ws: string,
+  entries: readonly Entry[],
+  receipts: ReadonlySet<string>,
+): boolean {
+  if (receipts.size === 0) return false;
+  const f = inForceOf(inner, ws, entries);
+  if (f.said === "waiting" || f.f.stations.size === 0 || ![...f.f.stations.keys()].every((id) => receipts.has(id))) return false;
+  const chains = logsOf(inner, ws, false);
+  const kept = new Set<string>();
+  for (const b of bodiesHeld(inner, ws)) {
+    const h = bodyHash(b);
+    if (h !== null) kept.add(h);
+  }
+  if (lackingOf(ws, chains, (h) => kept.has(h)).length > 0) return false;
+  for (const [mSub, member] of f.f.members) {
+    if (member.role === "owner" || member.role === "admin") {
+      const pRoot = f.f.persons.get(mSub);
+      if (typeof pRoot === "string" && !chains.has(pRoot)) return false;
+    }
+  }
   return true;
 }
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -5258,15 +5371,24 @@ export class Lock {
     );
   }
 
-  /// Probes every station named by an unmoved `cloudEntries` chain to verify it explicitly answers `head: null`
-  /// (accepting a different valid genesis only when `allowOtherGenesis` is set for seq-0 `open()` definite-refusal
-  /// cleanups). Moved workspace locks return `false` until Wave 3 station reset receipts land.
-  #allCloudNamedReset(cloudEntries: readonly Entry[], timeoutMs: number, allowOtherGenesis?: string): Effect.Effect<boolean> {
+  /// Probes every station named by `cloudEntries` (or `inForceOf(...).f.stations` for a moved lock) to verify it
+  /// explicitly answers `head: null` — and for a moved lock, also presents a cryptographically verified
+  /// `LockResetReceipt` bound to `(ws, station, genesis)`. Accepts a different valid genesis only on unmoved locks
+  /// when `allowOtherGenesis` is set for seq-0 `open()` definite-refusal cleanups.
+  #allCloudNamedReset(
+    cloudEntries: readonly Entry[],
+    timeoutMs: number,
+    allowOtherGenesis?: string,
+  ): Effect.Effect<{ resets?: LockResetReceipt[] } | null> {
     const self = this;
     const inner = this.#inner;
-    if (movedRoot(cloudEntries) !== null) return Effect.succeed(false);
-    const named = [...fold(cloudEntries).stations.keys()];
-    if (named.length === 0) return Effect.succeed(false);
+    const isMoved = movedRoot(cloudEntries) !== null;
+    if (isMoved && allowOtherGenesis !== undefined) return Effect.succeed(null);
+    const force = isMoved ? inForceOf(inner, self.ws, cloudEntries) : null;
+    if (isMoved && (force === null || force.said === "waiting")) return Effect.succeed(null);
+    const named = isMoved ? [...force!.f.stations.keys()] : [...fold(cloudEntries).stations.keys()];
+    if (named.length === 0) return Effect.succeed(null);
+    const genesis = entryHash(cloudEntries[0]!);
     const waitMs = Math.max(1, Math.min(OTHERS_MS, timeoutMs));
     return Effect.map(
       Effect.timeoutOption(
@@ -5275,18 +5397,31 @@ export class Lock {
           (id) =>
             Effect.map(
               Effect.result(inner.stations.requests.call(new StationAddr(self.ws, id), "GET", "/lock?after=999999999", null, { quiet: true })),
-              (r) => {
-                if (r._tag !== "Success") return false;
+              (r): { ok: true; receipt?: LockResetReceipt } | null => {
+                if (r._tag !== "Success") return null;
                 const c = classifyLockHead(r.success);
-                if (c.kind === "empty") return true;
-                return allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis;
+                if (c.kind === "empty") {
+                  if (!isMoved) return { ok: true };
+                  const receipt = verifyLockResetReceipt(self.ws, id, genesis, get(r.success, "reset"));
+                  return receipt !== null ? { ok: true, receipt } : null;
+                }
+                return !isMoved && allowOtherGenesis !== undefined && c.kind === "head" && c.head.genesis !== allowOtherGenesis
+                  ? { ok: true }
+                  : null;
               },
             ),
           { concurrency: 4 },
         ),
         waitMs,
       ),
-      (o) => o._tag === "Some" && o.value.every((x) => x),
+      (o) => {
+        if (o._tag !== "Some" || !o.value.every((x) => x !== null)) return null;
+        if (!isMoved) return {};
+        const resets = o.value.map((x) => x!.receipt!);
+        return movedRosterCovered(inner, self.ws, cloudEntries, new Set(resets.map((r) => r.station)))
+          ? { resets }
+          : null;
+      },
     );
   }
 
@@ -5346,25 +5481,35 @@ export class Lock {
       };
       const blockingBefore = hasBlockingLocalRoot();
       if (blockingBefore !== null && blockingBefore.head !== null) {
-        if (movedRoot(blockingBefore.entries) !== null) {
-          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
-        }
         const resetRec = canRetryResetDelete(inner, self.ws, blockingBefore.head);
         const remPre = yield* remaining();
+        const resetProof = resetRec !== null && remPre > 1_000
+          ? yield* self.#allCloudNamedReset(blockingBefore.entries, remPre, resetRec.allowOther ? blockingBefore.head.genesis : undefined)
+          : null;
+        const proofIds = resetProof?.resets !== undefined ? new Set(resetProof.resets.map((r) => r.station)) : null;
         if (
           resetRec === null
-          || remPre <= 1_000
-          || !(yield* self.#allCloudNamedReset(blockingBefore.entries, remPre, resetRec.allowOther ? blockingBefore.head.genesis : undefined))
+          || resetProof === null
+          || (proofIds !== null && !movedRosterCovered(inner, self.ws, blockingBefore.entries, proofIds))
         ) {
           return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
         }
         const delPath = `/lock?genesis=${encodeURIComponent(blockingBefore.head.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
+        const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
         const del = yield* Effect.timeoutOption(
-          Effect.result(self.#cloud("DELETE", delPath)),
+          Effect.result(self.#cloud("DELETE", delPath, delBody)),
           Math.min(ASKED_MS, yield* remaining()),
         );
         if (del._tag === "None") return yield* Effect.fail(cloudSilent());
         if (del.value._tag === "Failure") return yield* Effect.fail(del.value.failure);
+        const curAfterDel = held(inner, self.ws);
+        if (
+          proofIds !== null
+          && curAfterDel?.head?.genesis === blockingBefore.head.genesis
+          && !movedRosterCovered(inner, self.ws, curAfterDel.entries, proofIds)
+        ) {
+          return yield* Effect.fail(new CoreError("lock_exists", "workspace lock is still active", 409));
+        }
         clearResetGenesis(inner, self.ws);
         endConfirmedLock(inner, self.ws, blockingBefore.head.genesis, resetRec.head);
         if (hasBlockingLocalRoot() !== null) {
@@ -5414,21 +5559,34 @@ export class Lock {
       const cloudHead: Head = { seq: cloudEntries.length - 1, hash: entryHash(cloudEntries.at(-1)!), genesis: entryHash(cloudEntries[0]!) };
       if (adding[0]!.seq === 0) {
         // Retry a missed conditional `DELETE /lock?genesis=...&head=...` ONLY when THIS device recorded `resetGenesis`
-        // (verified unmoved station reset or own unconfirmed seq-0 `open()`), exact `(genesis, head)` still matches
-        // Cloud's current head, and every named station explicitly answers `head: null`. Never auto-delete or
-        // auto-adopt any other genesis or moved lock.
+        // (verified station reset or own unconfirmed seq-0 `open()`), exact `(genesis, head)` still matches Cloud's
+        // current head, and every named station explicitly answers `head: null` (with verified signed reset receipts
+        // for moved locks). Never auto-delete or auto-adopt any other genesis.
         const remReset = yield* remaining();
         const resetRec = canRetryResetDelete(inner, self.ws, cloudHead);
+        const resetProof = resetRec !== null && remReset > 1_000
+          ? yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined)
+          : null;
+        const proofIds = resetProof?.resets !== undefined ? new Set(resetProof.resets.map((r) => r.station)) : null;
         if (
           resetRec !== null
-          && remReset > 1_000
-          && (yield* self.#allCloudNamedReset(cloudEntries, remReset, resetRec.allowOther ? cloudHead.genesis : undefined))
+          && resetProof !== null
+          && (proofIds === null || movedRosterCovered(inner, self.ws, cloudEntries, proofIds))
         ) {
           const delPath = `/lock?genesis=${encodeURIComponent(cloudHead.genesis)}&head=${encodeURIComponent(resetRec.head)}`;
+          const delBody = resetProof.resets !== undefined ? { resets: resetProof.resets } : null;
           const del = yield* Effect.result(
-            Effect.timeoutOption(self.#cloud("DELETE", delPath), Math.min(ASKED_MS, yield* remaining())),
+            Effect.timeoutOption(self.#cloud("DELETE", delPath, delBody), Math.min(ASKED_MS, yield* remaining())),
           );
           if (del._tag === "Success" && del.success._tag === "Some") {
+            const curAfterDel = held(inner, self.ws);
+            if (
+              proofIds !== null
+              && curAfterDel?.head?.genesis === cloudHead.genesis
+              && !movedRosterCovered(inner, self.ws, curAfterDel.entries, proofIds)
+            ) {
+              return yield* Effect.fail(err);
+            }
             clearResetGenesis(inner, self.ws);
             endConfirmedLock(inner, self.ws, cloudHead.genesis, resetRec.head);
             if (hasBlockingLocalRoot() !== null) return yield* Effect.fail(err);
@@ -5489,7 +5647,7 @@ export class Lock {
   /// as the first signer), and the stations that answered understanding a lock and are left in (an older one, or one
   /// offline, is never in: one the lock names that does not hold it could be used against the rest). The genesis
   /// goes to the cloud and to each of those stations.
-  open(): Effect.Effect<unknown, CoreError> {
+  open(forceDraft = false): Effect.Effect<unknown, CoreError> {
     const self = this;
     const inner = this.#inner;
     return Effect.gen(function* () {
@@ -5499,7 +5657,7 @@ export class Lock {
       signerKnown(inner, signer.id);
       const base = yield* self.#base();
       const p = part(inner, self.ws);
-      if (p.devices === null || arr(get(v, "stations")).some((s) => !p.probes.has(s.id))) yield* draft(inner, self.ws);
+      if (forceDraft || p.devices === null || arr(get(v, "stations")).some((s) => !p.probes.has(s.id))) yield* draft(inner, self.ws);
       const origin = inner.host.cloudOrigin();
       const keysAnswer = yield* Effect.mapError(inner.host.fetch({ method: "GET", url: `${origin}/.well-known/stillfail-grant-keys`, headers: [], body: null }), (e) => CoreError.plainly("network", e));
       const cloudKeys = JSON.parse(new TextDecoder().decode(keysAnswer.body));

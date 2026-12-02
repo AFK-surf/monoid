@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 import "sql_db"
 import "station_jobs"
 import "station_sys"
@@ -52,4 +53,51 @@ test "skill_component rejects path traversal and non-markdown names" {
   for bad in ["", ".", "..", "../secret", "a/b", "a\\b", "demo/.."] {
     debug_assert(!skill_component(bad), "rejected: " + bad)
   }
+}
+
+test "job_stop waiters receive error when terminal state persist updates 0 rows or fails" {
+  let dir = scratch("job-stop-persist")
+  let db = match sql_db::Db::create(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let schedule = JobSchedule::{adopted:Map::new(),stop_waiters:Map::new(),next_check:0L,through:-1L}
+  let job = station_jobs::JobRecord::{
+    id:"j1",session:"s1",name:"demo",command:"sleep 10",cwd:dir,port:None,token:"tok1",
+    state:station_jobs::JobState::Stopped,pgid:None,start_time_ms:None,exit_code:Some(0),
+    started_at:100L,ended_at:Some(200L),restarts:0,log_path:dir + "/j1.log",watch:false,
+    queued:false,screen:false,small:false,ran_at:Some(100L),notices:[],next_restart_at:None,stop_deadline_at:None
+  }
+  // 1. DB error (missing jobs table) must wake waiter with isError:true and clear map.
+  let ch_err : Channel[host_http::Reply] = Channel::new(1)
+  schedule.stop_waiters.set("j1", [("1", host_http::Pending::waiting(ch_err))])
+  debug_assert(persist_job_state(db, schedule, job).is_some(), "missing table returns error")
+  debug_assert(schedule.stop_waiters.get("j1").is_none(), "waiter removed on db error")
+  match ch_err.try_recv() {
+    Ok(Some(r)) => debug_assert(r.status == 200 && r.body.contains("\"isError\":true"), "db error reported as tool error: " + r.body)
+    _ => panic("waiter hung on db error")
+  }
+  // 2. 0 rows updated (Ok(false)) must wake waiter with isError:true rather than false success.
+  let _ = db.exec("CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT, pgid INTEGER, exit_code INTEGER, ended_at INTEGER, ran_at INTEGER, restarts INTEGER, token TEXT)")
+  let ch_miss : Channel[host_http::Reply] = Channel::new(1)
+  schedule.stop_waiters.set("j1", [("2", host_http::Pending::waiting(ch_miss))])
+  debug_assert(persist_job_state(db, schedule, job).is_some(), "0-row update returns error")
+  debug_assert(schedule.stop_waiters.get("j1").is_none(), "waiter removed on 0-row update")
+  match ch_miss.try_recv() {
+    Ok(Some(r)) => debug_assert(r.status == 200 && r.body.contains("\"isError\":true"), "0-row update reported as tool error: " + r.body)
+    _ => panic("waiter hung on 0-row update")
+  }
+  // 3. Matching row updated (Ok(true)) persists stopped and wakes waiter with success.
+  let _ = db.run("INSERT INTO jobs(id,state,pgid,exit_code,ended_at,ran_at,restarts,token) VALUES('j1','running',1234,NULL,NULL,100,0,'tok1')", [])
+  let ch_ok : Channel[host_http::Reply] = Channel::new(1)
+  schedule.stop_waiters.set("j1", [("3", host_http::Pending::waiting(ch_ok))])
+  debug_assert(persist_job_state(db, schedule, job).is_none(), "matching row update succeeds")
+  debug_assert(schedule.stop_waiters.get("j1").is_none(), "waiter removed on success")
+  match ch_ok.try_recv() {
+    Ok(Some(r)) => debug_assert(r.status == 200 && !r.body.contains("\"isError\":true") && r.body.contains("is stopped."), "success reply: " + r.body)
+    _ => panic("waiter hung on success")
+  }
+  match db.first("SELECT state FROM jobs WHERE id='j1'", []) {
+    Ok(Some(row)) => debug_assert(text_column(row, "state") == "stopped", "row persisted stopped")
+    _ => panic("missing persisted job row")
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }

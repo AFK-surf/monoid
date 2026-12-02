@@ -4071,7 +4071,7 @@ test "E2E 21: W25b multi-station attach_station_transport auto-flush and clear r
   debug_assert(core.local_outbox.has_unreached_for_station("st2"), "detached station queues as unreached")
 }
 
-test "E2E 22: P0 guardrails reject OpTarget::Cloud and GET read ops without touching station or changing table" {
+test "E2E 22: P0 guardrails refuse an unheld account's cloud op and shaped GET reads without touching station or changing table" {
   let rt = effect::Runtime::new()
   let sim_db = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim_db.sh, "acct-p0-guards") {
@@ -4088,7 +4088,7 @@ test "E2E 22: P0 guardrails reject OpTarget::Cloud and GET read ops without touc
     Err(msg) => debug_assert(msg.contains("cloud_op_requires_cloud_transport"), "cloud error message")
   }
   match core.handle_wire("{\"id\":201,\"call\":\"workspace.create\",\"params\":{\"account\":\"acc-1\",\"name\":\"Team\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("cloud_transport_required"), "handle_wire rejects Cloud op with cloud_transport_required")
+    Some((txt, _)) => debug_assert(txt.contains("signed_out"), "handle_wire refuses a cloud op of an account the core holds no session of")
     None => debug_assert(false, "expected error event for workspace.create")
   }
 
@@ -4098,11 +4098,11 @@ test "E2E 22: P0 guardrails reject OpTarget::Cloud and GET read ops without touc
     Err(msg) => debug_assert(msg.contains("read_op_not_mutation"), "file.peek read_op_not_mutation")
   }
   match core.handle_wire("{\"id\":202,\"call\":\"file.peek\",\"params\":{\"key\":\"s-1\",\"path\":\"README.md\"}}") {
-    Some((txt, _)) => debug_assert(txt.contains("read_op_not_mutation"), "handle_wire rejects file.peek")
+    Some((txt, _)) => debug_assert(txt.contains("unsupported"), "handle_wire refuses file.peek until its answer is shaped")
     None => debug_assert(false, "expected error event for file.peek")
   }
   match core.handle_wire("{\"id\":203,\"call\":\"memory.get\",\"params\":{}}") {
-    Some((txt, _)) => debug_assert(txt.contains("read_op_not_mutation"), "handle_wire rejects memory.get")
+    Some((txt, _)) => debug_assert(txt.contains("unsupported"), "handle_wire refuses memory.get until its answer is shaped")
     None => debug_assert(false, "expected error event for memory.get")
   }
   let _ = rt.run_ready()

@@ -120,7 +120,20 @@ fn read_reply_chunks_k(
   })
 }
 
-/// Build a `StationTransport` directly on top of a live `mesh::Link`.
+/// A station route as the member door takes it (`client/core-ts/src/station/requests.ts` `#head`:
+/// `/admin/api${path}`; `station/src/mesh/serve.ts` answers 404 to any other path), never prefixed twice.
+pub fn admin_api_path(path : String) -> String {
+  if path == "/admin/api" || path.starts_with("/admin/api/") || path.starts_with("/admin/api?") {
+    path
+  } else if path.starts_with("/") {
+    "/admin/api" + path
+  } else {
+    "/admin/api/" + path
+  }
+}
+
+/// Build a `StationTransport` directly on top of a live `mesh::Link`: every route goes to the member
+/// door under `/admin/api` (`admin_api_path`).
 pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
   StationTransport::{
     request_k: fn(
@@ -132,7 +145,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
     ) -> Unit {
       link.request_k(
         method_name,
-        path,
+        admin_api_path(path),
         fn(ex : effect::Exit[mesh::Reply]) -> Unit {
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -163,7 +176,7 @@ pub fn StationTransport::from_link(link : mesh::Link) -> StationTransport {
     ) -> Unit {
       link.request_k(
         "GET",
-        path,
+        admin_api_path(path),
         fn(ex : effect::Exit[mesh::Reply]) -> Unit {
           match ex {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)

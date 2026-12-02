@@ -166,6 +166,8 @@ fn start_runtime(dir : String, origin : String) -> Int {
   if secure_test_asked() {
     secure_self_test(sh.random(48))
   }
+  // The stations the cached lists name are linked at once, as the cloud's next lists will keep them.
+  let _ = reconcile_station_autodial(sess)
   1
 }
 
@@ -451,6 +453,15 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   core.set_wire_sink(fn(j : String, b : Option[Bytes]) -> Unit {
     emit_wire(j, payload=b)
   })
+  core.set_cloud_op_executor(fn(
+    sub : String,
+    method : String,
+    path : String,
+    body : Option[base_codec::Json],
+    k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    runtime_cloud_op_k(sess, sub, method, path, body, k)
+  })
   core.set_on_runtime_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
     handle_runtime_auth_boundary(sess, ev)
   })
@@ -652,6 +663,7 @@ fn startup_dir_sync_retry_step(
       let _ = attach_loopback_transport(sess)
       let _ = sess.core.auth.bump_all()
       emit_account_switch_refresh(sess)
+      let _ = reconcile_station_autodial(sess)
       fk(effect::Exit::Succeeded(()))
     })
   })

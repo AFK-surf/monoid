@@ -128,7 +128,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       main pion_stillfail_host_attach pion_core_runtime_start pion_core_secure_get pion_core_secure_take \
       mb_core_start mb_core_send mb_core_stop mb_core_screen_ack mb_core_screen_ack_wait mb_core_route_media \
       mb_post mb_host_run mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
-      stillfail_host_station_win_init bsh_start bsh_random
+      stillfail_host_station_win_init invar_host_app_calls_utf8 bsh_start bsh_random
 
     "$CC" -O2 -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"

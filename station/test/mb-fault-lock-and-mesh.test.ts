@@ -15,7 +15,7 @@
 // lock-left-out, lock-told-out, door, lock-moved, lock-bodies, lock-moved-pin, device-builds).
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign, type KeyObject } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign as nodeSign, verify as nodeVerify, type KeyObject } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
@@ -25,7 +25,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { WebSocketServer, type WebSocket } from "ws";
-import { type Entry, bodyHash, endpointBytes, entryHash, signedBytes, wsTag } from "../../shared/lock.ts";
+import { type Entry, bodyHash, endpointBytes, entryHash, lockResetMessage, parseLockResetReceipt, signedBytes, wsTag } from "../../shared/lock.ts";
 import { loadMesh, type Connection, type Endpoint, type Stream as MeshStream } from "../src/mesh/native.ts";
 import { Reader } from "../src/mesh/wire.ts";
 import { mbStationBinary } from "./mb-harness.ts";
@@ -755,5 +755,74 @@ test("presence person_lock sync on real Pion binary: wakeup-before-import catche
   await refusedForLock(await enter(d3), "dev3 refused after reconnect catch-up");
   const c1After = await enter(d1);
   assert.equal(c1After.line.ok, true, "remaining device dev1 still admitted");
+  assert.doesNotMatch(a!.run.err(), /panic|SQLITE_BUSY|database is locked/i);
+});
+
+test("real Pion binary `lock reset` signs Ed25519 reset receipt served on GET /lock while unpinned and cleared on repin", { skip: skip || !process.env.STILLFAIL_MB_STATION_BIN ? (skip || "requires Pion station binary (STILLFAIL_MB_STATION_BIN)") : false, timeout: 120_000 }, async () => {
+  const WS = "ws_reset_pion";
+  const { grant, stations: [a], restart } = await stations(WS, ["alpha"]);
+  const owner = dev();
+  const genesis = genesisOf(WS, owner.signer, [{ sub: "alice", role: "owner", dev: owner }], [a!], grant);
+  const genesisHash = entryHash(genesis);
+  const d1: Device = { endpoint: await bindClient(), dev: owner, sub: "alice" };
+  const enter = () => hello(a!, d1, memberCred(grant, WS, "alice", "owner", d1.endpoint.id()), WS);
+
+  const c1 = await enter();
+  assert.equal(c1.line.ok, true, JSON.stringify(c1.line));
+  assert.equal((await ask(c1.conn, "POST", "/admin/api/lock", { entries: [genesis] }))[0], 200);
+  const [stPinned, bodyPinned] = await ask(c1.conn, "GET", "/admin/api/lock");
+  assert.equal(stPinned, 200);
+  assert.equal(bodyPinned?.head?.genesis, genesisHash);
+  assert.equal(bodyPinned?.reset, undefined, "pinned station omits reset receipt");
+
+  // Run the real Pion station binary's `lock reset --data <dir>` CLI command.
+  const resetOut = spawnSync(binary!, ["lock", "reset", "--data", a!.data], { env: noNode(), encoding: "utf8" });
+  assert.equal(resetOut.status, 0, `pion lock reset failed: ${resetOut.stdout}\n${resetOut.stderr}`);
+  const receiptPath = join(a!.data, "mesh", "lock.json.reset-receipt");
+  assert.equal(existsSync(receiptPath), true, "reset receipt written beside lock.json");
+
+  const spki = Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(a!.id, "hex")]);
+  const pubKey = createPublicKey({ key: spki, format: "der", type: "spki" });
+  const verifyServedReceipt = (bodyReset: any, label: string) => {
+    assert.equal(bodyReset?.head, null, `${label}: head is null`);
+    const parsed = parseLockResetReceipt(bodyReset?.reset);
+    assert.ok(parsed !== null, `${label}: GET /lock served invalid reset receipt: ${JSON.stringify(bodyReset)}`);
+    assert.equal(parsed.ws, WS);
+    assert.equal(parsed.station, a!.id);
+    assert.equal(parsed.genesis, genesisHash);
+    assert.equal(
+      nodeVerify(null, Buffer.from(lockResetMessage(WS, a!.id, genesisHash, parsed.at), "utf8"), pubKey, Buffer.from(parsed.sig, "hex")),
+      true,
+      `${label}: real Pion reset receipt verifies with station Ed25519 public key`,
+    );
+  };
+
+  // 1. Live daemon reload WITHOUT restarting `a`: GET /admin/api/lock immediately observes the reset & serves the signed receipt.
+  const liveBody = await given("live Pion daemon serves reset receipt without restart", async () => {
+    const [st, body] = await ask(c1.conn, "GET", "/admin/api/lock");
+    return st === 200 && body?.head === null && body?.reset ? body : null;
+  }, 15_000, () => a!.run.err().slice(-2000));
+  verifyServedReceipt(liveBody, "live no-restart reload");
+
+  // 2. Receipt also persists across daemon restart.
+  await restart(a!);
+  const c2 = await enter();
+  assert.equal(c2.line.ok, true, JSON.stringify(c2.line));
+  const [stReset, bodyReset] = await ask(c2.conn, "GET", "/admin/api/lock");
+  assert.equal(stReset, 200);
+  verifyServedReceipt(bodyReset, "after restart");
+
+  // Re-pinning a fresh genesis immediately clears the receipt on disk and omits it from GET /lock.
+  const owner2 = dev();
+  const genesis2 = genesisOf(WS, owner2.signer, [{ sub: "alice", role: "owner", dev: owner2 }], [a!], grant);
+  const d2: Device = { endpoint: await bindClient(), dev: owner2, sub: "alice" };
+  const c3 = await hello(a!, d2, memberCred(grant, WS, "alice", "owner", d2.endpoint.id()), WS);
+  assert.equal(c3.line.ok, true, JSON.stringify(c3.line));
+  assert.equal((await ask(c3.conn, "POST", "/admin/api/lock", { entries: [genesis2] }))[0], 200);
+  assert.equal(existsSync(receiptPath), false, "repin deletes reset receipt file");
+  const [stRepinned, bodyRepinned] = await ask(c3.conn, "GET", "/admin/api/lock");
+  assert.equal(stRepinned, 200);
+  assert.equal(bodyRepinned?.head?.genesis, entryHash(genesis2));
+  assert.equal(bodyRepinned?.reset, undefined, "repinned station omits reset receipt");
   assert.doesNotMatch(a!.run.err(), /panic|SQLITE_BUSY|database is locked/i);
 });

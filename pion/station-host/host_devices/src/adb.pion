@@ -187,7 +187,7 @@ pub fn read_ndjson_line(
           return Err("read timed out")
         }
         host_runtime::Ready::Source(_, mask) => {
-          if (mask & net::EV_ERR) != 0 {
+          if (mask & net::EV_ERR) != 0 && (mask & net::EV_READ) == 0 {
             sqlite_ffi::free_ptr(buf)
             reactor.close(w)
             return Err("socket error")
@@ -281,9 +281,7 @@ fn run_phone_share_body(
           }
         }
         host_runtime::Ready::Source(ShareWatch::PeerConn, mask) => {
-          if (mask & net::EV_ERR) != 0 {
-            should_exit = true
-          } else if !client_fin && (mask & net::EV_READ) != 0 {
+          if !client_fin && (mask & net::EV_READ) != 0 {
             let n = hd_tcp_read_nb(conn_fd, read_buf, 1024)
             if n == 0 {
               // Client sent FIN (SHUT_WR): switch to interest=0 (keeping EPOLLERR/EPOLLHUP) and stay ONLINE!
@@ -292,6 +290,8 @@ fn run_phone_share_body(
             } else if n < 0 && n != -2 {
               should_exit = true
             }
+          } else if (mask & net::EV_ERR) != 0 {
+            should_exit = true
           }
         }
       }

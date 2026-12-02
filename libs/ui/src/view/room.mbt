@@ -309,7 +309,7 @@ fn Tree::room_bindings_run(self : Tree) -> Unit {
     }
   }
   if self.draining == 0 {
-    self.bindings_due.clear()
+    clear_bounds(self.bindings_due)
     self.bindings_due.append(rest)
   }
   self.boxes_flushed()

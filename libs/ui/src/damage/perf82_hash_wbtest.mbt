@@ -4,6 +4,11 @@
 // - `Damage::hashes_of` matches `Damage::hash_at` across empty, single, and large growing ranges.
 
 ///|
+fn same_pair(a : FixedArray[Double], ka : Int, b : FixedArray[Double], kb : Int) -> Bool {
+  same_pair_diff(a, ka, b, kb) < 0
+}
+
+///|
 test "inst_hash detects every single-slot mutation and cross-lane swaps" {
   let a = FixedArray::make(inst_size * 2, 0.0)
   for j in 0..<inst_size {
