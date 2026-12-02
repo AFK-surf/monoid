@@ -35,12 +35,13 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "download.join" || call_name == "download.leave" {
     return Some("downloads")
   }
-  if call_name == "chat.send" || call_name == "decision.answer" {
+  if call_name == "chat.send" || call_name == "decision.answer" || call_name == "decision.reply" ||
+  call_name == "chat.retry" || call_name == "chat.discard" {
     return Some("chat")
   }
   if call_name == "chat.read" || call_name == "chat.rename" || call_name == "chat.pin" ||
   call_name == "chat.archive" || call_name == "chat.hide" || call_name == "chat.mute" ||
-  call_name == "chat.keep" || call_name == "chat.delete" {
+  call_name == "chat.keep" || call_name == "chat.delete" || call_name == "chat.create" {
     return Some("chats")
   }
   None
@@ -127,6 +128,20 @@ fn call_refresh_followers(tname : String) -> Array[String] {
 /// Hand one parsed request the runtime does not answer itself to `sess.core`, then refresh the
 /// runtime topics the call changed (`affected_topic_for_call`, `call_refresh_followers`).
 fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest) -> Unit {
+  // Which account's database is mounted is the runtime's to change (account_switch.pion): another account switched
+  // to, or one signed out, before the core answers anything of it.
+  match req {
+    protocol::CoreRequest::Call(id, call_name, params, _) =>
+    if call_name == "auth.signOut" {
+      handle_sign_out_call(sess, id, params)
+      let _ = drain_and_emit(sess)
+      return
+    } else if call_name == "account.switch" && handle_account_switch_call(sess, id, params) {
+      let _ = drain_and_emit(sess)
+      return
+    }
+    _ => ()
+  }
   // Read before `handle_request` runs: the call may move or drop the chat it names.
   let refresh_info : Option[(String, Option[Array[(String, String)]])] = match req {
     protocol::CoreRequest::Call(_, call_name, params, _) => match affected_topic_for_call(call_name) {

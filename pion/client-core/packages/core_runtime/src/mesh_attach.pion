@@ -42,6 +42,8 @@ fn runtime_attach_mesh_station(
 ) -> Unit {
   let core_ref = sess.core
   let get_cred = fn(dev_id : String, fresh : Bool, ck : (effect::Exit[String]) -> Unit) -> Unit {
+    // (the mesh asks for a credential once it holds this device's key: its id is known from here)
+    publish_mesh_device_id(sess, dev_id)
     if !core_ref.can_read_workspace(target_ws) {
       ck(effect::Exit::Failed(effect::EffectError::Custom("workspace access revoked")))
       return

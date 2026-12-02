@@ -102,6 +102,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     for k in 0..<qks.length() { if qks[k].starts_with(spref) { self.viewer_marks.quoted_threads.remove(qks[k]) } }
     let w_t = st + ":t:"
     let w_s = st + ":s:"
+    self.forget_chat_pages(w_t)
     let cwks = self.chat_windows.keys()
     for k in 0..<cwks.length() {
       if cwks[k].starts_with(w_t) || cwks[k].starts_with(w_s) {

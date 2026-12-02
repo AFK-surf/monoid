@@ -108,6 +108,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.pending_dirty_rows.clear()
   self.viewer_marks = views::ViewerMarks::new("")
   self.chat_windows.clear()
+  self.chat_pages.clear()
   self.chat_places.clear()
   self.chat_place_order.clear()
   self.chat_sub_snapshots.clear()

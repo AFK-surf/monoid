@@ -395,6 +395,28 @@ test "device identity: the base key (the mesh's) read, never made" {
   debug_assert(f.sealed_sets == 0 && f.draws == 0, "nothing made")
 }
 
+test "device identity: a first start's base key, made only as the mesh binds, taken from the mesh in the same run" {
+  let f = FakeKeep::new()
+  let id = DeviceIdentity::new(f.keep())
+  let out : Array[Result[String, String]] = []
+  id.read_base_k(fn(r : Result[String, String]) -> Unit { out.push(r) })
+  debug_assert(out[0] == Ok("") && id.base_id() == "", "first start: none kept yet")
+  // the mesh made it and bound: its id is this device's from now on, said once
+  let held_18 = id.note_mesh_device_id(RFC_PUB)
+  debug_assert(held_18, "the mesh's id is a change")
+  debug_assert(id.base_id() == RFC_PUB, "the base key's id is the mesh's")
+  let held_19 = !id.note_mesh_device_id(RFC_PUB)
+  debug_assert(held_19, "bound again with the same id: no change")
+  let held_20 = !id.note_mesh_device_id("")
+  debug_assert(held_20, "no id: no change")
+  debug_assert(id.base_id() == RFC_PUB, "kept")
+  // a session stopped takes nothing more
+  id.forget()
+  let held_21 = !id.note_mesh_device_id(RFC_PUB) && id.base_id() == ""
+  debug_assert(held_21, "forgotten: nothing taken")
+  debug_assert(f.sealed_sets == 0 && f.draws == 0, "nothing made here: the mesh makes it")
+}
+
 let OTHER_SEED : String = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 
 test "device identity: a sealed seed beside a plain file of another seed is no key, and neither is deleted" {
