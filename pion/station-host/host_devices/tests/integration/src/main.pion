@@ -73,6 +73,7 @@ fn start_echo_server(w : World, s : Scope, token : host_runtime::CancelToken) ->
               while !host_runtime::cancelled(token) {
                 let c = tcp_accept(w, lfd)
                 if c < 0 { break }
+                let _ = tcp_set_nonblock(w, c, false)
                 spawn(inner, fn() -> Unit {
                   while !host_runtime::cancelled(token) {
                     let data = tcp_read(w, c, 4096)
@@ -144,6 +145,7 @@ fn start_mock_phone_transport(
               while !host_runtime::cancelled(token) {
                 let c = tcp_accept(w, lfd)
                 if c < 0 { break }
+                let _ = tcp_set_nonblock(w, c, false)
                 let local_ws = ws_copy.slice(0, ws_copy.length())
                 spawn(inner, fn() -> Unit {
                   let head = read_line_blocking(w, c)

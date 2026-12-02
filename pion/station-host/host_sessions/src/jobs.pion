@@ -21,24 +21,56 @@ fn saved_job(j : station_jobs::JobRecord) -> station_store::JobRecord {
 // stop deadlines and service restarts need a clock between those events.
 struct JobSchedule {
   adopted : Map[String,Bool]
+  stop_waiters : Map[String,Array[(String,host_http::Pending)]]
   mut next_check : Int64
   mut through : Int64
 }
 
 fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now : Int64, warm : Int64) -> Int64 {
-  if self.adopted.length()==0 && self.through<0L { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
   if now>=self.next_check {
     if self.adopted.length()>0 {
       for id in jobs.poll_followed(now) { let _=self.adopted.remove(id) }
     }
     let _=jobs.tick_stops(now)
     let _=jobs.tick_restarts(now)
-    self.next_check=now+250L
+    let interval = if self.stop_waiters.length() > 0 { 50L } else { 250L }
+    self.next_check=now+interval
     if now>=self.through { self.through = -1L }
   }
-  if self.adopted.length()==0 && self.through<0L { return warm }
+  if self.adopted.length()==0 && self.through<0L && self.stop_waiters.length()==0 { return warm }
   let left = self.next_check-now
   if warm<0L || left<warm { left } else { warm }
+}
+
+fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persist_err : Option[String]) -> Unit {
+  match j.state { Stopping => return; _ => () }
+  match schedule.stop_waiters.get(j.id) {
+    None => ()
+    Some(waiters) => {
+      let _ = schedule.stop_waiters.remove(j.id)
+      let body = match persist_err {
+        None => text_result(job_named(j) + " is stopped.", false)
+        Some(msg) => text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true)
+      }
+      for pair in waiters {
+        let (rid, done) = pair
+        let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+        let _ = done.send(reply(200,rpc.to_json()))
+      }
+    }
+  }
+}
+
+fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
+  let saved = saved_job(j)
+  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) {
+    Ok(true) => None
+    Ok(false) => Some("job row missing in store")
+    Err(e) => Some(e.message)
+  }
+  flush_stop_waiters(schedule, j, err)
+  err
 }
 
 // A job as the store keeps it (`saved_job`'s other way).
@@ -52,7 +84,6 @@ fn stored_job(r : station_store::JobRecord) -> station_jobs::JobRecord {
     notices:[],next_restart_at:None,stop_deadline_at:None,
   }
 }
-
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
   let jobs = station_jobs::JobManager::new(data,station_jobs::sys_fs(),station_jobs::real_proc_backend(),"http://127.0.0.1:"+port.to_string()+"/jobs/notify",fn(_ : String,_ : String) -> Unit {},fn(_ : station_jobs::JobRecord) -> Unit {})
   jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
@@ -62,8 +93,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     for deadline in [stop_due,restart_due,group_due] {
       if deadline>schedule.through { schedule.through=deadline }
     }
-    let saved = saved_job(j)
-    match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) { Err(e) => io_eprintln(w,e.message); _ => () }
+    match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
   }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
@@ -121,32 +151,32 @@ fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRe
   base_codec::json_obj(fields)
 }
 
-fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, rooms : RoomUses, session : String, tool : String, args : base_codec::Json) -> base_codec::Json {
+fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   let now = clock_now_ms(w)
   if tool == "job_list" {
     let items = jobs.list(Some(session))
-    if items.length() == 0 { return text_result("No jobs.", false) }
+    if items.length() == 0 { return Some(text_result("No jobs.", false)) }
     let list : Array[base_codec::Json] = []
     for j in items { list.push(job_view(w,db,jobs.data_dir,j)) }
-    return text_result(base_codec::json_stringify(base_codec::json_arr(list)),false)
+    return Some(text_result(base_codec::json_stringify(base_codec::json_arr(list)),false))
   }
   if tool == "job_start" {
-    let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return text_result(e,true) }
+    let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
     let command = start.command
-    if command.trim() == "" { return text_result("command is empty",true) }
+    if command.trim() == "" { return Some(text_result("command is empty",true)) }
     let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
       Ok(Some(r)) => r
-      _ => return text_result("unknown session",true)
+      _ => return Some(text_result("unknown session",true))
     }
     let port = start.port
     let watch = start.watch.unwrap_or(false)
-    if watch && port.is_some() { return text_result("a watch is a job, not a web service: give it no port", true) }
+    if watch && port.is_some() { return Some(text_result("a watch is a job, not a web service: give it no port", true)) }
     match port {
-      Some(n) if n < 1024 || n > 65535 => return text_result("a service's port is 1024 or above", true)
+      Some(n) if n < 1024 || n > 65535 => return Some(text_result("a service's port is 1024 or above", true))
       Some(n) => {
         for existing in jobs.list() {
           if existing.port == Some(n) && (station_jobs::job_state_is_up(existing.state) || existing.next_restart_at.is_some()) {
-            return text_result("port " + n.to_string() + " is " + job_named(existing) + "'s already", true)
+            return Some(text_result("port " + n.to_string() + " is " + job_named(existing) + "'s already", true))
           }
         }
       }
@@ -162,37 +192,47 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, rooms :
       ws + "/" + raw_cwd
     }
     if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
-      return text_result("no such directory: " + cwd, true)
+      return Some(text_result("no such directory: " + cwd, true))
     }
     if rooms.held_path(cwd) {
-      return text_result("workspace maintenance in progress", true)
+      return Some(text_result("workspace maintenance in progress", true))
     }
     let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-    let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+    let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return Some(text_result(e,true)) }
     match station_store::insert_job(db,saved_job(job)) {
-      Err(e) => { let _ = jobs.stop(job.id,now,true); return text_result(e.message,true) }
-      Ok(_) => return text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,job)),false)
+      Err(e) => { let _ = jobs.stop(job.id,now,true); return Some(text_result(e.message,true)) }
+      Ok(_) => return Some(text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,job)),false))
     }
   }
-  let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return text_result(e,true) }
+  let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
   let job = match jobs.get(id) {
     Some(j) if j.session == session => j
-    Some(_) => return text_result("job " + id + " is another session's", true)
-    None => return text_result("unknown job",true)
+    Some(_) => return Some(text_result("job " + id + " is another session's", true))
+    None => return Some(text_result("unknown job",true))
   }
   if tool == "job_log" {
     let lines = query.lines.unwrap_or(50)
-    if lines<1 || lines>1000 { return text_result("invalid log length",true) }
-    match jobs.log(job.id,lines) { Ok(log) => text_result(log,false); Err(e) => text_result(e,true) }
+    if lines<1 || lines>1000 { return Some(text_result("invalid log length",true)) }
+    match jobs.log(job.id,lines) { Ok(log) => Some(text_result(log,false)); Err(e) => Some(text_result(e,true)) }
   } else {
     match jobs.stop(job.id,now,true) {
-      Ok(j) => {
-        let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
-        let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
-        text_result(job_named(j) + " is stopped.",false)
+      Ok(j) => match j.state {
+        Stopping => {
+          let entry = (base_codec::json_stringify(rpc_id), done)
+          match schedule.stop_waiters.get(j.id) {
+            Some(xs) => xs.push(entry)
+            None => schedule.stop_waiters.set(j.id, [entry])
+          }
+          if schedule.next_check > now + 50L { schedule.next_check = now + 50L }
+          None
+        }
+        _ => match persist_job_state(db, schedule, j) {
+          None => Some(text_result(job_named(j) + " is stopped.", false))
+          Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+        }
       }
-      Err(e) => text_result(e,true)
+      Err(e) => Some(text_result(e,true))
     }
   }
 }
