@@ -196,15 +196,14 @@ export const tookOrRefused = (r: Result.Result<unknown, unknown>): number => (r.
 /// `entries` is the chain gone by, from the genesis (what every reader reads, a core from before too); `aside`, absent
 /// from records of before 2026-11-12 and while none is, the entries of this lock a station showed that are off it
 /// (src/lock-keep.ts): the chain is the rules' choice among all of them (`hold`).
-type AdoptFloor = { roots: Record<string, string>; by: string | null };
-type Held = { head: Head | null; entries: Entry[]; aside?: Entry[]; seen?: J[] | null; cloudOnly?: boolean; adoptFloor?: AdoptFloor };
+type Held = { head: Head | null; entries: Entry[]; aside?: Entry[]; seen?: J[] | null; cloudOnly?: boolean };
 
 /// What this device keeps of a workspace's lock this run.
 type Part = {
   /// The state in force of a moved chain as made last (`inForceOf`), with what it was made of, as the objects read: the
   /// chain held, the `lockLogs` and `lockBodies` records, the person's own pinned chain, the stations the workspace's
   /// view lists; and from when until when by this device's clock it stands (src/lock-moved.ts `goodFor`).
-  force: { entries: readonly Entry[]; logs: unknown; bodies: unknown; own: readonly Entry[] | null; listed: unknown; floor: AdoptFloor | undefined; from: number; until: number; made: InForce } | null;
+  force: { entries: readonly Entry[]; logs: unknown; bodies: unknown; own: readonly Entry[] | null; listed: unknown; from: number; until: number; made: InForce } | null;
   /// The handover's plan as made last (`planHere`), with what it was made of, as `force` is: the chain, the `lockLogs`
   /// and `lockBodies` records, the person's own log, who would hand over; and the span of this device's clock it
   /// stands for (`spanOf`).
@@ -507,7 +506,7 @@ export function stateWithOwn(inner: Inner, ws: string, sub: string, ownChain: re
   const h = held(inner, ws);
   if (!h?.head) return stateOf(inner, ws);
   const own = inner.adb.personal().root(sub);
-  if (h.adoptFloor !== undefined || !movedHere(inner, ws) || own === null || ownChain.length === 0) return stateOf(inner, ws, h.entries);
+  if (!movedHere(inner, ws) || own === null || ownChain.length === 0) return stateOf(inner, ws, h.entries);
   const pinned = inner.adb.personal().pinnedOf(sub);
   if (ownChain.length === pinned.length && ownChain[ownChain.length - 1] === pinned[pinned.length - 1]) {
     return stateOf(inner, ws, h.entries);
@@ -542,8 +541,6 @@ const notTrustedHere = (): CoreError => new CoreError("lock_moved", t("core-misc
 export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = held(inner, ws)?.entries ?? []): InForce {
   if (movedRoot(entries) === null) return { said: "chain", root: null, f: fold(entries) };
   // (each read as a reader reads it, so a topic made of it is made again as one changes)
-  const hNow = held(inner, ws);
-  const floor = entries === hNow?.entries ? hNow.adoptFloor : undefined;
   const logs = inner.data.record("lockLogs", ws);
   const bodies = inner.data.record("lockBodies", ws);
   const sub = inner.workspaces.owner(ws);
@@ -553,76 +550,14 @@ export function inForceOf(inner: Inner, ws: string, entries: readonly Entry[] = 
   const at = now(inner);
   const p = part(inner, ws);
   const was = p.force;
-  if (was !== null && was.entries === entries && was.logs === logs && was.bodies === bodies && was.own === own && was.listed === listed && was.floor === floor && at >= was.from && at < was.until) return was.made;
+  if (was !== null && was.entries === entries && was.logs === logs && was.bodies === bodies && was.own === own && was.listed === listed && at >= was.from && at < was.until) return was.made;
   const chains = logsOf(inner, ws, false);
   const names = arr(listed);
-  const rawBodies = bodiesHeld(inner, ws);
-  let made = inForce(ws, entries, chains, rawBodies, inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined);
-  let clearFloor = false;
-  if (floor !== undefined) {
-    // Persisted PAKE adoption floor (`lock.adoptNewRoot` when `admitting.length === 0`): stay fail-closed (`waiting`)
-    // across restarts until the moved workspace root log AND every still-needed committed log head are present, zero
-    // statement bodies are lacking, and `floor.by` (unless superseded by a fresh standard PAKE `lock.pair` approval)
-    // is verified as an active authorized app (now or at the exact committed `floor.roots` prefix). Logs of members
-    // who left or replaced their personal lock without posting a `ws` statement are no longer required so recovery
-    // can never deadlock.
-    const mRoot = movedRoot(entries);
-    let ok = made.said !== "waiting" && mRoot !== null;
-    const floorEntries = Object.entries(floor.roots);
-    if (ok && (floorEntries.length === 0 || floor.roots[mRoot!] === undefined)) ok = false;
-    const activePersons = new Set<string>(made.f.persons.values());
-    const prefixChains = new Map<string, readonly Entry[]>();
-    if (ok) {
-      for (const [g, minHead] of floorEntries) {
-        const es = chains.get(g);
-        const neededNow = g === mRoot
-          || activePersons.has(g)
-          || (es !== undefined && es.some((e) => e.kind === "ws" && str(get(e.body, "t")) === wsTag(ws, g)));
-        if (!neededNow) continue;
-        const idx = es ? es.findIndex((e) => hashOf(e) === minHead) : -1;
-        if (idx < 0) {
-          ok = false;
-          break;
-        }
-        prefixChains.set(g, es!.slice(0, idx + 1));
-      }
-    }
-    if (ok) {
-      const bodyHashes = new Set(rawBodies.map((b) => bodyHash(b)).filter((bh): bh is string => bh !== null));
-      if (lackingOf(ws, chains, (bh) => bodyHashes.has(bh)).length > 0) ok = false;
-    }
-    if (ok && floor.by !== null) {
-      const byId = floor.by;
-      const byOk = (f: Folded): boolean => {
-        const byDev = live(f.devices.get(byId), at);
-        const byRole = byDev ? f.members.get(byDev.sub)?.role : undefined;
-        return Boolean(byDev && byDev.kind === "app" && (byDev.sub === sub || byRole === "owner" || byRole === "admin"));
-      };
-      if (!byOk(made.f)) {
-        const effFloor = inForce(ws, entries, prefixChains, rawBodies, inner.host.nowMs());
-        if (effFloor.said !== "on" || !byOk(effFloor.f)) ok = false;
-      }
-    }
-    if (!ok) {
-      made = inForce(ws, entries, new Map(), [], inner.host.nowMs());
-    } else {
-      clearFloor = true;
-    }
-  }
-  p.force = { entries, logs, bodies, own, listed, floor, ...goodFor(chains.values(), at, entries), made };
+  const made = inForce(ws, entries, chains, bodiesHeld(inner, ws), inner.host.nowMs(), (key) => str(names.find((s) => s?.id === key)?.name) || undefined);
+  p.force = { entries, logs, bodies, own, listed, ...goodFor(chains.values(), at, entries), made };
   // (the vaults follow the state as it is made anew, whatever made it so: a person's log, a body, the clock; in a turn
   // of their own, never on the read that made it, views/vault.ts vaultCome)
-  if (entries === hNow?.entries) {
-    inner.runner.fork(laterSleep(0).pipe(Effect.andThen(Effect.sync(() => {
-      if (clearFloor && floor !== undefined) {
-        const latest = held(inner, ws);
-        if (latest?.entries === entries && latest.adoptFloor === floor) updateAdoptFloor(inner, ws, undefined);
-      }
-      keepSafe(inner, ws);
-      inner.syncWorkspaceAuth?.(ws);
-      vaultCome(inner, ws);
-    }))));
-  }
+  if (entries === held(inner, ws)?.entries) inner.runner.fork(laterSleep(0).pipe(Effect.andThen(Effect.sync(() => (keepSafe(inner, ws), inner.syncWorkspaceAuth?.(ws), vaultCome(inner, ws))))));
   return made;
 }
 
@@ -1753,16 +1688,14 @@ function hold(inner: Inner, ws: string, sub: string, said: Head | null, entries:
     // clear `cloudOnly`; if `chosen()` retained a prior `was` root, its existing `cloudOnly` state is preserved verbatim.
     const confirmedHere = head !== null && !cloudOnly && said !== null && said.genesis === head.genesis;
     const nextCloudOnly = head !== null && (confirmedHere ? false : was?.head?.genesis === head.genesis ? was.cloudOnly === true : cloudOnly);
-    const nextAdoptFloor = head !== null && was?.head?.genesis === head.genesis ? was.adoptFloor : undefined;
     const same =
       was !== null
       && (was.head?.hash ?? null) === (head?.hash ?? null)
       && was.entries === now.entries
       && Boolean(was.cloudOnly) === nextCloudOnly
       && equal(was.aside ?? [], now.aside)
-      && equal(was.seen ?? null, seen ?? null)
-      && equal(was.adoptFloor ?? null, nextAdoptFloor ?? null);
-    if (!same) inner.data.put("lock", ws, { head, entries: now.entries, ...(now.aside.length > 0 ? { aside: now.aside } : {}), ...(seen ? { seen } : {}), ...(nextCloudOnly ? { cloudOnly: true } : {}), ...(nextAdoptFloor !== undefined ? { adoptFloor: nextAdoptFloor } : {}) });
+      && equal(was.seen ?? null, seen ?? null);
+    if (!same) inner.data.put("lock", ws, { head, entries: now.entries, ...(now.aside.length > 0 ? { aside: now.aside } : {}), ...(seen ? { seen } : {}), ...(nextCloudOnly ? { cloudOnly: true } : {}) });
     if (head !== null && !nextCloudOnly && !preserveReset) clearResetGenesis(inner, ws);
     // What was pending and is on the chain now (a station took it, from this device or from another that carried it):
     // pending no more, and the cloud sent it now, as what a station took is (`Lock.append`).
@@ -1996,27 +1929,8 @@ const LEFT_MOST = 32;
 
 /// This device's try was approved in moved workspace `ws` (views/pair.ts `prove`): the stations that refused it are
 /// tried again now, and as they refuse it, a few times more (`refused`).
-/// Metadata-only update/clear of `adoptFloor` on the unchanged held `"lock"` record (never alters `head` or `entries`).
-function updateAdoptFloor(inner: Inner, ws: string, nextFloor: AdoptFloor | undefined): void {
-  const latest = held(inner, ws);
-  if (!latest?.head) return;
-  if (equal(latest.adoptFloor ?? null, nextFloor ?? null)) return;
-  const { adoptFloor: _, ...rest } = latest;
-  inner.data.put("lock", ws, nextFloor !== undefined ? { ...rest, adoptFloor: nextFloor } : rest);
-  part(inner, ws).force = null;
-}
-
 export function approvedHere(inner: Inner, ws: string): void {
   if (!movedHere(inner, ws)) return;
-  const h = held(inner, ws);
-  if (h?.adoptFloor !== undefined) {
-    // Standard PAKE `lock.pair` / `adb.personalJoin` re-anchored trust on this root: keep ONLY the workspace's root-log
-    // minimum head (which Node/Pion always serve) and clear `by` & non-root logs so departed/replaced members or a
-    // replaced earlier approver can never deadlock recovery.
-    const mRoot = movedRoot(h.entries);
-    const rootMin = mRoot !== null ? h.adoptFloor.roots[mRoot] : undefined;
-    updateAdoptFloor(inner, ws, mRoot !== null && rootMin !== undefined ? { roots: { [mRoot]: rootMin }, by: null } : undefined);
-  }
   const p = part(inner, ws);
   p.approved = true;
   p.behind.clear();
@@ -4339,12 +4253,10 @@ export function roster(inner: Inner, sub: string, ws: string, what: Roster): Eff
 /// did not take effect (`notInEffect`). `{pending}` its row where no station of the workspace took it.
 function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: { act: Act | null; name: string; role?: string }, reason: string, guard?: (f: Folded) => CoreError | null): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
-    if (held(inner, ws)?.adoptFloor !== undefined) return yield* Effect.fail(notTrustedHere());
     const personal = inner.adb.personal();
     const blocked = guard?.(stateWithOwn(inner, ws, sub, personal.entriesWithPending(sub)));
     if (blocked) return yield* Effect.fail(blocked);
     const force = inForceOf(inner, ws);
-    if (force.said === "waiting") return yield* Effect.fail(notTrustedHere());
     const root = force.root;
     const notAllowed = () => new CoreError("forbidden", t("core-misc.lock.notAllowed"));
     const isOnOff = meant.some((m) => m.kind === "open" || m.kind === "off");
@@ -4374,7 +4286,6 @@ function sayMoved(inner: Inner, sub: string, ws: string, meant: Said[], shown: {
         if ("why" in first) return yield* Effect.fail(notAllowed());
         const salt = () => saltHex(inner);
         const r = yield* personal.say(sub, ws, (after) => {
-          if (held(inner, ws)?.adoptFloor !== undefined) return notTrustedHere();
           const blockedNow = guard?.(stateWithOwn(inner, ws, sub, after));
           if (blockedNow) return blockedNow;
           // (the binding said already, as the seed came in hand: not said again; else said here first)
@@ -4722,9 +4633,7 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
       { concurrency: "unbounded" },
     );
     touch(inner, ws);
-    const oldHolding = oldGenesis !== expectedGenesis
-      ? probed.filter((r) => r.kind === "head" && r.head.genesis === oldGenesis).map((r) => r.id)
-      : [];
+    const oldHolding = probed.filter((r) => r.kind === "head" && r.head.genesis === oldGenesis).map((r) => r.id);
     if (oldHolding.length > 0) {
       return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive", { names: stationNamesOf(inner, ws, oldHolding) }), 409));
     }
@@ -4754,7 +4663,7 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     if (!was?.head || was.cloudOnly === true || fold(was.entries).disabled || !HEX64.test(was.head.genesis) || !HEX64.test(was.head.hash)) {
       return yield* Effect.fail(CoreError.invalid("no active confirmed workspace lock to replace"));
     }
-    if (was.head.genesis === expectedGenesis && was.adoptFloor === undefined) {
+    if (was.head.genesis === expectedGenesis) {
       return { adopted: false, genesis: expectedGenesis, head: was.head };
     }
     const oldGenesis = was.head.genesis;
@@ -4890,7 +4799,6 @@ export function commitAdoptedRoot(
     let verifiedMovedLogs: { genesis: string; entries: Entry[]; aside?: Entry[] }[] | null = null;
     let verifiedMovedBodies: unknown[] | null = null;
     let verifiedOwnSnap: { root: string | null; head: string | null } | null = null;
-    let adoptFloor: AdoptFloor | null = null;
     if (movedRoot(bestEntries) === null) {
       const f = fold(bestEntries);
       const byDev = live(f.devices.get(approvedBy), atNow);
@@ -4901,9 +4809,10 @@ export function commitAdoptedRoot(
     } else {
       // Moved workspace: require PAKE `movedRoots` commitment. Fetch admitting Node/Pion logs & bodies first so any
       // valid station-served `ownRoot` entry newer than both approver and local pin is ALSO enforced as a minimum
-      // head on `ownPinned` (via monotonic `personal.refresh`). When `admitting.length === 0` (device not yet
-      // admitted on `newGenesis`), persist `adoptFloor = { roots: movedRoots, by: approvedBy }` on the `"lock"` record
-      // so rolled-back logs or an unauthorized approver can never become effective state across cold restarts.
+      // head on `ownPinned` (via monotonic `personal.refresh`). When `admitting.length === 0` (unadmitted device on
+      // `newGenesis`), wipe stale moved logs/bodies and swap ONLY the workspace chain pin so the device lands in the
+      // exact same baseline `waiting` state as a brand-new device joining `newGenesis` (relying on standard `lock.pair`
+      // / `adb.personalJoin` and honest-station sync, without introducing a separate persistent floor state machine).
       const movedRoots = targetHead.movedRoots;
       if (!isObject(movedRoots) || Object.keys(movedRoots).length === 0) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
@@ -5062,21 +4971,18 @@ export function commitAdoptedRoot(
           ...(l.aside.length > 0 ? { aside: l.aside } : {}),
         }));
         verifiedMovedBodies = bodiesForForce;
-      } else {
-        if (ownRoot !== null && ownPinned.length > 0) {
-          // Ensure a withholding station cannot drop other members' `movedRoots` logs or bodies while still letting
-          // an already-admitted device evaluate to `said === "on"` locally.
-          const ownOnly = new Map<string, readonly Entry[]>([[ownRoot, ownPinned]]);
-          const effOwn = inForce(ws, bestEntries, ownOnly, [], inner.host.nowMs());
-          if (
-            effOwn.said === "on"
-            && live(effOwn.f.devices.get(base), atNow) !== undefined
-            && (Object.keys(movedRoots).some((g) => g !== ownRoot) || lackingOf(ws, ownOnly, () => false).length > 0)
-          ) {
-            return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));
-          }
+      } else if (ownRoot !== null && ownPinned.length > 0) {
+        // Ensure a withholding station cannot drop other members' `movedRoots` logs or bodies while still letting
+        // an already-admitted device evaluate to `said === "on"` locally.
+        const ownOnly = new Map<string, readonly Entry[]>([[ownRoot, ownPinned]]);
+        const effOwn = inForce(ws, bestEntries, ownOnly, [], inner.host.nowMs());
+        if (
+          effOwn.said === "on"
+          && live(effOwn.f.devices.get(base), atNow) !== undefined
+          && (Object.keys(movedRoots).some((g) => g !== ownRoot) || lackingOf(ws, ownOnly, () => false).length > 0)
+        ) {
+          return yield* Effect.fail(new CoreError("lock_station_offline", t("core-misc.lock.adoptStationMissing")));
         }
-        adoptFloor = { roots: { ...movedRoots }, by: approvedBy };
       }
     }
     // Zero-TOCTOU atomic commit: re-check pairing liveness, `held(ws)`, live station targets, final `agreedStations`,
@@ -5112,7 +5018,7 @@ export function commitAdoptedRoot(
       if (p.unreachable.has(id)) continue;
       const liveH = p.heads.get(id);
       if (liveH === undefined || liveH === null) continue;
-      if (oldGenesis !== expectedGenesis && liveH.genesis === oldGenesis) {
+      if (liveH.genesis === oldGenesis) {
         newlyOld.push(id);
       } else if (liveH.genesis !== expectedGenesis || liveH.seq >= bestEntries.length || entryHash(bestEntries[liveH.seq]!) !== liveH.hash) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
@@ -5147,7 +5053,7 @@ export function commitAdoptedRoot(
     p.again.clear();
     p.unreachable.clear();
     for (const e of bestEntries) p.shown.add(hashOf(e));
-    inner.data.put("lock", ws, { head: bestHead, entries: bestEntries, ...(cur.seen ? { seen: cur.seen } : {}), ...(adoptFloor !== null ? { adoptFloor } : {}) });
+    inner.data.put("lock", ws, { head: bestHead, entries: bestEntries, ...(cur.seen ? { seen: cur.seen } : {}) });
     keepPinned(inner, ws, expectedGenesis, agreedStations);
     keepSafe(inner, ws);
     inner.syncWorkspaceAuth?.(ws);
@@ -5668,7 +5574,6 @@ function rosterMoved(inner: Inner, sub: string, ws: string, what: Roster): Effec
 /// taken off its person's own log (`onOwnLock`), else `lock_moved` as before.
 function webMoved(inner: Inner, sub: string, ws: string, id: string, kind: "web" | "web.remove"): Effect.Effect<unknown, CoreError> {
   return Effect.suspend(() => {
-    if (held(inner, ws)?.adoptFloor !== undefined) return Effect.fail(notTrustedHere());
     // (or one with no log yet, which renewing or taking off their page begins: `beginsHere`)
     const begins = beginsHere(inner, ws, sub);
     if (!saysHere(inner, sub) && !begins) return Effect.fail(notTrustedHere());
@@ -5783,7 +5688,7 @@ function switchToMonoidMoved(inner: Inner, sub: string, ws: string): Effect.Effe
 /// list in force does not.
 function stationMoved(inner: Inner, sub: string, ws: string, station: string): Effect.Effect<unknown, CoreError> {
   return Effect.suspend(() => {
-    if (held(inner, ws)?.adoptFloor !== undefined || !saysHere(inner, sub)) return Effect.fail(notTrustedHere());
+    if (!saysHere(inner, sub)) return Effect.fail(notTrustedHere());
     const s = arr(get(view(inner, ws), "stations")).find((x) => x?.id === station);
     if (!s) return Effect.fail(CoreError.invalid("not a station of this workspace"));
     const name = str(s.name) || station.slice(0, 8);
