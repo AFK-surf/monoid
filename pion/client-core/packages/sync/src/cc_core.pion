@@ -84,6 +84,8 @@ pub struct ClientCore {
   mut ws_settings_seq : Int
   // what this run did of the stations' ways (`GET /ways`, cc_ways.pion): the account's
   ways : WaysRun
+  // the stations' machines and how each is reached (cc_station_host.pion): the account's
+  station_host : StationHostState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
   ws_settings_read : Map[String, Bool]
@@ -286,6 +288,7 @@ pub fn ClientCore::new(
     cap_revs: CapRevs::new(),
     ws_settings_seq: 1,
     ways: WaysRun::new(),
+    station_host: StationHostState::new(),
     releases_told: 0L,
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),

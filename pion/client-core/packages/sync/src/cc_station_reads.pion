@@ -163,6 +163,7 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.host_topics_moved(topic)
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
   } else if topic.name == "driveTransfers" {
@@ -239,6 +240,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
     // `event` `person`)
     self.personal_read_soon(Some(st), join=false)
+  } else if name == "host" {
+    // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
+    self.host_told(st, data)
   } else if name == "stars" {
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
@@ -249,6 +253,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 
 /// A topic no longer subscribed to (`topics.ts` `stop`): what was read for it let go.
 fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.host_topics_moved(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "drive" {

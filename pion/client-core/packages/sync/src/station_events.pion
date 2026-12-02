@@ -801,6 +801,13 @@ pub struct StationEvents {
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
   mut active_cancel : Option[() -> Unit]
+  // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
+  mut wants_host : Bool
+  // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
+  // again and says no new link state
+  mut handing_over : Bool
+  // a stream still opening asked again for more or less: its link said opening already, so not again
+  mut reopening : Bool
 }
 
 pub fn StationEvents::new(
@@ -862,6 +869,9 @@ pub fn StationEvents::new(
     stream_fiber: None,
     active_stream_fiber: None,
     active_cancel: None,
+    wants_host: false,
+    handing_over: false,
+    reopening: false,
   }
 }
 
@@ -883,7 +893,8 @@ fn is_memory_event(name : String) -> Bool {
   name == "drive-transfers" || name == "screens" || name == "terminals" || name == "presets" || name == "stars" ||
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
-  name == "person"
+  name == "person" ||
+  name == "host"
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {

@@ -579,6 +579,18 @@ pub fn MeshStationTransport::live_link_identity(self : MeshStationTransport) -> 
   }
 }
 
+/// How the current serving link reaches the station (`mesh.ts` `way` of the current link): its path and relay's host;
+/// none with no link usable.
+pub fn MeshStationTransport::way(self : MeshStationTransport) -> Option[(Option[String], Option[String])] {
+  if self.closed {
+    return None
+  }
+  match self.active_link {
+    Some(link) => if link.usable() { Some(link.way()) } else { None }
+    None => None
+  }
+}
+
 /// Credential epoch genuinely admitted on the CURRENT live `active_link` serving requests/SSE.
 /// Starts at `0L`, strictly bound to the active `link.uid`, and resets to `0L` when dropped/unusable.
 pub fn MeshStationTransport::live_admitted_cred_epoch(self : MeshStationTransport) -> Int64 {
