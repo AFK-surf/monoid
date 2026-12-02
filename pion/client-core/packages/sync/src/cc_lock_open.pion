@@ -490,12 +490,18 @@ fn ClientCore::bring_genesis_k(
   // The whole checked chain held through the rules (`apply_lock_chain_for_workspace`), whatever of it a station's word
   // held already: the head moves on to the last of it. Only where the lock held of this genesis has every entry of it
   // already (a station's longer word came first) is the rules' refusal to go back no refusal.
+  // (a station pinned it, `!cloud_only`: held as a station's word; none named: as the cloud took it)
   let hold = fn(cloud_only : Bool) -> Result[Unit, protocol::CoreError] {
-    match self.apply_lock_chain_for_workspace(ws, chain, gh, emit_rejected=false, cloud_only=cloud_only) {
+    match self.apply_lock_chain_for_workspace(ws, chain, gh, emit_rejected=false, cloud_only=cloud_only, from_station=!cloud_only) {
       Ok(_) => Ok(())
       Err(why) =>
       match self.held_lock_of(ws) {
-        Some((g, _, held, _)) => if g == gh && lock_all_present(held, chain, native_lock_crypto()) { Ok(()) } else { Err(lock_err("lock_invalid", why)) }
+        Some((g, _, held, _)) =>
+        if g == gh && lock_all_present(held, chain, native_lock_crypto()) {
+          if cloud_only { Ok(()) } else { self.held_as_station_said(ws) }
+        } else {
+          Err(lock_err("lock_invalid", why))
+        }
         None => Err(lock_err("lock_invalid", why))
       }
     }

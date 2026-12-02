@@ -1086,3 +1086,92 @@ test "lock R4: a station's word of the lock the cloud alone kept clears the mark
   lw_must(!marked() && !core.lock_cloud_only_marked(LW_WS), "cleared")
   LW_NOW.clear()
 }
+
+/// Whether the lock record kept of `LW_WS` in `db` is marked as the cloud's alone.
+fn lo_marked(db : sql::Sql) -> Bool {
+  match store::get_workspace_pref(db, LW_WS, "lock") {
+    sql::SqlResult::Ok(Some(r)) => match base_codec::json_parse(r) {
+      base_codec::JsonParseResult::Ok(j) => cloud_only_of(j)
+      base_codec::JsonParseResult::Err(_) => false
+    }
+    _ => false
+  }
+}
+
+/// A zero-station `lock.open` of `core` up to the cloud's answer to the genesis (not given yet): the genesis.
+fn lo_open_zero(core : ClientCore, cloud : LwCloud, id : Int) -> form::Json {
+  lo_open(core, id)
+  cloud.reply(200, base_codec::json_obj([("devices", base_codec::json_arr([]))]))
+  cloud.reply(200, lo_keys_answer())
+  lo_genesis_of(cloud, 2)
+}
+
+fn lo_silent() -> LoStation {
+  LoStation::new(fn(_m : String, _p : String, _b : String) -> Option[(Int, String)] { None })
+}
+
+test "lock R5: a station's word first, the cloud's answer to a lock no station is named in never marks it the cloud's alone again" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let db = lo_failing_db(rt, "lo-r5-race", [false])
+  let core = lo_core_with(rt, db, k, Some(k.a1_sign), lo_silent(), "[]")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let g = lo_open_zero(core, cloud, 1)
+  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))]))
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = lo_frame_ok(core, 1)
+  lw_must(!core.lock_cloud_only_marked(LW_WS) && !lo_marked(db), "a station's: never the cloud's alone")
+  let core2 = lo_core_with(rt, db, k, Some(k.a1_sign), lo_silent(), "[]")
+  lw_must(core2.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([lo_other_genesis(k)]))])).is_err(), "after a restart another root is refused")
+  LW_NOW.clear()
+}
+
+test "lock R5: a station taken in by joinStation clears the cloud's alone mark, and that write failing is the call's" {
+  LW_NOW.clear()
+  let k = lw_keys()
+  for round in 0..<2 {
+    let rt = effect::Runtime::new()
+    let fail = [false]
+    let db = lo_failing_db(rt, "lo-r5-join-" + round.to_string(), fail)
+    let core = lo_core_with(rt, db, k, Some(k.a1_sign), lo_silent(), "[]")
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    let _ = lo_open_zero(core, cloud, 1)
+    cloud.reply(200, base_codec::json_obj([]))
+    let _ = lo_frame_ok(core, 1)
+    lw_must(lo_marked(db), "the cloud's alone")
+    let st2 = LoStation::new(fn(m : String, p : String, b : String) -> Option[(Int, String)] {
+      if m == "GET" && p == "/lock" {
+        Some((200, "{\"head\":null}"))
+      } else if m == "POST" && p == "/lock" {
+        // (round 1: the disk refuses writes as the station's taking is held)
+        if round == 1 {
+          fail[0] = true
+        }
+        let es = lw_posted_entries(b)
+        let last = es[es.length() - 1]
+        Some((200, "{\"head\":{\"seq\":" + lock_entry_seq(last).to_string() + ",\"hash\":\"" + lw_hash(last) + "\"}}"))
+      } else {
+        None
+      }
+    })
+    core.attach_station_transport(LW_WS + "/" + LW_ST2, st2.transport(), workspace=LW_WS)
+    let _ = lw_call(core, 2, "lock.joinStation", "{\"workspace\":\"" + LW_WS + "\",\"station\":\"" + LW_ST2 + "\"}")
+    let _ = rt.run_ready()
+    cloud.reply(200, base_codec::json_obj([("id", base_codec::json_str(LW_WS)), ("stations", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str(LW_ST2)), ("name", base_codec::json_str("Two"))])]))]))
+    cloud.reply(200, base_codec::json_obj([]))
+    if round == 0 {
+      let _ = lo_frame_ok(core, 2)
+      lw_must(!lo_marked(db), "a station's now")
+      let core2 = lo_core_with(rt, db, k, Some(k.a1_sign), lo_silent(), "[]")
+      lw_must(core2.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([lo_other_genesis(k)]))])).is_err(), "after a restart another root is refused")
+    } else {
+      lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "storage", "the write failed: the call's error")
+      fail[0] = false
+      lw_must(lo_marked(db), "still marked")
+    }
+  }
+  LW_NOW.clear()
+}

@@ -526,3 +526,34 @@ test "roster R4: a sub of the core's own making from the cloud, or a conflict me
   lw_must(lw_err(lw_frame(lw_frames(core2), 3)) == "forbidden", "refused")
   LW_NOW.clear()
 }
+
+test "roster R5: two emails given one new person refuse the whole; a refusal carrying the skip's code is no skip" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lr_core(rt, "lr-r5", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let _ = lr_add(core, 1, "[\"carol@example.com\",\"carol2@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com"), base_codec::json_str("carol2@example.com")])),
+    ("view", lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[{\"sub\":\"u-new\",\"email\":\"carol@example.com\",\"role\":\"admin\"},{\"sub\":\"u-new\",\"email\":\"carol2@example.com\",\"role\":\"admin\"}]}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "forbidden" && cloud.asked.length() == 0, "one person for two emails: refused, nothing signed")
+  // the cloud's lock refusing carol with the code a skip goes by: that refusal, never a skip
+  let _ = lr_add(core, 2, "[\"carol@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("view", lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[{\"sub\":\"u-carol\",\"email\":\"carol@example.com\",\"role\":\"admin\"}]}")),
+  ])))
+  lw_must(cloud.asked.length() == 1, "carol signed")
+  cloud.reply(403, base_codec::json_obj([("error", base_codec::json_str(ADDED_ALREADY))]))
+  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == ADDED_ALREADY, "the cloud's refusal passed on")
+  match core.current_lock() {
+    Some(s) => lw_must(s.members.get("u-carol").is_none(), "carol not in the lock")
+    None => panic("lock gone")
+  }
+  LW_NOW.clear()
+}

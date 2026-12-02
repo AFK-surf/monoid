@@ -715,7 +715,10 @@ fn ClientCore::lock_bring_and_confirm_k(
         None => ()
       }
       if took {
-        k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+        match self.held_as_station_said(ws) {
+          Err(e) => k(Err(e))
+          Ok(_) => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+        }
         return
       }
       match lock_station_refusal(said_all) {
@@ -767,7 +770,10 @@ fn ClientCore::lock_bring_and_confirm_k(
         None => ()
       }
       if took {
-        k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+        match self.held_as_station_said(ws) {
+          Err(e) => k(Err(e))
+          Ok(_) => k(Ok(self.lock_write_answer(ws, base_codec::json_obj(pinned))))
+        }
         return
       }
       let mut why = ""
@@ -784,6 +790,19 @@ fn ClientCore::lock_bring_and_confirm_k(
       k(Err(lock_err("lock_station_refused", why)))
     })
   })
+}
+
+/// A station took the lock held of `ws`: what is held is a station's word now (`from_station`), so a lock the cloud
+/// alone kept (`cloudOnly`) is no longer, written with it; that write failing is the call's.
+fn ClientCore::held_as_station_said(self : ClientCore, ws : String) -> Result[Unit, protocol::CoreError] {
+  match self.held_lock_of(ws) {
+    Some((g, _, held, _)) =>
+    match self.apply_lock_chain_for_workspace(ws, held, g, emit_rejected=false, from_station=true) {
+      Ok(_) => Ok(())
+      Err(why) => Err(lock_err("storage", why))
+    }
+    None => Ok(())
+  }
 }
 
 /// The words of a station's refusal of entries brought to it on this lock (`#refusedBy`: its `409`, not one refusing

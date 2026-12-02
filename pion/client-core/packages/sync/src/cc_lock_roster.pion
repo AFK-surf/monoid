@@ -475,6 +475,15 @@ fn ClientCore::roster_added_k(
       return
     }
   }
+  // (two of them the same person: whom each email added is not known, nothing signed)
+  for i in 0..<targets.length() {
+    for j in 0..<i {
+      if added_sub(targets[i]) == added_sub(targets[j]) {
+        k(Err(refused))
+        return
+      }
+    }
+  }
   for i in 0..<targets.length() {
     match check_added_binding(st0, targets[i], self.lang) {
       Err(e) => {
@@ -507,17 +516,32 @@ fn ClientCore::roster_added_k(
       again(i + 1)
       return
     }
-    // (asked again of the lock as the turn comes and as it is signed again after another's: never over someone)
+    // (asked again of the lock as the turn comes and as it is signed again after another's: never over someone; the
+    // same person there by then is told by this check alone, never by a code another's answer could carry)
+    let local_already = [false]
     let body_of = fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+      local_already[0] = false
       match check_added_binding(now_st, t, lang) {
         Ok(true) => Ok(body)
-        Ok(false) => Err(lock_err(ADDED_ALREADY, "in the lock already"))
+        Ok(false) => {
+          local_already[0] = true
+          Err(lock_err(ADDED_ALREADY, "in the lock already"))
+        }
         Err(e) => Err(e)
+      }
+    }
+    let still_there = fn() -> Bool {
+      match self.held_lock_state(fence.ws) {
+        Some(st) => match check_added_binding(st, t, lang) {
+          Ok(false) => true
+          _ => false
+        }
+        None => false
       }
     }
     self.lock_append_k(fence, "member", body_of, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match r {
-        Err(e) => if e.code == ADDED_ALREADY { again(i + 1) } else { k(Err(e)) }
+        Err(e) => if local_already[0] && still_there() { again(i + 1) } else { k(Err(e)) }
         Ok(said) => {
           match base_codec::json_get(said, "pending") {
             Some(p) => match first[0] {

@@ -77,8 +77,13 @@ fn ClientCore::apply_lock_chain_for_workspace(
   // Whether the lock held is the cloud's alone (`cloudOnly`), and what it is after this: none the moment a station's
   // word holds, one asked so (`cloud_only`: a lock no station is named in, as the cloud took it), else as it was. Written
   // with the chain, in its one write (`persist_lock_state_for_workspace`).
+  // (only ever from the cloud's alone to a station's on the same root, never back: `views/lock.ts` `hold`)
+  let same_root = match cur_root {
+    Some(pinned) => pinned == root_hash
+    None => false
+  }
   let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
-  let next_cloud_only = if from_station { false } else if cloud_only { true } else { was_cloud_only }
+  let next_cloud_only = if from_station { false } else if same_root { was_cloud_only } else { cloud_only }
   let replacing = match cur_root {
     Some(pinned) => if pinned != root_hash { from_station && was_cloud_only } else { false }
     None => false
