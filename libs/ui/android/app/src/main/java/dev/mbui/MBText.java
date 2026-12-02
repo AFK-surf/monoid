@@ -817,10 +817,12 @@ final class MBText {
      * of returning to the primary font: measuring them in the same {@code getTextRunAdvances} run as a preceding
      * fallback character returns the fallback font's advance (e.g. Noto Sans CJK's proportional dot) while
      * {@link #draw} rasterizes standalone clusters in the primary font (e.g. JetBrains Mono's centered monospace dot).
+     * AOSP's sticky allowlist also includes U+2640 (♀), U+2642 (♂), and U+2695 (⚕); those are intentionally omitted
+     * here because they appear inside emoji ZWJ sequences where splitting would bisect a grapheme cluster.
      */
     static boolean isMinikinSticky(char c) {
         return c == '.' || c == ',' || c == '-' || c == ':' || c == ';' || c == '!' || c == '?'
-                || c == 0x00A0 || c == 0x2010 || c == 0x2011;
+                || c == 0x00A0 || c == 0x2010 || c == 0x2011 || c == 0x202F;
     }
 
     /**
@@ -830,7 +832,7 @@ final class MBText {
     static boolean mayFallbackBeforeSticky(char c) {
         if (c < 0x0530) return false;
         if (c >= 0x1E00 && c <= 0x1EFF) return false;
-        if (c >= 0x2000 && c <= 0x206F) return false;
+        if (c >= 0x2000 && c <= 0x206F) return c == 0x2025 || c == 0x203B;
         return true;
     }
 

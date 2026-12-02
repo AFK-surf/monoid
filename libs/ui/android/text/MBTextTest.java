@@ -201,7 +201,7 @@ public final class MBTextTest extends Instrumentation {
             "着打球.md", "球,md", "球-md", "球!md", "球:md", "球;md", "球?md",
             "球...a", "球->a", "球!=a", "球::a",
             "あ.md", "ア.md", "한.md", "。!m", "，.m", "中\u0301.md",
-            "球\u00A0m", "球\u2010m", "℃.md", "مرحبا.العربية", "ع.md"
+            "球\u00A0m", "球\u2010m", "球\u202Fm", "※.md", "℃.md", "مرحبا.العربية", "ع.md"
         };
         int[] styles = {0, 2, 4};
         double[] out = new double[128];
@@ -213,8 +213,10 @@ public final class MBTextTest extends Instrumentation {
                 MBText.keysSweep();
                 int n = MBText.shape(s, 16.0, 400, style, out);
                 check(n > 0, "empty shape for " + s);
+                boolean found = false;
                 for (int i = 1; i < s.length(); i++) {
                     if (!MBText.isStickyBreakAt(s.toCharArray(), 0, i)) continue;
+                    found = true;
                     char ch = s.charAt(i);
                     float coldAdv = MBText.adv[i];
                     String suffix = s.substring(i);
@@ -239,6 +241,7 @@ public final class MBTextTest extends Instrumentation {
                     }
                     break;
                 }
+                check(found, "expected sticky break in \"" + s + "\"");
             }
         }
         // Verify rasterized '.' in "着打球.md" (style=2) stays strictly left of following 'm' ink.
