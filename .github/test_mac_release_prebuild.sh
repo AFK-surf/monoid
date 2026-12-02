@@ -65,7 +65,7 @@ fi
 # keep an existing app untouched when core_engine.m is not newer, as incremental moon build does)
 exe="$A/_build/native/release/build/stillfail/stillfail/stillfail.exe"
 mkdir -p "$(dirname "$exe")"
-if [ ! -f "$exe" ] || [ "$A/src/stillfail/core_engine.m" -nt "$exe" ]; then
+if [ ! -f "$exe" ] || [ "${RELINK_FIRST:-0}" = 1 ] || [ "$A/src/stillfail/core_engine.m" -nt "$exe" ]; then
   if [ "${NO_GHOSTTY:-0}" = 0 ]; then c='int ghostty_terminal_new(void) { return 0; } int main(void) { return 0; }'; else c='int main(void) { return 0; }'; fi
   printf '%s\n' "$c" | cc -x c - -o "$exe"
 fi
@@ -167,9 +167,26 @@ unset FAIL_BEFORE_RELINK
 relinked || { echo "a failed first link with changed native libs did not touch core_engine.m and retry" >&2; exit 1; }
 [ "$(cat "$exe.native-libs")" != "$third" ] || { echo "the mark did not update after ABI relink retry" >&2; exit 1; }
 [ "$(cat "$RUNNER_TEMP/pass-wait-secs")" -gt 400 ] || { echo "MBC_PASS_WAIT_SECS was not derived from JOB_END" >&2; exit 1; }
-[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 5 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
+# When the first overlapped Moon build already linked a fresh $exe after MBC_PASS_WAIT cleared and only a link-time
+# archive (libstillfail_shell.a) changed with stub headers unchanged, skip the redundant second relink pass.
+echo 'shell three' > "$o/libstillfail_shell.a"
+fourth=$(cat "$exe.native-libs")
+export RELINK_FIRST=1
+build_relink 6
+unset RELINK_FIRST
+! relinked || { echo "a freshly linked app with unchanged stub headers was relinked a second time" >&2; exit 1; }
+[ "$(cat "$exe.native-libs")" != "$fourth" ] || { echo "the mark did not update after fresh overlapped link" >&2; exit 1; }
+# When a stub header (core_api.h) changed, still touch core_engine.m and relink even if the first pass linked $exe.
+echo '/* header change */' > "$A/src/host/core_api.h"
+fifth_hdr=$(cat "$exe.native-headers")
+export RELINK_FIRST=1
+build_relink 7
+unset RELINK_FIRST
+relinked || { echo "a stub header change did not force core_engine.m recompile after fresh link" >&2; exit 1; }
+[ "$(cat "$exe.native-headers")" != "$fifth_hdr" ] || { echo "the headers mark did not update after header change" >&2; exit 1; }
+[ "$(wc -l < "$RUNNER_TEMP/apple-native-calls" | tr -d ' ')" = 7 ] || { echo 'the core native parts were made more than once a build' >&2; exit 1; }
 export PATH=$saved_path
-unset A o exe saved_path first second third
+unset A o exe saved_path first second third fourth fifth_hdr
 
 # No Moon build for this macOS restored (none, or another's): what was built for another goes, the marker is written,
 # the core built beside it is kept, and the app is built here all the same.

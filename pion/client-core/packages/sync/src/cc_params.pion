@@ -11,6 +11,7 @@ pub enum ParamKind {
   Str
   U64
   Bool
+  F64
   Strings
   Pairs
 }
@@ -58,6 +59,7 @@ fn param_expect(kind : ParamKind) -> String {
     ParamKind::Str => "a string"
     ParamKind::U64 => "u64"
     ParamKind::Bool => "a boolean"
+    ParamKind::F64 => "f64"
     ParamKind::Strings => "a sequence"
     ParamKind::Pairs => "a sequence"
   }
@@ -73,6 +75,10 @@ fn param_check(v : base_codec::Json, kind : ParamKind) -> Result[base_codec::Jso
     }
     ParamKind::Bool => match v {
       base_codec::Json::Bool(_) => Ok(v)
+      _ => Err(wrong)
+    }
+    ParamKind::F64 => match v {
+      base_codec::Json::Num(_, _) => Ok(v)
       _ => Err(wrong)
     }
     ParamKind::U64 => match v {
@@ -126,7 +132,7 @@ fn param_default(kind : ParamKind) -> base_codec::Json {
   match kind {
     ParamKind::Str => base_codec::json_str("")
     ParamKind::Bool => base_codec::json_bool(false)
-    ParamKind::U64 => base_codec::json_int(0)
+    ParamKind::U64 | ParamKind::F64 => base_codec::json_int(0)
     ParamKind::Strings | ParamKind::Pairs => base_codec::json_arr([])
   }
 }
@@ -216,6 +222,14 @@ pub fn param_bool(p : Map[String, base_codec::Json], name : String) -> Bool {
   match p.get(name) {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
+  }
+}
+
+/// A number field read (0 where it is not one).
+pub fn param_num(p : Map[String, base_codec::Json], name : String) -> Double {
+  match p.get(name) {
+    Some(base_codec::Json::Num(d, _)) => d
+    _ => 0.0
   }
 }
 
