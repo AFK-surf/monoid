@@ -80,6 +80,7 @@ pub struct CommaBridge {
   pub meta_ver : AtomicInt
   pub reconcile_ver : AtomicInt
   workers : Mutex[Map[String, Channel[CommaOutboundCmd]]]
+  auth_failed : Mutex[Map[String, String]]
 }
 
 pub fn CommaBridge::new() -> CommaBridge {
@@ -88,11 +89,40 @@ pub fn CommaBridge::new() -> CommaBridge {
     meta_ver: AtomicInt::new(0),
     reconcile_ver: AtomicInt::new(0),
     workers: Mutex::new(Map::new()),
+    auth_failed: Mutex::new(Map::new()),
   }
 }
 
 pub fn CommaBridge::clone(self : CommaBridge) -> CommaBridge {
-  CommaBridge::{ rpc_in: self.rpc_in, meta_ver: self.meta_ver, reconcile_ver: self.reconcile_ver, workers: self.workers }
+  CommaBridge::{
+    rpc_in: self.rpc_in,
+    meta_ver: self.meta_ver,
+    reconcile_ver: self.reconcile_ver,
+    workers: self.workers,
+    auth_failed: self.auth_failed,
+  }
+}
+
+pub fn CommaBridge::set_auth_failed(self : CommaBridge, connect_id : String, sig : String) -> Unit {
+  let m = self.auth_failed.lock()
+  m.set(connect_id, sig)
+  self.auth_failed.unlock()
+}
+
+pub fn CommaBridge::clear_auth_failed(self : CommaBridge, connect_id : String) -> Unit {
+  let m = self.auth_failed.lock()
+  let _ = m.remove(connect_id)
+  self.auth_failed.unlock()
+}
+
+pub fn CommaBridge::is_auth_failed(self : CommaBridge, connect_id : String, sig : String) -> Bool {
+  let m = self.auth_failed.lock()
+  let matched = match m.get(connect_id) {
+    Some(prev) => prev == sig
+    None => false
+  }
+  self.auth_failed.unlock()
+  matched
 }
 
 pub fn CommaBridge::register_worker(self : CommaBridge, connect_id : String, ch : Channel[CommaOutboundCmd]) -> Unit {
@@ -303,23 +333,32 @@ fn check_live_in_scope(w : World, data : String, cfg : LiveConnectConfig) -> Boo
   in_scope
 }
 
-// Strict workspace ownership check: legacy Node records (`workspace == ""`) MUST be verified
-// against their existing SQLite session/thread before being allowed; never wildcard.
-fn record_belongs_to_workspace(
+enum TaskWsCheck {
+  Verified
+  NotOwned
+  Failed(String)
+}
+
+// Strict 3-state workspace ownership check: legacy Node records (`workspace == ""`) MUST be verified
+// against their existing SQLite session before use; RPC or bind write errors fail closed (never `NotOwned`/`gone`).
+fn check_record_workspace(
   store_path : String,
   cfg : LiveConnectConfig,
   eff_ws : String,
   bridge : CommaBridge,
   rec : CommaTaskRecord,
-) -> Bool {
-  if eff_ws == "" { return false }
-  if rec.workspace != "" { return rec.workspace == eff_ws }
+) -> TaskWsCheck {
+  if eff_ws == "" { return TaskWsCheck::Failed("missing effective workspace") }
+  if rec.workspace != "" {
+    return if rec.workspace == eff_ws { TaskWsCheck::Verified } else { TaskWsCheck::NotOwned }
+  }
   match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, cfg.workspace)) {
-    Ok("1") => {
-      let _ = comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws)
-      true
+    Err(e) => TaskWsCheck::Failed(e)
+    Ok("1") => match comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws) {
+      Ok(_) => TaskWsCheck::Verified
+      Err(e) => TaskWsCheck::Failed(e)
     }
-    _ => false
+    Ok(_) => TaskWsCheck::NotOwned
   }
 }
 
@@ -361,6 +400,19 @@ fn handle_comma_request(
     let answered = json_non_neg_i64(params, "answered").unwrap_or(0L)
     let links_opt = match base_codec::json_get(params, "links") { Some(v) => comma_valid_links(v); None => None }
     let links_json = match links_opt { Some(ls) => base_codec::json_stringify(comma_links_to_json(ls)); None => "" }
+    // P0-1: if an existing record is present (including legacy `workspace == ""`), verify ownership BEFORE invite
+    // so an unverified/foreign task can never inherit old memory/links/cursors or bind to this workspace.
+    match CommaTasksStore::load_strict(w, store_path) {
+      Err(e) => { ws_send_error(ws, req_id, e); return }
+      Ok(st) => match st.get(cfg.id, task) {
+        Some(old) => match check_record_workspace(store_path, cfg, eff_ws, bridge, old) {
+          TaskWsCheck::Verified => ()
+          TaskWsCheck::NotOwned => { ws_send_error(ws, req_id, "task belongs to a different workspace"); return }
+          TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
+        }
+        None => ()
+      }
+    }
     let tts = comma_thread_ts_of(task)
     match bridge.call_rpc(cfg.id, CommaRpcKind::Invite(task, tts, cfg.workspace, requester, title, runtime, model, cfg.bind_runtime, cfg.bind_profile, links_json)) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
@@ -383,8 +435,18 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r) => r
-        _ => {
+        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+          TaskWsCheck::Verified => r
+          TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
+          TaskWsCheck::NotOwned => {
+            ws_send_response(ws, req_id, base_codec::json_obj([
+              ("unknown", base_codec::json_bool(true)),
+              ("gone", base_codec::json_bool(true)),
+            ]))
+            return
+          }
+        }
+        None => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("unknown", base_codec::json_bool(true)),
             ("gone", base_codec::json_bool(true)),
@@ -431,7 +493,19 @@ fn handle_comma_request(
     let rec = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) if !r.left && record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r) => r
+        Some(r) if !r.left => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+          TaskWsCheck::Verified => r
+          TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
+          TaskWsCheck::NotOwned => {
+            ws_send_response(ws, req_id, base_codec::json_obj([
+              ("state", base_codec::json_str("gone")),
+              ("pending", base_codec::json_int(0)),
+              ("for_ms", base_codec::json_null()),
+              ("last_failure", base_codec::json_null()),
+            ]))
+            return
+          }
+        }
         _ => {
           ws_send_response(ws, req_id, base_codec::json_obj([
             ("state", base_codec::json_str("gone")),
@@ -458,7 +532,11 @@ fn handle_comma_request(
     let belongs = match CommaTasksStore::load_strict(w, store_path) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(st) => match st.get(cfg.id, task) {
-        Some(r) => record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, r)
+        Some(r) => match check_record_workspace(store_path, cfg, eff_ws, bridge, r) {
+          TaskWsCheck::Verified => true
+          TaskWsCheck::NotOwned => false
+          TaskWsCheck::Failed(e) => { ws_send_error(ws, req_id, e); return }
+        }
         None => false
       }
     }

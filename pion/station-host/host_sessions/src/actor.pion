@@ -117,7 +117,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       match engine.wait(wait_ms) {
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
-          remoting.drain(w)
+          remoting.drain(w, s, engine, owner)
           owner.borrow.renew(owner)
           if owner.borrow.drain(w) { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           while true {

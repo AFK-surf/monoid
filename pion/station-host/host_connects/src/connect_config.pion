@@ -158,6 +158,18 @@ pub fn apply_connect_config_patch(
       Some(Obj(bfs)) => base_codec::json_obj_set(fs, "bind", base_codec::json_obj(bfs))
       _ => ()
     }
+    match base_codec::json_get(patch, "workspace") {
+      Some(Str(s)) => base_codec::json_obj_set(fs, "workspace", base_codec::json_str(s.trim()))
+      _ => ()
+    }
+    match base_codec::json_get(patch, "comma") {
+      Some(Obj(cpatch)) => {
+        let cur_c = match base_codec::json_get(base_codec::json_obj(fs), "comma") { Some(Obj(cfs)) => cfs; _ => [] }
+        for pair in cpatch { base_codec::json_obj_set(cur_c, pair.0, pair.1) }
+        base_codec::json_obj_set(fs, "comma", base_codec::json_obj(cur_c))
+      }
+      _ => ()
+    }
     let has_auto = match base_codec::json_get(patch, "autoStation") {
       Some(Bool(true)) => {
         base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(true))

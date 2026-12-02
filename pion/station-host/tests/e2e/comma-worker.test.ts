@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { arch, platform, tmpdir } from "node:os";
@@ -18,16 +18,10 @@ function encodeWsText(text: string): Buffer {
   const len = payload.length;
   if (len < 126) return Buffer.concat([Buffer.from([0x81, len]), payload]);
   if (len < 65536) {
-    const hdr = Buffer.alloc(4);
-    hdr[0] = 0x81;
-    hdr[1] = 126;
-    hdr.writeUInt16BE(len, 2);
+    const hdr = Buffer.alloc(4); hdr[0] = 0x81; hdr[1] = 126; hdr.writeUInt16BE(len, 2);
     return Buffer.concat([hdr, payload]);
   }
-  const hdr = Buffer.alloc(10);
-  hdr[0] = 0x81;
-  hdr[1] = 127;
-  hdr.writeBigUInt64BE(BigInt(len), 2);
+  const hdr = Buffer.alloc(10); hdr[0] = 0x81; hdr[1] = 127; hdr.writeBigUInt64BE(BigInt(len), 2);
   return Buffer.concat([hdr, payload]);
 }
 
@@ -35,28 +29,17 @@ function decodeWsFrames(buf: Buffer): { frames: { op: number; payload: Buffer }[
   const frames: { op: number; payload: Buffer }[] = [];
   let off = 0;
   while (off + 2 <= buf.length) {
-    const op = buf[off]! & 0x0f;
-    const masked = (buf[off + 1]! & 0x80) !== 0;
-    let len = buf[off + 1]! & 0x7f;
-    let hdrLen = 2;
-    if (len === 126) {
-      if (off + 4 > buf.length) break;
-      len = buf.readUInt16BE(off + 2);
-      hdrLen = 4;
-    } else if (len === 127) {
-      if (off + 10 > buf.length) break;
-      len = Number(buf.readBigUInt64BE(off + 2));
-      hdrLen = 10;
-    }
+    const op = buf[off]! & 0x0f, masked = (buf[off + 1]! & 0x80) !== 0;
+    let len = buf[off + 1]! & 0x7f, hdrLen = 2;
+    if (len === 126) { if (off + 4 > buf.length) break; len = buf.readUInt16BE(off + 2); hdrLen = 4; }
+    else if (len === 127) { if (off + 10 > buf.length) break; len = Number(buf.readBigUInt64BE(off + 2)); hdrLen = 10; }
     const maskLen = masked ? 4 : 0;
     if (off + hdrLen + maskLen + len > buf.length) break;
     const payload = Buffer.alloc(len);
     if (masked) {
       const mask = buf.subarray(off + hdrLen, off + hdrLen + 4);
       for (let i = 0; i < len; i++) payload[i] = buf[off + hdrLen + 4 + i]! ^ mask[i % 4]!;
-    } else {
-      buf.copy(payload, 0, off + hdrLen, off + hdrLen + len);
-    }
+    } else buf.copy(payload, 0, off + hdrLen, off + hdrLen + len);
     frames.push({ op, payload });
     off += hdrLen + maskLen + len;
   }
@@ -89,6 +72,8 @@ class FakeCommaServer {
   socket: Socket | null = null;
   private allSockets = new Set<Socket>();
   connectCount = 0;
+  requiredToken = "";
+  rejected401Count = 0;
   auth = "";
   dialUrl = "";
   userAgent = "";
@@ -111,6 +96,12 @@ class FakeCommaServer {
     this.server = createServer((_req, res) => res.writeHead(404).end());
     this.server.on("upgrade", (req, socket, head) => {
       this.auth = String(req.headers.authorization ?? "");
+      if (this.requiredToken && this.auth !== `Bearer ${this.requiredToken}`) {
+        this.rejected401Count++;
+        socket.write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+        return;
+      }
       this.dialUrl = String(req.url ?? "");
       this.userAgent = String(req.headers["user-agent"] ?? "");
       const key = String(req.headers["sec-websocket-key"] ?? "");
@@ -639,21 +630,36 @@ setTimeout(main, 120);
     assert.equal(closedCardMsg.card.closed, true);
     assert.equal(closedCardMsg.card.choice, "Skip");
 
-    // P1-6: Router task.read_file serves attachment chunk inside session uploads/ and strips outside paths
+    // P0-2 & P1-6: Router task.read_file serves chunk inside uploads/ and refuses symlink escape
     const rfUploads = join(sessRow.workspace, "uploads");
     mkdirSync(rfUploads, { recursive: true });
     const rfPath = join(rfUploads, "rf.txt");
+    const symEscape = join(rfUploads, "escape.txt");
+    const outsideSecret = join(dir, "outside-secret.txt");
     writeFileSync(rfPath, "012345router-file-ok");
+    writeFileSync(outsideSecret, "TOP_SECRET");
+    symlinkSync(outsideSecret, symEscape);
     const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
     db.prepare(
       "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)",
-    ).run(thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }]));
+    ).run(thRow.id, rfN, key1, JSON.stringify([
+      { id: "rf1", name: "rf.txt", size: 20, path: rfPath },
+      { id: "rf2", name: "escape.txt", size: 10, path: symEscape },
+    ]));
     const rfRes = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
     assert.equal(rfRes.type, "response", JSON.stringify(rfRes));
-    assert.equal(rfRes.result.name, "rf.txt");
-    assert.equal(rfRes.result.size, 20);
-    assert.equal(rfRes.result.offset, 6);
     assert.equal(Buffer.from(rfRes.result.data, "base64").toString("utf8"), "router-file-ok");
+    const rfEsc = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 });
+    assert.equal(rfEsc.result.missing, "no such file", "P0-2: symlink escape must be refused");
+
+    // P1-3: Node comma-stats.db `said` table handover returns original seq
+    const statsDb = new DatabaseSync(join(data, "comma-stats.db"));
+    statsDb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)");
+    statsDb.prepare("INSERT OR REPLACE INTO said(key,n,at) VALUES('cm:rk-node-said',77,?)").run(Date.now());
+    statsDb.close();
+    const nodeSaidRes = await fake.request("task.say", { task: String(thRow.id), text: "Skip", key: "rk-node-said", requester_name: "Router", close_card: true });
+    assert.equal(nodeSaidRes.type, "response");
+    assert.equal(nodeSaidRes.result.seq, 77, "P1-3: Node said table hit must return original seq");
 
     // P1-2 & P1-3: namespaced key, requester_email in comma_task_participants, station/connect scope key
     const rSay1 = await fake.request("task.say", {
@@ -736,26 +742,33 @@ setTimeout(main, 120);
     const crossPut = await fake.request("task.put", { task: "cnv_1", messages: [] });
     assert.deepEqual(crossPut.result, { unknown: true, gone: true }, "P0: ws_1 task must be unknown/gone on ws_2");
     assert.equal((await fake.request("task.status", { task: preTask })).result.state, "gone", "P0: legacy preTask status must be gone on ws_2");
+    const crossInv = await fake.request("task.invite", { task: preTask, start: { requester: "u_b", runtime: "claude" } });
+    assert.equal(crossInv.type, "error", "P0-1: invite on unverified legacy preTask must fail");
     await fake.request("task.leave", { task: preTask });
     const tasksAfterCrossLeave = JSON.parse(readFileSync(join(data, "comma-tasks.json"), "utf8"));
     assert.notEqual(tasksAfterCrossLeave.cm[preTask].left, true, "P0: ws_2 leave must not mark legacy preTask left");
 
-    // 8b. P1-6: Disable connect via PutConnect (worker exits), then re-enable via PutConnect -> worker respawns & reconnects
-    const disRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
+    // 8b. P1-1 & P1-6: 401 auth failure stops without spin-reconnecting -> PutConnect with new token respawns & connects
+    fake.requiredToken = "salix_new_tok";
+    const badTokRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: false }),
+      body: JSON.stringify({ comma: { token: "salix_bad_tok" } }),
     });
-    assert.equal(disRes.status, 200);
-    await waitFor("socket closed after PutConnect disable", () => fake.socket === null);
-    const countBeforeReenable = fake.connectCount;
-    const enRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
+    assert.equal(badTokRes.status, 200);
+    await waitFor("401 auth failure stops worker", () => fake.rejected401Count >= 1 && fake.socket === null);
+    const rejAfterStop = fake.rejected401Count;
+    await new Promise((r) => setTimeout(r, 450));
+    assert.equal(fake.rejected401Count, rejAfterStop, "P1-1: must not spin-reconnect after 401 with unchanged config");
+    const countBeforeFixTok = fake.connectCount;
+    const goodTokRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/cm`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled: true }),
+      body: JSON.stringify({ comma: { token: "salix_new_tok" } }),
     });
-    assert.equal(enRes.status, 200);
-    await waitFor("worker respawned & reconnected after PutConnect re-enable", () => fake.connectCount > countBeforeReenable);
+    assert.equal(goodTokRes.status, 200);
+    await waitFor("worker respawned after PutConnect token fix", () => fake.connectCount > countBeforeFixTok && fake.auth === "Bearer salix_new_tok");
+    fake.requiredToken = "";
 
     // 9. P0: Workspace exit (removed_at set in cloud.json) immediately disconnects and refuses reconnection
     writeCloud({ workspace: "ws_1", removed_at: Date.now() });

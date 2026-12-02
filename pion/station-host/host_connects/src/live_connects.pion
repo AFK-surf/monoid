@@ -409,6 +409,10 @@ pub fn start_live_connects(
               let latest = read_connects_config(w, data)
               for c in latest {
                 if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
+                  let sig = comma_scope_signature(data, c)
+                  // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.
+                  if sup_b.is_auth_failed(c.id, sig) { continue }
+                  sup_b.clear_auth_failed(c.id)
                   sup_h.register_channel(c.id, connects_proto::ConnectKind::Comma, c.enabled, c.comma_token, c.comma_server)
                   if !sup_b.has_worker(c.id) {
                     let wh = sup_h.clone()

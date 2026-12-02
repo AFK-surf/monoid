@@ -585,6 +585,8 @@ pub fn comma_tasks_invited(
       }
       let eff_ws = workspace.trim()
       let rec_res = match cmap.get(task) {
+        Some(old) if old.workspace == "" && eff_ws != "" =>
+        Err("legacy task workspace must be verified before invite")
         Some(old) if old.workspace != "" && eff_ws != "" && old.workspace != eff_ws =>
         Err("task belongs to a different workspace")
         Some(old) if !old.left => {

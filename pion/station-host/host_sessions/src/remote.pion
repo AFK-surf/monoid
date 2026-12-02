@@ -155,7 +155,7 @@ fn Remoting::pending(self : Remoting, done : (Result[host_mesh::PeerAnswer,Strin
 fn Remoting::reply_to(self : Remoting, token : Int64) -> host_mesh::Reply { host_mesh::Reply::{queue:self.peer_out,token:token,wake:MESH_WAKE} }
 
 // What the mesh handed over: answers to this station's asks, then other stations' requests.
-fn Remoting::drain(self : Remoting, w : World) -> Unit {
+fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner) -> Unit {
   while true {
     match self.peer_out.try_recv() {
       Ok(Some(r)) => match self.asks.get(r.token) {
@@ -166,13 +166,13 @@ fn Remoting::drain(self : Remoting, w : World) -> Unit {
     }
   }
   while true {
-    match self.peer_in.try_recv() { Ok(Some(req)) => self.serve(w,req); _ => break }
+    match self.peer_in.try_recv() { Ok(Some(req)) => self.serve(w,s,engine,owner,req); _ => break }
   }
 }
 
 // A request of another station, admitted by the roster (jobs/remote.ts `answer`; `task.changed`: a task started
 // from here changed there, its source asks it what).
-fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> Unit {
+fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
   if req.method().starts_with("vault.") {
@@ -192,17 +192,29 @@ fn Remoting::serve(self : Remoting, w : World, req : host_mesh::PeerRequest) -> 
     return
   }
   if req.method() == "comma.say" {
-    req.answer(match handle_peer_comma_say(self.db, self.data, req.peer, req.workspace, request, clock_now_ms(w)) {
-      Ok((head, deliver)) => {
-        if deliver { self.notified = true }
-        Ok(host_mesh::PeerAnswer::of(head, None))
-      }
+    if req.workspace.trim() == "" { req.answer(Err("not this workspace")); return }
+    let say = match base_codec::json_get(request, "say") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => { req.answer(Err("no such write")); return } }
+    let tid = match base_codec::json_get(say, "thread") { Some(Num(d, _)) if d >= 1.0 && d.to_int64().to_double() == d => d.to_int64(); _ => { req.answer(Err("no such write")); return } }
+    let text = field(say, "text")
+    if text.trim() == "" { req.answer(Err("no such write")); return }
+    let expected_card_seq = match parse_expected_card_seq_strict(say, "expectedCardSeq") {
+      Ok(v) => v
+      Err(e) => { req.answer(Err(e)); return }
+    }
+    let connect_id = { let c = field(say, "connect").trim(); if c != "" { c } else { "comma" } }
+    let requester = { let r = field(say, "requester").trim(); if r != "" { r } else { "Router" } }
+    let scoped_key = field(say, "key").trim()
+    let close_card = match base_codec::json_get(say, "closeCard") { Some(Bool(true)) => true; _ => false }
+    let req_email = field(say, "requesterEmail")
+    let scope_key = if req.peer != "" { req.peer + "/" + connect_id } else { connect_id }
+    req.answer(match comma_router_say_exec(w, s, engine, self.db, self.data, owner, req.workspace, tid, connect_id, scope_key, text, scoped_key, requester, close_card, expected_card_seq, req_email) {
+      Ok(n) => Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("seq", base_codec::json_num(n.to_double()))]), None))
       Err(e) => Err(e)
     })
     return
   }
   if req.method() == "comma.read_file" {
-    req.answer(match handle_peer_comma_read_file(self.db, self.data, req.workspace, request) {
+    req.answer(match handle_peer_comma_read_file(Some(w), self.db, self.data, req.workspace, request) {
       Ok(head) => Ok(host_mesh::PeerAnswer::of(head, None))
       Err(e) => Err(e)
     })

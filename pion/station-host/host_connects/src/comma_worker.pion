@@ -479,6 +479,8 @@ pub fn run_comma_worker(
       Err((status, err_msg)) => {
         if host_runtime::cancelled(stop) { break }
         if status == 401 || status == 403 {
+          // P1-1: record the failed config signature so supervisor never spin-reconnects until config changes.
+          bridge.set_auth_failed(cfg.id, scope_sig)
           state = CommaConnState::Stopped(err_msg)
           let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(err_msg))
           let _ = on_change.send(true)
@@ -556,26 +558,33 @@ pub fn run_comma_worker(
       let msg = match base_codec::json_parse(raw_bytes.to_string()) { Ok(j) => j; Err(_) => continue }
       let mtype = j_str(msg, "type")
       if mtype == "connected" {
+        bridge.clear_auth_failed(cfg.id)
         let learned = comma_peer_from_frame(msg)
         let _ = bridge.call_rpc(cfg.id, CommaRpcKind::PersistPeerInfo(learned.product, learned.tenant_name, learned.group_name))
-        // Fail-closed: never send an empty task.hello if comma-tasks.json is unreadable/corrupt;
-        // legacy unscoped Node records (`workspace == ""`) are verified against SQLite before announcement.
+        // Fail-closed: never send an empty/incomplete task.hello if comma-tasks.json or legacy verification fails.
         let store_path = data + "/comma-tasks.json"
+        let mut hello_verify_err : Option[String] = None
         let taking_tasks = match CommaTasksStore::load_strict(w, store_path) {
           Ok(st) => {
             let verified = st.taking(cfg.id, workspace=eff_ws)
             for legacy in st.legacy_unscoped(cfg.id) {
-              if record_belongs_to_workspace(store_path, cfg, eff_ws, bridge, legacy) {
-                verified.push(legacy)
+              match check_record_workspace(store_path, cfg, eff_ws, bridge, legacy) {
+                TaskWsCheck::Verified => verified.push(legacy)
+                TaskWsCheck::NotOwned => ()
+                TaskWsCheck::Failed(e) => { hello_verify_err = Some(e); break }
               }
             }
             verified
           }
-          Err(e) => {
+          Err(e) => { hello_verify_err = Some(e); [] }
+        }
+        match hello_verify_err {
+          Some(e) => {
             let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
             let _ = on_change.send(true)
             break
           }
+          None => ()
         }
         state = CommaConnState::Connected
         backoff = COMMA_INITIAL_BACKOFF_MS
