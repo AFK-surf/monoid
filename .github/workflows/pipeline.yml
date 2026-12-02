@@ -2472,6 +2472,13 @@ jobs:
         with:
           path: apps/mbui/out/mac/AppIcon-*
           key: mbui-mac-icon-beta-${{ hashFiles('apps/mbui/scripts/mac-icon.swift') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            apps/mbui/out/mac/stillfail-updater-*
+            ~/.cache/pion-station-toolchain
+          key: mbui-mac-updater-v1-${{ hashFiles('pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/updater/pion.lock', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-mac-updater-v1-
       # Leave 40 s before JOB_END (computed after Set up job, so ~2-3 s before the 5 m job timeout).
       # Unavoidable post-success tail (bundle + upload + cache-key + post + Complete job) reaches 33-39 s on slow
       # runners (140884789818, 136144444377); Moon's build now checks `left` before hashing stillfail.c (~2-4 s saved

@@ -158,7 +158,8 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
   [ -f "$T3/releases/301/.updater-slot-verified" ]
 else
   cp -a "$T3/src-301" "$T3/releases/301"
-  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
+  printf 'build=301\nsha256=test\n' > "$T3/releases/301/.updater-slot-verified"
+  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' "$T3/releases/301" > "$T3/state/state.json"
 fi
 "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --health-timeout-ms 4000
 touch "$T3/done"
@@ -399,7 +400,28 @@ rm -f "$T14/booted.txt"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
 [ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
 grep -q '"phase":"idle"' "$T14/state/state.json"
-echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+# Cold-launch quit-time update watchdog: process exits before commit-health -> rolls back & relaunches old!
+T12B="$work/e2e-cold-watch"
+mkdir -p "$T12B/target" "$T12B/staged" "$T12B/state"
+printf 'OLD-1020' > "$T12B/target/version.txt"
+printf 'BAD-1021' > "$T12B/staged/version.txt"
+"$BIN" apply-mac --target "$T12B/target" --staged "$T12B/staged" --state-dir "$T12B/state" \
+  --build 1021 --prev-build 1020 --reopen 0 --skip-mac-bundle-check 1
+cat > "$T12B/relaunch.sh" <<EOF
+#!/bin/sh
+cat "$T12B/target/version.txt" > "$T12B/relaunched.txt"
+EOF
+chmod +x "$T12B/relaunch.sh"
+sh -c 'sleep 0.1; exit 1' &
+COLD_PID=$!
+"$BIN" recover --state-dir "$T12B/state" --watch-cold-pid "$COLD_PID" --health-timeout-ms 3000 --launch-cmd "$T12B/relaunch.sh"
+[ "$(cat "$T12B/target/version.txt")" = "OLD-1020" ]
+grep -q '"currentBuild":1020' "$T12B/state/state.json"
+grep -q '"badBuilds":\[1021\]' "$T12B/state/state.json"
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T12B/relaunched.txt" ] && break; sleep 0.1; done
+[ "$(cat "$T12B/relaunched.txt")" = "OLD-1020" ]
+
+echo "E2E 4l PASS: quit-time recover guard, cold-launch watchdog, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
 
 # 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
 if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then

@@ -1056,7 +1056,7 @@ fn cmd_apply_mac(args : Array[String]) -> Int {
     while true {
       match read_matching_health(state_dir, build, nonce, launched_pid) {
         Some(receipt) => {
-          let check_st = if st.trial_pid < 0L && receipt.pid > 0L && updater_sys::pid_alive(receipt.pid) {
+          let check_st = if st.trial_pid < 0L && receipt.pid > 0L && updater_sys::mac_pid_in_bundle(receipt.pid, st.target_path) {
             updater_core::set_trial_pid(st, receipt.pid)
           } else {
             st
@@ -1696,23 +1696,38 @@ fn cmd_commit_health(args : Array[String]) -> Int {
       match load_state_strict(state_dir) {
         StateLoad::Loaded(cur) => {
           if updater_core::phase_eq(cur.phase, updater_core::Phase::Trial) && cur.trial_build == build {
-            let old_backup = cur.backup_path
-            match updater_core::confirm_health(cur, receipt, updater_sys::wall_unix()) {
-              Ok(done_st) => {
-                if save_state(state_dir, done_st) {
-                  let _ = save_lkg(state_dir, build)
-                  if old_backup.length() > 0 && updater_sys::exists(old_backup) {
-                    let _ = updater_sys::rm_rf(old_backup)
+            let pid_ok = if cur.trial_pid < 0L {
+              cur.target_path.length() > 0 && updater_sys::mac_pid_in_bundle(receipt.pid, cur.target_path)
+            } else {
+              true
+            }
+            if !pid_ok {
+              log_msg(state_dir, "commit-health: rejected pending trial commit from pid=" + receipt.pid.to_string() + " outside target bundle")
+              commit_rc = 1
+            } else {
+              let check_cur = if cur.trial_pid < 0L {
+                updater_core::set_trial_pid(cur, receipt.pid)
+              } else {
+                cur
+              }
+              let old_backup = cur.backup_path
+              match updater_core::confirm_health(check_cur, receipt, updater_sys::wall_unix()) {
+                Ok(done_st) => {
+                  if save_state(state_dir, done_st) {
+                    let _ = save_lkg(state_dir, build)
+                    if old_backup.length() > 0 && updater_sys::exists(old_backup) {
+                      let _ = updater_sys::rm_rf(old_backup)
+                    }
+                    log_msg(state_dir, "commit-health: self-committed trial build=" + build.to_string())
+                  } else {
+                    log_msg(state_dir, "commit-health: failed to persist state.json; retaining backup")
+                    commit_rc = 1
                   }
-                  log_msg(state_dir, "commit-health: self-committed trial build=" + build.to_string())
-                } else {
-                  log_msg(state_dir, "commit-health: failed to persist state.json; retaining backup")
+                }
+                Err(e) => {
+                  log_msg(state_dir, "commit-health: confirm_health rejected: " + e)
                   commit_rc = 1
                 }
-              }
-              Err(e) => {
-                log_msg(state_dir, "commit-health: confirm_health rejected: " + e)
-                commit_rc = 1
               }
             }
           }
@@ -1737,6 +1752,124 @@ fn cmd_recover(args : Array[String]) -> Int {
     }
   }
   let force_rollback_trial = has_flag(args, "--force-rollback-trial")
+  let watch_cold_pid = parse_i64_flag(args, "--watch-cold-pid", 0L)
+  let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 15000L)
+  let launch_cmd = parse_flag(args, "--launch-cmd")
+
+  // Cold-launch watchdog mode for quit-time updates (`trial_pid == 0L`):
+  // waits without holding `updater.lock` for either `commit-health --allow-cold-commit`
+  // or premature process exit / timeout, then rolls back and relaunches the previous app.
+  if watch_cold_pid > 0L {
+    let deadline = updater_sys::mono_ms() + health_timeout_ms
+    while true {
+      match load_state_strict(state_dir) {
+        StateLoad::Loaded(cur) => {
+          if !updater_core::phase_eq(cur.phase, updater_core::Phase::Trial) || cur.trial_pid != 0L {
+            return 0
+          }
+          match read_matching_health(state_dir, cur.trial_build, cur.trial_nonce, 0L) {
+            Some(_) => return 0
+            None => ()
+          }
+        }
+        StateLoad::Missing => return 0
+        StateLoad::Corrupt(_) => return 1
+      }
+      if !updater_sys::pid_alive(watch_cold_pid) {
+        break
+      }
+      if updater_sys::mono_ms() >= deadline {
+        break
+      }
+      updater_sys::sleep_ms(50L)
+    }
+    // Re-check under lock; if still uncommitted quit-time Trial, terminate hung process, roll back, and relaunch old!
+    let wlock = match acquire_lock_wait(state_dir, 5000L) {
+      updater_sys::LockResult::Acquired(h) => h
+      updater_sys::LockResult::Busy => {
+        updater_sys::write_stderr("recover: updater lock busy during cold-trial watch\n")
+        return 2
+      }
+      updater_sys::LockResult::Error(_) => return 1
+    }
+    let wst = match load_state_strict(state_dir) {
+      StateLoad::Loaded(s) => s
+      StateLoad::Missing => {
+        let _ = updater_sys::lock_release(wlock)
+        return 0
+      }
+      StateLoad::Corrupt(e) => {
+        log_msg(state_dir, "recover: corrupt state.json in cold watch: " + e)
+        let _ = updater_sys::lock_release(wlock)
+        return 1
+      }
+    }
+    if !updater_core::phase_eq(wst.phase, updater_core::Phase::Trial) || wst.trial_pid != 0L {
+      let _ = updater_sys::lock_release(wlock)
+      return 0
+    }
+    match read_matching_health(state_dir, wst.trial_build, wst.trial_nonce, 0L) {
+      Some(r) => {
+        let mut wrc = 0
+        match updater_core::confirm_health(wst, r, updater_sys::wall_unix()) {
+          Ok(ns) => if save_state(state_dir, ns) {
+            let _ = save_lkg(state_dir, ns.current_build)
+            if wst.backup_path.length() > 0 && updater_sys::exists(wst.backup_path) {
+              let _ = updater_sys::rm_rf(wst.backup_path)
+            }
+          } else {
+            wrc = 1
+          }
+          Err(_) => wrc = 1
+        }
+        let _ = updater_sys::lock_release(wlock)
+        return wrc
+      }
+      None => ()
+    }
+    if updater_sys::pid_alive(watch_cold_pid) {
+      if !updater_sys::terminate_pid(watch_cold_pid, 1500L) {
+        log_msg(state_dir, "recover: cold-trial pid=" + watch_cold_pid.to_string() + " refused to exit; refusing rollback")
+        let _ = updater_sys::lock_release(wlock)
+        return 1
+      }
+    }
+    if wst.target_path.length() > 0 && updater_sys::mac_terminate_bundle(wst.target_path, 1500L) < 0 {
+      log_msg(state_dir, "recover: failed to confirm cold-trial bundle processes stopped; refusing rollback")
+      let _ = updater_sys::lock_release(wlock)
+      return 1
+    }
+    let wgood = if wst.previous_build > 0L { wst.previous_build } else { wst.current_build }
+    let rb0 = updater_core::begin_rollback(wst, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
+    let mut wrc = 0
+    if !save_state(state_dir, rb0) {
+      log_msg(state_dir, "recover: failed to persist cold-trial begin_rollback")
+      wrc = 1
+    } else {
+      match restore_bundle_idempotent(state_dir, rb0, wgood, wst.trial_build) {
+        Ok(_) => {
+          let rb1 = updater_core::finish_rollback(rb0, "cold-launched quit-time update failed health gate", updater_sys::wall_unix())
+          if !save_state(state_dir, rb1) {
+            log_msg(state_dir, "recover: failed to persist cold-trial finish_rollback")
+            wrc = 1
+          } else {
+            log_msg(state_dir, "recover: cold-trial rolled back to build=" + rb1.current_build.to_string() + " and quarantined build=" + wst.trial_build.to_string())
+            if wst.target_path.length() > 0 {
+              let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+              let _ = launch_target_app(wst.target_path, launch_cmd, state_dir, "", rb1.current_build, open_timeout_ms=5000L)
+            }
+          }
+        }
+        Err(e) => {
+          log_msg(state_dir, "recover: cold-trial rollback restore failed: " + e)
+          wrc = 1
+        }
+      }
+    }
+    let _ = updater_sys::lock_release(wlock)
+    return wrc
+  }
+
   let lock_h = match updater_sys::lock_try(lock_path(state_dir)) {
     updater_sys::LockResult::Acquired(h) => h
     updater_sys::LockResult::Busy => {
@@ -1816,20 +1949,35 @@ fn cmd_recover(args : Array[String]) -> Int {
     updater_core::RecoveryAction::CommitOrRollbackTrial => {
       match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
         Some(r) => {
-          match updater_core::confirm_health(st, r, updater_sys::wall_unix()) {
-            Ok(ns) => {
-              if save_state(state_dir, ns) {
-                let _ = save_lkg(state_dir, ns.current_build)
-                if backup_exists { let _ = updater_sys::rm_rf(st.backup_path) }
-                log_msg(state_dir, "recover: committed verified trial build=" + ns.current_build.to_string())
-              } else {
-                log_msg(state_dir, "recover: failed to persist committed trial; retaining backup")
+          let pid_ok = if st.trial_pid < 0L {
+            st.target_path.length() > 0 && updater_sys::mac_pid_in_bundle(r.pid, st.target_path)
+          } else {
+            true
+          }
+          if !pid_ok {
+            log_msg(state_dir, "recover: rejected pending trial receipt from pid=" + r.pid.to_string() + " outside target bundle")
+            rc = 1
+          } else {
+            let check_st = if st.trial_pid < 0L {
+              updater_core::set_trial_pid(st, r.pid)
+            } else {
+              st
+            }
+            match updater_core::confirm_health(check_st, r, updater_sys::wall_unix()) {
+              Ok(ns) => {
+                if save_state(state_dir, ns) {
+                  let _ = save_lkg(state_dir, ns.current_build)
+                  if backup_exists { let _ = updater_sys::rm_rf(st.backup_path) }
+                  log_msg(state_dir, "recover: committed verified trial build=" + ns.current_build.to_string())
+                } else {
+                  log_msg(state_dir, "recover: failed to persist committed trial; retaining backup")
+                  rc = 1
+                }
+              }
+              Err(e) => {
+                log_msg(state_dir, "recover: confirm_health rejected: " + e)
                 rc = 1
               }
-            }
-            Err(e) => {
-              log_msg(state_dir, "recover: confirm_health rejected: " + e)
-              rc = 1
             }
           }
         }

@@ -423,11 +423,11 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
         if (!next) { free(pids); pids = NULL; count = -1; break; }
         pids = next;
         count = proc_listallpids(pids, cap * (int)sizeof(pid_t));
-        if (count < 0) break;
+        if (count <= 0) break;
         if (count < cap) { complete = 1; break; }
         cap *= 2;
       }
-      if (!pids || count < 0 || !complete) {
+      if (!pids || count <= 0 || !complete) {
         failed = 1;
       } else {
         for (int i = 0; i < count; i++) {
@@ -461,6 +461,29 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
       }
     }
     return failed ? -1 : killed;
+  }
+}
+
+int32_t up_mac_pid_in_bundle(int64_t pid, const char *app_path) {
+  if (pid <= 1 || !app_path || !*app_path) return 0;
+  if (!up_pid_alive(pid)) return 0;
+  @autoreleasepool {
+    char resolved[PATH_MAX];
+    const char *base = realpath(app_path, resolved) ? resolved : app_path;
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/') blen--;
+    char pbuf[PROC_PIDPATHINFO_MAXSIZE];
+    int rlen = proc_pidpath((pid_t)pid, pbuf, sizeof pbuf);
+    if (rlen > (int)blen && strncmp(pbuf, base, blen) == 0 && pbuf[blen] == '/') {
+      return 1;
+    }
+    NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+    if (app && app.bundleURL.path.length > 0) {
+      NSString *targetStd = [@(base) stringByStandardizingPath];
+      NSString *bpath = app.bundleURL.path.stringByStandardizingPath;
+      if ([bpath isEqualToString:targetStd]) return 1;
+    }
+    return 0;
   }
 }
 
