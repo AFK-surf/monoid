@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [90257f128](https://github.com/AFK-surf/monoid/commit/90257f128965f1940637d7675972a1d04fbb36f2) feat(cloud,station,core,mbui): show station worksp | 3.07 | 4.2 | 17.88 | 40.54 | 63.12 | 35.63 | 72.29 | 123.88 | 139.23 |
 | [d92e17ccf](https://github.com/AFK-surf/monoid/commit/d92e17ccfa8374abb8c58dad5d0d3470755d60b4) perf(station): index model candidate lookups and s | 3.06 | 4.2 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
 | [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
 | [72bb7b06b](https://github.com/AFK-surf/monoid/commit/72bb7b06beb6d304c07c36a29657f6dd383d80d3) feat(pion/station-host): move chats between statio | 3.06 | 4.19 | 17.86 | 40.51 | 63.03 | 35.63 | 72.29 | 123.88 | 144.06 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 3.06 | 4.19 | 17.83 | 40.48 | 63.14 | 35.59 | 72.39 | 123.67 | 128.51 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.82 | 134.56 |
-| [7f55afcfd](https://github.com/AFK-surf/monoid/commit/7f55afcfdb090c2a64701ec4c77889cba5c10f01) fix(core,mbui): allow staging and sending files wh | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.91 | 143.38 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [90257f128](https://github.com/AFK-surf/monoid/commit/90257f128965f1940637d7675972a1d04fbb36f2) feat(cloud,station,core,mbui): show station worksp | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.34 |
 | [d92e17ccf](https://github.com/AFK-surf/monoid/commit/d92e17ccfa8374abb8c58dad5d0d3470755d60b4) perf(station): index model candidate lookups and s | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.82 |
 | [59af026fe](https://github.com/AFK-surf/monoid/commit/59af026fe522e6600997fc29833eabe5d9c1b5cc) fix(ci): retry stalled native store downloads and  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 58.82 |
 | [72bb7b06b](https://github.com/AFK-surf/monoid/commit/72bb7b06beb6d304c07c36a29657f6dd383d80d3) feat(pion/station-host): move chats between statio | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a7d9fffbd](https://github.com/AFK-surf/monoid/commit/a7d9fffbd203064f80dab3f2bf80a90f6ec1b278) fix(mbui): pass -W to adb am start in Android idle | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.97 |
 | [4a6f98cc0](https://github.com/AFK-surf/monoid/commit/4a6f98cc01316cad62f6ead2db8b438cb57a63f0) feat(mbui): add Update all button to station updat | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [4ec93674e](https://github.com/AFK-surf/monoid/commit/4ec93674e3e096e3ad8aff2c3bdd59113838fdfe) fix(station): refuse incoming remote tasks and upl | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.34 |
-| [7f55afcfd](https://github.com/AFK-surf/monoid/commit/7f55afcfdb090c2a64701ec4c77889cba5c10f01) fix(core,mbui): allow staging and sending files wh | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.98 |
