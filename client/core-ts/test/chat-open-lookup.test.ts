@@ -12,7 +12,7 @@ import { readAfresh } from "../src/markdown.ts";
 import { HostWire } from "../src/station/wire.ts";
 import { verifies } from "../src/vault/verified.ts";
 import { subscribe } from "./helpers.ts";
-import { ALL_CHATS, type Answers, base, entry, session, started, threadView } from "./station-fixture.ts";
+import { type Answers, base, entry, session, started, threadView } from "./station-fixture.ts";
 
 const N = 2000;
 const ST = "ws/st";
@@ -44,7 +44,7 @@ test("a_chat_opens_by_what_it_shows_whatever_else_the_device_holds", async () =>
   subscribe(core, core.connect(), 9, { topic: "archivedRows", station: ST });
   await host.time.pass(10_000, 100);
   await core.close();
-  const again = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host), autoSyncWindowMs: ALL_CHATS });
+  const again = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
   try {
     await host.time.pass(10_000, 100);
     host.takeEmitted();

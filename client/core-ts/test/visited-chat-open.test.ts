@@ -13,7 +13,7 @@ import { jsonResponse } from "../src/testing.ts";
 import { work } from "../src/work.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { run } from "./run.ts";
-import { ALL_CHATS, base, entries, started, stationLater, threadView } from "./station-fixture.ts";
+import { base, entries, started, stationLater, threadView } from "./station-fixture.ts";
 
 const ST = "ws/st";
 
@@ -68,7 +68,7 @@ async function visited(held: [number, number], summary: { last: number; read: nu
     state.down = true;
     s.gate.stream = "fail";
   }
-  const core = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => new HostWire(s.host), autoSyncWindowMs: ALL_CHATS });
+  const core = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => new HostWire(s.host) });
   if (opts.down) {
     await s.host.time.pass(60_000, 1000);
     assert.equal((core.inner.stations.link(ST)?.state as { state: string }).state, "offline");

@@ -183,10 +183,13 @@ export const CHANGES_RETRY_MS = 3_600_000;
 /// How much of a station's history one batch asks (POST /batch, #history): each a page of entries or a session's detail.
 /// Transcripts are never in it: an agent's history is read only while something shows it (`#transcriptSpared`).
 export const HISTORY_BATCH = 40;
-/// How far back the sync brings chats onto the device by itself (`#historyReads`, `#tally`): those said in within it, and
-/// every one with something unread whenever it was. One older is read as it is opened (topics.ts `start`), and what is
-/// held of any is kept.
-export const AUTO_SYNC_WINDOW_MS = 14 * 86_400_000;
+/// The chats the sync brings onto the device first (`#historyReads`, what it catches up on: `#tally`): a station's latest
+/// this many, and every one with something unread; and the details of its sessions at work last, this many. A count,
+/// not a time: a station of hundreds of chats said in this week still has its first screen at once. Every other is
+/// brought after them, only while the station's lane has nothing else to do (Priority.idle, giving way to anything
+/// asked: `#history` `idle`), or as it is opened (topics.ts `start`); what is held of any is kept.
+export const PRIORITY_THREADS = 20;
+export const PRIORITY_SESSIONS = 20;
 /// Background history work shares the engine with page input. Give other work a turn after a small slice, and sooner
 /// when a few large answers already took time. The count also bounds work when a test's clock is stopped. A slice's
 /// turn is the store's (`turn`): while a page waits for its first value, the next slice waits till it has gone out.
@@ -541,11 +544,6 @@ export class StationsSync {
     return this.#core.store.inUse({ topic: "history", station: address, key }) || this.#core.data.slackSaidRead(address, key);
   }
 
-  /// Since when a chat said in is brought onto the device by the sync itself (AUTO_SYNC_WINDOW_MS).
-  autoSince(): number {
-    return this.#core.host.nowMs() - this.#core.autoSyncWindowMs;
-  }
-
   #transcriptLetGo(address: string, key: string): boolean {
     return this.#core.data.evicted("transcript", address, key) || this.#core.data.transcriptOverBudget(address, key) || this.#transcriptSpared(address, key);
   }
@@ -672,7 +670,7 @@ export class StationsSync {
     const link = this.#links.get(address);
     if (!link?.catching || link.catching.tallied) return;
     const data = this.#core.data;
-    const behind = data.threadsBehind(address, this.autoSince()).filter((id) => !data.evicted("entry", address, String(id)));
+    const behind = data.threadsBehind(address, PRIORITY_THREADS).filter((id) => !data.evicted("entry", address, String(id)));
     link.catching = behind.length === 0 || !this.#core.scheduler.busy(address)
       ? null
       : { epoch: link.catching.epoch, tallied: true, behind: new Set(behind), boosted: link.catching.boosted };
@@ -2134,11 +2132,11 @@ export class StationsSync {
     });
   }
 
-  /// A station's history onto the device, in the background: the entries of every thread said in lately or with
-  /// something unread (AUTO_SYNC_WINDOW_MS; the latest threads first, a page each in turn), then the detail (turns,
-  /// threads, jobs) of each listed session at work lately where it is not held or its turns changed. No transcript: one
-  /// is read as it is shown (`#transcriptSpared`). A batch a run (POST /batch: some 40 reads in one request,
-  /// compressed as one), the task asking itself again while there is more, so what is more urgent goes between: a read
+  /// A station's history onto the device: first, in the background, the entries of its latest threads and those with
+  /// something unread (PRIORITY_THREADS; the latest first, a page each in turn), then the detail (turns, threads, jobs)
+  /// of the sessions at work last where it is not held or its turns changed; the rest of both after, only while the lane
+  /// is idle. No transcript: one is read as it is shown (`#transcriptSpared`). A batch a run (POST /batch: some 40 reads
+  /// in one request, compressed as one), the task asking itself again while there is more, so what is more urgent goes between: a read
   /// a request, a new device made some 500 of them of one station, each compressed on its own. Each read is asked once
   /// a sweep: one that brought nothing new waits for the next. A station from before batches is read a request a read.
   #historyStart(address: string): void {
@@ -2149,19 +2147,29 @@ export class StationsSync {
       const reads = yield* this.#historyReads(address, link, sweep);
       if (reads === null || this.#links.get(address) !== link || link.historySweep !== sweep) return;
       link.historyAsked.clear();
-      link.history = reads;
+      link.history = reads.first;
+      link.idleHistory = reads.rest;
       this.#enqueue(address, "history", Priority.background, this.#history(address, 0));
+      this.#enqueue(address, "history-idle", Priority.idle, this.#history(address, 0, true));
     }));
   }
 
-  #history(address: string, attempt: number): Effect.Effect<void, CoreError> {
+  /// A batch of a station's history (`idle`: of the rest, `#historyReads`), asking itself again while there is more.
+  /// One of the rest runs only once the lane has nothing else (scheduler.ts Priority.idle): by then what is caught up on
+  /// is all asked (`#lull`), and anything asked meanwhile (a page shown, a message sent) stops it at once, what did not
+  /// come put back to be asked when the lane is idle again.
+  #history(address: string, attempt: number, idle = false): Effect.Effect<void, CoreError> {
+    const task = idle ? "history-idle" : "history";
+    const priority = idle ? Priority.idle : Priority.background;
     return this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return;
-      if (link.batchRefused !== null && this.#core.host.nowMs() - link.batchRefused < CHANGES_RETRY_MS) return yield* this.#historyEach(address);
+      if (idle) this.#lull(address);
+      if (link.batchRefused !== null && this.#core.host.nowMs() - link.batchRefused < CHANGES_RETRY_MS) return idle ? undefined : yield* this.#historyEach(address);
+      const queue = idle ? link.idleHistory : link.history;
       const batch: HistoryRead[] = [];
-      while (link.history.length > 0 && batch.length < HISTORY_BATCH) {
-        const next = link.history.shift()!;
+      while (queue.length > 0 && batch.length < HISTORY_BATCH) {
+        const next = queue.shift()!;
         if (link.historyAsked.has(next.path)) continue;
         link.historyAsked.add(next.path);
         batch.push(next);
@@ -2183,7 +2191,7 @@ export class StationsSync {
         const read = batch[i]!;
         const after = read.apply(item, batchReadGen);
         applied = i + 1;
-        if (after !== null && !link.historyAsked.has(after.path)) link.history.push(after);
+        if (after !== null && !link.historyAsked.has(after.path)) queue.push(after);
         sliced++;
         // A stream may have said something newer while the batch was away or between answers. Put it back before a
         // view can see this answer; later answers may overlap it too.
@@ -2194,81 +2202,88 @@ export class StationsSync {
           sliced = 0;
         }
       });
-      const answered = yield* Effect.result(this.requests.batch(link.addr, batch.map((r) => r.path), null, onItem));
+      const read = this.requests.batch(link.addr, batch.map((r) => r.path), null, onItem);
+      // (of the rest: given up as soon as anything else is asked of the lane; `null`, it gave way)
+      const answered = idle
+        ? yield* Effect.raceFirst(Effect.map(Effect.result(read), (r) => r as typeof r | null), Effect.as(this.#core.scheduler.preempted(address), null))
+        : yield* Effect.result(read);
       if (this.#links.get(address) !== link) return;
-      if (answered._tag === "Failure") {
-        const e = answered.failure;
+      const putBack = () => {
         const rest = batch.slice(applied);
         for (const r of rest) link.historyAsked.delete(r.path);
-        link.history.unshift(...rest);
+        queue.unshift(...rest);
+      };
+      if (answered === null) {
+        putBack();
+        this.#enqueue(address, task, priority, this.#history(address, attempt, idle));
+        return;
+      }
+      if (answered._tag === "Failure") {
+        const e = answered.failure;
+        putBack();
         if (e.status === 404 && e.message.startsWith("no route ")) {
           link.batchRefused = this.#core.host.nowMs();
-          return yield* this.#historyEach(address);
+          return idle ? undefined : yield* this.#historyEach(address);
         }
         // Not answered (its link went, say): asked again a little later, a few times.
         if ((e.status === undefined || e.status >= 500) && attempt < READ_RETRIES) {
-          const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => void this.#enqueue(address, "history", Priority.background, this.#history(address, attempt + 1))))); // timer: a retry after a failure, with a backoff
+          const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => void this.#enqueue(address, task, priority, this.#history(address, attempt + 1, idle))))); // timer: a retry after a failure, with a backoff
           this.#core.runner.fork(again, link.scoped);
         }
         return;
       }
       this.#retell(address, asked);
       // More to bring: asked again, behind what is more urgent.
-      if (link.history.length > 0) this.#enqueue(address, "history", Priority.background, this.#history(address, 0));
+      if (queue.length > 0) this.#enqueue(address, task, priority, this.#history(address, 0, idle));
     }));
   }
 
   /// What a station's history has yet to bring onto the device, in the order it is brought: each thread's next page of
   /// entries (the latest threads first), then each session's detail where its turns changed: a chat's messages come
-  /// before any agent's turns. Of the chats and sessions said in or at work lately (AUTO_SYNC_WINDOW_MS) and the chats
-  /// with something unread alone.
-  #historyReads(address: string, link: Link, sweep: number): Effect.Effect<HistoryRead[] | null> {
+  /// before any agent's turns. `first`: of the latest chats and those with something unread, and of the sessions at work
+  /// last (PRIORITY_THREADS, PRIORITY_SESSIONS); `rest`: of every other, brought only while the lane is idle
+  /// (`#history`). No transcript in either (`#transcriptSpared`).
+  #historyReads(address: string, link: Link, sweep: number): Effect.Effect<{ first: HistoryRead[]; rest: HistoryRead[] } | null> {
     return Effect.gen({ self: this }, function* () {
-      if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
       const data = this.#core.data;
-      const since = this.autoSince();
-      const reads: HistoryRead[] = [];
       let sliceAt = this.#core.host.monotonicMs();
       let sliced = 0;
-      let visited = 0;
-      for (const id of data.threadIds(address, since)) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
-        const read = this.#channelRead(entriesOf(address, id));
-        if (read !== null) reads.push(read);
-        // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
-        // every other chat's index to be read first.
-        if (visited++ === 0 || this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
+      const gone = () => this.#links.get(address) !== link || link.historySweep !== sweep;
+      const slice = (first: boolean) => Effect.gen({ self: this }, function* () {
+        if (first || this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
           yield* this.#core.store.turn();
           sliceAt = this.#core.host.monotonicMs();
           sliced = 0;
         }
-      }
-      const keys = data.sessionKeys(address, since);
-      const sessions: [string, boolean][] = [];
-      for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
-        const group = keys.slice(at, at + HISTORY_SESSION_GROUP);
-        sessions.push(...data.sessionsToRead(address, group));
-        sliced += group.length;
-        if (at === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
-          yield* this.#core.store.turn();
-          sliceAt = this.#core.host.monotonicMs();
-          sliced = 0;
+      });
+      const layer = (older: boolean) => Effect.gen({ self: this }, function* () {
+        const reads: HistoryRead[] = [];
+        let visited = 0;
+        for (const id of data.threadIds(address, PRIORITY_THREADS, older)) {
+          if (gone()) return null;
+          const read = this.#channelRead(entriesOf(address, id));
+          if (read !== null) reads.push(read);
+          // Finding the next page can read a chat's index from the database. Do not make a page being opened wait for
+          // every other chat's index to be read first.
+          yield* slice(visited++ === 0);
         }
-      }
-      for (const [key, again] of sessions) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return null;
-        if (again) {
-          const topic = { topic: "session", station: address, key };
-          reads.push({ path: sessionPath(key), apply: (a, readGen) => (this.#took(address, topic, a, readGen), null) });
+        const keys = data.sessionKeys(address, PRIORITY_SESSIONS, older);
+        for (let at = 0; at < keys.length; at += HISTORY_SESSION_GROUP) {
+          if (gone()) return null;
+          for (const [key, again] of data.sessionsToRead(address, keys.slice(at, at + HISTORY_SESSION_GROUP))) {
+            if (!again) continue;
+            const topic = { topic: "session", station: address, key };
+            reads.push({ path: sessionPath(key), apply: (a, readGen) => (this.#took(address, topic, a, readGen), null) });
+          }
+          yield* slice(at === 0);
         }
-        if (this.#core.store.firstValuesPending() || ++sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - sliceAt >= HISTORY_SLICE_MS) {
-          yield* this.#core.store.turn();
-          sliceAt = this.#core.host.monotonicMs();
-          sliced = 0;
-        }
-      }
-      return reads;
+        return reads;
+      });
+      if (gone()) return null;
+      const first = yield* layer(false);
+      if (first === null) return null;
+      const rest = yield* layer(true);
+      return rest === null ? null : { first, rest };
     });
   }
 
@@ -2335,32 +2350,37 @@ export class StationsSync {
       if (!link) return;
       const sweep = link.historySweep;
       link.history = [];
+      link.idleHistory = [];
       const data = this.#core.data;
-      const since = this.autoSince();
       let at = this.#core.host.monotonicMs();
       let sliced = 0;
-      let visited = 0;
-      for (const id of data.threadIds(address, since)) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
-        this.channels.bring(entriesOf(address, id), Priority.background);
-        sliced++;
-        if (visited++ === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
-          yield* this.#core.store.turn();
-          at = this.#core.host.monotonicMs();
-          sliced = 0;
-        }
-      }
-      const keys = data.sessionKeys(address, since);
-      for (let start = 0; start < keys.length; start += HISTORY_SESSION_GROUP) {
-        if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
-        for (const [key, again] of data.sessionsToRead(address, keys.slice(start, start + HISTORY_SESSION_GROUP))) {
-          if (again) this.#enqueue(address, `session/${key}`, Priority.background - 1, this.#session(address, key, true));
+      // What is caught up on first, in the background; the rest once the lane is idle (PRIORITY_THREADS).
+      for (const older of [false, true]) {
+        const threads = older ? Priority.idle : Priority.background;
+        const sessions = older ? Priority.idle : Priority.background - 1;
+        let visited = 0;
+        for (const id of data.threadIds(address, PRIORITY_THREADS, older)) {
+          if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
+          this.channels.bring(entriesOf(address, id), threads);
           sliced++;
+          if (visited++ === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
+            yield* this.#core.store.turn();
+            at = this.#core.host.monotonicMs();
+            sliced = 0;
+          }
         }
-        if (start === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
-          yield* this.#core.store.turn();
-          at = this.#core.host.monotonicMs();
-          sliced = 0;
+        const keys = data.sessionKeys(address, PRIORITY_SESSIONS, older);
+        for (let start = 0; start < keys.length; start += HISTORY_SESSION_GROUP) {
+          if (this.#links.get(address) !== link || link.historySweep !== sweep) return;
+          for (const [key, again] of data.sessionsToRead(address, keys.slice(start, start + HISTORY_SESSION_GROUP))) {
+            if (again) this.#enqueue(address, `session/${key}`, sessions, this.#session(address, key, true));
+            sliced++;
+          }
+          if (start === 0 || this.#core.store.firstValuesPending() || sliced >= HISTORY_SLICE_ITEMS || this.#core.host.monotonicMs() - at >= HISTORY_SLICE_MS) {
+            yield* this.#core.store.turn();
+            at = this.#core.host.monotonicMs();
+            sliced = 0;
+          }
         }
       }
     });
@@ -3451,9 +3471,9 @@ export class StationsSync {
     const letters = u64(get(view, "lettersLast"));
     if (id !== null && letters !== null) this.channels.goesTo(lettersOf(address, id), letters);
     // Found further while catching up (its summary read again after what was missed): one more to catch up on, where
-    // the sync brings it by itself (AUTO_SYNC_WINDOW_MS).
+    // the sync brings it first (PRIORITY_THREADS).
     const catching = this.#links.get(address)?.catching;
-    if (id !== null && catching?.tallied && !catching.behind.has(id) && this.#behind(address, id) && this.#core.data.threadAutoSynced(address, id, this.autoSince())) {
+    if (id !== null && catching?.tallied && !catching.behind.has(id) && this.#behind(address, id) && this.#core.data.threadFirst(address, id, PRIORITY_THREADS)) {
       catching.behind.add(id);
       this.onChange(address, "link");
     }
@@ -3514,8 +3534,8 @@ export class StationsSync {
   }
 
   /// An agent's session asked for (a chat opened by it) with no detail held of it: one the station's list read has not
-  /// (made since, or a reference the station has no chat for), or one the sweep has not brought (not at work lately,
-  /// AUTO_SYNC_WINDOW_MS). Read at once, so the page has it or the station's no as its error: else the page would wait
+  /// (made since, or a reference the station has no chat for), or one the sweep has not brought yet (not among those it
+  /// brings first, PRIORITY_SESSIONS). Read at once, so the page has it or the station's no as its error: else the page would wait
   /// for good (2026-11-12). Asked as the topic starts (topics.ts `start`) and as the list comes, of those shown then.
   unlisted(address: string, key: string | null = null): void {
     const data = this.#core.data;

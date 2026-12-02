@@ -2761,9 +2761,9 @@ export class Data {
     this.of(station)?.patchDetail(station, key, change);
   }
 
-  /// The station's listed sessions at work since `since` (`sync.ts` AUTO_SYNC_WINDOW_MS), in its list's order.
-  sessionKeys(station: string, since: number): string[] {
-    return this.of(station)?.sessionKeys(station, since) ?? [];
+  /// The station's `first` listed sessions at work last (`older`: every other; station/sync.ts PRIORITY_SESSIONS).
+  sessionKeys(station: string, first: number, older = false): string[] {
+    return this.of(station)?.sessionKeys(station, first, older) ?? [];
   }
 
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] {
@@ -2795,20 +2795,20 @@ export class Data {
     return this.of(station)?.threadOf(station, session) ?? null;
   }
 
-  /// The station's listed threads the sync brings by itself (said in since `since`, or with something unread), latest
-  /// first (db/sessions-threads.ts `threadIds`).
-  threadIds(station: string, since: number): number[] {
-    return this.of(station)?.threadIds(station, since) ?? [];
+  /// The station's listed threads the sync brings first (its `first` latest, and those with something unread; `older`:
+  /// every other), latest first (db/sessions-threads.ts `threadIds`).
+  threadIds(station: string, first: number, older = false): number[] {
+    return this.of(station)?.threadIds(station, first, older) ?? [];
   }
 
   /// Of those, the ones the device has yet to bring the latest of (db/sessions-threads.ts `threadsBehind`).
-  threadsBehind(station: string, since: number): number[] {
-    return this.of(station)?.threadsBehind(station, since) ?? [];
+  threadsBehind(station: string, first: number): number[] {
+    return this.of(station)?.threadsBehind(station, first) ?? [];
   }
 
-  /// Whether a listed thread is one the sync brings by itself (`threadIds`).
-  threadAutoSynced(station: string, id: number, since: number): boolean {
-    return this.of(station)?.threadAutoSynced(station, id, since) ?? false;
+  /// Whether a listed thread is one the sync brings first (`threadIds`).
+  threadFirst(station: string, id: number, first: number): boolean {
+    return this.of(station)?.threadFirst(station, id, first) ?? false;
   }
 
   threadLast(station: string, id: number): number {

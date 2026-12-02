@@ -49,7 +49,7 @@ import { install as installScreens, screenViewAuthOf } from "./screens.ts";
 import { install as installTerminals, terminalViewAuthOf } from "./terminals.ts";
 import { install as installFarview, farviewViewAuthOf } from "./farview.ts";
 import { Composers, install as installComposer } from "./composer.ts";
-import { AUTO_SYNC_WINDOW_MS, StationsSync } from "./station/sync.ts";
+import { StationsSync } from "./station/sync.ts";
 import { SendTrace } from "./station/send-trace.ts";
 import { StationTopics } from "./station/topics.ts";
 import type { StationWire } from "./station/wire.ts";
@@ -147,16 +147,11 @@ export type Options = {
   usage?: UsageSink | null;
   /// What the start spent before the core, where its host measured it.
   boot?: Boot;
-  /// How far back the sync brings chats onto the device by itself (station/sync.ts AUTO_SYNC_WINDOW_MS, the default): a
-  /// test's stations that say their times from 1970 give one that takes them all in.
-  autoSyncWindowMs?: number;
 };
 
 /// What the core holds: every module.
 export class Inner {
   host!: Host;
-  /// How far back the sync brings chats onto the device by itself (`Options.autoSyncWindowMs`).
-  autoSyncWindowMs = AUTO_SYNC_WINDOW_MS;
   runner!: Runner;
   tracer!: Tracer;
   /// What a start reads of this device's keys once (`signer`: views/lock.ts `install`; `box`: views/vault.ts `install`),
@@ -325,7 +320,6 @@ export class Core {
 
   static make(inner: Inner, host: Host, options: Options): Effect.Effect<Core> {
     return Effect.gen(function* () {
-      if (options.autoSyncWindowMs !== undefined) inner.autoSyncWindowMs = options.autoSyncWindowMs;
       inner.wakes = new Wakes();
       // Everything the core asks of the host is given up or opened again when a UI comes back (wake.ts).
       inner.host = new WakingHost(host, inner.wakes, HEDGE);

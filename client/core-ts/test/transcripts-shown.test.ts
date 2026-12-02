@@ -2,17 +2,15 @@
 // station is read or its stream goes on, not as its summary says it went further, not as a chat of its agent opens.
 // It is read while something shows it (its history page, its agent's card, a chat that shows what it said in Slack
 // from it), and what was read of it stays. The station's stream tells the live events of the sessions shown alone
-// (`spare=1`, `open=<key>`), but while a station's rates are shown. A chat said in long ago with nothing unread is
-// not brought by itself either (sync.ts AUTO_SYNC_WINDOW_MS): what is held of it stays, and it is read as it opens.
+// (`spare=1`, `open=<key>`), but while a station's rates are shown. Chats come in two layers: a station's latest and
+// those with something unread first, what it catches up on (sync.ts PRIORITY_THREADS); every other only while its lane
+// is idle, giving way to anything asked, or as it is opened. What is held of any stays.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Core } from "../src/core.ts";
-import { AUTO_SYNC_WINDOW_MS } from "../src/station/sync.ts";
 import { transcriptOf } from "../src/station/channel-kinds.ts";
-import { HostWire } from "../src/station/wire.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { apply, subscribe, v } from "./helpers.ts";
-import { base, entries, session, started, stationHost, stationReplies, status, threadView } from "./station-fixture.ts";
+import { base, entries, session, started, stationLater, stationReplies, status, threadView } from "./station-fixture.ts";
 
 const S = "ws/st";
 // deno-lint-ignore no-explicit-any
@@ -232,50 +230,91 @@ test("a_slack_agents_page_reads_its_own_history_alone", async () => {
   }
 });
 
-/// A station whose times are now's: one chat said in lately, one long ago with something unread, one long ago read.
-async function stationOfDays() {
+/// A station of 25 chats read (25 the latest, 1 the oldest) and one older still with something unread (26), each of
+/// two messages; and 22 agents, k0 at work last.
+function manyChats(): J {
   const answers: J = base();
-  const s = stationHost(answers);
-  const now = s.host.nowMs();
-  const DAY = 86_400_000;
-  const at = (id: number, days: number, unread = 0) => {
-    const t = threadView(id, 2, 2 - unread, unread);
-    return { ...t, createdAt: now - days * DAY, lastMessage: { ...t.lastMessage, createdAt: now - days * DAY } };
-  };
-  const lately = { ...session("k1"), lastActiveAt: now - DAY };
-  const old = { ...session("k2"), lastActiveAt: now - 40 * DAY };
-  Object.assign(answers, {
-    "GET /sessions": [lately, old],
-    "GET /sessions/k1": { session: lately, threads: [], turns: [], jobs: [] },
-    "GET /sessions/k2": { session: old, threads: [], turns: [], jobs: [] },
-    "GET /threads": [at(1, 1), at(2, 30, 1), at(3, 30)],
-  });
-  for (const id of [1, 2, 3]) answers[`GET /threads/${id}/entries?limit=50`] = { last: 2, entries: entries(1, 2).map((e) => ({ ...e, thread: id })) };
-  const core = await Core.create(s.host, { clock: s.host.time.clock, sample: 0, wire: () => new HostWire(s.host) });
-  await s.host.time.pass(2_000, 40);
-  return { ...s, core };
+  const read = Array.from({ length: 25 }, (_, i) => threadView(i + 1, 2));
+  const unread = { ...threadView(26, 2, 1, 1), createdAt: 0, lastMessage: { ...threadView(26, 2).lastMessage, createdAt: 0 } };
+  answers["GET /threads"] = [...read, unread];
+  for (let id = 1; id <= 26; id++) answers[`GET /threads/${id}/entries?limit=50`] = { last: 2, entries: entries(1, 2).map((e) => ({ ...e, thread: id })) };
+  const sessions = Array.from({ length: 22 }, (_, i) => ({ ...session(`k${i}`), lastActiveAt: 1000 - i }));
+  answers["GET /sessions"] = sessions;
+  for (const s of sessions) answers[`GET /sessions/${s.key}`] = { session: s, threads: [], turns: [], jobs: [] };
+  return answers;
 }
+const batchGets = (host: FakeHost): string[][] => host.requests.filter((r) => r.method === "POST" && r.url.endsWith("/admin/api/batch")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)).gets as string[]);
+const threadsOf = (gets: string[]) => gets.flatMap((g) => /^\/threads\/(\d+)\//.exec(g)?.[1] ?? []).map(Number);
 
-test("the_sync_brings_by_itself_the_chats_said_in_lately_and_those_with_something_unread_their_messages_before_any_agents_detail", async () => {
-  assert.equal(AUTO_SYNC_WINDOW_MS, 14 * 86_400_000);
-  const s = await stationOfDays();
+test("the_latest_chats_and_those_unread_come_first_the_rest_once_the_lane_is_idle_and_no_transcript", async () => {
+  const s = await started(manyChats());
   try {
-    const gets = s.host.requests.filter((r) => r.method === "POST" && r.url.endsWith("/admin/api/batch")).flatMap((r) => JSON.parse(new TextDecoder().decode(r.body!)).gets as string[]);
-    // Chat 1 (said in yesterday) and chat 2 (unread, a month ago), then k1's detail (at work yesterday); not chat 3
-    // (read, a month ago) nor k2's (at rest for 40 days).
-    assert.deepEqual(gets, ["/threads/1/entries?limit=50", "/threads/2/entries?limit=50", "/sessions/k1?turns=0&jobs=now"]);
+    await s.host.time.pass(2_000, 40);
+    const all = batchGets(s.host).flat();
+    const at = all.findIndex((g) => g.startsWith("/threads/5/"));
+    const [first, rest] = [all.slice(0, at), all.slice(at)];
+    // First: the 20 latest chats and the old one unread, then the 20 agents at work last.
+    assert.deepEqual(threadsOf(first), [25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 26]);
+    assert.deepEqual(first.slice(21).map((g) => g.split("?")[0]), Array.from({ length: 20 }, (_, i) => `/sessions/k${i}`));
+    // Then, the lane idle, the rest: chats 5 to 1, and the two agents left.
+    assert.deepEqual(threadsOf(rest), [5, 4, 3, 2, 1]);
+    assert.deepEqual(rest.slice(5).map((g) => g.split("?")[0]), ["/sessions/k20", "/sessions/k21"]);
     const data = s.core.inner.data;
-    assert.deepEqual([1, 2, 3].map((id) => data.logNumbers("entry", S, String(id)).length), [2, 2, 0]);
-    // Caught up: nothing is said to be still to come for the chat not brought.
+    assert.ok(Array.from({ length: 26 }, (_, i) => data.logNumbers("entry", S, String(i + 1)).length).every((n) => n === 2));
+    assert.deepEqual(timelines(s.host), []);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("the_rest_brought_while_the_lane_is_idle_holds_no_catching_up_back_gives_way_to_anything_asked_and_goes_on_after_it", async () => {
+  let held = true;
+  let asked = 0;
+  const s = await started(manyChats(), 0, undefined, (f) => {
+    stationLater(f.host, (req) => {
+      if (!req.url.endsWith("/admin/api/batch") || !new TextDecoder().decode(req.body!).includes("/threads/5/")) return undefined;
+      asked++;
+      // The first asking of the rest hangs (a slow link) till something else is asked of the lane.
+      return held ? new Promise<never>(() => {}) : undefined;
+    });
+  });
+  try {
+    await s.host.time.pass(2_000, 40);
+    assert.equal(asked, 1);
+    // What is caught up on is over, the rest still under way: it holds nothing back (正在同步 ends).
     assert.equal(s.core.inner.stations.link(S)?.catching ?? null, null);
-    assert.deepEqual(data.threadsBehind(S, s.core.inner.stations.autoSince()), []);
-    // Chat 3 opened: read then, whole, and kept; its agent's detail too.
+    // A person's request: the rest gives way at once, and is not asked again meanwhile.
+    held = false;
+    const done = s.core.inner.scheduler.foregroundBegin(S);
+    await s.host.time.pass(2_000, 40);
+    assert.equal(asked, 1);
+    assert.equal(s.core.inner.data.logNumbers("entry", S, "5").length, 0);
+    // Over: asked again from where it was, and brought.
+    done();
+    await s.host.time.pass(2_000, 40);
+    assert.equal(asked, 2);
+    assert.ok([1, 2, 3, 4, 5].every((id) => s.core.inner.data.logNumbers("entry", S, String(id)).length === 2));
+    assert.deepEqual(timelines(s.host), []);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a_chat_not_brought_yet_is_read_whole_as_it_opens_and_an_agents_detail_as_it_shows", async () => {
+  let held = true;
+  const s = await started(manyChats(), 0, undefined, (f) => {
+    // (the rest never comes on its own here)
+    stationLater(f.host, (req) => (held && req.url.endsWith("/admin/api/batch") && new TextDecoder().decode(req.body!).includes("/threads/5/") ? new Promise<never>(() => {}) : undefined));
+  });
+  try {
+    await s.host.time.pass(2_000, 40);
     const ui = s.core.connect();
     subscribe(s.core, ui, 1, { topic: "thread", station: S, thread: 3 });
-    subscribe(s.core, ui, 2, { topic: "session", station: S, key: "k2" });
+    subscribe(s.core, ui, 2, { topic: "session", station: S, key: "k21" });
     await s.host.time.pass(2_000, 40);
-    assert.deepEqual(data.logNumbers("entry", S, "3"), [1, 2]);
-    assert.ok(data.get({ topic: "session", station: S, key: "k2" }) !== undefined);
+    assert.deepEqual(s.core.inner.data.logNumbers("entry", S, "3"), [1, 2]);
+    assert.ok(s.core.inner.data.get({ topic: "session", station: S, key: "k21" }) !== undefined);
+    held = false;
   } finally {
     s.core.close();
   }

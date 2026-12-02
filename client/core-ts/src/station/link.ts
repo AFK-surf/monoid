@@ -272,6 +272,8 @@ export class Link {
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
   history: HistoryRead[] = [];
+  /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
+  idleHistory: HistoryRead[] = [];
   readonly historyAsked = new Set<string>();
   /// Which preparation of a history sweep is newest (an older one may still be yielding).
   historySweep = 0;

@@ -19,7 +19,7 @@ import { equal, get, isObject, parseJson } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
 import { StationAddr } from "./addr.ts";
 import { PAGE, TRANSCRIPT_PAGE, entriesOf, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { type StationsSync, retryAfter, stepShown } from "./sync.ts";
+import { PRIORITY_THREADS, type StationsSync, retryAfter, stepShown } from "./sync.ts";
 import type { LinkNet } from "./wire.ts";
 import { screenCard, screensChanged, screensView } from "../screens.ts";
 import { terminalCard, terminalsChanged, terminalsView } from "../terminals.ts";
@@ -217,9 +217,9 @@ export class StationTopics implements Owner {
       // in batches behind (sync.ts #history), or as it is scrolled back to.
       // Not where it opens to be read itself (#opening's `bring`, read at once by #thread): that read goes alone.
       else if (this.#sync.channels.latestMissing(entries) && openingBring === null) latest = this.#sync.channels.bring(entries, Priority.shown, "latest");
-      // One the sync does not bring by itself (not said in lately, nothing unread: sync.ts AUTO_SYNC_WINDOW_MS): all of
-      // it, behind what is shown, and kept.
-      if (known && !evicted && !this.#core.data.threadAutoSynced(station, id, this.#sync.autoSince())) this.#wholeEntries(entries, latest);
+      // One the sync does not bring first (not among the latest, nothing unread: sync.ts PRIORITY_THREADS): all of it,
+      // behind what is shown, not waiting for the lane to be idle.
+      if (known && !evicted && !this.#core.data.threadFirst(station, id, PRIORITY_THREADS)) this.#wholeEntries(entries, latest);
       // No summary held: the chat waits on it (views.ts `#chat`), read with its entries.
       if (!known) this.#sync.summaryOf(station, id);
       // Opened while the station is catching up: prioritize its summary and bounded continuation pages on the existing

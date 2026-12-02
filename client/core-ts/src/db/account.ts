@@ -839,14 +839,14 @@ export class AccountDb {
   hasDetail(station: string, key: string): boolean { return this.#sessions.hasDetail(station, key); }
   setDetail(station: string, key: string, answer: J): void { this.#sessions.setDetail(station, key, answer); }
   patchDetail(station: string, key: string, change: (detail: J) => void): void { this.#sessions.patchDetail(station, key, change); }
-  sessionKeys(station: string, since: number): string[] { return this.#sessions.sessionKeys(station, since); }
+  sessionKeys(station: string, first: number, older = false): string[] { return this.#sessions.sessionKeys(station, first, older); }
   sessionsToRead(station: string, keys?: readonly string[]): [string, boolean][] { return this.#sessions.sessionsToRead(station, keys); }
   thread(station: string, id: number): J { return this.#sessions.thread(station, id); }
   listedThread(station: string, id: number): J { return this.#sessions.listedThread(station, id); }
   threadOf(station: string, session: string): number | null { return this.#sessions.threadOf(station, session); }
-  threadIds(station: string, since: number): number[] { return this.#sessions.threadIds(station, since); }
-  threadsBehind(station: string, since: number): number[] { return this.#sessions.threadsBehind(station, since); }
-  threadAutoSynced(station: string, id: number, since: number): boolean { return this.#sessions.threadAutoSynced(station, id, since); }
+  threadIds(station: string, first: number, older = false): number[] { return this.#sessions.threadIds(station, first, older); }
+  threadsBehind(station: string, first: number): number[] { return this.#sessions.threadsBehind(station, first); }
+  threadFirst(station: string, id: number, first: number): boolean { return this.#sessions.threadFirst(station, id, first); }
   threadLast(station: string, id: number): number { return this.#sessions.threadLast(station, id); }
   setThreads(station: string, list: J[], confirmed: number | null, changed?: ReadonlySet<string>): void { this.#sessions.setThreads(station, list, confirmed, changed); }
   putThread(station: string, view: J): void { this.#sessions.putThread(station, view); }
