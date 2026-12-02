@@ -758,6 +758,8 @@ export interface QuotaCredits {
 	hasCredits: boolean;
 	unlimited: boolean;
 	balance?: string;
+	/** Past its included allowance the provider bills further use to a budget the account turned on (Copilot's additional budget). */
+	overage?: boolean;
 }
 
 /** A kind of reset of a subscription's limits, as offered. */

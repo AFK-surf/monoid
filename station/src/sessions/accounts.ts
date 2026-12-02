@@ -86,7 +86,7 @@ export type OverageNoticeInfo = {
   sameAccountIds: string[];
   epochKey: string;
   sinceMs: number;
-  credits: { unlimited: boolean; balance: string | null };
+  credits: { unlimited: boolean; balance: string | null; overage?: boolean };
 };
 
 export function formatCreditsDecimal(text: string): string {
@@ -98,8 +98,10 @@ export function formatCreditsDecimal(text: string): string {
   return `${sign}${whole}${fraction ? `.${fraction}` : ""}`;
 }
 
-export function formatOverageCreditsNotice(lang: Lang, profileName: string, credits: { unlimited: boolean; balance: string | null }): string {
+export function formatOverageCreditsNotice(lang: Lang, profileName: string, credits: { unlimited: boolean; balance: string | null; overage?: boolean }): string {
   if (credits.unlimited) return tr(lang, "station.notice.overageCreditsUnlimited", { profile: profileName });
+  // An additional budget (Copilot's `overage_permitted`) bills per request past the included ones: there is no balance to tell.
+  if (credits.overage === true) return tr(lang, "station.notice.overageBudget", { profile: profileName });
   const raw = credits.balance?.trim() ?? "0";
   const cuMatch = /^(-?\d+(?:\.\d+)?)\s*CU$/i.exec(raw);
   const creditsText = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : tr(lang, "station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
@@ -1187,6 +1189,7 @@ export class Accounts {
       credits: {
         unlimited: c?.unlimited === true,
         balance: typeof c?.balance === "string" ? c.balance : typeof c?.balance === "number" ? String(c.balance) : null,
+        ...(c?.overage === true ? { overage: true } : {}),
       },
     };
   }
