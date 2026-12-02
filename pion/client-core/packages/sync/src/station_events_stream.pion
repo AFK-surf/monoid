@@ -386,8 +386,17 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       if changed_chats.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
       }
+      let mut overview_written = false
       for i in 0..<pending_events.length() {
+        match pending_events[i] {
+          CoreEvent::OverlayApplied(_, "overview", "overview") => overview_written = true
+          _ => ()
+        }
         self.outbox.tell(pending_events[i])
+      }
+      if overview_written {
+        let cb = self.on_overview_written
+        cb(self.station)
       }
       for i in 0..<lock_payloads.length() {
         let _ = self.notify_lock_payload_result(lock_payloads[i])

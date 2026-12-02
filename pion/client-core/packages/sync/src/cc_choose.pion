@@ -1,0 +1,1080 @@
+// What a chat runs on, chosen (`client/core-ts/src/choose.ts` `Choose`): what is held of it, what it reads, and a new
+// chat's page (`newChat`). Records are those the TypeScript core keeps (its `choice` table): a workspace's
+// (`ws:<scope>:…`) in the account's database as `workspace_pref(<scope>, "choice:…")`, the device's own
+// (`station:<id>`, `scope:<scope>`, `last`, `defaultTui`) in the host's `device/choice` (`set_device_choice`,
+// `set_on_device_choice_saved`). Every read of a workspace or station goes through the account's gates first.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// The pending chat of a workspace: its key, and any mode asked of it, until a chat is made under it (`#next`).
+struct ChooseNext {
+  key : String
+  mut tui : Option[Bool]
+}
+
+/// A model borrowed from a control's panel on its way (`#lent`): its control and how it was picked.
+struct ChooseLent {
+  station : String
+  of_name : String
+  picks : base_codec::Json
+}
+
+/// What `Choose` holds in memory, every part of it the account's (`clear` as the account changes) and each part of
+/// a workspace let go as that workspace goes (`drop_workspace`).
+struct ChooseState {
+  drafts : Map[String, base_codec::Json]
+  other_stations : Map[String, Bool]
+  lent : Map[String, ChooseLent]
+  lent_keys : Array[String]
+  adding : Map[String, base_codec::Json]
+  hand : Map[String, base_codec::Json]
+  hand_was : Map[String, base_codec::Json]
+  hand_was_none : Map[String, Bool]
+  saving : Map[String, Int]
+  next : Map[String, ChooseNext]
+  auto_recent : Map[String, String]
+  auto_shown : Map[String, String]
+  /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
+  checked : Map[String, Bool]
+  mut touched : Bool
+  /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
+  mut device : base_codec::Json
+  mut on_device_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  /// Whether the host's link to a station is up (`None`: the core knows no links).
+  mut online : Option[(String) -> Bool]
+  /// The wall clock where the host has one (else the core's).
+  mut wall_now : Option[() -> Int64]
+}
+
+fn ChooseState::new() -> ChooseState {
+  ChooseState::{
+    drafts: Map::new(),
+    other_stations: Map::new(),
+    lent: Map::new(),
+    lent_keys: [],
+    adding: Map::new(),
+    hand: Map::new(),
+    hand_was: Map::new(),
+    hand_was_none: Map::new(),
+    saving: Map::new(),
+    next: Map::new(),
+    auto_recent: Map::new(),
+    auto_shown: Map::new(),
+    checked: Map::new(),
+    touched: false,
+    device: base_codec::json_obj([]),
+    on_device_saved: None,
+    online: None,
+    wall_now: None,
+  }
+}
+
+/// Everything the account held let go of (a switch, a sign-out, a session the cloud ended): what was drafted, borrowed,
+/// set by hand, asked of the stations or checked, and the pending chats' keys. The device's own records stay.
+fn ChooseState::clear(self : ChooseState) -> Unit {
+  self.drafts.clear()
+  self.other_stations.clear()
+  self.lent.clear()
+  self.lent_keys.clear()
+  self.adding.clear()
+  self.hand.clear()
+  self.hand_was.clear()
+  self.hand_was_none.clear()
+  self.saving.clear()
+  self.next.clear()
+  self.auto_recent.clear()
+  self.auto_shown.clear()
+  self.checked.clear()
+  self.touched = true
+}
+
+/// The keys of a map that hold of `pred`.
+fn choose_keys_where[V](m : Map[String, V], pred : (String) -> Bool) -> Array[String] {
+  let out : Array[String] = []
+  let ks = m.keys()
+  for i in 0..<ks.length() {
+    if pred(ks[i]) {
+      out.push(ks[i])
+    }
+  }
+  out
+}
+
+/// What is held of workspace `ws` and its stations let go of (it was taken from the account).
+fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array[String]) -> Unit {
+  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || ch_has(stations, st) }
+  // (a pick's key names its station: `pick\u{1}<station>\u{1}<of>`)
+  let pick_of = fn(k : String) -> Bool {
+    let parts = mn_split(k, 1)
+    parts.length() >= 2 && of_ws(parts[1])
+  }
+  let maps_drop = fn(ks : Array[String], drop : (String) -> Unit) -> Unit {
+    for i in 0..<ks.length() {
+      drop(ks[i])
+    }
+  }
+  maps_drop(choose_keys_where(self.drafts, pick_of), fn(k : String) -> Unit { self.drafts.remove(k) })
+  maps_drop(choose_keys_where(self.other_stations, pick_of), fn(k : String) -> Unit { self.other_stations.remove(k) })
+  maps_drop(choose_keys_where(self.hand, pick_of), fn(k : String) -> Unit { self.hand.remove(k) })
+  maps_drop(choose_keys_where(self.hand_was, pick_of), fn(k : String) -> Unit { self.hand_was.remove(k) })
+  maps_drop(choose_keys_where(self.hand_was_none, pick_of), fn(k : String) -> Unit { self.hand_was_none.remove(k) })
+  maps_drop(choose_keys_where(self.saving, pick_of), fn(k : String) -> Unit { self.saving.remove(k) })
+  maps_drop(choose_keys_where(self.lent, pick_of), fn(k : String) -> Unit { self.lent.remove(k) })
+  let left : Array[String] = []
+  for i in 0..<self.lent_keys.length() {
+    if self.lent.get(self.lent_keys[i]).is_some() {
+      left.push(self.lent_keys[i])
+    }
+  }
+  self.lent_keys.clear()
+  for i in 0..<left.length() {
+    self.lent_keys.push(left[i])
+  }
+  maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
+  maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
+  self.next.remove(ws)
+  self.auto_recent.remove(ws)
+  self.auto_shown.remove(ws)
+  self.touched = true
+}
+
+/// `topicKey({ topic: "pick", station, of })`: what a control's panel is held by.
+fn choose_pick_key(station : String, of_name : String) -> String {
+  "pick\u{1}" + station + "\u{1}" + of_name
+}
+
+/// `choose.ts` `address`.
+fn choose_address(scope_ws : String, id : String) -> String {
+  scope_ws + "/" + id
+}
+
+// ── the host's ──
+
+/// The device's `choice` record (`device/choice`, whole) as the host read it at start.
+pub fn ClientCore::set_device_choice(self : ClientCore, doc : base_codec::Json) -> Unit {
+  self.choose.device = if cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
+  self.choose.touched = true
+}
+
+/// Where the device's `choice` record is written as it changes (whole).
+pub fn ClientCore::set_on_device_choice_saved(self : ClientCore, f : (base_codec::Json) -> Result[Unit, String]) -> Unit {
+  self.choose.on_device_saved = Some(f)
+}
+
+/// The host's links and wall clock, as a model's choice reads them (`views.ts` `link`, `host.nowMs`).
+pub fn ClientCore::set_choose_host(self : ClientCore, online : (String) -> Bool, now : () -> Int64) -> Unit {
+  self.choose.online = Some(online)
+  self.choose.wall_now = Some(now)
+}
+
+/// Whether `newChat` or `pick` should be answered again (what is chosen changed), taken.
+pub fn ClientCore::take_choose_touched(self : ClientCore) -> Bool {
+  let t = self.choose.touched
+  self.choose.touched = false
+  t
+}
+
+/// `Choose`'s `#changed`.
+fn ClientCore::choose_changed(self : ClientCore) -> Unit {
+  self.choose.touched = true
+}
+
+/// `host.nowMs()`.
+fn ClientCore::choose_now(self : ClientCore) -> Int64 {
+  match self.choose.wall_now {
+    Some(f) => f()
+    None => self.rt.now()
+  }
+}
+
+/// The host as the `stations` topic is answered for a model's choice.
+fn ClientCore::choose_host(self : ClientCore) -> TopicHost {
+  TopicHost::{ now_ms: self.choose_now(), utc_offset_min: self.utc_offset_min, lang: self.lang, viewer_email: self.viewer_marks.me, is_online: self.choose.online }
+}
+
+/// `choose.ts` `linkUp`: whether a station's link says it is up (none known: up).
+fn ClientCore::choose_link_up(self : ClientCore, station : String) -> Bool {
+  match self.choose.online {
+    Some(f) => f(station)
+    None => true
+  }
+}
+
+// ── the records it keeps ──
+
+/// Where a `choice` record is: `Some(ws, name)` for a workspace's (`ws:<scope>:<rest>` as `choice:<rest>`), `None`
+/// for the device's own.
+fn choose_record_at(key : String) -> Option[(String, String)] {
+  if !key.starts_with("ws:") {
+    return None
+  }
+  let rest = key.slice(3, key.length())
+  let at = rest.index_of(":")
+  if at < 0 {
+    Some((rest, "choice:"))
+  } else {
+    Some((rest.slice(0, at), "choice:" + rest.slice(at + 1, rest.length())))
+  }
+}
+
+/// `#record`: a `choice` record (`None` where none is kept, or its workspace is not the account's to read).
+fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_codec::Json] {
+  match choose_record_at(key) {
+    None => cj_get(self.choose.device, key)
+    Some((ws, name)) => {
+      if ws.length() == 0 || !self.can_read_workspace(ws) {
+        return None
+      }
+      match store::get_workspace_pref(self.db, ws, name) {
+        sql::SqlResult::Ok(Some(raw)) =>
+        match base_codec::json_parse(raw) {
+          base_codec::JsonParseResult::Ok(j) => Some(j)
+          base_codec::JsonParseResult::Err(_) => None
+        }
+        _ => None
+      }
+    }
+  }
+}
+
+/// `data.put(TABLE, key, value)` (`None`: `forgetRecord`): a workspace's only while the account may read it.
+fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_codec::Json]) -> Unit {
+  match choose_record_at(key) {
+    None => {
+      let next = match value {
+        Some(v) => cj_with(self.choose.device, key, v)
+        None => cj_without(self.choose.device, key)
+      }
+      if cj_eq(next, self.choose.device) {
+        return
+      }
+      self.choose.device = next
+      match self.choose.on_device_saved {
+        Some(f) => {
+          let _ = f(next)
+        }
+        None => ()
+      }
+    }
+    Some((ws, name)) => {
+      if ws.length() == 0 || !self.can_read_workspace(ws) {
+        return
+      }
+      let _ = match value {
+        Some(v) => store::put_workspace_pref(self.db, ws, name, base_codec::json_stringify(v))
+        None => store::delete_workspace_pref(self.db, ws, name)
+      }
+    }
+  }
+}
+
+// ── what it reads ──
+
+/// `store.get({ topic: "overview", station })`: a station's overview as kept, none while not read, not readable here,
+/// or its workspace's permissions are being confirmed again.
+fn ClientCore::choose_overview(self : ClientCore, station : String) -> Option[base_codec::Json] {
+  if station.length() == 0 || !self.can_read_station(station) {
+    return None
+  }
+  let ws = self.membership.station_workspace(station, fallback_ws=self.workspace)
+  if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
+    return None
+  }
+  match store::get_station_doc(self.db, station, kind="overview") {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => if cj_is_obj(j) { Some(j) } else { None }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// `store.get({ topic: "overview" })` or null, as `get` reads an undefined.
+fn ClientCore::choose_overview_or_null(self : ClientCore, station : String) -> base_codec::Json {
+  match self.choose_overview(station) {
+    Some(o) => o
+    None => base_codec::Json::Null
+  }
+}
+
+/// The workspace's record as the cloud said it (`store.value({ topic: "workspace" })`): none where it is not the
+/// account's to read.
+fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return None
+  }
+  match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) => Some(j)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// The workspace's stations as its record lists them (`ws.ok.stations`).
+fn ClientCore::choose_ws_stations(self : ClientCore, ws : String) -> Array[base_codec::Json] {
+  match self.choose_workspace(ws) {
+    Some(j) => cj_arr(j, "stations")
+    None => []
+  }
+}
+
+/// The viewer's role in `ws` (`view(inner, ws)`'s `role`).
+fn ClientCore::choose_role(self : ClientCore, ws : String) -> String {
+  if ws == self.workspace {
+    return self.viewer_role
+  }
+  match self.membership.role_of(ws) {
+    Some(r) => r
+    None =>
+    match self.choose_workspace(ws) {
+      Some(j) => match cj_string(j, "role") { Some(r) => r; None => "" }
+      None => ""
+    }
+  }
+}
+
+/// `#stationPart(profiles)` / `#profilesShown`: a station's profiles as its page's overview has them (`present.ts`
+/// `profile` of what a model's choice reads), only once its overview is read and the station is its workspace's.
+fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Option[Array[base_codec::Json]] {
+  let ws = choose_scope_of(station)
+  let id = choose_station_id(station)
+  let listed = self.choose_ws_stations(ws)
+  let mut there = false
+  for i in 0..<listed.length() {
+    if cj_string(listed[i], "id") == Some(id) {
+      there = true
+    }
+  }
+  if !there {
+    return None
+  }
+  let overview = match self.choose_overview(station) {
+    Some(o) => o
+    None => return None
+  }
+  match cj_get(overview, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<ps.length() {
+        out.push(choose_profile_shown(ps[i], self.lang))
+      }
+      Some(out)
+    }
+    _ => None
+  }
+}
+
+/// `present.ts` `profile` as far as a model's choice reads it: its id and name, its runtime (none for ""), its Codex
+/// allowance in words, a key of a listed provider as such, its tier.
+fn choose_profile_shown(p : base_codec::Json, lang : String) -> base_codec::Json {
+  if !cj_is_obj(p) {
+    return p
+  }
+  let mut o = p
+  if cj_string(o, "id").is_none() {
+    o = cj_with(o, "id", base_codec::json_str(""))
+  }
+  if cj_string(o, "name").is_none() {
+    o = cj_with(o, "name", base_codec::json_str(profile_name_of(o)))
+  }
+  if cj_string(o, "runtime") == Some("") {
+    o = cj_with(o, "runtime", base_codec::Json::Null)
+  }
+  if cj_is_obj(cj_at(o, "quota")) {
+    o = cj_with(o, "quota", legacy_codex_quota(o, lang))
+  }
+  let access = cj_at(o, "access")
+  if cj_string(access, "kind") == Some("env") && cj_string(access, "provider").is_some() {
+    o = cj_with(o, "access", cj_with(access, "kind", base_codec::json_str("api-provider")))
+  }
+  let plan = profile_plan_text(o, lang)
+  cj_with(o, "planText", base_codec::json_str(plan))
+}
+
+/// The `stations` topic's rows as a model's choice reads them (`views.ts` `#stationsOf`'s `row`): each one's
+/// automatic assignment and its overview's row (`counts`, `drive`) of its overview as kept, where the row does not
+/// say them.
+fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<rows.length() {
+    let mut r = rows[i]
+    match cj_string(r, "station") {
+      Some(st) =>
+      match self.choose_overview(st) {
+        Some(ov) => {
+          if !cj_true(r, "acceptAutoChats") && cj_true(cj_at(ov, "autoChats"), "enabled") {
+            r = cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
+          }
+          if !cj_is_obj(cj_at(r, "overview")) {
+            let row : Array[(String, base_codec::Json)] = []
+            match cj_get(ov, "counts") {
+              Some(c) => row.push(("counts", c))
+              None => ()
+            }
+            match cj_get(ov, "drive") {
+              Some(d) => row.push(("drive", d))
+              None => ()
+            }
+            r = cj_with(r, "overview", base_codec::json_obj(row))
+          }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    out.push(r)
+  }
+  out
+}
+
+/// `#online`: the scope's stations up now and whether it has any (`Ok`), or why it has none to say (`Err(None)`: not
+/// known yet; `Err(Some(why))`).
+fn ClientCore::choose_online(self : ClientCore, scope_ws : String) -> Result[(Array[base_codec::Json], Bool), Option[String]] {
+  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
+  match self.answer_stations_topic(0L, topic, self.choose_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let all = self.choose_rows(cj_arr_of(v))
+      let up : Array[base_codec::Json] = []
+      for i in 0..<all.length() {
+        if cj_true(all[i], "online") {
+          up.push(all[i])
+        }
+      }
+      Ok((up, all.length() > 0))
+    }
+    Some(protocol::CoreEvent::Err(_, e)) => Err(Some(e.message))
+    _ => Err(None)
+  }
+}
+
+/// `#listed`: the scope's stations as listed, up or not.
+fn ClientCore::choose_listed(self : ClientCore, scope_ws : String) -> Array[base_codec::Json] {
+  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
+  match self.answer_stations_topic(0L, topic, self.choose_host()) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => self.choose_rows(cj_arr_of(v))
+    _ => []
+  }
+}
+
+/// `#kept`: the station the scope's new chats last started on (its id, `AUTO_STATION`, or "").
+fn ClientCore::choose_kept(self : ClientCore, scope_ws : String) -> String {
+  let v = match self.choose_record("ws:" + scope_ws + ":last") {
+    Some(x) => Some(x)
+    None =>
+    match self.choose_record("scope:" + scope_ws) {
+      Some(x) => Some(x)
+      None => self.choose_record("last")
+    }
+  }
+  match v {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+/// `keptStation`: the station the scope's new chats last started on ("" for none or automatic assignment).
+pub fn ClientCore::choose_kept_station(self : ClientCore, scope_ws : String) -> String {
+  let v = self.choose_kept(scope_ws)
+  if v == AUTO_STATION {
+    ""
+  } else {
+    v
+  }
+}
+
+fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
+  self.choose_put("ws:" + scope_ws + ":last", Some(base_codec::json_str(id)))
+}
+
+/// `#held`: the station the scope's new chats last started on, as listed, up or not.
+fn ClientCore::choose_held(self : ClientCore, scope_ws : String) -> Option[base_codec::Json] {
+  let kept = self.choose_kept(scope_ws)
+  if kept.length() == 0 || kept == AUTO_STATION {
+    return None
+  }
+  let listed = self.choose_listed(scope_ws)
+  for i in 0..<listed.length() {
+    if cj_string(listed[i], "id") == Some(kept) {
+      return Some(listed[i])
+    }
+  }
+  None
+}
+
+/// `#allowlisted`: stations up that took automatic assignment (never tasks-only rigs).
+fn choose_allowlisted(online : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<online.length() {
+    if cj_true(online[i], "acceptAutoChats") && cj_string(online[i], "mode") != Some("tasks") {
+      out.push(online[i])
+    }
+  }
+  out
+}
+
+/// `#pending`: the key scope `scope`'s next new chat is to be made under, the same until a chat is made under it.
+fn ClientCore::choose_pending(self : ClientCore, scope_ws : String) -> ChooseNext {
+  match self.choose.next.get(scope_ws) {
+    Some(p) => p
+    None => {
+      let p = ChooseNext::{ key: self.pending_key_made(), tui: None }
+      self.choose.next.set(scope_ws, p)
+      p
+    }
+  }
+}
+
+// ── presets (`presets-kept.ts`) ──
+
+/// `heldOf`: what the device keeps of the person's presets in `ws` (`workspace_pref(ws, "presetRecords")`): their
+/// records by id, in the order kept, and its stations from before.
+fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> (Array[(String, base_codec::Json)], Array[String]) {
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return ([], [])
+  }
+  let raw = match store::get_workspace_pref(self.db, ws, "presetRecords") {
+    sql::SqlResult::Ok(Some(s)) =>
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return ([], [])
+    }
+    _ => return ([], [])
+  }
+  if !cj_is_obj(raw) {
+    return ([], [])
+  }
+  let records = if cj_is_obj(cj_at(raw, "records")) { cj_fields(cj_at(raw, "records")) } else { [] }
+  (records, ch_strings(cj_arr(raw, "before")))
+}
+
+/// `isGone`: a deletion kept.
+fn preset_gone(r : base_codec::Json) -> Bool {
+  cj_true(r, "gone")
+}
+
+fn held_record(records : Array[(String, base_codec::Json)], id : String) -> Option[base_codec::Json] {
+  for i in 0..<records.length() {
+    if records[i].0 == id {
+      return Some(records[i].1)
+    }
+  }
+  None
+}
+
+/// The presets station `address` lists (its `presets` topic, as it said them last): held of what its events and
+/// reads told (`set_station_presets`), none of a station not readable here.
+fn ClientCore::choose_station_presets(self : ClientCore, address : String) -> base_codec::Json {
+  if !self.can_read_station(address) {
+    return base_codec::Json::Null
+  }
+  match self.station_presets.get(address) {
+    Some(v) => v
+    None => base_codec::Json::Null
+  }
+}
+
+/// What station `address`'s `presets` topic said (`{ presets, candidates }`), as its stream or a read told it.
+pub fn ClientCore::set_station_presets(self : ClientCore, address : String, value : base_codec::Json) -> Unit {
+  if !self.can_read_station(address) {
+    return
+  }
+  self.station_presets.set(address, value)
+  self.choose_changed()
+}
+
+/// `#listedBefore`: what station `address` from before lists, where the device holds it is one.
+fn ClientCore::choose_listed_before(self : ClientCore, address : String, before : Array[String]) -> Array[base_codec::Json] {
+  if !ch_has(before, choose_station_id(address)) {
+    return []
+  }
+  cj_arr(self.choose_station_presets(address), "presets")
+}
+
+/// `presets-kept.ts` `fromBefore`: a preset as a station from before lists it, as a record of nobody said yet made on
+/// that station; `None` where it does not check.
+fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_codec::Json] {
+  if !cj_is_obj(p) {
+    return None
+  }
+  let id = choose_station_id(address)
+  let dirs : Array[base_codec::Json] = []
+  let ds = cj_arr(p, "dirs")
+  for i in 0..<ds.length() {
+    let d = ds[i]
+    match cj_string(d, "path") {
+      Some(path) =>
+      dirs.push(base_codec::json_obj([
+        ("path", base_codec::json_str(path)),
+        ("repo", match cj_string(d, "repo") { Some(r) => base_codec::json_str(r); None => base_codec::Json::Null }),
+        ("station", base_codec::json_str(match cj_text(d, "station") { Some(s) => s; None => address })),
+      ]))
+      None => ()
+    }
+  }
+  match cj_string(p, "id") {
+    Some(pid) => if pid.length() == 0 { return None }
+    None => return None
+  }
+  if cj_string(p, "name").is_none() {
+    return None
+  }
+  let mut r = cj_with(p, "dirs", base_codec::json_arr(dirs))
+  r = cj_with(r, "owner", base_codec::json_str(""))
+  r = cj_with(r, "rev", base_codec::json_int(1))
+  r = cj_with(r, "home", base_codec::json_str(id))
+  r = cj_with(r, "updatedAt", match cj_get(p, "updatedAt") { Some(base_codec::Json::Num(n, rp)) => base_codec::Json::Num(n, rp); _ => base_codec::json_int(0) })
+  if preset_gone(r) {
+    None
+  } else {
+    Some(r)
+  }
+}
+
+/// `#pickedOne`: the preset the scope's new chats are opened with, as last picked on this device: `(p, station,
+/// before)`; `None` for none picked or one nothing here has.
+fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option[(base_codec::Json, String, Option[String])] {
+  let kept = match self.choose_record("ws:" + scope_ws + ":preset") {
+    Some(k) => k
+    None => return None
+  }
+  if !cj_is_obj(kept) {
+    return None
+  }
+  let id = match cj_text(kept, "id") {
+    Some(x) => x
+    None => return None
+  }
+  let at = match cj_string(kept, "station") {
+    Some(s) => s
+    None => ""
+  }
+  let (records, before) = self.choose_presets_held(scope_ws)
+  match held_record(records, id) {
+    Some(own) =>
+    return if preset_gone(own) {
+      None
+    } else {
+      Some((own, choose_address(scope_ws, match cj_string(own, "home") { Some(h) => h; None => "" }), None))
+    }
+    None => ()
+  }
+  let order : Array[String] = []
+  if ch_has(before, choose_station_id(at)) {
+    order.push(choose_station_id(at))
+  }
+  for i in 0..<before.length() {
+    if before[i] != choose_station_id(at) {
+      order.push(before[i])
+    }
+  }
+  for i in 0..<order.length() {
+    let addr = choose_address(scope_ws, order[i])
+    let listed = self.choose_listed_before(addr, before)
+    for j in 0..<listed.length() {
+      if cj_string(listed[j], "id") == Some(id) {
+        let p = match preset_from_before(listed[j], addr) {
+          Some(r) => r
+          None => listed[j]
+        }
+        return Some((p, addr, Some(addr)))
+      }
+    }
+  }
+  let record = cj_at(kept, "record")
+  if cj_is_obj(record) && cj_string(record, "id") == Some(id) {
+    match cj_string(record, "home") {
+      Some(h) => return Some((record, choose_address(scope_ws, h), None))
+      None => ()
+    }
+  }
+  if at.length() == 0 {
+    return None
+  }
+  let listed = cj_arr(self.choose_station_presets(at), "presets")
+  for j in 0..<listed.length() {
+    if cj_string(listed[j], "id") == Some(id) {
+      let p = match preset_from_before(listed[j], at) {
+        Some(r) => r
+        None => listed[j]
+      }
+      return Some((p, at, None))
+    }
+  }
+  None
+}
+
+/// `#bound`: what the preset picked binds the scope's new chats to, with its name; `None` for none picked.
+fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(String, Option[base_codec::Json], Option[Array[String]])] {
+  match self.choose_picked_one(scope_ws) {
+    None => None
+    Some((p, _, _)) => {
+      let (model, stations) = preset_binds(p)
+      Some((match cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
+    }
+  }
+}
+
+/// `allows`: whether a new chat of `scope` may start on station `id` as the preset picked binds it.
+pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : String) -> Bool {
+  match self.choose_bound(scope_ws) {
+    Some((_, _, Some(stations))) => ch_has(stations, id)
+    _ => true
+  }
+}
+
+/// `#presetUsage`: the device's use of the scope's presets, by id.
+fn ClientCore::choose_preset_usage(self : ClientCore, scope_ws : String) -> Map[String, (Double, Double)] {
+  let out : Map[String, (Double, Double)] = Map::new()
+  let entries = match self.choose_record("ws:" + scope_ws + ":presetUsage") {
+    Some(v) => cj_arr_of(v)
+    None => []
+  }
+  for i in 0..<entries.length() {
+    let e = entries[i]
+    let count = match cj_num(e, "count") {
+      Some(c) => c
+      None => 0.0
+    }
+    let last = match cj_num(e, "last") {
+      Some(l) => l
+      None => 0.0
+    }
+    match cj_text(e, "id") {
+      Some(id) => if count > 0.0 { out.set(id, (count, last)) }
+      None => ()
+    }
+  }
+  out
+}
+
+fn ClientCore::choose_record_preset_usage(self : ClientCore, scope_ws : String, id : String, weight : Int) -> Unit {
+  let key = "ws:" + scope_ws + ":presetUsage"
+  let history = match self.choose_record(key) {
+    Some(v) => cj_arr_of(v)
+    None => []
+  }
+  self.choose_put(key, Some(record_preset_usage(history, id, weight, self.choose_now())))
+}
+
+/// `#ownPresets`: the person's own presets in `scope` as the new chat's page lists them: the device's live records
+/// (those used first, by how much and how lately, else as made), then those a station from before up now lists that
+/// they made and the device holds nothing of; each with its station's address and name.
+fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online : Array[base_codec::Json], usage : Map[String, (Double, Double)]) -> Array[(base_codec::Json, String, String)] {
+  let (records, before) = self.choose_presets_held(scope_ws)
+  let names : Map[String, String] = Map::new()
+  let listed = self.choose_listed(scope_ws)
+  for i in 0..<listed.length() {
+    names.set(match cj_string(listed[i], "station") { Some(s) => s; None => "" }, match cj_string(listed[i], "name") { Some(n) => n; None => "" })
+  }
+  let live : Array[base_codec::Json] = []
+  for i in 0..<records.length() {
+    if !preset_gone(records[i].1) {
+      live.push(records[i].1)
+    }
+  }
+  let before_of = fn(a : base_codec::Json, b : base_codec::Json) -> Bool {
+    let ida = match cj_string(a, "id") { Some(x) => x; None => "" }
+    let idb = match cj_string(b, "id") { Some(x) => x; None => "" }
+    let ua = usage.get(ida)
+    let ub = usage.get(idb)
+    match (ua, ub) {
+      (Some(_), None) => return true
+      (None, Some(_)) => return false
+      (Some((ca, la)), Some((cb, lb))) => {
+        if cb != ca {
+          return cb < ca
+        }
+        if lb != la {
+          return lb < la
+        }
+      }
+      _ => ()
+    }
+    let ta = match cj_num(a, "createdAt") { Some(x) => x; None => 0.0 }
+    let tb = match cj_num(b, "createdAt") { Some(x) => x; None => 0.0 }
+    if ta != tb {
+      return ta < tb
+    }
+    ida < idb
+  }
+  let sorted : Array[base_codec::Json] = []
+  for i in 0..<live.length() {
+    let mut pos = sorted.length()
+    while pos > 0 && before_of(live[i], sorted[pos - 1]) {
+      pos -= 1
+    }
+    sorted.push(live[i])
+    let mut q = sorted.length() - 1
+    while q > pos {
+      sorted[q] = sorted[q - 1]
+      q -= 1
+    }
+    sorted[pos] = live[i]
+  }
+  let out : Array[(base_codec::Json, String, String)] = []
+  for i in 0..<sorted.length() {
+    let at = choose_address(scope_ws, match cj_string(sorted[i], "home") { Some(h) => h; None => "" })
+    out.push((sorted[i], at, match names.get(at) { Some(n) => n; None => "" }))
+  }
+  let email = mn_lower(self.viewer_marks.me)
+  if email.length() == 0 || before.length() == 0 {
+    return out
+  }
+  for i in 0..<online.length() {
+    let s = online[i]
+    let at = match cj_string(s, "station") {
+      Some(x) => x
+      None => ""
+    }
+    let ps = self.choose_listed_before(at, before)
+    for j in 0..<ps.length() {
+      let p = ps[j]
+      let id = match cj_text(p, "id") {
+        Some(x) => x
+        None => continue
+      }
+      if held_record(records, id).is_some() || mn_lower(match cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
+        continue
+      }
+      out.push((p, at, match cj_string(s, "name") { Some(n) => n; None => "" }))
+    }
+  }
+  out
+}
+
+/// `#marks`: what preset `p` (made on station `at`) is shown by: its first folders' marks, three at most.
+fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String) -> Array[base_codec::Json] {
+  let dirs = cj_arr(p, "dirs")
+  let out : Array[base_codec::Json] = []
+  for i in 0..<dirs.length() {
+    if i >= 3 {
+      break
+    }
+    let d = dirs[i]
+    let path = match cj_text(d, "path") {
+      Some(x) => x
+      None => ""
+    }
+    let repo = cj_text(d, "repo")
+    let offered = cj_arr(self.choose_station_presets(match cj_text(d, "station") { Some(s) => s; None => at }), "candidates")
+    let mut found = base_codec::Json::Null
+    for j in 0..<offered.length() {
+      if cj_string(offered[j], "path") == Some(path) || (repo.is_some() && cj_string(offered[j], "repo") == repo) {
+        found = offered[j]
+        break
+      }
+    }
+    let name = match cj_text(found, "name") {
+      Some(n) => n
+      None => dir_basename(path)
+    }
+    let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name)), ("repo", base_codec::json_str(match repo { Some(r) => r; None => "" }))]
+    match cj_text(found, "icon") {
+      Some(icon) => fields.push(("icon", base_codec::json_str(icon)))
+      None => ()
+    }
+    out.push(base_codec::json_obj(fields))
+  }
+  out
+}
+
+/// `presetProjectsHeld`'s project of preset `pid` (`ws:<scope>:presetProjects`).
+fn ClientCore::choose_preset_project(self : ClientCore, scope_ws : String, pid : String) -> Option[String] {
+  match self.choose_record("ws:" + scope_ws + ":presetProjects") {
+    Some(v) =>
+    match cj_get(v, pid) {
+      Some(e) => cj_string(e, "project")
+      None => None
+    }
+    None => None
+  }
+}
+
+// ── safe mode (`views/lock.ts` `stationsGuard`) ──
+
+/// Safe mode in `ws` as a station's row says it: `None` where it is off or names no station; else the stations it
+/// names, the signing keys of its devices not run out, and whether it moved.
+fn ClientCore::choose_guard(self : ClientCore, ws : String) -> Option[(Array[String], Array[String], Bool)] {
+  if ws.length() == 0 || !self.can_read_workspace(ws) {
+    return None
+  }
+  let effective = if ws == self.workspace {
+    if self.lock_read_pending {
+      self.restore_lock_state()
+    }
+    self.lock_effective
+  } else {
+    match self.get_or_restore_extra_lock(ws) {
+      Ok(slot) => slot.lock_effective
+      Err(_) => None
+    }
+  }
+  let ef = match effective {
+    Some(e) => e
+    None => return None
+  }
+  if !ef.safe_mode {
+    return None
+  }
+  let stations = ef.state.stations.keys()
+  if stations.length() == 0 {
+    return None
+  }
+  let at = (self.choose_now() / 1000L).to_double()
+  let keys : Array[String] = []
+  let devs = ef.state.devices.values()
+  for i in 0..<devs.length() {
+    let d = devs[i]
+    let live = match d.exp {
+      Some(exp) => exp > at
+      None => true
+    }
+    match d.sign_key {
+      Some(k) => if live { keys.push(k) }
+      None => ()
+    }
+  }
+  let named : Array[String] = []
+  for i in 0..<stations.length() {
+    named.push(stations[i])
+  }
+  named.sort()
+  keys.sort()
+  Some((named, keys, ef.moved))
+}
+
+/// `buildOf`: a station's build of its version (`0.1.N` or `N`).
+fn choose_build_of(version : Option[String]) -> Option[Int] {
+  let v = match version {
+    Some(s) => s.trim()
+    None => return None
+  }
+  let digits = if v.starts_with("0.") {
+    let rest = v.slice(2, v.length())
+    let dot = rest.index_of(".")
+    if dot <= 0 || !mn_digits(rest.slice(0, dot)) {
+      return None
+    }
+    rest.slice(dot + 1, rest.length())
+  } else {
+    v
+  }
+  if !mn_digits(digits) || digits.length() > 9 {
+    return None
+  }
+  match base_codec::parse_int64_str(digits) {
+    Some(n) => Some(n.to_int())
+    None => None
+  }
+}
+
+/// `#safeModeBlock`: the unified safe-mode block of station `addr` (`views/lock.ts` `safeModeBlockFor`), null where
+/// safe mode is off or protects it.
+fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed : Option[base_codec::Json]) -> base_codec::Json {
+  if addr.length() == 0 {
+    return base_codec::Json::Null
+  }
+  let scope_ws = choose_scope_of(addr)
+  let id = choose_station_id(addr)
+  let (named, keys, moved) = match self.choose_guard(scope_ws) {
+    Some(g) => g
+    None => return base_codec::Json::Null
+  }
+  if ch_has(named, id) {
+    return base_codec::Json::Null
+  }
+  let version = match listed {
+    Some(l) =>
+    match cj_text(l, "version") {
+      Some(v) => Some(v)
+      None => None
+    }
+    None => None
+  }
+  let version2 = match version {
+    Some(v) => Some(v)
+    None => {
+      let ws_stations = self.choose_ws_stations(scope_ws)
+      let mut v : Option[String] = None
+      for i in 0..<ws_stations.length() {
+        if cj_string(ws_stations[i], "id") == Some(id) {
+          v = cj_text(ws_stations[i], "version")
+          break
+        }
+      }
+      v
+    }
+  }
+  let too_old = match choose_build_of(version2) {
+    Some(b) => b >= views::counted_from() && b < (if moved { views::moved_from_build() } else { 7143 })
+    None => false
+  }
+  let owner = self.choose_role(scope_ws) == "owner"
+  let can = match self.device_sign_key {
+    Some(k) => ch_has(keys, k) && owner
+    None => false
+  }
+  let can_protect = !too_old && can
+  let can_manage = owner
+  let mut can_update = false
+  if too_old && can_manage && self.choose_link_up(addr) {
+    let updates = cj_arr(self.choose_overview_or_null(addr), "updates")
+    for i in 0..<updates.length() {
+      if cj_string(updates[i], "id") == Some("station") && cj_true(updates[i], "updatable") {
+        can_update = true
+      }
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("reason", base_codec::json_str(if too_old { "tooOld" } else { "unprotected" })),
+    ("canManage", base_codec::json_bool(can_manage)),
+  ]
+  if can_protect {
+    fields.push(("canProtect", base_codec::json_bool(true)))
+  }
+  if can_update {
+    fields.push(("canUpdate", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
+}
+
+/// `#stationsForModels`: the scope's stations as a model's choice reads them (`models.ts` `StationOf`), of the
+/// workspace's list, its links and their overviews alone.
+fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) -> Array[ChooseStation] {
+  let safe_guard = self.choose_guard(scope_ws)
+  let listed = self.choose_ws_stations(scope_ws)
+  let out : Array[ChooseStation] = []
+  for i in 0..<listed.length() {
+    let s = listed[i]
+    let id = match cj_string(s, "id") {
+      Some(x) => x
+      None => continue
+    }
+    let station = choose_address(scope_ws, id)
+    let overview = match self.choose_profiles_shown(station) {
+      Some(ps) => base_codec::json_obj([("sharing", base_codec::json_bool(cj_true(self.choose_overview_or_null(station), "sharing"))), ("profiles", base_codec::json_arr(ps))])
+      None => base_codec::Json::Null
+    }
+    out.push(ChooseStation::{
+      station,
+      id,
+      name: match cj_string(s, "name") { Some(n) => n; None => id },
+      online: self.choose_link_up(station),
+      joined: cj_true(s, "joined"),
+      unprotected: match safe_guard { Some((named, _, _)) => !ch_has(named, id); None => false },
+      overview,
+      emoji: cj_text(s, "emoji"),
+      icon: cj_text(s, "icon"),
+    })
+  }
+  out
+}
