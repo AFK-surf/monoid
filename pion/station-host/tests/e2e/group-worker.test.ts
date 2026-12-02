@@ -35,7 +35,7 @@ async function startHost(
 ): Promise<{ child: ChildProcess; adminPort: number; mcpPort: number; stderr: () => string }> {
   let errBuf = "";
   const child = spawn(bin, ["run", "--data", data], {
-    env: { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", ...extraEnv },
+    env: { ...process.env, STILLFAIL_NO_BROWSER: "1", STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_RUNNER: "", ...extraEnv },
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stderr?.on("data", (d) => { errBuf += String(d); });
