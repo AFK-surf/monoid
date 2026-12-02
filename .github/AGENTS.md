@@ -110,6 +110,6 @@
 - Keep `fetch-depth: 0` and a complete checkout on persistent `macos-ci` workspaces. A shallow job leaves
   `.git/shallow` and sends the next full-depth job through an expensive unshallow. Dedicated shallow pools
   (`quick` and `mbui-render`) use shallow checkouts. On ephemeral hosted runners that need commit history, use a
-  shallow `actions/checkout@v5` followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
-  `filter: "blob:none"` on `actions/checkout` (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
+  shallow actions/checkout@v5 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
+  `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
