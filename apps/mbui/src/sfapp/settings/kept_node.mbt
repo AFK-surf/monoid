@@ -691,30 +691,36 @@ pub fn fill_group_node(v : @view.View, core : Core) -> Unit {
       note=fn() { tr("android-settings.files.fill.on.sub") },
     )
     g.show(fn() { fill_on(core) }, fn(s) {
-      @sf.link_row_opens_node(
+      @sf.row_box_node(
         s,
         fn() { tr("android-settings.files.fill.max") },
-        fn(row) {
-          let most = fill_most(core)
-          @sf.pick(
-            tr("android-settings.files.fill.max"),
-            fill_sizes.map(fn(n) { @sf.choice(n.to_string(), fill_size_said(n)) }),
-            most.to_string(),
-            fn(k) {
-              let mut n = fill_sizes[0]
-              for i in 0..<fill_sizes.length() {
-                if fill_sizes[i].to_string() == k {
-                  n = fill_sizes[i]
-                  break
+        opener=fn(row) {
+          @sf.menu_drag_button(row, count=fn() { fill_sizes.length() }, search=true) |> ignore
+          fn() {
+            let most = fill_most(core)
+            @sf.pick(
+              tr("android-settings.files.fill.max"),
+              fill_sizes.map(fn(n) { @sf.choice(n.to_string(), fill_size_said(n)) }),
+              most.to_string(),
+              fn(k) {
+                let mut n = fill_sizes[0]
+                for i in 0..<fill_sizes.length() {
+                  if fill_sizes[i].to_string() == k {
+                    n = fill_sizes[i]
+                    break
+                  }
                 }
-              }
-              set("fillMax", if n == fill_sizes[0] { Json::null() } else { Json::number(n) })
-            },
-            from=Node(row),
-          )
+                set("fillMax", if n == fill_sizes[0] { Json::null() } else { Json::number(n) })
+              },
+              from=Node(row),
+            )
+          }
         },
-        note=fn() { tr("android-settings.files.fill.max.sub") },
-        value=fn() { fill_size_said(fill_most(core)) },
+        fn(s) {
+          s.value(fn() { fill_size_said(fill_most(core)) })
+          s.note(fn() { tr("android-settings.files.fill.max.sub") })
+          s.chevron()
+        },
       )
     })
   })

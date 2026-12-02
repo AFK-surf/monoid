@@ -46,6 +46,7 @@ pub fn peer_rpc_outside_refusal(method : String, req : base_codec::Json) -> Stri
 fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit {
   match self.state_opt {
     Some(st) => {
+      st.mcp_pending.clear_search_unreachable(auth.remote_id)
       let req = auth.env.request
       let method = station_common::json_str_field(req, "method").unwrap_or("")
       let ws = auth.env.workspace

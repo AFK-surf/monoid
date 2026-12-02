@@ -18,11 +18,18 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           _ => ()
         }
       }
-      self.router.handle(req)
+      let ev = self.router.handle(req)
+      self.topic_shown(topic)
+      ev
     }
     protocol::CoreRequest::Unsubscribe(id, _, _) => {
+      let was = self.router.active_sub_topic(id)
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
+      match was {
+        Some(topic) => self.topic_hidden(topic)
+        None => ()
+      }
       ev
     }
     _ => self.router.handle(req)
@@ -55,7 +62,23 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "download.start" => return self.call_download(id, call_name, params)
+    "download.retry" => return self.call_download(id, call_name, params)
+    "download.take" => return self.call_download(id, call_name, params)
+    "download.read" => return self.call_download(id, call_name, params)
+    "download.done" => return self.call_download(id, call_name, params)
+    "download.cancel" => return self.call_download(id, call_name, params)
+    "download.saved" => return self.call_download(id, call_name, params)
+    "station.file.part" => return self.call_station_file_part(id, params)
+    "drive.read" => return self.call_drive_read(id, params)
+    "fill.want" => return self.call_fill(id, call_name, params)
+    "fill.start" => return self.call_fill(id, call_name, params)
+    "fill.stop" => return self.call_fill(id, call_name, params)
+    "fill.stopAll" => return self.call_fill(id, call_name, params)
     _ => ()
+  }
+  if is_choose_call(call_name) {
+    return self.call_choose(id, call_name, params)
   }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
@@ -75,8 +98,6 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "vault.deny" => self.call_vault_deny(req, id, params)
     "vault.withdraw" => self.call_vault_withdraw(req, id, params)
     "preset.copy" => self.call_preset_copy(req, id, params)
-    "download.join" => self.call_download_join(req, id, params)
-    "download.leave" => self.call_download_leave(req, id, params)
     "prefs.get" => self.call_prefs_get(req, id)
     "prefs.set" => self.call_prefs_set(req, id, params)
     "client.device" => self.call_client_device(req, id, params)
@@ -110,6 +131,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.newer" => self.call_chat_newer(id, params)
     "chat.latest" => self.call_chat_latest(id, params)
     "chat.around" => self.call_chat_around(id, params)
+    "chat.xshare" => self.call_chat_xshare(id, params)
+    "chat.xshareAdd" => self.call_chat_xshare_add(id, params)
+    "chat.outsideRefs" => self.call_chat_outside_refs(id, params)
+    "chat.outsideShare" => self.call_chat_outside_share(id, params)
+    "chat.ref" => self.call_chat_ref(id, params)
+    "chat.refs" => self.call_chat_refs(id, params)
     _ => self.router.handle(req)
   }
 }
@@ -124,7 +151,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
       Some(base_codec::Json::Str(s)) => if s.length() > 0 { params } else { j_set_field(params, "station", base_codec::json_str(self.station)) }
       _ => j_set_field(params, "station", base_codec::json_str(self.station))
     }
-    ops_request(call_name, enriched)
+    // (people added are mailed in the language of the one who added them: `ops.ts` `lang: current()`)
+    let with_lang = if call_name == "workspace.addMembers" { j_set_field(enriched, "lang", base_codec::json_str(self.lang)) } else { enriched }
+    ops_request(call_name, with_lang)
   }
   match op_probe {
     OpResult::Invalid(msg) =>

@@ -41,11 +41,11 @@ test "prefs.set keeps each of the five languages, and a core opened anew starts 
   for i in 0..<langs.length() {
     let (said, kept) = langs[i]
     let _ = lc_call(core, i.to_int64() + 1L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str(said))]))
-    debug_assert(core.lang == kept, said + " kept as " + kept + ", got " + core.lang)
+    lang_card_i18n_must(core.lang == kept, said + " kept as " + kept + ", got " + core.lang)
   }
   let _ = lc_call(core, 20L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("ko"))]))
   let again = ClientCore::new("ws-l", "st1", rt, db, station.transport(), fn() -> Unit { })
-  debug_assert(again.lang == "ko", "a core opened anew speaks the prefs' language, got " + again.lang)
+  lang_card_i18n_must(again.lang == "ko", "a core opened anew speaks the prefs' language, got " + again.lang)
 }
 
 test "client.device names the device in the person's language" {
@@ -59,7 +59,7 @@ test "client.device names the device in the person's language" {
     ("locale", base_codec::json_str("ja-JP")),
     ("machine", base_codec::json_str("Mac")),
   ]))
-  debug_assert(core.lang == "ja", "the locale's language")
+  lang_card_i18n_must(core.lang == "ja", "the locale's language")
   let prefs = match store::get_device_prefs(db) {
     sql::SqlResult::Ok(p) => p
     sql::SqlResult::Err(_) => panic("prefs")
@@ -68,7 +68,7 @@ test "client.device names the device in the person's language" {
     Some(d) => lc_str(d, "name")
     None => ""
   }
-  debug_assert(name == i18n::tr("ja", "core-misc.device.desktop", [("brand", "still.fail"), ("more", " · Mac")]), "ja name: " + name)
+  lang_card_i18n_must(name == i18n::tr("ja", "core-misc.device.desktop", [("brand", "still.fail"), ("more", " · Mac")]), "ja name: " + name)
 }
 
 /// A listed chat row of `st1` at `thread` with `fields` (JSON members, `"card":{…}` or `"decision":{…}` or `"need":{…}`).
@@ -159,17 +159,17 @@ test "decision.answer names a station card's option back as the station keeps it
     ("option", base_codec::json_str("Approve and apply")),
     ("action", base_codec::json_str("reply")),
   ]))
-  debug_assert(lc_str(v, "action") == "close", "closes the card")
-  debug_assert(lc_str(v, "option") == "批准并应用", "the station's own label, got " + lc_str(v, "option"))
+  lang_card_i18n_must(lc_str(v, "action") == "close", "closes the card")
+  lang_card_i18n_must(lc_str(v, "option") == "批准并应用", "the station's own label, got " + lc_str(v, "option"))
   // Picked by its id, in Korean.
   let _ = lc_call(core, 3L, "prefs.set", base_codec::json_obj([("language", base_codec::json_str("ko"))]))
   let v2 = lc_call(core, 4L, "decision.answer", lc_answer(43, 4, "decline"))
-  debug_assert(lc_str(v2, "option") == "拒绝", "decline by id")
+  lang_card_i18n_must(lc_str(v2, "option") == "拒绝", "decline by id")
   rt.advance(40)
   let mut confirm = false
   let mut decline = false
   for i in 0..<station.requests_seen.length() {
-    debug_assert(!station.requests_seen[i].contains("/messages"), "a closing option posts no message")
+    lang_card_i18n_must(!station.requests_seen[i].contains("/messages"), "a closing option posts no message")
     let body = station.bodies_seen[i]
     if station.requests_seen[i] == "PUT /threads/42/closed-card" {
       confirm = body.contains("\"optionId\":\"confirm\"") && body.contains("\"option\":\"批准并应用\"") && body.contains("\"n\":3")
@@ -178,7 +178,7 @@ test "decision.answer names a station card's option back as the station keeps it
       decline = body.contains("\"optionId\":\"decline\"") && body.contains("\"option\":\"拒绝\"") && body.contains("\"n\":4")
     }
   }
-  debug_assert(confirm && decline, "closed-card carries the station's label and the option's id")
+  lang_card_i18n_must(confirm && decline, "closed-card carries the station's label and the option's id")
 }
 
 test "decision.answer is answered already where the chat's row asks nothing at that seq, whatever is kept or given" {
@@ -199,13 +199,13 @@ test "decision.answer is answered already where the chat's row asks nothing at t
     ("action", base_codec::json_str("close")),
   ])
   let e = lc_err(core, 2L, "decision.answer", given)
-  debug_assert(e.code == "already_answered", "no row, got " + e.code)
-  debug_assert(e.message == "Already answered", "said in the person's language: " + e.message)
-  debug_assert(lc_err(core, 3L, "decision.answer", lc_answer(44, 2, "ship")).code == "already_answered", "another seq")
-  debug_assert(lc_err(core, 4L, "decision.answer", lc_answer(45, 2, "ship")).code == "already_answered", "a stale entry decides nothing")
+  lang_card_i18n_must(e.code == "already_answered", "no row, got " + e.code)
+  lang_card_i18n_must(e.message == "Already answered", "said in the person's language: " + e.message)
+  lang_card_i18n_must(lc_err(core, 3L, "decision.answer", lc_answer(44, 2, "ship")).code == "already_answered", "another seq")
+  lang_card_i18n_must(lc_err(core, 4L, "decision.answer", lc_answer(45, 2, "ship")).code == "already_answered", "a stale entry decides nothing")
   rt.advance(40)
   for t in [43, 44, 45] {
-    debug_assert(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
+    lang_card_i18n_must(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
   }
 }
 
@@ -227,21 +227,21 @@ test "decision.answer refuses an option the card does not have, a `need`'s text 
     ("action", base_codec::json_str("close")),
   ])
   let e = lc_err(core, 2L, "decision.answer", wrong)
-  debug_assert(e.code == "no_option", "no such option, got " + e.code)
-  debug_assert(e.message == "No such option", "said in the person's language: " + e.message)
-  debug_assert(lc_err(core, 3L, "decision.answer", lc_answer(51, 2, "Yes")).code == "no_option", "a text card has no options")
-  debug_assert(lc_err(core, 4L, "decision.answer", lc_answer(52, 6, "Yes")).code == "no_option", "a need asks in words")
-  debug_assert(lc_err(core, 5L, "decision.answer", lc_answer(53, 7, "Ship it")).code == "no_option", "a reply needs a message")
-  debug_assert(lc_err(core, 6L, "decision.answer", lc_answer(50, 3, "  ")).code == "empty_option", "an empty option")
+  lang_card_i18n_must(e.code == "no_option", "no such option, got " + e.code)
+  lang_card_i18n_must(e.message == "No such option", "said in the person's language: " + e.message)
+  lang_card_i18n_must(lc_err(core, 3L, "decision.answer", lc_answer(51, 2, "Yes")).code == "no_option", "a text card has no options")
+  lang_card_i18n_must(lc_err(core, 4L, "decision.answer", lc_answer(52, 6, "Yes")).code == "no_option", "a need asks in words")
+  lang_card_i18n_must(lc_err(core, 5L, "decision.answer", lc_answer(53, 7, "Ship it")).code == "no_option", "a reply needs a message")
+  lang_card_i18n_must(lc_err(core, 6L, "decision.answer", lc_answer(50, 3, "  ")).code == "empty_option", "an empty option")
   // (closing needs no message)
   let v = lc_call(core, 7L, "decision.answer", lc_answer(53, 7, "Stop"))
-  debug_assert(lc_str(v, "action") == "close", "a closing option of a card with no message closes")
+  lang_card_i18n_must(lc_str(v, "action") == "close", "a closing option of a card with no message closes")
   rt.advance(40)
   for t in [50, 51, 52] {
-    debug_assert(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
+    lang_card_i18n_must(lc_asked(station, t).length() == 0, "nothing sent for thread " + t.to_string())
   }
   for r in lc_asked(station, 53) {
-    debug_assert(r.0 == "PUT /threads/53/closed-card", "only the close went: " + r.0)
+    lang_card_i18n_must(r.0 == "PUT /threads/53/closed-card", "only the close went: " + r.0)
   }
 }
 
@@ -262,23 +262,23 @@ test "decision.answer replies with the words an option was shown in, quoting the
     ("action", base_codec::json_str("close")),
     ("ts", base_codec::json_str("t-given")),
   ]))
-  debug_assert(lc_str(v, "action") == "reply" && lc_str(v, "option") == "Ship it", "reply with the shown words, got " + lc_str(v, "option"))
+  lang_card_i18n_must(lc_str(v, "action") == "reply" && lc_str(v, "option") == "Ship it", "reply with the shown words, got " + lc_str(v, "option"))
   // A row's `decision` (options and no card): a reply option replies, a closing one closes, one it lacks is refused.
   let v2 = lc_call(core, 2L, "decision.answer", lc_answer(61, 7, "Left"))
-  debug_assert(lc_str(v2, "action") == "reply" && lc_str(v2, "option") == "Left", "decision reply")
+  lang_card_i18n_must(lc_str(v2, "action") == "reply" && lc_str(v2, "option") == "Left", "decision reply")
   let v3 = lc_call(core, 3L, "decision.answer", lc_answer(62, 7, " Right "))
-  debug_assert(lc_str(v3, "action") == "close" && lc_str(v3, "option") == "Right", "decision close")
-  debug_assert(lc_err(core, 4L, "decision.answer", lc_answer(62, 7, "Up")).code == "no_option", "decision refusal")
+  lang_card_i18n_must(lc_str(v3, "action") == "close" && lc_str(v3, "option") == "Right", "decision close")
+  lang_card_i18n_must(lc_err(core, 4L, "decision.answer", lc_answer(62, 7, "Up")).code == "no_option", "decision refusal")
   rt.advance(40)
   let mut replied = false
   for r in lc_asked(station, 60) {
-    debug_assert(r.0 != "PUT /threads/60/closed-card", "never closes the card")
+    lang_card_i18n_must(r.0 != "PUT /threads/60/closed-card", "never closes the card")
     if r.0 == "POST /threads/60/messages" {
       replied = r.1.contains("\"text\":\"Ship it\"") &&
       r.1.contains("\"quotes\":[{\"author\":\"Claude\",\"text\":\"Go?\",\"comment\":\"\",\"role\":\"agent\",\"ts\":\"t-5\"}]")
     }
   }
-  debug_assert(replied, "the reply quotes the card's message whole: " + lc_asked(station, 60).length().to_string())
+  lang_card_i18n_must(replied, "the reply quotes the card's message whole: " + lc_asked(station, 60).length().to_string())
   let mut left = false
   for r in lc_asked(station, 61) {
     if r.0 == "POST /threads/61/messages" {
@@ -291,7 +291,7 @@ test "decision.answer replies with the words an option was shown in, quoting the
       right = r.1.contains("\"option\":\"Right\"") && r.1.contains("\"n\":7")
     }
   }
-  debug_assert(left && right, "decision options answered")
+  lang_card_i18n_must(left && right, "decision options answered")
 }
 
 test "decision.answer quotes as decisions.ts quoteOf does: no ts where the message has none, `agent` for an empty author" {
@@ -302,8 +302,8 @@ test "decision.answer quotes as decisions.ts quoteOf does: no ts where the messa
   lc_put_row(sim_db, 71, "{\"seq\":4,\"card\":{\"options\":[{\"label\":\"Ship it\"}]},\"message\":{\"seq\":4,\"ts\":\"t-4\",\"text\":\"Go?\"}}")
   let (core, station) = lc_core(rt, sim_db, "lang-card-quote")
   let v = lc_call(core, 1L, "decision.answer", lc_answer(70, 3, "Ship it"))
-  debug_assert(lc_str(v, "action") == "reply", "replies")
-  debug_assert(lc_err(core, 2L, "decision.answer", lc_answer(71, 4, "Ship it")).code == "no_option", "an untyped card has no options")
+  lang_card_i18n_must(lc_str(v, "action") == "reply", "replies")
+  lang_card_i18n_must(lc_err(core, 2L, "decision.answer", lc_answer(71, 4, "Ship it")).code == "no_option", "an untyped card has no options")
   rt.advance(40)
   let mut quoted = false
   for r in lc_asked(station, 70) {
@@ -311,6 +311,13 @@ test "decision.answer quotes as decisions.ts quoteOf does: no ts where the messa
       quoted = r.1.contains("\"quotes\":[{\"author\":\"agent\",\"text\":\"Go?\",\"comment\":\"\",\"role\":\"agent\"}]")
     }
   }
-  debug_assert(quoted, "the quote has no ts and the agent's name: " + lc_asked(station, 70).length().to_string())
-  debug_assert(lc_asked(station, 71).length() == 0, "nothing sent for the untyped card")
+  lang_card_i18n_must(quoted, "the quote has no ts and the agent's name: " + lc_asked(station, 70).length().to_string())
+  lang_card_i18n_must(lc_asked(station, 71).length() == 0, "nothing sent for the untyped card")
+}
+
+/// A check kept in `--release` builds too.
+fn lang_card_i18n_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
 }

@@ -93,15 +93,21 @@ pub fn ClientCore::set_db_account_sub(
 }
 
 /// Discard all pending outbound frames and clear EVERY account-scoped in-memory registry
-/// (`outbox`, `pending_wire_events`, `downloads_held`, `presets_held`, `notices_held`,
+/// (`outbox`, `pending_wire_events`, `downloads`, `presets_held`, `notices_held`,
 /// `lock_pairing_prompts`, `vault_key_asks`, `rows_memo`, `sub_cache`, `chat_sub_snapshots`,
 /// `chat_row_dest_ws`, `doing`, `md_store`, etc.) and advance `account_epoch`.
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
+  // (approving face to face is the account's: its try given up, the new devices showing its code let go)
+  self.pair_let_go()
   self.account_epoch += 1L
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
   self.inflight_confirm_refresh.clear()
   self.chat_peeks.clear()
+  self.station_searches.clear()
+  self.drive_transfers.clear()
+  self.screens.clear()
+  self.drive_folders.clear()
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
@@ -129,12 +135,19 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.lock_corrupt = false
   self.lock_read_pending = false
   self.lock_effective = None
-  self.downloads_held.clear()
+  self.downloads_let_go()
+  self.fill_let_go()
+  // (what the account was reading stopped, never shared with what the next one reads)
+  self.station_files.clear(file_fail(self.gate_err(), 0))
+  self.xshare.clear()
   self.presets_held.clear()
   self.other_presets_held.clear()
   self.stars_held.clear()
   self.board_drafts_held.clear()
-  self.status_waits.clear()
+  // (what was chosen, drafted, borrowed or checked is the account's; the device's own records stay)
+  self.choose.clear()
+  self.station_presets.clear()
+  self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()
   self.notices_held.clear()
@@ -148,9 +161,6 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.vault_key_asks.clear()
   self.lock_pending.items.clear()
   self.vault_approvals.requests.clear()
-  self.file_reads.kept.clear()
-  self.file_reads.in_flight.clear()
-  self.file_reads.dispatched.clear()
   self.station_workloads.clear()
   self.station_workload_keys.clear()
   self.station_workloads_inflight.clear()

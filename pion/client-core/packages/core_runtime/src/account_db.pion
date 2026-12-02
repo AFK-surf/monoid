@@ -531,5 +531,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   let target_ws = resolve_account_default_workspace(new_db, sess.prefs, core_opt=Some(sess.core))
   let target_st = resolve_default_station_for_ws(new_db, target_ws)
   sess.core.rebind_default_station(target_st, target_ws)
+  // (what this account asked and had not saved goes on)
+  sess.core.downloads_resume()
   Ok(())
 }

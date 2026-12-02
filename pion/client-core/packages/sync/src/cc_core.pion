@@ -70,6 +70,14 @@ pub struct ClientCore {
   station_admitted_epochs : Map[String, Int64]
   inflight_confirm_refresh : Map[String, Bool]
   chat_peeks : ChatPeekStore
+  // what searches shown found on each station (`stationSearch`, cc_station_search.pion)
+  station_searches : StationSearches
+  // what each station said of the transfers into its drive (`driveTransfers`, cc_drive_transfers.pion)
+  drive_transfers : DriveTransfersStore
+  // what each station said of its screens and terminals (`screens`, `terminals`, cc_station_screens.pion)
+  screens : ScreensStore
+  // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
+  drive_folders : DriveFolders
   marks_wanted : Map[String, MarksWanted]
   mut live : Bool
   pub router : protocol::Slice1Router
@@ -90,25 +98,41 @@ pub struct ClientCore {
   mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
   mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
   mut on_session_invalidated : Option[(String) -> Unit]
-  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
+  mut cloud_op_exec : Option[(String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit]
   pub lock_pending : views::LockPendingQueue
   lock_writes : LockWrites
   pub auth_store : views::AccountStore
   pub account_sessions : Map[String, String]
   pub login_flow : views::LoginFlowMachine
   pub vault_approvals : views::VaultApprovalQueue
-  pub file_reads : views::SharedFileReads
   pub mut cloud_origin : String
   pub presets_held : Array[views::PresetRecord]
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
-  pub downloads_held : Array[views::DownloadEntry]
+  /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
+  choose : ChooseState
+  /// What each station's `presets` topic said last (`{ presets, candidates }`), by address.
+  station_presets : Map[String, base_codec::Json]
+  /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
+  mut on_stars_changed : Option[(String) -> Unit]
+  /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
+  pub mut drive_kept : DriveKept
+  /// The reads of stations' files under way (`cc_station_files.pion`).
+  station_files : StationFiles
+  /// This device's downloads of the account mounted (`cc_downloads.pion`).
+  downloads : Downloads
+  /// What is opened and let go, brought whole after everything else (`cc_fill.pion`).
+  fill : Fill
+  /// The requests waited on now (`cc_status.pion`).
+  status : Status
   pub status_waits : Array[views::StatusWaitEntry]
   pub status_downs : Array[views::StatusDownSocket]
   pub status_db_notes : Array[views::StatusDbNote]
   pub notices_held : Array[views::NoticeItemInput]
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
+  // approving a new device face to face, both ends (`cc_lock_pair.pion`)
+  pair : PairState
   pub vault_key_asks : Array[views::VaultKeyAskInput]
   pub mut notify_on : Bool
   pub mut notify_asked : Bool
@@ -157,6 +181,8 @@ pub struct ClientCore {
   mut device_sign_key : Option[String]
   mut lock_available : Bool
   mut vaults_set_up : Bool
+  /// A chat's sharing asked here and not answered yet (`cc_xshare.pion`).
+  xshare : XshareAsking
 }
 
 fn default_notify_kinds() -> views::NotifyKindsInput {
@@ -215,6 +241,10 @@ pub fn ClientCore::new(
     station_admitted_epochs: Map::new(),
     inflight_confirm_refresh: Map::new(),
     chat_peeks: ChatPeekStore::new(),
+    station_searches: StationSearches::new(),
+    drive_transfers: DriveTransfersStore::new(),
+    screens: ScreensStore::new(),
+    drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),
     live: false,
     router: router,
@@ -242,18 +272,25 @@ pub fn ClientCore::new(
     account_sessions: Map::new(),
     login_flow: views::LoginFlowMachine::new(),
     vault_approvals: views::VaultApprovalQueue::new(),
-    file_reads: views::SharedFileReads::new(),
     cloud_origin: "https://app.still.fail",
     presets_held: [],
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
-    downloads_held: [],
+    choose: ChooseState::new(),
+    station_presets: Map::new(),
+    on_stars_changed: None,
+    drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
+    station_files: StationFiles::new(),
+    downloads: Downloads::new(),
+    fill: Fill::new(),
+    status: Status::new(),
     status_waits: [],
     status_downs: [],
     status_db_notes: [],
     notices_held: [],
     lock_pairing_prompts: [],
+    pair: PairState::new(),
     vault_key_asks: [],
     notify_on: true,
     notify_asked: false,
@@ -301,6 +338,7 @@ pub fn ClientCore::new(
     device_sign_key: None,
     lock_available: true,
     vaults_set_up: false,
+    xshare: XshareAsking::new(),
   }
   // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
   match store::get_device_prefs(db) {

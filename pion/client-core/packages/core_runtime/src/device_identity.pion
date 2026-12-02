@@ -61,6 +61,12 @@ pub struct DeviceIdentity {
   mut plain_cleaned : Bool
   /// Seed bytes read or drawn while an op runs: wiped by `forget` whatever the op came to.
   inflight : Array[Bytes]
+  /// The person's own lock key (`device_identity_personal.pion`): its stores, its id as kept, whether that was read
+  /// (`Err` where it could not be: no key is made over it), and each seed unsealed for one act, by its handle.
+  mut personal_keep : Option[PersonalKeep]
+  mut personal_id : Result[Option[String], String]
+  personal_seeds : Map[Int, Bytes]
+  mut personal_next : Int
 }
 
 pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
@@ -75,6 +81,10 @@ pub fn DeviceIdentity::new(keep : IdentityKeep) -> DeviceIdentity {
     closed: false,
     plain_cleaned: false,
     inflight: [],
+    personal_keep: None,
+    personal_id: Err("not read yet"),
+    personal_seeds: Map::new(),
+    personal_next: 0,
   }
 }
 
@@ -204,6 +214,7 @@ pub fn DeviceIdentity::forget(self : DeviceIdentity) -> Unit {
   self.seed = None
   self.signer = SignerRead::Unreadable("closed")
   self.base_id = ""
+  self.forget_personal()
   // (what waits runs now and answers "closed" at once; what runs answers so as its store does)
   self.busy = false
   self.next()
@@ -674,8 +685,24 @@ fn publish_mesh_device_id(sess : RuntimeSession, dev_id : String) -> Unit {
 fn start_device_identity(sess : RuntimeSession) -> Unit {
   let identity = DeviceIdentity::new(runtime_identity_keep(sess.sh))
   sess.identity = Some(identity)
+  // (this device's key on its person's own lock: its id read now, its seed only by an act of the person's)
+  identity.set_personal_keep(runtime_personal_keep(sess.sh))
+  sess.core.set_personal_host(runtime_personal_host(sess, identity))
   // (the core signs lock entries through it, the seed staying here: none once forgotten, `forget`)
   sess.core.set_lock_signer(Some(fn(bytes : Bytes) -> Option[Bytes] { identity.sign(bytes) }))
+  // (made only where none is kept, never where what is kept could not be read: `make_k`; the core told the key first)
+  sess.core.set_lock_signer_maker(fn(k : (Result[String, String]) -> Unit) -> Unit {
+    identity.make_k(fn(r : SignerRead) -> Unit {
+      match r {
+        SignerRead::Kept(id) => {
+          tell_device_identity(sess, identity)
+          k(Ok(id))
+        }
+        SignerRead::NoneKept => k(Err("lock-signer: none made"))
+        SignerRead::Unreadable(e) => k(Err(e))
+      }
+    })
+  })
   identity.read_base_k(fn(r : Result[String, String]) -> Unit {
     match r {
       Err(e) => log_runtime_warn(e)
@@ -683,11 +710,23 @@ fn start_device_identity(sess : RuntimeSession) -> Unit {
     }
     tell_device_identity(sess, identity)
   })
+  // (a new device asking to be approved meanwhile is told to dial again, never turned away)
+  sess.core.set_device_identity_loading(true)
   identity.load_k(fn(r : SignerRead) -> Unit {
+    sess.core.set_device_identity_loading(false)
     match r {
       SignerRead::Unreadable(e) => log_runtime_warn("lock signing key unreadable, none this run: " + e)
       _ => ()
     }
     tell_device_identity(sess, identity)
+  })
+  // (its key on its person's own lock: the id alone read now, never the seed, which only an act of the person's reads)
+  identity.load_personal_k(fn(r : Result[Option[String], String]) -> Unit {
+    match r {
+      Err(e) => log_runtime_warn("personal lock key id unreadable, none made over it this run: " + e)
+      Ok(_) => ()
+    }
+    emit_topic_refresh(sess, "lock")
+    emit_topic_refresh(sess, "vaults")
   })
 }

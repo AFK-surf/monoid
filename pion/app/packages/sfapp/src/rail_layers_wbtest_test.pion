@@ -2,7 +2,7 @@
 // source: rail_layers_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -18,9 +18,9 @@ test "rail: the list of transfers opens beside the rail, out of it, not over it 
   t.run_for(motion::presence_in_ms)
   // the workspace in view's mark: 3 wide, in the rail's margin
   let bar = mbt_compat::arr_search_by(t.drawn_rects(), fn(r) { r.2 == 3.0 && r.0 < 12.0 && r.3 > 6.0 && r.3 < 20.0 })
-  { let __mbt_aa_23840 = bar is Some(_); let __mbt_aa_23841 : String = "no mark of the workspace in view"; if !(__mbt_aa_23840) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_23841) } }
+  { let __mbt_aa_23859 = bar is Some(_); let __mbt_aa_23860 : String = "no mark of the workspace in view"; if !(__mbt_aa_23859) { panic("assertion failed at rail_layers_wbtest.mbt:7: " + __mbt_aa_23860) } }
   match t.find("传输") {
-    Some((x, _)) => { let __mbt_aa_23842 = x >= sfdesk::rail_w; let __mbt_aa_23843 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_23842) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_23843) } }
-    Option::None => { let __mbt_aa_23844 = "no list of transfers"; panic("abort: fail at rail_layers_wbtest.mbt:10: " + __mbt_aa_23844) }
+    Some((x, _)) => { let __mbt_aa_23861 = x >= sfdesk::rail_w; let __mbt_aa_23862 : String = "its title at \{mbt_compat::double_to_string(x)}, in the rail (\{mbt_compat::double_to_string(sfdesk::rail_w)})"; if !(__mbt_aa_23861) { panic("assertion failed at rail_layers_wbtest.mbt:9: " + __mbt_aa_23862) } }
+    Option::None => { let __mbt_aa_23863 = "no list of transfers"; panic("abort: fail at rail_layers_wbtest.mbt:10: " + __mbt_aa_23863) }
   }
 }

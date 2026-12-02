@@ -2,11 +2,11 @@
 // source: direct_part_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "ui"
@@ -21,9 +21,9 @@ test "direct_part: the app's part call, its offset and length each read's own" {
   p.set("offset", mbt_compat::MbtJson::Number(4096.0, Option::None))
   p.set("length", mbt_compat::MbtJson::Number(1024.0, Option::None))
   let said = match mbt_compat::mbt_json_parse(direct_part("drive.read", p, 9000.0)) { Ok(__mbt_ok_1) => __mbt_ok_1, Err(_) => panic() }
-  { let __mbt_aa_321 = said; let __mbt_aa_322 = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("drive.read")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String("r")), ("path", mbt_compat::MbtJson::String("a.mp4")), ("keep", mbt_compat::MbtJson::String("played")), ("mtime", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", mbt_compat::MbtJson::True)]))), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_321 == __mbt_aa_322) { panic("assert_eq failed at direct_part_wbtest.mbt:11") } }
+  { let __mbt_aa_322 = said; let __mbt_aa_323 = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("drive.read")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("root", mbt_compat::MbtJson::String("r")), ("path", mbt_compat::MbtJson::String("a.mp4")), ("keep", mbt_compat::MbtJson::String("played")), ("mtime", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", mbt_compat::MbtJson::True)]))), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_322 == __mbt_aa_323) { panic("assert_eq failed at direct_part_wbtest.mbt:11") } }
   // (the part's own params untouched: the app's reader goes on with them)
-  { let __mbt_aa_323 = mbt_compat::ordered_map_get_mapkey(p, "offset"); let __mbt_aa_324 = Some(mbt_compat::MbtJson::Number(4096.0, Option::None)); if !(__mbt_aa_323 == __mbt_aa_324) { panic("assert_eq failed at direct_part_wbtest.mbt:28") } }
+  { let __mbt_aa_324 = mbt_compat::ordered_map_get_mapkey(p, "offset"); let __mbt_aa_325 = Some(mbt_compat::MbtJson::Number(4096.0, Option::None)); if !(__mbt_aa_324 == __mbt_aa_325) { panic("assert_eq failed at direct_part_wbtest.mbt:28") } }
 }
 
 ///|
@@ -39,6 +39,6 @@ test "first_player: the host told the chat's part call, kept with the chat, each
   .find_first(fn(l) { l.starts_with("settings \{n.id()} ") }), fn(l) { mbt_compat::str_exact_view(l, start=mbt_compat::utf16_len(("settings \{n.id()} "))) })
 
   let direct = match mbt_compat::mbt_json_parse(said.unwrap_or("")) { Ok(__mbt_ok_2) => __mbt_ok_2, Err(_) => panic() }
-  { let __mbt_aa_325 = direct; let __mbt_aa_326 = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("station.file.part")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s1")), ("name", mbt_compat::MbtJson::String("clip.mp4")), ("keep", mbt_compat::MbtJson::True), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", mbt_compat::MbtJson::True)]))), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_325 == __mbt_aa_326) { panic("assert_eq failed at direct_part_wbtest.mbt:44") } }
+  { let __mbt_aa_326 = direct; let __mbt_aa_327 = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("call", mbt_compat::MbtJson::String("station.file.part")), ("params", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws1/st1")), ("key", mbt_compat::MbtJson::String("s1")), ("name", mbt_compat::MbtJson::String("clip.mp4")), ("keep", mbt_compat::MbtJson::True), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None)), ("stream", mbt_compat::MbtJson::True)]))), ("size", mbt_compat::MbtJson::Number(Double::from_bits(0x40C1940000000000UL.reinterpret_as_int64()), Option::None))])); if !(__mbt_aa_326 == __mbt_aa_327) { panic("assert_eq failed at direct_part_wbtest.mbt:44") } }
   n.close()
 }

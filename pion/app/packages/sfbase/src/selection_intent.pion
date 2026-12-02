@@ -2,11 +2,11 @@
 // source: selection_intent.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 import "settings"
@@ -173,7 +173,7 @@ pub fn selection_intent_unpin(id : Int) -> Unit {
 /// Toggles collapsed/expanded state of a pinned reply card.
 pub fn selection_intent_toggle_collapse(id : Int) -> Unit {
   let cur = signals::untracked(fn() { pinned_intents.get() })
-  pinned_intents.set(mbt_compat::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { { let __mbt_su_b_861 : PinnedIntent = p; PinnedIntent::{ origin: __mbt_su_b_861.origin, id: __mbt_su_b_861.id, draft: __mbt_su_b_861.draft, selection: __mbt_su_b_861.selection, intent: __mbt_su_b_861.intent, reply: __mbt_su_b_861.reply, model: __mbt_su_b_861.model, collapsed: !p.collapsed } } } else { p } }))
+  pinned_intents.set(mbt_compat::arr_map(cur, fn(p : PinnedIntent) { if p.id == id { { let __mbt_su_b_862 : PinnedIntent = p; PinnedIntent::{ origin: __mbt_su_b_862.origin, id: __mbt_su_b_862.id, draft: __mbt_su_b_862.draft, selection: __mbt_su_b_862.selection, intent: __mbt_su_b_862.intent, reply: __mbt_su_b_862.reply, model: __mbt_su_b_862.model, collapsed: !p.collapsed } } } else { p } }))
 }
 
 ///|
@@ -244,9 +244,9 @@ fn intent_note_run(src : Source, id : Int) -> Unit {
     match res {
       Ok(v) =>
       intent_note_set(id, fn(n) {
-        { let __mbt_su_b_862 : IntentNote = n; IntentNote::{ id: __mbt_su_b_862.id, draft: __mbt_su_b_862.draft, row: __mbt_su_b_862.row, anchor: __mbt_su_b_862.anchor, before: __mbt_su_b_862.before, station: __mbt_su_b_862.station, thread: __mbt_su_b_862.thread, selection: __mbt_su_b_862.selection, message_ts: __mbt_su_b_862.message_ts, author: __mbt_su_b_862.author, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), error: __mbt_su_b_862.error } }
+        { let __mbt_su_b_863 : IntentNote = n; IntentNote::{ id: __mbt_su_b_863.id, draft: __mbt_su_b_863.draft, row: __mbt_su_b_863.row, anchor: __mbt_su_b_863.anchor, before: __mbt_su_b_863.before, station: __mbt_su_b_863.station, thread: __mbt_su_b_863.thread, selection: __mbt_su_b_863.selection, message_ts: __mbt_su_b_863.message_ts, author: __mbt_su_b_863.author, loading: false, intent: settings::text(Some(v), "intent"), reply: settings::text(Some(v), "reply"), model: settings::text(Some(v), "model"), error: __mbt_su_b_863.error } }
       })
-      Err(e) => intent_note_set(id, fn(n) { { let __mbt_su_b_863 : IntentNote = n; IntentNote::{ id: __mbt_su_b_863.id, draft: __mbt_su_b_863.draft, row: __mbt_su_b_863.row, anchor: __mbt_su_b_863.anchor, before: __mbt_su_b_863.before, station: __mbt_su_b_863.station, thread: __mbt_su_b_863.thread, selection: __mbt_su_b_863.selection, message_ts: __mbt_su_b_863.message_ts, author: __mbt_su_b_863.author, loading: false, intent: __mbt_su_b_863.intent, reply: __mbt_su_b_863.reply, model: __mbt_su_b_863.model, error: error_words(e) } } })
+      Err(e) => intent_note_set(id, fn(n) { { let __mbt_su_b_864 : IntentNote = n; IntentNote::{ id: __mbt_su_b_864.id, draft: __mbt_su_b_864.draft, row: __mbt_su_b_864.row, anchor: __mbt_su_b_864.anchor, before: __mbt_su_b_864.before, station: __mbt_su_b_864.station, thread: __mbt_su_b_864.thread, selection: __mbt_su_b_864.selection, message_ts: __mbt_su_b_864.message_ts, author: __mbt_su_b_864.author, loading: false, intent: __mbt_su_b_864.intent, reply: __mbt_su_b_864.reply, model: __mbt_su_b_864.model, error: error_words(e) } } })
     }
   })
 }

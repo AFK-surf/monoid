@@ -152,11 +152,16 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true
+          refresh_chat = true
+        } else if kind == "pending_queue" {
+          // (a message sent to a chat asked for here, or taken back: its page's outbox)
+          refresh_chat = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
         if kind == "session.new" {
           refresh_chats = true
           all_chats_dirty = true
+          refresh_chat = true
         } else if kind == "chat.send" {
           refresh_chat = true
         }
@@ -190,6 +195,14 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "stations")
       emit_topic_refresh(sess, "settings")
     }
+    // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
+    if refresh_stations || refresh_lock || all_chats_dirty {
+      emit_topic_refresh(sess, "newChat")
+    }
+    // (a chat's control reads its chat's row: one chat changed is enough)
+    if refresh_stations || refresh_lock || refresh_chats {
+      emit_topic_refresh(sess, "pick")
+    }
     if refresh_marks {
       emit_topic_refresh(sess, "workspaceMarks")
     }
@@ -203,6 +216,23 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "fleet")
     }
     flush_session_md_stores(sess)
+  }
+  // what is chosen changed (`choose.ts` `#changed`: a pick, a draft, a borrowing, a pending chat's key)
+  if sess.core.take_choose_touched() {
+    emit_topic_refresh(sess, "newChat")
+    emit_topic_refresh(sess, "pick")
+  }
+  // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
+  if sess.core.take_lock_draft_touched() {
+    emit_topic_refresh(sess, "lockDraft")
+  }
+  // approving face to face moved on (`lockSeen.touch`): the new devices showing this one's code, this one's own try
+  let (pair_prompts, pair_lock) = sess.core.take_pair_touched()
+  if pair_prompts {
+    emit_topic_refresh(sess, "lockPrompts")
+  }
+  if pair_lock {
+    emit_topic_refresh(sess, "lock")
   }
   next_due
 }

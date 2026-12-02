@@ -822,7 +822,7 @@ export const AgentsLive = (control: Control) =>
         // In sandboxes no Codex here holds the refresh token: it is renewed here whenever it runs out.
         codexRenewRunning: async (id) => await codex.renewLogin(id),
         agyRenew: (home) => agyRenew(home),
-        status: async (id, recheck, restricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted); return { check: h.check ?? null, quota: h.quota ?? null }; },
+        status: async (id, recheck, restricted) => { const h = await accounts.lentHealth(id, recheck === true, restricted); return { check: h.check ?? null, quota: h.quota ?? null, ...(h.quotaUnanswered === true ? { quotaUnanswered: true } : {}) }; },
         loginExpired: (id) => accounts.markLoginExpired(id),
         borrowUnavailable: (id) => accounts.markBorrowUnavailable(id),
         changed: () => events.overviewSoon("sharing"),

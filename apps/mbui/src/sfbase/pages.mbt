@@ -1194,6 +1194,7 @@ fn setting_kind(r : @settings.Route) -> String {
     SecurityOpen => "SecurityOpen"
     Vault => "Vault"
     Stations => "Stations"
+    StationsOverview => "StationsOverview"
     Station(_) => "Station"
     Profiles(_) => "Profiles"
     ProfilesOverview => "ProfilesOverview"
@@ -1541,6 +1542,7 @@ fn setting_way(r : @settings.Route) -> Array[@settings.Route] {
   match r {
     Memory(_) => [Memories]
     StationMove(a) => [Stations, Station(a)]
+    StationsOverview => [Stations]
     MemoryDoc(a, _, _) => [Memories, Memory(a)]
     AutoCompletion => [AutoDecisions]
     AutoPolicy(_) => [AutoDecisions, AutoCompletion]
@@ -1854,6 +1856,7 @@ pub fn back_label(p : Page) -> String {
     // (the stations' and the profiles' lists, as their old pages said them to what they led to: an account on several
     // stations, a station's own page)
     Setting(@settings.Route::Stations) | Place("stations") => @sf.t("android-misc.bar.place.stations")
+    Setting(@settings.Route::StationsOverview) => @sf.t("web-pages.stations.overview.title")
     Setting(@settings.Route::Profiles(_)) | Place("profiles") => @sf.t("android-misc.bar.place.profiles")
     Setting(@settings.Route::ProfilesOverview) => @sf.t("web-pages.profiles.overview.title")
     Setting(@settings.Route::ProfilesManage(_)) => @sf.t("web-pages.profiles.sharing.title")

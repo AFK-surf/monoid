@@ -84,7 +84,8 @@ fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, ()
   Some((origin, still_current, auth))
 }
 
-/// Run one cloud operation as `sub` and answer `k` once (`ClientCore::set_cloud_op_executor`).
+/// Run one cloud operation as `sub` and answer `k` once (`ClientCore::set_cloud_op_executor`): `may_send` asked
+/// before each request goes (after a token refreshed, and before the one sent again after a `401`).
 fn runtime_cloud_op_k(
   sess : RuntimeSession,
   sub : String,
@@ -92,6 +93,7 @@ fn runtime_cloud_op_k(
   path : String,
   body : Option[base_codec::Json],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let lang = sess_lang(sess)
   let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub) {
@@ -102,7 +104,7 @@ fn runtime_cloud_op_k(
     }
   }
   let _ = sess.core.rt.fork_quiet_named("cloud-op:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    sync::cloud_op_k(sess.sh, origin, lang, method, path, body, auth, may_send=may_send, fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       match res {
         Err(e) => {
           k(Err(e))
@@ -268,6 +270,9 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
             emit_topic_refresh(sess, "workspaces")
             emit_topic_refresh(sess, "workspace")
             emit_topic_refresh(sess, "stations")
+            // (a new chat's page and a model control read the stations: `choose.ts`)
+            emit_topic_refresh(sess, "newChat")
+            emit_topic_refresh(sess, "pick")
             emit_topic_refresh(sess, "chats")
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
@@ -314,6 +319,9 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
             emit_topic_refresh(sess, "workspaces")
             emit_topic_refresh(sess, "workspace")
             emit_topic_refresh(sess, "stations")
+            // (a new chat's page and a model control read the stations: `choose.ts`)
+            emit_topic_refresh(sess, "newChat")
+            emit_topic_refresh(sess, "pick")
             emit_topic_refresh(sess, "chats")
             let _ = reconcile_station_autodial(sess)
           }

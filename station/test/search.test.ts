@@ -314,6 +314,49 @@ test("where there is no Spotlight, the home is walked as a search comes: names a
   // Out of time: what was reached, and more said to be there.
   const late = await walk([top], ["plan"], { skip: [], most: 10, ms: -1, now: () => 0 });
   assert.deepEqual(late, { paths: [], left: true });
+  // Lossless early stop: once enough name matches exist at a shallow depth, finish that depth without descending deeper.
+  mkdirSync(join(top, "a/deep/nested"), { recursive: true });
+  writeFileSync(join(top, "plan-1.txt"), "x");
+  writeFileSync(join(top, "plan-2.txt"), "x");
+  writeFileSync(join(top, "plan-3.txt"), "x");
+  writeFileSync(join(top, "a/deep/nested/plan-deep.txt"), "x");
+  const early = await walk([top], ["plan"], { skip: [join(top, "data")], most: 100, ms: 3_000, now: () => 0, enoughNamed: 3 });
+  assert.equal(early.left, true);
+  assert.ok(early.paths.includes(join(top, "plan-1.txt")) && early.paths.includes(join(top, "plan-2.txt")) && early.paths.includes(join(top, "plan-3.txt")));
+  assert.equal(early.paths.includes(join(top, "a/deep/nested/plan-deep.txt")), false);
+});
+
+test("the walk's early stop keeps content matches named by the first word, and counts only what will be listed", async () => {
+  const { FileSearch, walk } = await import("../src/search/files.ts");
+  // Several words: a file whose name has only the first word ranks with the name matches when its text has the rest,
+  // so it is still read once enough name matches stop the walk.
+  const top = mkdtempSync(join(tmpdir(), "search-walk-words-"));
+  dirs.push(top);
+  // Two folders alike, walked one after the other: whichever goes first stops the walk at depth 2, so the other's
+  // note is reached after the stop.
+  for (const d of ["a", "b"]) {
+    mkdirSync(join(top, d, "deeper"), { recursive: true });
+    writeFileSync(join(top, d, "plan-ship-1.txt"), "x");
+    writeFileSync(join(top, d, "plan-ship-2.txt"), "x");
+    writeFileSync(join(top, d, "plan-note.md"), "we ship it");
+    writeFileSync(join(top, d, "deeper/plan-ship-deep.txt"), "x");
+  }
+  const early = await walk([top], ["plan", "ship"], { skip: [], most: 100, ms: 3_000, now: () => 0, enoughNamed: 2 });
+  assert.equal(early.left, true);
+  assert.ok(early.paths.includes(join(top, "a/plan-note.md")) && early.paths.includes(join(top, "b/plan-note.md")));
+  assert.equal(early.paths.some((p) => p.endsWith("plan-ship-deep.txt")), false);
+
+  // What the listing drops (the home's Library) does not count toward stopping: one hit, and nothing more said.
+  const home = mkdtempSync(join(tmpdir(), "search-walk-noise-"));
+  dirs.push(home);
+  mkdirSync(join(home, "Library"), { recursive: true });
+  mkdirSync(join(home, "docs"), { recursive: true });
+  writeFileSync(join(home, "library-notes.txt"), "x");
+  writeFileSync(join(home, "docs/other.txt"), "x");
+  const lib = new FileSearch({ home, protect: () => [], roots: () => [], personal: () => false, spotlight: null });
+  const one = (await lib.query(["library"], { workspace: "W1", home: true, scopes: ["write"] }, 1))!;
+  assert.deepEqual(one.hits.map((h) => h.path), [join(home, "library-notes.txt")]);
+  assert.equal(one.more, false);
 });
 
 test("Documents, Desktop and Downloads are searched through still.fail Helper, only where it holds their grant", async () => {

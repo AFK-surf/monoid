@@ -603,7 +603,7 @@ fn narrow_made_as(
     Settings | Setting(Home) =>
       made("settings", fn(p, core, here, frame, stint, _acts) {
         @sfpages.settings_home_node(p, core, here, fn(r) { (core.push)(r) }, on_back=core.pop, frame~, stint~, bars=fn() {
-          @sf.layout(p.window_w()) is @sf.Layout::Small
+          @sf.layout(p.window_w()) is @sf.Layout::Small && !@sf.native_on()
         })
       })
     Setting(About) => made("about", fn(p, core, _here, frame, _stint, _acts) { @sfpages.about_node(p, core, on_back=core.pop, frame~) })
@@ -843,6 +843,17 @@ fn narrow_made_as(
     Setting(Stations) =>
       made_at("stations", place, fn(p, core, here, frame, _stint, _acts, serial) {
         @sfpages.stations_list_node(p, core, here, on_back=core.pop, frame~, shown=fn() { app.nav.shows(serial) })
+      })
+    Setting(StationsOverview) =>
+      made("stations-overview", fn(p, core, here, frame, _stint, acts) {
+        @sfpages.stations_overview_node(
+          p,
+          core,
+          here,
+          on_back=core.pop,
+          frame~,
+          bar_actions?=if place { Some(acts) } else { None },
+        )
       })
     Setting(Profiles("")) =>
       made("profiles/", fn(p, core, here, frame, _stint, acts) {

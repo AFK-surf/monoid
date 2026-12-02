@@ -150,7 +150,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let session_ready : Channel[Bool] = Channel::new(1)
   let local_admin = env_get(w,"STILLFAIL_LOCAL_ADMIN") == Some("1")
   let parts = env_get(w,"STILLFAIL_PARTS_DOOR") == Some("1")
-  let exporter_pid = AtomicInt::new(0)
+  let exporter = ExporterHandle::new(fs_exists(w, reader))
   let admin_events = boxes[1]
   let session_events = boxes[0]
   let upkeep = actors.upkeep
@@ -173,10 +173,11 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   scope(w, fn(owners : Scope) -> Unit {
     admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let share = host_upkeep::ShareHandle::start(w,owners,data,plane)
+    let moves = host_sessions::MoveHandle::start(w,owners,data,plane,sessions)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
-      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share)) {
+      match host_sessions::run(w,data,assets,tcp_local_port(w,mcp),admin_events,session_events,sessions,session_ready,session_stop,plane=Some(plane),upkeep=Some(upkeep),vault=Some(host_vault::VaultDoor::{data:data,actor:vault,stop:token,station:station_id}),devices=Some(move sess_devices),connects=Some(move sess_connects),share=Some(share),moves=Some(moves),on_rig_yield=Some(token)) {
         Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }
         Ok(_) => ()
       }
@@ -200,7 +201,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
             }
             let routes = host_http::Routes::new()
             if i == 0 {
-              host_sessions::register(routes,sessions,local_admin,share=Some(share))
+              host_sessions::register(routes,sessions,local_admin,share=Some(share),moves=Some(moves))
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
@@ -211,7 +212,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_ui_ask(w,routes,admin_pool)
               if parts {
                 register_admin_upkeep(w,routes,data,sessions,upkeep,admin_pool)
-                register_memory(w,routes,exporter_pid,upkeep.memory)
+                register_memory(w,routes,exporter,upkeep.memory)
               }
             }
             if i == 1 {
@@ -230,7 +231,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
         for i in 0..<3 { if ready.recv() != Some(true) { ok = false } }
         if ok {
           if sessions.send(host_sessions::Request::Serving) { host_sessions::wake() }
-          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter_pid) {
+          match service_loop(w,data,dir,ver,mcp,api,control,signals,watch,token,boxes[1],reader,exporter) {
             Err(e) => { io_eprintln(w, e); failed.store(1) }
             Ok(_) => ()
           }
@@ -244,6 +245,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     } else { failed.store(1) }
     plane.input.close()
     share.stop()
+    moves.stop()
     admin_pool.stop()
     host_runtime::cancel(session_stop)
     host_sessions::wake()

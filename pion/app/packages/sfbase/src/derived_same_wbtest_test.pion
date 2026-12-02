@@ -2,11 +2,11 @@
 // source: derived_same_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "halt"
 import "mbt_compat"
@@ -30,7 +30,7 @@ fn same_source(value : mbt_compat::Ref[mbt_compat::MbtJson], changes : signals::
 /// What `work` makes of the topic `{n, noise}`: its `n`, and words made anew each time (never the object made last).
 fn same_work(v : mbt_compat::MbtJson, _was : Option[(Int, String)]) -> (Int, String) {
   let n = match v {
-    mbt_compat::MbtJson::Object(__mbt_jm_275) if (match mbt_compat::ordered_map_get_mapkey(__mbt_jm_275, "n") { Some(mbt_compat::MbtJson::Number(n, _)) => true, _ => false }) => match mbt_compat::ordered_map_get_mapkey(__mbt_jm_275, "n") { Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int(), _ => panic("unreachable") }
+    mbt_compat::MbtJson::Object(__mbt_jm_276) if (match mbt_compat::ordered_map_get_mapkey(__mbt_jm_276, "n") { Some(mbt_compat::MbtJson::Number(n, _)) => true, _ => false }) => match mbt_compat::ordered_map_get_mapkey(__mbt_jm_276, "n") { Some(mbt_compat::MbtJson::Number(n, _)) => n.to_int(), _ => panic("unreachable") }
     _ => -1
   }
   let words = StringBuilder()
@@ -43,7 +43,7 @@ fn same_work(v : mbt_compat::MbtJson, _was : Option[(Int, String)]) -> (Int, Str
 test "a topic changed where its Derived's work does not read runs nothing that reads what it made" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:30:17-30:44@stillfail")
-  let value = mbt_compat::ref_new(({ let __mbt_asc_276 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_276 }))
+  let value = mbt_compat::ref_new(({ let __mbt_asc_277 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_277 }))
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let worked = mbt_compat::ref_new(0)
@@ -61,19 +61,19 @@ test "a topic changed where its Derived's work does not read runs nothing that r
     ran.v += 1
   }, loc="src/sfbase/derived_same_wbtest.mbt:44:14-47:5@stillfail")
   w.read(fn() { made.get() }) |> ignore
-  { let __mbt_aa_277 = made.get(); if !(__mbt_aa_277 == Some((1, "n=1"))) { panic("assert_eq failed at derived_same_wbtest.mbt:49") } }
-  { let __mbt_aa_278 = (worked.v, ran.v); let __mbt_aa_279 = (1, 1); if !(__mbt_aa_278 == __mbt_aa_279) { panic("assert_eq failed at derived_same_wbtest.mbt:50") } }
+  { let __mbt_aa_278 = made.get(); if !(__mbt_aa_278 == Some((1, "n=1"))) { panic("assert_eq failed at derived_same_wbtest.mbt:49") } }
+  { let __mbt_aa_279 = (worked.v, ran.v); let __mbt_aa_280 = (1, 1); if !(__mbt_aa_279 == __mbt_aa_280) { panic("assert_eq failed at derived_same_wbtest.mbt:50") } }
   // the topic changes in what `work` does not read: worked out again, the same made, nothing that reads it run
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(1)
-  { let __mbt_aa_280 = worked.v; let __mbt_aa_281 = 2; if !(__mbt_aa_280 == __mbt_aa_281) { panic("assert_eq failed at derived_same_wbtest.mbt:54") } }
-  { let __mbt_aa_282 = ran.v; let __mbt_aa_283 = 1; if !(__mbt_aa_282 == __mbt_aa_283) { panic("assert_eq failed at derived_same_wbtest.mbt:55") } }
-  { let __mbt_aa_284 = w.is_stale(); if __mbt_aa_284 { panic("assertion failed at derived_same_wbtest.mbt:56: expected false") } }
+  { let __mbt_aa_281 = worked.v; let __mbt_aa_282 = 2; if !(__mbt_aa_281 == __mbt_aa_282) { panic("assert_eq failed at derived_same_wbtest.mbt:54") } }
+  { let __mbt_aa_283 = ran.v; let __mbt_aa_284 = 1; if !(__mbt_aa_283 == __mbt_aa_284) { panic("assert_eq failed at derived_same_wbtest.mbt:55") } }
+  { let __mbt_aa_285 = w.is_stale(); if __mbt_aa_285 { panic("assertion failed at derived_same_wbtest.mbt:56: expected false") } }
   // what `work` reads changes: told
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(2)
-  { let __mbt_aa_285 = made.get(); if !(__mbt_aa_285 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:60") } }
-  { let __mbt_aa_286 = ran.v; let __mbt_aa_287 = 2; if !(__mbt_aa_286 == __mbt_aa_287) { panic("assert_eq failed at derived_same_wbtest.mbt:61") } }
+  { let __mbt_aa_286 = made.get(); if !(__mbt_aa_286 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:60") } }
+  { let __mbt_aa_287 = ran.v; let __mbt_aa_288 = 2; if !(__mbt_aa_287 == __mbt_aa_288) { panic("assert_eq failed at derived_same_wbtest.mbt:61") } }
   stop()
   w.stop()
 }
@@ -82,7 +82,7 @@ test "a topic changed where its Derived's work does not read runs nothing that r
 test "a Derived's own value tells nothing where work makes the same again, by its kept computed alone" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:69:17-69:44@stillfail")
-  let value = mbt_compat::ref_new(({ let __mbt_asc_288 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_288 }))
+  let value = mbt_compat::ref_new(({ let __mbt_asc_289 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_289 }))
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
@@ -100,10 +100,10 @@ test "a Derived's own value tells nothing where work makes the same again, by it
   }, loc="src/sfbase/derived_same_wbtest.mbt:82:14-85:5@stillfail")
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(1)
-  { let __mbt_aa_289 = ran.v; let __mbt_aa_290 = 1; if !(__mbt_aa_289 == __mbt_aa_290) { panic("assert_eq failed at derived_same_wbtest.mbt:88") } }
+  { let __mbt_aa_290 = ran.v; let __mbt_aa_291 = 1; if !(__mbt_aa_290 == __mbt_aa_291) { panic("assert_eq failed at derived_same_wbtest.mbt:88") } }
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(2)
-  { let __mbt_aa_291 = ran.v; let __mbt_aa_292 = 2; if !(__mbt_aa_291 == __mbt_aa_292) { panic("assert_eq failed at derived_same_wbtest.mbt:91") } }
+  { let __mbt_aa_292 = ran.v; let __mbt_aa_293 = 2; if !(__mbt_aa_292 == __mbt_aa_293) { panic("assert_eq failed at derived_same_wbtest.mbt:91") } }
   stop()
 }
 
@@ -111,22 +111,22 @@ test "a Derived's own value tells nothing where work makes the same again, by it
 test "what reads a Derived's value alone, a watch over it, is not told as its topic changes where work does not read" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:98:17-98:44@stillfail")
-  let value = mbt_compat::ref_new(({ let __mbt_asc_293 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_293 }))
+  let value = mbt_compat::ref_new(({ let __mbt_asc_294 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_294 }))
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
   let params : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("k", mbt_compat::MbtJson::String("1"))])
   let w = signals::watch(fn() { })
-  { let __mbt_aa_294 = w.read(fn() { d.value(src, params) }); if !(__mbt_aa_294 == Some((1, "n=1"))) { panic("assert_eq failed at derived_same_wbtest.mbt:105") } }
+  { let __mbt_aa_295 = w.read(fn() { d.value(src, params) }); if !(__mbt_aa_295 == Some((1, "n=1"))) { panic("assert_eq failed at derived_same_wbtest.mbt:105") } }
   // the topic changes in what `work` does not read: the watch not told
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(1)
-  { let __mbt_aa_295 = w.is_stale(); if __mbt_aa_295 { panic("assertion failed at derived_same_wbtest.mbt:109: expected false") } }
+  { let __mbt_aa_296 = w.is_stale(); if __mbt_aa_296 { panic("assertion failed at derived_same_wbtest.mbt:109: expected false") } }
   // what `work` reads changes: told, and read anew it has it
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(2)
-  { let __mbt_aa_296 = w.is_stale(); if !(__mbt_aa_296) { panic("assertion failed at derived_same_wbtest.mbt:113: expected true") } }
-  { let __mbt_aa_297 = w.read(fn() { d.value(src, params) }); if !(__mbt_aa_297 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:114") } }
+  { let __mbt_aa_297 = w.is_stale(); if !(__mbt_aa_297) { panic("assertion failed at derived_same_wbtest.mbt:113: expected true") } }
+  { let __mbt_aa_298 = w.read(fn() { d.value(src, params) }); if !(__mbt_aa_298 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:114") } }
   w.stop()
 }
 
@@ -134,7 +134,7 @@ test "what reads a Derived's value alone, a watch over it, is not told as its to
 test "what reads Derived::read follows its topic as well: told as the topic changes, whatever work made" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:121:17-121:44@stillfail")
-  let value = mbt_compat::ref_new(({ let __mbt_asc_298 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_298 }))
+  let value = mbt_compat::ref_new(({ let __mbt_asc_299 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_299 }))
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
@@ -143,7 +143,7 @@ test "what reads Derived::read follows its topic as well: told as the topic chan
   w.read(fn() { d.read(src, params).0 }) |> ignore
   value.v = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]))
   changes.set(1)
-  { let __mbt_aa_299 = w.is_stale(); if !(__mbt_aa_299) { panic("assertion failed at derived_same_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_300 = w.is_stale(); if !(__mbt_aa_300) { panic("assertion failed at derived_same_wbtest.mbt:131: expected true") } }
   w.stop()
 }
 
@@ -153,23 +153,23 @@ test "a chat list's params and key are made once for each workspace and filter: 
     for filter in ["all", "mine", "watching", "hidden", ""] {
       let (params, said) = chats_asked_said(scope_, filter)
       let fresh = chats_params(scope_, filter)
-      { let __mbt_aa_300 = params; let __mbt_aa_301 = fresh; if !(__mbt_aa_300 == __mbt_aa_301) { panic("assert_eq failed at derived_same_wbtest.mbt:141") } }
-      { let __mbt_aa_302 = said; let __mbt_aa_303 = topic_key("chats", fresh); if !(__mbt_aa_302 == __mbt_aa_303) { panic("assert_eq failed at derived_same_wbtest.mbt:142") } }
+      { let __mbt_aa_301 = params; let __mbt_aa_302 = fresh; if !(__mbt_aa_301 == __mbt_aa_302) { panic("assert_eq failed at derived_same_wbtest.mbt:141") } }
+      { let __mbt_aa_303 = said; let __mbt_aa_304 = topic_key("chats", fresh); if !(__mbt_aa_303 == __mbt_aa_304) { panic("assert_eq failed at derived_same_wbtest.mbt:142") } }
       // (read again: nothing made, nothing written out)
       let (again, said_again) = chats_asked_said(scope_, filter)
-      { let __mbt_aa_304 = physical_equal(params, again) && physical_equal(said, said_again); if !(__mbt_aa_304) { panic("assertion failed at derived_same_wbtest.mbt:145: expected true") } }
+      { let __mbt_aa_305 = physical_equal(params, again) && physical_equal(said, said_again); if !(__mbt_aa_305) { panic("assertion failed at derived_same_wbtest.mbt:145: expected true") } }
     }
   }
   // (the key as written whole, its fields in the order they are asked)
-  { let __mbt_aa_305 = chats_asked_said("w\"1", "watching").1; let __mbt_aa_306 = "chats\u{1}{\"scope\":\"w\\\"1\",\"mine\":false,\"watching\":true}"; if !(__mbt_aa_305 == __mbt_aa_306) { panic("assert_eq failed at derived_same_wbtest.mbt:149") } }
-  { let __mbt_aa_307 = chats_asked_said("w", "mine").1; let __mbt_aa_308 = "chats\u{1}{\"scope\":\"w\",\"mine\":true}"; if !(__mbt_aa_307 == __mbt_aa_308) { panic("assert_eq failed at derived_same_wbtest.mbt:150") } }
+  { let __mbt_aa_306 = chats_asked_said("w\"1", "watching").1; let __mbt_aa_307 = "chats\u{1}{\"scope\":\"w\\\"1\",\"mine\":false,\"watching\":true}"; if !(__mbt_aa_306 == __mbt_aa_307) { panic("assert_eq failed at derived_same_wbtest.mbt:149") } }
+  { let __mbt_aa_308 = chats_asked_said("w", "mine").1; let __mbt_aa_309 = "chats\u{1}{\"scope\":\"w\",\"mine\":true}"; if !(__mbt_aa_308 == __mbt_aa_309) { panic("assert_eq failed at derived_same_wbtest.mbt:150") } }
 }
 
 ///|
 test "Derived::read_said, its key given, reads what Derived::read does" {
   kept_reset()
   let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/derived_same_wbtest.mbt:156:17-156:44@stillfail")
-  let value = mbt_compat::ref_new(({ let __mbt_asc_309 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_309 }))
+  let value = mbt_compat::ref_new(({ let __mbt_asc_310 : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("noise", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])); __mbt_asc_310 }))
   let changes = signals::signal(0)
   let src = same_source(value, changes)
   let d : Derived[(Int, String)] = Derived::new("same", same_work)
@@ -177,9 +177,9 @@ test "Derived::read_said, its key given, reads what Derived::read does" {
   let w = signals::watch(fn() { })
   let by_key = w.read(fn() { d.read_said(src, params, topic_key("same", params)) })
   let whole = w.read(fn() { d.read(src, params) })
-  { let __mbt_aa_310 = by_key.0; if !(__mbt_aa_310 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:165") } }
-  { let __mbt_aa_311 = by_key.0; let __mbt_aa_312 = whole.0; if !(__mbt_aa_311 == __mbt_aa_312) { panic("assert_eq failed at derived_same_wbtest.mbt:166") } }
-  { let __mbt_aa_313 = by_key.1.version; let __mbt_aa_314 = whole.1.version; if !(__mbt_aa_313 == __mbt_aa_314) { panic("assert_eq failed at derived_same_wbtest.mbt:167") } }
+  { let __mbt_aa_311 = by_key.0; if !(__mbt_aa_311 == Some((2, "n=2"))) { panic("assert_eq failed at derived_same_wbtest.mbt:165") } }
+  { let __mbt_aa_312 = by_key.0; let __mbt_aa_313 = whole.0; if !(__mbt_aa_312 == __mbt_aa_313) { panic("assert_eq failed at derived_same_wbtest.mbt:166") } }
+  { let __mbt_aa_314 = by_key.1.version; let __mbt_aa_315 = whole.1.version; if !(__mbt_aa_314 == __mbt_aa_315) { panic("assert_eq failed at derived_same_wbtest.mbt:167") } }
   w.stop()
 }
 
@@ -194,10 +194,10 @@ test "a topic declared again is found by the key it was declared with: kept once
   declare_topic(src, "chats", a) |> ignore
   declare_topic(src, "chats", a.copy()) |> ignore
   declare_topic(src, "chats", b) |> ignore
-  { let __mbt_aa_315 = mbt_compat::arr_map(declared_topics.v, fn(d) { d.3 }); let __mbt_aa_316 = [topic_key("chats", a), topic_key("chats", b)]; if !(__mbt_aa_315 == __mbt_aa_316) { panic("assert_eq failed at derived_same_wbtest.mbt:182") } }
+  { let __mbt_aa_316 = mbt_compat::arr_map(declared_topics.v, fn(d) { d.3 }); let __mbt_aa_317 = [topic_key("chats", a), topic_key("chats", b)]; if !(__mbt_aa_316 == __mbt_aa_317) { panic("assert_eq failed at derived_same_wbtest.mbt:182") } }
   declare_page_topic(src, "chats", b)
   declare_page_topic(src, "chats", b.copy())
-  { let __mbt_aa_317 = mbt_compat::arr_map(page_declared.v, fn(d) { d.3 }); let __mbt_aa_318 = [topic_key("chats", b)]; if !(__mbt_aa_317 == __mbt_aa_318) { panic("assert_eq failed at derived_same_wbtest.mbt:185") } }
+  { let __mbt_aa_318 = mbt_compat::arr_map(page_declared.v, fn(d) { d.3 }); let __mbt_aa_319 = [topic_key("chats", b)]; if !(__mbt_aa_318 == __mbt_aa_319) { panic("assert_eq failed at derived_same_wbtest.mbt:185") } }
   declared_reset()
-  { let __mbt_aa_319 = declared_topics.v.length() + page_declared.v.length(); let __mbt_aa_320 = 0; if !(__mbt_aa_319 == __mbt_aa_320) { panic("assert_eq failed at derived_same_wbtest.mbt:187") } }
+  { let __mbt_aa_320 = declared_topics.v.length() + page_declared.v.length(); let __mbt_aa_321 = 0; if !(__mbt_aa_320 == __mbt_aa_321) { panic("assert_eq failed at derived_same_wbtest.mbt:187") } }
 }

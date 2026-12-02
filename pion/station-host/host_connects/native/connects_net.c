@@ -72,13 +72,42 @@ static size_t hc_header_cb(char *buffer, size_t size, size_t nitems, void *userd
 static void hc_apply_tls_env(CURL *c) {
   const char *ca = getenv("SSL_CERT_FILE");
   if (!ca || !ca[0]) ca = getenv("NODE_EXTRA_CA_CERTS");
-  if (ca && ca[0]) {
-    curl_easy_setopt(c, CURLOPT_CAINFO, ca);
+  if (ca && ca[0]) curl_easy_setopt(c, CURLOPT_CAINFO, ca);
+}
+
+static int hc_fd_signalled(int fd) {
+  if (fd < 0) return 0;
+  struct pollfd pfd = { fd, POLLIN, 0 };
+  return poll(&pfd, 1, 0) > 0 && (pfd.revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL));
+}
+
+static CURLcode hc_perform_cancellable(CURL *c, int32_t cancel_fd) {
+  if (cancel_fd < 0) return curl_easy_perform(c);
+  if (hc_fd_signalled(cancel_fd)) return CURLE_ABORTED_BY_CALLBACK;
+  CURLM *m = curl_multi_init();
+  if (!m) return CURLE_OUT_OF_MEMORY;
+  if (curl_multi_add_handle(m, c) != CURLM_OK) { curl_multi_cleanup(m); return CURLE_FAILED_INIT; }
+  CURLcode rc = CURLE_FAILED_INIT;
+  int running = 0;
+  for (;;) {
+    if (hc_fd_signalled(cancel_fd)) { rc = CURLE_ABORTED_BY_CALLBACK; break; }
+    if (curl_multi_perform(m, &running) != CURLM_OK) break;
+    if (running == 0) {
+      int msgs = 0;
+      for (CURLMsg *msg; (msg = curl_multi_info_read(m, &msgs)) != NULL; )
+        if (msg->msg == CURLMSG_DONE && msg->easy_handle == c) rc = msg->data.result;
+      break;
+    }
+    struct curl_waitfd extra = { (curl_socket_t)cancel_fd, CURL_WAIT_POLLIN, 0 };
+    if (curl_multi_poll(m, &extra, 1, 100, NULL) != CURLM_OK) break;
   }
+  curl_multi_remove_handle(m, c);
+  curl_multi_cleanup(m);
+  return rc;
 }
 
 // Generic HTTP/TLS request via libcurl. Never follows redirects (prevents SSRF / token leak).
-// Returns malloc'd body (caller frees) or NULL on transport error.
+// Returns malloc'd body (caller frees) or NULL on transport error or cancellation.
 char *hc_http_request(
   const char *method,
   const char *url,
@@ -86,6 +115,7 @@ char *hc_http_request(
   const char *body,
   int32_t body_len,
   int32_t timeout_ms,
+  int32_t cancel_fd,
   int32_t *out_status,
   int32_t *out_len,
   char *out_etag,
@@ -94,7 +124,7 @@ char *hc_http_request(
   if (out_status) *out_status = 0;
   if (out_len) *out_len = 0;
   if (out_etag && out_etag_cap > 0) out_etag[0] = '\0';
-  if (!url || !url[0]) return NULL;
+  if (!url || !url[0] || hc_fd_signalled(cancel_fd)) return NULL;
 
   CURL *c = curl_easy_init();
   if (!c) return NULL;
@@ -151,7 +181,7 @@ char *hc_http_request(
   curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, (long)(timeout_ms > 0 ? timeout_ms : 30000));
   hc_apply_tls_env(c);
 
-  CURLcode rc = curl_easy_perform(c);
+  CURLcode rc = hc_perform_cancellable(c, cancel_fd);
   long code = 0;
   if (rc == CURLE_OK) {
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &code);

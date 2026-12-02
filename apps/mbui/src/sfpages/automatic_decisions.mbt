@@ -320,10 +320,11 @@ fn form_rows_node(
       disabled=busy,
     )
     // (its choices beside its row, as what opened them)
-    g.box(fn(at) {
-      @sf.link_row_node(
-        at,
-        fn() { @sf.t("web-pages.automaticDecisions.model") },
+    @sf.row_box_node(
+      g,
+      fn() { @sf.t("web-pages.automaticDecisions.model") },
+      opener=fn(at) {
+        @sf.menu_drag_button(at, count=fn() { if busy() { 0 } else { items(field(d(), "pick"), "options").length() } }, search=true) |> ignore
         fn() {
           if !@signals.untracked(busy) {
             let now = @signals.untracked(model_id)
@@ -336,11 +337,13 @@ fn form_rows_node(
               }
             }, from=Node(at))
           }
-        },
-        value=chosen,
-      )
-    })
-    |> ignore
+        }
+      },
+      fn(s) {
+        s.value(chosen)
+        s.chevron()
+      },
+    )
     g.show(can_review, fn(r) {
       @sf.link_row_node(
         r,

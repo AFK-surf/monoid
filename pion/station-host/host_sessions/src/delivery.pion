@@ -1,4 +1,6 @@
 import "base_codec"
+import "host_mesh"
+import "station_ops"
 import "host_http"
 import "sql_db"
 import "station_store"
@@ -24,10 +26,15 @@ fn recipients(db : sql_db::Db, thread : base_codec::Json, workspace : Option[bas
   Ok(keys)
 }
 
-fn message(w : World, db : sql_db::Db, id : String, body : String, author : String) -> host_http::Reply {
+fn message(w : World, db : sql_db::Db, data : String, id : String, body : String, author : String) -> host_http::Reply {
   let thread = match sql_db::parse_int64_strict(id) { Some(i) if i > 0L => i; _ => return reply(400,"invalid thread") }
   let text = match IncomingMessage::from_json(body) { Ok(v) => v.text.trim(); _ => "" }
   if text == "" { return reply(400,"a message needs text") }
+  // (a chat handed to another station and shown there: said where it went, run nothing here)
+  match moved_from_thread(db,thread) {
+    Some(m) => return reply(409,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(host_upkeep::config_lang(w,data).tr("station.move.movedThere",[]))),("moved",m)])))
+    None => ()
+  }
   let result = db.tx(fn(t : sql_db::Db) -> Result[Int64,sql_db::SqlError] {
     let tid = sql_db::int64_to_json(thread)
     let row = match t.first("SELECT hidden_by,created_by FROM threads WHERE id=?1",[tid])? { Some(r) => r; None => return Err(reject("unknown thread")) }
@@ -38,6 +45,16 @@ fn message(w : World, db : sql_db::Db, id : String, body : String, author : Stri
     Ok(n)
   })
   match result { Ok(n) => reply(200,base_codec::json_stringify(base_codec::json_obj([("n",sql_db::int64_to_json(n))]))); Err(e) => reply(if e.code == -1 { 409 } else { 500 },e.message) }
+}
+
+// Whether session `key` takes a letter here now, asked in the letter's own transaction for a letter from here and from
+// another station alike: not one said gone (`handed_over`), shown where it went or not yet, whose letter would stay
+// behind.
+fn can_accept_letter(t : sql_db::Db, key : String) -> Result[Unit,sql_db::SqlError] {
+  match t.first("SELECT 1 FROM handed_over WHERE session=?1",[base_codec::json_str(key)])? {
+    Some(_) => Err(reject("that chat is moving to another station or went there: send it again in a moment, to where it is"))
+    None => Ok(())
+  }
 }
 
 fn append_letter(db : sql_db::Db, thread : base_codec::Json, sender : String, text : String, way : String, title : String, now : Int64) -> Result[base_codec::Json,sql_db::SqlError] {
@@ -63,6 +80,7 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
     let tid = sql_db::row_val(row,"id")
     let targets = recipients(t,tid,Some(sql_db::row_val(row,"ws")))?
     for key in targets { if key == sender { return Err(reject("use chat_post for your own conversation")) } }
+    for key in targets { can_accept_letter(t,key)? }
     let now = clock_now_ms(w)
     let title = text_column(row,"sender_title")
     let n = append_letter(t,tid,sender,"From " + title + " (" + sender + ")\n\n" + text,"in",title,now)?
@@ -76,4 +94,50 @@ fn send_letter(w : World, db : sql_db::Db, sender : String, request : Letter) ->
     Ok(())
   })
   match result { Ok(_) => text_result("Sent to " + request.to + ".",false); Err(e) => text_result(e.message,true) }
+}
+
+// A letter another station's session sends to a chat here (sessions/messages.ts `fromPeer`): in the chat's home
+// thread, from that station's session by its station and key, for its sessions to take; only in the workspace the
+// request was admitted in.
+fn letter_from_peer(w : World, data : String, home : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a message") }
+  let text = field(request,"text").trim()
+  let target = field(request,"to")
+  let from = field(request,"session")
+  if text == "" || target == "" || from == "" { return Err("a message needs to, session and text") }
+  let title = match base_codec::json_get(request,"from") { Some(f) if field(f,"title").trim() != "" => field(f,"title"); _ => from }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let result = db.tx(fn(t : sql_db::Db) -> Result[base_codec::Json,sql_db::SqlError] {
+    let row = match t.first("SELECT th.id,th.hidden_by,s.archived_by,COALESCE(th.title,s.title,s.key) title FROM sessions s JOIN thread_sessions target ON target.session=s.key AND target.left_at IS NULL JOIN threads th ON th.id=target.thread WHERE s.key=?1 AND s.archived_at IS NULL AND COALESCE(s.ws,?2)=?3 ORDER BY (th.home=s.key) DESC,th.id DESC LIMIT 1",[base_codec::json_str(target),base_codec::json_str(home),base_codec::json_str(req.workspace)])? {
+      Some(r) => r
+      None => return Err(reject("no session " + target + " on this station (it may have been deleted)"))
+    }
+    if text_column(row,"hidden_by") == "manual" || text_column(row,"archived_by") == "manual" { return Err(reject("that chat was archived by hand")) }
+    let tid = sql_db::row_val(row,"id")
+    let targets = recipients(t,tid,None)?
+    for key in targets { can_accept_letter(t,key)? }
+    let n = append_letter(t,tid,req.peer + "/" + from,"From " + title + " (" + from + ")\n\n" + text,"in",title,clock_now_ms(w))?
+    for key in targets { let _ = t.run("INSERT INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[tid,n,base_codec::json_str(key)])? }
+    Ok(base_codec::json_obj([("thread",base_codec::json_str(text_column(row,"title"))),("title",base_codec::json_str(text_column(row,"title")))]))
+  })
+  db.close()
+  match result { Ok(v) => Ok(v); Err(e) => Err(e.message) }
+}
+
+// Where the chat thread `id` takes part in was handed, once shown there (store.ts `goneTo`, api 409 `moved`).
+fn moved_from_thread(db : sql_db::Db, thread : Int64) -> Option[base_codec::Json] {
+  // (only where no session of the thread goes on here: a shared thread's own still takes it, seen.ts)
+  match db.first("SELECT h.session,h.station,h.thread,h.there FROM thread_sessions m JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND s.ws LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM thread_sessions m2 JOIN sessions s2 ON s2.key=m2.session WHERE m2.thread=?1 AND m2.left_at IS NULL AND s2.archived_at IS NULL AND (s2.ws IS NULL OR s2.ws NOT LIKE 'handed:%')) ORDER BY h.session LIMIT 1",[sql_db::int64_to_json(thread)]) {
+    Ok(Some(r)) => Some(base_codec::json_obj([("session",sql_db::row_val(r,"session")),("station",sql_db::row_val(r,"station")),("thread",sql_db::row_val(r,"thread")),("there",sql_db::row_val(r,"there"))]))
+    _ => None
+  }
+}
+
+// Where chat `key` of caller session `caller`'s own workspace was handed, once shown there, and that workspace (`home`:
+// this station's, for a session of no other). Another workspace's chat is no chat of the caller's.
+fn handed_to(db : sql_db::Db, caller : String, home : String, key : String) -> Option[(String,String)] {
+  match db.first("SELECT h.station,c.ws FROM handed_over h JOIN sessions s ON s.key=h.session JOIN sessions c ON c.key=?2 WHERE h.session=?1 AND s.ws LIKE 'handed:%' AND h.ws IS c.ws",[base_codec::json_str(key),base_codec::json_str(caller)]) {
+    Ok(Some(r)) => { let ws = text_column(r,"ws"); Some((text_column(r,"station"),if ws == "" { home } else { ws })) }
+    _ => None
+  }
 }

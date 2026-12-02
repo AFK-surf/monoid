@@ -1,0 +1,92 @@
+import "base_codec"
+import "sql_db"
+import "upkeep_move_page"
+
+// What moving toward a station would do (station/src/move/routes.ts `moveView`, chats.ts `plan`): the chats module
+// alone so far, each chat of the workspace a page of the store at a time (by its key, PLAN_PAGE a statement), where it
+// stands as `handed_over` and the turn under way say. `moving`/`last` are the mover's (move.pion in host_sessions).
+
+let PLAN_PAGE : Int = 200
+
+// The chats of `ws` here or handed away, and the one being moved now (`moving`: its key, else "") and the last
+// turn's failed one (`failed`: its key and why).
+pub fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to : String, moving : String, failed : (String,String)) -> Result[Array[base_codec::Json],String] {
+  let out : Array[base_codec::Json] = []
+  let (failed_key,failed_why) = failed
+  let mut after = ""
+  while true {
+    let rows = match db.all("SELECT s.key, s.title, s.ws, h.station FROM sessions s LEFT JOIN handed_over h ON h.session=s.key WHERE s.key>?1 AND s.archived_at IS NULL ORDER BY s.key LIMIT ?2",[base_codec::json_str(after),base_codec::json_int(PLAN_PAGE)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+    for r in rows {
+      let key = match sql_db::row_val(r,"key") { Str(k) => k; _ => continue }
+      after = key
+      let row_ws = match sql_db::row_val(r,"ws") { Str(s) => s; _ => home }
+      let station = match sql_db::row_val(r,"station") { Str(s) => s; _ => "" }
+      let shown_ws = if row_ws.starts_with("handed:") { row_ws.slice(7,row_ws.length()) } else { row_ws }
+      if shown_ws != ws || row_ws.starts_with("coming:") || row_ws.starts_with("retired:") { continue }
+      let title = match sql_db::row_val(r,"title") { Str(t) if t != "" => t; _ => key }
+      let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(key)),("label",base_codec::json_str(title))]
+      if key == moving {
+        fields.push(("state",base_codec::json_str("moving")))
+      } else if station != "" {
+        fields.push(("state",base_codec::json_str("there")))
+        if station != to { fields.push(("at",base_codec::json_str(station))) }
+      } else if key == failed_key {
+        fields.push(("state",base_codec::json_str("failed")))
+        fields.push(("error",base_codec::json_str(failed_why)))
+      } else {
+        fields.push(("state",base_codec::json_str("here")))
+      }
+      let needs : Array[base_codec::Json] = []
+      let wanted = chat_needs(db,ws,key)?
+      for n in wanted { needs.push(base_codec::json_str(n)) }
+      if wanted.length() > 0 && station == "" { fields.push(("cannot",base_codec::json_str(needs_refusal(lang,wanted)))) }
+      fields.push(("needs",base_codec::json_arr(needs)))
+      out.push(base_codec::json_obj(fields))
+    }
+    if rows.length() < PLAN_PAGE { break }
+  }
+  Ok(out)
+}
+
+// The vault items chat `key` needs where it runs (chats.ts `vaultsOf`): the owners whose grants it holds, as the
+// vault module names them (`vault:<owner>@<ws>`).
+pub fn chat_needs(db : sql_db::Db, ws : String, key : String) -> Result[Array[String],String] {
+  let out : Array[String] = []
+  let rows = match db.all("SELECT body FROM vault_grants WHERE ws=?1 AND session=?2 LIMIT 500",[base_codec::json_str(ws),base_codec::json_str(key)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  for r in rows {
+    let owner = match sql_db::row_val(r,"body") { Str(b) => match base_codec::json_parse(b) { Ok(j) => jstr(jget(j,"request"),"owner"); Err(_) => "" }; _ => "" }
+    let need = "vault:" + owner + "@" + ws
+    if owner != "" && !out.contains(need) { out.push(need) }
+  }
+  Ok(out)
+}
+
+// Why a chat holding vault grants does not move yet: the secrets it needs there do not move between stations.
+pub fn needs_refusal(lang : Words, needs : Array[String]) -> String {
+  lang.tr("station.move.sched.needCannot",[("need",needs.join(", ")),("why","secrets do not move between stations yet")])
+}
+
+// The vault module's items of `ws` (vault.ts): each owner with secrets here, a page of them.
+fn vault_items(db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json],String] {
+  let out : Array[base_codec::Json] = []
+  let mut after = ""
+  while true {
+    let rows = match db.all("SELECT DISTINCT o AS owner FROM (SELECT owner AS o FROM vault_plain WHERE ws=?1 UNION SELECT json_extract(body,'$.owner') AS o FROM vaults WHERE ws=?1) WHERE o>?2 ORDER BY o LIMIT 200",[base_codec::json_str(ws),base_codec::json_str(after)]) { Ok(r) => r; Err(e) => return Err(e.message) }
+    for r in rows {
+      match sql_db::row_val(r,"owner") { Str(o) if o != "" => { after = o; out.push(base_codec::json_obj([("id",base_codec::json_str("vault:" + o + "@" + ws)),("label",base_codec::json_str(o)),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([]))])) }; _ => () }
+    }
+    if rows.length() < 200 { break }
+  }
+  Ok(out)
+}
+
+// GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
+pub fn move_page(db : sql_db::Db, lang : Words, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json) -> Result[upkeep_move_page::MovePage,String] {
+  let moving_key = match moving { Obj(_) => jstr(moving,"id"); _ => "" }
+  let item = jstr(jget(last,"failed"),"item")
+  let failed = if item.starts_with("chats ") { (item.slice(6,item.length()),jstr(jget(last,"failed"),"error")) } else { ("","") }
+  let failed_here = if jstr(last,"station") == read.to { failed } else { ("","") }
+  let chats = chat_items(db,lang,home,ws,read.to,moving_key,failed_here)?
+  let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"chats",needs:["vault"],items:chats},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)?}],moving:moving,stopped:[],last:last}
+  Ok(move_view(ws,read,plan))
+}

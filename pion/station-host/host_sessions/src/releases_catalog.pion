@@ -2,6 +2,7 @@ import "base_codec"
 import "crypto"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "readops_local"
 import "sql_db"
@@ -124,12 +125,12 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   }
 }
 
-fn fetch_release_feed(w : World, data : String) -> Option[base_codec::Json] {
+fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Option[base_codec::Json] {
   let origin = cloud_origin(w, data)
   if origin == "" { return None }
   let ch = current_update_channel(w, data)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
-  let (st, body, _) = match host_connects::http_request("GET", origin + path, [], "", 10000) {
+  let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000) {
     Ok(r) => r
     Err(_) => return None
   }
@@ -318,10 +319,36 @@ fn reprice_all_sessions(w : World, data : String) -> Unit {
   db.close()
 }
 
-fn fetch_model_catalog_once(w : World, data : String, last_etag : String) -> String {
+fn encode_uri_component(s : String) -> String {
+  let hex = "0123456789ABCDEF"
+  let bs = s.to_bytes()
+  let sb = StringBuilder()
+  for i in 0..<bs.length() {
+    let b = bs[i].to_int() & 255
+    let unreserved =
+    (b >= 65 && b <= 90) ||
+    (b >= 97 && b <= 122) ||
+    (b >= 48 && b <= 57) ||
+    b == 45 || b == 95 || b == 46 || b == 33 || b == 126 || b == 42 || b == 39 || b == 40 || b == 41
+    if unreserved {
+      sb.write_byte(b as Byte)
+    } else {
+      sb.write_byte(37 as Byte)
+      sb.write_byte((hex.code_unit_at((b >> 4) & 15)) as Byte)
+      sb.write_byte((hex.code_unit_at(b & 15)) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
+fn fetch_model_catalog_once(w : World, data : String, last_etag : String, stop : host_runtime::CancelToken, want_etag : Option[String] = None) -> String {
   let origin = cloud_origin(w, data)
   if origin == "" { return last_etag }
-  let (st, body, etag) = match host_connects::http_request("GET", origin + "/v1/models", [], "", 8000) {
+  let url = match want_etag {
+    Some(v) if v != "" => origin + "/v1/models?v=" + encode_uri_component(v)
+    _ => origin + "/v1/models"
+  }
+  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, [], "", 8000) {
     Ok(r) => r
     Err(_) => return last_etag
   }
@@ -355,39 +382,157 @@ fn sleep_watch_ms(w : World, stop : host_runtime::CancelToken, ms : Int) -> Unit
   }
 }
 
+struct RigWatchState {
+  mut checked_initial : Bool
+  mut last_cloud : String
+  mut pending_rig_due : Bool
+  mut retry_at : Int64
+  mut backoff_ms : Int64
+}
+
+// Single step of rig-due startup & hot-reload watcher (shared by production and unit tests).
+// On `WriteFailed`, NEVER advances `checked_initial` or `last_cloud`, and arms exponential backoff retry.
+// On `NoChange`, records the EXACT `cloud_now` snapshot that was inspected (never re-reading disk),
+// so a `rig_due` written right after `cloud_now` was read differs from `last_cloud` and triggers next tick.
+// Calls `has_due_fn()` ONLY after `MixedMode` (0 `CloudStore::open` calls/sec when idle!).
+// Returns `(yield_rig_only, emit_overview_change)`.
+fn step_rig_watch(
+  st : RigWatchState,
+  now_ms : Int64,
+  mcp_ready : Bool,
+  cloud_now : String,
+  has_due_fn : () -> Bool,
+  apply_fn : (String) -> RigApplyOutcome,
+  read_cloud_fn : () -> String,
+) -> (Bool, Bool) {
+  let retry_due = st.retry_at > 0L && now_ms >= st.retry_at
+  let initial_due = !st.checked_initial && mcp_ready && (st.retry_at == 0L || retry_due)
+  if initial_due {
+    match apply_fn(cloud_now) {
+      YieldRigOnly => return (true, false)
+      MixedMode => {
+        st.checked_initial = true
+        st.retry_at = 0L
+        st.backoff_ms = 500L
+        st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = has_due_fn()
+        return (false, true)
+      }
+      NoChange => {
+        st.checked_initial = true
+        st.retry_at = 0L
+        st.backoff_ms = 500L
+        st.last_cloud = cloud_now
+        st.pending_rig_due = false
+        return (false, false)
+      }
+      WriteFailed => {
+        st.pending_rig_due = true
+        st.retry_at = now_ms + st.backoff_ms
+        st.backoff_ms = if st.backoff_ms * 2L > 10000L { 10000L } else { st.backoff_ms * 2L }
+        return (false, false)
+      }
+    }
+  }
+  let cloud_changed = cloud_now != st.last_cloud
+  if (cloud_changed || st.pending_rig_due) && (st.retry_at == 0L || retry_due) {
+    match apply_fn(cloud_now) {
+      YieldRigOnly => return (true, false)
+      MixedMode => {
+        st.retry_at = 0L
+        st.backoff_ms = 500L
+        st.last_cloud = read_cloud_fn()
+        st.pending_rig_due = has_due_fn()
+        return (false, true)
+      }
+      NoChange => {
+        st.retry_at = 0L
+        st.backoff_ms = 500L
+        st.last_cloud = cloud_now
+        st.pending_rig_due = false
+        return (false, cloud_changed)
+      }
+      WriteFailed => {
+        st.pending_rig_due = true
+        st.retry_at = now_ms + st.backoff_ms
+        st.backoff_ms = if st.backoff_ms * 2L > 10000L { 10000L } else { st.backoff_ms * 2L }
+        return (false, false)
+      }
+    }
+  }
+  (false, false)
+}
+
 fn run_catalog_and_feed_watcher(
   w : World,
   data : String,
   on_change : Channel[Bool],
   stop : host_runtime::CancelToken,
+  plane_said : Option[host_mesh::PlaneSaidLatch] = None,
+  box : Option[host_runtime::Mailbox[Request]] = None,
+  plane : Option[host_mesh::PlaneInbox] = None,
+  on_rig_yield : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
-  let _ = fetch_release_feed(w, data)
+  if host_runtime::cancelled(stop) { return }
+  let _ = fetch_release_feed(w, data, stop)
+  if host_runtime::cancelled(stop) { return }
   let mut last_channel = current_update_channel(w, data)
-  let mut last_etag = fetch_model_catalog_once(w, data, "")
+  let mut last_etag = fetch_model_catalog_once(w, data, "", stop)
+  if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
-  let mut last_cloud = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
-  let mut tick = 0
+  let rig_watch = RigWatchState::{
+    checked_initial: false,
+    last_cloud: fs_read(w, data + "/mesh/cloud.json").unwrap_or(""),
+    pending_rig_due: false,
+    retry_at: 0L,
+    backoff_ms: 500L,
+  }
   while !host_runtime::cancelled(stop) {
-    sleep_watch_ms(w, stop, 200)
+    let batch = match plane_said {
+      Some(latch) => latch.wait_timeout(150L)
+      None => {
+        sleep_watch_ms(w, stop, 150)
+        host_mesh::PlaneSaidBatch::{ release: false, models: None }
+      }
+    }
     if host_runtime::cancelled(stop) { break }
-    tick = tick + 1
+    if batch.release {
+      let _ = fetch_release_feed(w, data, stop)
+    }
+    match batch.models {
+      Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt) }
+      None => ()
+    }
+    let now_ms = clock_monotonic_us() / 1000L
+    let mcp_ready = fs_read(w, data + "/run/mcp.json").is_ok()
+    let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
+    let (should_yield, cloud_changed) = step_rig_watch(
+      rig_watch,
+      now_ms,
+      mcp_ready,
+      cloud_now,
+      fn() -> Bool { plan_rig_due(data).is_some() },
+      fn(snap : String) -> RigApplyOutcome { apply_rig_due_via_box(data, box, plane, cloud_snapshot=Some(snap)) },
+      fn() -> String { fs_read(w, data + "/mesh/cloud.json").unwrap_or("") },
+    )
+    if should_yield {
+      match on_rig_yield { Some(tok) => host_runtime::cancel(tok); None => () }
+      return
+    }
+    if cloud_changed {
+      let _ = on_change.send(true)
+    }
     let ch = current_update_channel(w, data)
     if ch != last_channel {
       last_channel = ch
-      let _ = fetch_release_feed(w, data)
+      let _ = fetch_release_feed(w, data, stop)
+      if host_runtime::cancelled(stop) { break }
       let _ = on_change.send(true)
     }
     let cfg_now = fs_read(w, data + "/config.json").unwrap_or("")
-    let cloud_now = fs_read(w, data + "/mesh/cloud.json").unwrap_or("")
-    if cfg_now != last_cfg || cloud_now != last_cloud {
+    if cfg_now != last_cfg {
       last_cfg = cfg_now
-      last_cloud = cloud_now
       let _ = on_change.send(true)
-    }
-    let origin = cloud_origin(w, data)
-    let is_loopback = origin.starts_with("http://127.0.0.1:") || origin.starts_with("http://localhost:")
-    if (is_loopback && tick % 2 == 0) || (!is_loopback && tick % 3000 == 0) {
-      last_etag = fetch_model_catalog_once(w, data, last_etag)
     }
   }
 }

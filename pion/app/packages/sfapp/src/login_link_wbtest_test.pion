@@ -2,7 +2,7 @@
 // source: login_link_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -26,13 +26,13 @@ test "a login's link: its sheet opened over the page in view" {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:10:11-10:100@stillfail")
   t.run_for(ui::move_most_ms)
   let target = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("login")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("login", mbt_compat::MbtJson::String("login-2"))])))
-  { let __mbt_aa_15872 = sfbase::open_target(src, target, false, Option::None); if !(__mbt_aa_15872) { panic("assertion failed at login_link_wbtest.mbt:13: expected true") } }
+  { let __mbt_aa_15891 = sfbase::open_target(src, target, false, Option::None); if !(__mbt_aa_15891) { panic("assertion failed at login_link_wbtest.mbt:13: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15873 = sheet_open(); if !(__mbt_aa_15873) { panic("assertion failed at login_link_wbtest.mbt:16: expected true") } }
+  { let __mbt_aa_15892 = sheet_open(); if !(__mbt_aa_15892) { panic("assertion failed at login_link_wbtest.mbt:16: expected true") } }
   match t.find("在 Willow 上登录 codex") {
-    Some((_, y)) => { let __mbt_aa_15874 = y > 0.0 && y < 844.0; let __mbt_aa_15875 : String = "the card in view at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_15874) { panic("assertion failed at login_link_wbtest.mbt:18: " + __mbt_aa_15875) } }
-    Option::None => { let __mbt_aa_15876 = "no login card in the login sheet"; panic("abort: fail at login_link_wbtest.mbt:19: " + __mbt_aa_15876) }
+    Some((_, y)) => { let __mbt_aa_15893 = y > 0.0 && y < 844.0; let __mbt_aa_15894 : String = "the card in view at \{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_15893) { panic("assertion failed at login_link_wbtest.mbt:18: " + __mbt_aa_15894) } }
+    Option::None => { let __mbt_aa_15895 = "no login card in the login sheet"; panic("abort: fail at login_link_wbtest.mbt:19: " + __mbt_aa_15895) }
   }
 }
 
@@ -43,8 +43,8 @@ test "a station's 共享调试 link: its page" {
   let src = sffixture::fixture("settings")
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/login_link_wbtest.mbt:28:11-28:100@stillfail")
   t.draw()
-  { let __mbt_aa_15877 = sfbase::open_target(src, sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("adbShare")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1"))]))), false, Option::None); if !(__mbt_aa_15877) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_15896 = sfbase::open_target(src, sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("adbShare")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1"))]))), false, Option::None); if !(__mbt_aa_15896) { panic("assertion failed at login_link_wbtest.mbt:30: expected true") } }
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_15878 = sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1")); if !(__mbt_aa_15878) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_15897 = sfbase::app.nav.top() == sfbase::Page::Setting(.AdbShare("ws1/st1")); if !(__mbt_aa_15897) { panic("assertion failed at login_link_wbtest.mbt:33: expected true") } }
 }

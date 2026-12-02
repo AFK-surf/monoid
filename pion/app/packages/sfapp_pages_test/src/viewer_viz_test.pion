@@ -2,7 +2,7 @@
 // source: viewer_viz_test.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -46,8 +46,8 @@ fn viz_chat() -> (ui::Tester, Option[(Double, Double)], Option[(Double, Double)]
 /// Where the picture is drawn and where the visualization's 全屏 is now (each None: not on the screen).
 fn seen_now(t : ui::Tester) -> (Option[(Double, Double)], Option[(Double, Double)]) {
   let picture = match t.locate("img:" + viz_chat_picture) {
-    __mbt_ap_5918 if __mbt_ap_5918.length() >= 1 && (match __mbt_ap_5918[0] { p => true, _ => false }) => match __mbt_ap_5918[0] { p => Some(p), _ => panic("unreachable") }
-    __mbt_ap_5919 if __mbt_ap_5919.length() == 0 => None
+    __mbt_ap_5967 if __mbt_ap_5967.length() >= 1 && (match __mbt_ap_5967[0] { p => true, _ => false }) => match __mbt_ap_5967[0] { p => Some(p), _ => panic("unreachable") }
+    __mbt_ap_5968 if __mbt_ap_5968.length() == 0 => None
     _ => panic("unreachable")
   }
   // (the whole screen, under its page: viz_full_at)
@@ -59,7 +59,7 @@ fn seen_now(t : ui::Tester) -> (Option[(Double, Double)], Option[(Double, Double
 fn both_seen(picture : Option[(Double, Double)], full : Option[(Double, Double)]) -> ((Double, Double), (Double, Double)) {
   match (picture, full) {
     (Some(p), Some(f)) => (p, f)
-    _ => { let __mbt_aa_5920 = "not both on the screen: the picture \{mbt_compat::mbt_debug_render(match (picture) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}, the visualization's 全屏 \{mbt_compat::mbt_debug_render(match (full) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at viewer_viz_test.mbt:43: " + __mbt_aa_5920) }
+    _ => { let __mbt_aa_5969 = "not both on the screen: the picture \{mbt_compat::mbt_debug_render(match (picture) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}, the visualization's 全屏 \{mbt_compat::mbt_debug_render(match (full) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}"; panic("abort: fail at viewer_viz_test.mbt:43: " + __mbt_aa_5969) }
   }
 }
 
@@ -116,72 +116,72 @@ fn page_now() -> (sfbase::Page, Int) {
 ///|
 test "a wide window, a picture and a visualization's 全屏 both on the screen, each opening its own with nothing over it; a picture opened over all of it, the 全屏 under it opening nothing, back closing the picture, the page under it as it was" {
   let (t, picture, full) = viz_chat()
-  let (__mbt_tup_5921, __mbt_tup_5922) = both_seen(picture, full); let (_, _) = __mbt_tup_5921; let (fx, fy) = __mbt_tup_5922
+  let (__mbt_tup_5970, __mbt_tup_5971) = both_seen(picture, full); let (_, _) = __mbt_tup_5970; let (fx, fy) = __mbt_tup_5971
   let page = page_now()
   // (nothing over them: each opens its own)
   t.tap(fx, fy)
   t.frame()
   t.frame()
-  { let __mbt_aa_5923 = viz_over(); let __mbt_aa_5924 : String = "the 全屏 there opens the visualization"; if !(__mbt_aa_5923) { panic("assertion failed at viewer_viz_test.mbt:106: " + __mbt_aa_5924) } }
+  { let __mbt_aa_5972 = viz_over(); let __mbt_aa_5973 : String = "the 全屏 there opens the visualization"; if !(__mbt_aa_5972) { panic("assertion failed at viewer_viz_test.mbt:106: " + __mbt_aa_5973) } }
   back_closes(t)
-  { let __mbt_aa_5925 = !viz_over(); let __mbt_aa_5926 : String = "closed again"; if !(__mbt_aa_5925) { panic("assertion failed at viewer_viz_test.mbt:108: " + __mbt_aa_5926) } }
-  let (__mbt_tup_5927, _) = both_seen(seen_now(t).0, seen_now(t).1); let (px, py) = __mbt_tup_5927
+  { let __mbt_aa_5974 = !viz_over(); let __mbt_aa_5975 : String = "closed again"; if !(__mbt_aa_5974) { panic("assertion failed at viewer_viz_test.mbt:108: " + __mbt_aa_5975) } }
+  let (__mbt_tup_5976, _) = both_seen(seen_now(t).0, seen_now(t).1); let (px, py) = __mbt_tup_5976
   press_over_all(t, px, py)
-  { let __mbt_aa_5928 = picture_over(); let __mbt_aa_5929 : String = "the picture there opens over the whole window"; if !(__mbt_aa_5928) { panic("assertion failed at viewer_viz_test.mbt:111: " + __mbt_aa_5929) } }
+  { let __mbt_aa_5977 = picture_over(); let __mbt_aa_5978 : String = "the picture there opens over the whole window"; if !(__mbt_aa_5977) { panic("assertion failed at viewer_viz_test.mbt:111: " + __mbt_aa_5978) } }
   // (back, nothing pressed between: the picture closed, the page as it was)
   back_closes(t)
-  { let __mbt_aa_5930 = !picture_over(); let __mbt_aa_5931 : String = "back: the picture no longer over the whole window"; if !(__mbt_aa_5930) { panic("assertion failed at viewer_viz_test.mbt:114: " + __mbt_aa_5931) } }
-  { let __mbt_aa_5932 = page_now() == page; let __mbt_aa_5933 : String = "back: the page as it was"; if !(__mbt_aa_5932) { panic("assertion failed at viewer_viz_test.mbt:115: " + __mbt_aa_5933) } }
+  { let __mbt_aa_5979 = !picture_over(); let __mbt_aa_5980 : String = "back: the picture no longer over the whole window"; if !(__mbt_aa_5979) { panic("assertion failed at viewer_viz_test.mbt:114: " + __mbt_aa_5980) } }
+  { let __mbt_aa_5981 = page_now() == page; let __mbt_aa_5982 : String = "back: the page as it was"; if !(__mbt_aa_5981) { panic("assertion failed at viewer_viz_test.mbt:115: " + __mbt_aa_5982) } }
   // (opened again, the 全屏 where it is pressed under it)
-  let (__mbt_tup_5934, __mbt_tup_5935) = both_seen(seen_now(t).0, seen_now(t).1); let (px, py) = __mbt_tup_5934; let (fx, fy) = __mbt_tup_5935
+  let (__mbt_tup_5983, __mbt_tup_5984) = both_seen(seen_now(t).0, seen_now(t).1); let (px, py) = __mbt_tup_5983; let (fx, fy) = __mbt_tup_5984
   press_over_all(t, px, py)
-  { let __mbt_aa_5936 = picture_over(); let __mbt_aa_5937 : String = "opened again"; if !(__mbt_aa_5936) { panic("assertion failed at viewer_viz_test.mbt:119: " + __mbt_aa_5937) } }
+  { let __mbt_aa_5985 = picture_over(); let __mbt_aa_5986 : String = "opened again"; if !(__mbt_aa_5985) { panic("assertion failed at viewer_viz_test.mbt:119: " + __mbt_aa_5986) } }
   t.tap(fx, fy)
   t.frame()
   t.frame()
-  { let __mbt_aa_5938 = !viz_over(); let __mbt_aa_5939 : String = "under the picture: no visualization opened"; if !(__mbt_aa_5938) { panic("assertion failed at viewer_viz_test.mbt:123: " + __mbt_aa_5939) } }
+  { let __mbt_aa_5987 = !viz_over(); let __mbt_aa_5988 : String = "under the picture: no visualization opened"; if !(__mbt_aa_5987) { panic("assertion failed at viewer_viz_test.mbt:123: " + __mbt_aa_5988) } }
   // (the press the viewer's: on its ground, it closes the picture, as the whole window's viewer does; else back does)
   if picture_over() {
     back_closes(t)
   } else {
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_5940 = !picture_over() && !viz_over(); let __mbt_aa_5941 : String = "the picture closed, nothing else opened"; if !(__mbt_aa_5940) { panic("assertion failed at viewer_viz_test.mbt:130: " + __mbt_aa_5941) } }
-  { let __mbt_aa_5942 = page_now() == page; let __mbt_aa_5943 : String = "the page as it was"; if !(__mbt_aa_5942) { panic("assertion failed at viewer_viz_test.mbt:131: " + __mbt_aa_5943) } }
+  { let __mbt_aa_5989 = !picture_over() && !viz_over(); let __mbt_aa_5990 : String = "the picture closed, nothing else opened"; if !(__mbt_aa_5989) { panic("assertion failed at viewer_viz_test.mbt:130: " + __mbt_aa_5990) } }
+  { let __mbt_aa_5991 = page_now() == page; let __mbt_aa_5992 : String = "the page as it was"; if !(__mbt_aa_5991) { panic("assertion failed at viewer_viz_test.mbt:131: " + __mbt_aa_5992) } }
 }
 
 ///|
 test "a wide window, a picture and a visualization's 全屏 both on the screen; the visualization over the whole window, the picture under it opening nothing, back closing the visualization, the page under it as it was" {
   let (t, picture, full) = viz_chat()
-  let (__mbt_tup_5944, _) = both_seen(picture, full); let (px, py) = __mbt_tup_5944
+  let (__mbt_tup_5993, _) = both_seen(picture, full); let (px, py) = __mbt_tup_5993
   let page = page_now()
   // (nothing over it: the picture opens)
   press_over_all(t, px, py)
-  { let __mbt_aa_5945 = picture_over(); let __mbt_aa_5946 : String = "the picture there opens over the whole window"; if !(__mbt_aa_5945) { panic("assertion failed at viewer_viz_test.mbt:141: " + __mbt_aa_5946) } }
+  { let __mbt_aa_5994 = picture_over(); let __mbt_aa_5995 : String = "the picture there opens over the whole window"; if !(__mbt_aa_5994) { panic("assertion failed at viewer_viz_test.mbt:141: " + __mbt_aa_5995) } }
   back_closes(t)
-  { let __mbt_aa_5947 = !picture_over(); let __mbt_aa_5948 : String = "closed again"; if !(__mbt_aa_5947) { panic("assertion failed at viewer_viz_test.mbt:143: " + __mbt_aa_5948) } }
+  { let __mbt_aa_5996 = !picture_over(); let __mbt_aa_5997 : String = "closed again"; if !(__mbt_aa_5996) { panic("assertion failed at viewer_viz_test.mbt:143: " + __mbt_aa_5997) } }
   // (the visualization, back with nothing pressed between: closed, the page as it was)
-  let (_, __mbt_tup_5949) = both_seen(seen_now(t).0, seen_now(t).1); let (fx, fy) = __mbt_tup_5949
+  let (_, __mbt_tup_5998) = both_seen(seen_now(t).0, seen_now(t).1); let (fx, fy) = __mbt_tup_5998
   t.tap(fx, fy)
   t.frame()
   t.frame()
-  { let __mbt_aa_5950 = viz_over(); let __mbt_aa_5951 : String = "全屏: the visualization over the whole window"; if !(__mbt_aa_5950) { panic("assertion failed at viewer_viz_test.mbt:149: " + __mbt_aa_5951) } }
+  { let __mbt_aa_5999 = viz_over(); let __mbt_aa_6000 : String = "全屏: the visualization over the whole window"; if !(__mbt_aa_5999) { panic("assertion failed at viewer_viz_test.mbt:149: " + __mbt_aa_6000) } }
   back_closes(t)
-  { let __mbt_aa_5952 = !viz_over(); let __mbt_aa_5953 : String = "back: the visualization closed"; if !(__mbt_aa_5952) { panic("assertion failed at viewer_viz_test.mbt:151: " + __mbt_aa_5953) } }
-  { let __mbt_aa_5954 = page_now() == page; let __mbt_aa_5955 : String = "back: the page as it was"; if !(__mbt_aa_5954) { panic("assertion failed at viewer_viz_test.mbt:152: " + __mbt_aa_5955) } }
+  { let __mbt_aa_6001 = !viz_over(); let __mbt_aa_6002 : String = "back: the visualization closed"; if !(__mbt_aa_6001) { panic("assertion failed at viewer_viz_test.mbt:151: " + __mbt_aa_6002) } }
+  { let __mbt_aa_6003 = page_now() == page; let __mbt_aa_6004 : String = "back: the page as it was"; if !(__mbt_aa_6003) { panic("assertion failed at viewer_viz_test.mbt:152: " + __mbt_aa_6004) } }
   // (both where they are drawn now)
   let (picture, full) = seen_now(t)
-  let (__mbt_tup_5956, __mbt_tup_5957) = both_seen(picture, full); let (px, py) = __mbt_tup_5956; let (fx, fy) = __mbt_tup_5957
+  let (__mbt_tup_6005, __mbt_tup_6006) = both_seen(picture, full); let (px, py) = __mbt_tup_6005; let (fx, fy) = __mbt_tup_6006
   // (opened again, the picture where it is pressed under it)
   t.tap(fx, fy)
   t.frame()
   t.frame()
-  { let __mbt_aa_5958 = viz_over(); let __mbt_aa_5959 : String = "opened again"; if !(__mbt_aa_5958) { panic("assertion failed at viewer_viz_test.mbt:160: " + __mbt_aa_5959) } }
+  { let __mbt_aa_6007 = viz_over(); let __mbt_aa_6008 : String = "opened again"; if !(__mbt_aa_6007) { panic("assertion failed at viewer_viz_test.mbt:160: " + __mbt_aa_6008) } }
   press_over_all(t, px, py)
-  { let __mbt_aa_5960 = !picture_over(); let __mbt_aa_5961 : String = "under the visualization: no picture opened"; if !(__mbt_aa_5960) { panic("assertion failed at viewer_viz_test.mbt:162: " + __mbt_aa_5961) } }
-  { let __mbt_aa_5962 = viz_over(); let __mbt_aa_5963 : String = "the visualization still over the whole window"; if !(__mbt_aa_5962) { panic("assertion failed at viewer_viz_test.mbt:163: " + __mbt_aa_5963) } }
+  { let __mbt_aa_6009 = !picture_over(); let __mbt_aa_6010 : String = "under the visualization: no picture opened"; if !(__mbt_aa_6009) { panic("assertion failed at viewer_viz_test.mbt:162: " + __mbt_aa_6010) } }
+  { let __mbt_aa_6011 = viz_over(); let __mbt_aa_6012 : String = "the visualization still over the whole window"; if !(__mbt_aa_6011) { panic("assertion failed at viewer_viz_test.mbt:163: " + __mbt_aa_6012) } }
   back_closes(t)
-  { let __mbt_aa_5964 = !viz_over(); let __mbt_aa_5965 : String = "back: the visualization closed"; if !(__mbt_aa_5964) { panic("assertion failed at viewer_viz_test.mbt:165: " + __mbt_aa_5965) } }
-  { let __mbt_aa_5966 = !picture_over() && sfbase::viewer.get() is Option::None; let __mbt_aa_5967 : String = "nothing else opened"; if !(__mbt_aa_5966) { panic("assertion failed at viewer_viz_test.mbt:166: " + __mbt_aa_5967) } }
-  { let __mbt_aa_5968 = page_now() == page; let __mbt_aa_5969 : String = "the page as it was"; if !(__mbt_aa_5968) { panic("assertion failed at viewer_viz_test.mbt:167: " + __mbt_aa_5969) } }
+  { let __mbt_aa_6013 = !viz_over(); let __mbt_aa_6014 : String = "back: the visualization closed"; if !(__mbt_aa_6013) { panic("assertion failed at viewer_viz_test.mbt:165: " + __mbt_aa_6014) } }
+  { let __mbt_aa_6015 = !picture_over() && sfbase::viewer.get() is Option::None; let __mbt_aa_6016 : String = "nothing else opened"; if !(__mbt_aa_6015) { panic("assertion failed at viewer_viz_test.mbt:166: " + __mbt_aa_6016) } }
+  { let __mbt_aa_6017 = page_now() == page; let __mbt_aa_6018 : String = "the page as it was"; if !(__mbt_aa_6017) { panic("assertion failed at viewer_viz_test.mbt:167: " + __mbt_aa_6018) } }
 }

@@ -2,7 +2,7 @@
 // source: pane_line_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
@@ -40,12 +40,12 @@ test "中屏: a chat's rows across the page panel lie inside what it cuts them t
           let (x, _, w, _) = row
           if (x - x0).abs() <= 4.0 && w >= (x1 - x0) / 2.0 {
             across += 1
-            { let __mbt_aa_19604 = x >= x0 && x + w <= x1; let __mbt_aa_19605 : String = "a row at \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(w)} wide, the panel cutting at \{mbt_compat::double_to_string(x0)} to \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_19604) { panic("assertion failed at pane_line_wbtest.mbt:28: " + __mbt_aa_19605) } }
+            { let __mbt_aa_19623 = x >= x0 && x + w <= x1; let __mbt_aa_19624 : String = "a row at \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(w)} wide, the panel cutting at \{mbt_compat::double_to_string(x0)} to \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_19623) { panic("assertion failed at pane_line_wbtest.mbt:28: " + __mbt_aa_19624) } }
           }
         }
       }
-      { let __mbt_aa_19606 = across >= 3; let __mbt_aa_19607 : String = "the chat's rows across the panel: \{across}"; if !(__mbt_aa_19606) { panic("assertion failed at pane_line_wbtest.mbt:32: " + __mbt_aa_19607) } }
+      { let __mbt_aa_19625 = across >= 3; let __mbt_aa_19626 : String = "the chat's rows across the panel: \{across}"; if !(__mbt_aa_19625) { panic("assertion failed at pane_line_wbtest.mbt:32: " + __mbt_aa_19626) } }
     }
-    _ => { { let __mbt_aa_19603 = "no round clip of the page panel drawn"; panic("abort: fail at pane_line_wbtest.mbt:20: " + __mbt_aa_19603) } }
+    _ => { { let __mbt_aa_19622 = "no round clip of the page panel drawn"; panic("abort: fail at pane_line_wbtest.mbt:20: " + __mbt_aa_19622) } }
   }
 }

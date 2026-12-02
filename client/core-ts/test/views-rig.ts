@@ -85,7 +85,7 @@ export function setup(options: RigOptions = {}) {
   // What the stations hold is in the account's database (data.ts), as in a core: the test writes it there.
   const data = new Data(host, runner, { owner: () => "s1", derive: chatDerive });
   Effect.runSync(data.open(["s1"]));
-  store.setHeld((topic) => data.shared(topic), (topic) => data.release(topic));
+  store.setHeld((topic, forUi) => (forUi ? data.held(topic) : data.shared(topic)), (topic) => data.release(topic));
   data.onChange((topic) => store.changed(topic));
   const router = new Router();
   const views = new Views({

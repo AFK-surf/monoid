@@ -73,7 +73,7 @@ pub const STREAMS: u64 = 8;
 /// Linux fronts (#9279) and stream buffers released while idle and handles dropped as Node's socket goes (#9304);
 /// 2: `front_wire` typed ask validation rejecting dangerous `close`+`conn` and missing-`conn` `conn.close` frames;
 /// 3: loss-weighted path selector with fast degraded failover, default BBRv3 congestion control, and 6s `PATH_IDLE`.
-pub const GENERATION: u64 = 3;
+pub const GENERATION: u64 = 4;
 
 /// Metadata stamp of the program, so a timed-out `--version` probe is not run again for the same file within
 /// `PROBE_TIMEOUT_COOLDOWN` (a replaced file gets a new stamp and is probed at once).

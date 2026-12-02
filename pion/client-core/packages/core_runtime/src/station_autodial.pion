@@ -54,6 +54,8 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     return 0
   }
   let targets = sess.core.autodial_targets()
+  // (the endpoint new devices are approved through, bound as the account's stations are known: pair_mesh.pion)
+  keep_pair_mesh(sess)
   let wanted : Map[String, Bool] = Map::new()
   for i in 0..<targets.length() {
     wanted.set(targets[i].address, true)

@@ -522,7 +522,7 @@ fn center_choice_node(
       Unanchored => return
     }
     @sf.pick(@sf.t(name), @signals.untracked(choices), @signals.untracked(chosen), choose, from=beside, search=false)
-  }, note=value)
+  }, note=value, made=fn(row) { @sf.menu_drag_button(row, count=fn() { choices().length() }) |> ignore })
 }
 
 ///|

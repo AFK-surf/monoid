@@ -2,11 +2,11 @@
 // source: station_on_wbtest.mbt
 // target: native
 // mbt2pion_commit: 1cc3770752a2ddbc3297f6eb96787cd6e461245d
-// toolchain_lock: 872f9819153f06e59fbd8fe81100c6e264df97278790fca6eebd121dad235058
+// toolchain_lock: 8ca11219ab35904309a7724bc35a1583e0a52a2767480024c0a97d8984a4bba8
 // source_commit: 4ad90f9346b2deb23c974fe785e547ebed84b4c7
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 0faca2bce6809661a9df47ad8b8927652749e0ce12483c83ba02e032f1c56b02
+// abi-sha256: 958b8948a5fd87756464a55690d5d5bfd1f8587c64002e8dcd5043e8241f249e
 
 import "mbt_compat"
 
@@ -18,20 +18,20 @@ test "the list's rows take their station's state from the station, said once" {
   let v : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/a")), ("offline", mbt_compat::MbtJson::String("a 正在更新")), ("updating", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/b")), ("reconnecting", mbt_compat::MbtJson::String("正在重新连接 b"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("w/c"))]))])), ("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array([row("w/a", "1", "done"), row("w/a", "2", "need"), row("w/b", "3", "done"), row("w/c", "4", "done")]))]))]))]))
   let items = chats_view_made(v).days[0].items
   // gone for its update: its line says so, not swiped away
-  { let __mbt_aa_1110 = items[0].offline; if !(__mbt_aa_1110 == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:26") } }
-  { let __mbt_aa_1111 = items[0].updating; let __mbt_aa_1112 = true; if !(__mbt_aa_1111 == __mbt_aa_1112) { panic("assert_eq failed at station_on_wbtest.mbt:27") } }
-  { let __mbt_aa_1113 = items[0].swipe_archive; let __mbt_aa_1114 = false; if !(__mbt_aa_1113 == __mbt_aa_1114) { panic("assert_eq failed at station_on_wbtest.mbt:28") } }
-  { let __mbt_aa_1115 = items[0].swipe_ask; if !(__mbt_aa_1115 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:29") } }
-  { let __mbt_aa_1116 = items[0].state_text; if !(__mbt_aa_1116 == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:30") } }
-  { let __mbt_aa_1117 = items[0].state_lead; let __mbt_aa_1118 = ""; if !(__mbt_aa_1117 == __mbt_aa_1118) { panic("assert_eq failed at station_on_wbtest.mbt:31") } }
+  { let __mbt_aa_1111 = items[0].offline; if !(__mbt_aa_1111 == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:26") } }
+  { let __mbt_aa_1112 = items[0].updating; let __mbt_aa_1113 = true; if !(__mbt_aa_1112 == __mbt_aa_1113) { panic("assert_eq failed at station_on_wbtest.mbt:27") } }
+  { let __mbt_aa_1114 = items[0].swipe_archive; let __mbt_aa_1115 = false; if !(__mbt_aa_1114 == __mbt_aa_1115) { panic("assert_eq failed at station_on_wbtest.mbt:28") } }
+  { let __mbt_aa_1116 = items[0].swipe_ask; if !(__mbt_aa_1116 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:29") } }
+  { let __mbt_aa_1117 = items[0].state_text; if !(__mbt_aa_1117 == Some("a 正在更新")) { panic("assert_eq failed at station_on_wbtest.mbt:30") } }
+  { let __mbt_aa_1118 = items[0].state_lead; let __mbt_aa_1119 = ""; if !(__mbt_aa_1118 == __mbt_aa_1119) { panic("assert_eq failed at station_on_wbtest.mbt:31") } }
   // what needs the viewer still says so
-  { let __mbt_aa_1119 = items[1].state_text; if !(__mbt_aa_1119 == Some("要你帮忙：看一下")) { panic("assert_eq failed at station_on_wbtest.mbt:33") } }
-  { let __mbt_aa_1120 = items[1].state_lead; let __mbt_aa_1121 = "need"; if !(__mbt_aa_1120 == __mbt_aa_1121) { panic("assert_eq failed at station_on_wbtest.mbt:34") } }
+  { let __mbt_aa_1120 = items[1].state_text; if !(__mbt_aa_1120 == Some("要你帮忙：看一下")) { panic("assert_eq failed at station_on_wbtest.mbt:33") } }
+  { let __mbt_aa_1121 = items[1].state_lead; let __mbt_aa_1122 = "need"; if !(__mbt_aa_1121 == __mbt_aa_1122) { panic("assert_eq failed at station_on_wbtest.mbt:34") } }
   // its link coming back: marked, still swiped away
-  { let __mbt_aa_1122 = items[2].reconnecting; if !(__mbt_aa_1122 == Some("正在重新连接 b")) { panic("assert_eq failed at station_on_wbtest.mbt:36") } }
-  { let __mbt_aa_1123 = items[2].offline; if !(__mbt_aa_1123 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:37") } }
-  { let __mbt_aa_1124 = items[2].swipe_archive; let __mbt_aa_1125 = true; if !(__mbt_aa_1124 == __mbt_aa_1125) { panic("assert_eq failed at station_on_wbtest.mbt:38") } }
+  { let __mbt_aa_1123 = items[2].reconnecting; if !(__mbt_aa_1123 == Some("正在重新连接 b")) { panic("assert_eq failed at station_on_wbtest.mbt:36") } }
+  { let __mbt_aa_1124 = items[2].offline; if !(__mbt_aa_1124 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:37") } }
+  { let __mbt_aa_1125 = items[2].swipe_archive; let __mbt_aa_1126 = true; if !(__mbt_aa_1125 == __mbt_aa_1126) { panic("assert_eq failed at station_on_wbtest.mbt:38") } }
   // linked: as the row says
-  { let __mbt_aa_1126 = items[3].reconnecting; if !(__mbt_aa_1126 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:40") } }
-  { let __mbt_aa_1127 = items[3].swipe_archive; let __mbt_aa_1128 = true; if !(__mbt_aa_1127 == __mbt_aa_1128) { panic("assert_eq failed at station_on_wbtest.mbt:41") } }
+  { let __mbt_aa_1127 = items[3].reconnecting; if !(__mbt_aa_1127 == Option::None) { panic("assert_eq failed at station_on_wbtest.mbt:40") } }
+  { let __mbt_aa_1128 = items[3].swipe_archive; let __mbt_aa_1129 = true; if !(__mbt_aa_1128 == __mbt_aa_1129) { panic("assert_eq failed at station_on_wbtest.mbt:41") } }
 }

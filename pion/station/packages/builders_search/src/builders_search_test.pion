@@ -594,3 +594,28 @@ test "skill_sub_tokens and skill_match_score rank relevant CJK and partial queri
   let noise = skill_match_score("board", "项目记忆：board", "abc def", terms("a b c z"), skill_sub_tokens(terms("a b c z")))
   expect_bs(noise == 0, "partial fallback ignores single-letter ASCII noise")
 }
+
+test "has fast paths agree with jscase::lower(text).contains(w) on ASCII, CJK, special lowerings and astral text" {
+  let texts = [
+    "", "Plan the SHIP", "plan", "PLAN-42 a_b", "  \t", "日本語のテキスト、ＡＢＣ", "中文 Search 测试", "\u{212a}elvin \u{212a}",
+    "\u{0130}stanbul", "I\u{0130}i", "ΟΔΟΣ ΣΟΦΟΣ", "οδος", "Σ", "😀 emoji 😀", "𐐀𐐁 Deseret", "𐐨𐐩", "a\u{fffd}b", "mixed 😀Kelvin\u{212a}İ日本",
+  ]
+  let words = [
+    "", " ", "plan", "ship", "p", "42", "-42", "a_b", "日本", "語のテ", "、", "ａｂｃ", "ＡＢＣ", "测试", "search", "k", "kelvin",
+    "elvin", "i", "istanbul", "i\u{307}stanbul", "stanbul", "\u{307}", "οδος", "οδο\u{3c2}", "σ", "\u{3c2}", "σοφο\u{3c2}",
+    "😀", "emoji 😀", "𐐨", "𐐨𐐩 deseret", "𐐀", "kelvink", "日本😀", "\t", "\u{fffd}",
+  ]
+  for t in texts {
+    let lower = jscase::lower(t)
+    for w in words {
+      expect_bs(has(t, [w]) == lower.contains(w), "has(" + t + ", [" + w + "])")
+    }
+    // Several words: every one must match, blank ones match anything.
+    for a in words {
+      for b in ["", "plan", "日本", "k", "σ", "😀"] {
+        expect_bs(has(t, [a, b]) == (lower.contains(a) && lower.contains(b)), "has(" + t + ", [" + a + ", " + b + "])")
+      }
+    }
+  }
+  expect_bs(has("anything", []), "no words match anything")
+}

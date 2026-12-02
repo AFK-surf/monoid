@@ -66,16 +66,19 @@ fn ClientCore::refresh_subs_for_confirmed_key(
     let matches = if resource_key == "workspace:" + ws {
       topic.name == "workspace" || topic.name == "settings" || topic.name == "vaults" ||
       topic.name == "vaultItems" || topic.name == "vaultUses" || topic.name == "fleet" ||
-      topic.name == "usage" || topic.name == "usageWorkload"
+      topic.name == "usage" || topic.name == "usageWorkload" || topic.name == "projects" || topic.name == "project" ||
+      topic.name == "tags" || topic.name == "driveTransfers" || topic.name == "newChat" || topic.name == "pick"
     } else if resource_key == "stations:" + ws {
-      topic.name == "stations"
+      topic.name == "stations" || topic.name == "newChat" || topic.name == "pick"
     } else if resource_key.starts_with("chats:") {
       topic.name == "chats" || topic.name == "chatRow" || topic.name == "chatPeek" || topic.name == "chat" ||
       topic.name == "chatJobs" || topic.name == "longJobs" || topic.name == "archive" ||
       topic.name == "search" || topic.name == "chatSearch" || topic.name == "workspaceMarks" ||
       topic.name == "profiles" || topic.name == "profilesOverview" ||
       topic.name == "stationUpdates" || topic.name == "fleet" || topic.name == "usage" ||
-      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings"
+      topic.name == "usageWorkload" || topic.name == "agentRates" || topic.name == "settings" || topic.name == "newChat" || topic.name == "pick" ||
+      // (what a station answers itself, read once it confirmed this viewer's permissions)
+      is_station_read_topic(topic.name)
     } else if resource_key.starts_with("chat:") {
       topic.name == "chat"
     } else if resource_key.starts_with("chatJobs:") {
@@ -93,6 +96,10 @@ fn ClientCore::refresh_subs_for_confirmed_key(
           self.emit_wire_out(j, bytes=b)
         }
         None => ()
+      }
+      // (what its station is asked as it is shown, not asked while the permissions were confirmed again: asked now)
+      if self.shown_again_on_confirm(topic, ws, resource_key) {
+        self.topic_shown(topic)
       }
     }
   }
@@ -125,6 +132,11 @@ pub fn ClientCore::confirm_station_auth_key(
   }
   if self.membership.confirm_station_auth_key(ws, resource_key, read_gen, admitted_cred_epoch) {
     self.refresh_subs_for_confirmed_key(ws, resource_key)
+    // (its downloads waiting on the confirmation go on)
+    if resource_key.starts_with("chats:") {
+      self.downloads_station_back(resource_key.slice(6, resource_key.length()))
+      self.fill_station_back(resource_key.slice(6, resource_key.length()))
+    }
     true
   } else {
     false

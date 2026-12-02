@@ -217,6 +217,11 @@ export class Inner {
   downloads!: downloads.Downloads;
   /// What was opened and let go, brought whole after everything else (fill.ts).
   fill!: fill.Fill;
+  /// Notified when a station link comes online so live `memberships` subscriptions can fetch station-authorized workspace IDs.
+  membershipsBack?: (station: string) => void;
+  /// Notified when a no-diff or plain `workspace` event arrives (e.g. a peer workspace changing a station's mode) so
+  /// live `memberships` subscriptions can refresh station-authorized workspace modes.
+  membershipsHint?: (workspace: string) => void;
   router!: Router;
   /// The calls under way that a UI can stop, by `client/id`.
   calls = new Map<string, Fiber.Fiber<unknown, unknown>>();
@@ -458,9 +463,9 @@ export class Core {
       prefs.followApp(inner.data);
       // What goes out is what the clients' types say (client/core-ts/src/shapes/schema.ts).
       store.setShaped((path, error) => console.warn(`[shape] dropped ${path}: ${error}`));
-      store.setHeld((topic) => topic.topic === "draft"
+      store.setHeld((topic, forUi) => topic.topic === "draft"
         ? inner.composers.readDraft(String(topic.station), String(topic.chat))
-        : inner.data.shared(topic), (topic) => inner.data.release(topic));
+        : forUi ? inner.data.held(topic) : inner.data.shared(topic), (topic) => inner.data.release(topic));
       inner.data.onChange((topic) => {
         if (topic.topic === "*") {
           for (const [ws] of inner.workspaces.owned()) syncWorkspaceAuth(inner, ws);
