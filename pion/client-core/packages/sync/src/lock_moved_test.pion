@@ -166,18 +166,6 @@ fn mv_pref(core : ClientCore, key : String) -> String {
   }
 }
 
-fn mv_receipt(seed : Bytes, ws : String, genesis : String, at : Int64) -> base_codec::Json {
-  let station = lw_pub_hex(seed)
-  let (_, sig) = mesh::ed25519_sign(seed, lock_reset_message(ws, station, genesis, at).to_bytes())
-  base_codec::json_obj([
-    ("ws", base_codec::json_str(ws)),
-    ("station", base_codec::json_str(station)),
-    ("genesis", base_codec::json_str(genesis)),
-    ("at", base_codec::json_int64(at)),
-    ("sig", base_codec::json_str(base_codec::hex_encode(sig))),
-  ])
-}
-
 /// A station's `GET /lock` answer of the moved chain held, saying what it serves.
 fn mv_lock_answer(chain : Array[form::Json], serves : String) -> base_codec::Json {
   let last = chain[chain.length() - 1]
@@ -419,41 +407,6 @@ test "moved: what a read brings is the account's it was asked for alone" {
   mv_must(!core3.keep_moved_given(f3, [mv_log_json(fx.root, fx.root_log)], []), "another root: nothing kept")
 }
 
-test "moved: a reset receipt holds only for its own workspace, station and genesis, by the station's signature" {
-  let g = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  let ok = mv_receipt(mv_st_seed(), LW_WS, g, 1700000000000L)
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st(), g, Some(ok)).is_some(), "a receipt that holds")
-  mv_must(verify_lock_reset_receipt("other", mv_st(), g, Some(ok)).is_none(), "another workspace")
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st2(), g, Some(ok)).is_none(), "another station")
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st(), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", Some(ok)).is_none(), "another genesis")
-  // signed by another key than the station's own
-  let forged = match mv_receipt(mv_st2_seed(), LW_WS, g, 1700000000000L) {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        out.push(if fs[i].0 == "station" { ("station", base_codec::json_str(mv_st())) } else { fs[i] })
-      }
-      base_codec::json_obj(out)
-    }
-    j => j
-  }
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st(), g, Some(forged)).is_none(), "another's signature")
-  // its time changed after it was signed
-  let moved_at = match ok {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for i in 0..<fs.length() {
-        out.push(if fs[i].0 == "at" { ("at", base_codec::json_int(5)) } else { fs[i] })
-      }
-      base_codec::json_obj(out)
-    }
-    j => j
-  }
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st(), g, Some(moved_at)).is_none(), "its time changed")
-  mv_must(verify_lock_reset_receipt(LW_WS, mv_st(), g, None).is_none(), "none")
-  mv_must(parse_lock_reset_receipt(Some(base_codec::json_obj([("ws", base_codec::json_str("a:b"))]))).is_none(), "a workspace with `:`")
-}
-
 /// A core of alice's holding a moved lock whose state is said (`on`) and names `stations`, its stations reachable
 /// through `st` (the primary's) and `st2`.
 fn mv_said_core(rt : effect::Runtime, name : String, stations : Array[String], st : MvStation) -> (ClientCore, MvFixture) {
@@ -471,133 +424,6 @@ fn mv_said_core(rt : effect::Runtime, name : String, stations : Array[String], s
   core.refresh_moved_effective(LW_WS)
   mv_must(mv_on(core) == "on", "said: " + mv_on(core))
   (core, fx)
-}
-
-fn mv_reset_answer(seed : Bytes, genesis : String) -> String {
-  base_codec::json_stringify(base_codec::json_obj([("head", base_codec::json_null()), ("entries", base_codec::json_arr([])), ("reset", mv_receipt(seed, LW_WS, genesis, 1700000000000L))]))
-}
-
-test "moved: every station of the state in force reset with a receipt: the lock ends only once the cloud ended it" {
-  let rt = effect::Runtime::new()
-  let st = MvStation::new(rt)
-  let (core, fx) = mv_said_core(rt, "mv-reset", [mv_st()], st)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  let h = lw_hash(fx.chain[1])
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  let ended : Array[Bool] = []
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(cloud.asked.length() == 1, "the cloud asked")
-  let (_, m, p, body) = cloud.asked[0]
-  mv_must(m == "DELETE" && p.contains("?genesis=" + g + "&head=" + h), "a conditional delete: " + p)
-  mv_must(body.contains("\"resets\"") && body.contains(mv_st()), "with the receipts")
-  // (nothing let go of before the cloud answered)
-  mv_must(core.lock_state.is_some() && ended.length() == 0, "held while the cloud is asked")
-  cloud.reply(200, base_codec::json_obj([]))
-  let _ = rt.run_ready()
-  mv_must(ended == [true], "ended")
-  mv_must(core.lock_state.is_none(), "nothing held")
-  mv_must(mv_pref(core, "lock") == "{\"head\":null,\"entries\":[]}", "written as the TypeScript core writes it")
-  mv_must(mv_pref(core, "lockServes").contains("resetGenesis"), "its cleanup recorded")
-}
-
-test "moved: a reset ends nothing where a station gave no receipt, a forged one, or the cloud did not answer" {
-  let rt = effect::Runtime::new()
-  // two stations in force, one reset with a receipt, the other still keeping it
-  let st = MvStation::new(rt)
-  let (core, fx) = mv_said_core(rt, "mv-partial", [mv_st(), mv_st2()], st)
-  let st2 = MvStation::new(rt)
-  core.attach_station_transport(LW_WS + "/" + mv_st2(), st2.transport())
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  st2.routes.set("GET /lock?after=1", (200, base_codec::json_stringify(mv_lock_answer(fx.chain, "[\"told\"]"))))
-  let ended : Array[Bool] = []
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(st2.count("GET /lock?after=1") == 1, "every station of the state asked")
-  mv_must(ended == [false] && cloud.asked.length() == 0 && core.lock_state.is_some(), "one keeping it: nothing ended")
-  // the other reset too, but its receipt signed by another key
-  st2.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(ended == [false, false] && cloud.asked.length() == 0, "a forged receipt: nothing ended")
-  // both reset with receipts that hold: the cloud asked, its answer lost (503): kept, the cleanup recorded
-  st2.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st2_seed(), g)))
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(cloud.asked.length() == 1, "asked")
-  cloud.reply(503, base_codec::json_obj([("error", base_codec::json_str("unavailable"))]))
-  let _ = rt.run_ready()
-  mv_must(ended == [false, false, false] && core.lock_state.is_some(), "the cloud not answering: kept")
-  mv_must(mv_pref(core, "lockServes").contains("resetGenesis"), "the cleanup kept to finish")
-  // a refusal (409): kept, and nothing recorded anew
-  let rt2 = effect::Runtime::new()
-  let s3 = MvStation::new(rt2)
-  let (c3, fx3) = mv_said_core(rt2, "mv-refused", [mv_st()], s3)
-  let cl3 = LwCloud::new(rt2)
-  cl3.wire(c3)
-  s3.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx3.chain[0]))))
-  c3.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-  let _ = rt2.run_ready()
-  cl3.reply(409, base_codec::json_obj([("error", base_codec::json_str("lock_refused"))]))
-  let _ = rt2.run_ready()
-  mv_must(c3.lock_state.is_some() && !mv_pref(c3, "lockServes").contains("resetGenesis"), "refused: kept, nothing recorded")
-}
-
-test "moved: a station taken in while the cloud is asked keeps the lock held" {
-  let rt = effect::Runtime::new()
-  let st = MvStation::new(rt)
-  let k = lw_keys()
-  let (core, fx) = mv_said_core(rt, "mv-grown", [mv_st()], st)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  let ended : Array[Bool] = []
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(cloud.asked.length() == 1, "asked")
-  // meanwhile the root states a second station (its log and the statement's body come in a read)
-  let station_body = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(mv_st2())), ("prev", lw_s(mv_body_hash(fx.open))), ("salt", lw_s("62626262626262626262626262626262"))])
-  let c = native_lock_crypto()
-  let e2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(fx.root_log[1])), 3.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, fx.root, c))), ("h", lw_s(mv_body_hash(station_body)))]))
-  let f = core.moved_read_fence(LW_WS, g)
-  mv_must(core.keep_moved_given(f, [mv_log_json(fx.root, [fx.root_log[0], fx.root_log[1], e2])], [form_to_codec(station_body)]), "the statement kept")
-  match core.lock_effective {
-    Some(e) => mv_must(e.state.stations.get(mv_st2()).is_some(), "the second station in force")
-    None => panic("no state")
-  }
-  cloud.reply(200, base_codec::json_obj([]))
-  let _ = rt.run_ready()
-  mv_must(ended == [false] && core.lock_state.is_some(), "the roster grew: the lock held here stays")
-}
-
-test "moved: another member reads the cloud, which must say no head, before the lock ends" {
-  let rt = effect::Runtime::new()
-  let st = MvStation::new(rt)
-  let (core, fx) = mv_said_core(rt, "mv-member", [mv_st()], st)
-  core.membership.set_role(LW_WS, "member")
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx.chain[0]))))
-  let ended : Array[Bool] = []
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  let (_, m, _, _) = cloud.asked[0]
-  mv_must(m == "GET", "read, never deleted")
-  // (the cloud still keeping it: nothing ended)
-  cloud.reply(200, base_codec::json_obj([("head", base_codec::json_obj([("seq", base_codec::json_int(1)), ("hash", base_codec::json_str(lw_hash(fx.chain[1])))]))]))
-  let _ = rt.run_ready()
-  mv_must(ended == [false] && core.lock_state.is_some(), "the cloud keeping it: held")
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  cloud.reply(200, base_codec::json_obj([("head", base_codec::json_null())]))
-  let _ = rt.run_ready()
-  mv_must(ended == [false, true] && core.lock_state.is_none(), "ended once the cloud said none")
 }
 
 fn pairs_g(ps : Array[(String, String)]) -> Array[String] {

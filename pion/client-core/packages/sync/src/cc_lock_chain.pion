@@ -517,23 +517,11 @@ fn ClientCore::handle_lock_event_for_workspace(
     _ => []
   }
   if raw_entries.length() == 0 {
-    // (a station keeping no lock that says it was reset: the moved lock held may have ended, `readLockOnce`)
-    // (one saying no head without a receipt, a stream's notice, is read as any notice: `GET /lock` asked)
-    match base_codec::json_get(payload, "head") {
-      Some(base_codec::Json::Null) => if base_codec::json_get(payload, "reset").is_some() {
-        self.moved_station_read(target_ws, station, payload)
-        return Ok(())
-      }
-      _ => ()
-    }
     // (a read of a station that answered with no entry after the head held, `GET /lock?after=`: of a moved chain, which
     // grows no more, what its state is made of read of it, `givenOf`; never read again for it, which would only come
     // back the same)
-    // (one keeping the lock held as it is held here confirms it, a lock the cloud alone kept no longer so,
-    // `station_confirms`, as a station's chain does)
     match base_codec::json_get(payload, "head") {
       Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
-        self.observe_station_lock_reply(target_ws, payload)
         self.moved_station_read(target_ws, station, payload)
         return Ok(())
       }
@@ -577,6 +565,18 @@ fn ClientCore::handle_lock_event_for_workspace(
   let form_entries : Array[form::Json] = []
   for i in 0..<raw_entries.length() {
     form_entries.push(codec_to_form(raw_entries[i]))
+  }
+  // (the head it names is on the chain it gives, or on the one held where it gives a tail after it: a head another
+  // than its own chain's at that `seq` is no word on the lock)
+  match classify_station_lock_reply(payload) {
+    StationLockReply::Head(h) => if !self.head_on_chain(target_ws, h, form_entries) {
+      let msg = "lock head not on its chain"
+      if emit_rejected {
+        self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+      }
+      return Err(msg)
+    }
+    _ => ()
   }
   match base_codec::json_get(payload, "aside") {
     Some(base_codec::Json::Arr(xs)) => {
@@ -657,15 +657,6 @@ fn ClientCore::handle_lock_event_for_workspace(
   // never after a chain that did not hold)
   match r {
     Ok(_) => {
-      // (its chain held, of the root held: it keeps the lock held, `lock_confirmed`)
-      match classify_station_lock_reply(payload) {
-        StationLockReply::Head(h) =>
-        match self.held_lock_of(target_ws) {
-          Some((g, _, _, _)) => if proto_str(h, "genesis") == Some(g) { self.lock_confirmed(target_ws) }
-          None => ()
-        }
-        _ => ()
-      }
       self.moved_station_read(target_ws, station, payload)
       Ok(())
     }

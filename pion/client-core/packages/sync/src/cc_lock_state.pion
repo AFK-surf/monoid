@@ -183,13 +183,11 @@ fn ClientCore::load_lock_slot_from_db(self : ClientCore, target_ws : String) -> 
       match base_codec::json_get(doc, "entries") {
         None => {
           slot.lock_seen = base_codec::json_get(doc, "seen")
-          self.lock_none_digest(target_ws)
           return Ok(slot)
         }
         Some(base_codec::Json::Arr(xs)) => {
           if xs.length() == 0 {
             slot.lock_seen = base_codec::json_get(doc, "seen")
-            self.lock_none_digest(target_ws)
             return Ok(slot)
           }
           mark_corrupt("head is null with non-empty entries")

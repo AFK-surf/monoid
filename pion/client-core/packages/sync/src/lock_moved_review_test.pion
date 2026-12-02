@@ -115,26 +115,6 @@ fn mh_answer(fx : MvFixture, entries : Bool) -> base_codec::Json {
   }
 }
 
-test "moved review: a stream's notice of no head asks the lock, whose reset receipt ends it" {
-  let rt = effect::Runtime::new()
-  let st = MhStation::new(rt)
-  let (core, fx, _) = mh_said(rt, "mh-notice", [mv_st()], st)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  st.routes.set("GET /lock", (200, mv_reset_answer(mv_st_seed(), g)))
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  // (no receipt: a notice, as `event: lock` says it)
-  let notice = base_codec::json_obj([("workspace", base_codec::json_str(LW_WS)), ("head", base_codec::json_null())])
-  let _ = core.handle_lock_event_for_workspace(LW_WS, notice, sync_opt=Some(core.sync), station=LW_WS + "/" + mv_st())
-  let _ = rt.run_ready()
-  mv_must(st.count("GET /lock") >= 1, "the lock asked: " + st.seen.join(" | "))
-  mv_must(cloud.asked.length() == 1, "its receipt read, the cloud asked")
-  cloud.reply(200, base_codec::json_obj([]))
-  let _ = rt.run_ready()
-  mv_must(core.lock_state.is_none(), "ended")
-}
-
 test "moved review: a workspace not in view, its lock not read yet, is read from the disk as its station answers" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -157,38 +137,6 @@ test "moved review: a workspace not in view, its lock not read yet, is read from
   let _ = rt.run_ready()
   mv_must(st.count("POST /lock/given") == 1, "read of its station: " + st.seen.join(" | "))
   mv_must(match core.get_or_restore_extra_lock(LW_WS) { Ok(sl) => match sl.lock_effective { Some(e) => e.on == "on"; None => false }; Err(_) => false }, "its state in force made")
-}
-
-test "moved review: the cloud's delete is not sent where the roster grew while it waited to go" {
-  let rt = effect::Runtime::new()
-  let st = MhStation::new(rt)
-  let k = lw_keys()
-  let (core, fx, _) = mh_said(rt, "mh-may", [mv_st()], st)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-  let _ = rt.run_ready()
-  mv_must(cloud.may.length() == 1 && cloud.may[0](), "asked, and may go as it stands")
-  // a station stated meanwhile (as the token is refreshed)
-  let station_body = form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(mv_st2())), ("prev", lw_s(mv_body_hash(fx.open))), ("salt", lw_s("62626262626262626262626262626262"))])
-  let e2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(fx.root_log[1])), 3.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, fx.root, native_lock_crypto()))), ("h", lw_s(mv_body_hash(station_body)))]))
-  let f = core.moved_read_fence(LW_WS, g)
-  mv_must(core.keep_moved_given(f, [mv_log_json(fx.root, [fx.root_log[0], fx.root_log[1], e2])], [form_to_codec(station_body)]), "the statement kept")
-  mv_must(!cloud.may[0](), "the delete no longer goes")
-  // a role taken away, or an open not known: neither goes
-  let (c2, fx2, _) = mh_said(rt, "mh-may2", [mv_st()], MhStation::new(rt))
-  let st2 = MhStation::new(rt)
-  c2.attach_station_transport(LW_WS + "/" + mv_st(), st2.transport())
-  let cl2 = LwCloud::new(rt)
-  cl2.wire(c2)
-  st2.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx2.chain[0]))))
-  c2.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-  let _ = rt.run_ready()
-  mv_must(cl2.may.length() == 1 && cl2.may[0](), "asked")
-  c2.membership.set_role(LW_WS, "admin")
-  mv_must(!cl2.may[0](), "no longer an owner's: it does not go")
 }
 
 test "moved review: safe mode entered and left by the state in force moves the authorization as a chain does" {
@@ -236,37 +184,6 @@ test "moved review: the clock passing a web device's time makes the state in for
   mv_must(core.auth.workspace_auth_gen(LW_WS) > gen, "the authorization moved")
 }
 
-test "moved review: a read of the lock sent before its end never pins it again; a lock opened after moves the authorization" {
-  let rt = effect::Runtime::new()
-  let st = MhStation::new(rt)
-  let (core, fx, _) = mh_said(rt, "mh-late", [mv_st()], st)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  let g = lw_hash(fx.chain[0])
-  st.holds.set("GET /lock", true)
-  core.sync.schedule_lock_refresh(rt)
-  let _ = rt.run_ready()
-  mv_must(st.parked.length() == 1, "a read of the lock on its way")
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-  let _ = rt.run_ready()
-  cloud.reply(200, base_codec::json_obj([]))
-  let _ = rt.run_ready()
-  mv_must(core.lock_state.is_none(), "ended")
-  st.release("GET /lock", base_codec::json_stringify(mh_answer(fx, true)))
-  mv_must(core.lock_state.is_none(), "the read of before landing late pins nothing")
-  // a lock opened anew after: its holding moves `authGen` and `vaultGen`, never a first read's
-  let gen = core.auth.workspace_auth_gen(LW_WS)
-  let vgen = core.auth.vault_gen(LW_WS, "")
-  let g2 = mv_genesis(lw_keys(), [mv_st2()])
-  match core.apply_lock_chain([g2], lw_hash(g2)) {
-    Ok(_) => ()
-    Err(e) => panic("new lock: " + e)
-  }
-  mv_must(core.auth.workspace_auth_gen(LW_WS) > gen, "authGen moved by the new lock")
-  mv_must(core.auth.vault_gen(LW_WS, "") > vgen, "vaultGen moved by the new lock")
-}
-
 test "moved review: a read's later requests are not sent, nor what they bring kept, once the account or the workspace's purge moved" {
   let rt = effect::Runtime::new()
   let k = lw_keys()
@@ -285,63 +202,6 @@ test "moved review: a read's later requests are not sent, nor what they bring ke
   let f = core2.moved_read_fence(LW_WS, lw_hash(fx.chain[0]))
   let _ = core2.membership.bump_workspace_purge_gen(LW_WS)
   mv_must(!core2.keep_moved_given(f, [mv_log_json(fx.root, fx.root_log)], [form_to_codec(fx.open)]), "purged meanwhile: nothing kept")
-}
-
-test "moved review: an owner's or admin's log kept empty, of another root or badly signed never covers the roster" {
-  let rt = effect::Runtime::new()
-  let k = lw_keys()
-  let c = native_lock_crypto()
-  // the root admits bob as an admin bound to his own log
-  let fx0 = mv_fixture(k, [mv_st()])
-  let bob_seed = lw_seed(53)
-  let bob_g = lw_person_genesis(bob_seed, "u-bob")
-  let bob_root = lw_hash(bob_g)
-  let admit = form::Json::Obj([
-    ("ws", lw_s(LW_WS)), ("kind", lw_s("member")), ("sub", lw_s("u-bob")), ("email", lw_s("bob@example.com")),
-    ("lock", lw_s(bob_root)), ("role", lw_s("admin")), ("prev", lw_s(mv_body_hash(fx0.open))), ("salt", lw_s("64646464646464646464646464646464")),
-  ])
-  let e2 = lw_entry(k.a1_sign, "person:u-alice", 2, Some(lw_hash(fx0.root_log[1])), 3.0, "ws", form::Json::Obj([("t", lw_s(lock::ws_tag(LW_WS, fx0.root, c))), ("h", lw_s(mv_body_hash(admit)))]))
-  let root_log = [fx0.root_log[0], fx0.root_log[1], e2]
-  let forged = lw_entry(k.b_sign, "person:u-bob", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-bob")), ("device", form::Json::Obj([("key", lw_s(ed25519_key_id(bob_seed))), ("id", lw_s(lw_pub_hex(lw_seed(3)))), ("label", lw_s("Bob Mac"))]))]))
-  let cases : Array[(String, Array[form::Json], Bool)] = [
-    ("empty", [], false),
-    ("of another root", [fx0.root_log[0]], false),
-    ("badly signed", [forged], false),
-    ("with an entry badly signed", [bob_g, lw_person_add(k.a2_sign, "u-bob", 1, bob_root, lw_seed(61))], false),
-    ("whole", [bob_g], true),
-  ]
-  for i in 0..<cases.length() {
-    let (what, bob_entries, covers) = cases[i]
-    let db = mv_db(rt, "mh-roster-" + i.to_string())
-    let logs = base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr([mv_log_json(fx0.root, root_log), mv_log_json(bob_root, bob_entries)]))]))
-    let bodies = base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(fx0.open), form_to_codec(admit)]))]))
-    match store::put_workspace_pref(db, LW_WS, "lockLogs", logs) { _ => () }
-    match store::put_workspace_pref(db, LW_WS, "lockBodies", bodies) { _ => () }
-    let st = MhStation::new(rt)
-    let core = mh_core(rt, db, k, st, LW_WS, fx0.chain)
-    mv_must(match core.lock_effective { Some(e) => e.on == "on" && e.state.persons.get("u-bob") == Some(bob_root) && (match e.state.members.get("u-bob") { Some(m) => m.role == "admin"; None => false }); None => false }, "bob an admin bound to his log (" + what + ")")
-    let cloud = LwCloud::new(rt)
-    cloud.wire(core)
-    st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx0.chain[0]))))
-    core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-    let _ = rt.run_ready()
-    mv_must((cloud.asked.length() == 1) == covers, "bob's log " + what + ": " + (if covers { "covers" } else { "does not cover" }))
-  }
-}
-
-test "moved review: a lock the cloud alone kept is let go of here once its stations reset, the cloud asked nothing" {
-  let rt = effect::Runtime::new()
-  let st = MhStation::new(rt)
-  let (core, fx, _) = mh_said(rt, "mh-cloud-only", [mv_st()], st)
-  core.lock_writes.cloud_only.set(LW_WS, true)
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), lw_hash(fx.chain[0]))))
-  let ended : Array[Bool] = []
-  core.moved_reset_read_k(LW_WS, fn(b : Bool) -> Unit { ended.push(b) })
-  let _ = rt.run_ready()
-  mv_must(ended == [true] && cloud.asked.length() == 0 && core.lock_state.is_none(), "let go of here alone")
-  mv_must(!mv_pref(core, "lockServes").contains("resetGenesis"), "no cleanup recorded for the cloud")
 }
 
 test "moved review: a body long in bytes but not in UTF-16 units is a statement; one past them is not" {
@@ -399,26 +259,6 @@ test "moved review: what could not be read is read again by the next read of the
   let _ = core.handle_lock_event_for_workspace(LW_WS, mh_answer(fx, false), station=LW_WS + "/" + mv_st())
   let _ = rt.run_ready()
   mv_must(mv_on(core) == "on", "made anew: " + mv_on(core))
-}
-
-test "moved review: a lock's end writes its record and the stations seen in one go, and lets go of what TS keeps beside it" {
-  let rt = effect::Runtime::new()
-  let st = MhStation::new(rt)
-  let (core, fx, db) = mh_said(rt, "mh-end", [mv_st()], st)
-  let g = lw_hash(fx.chain[0])
-  match store::put_workspace_pref(db, LW_WS, "lockServes", "{\"pinned\":{\"genesis\":\"" + g + "\",\"ids\":[\"" + mv_st() + "\"]}}") { _ => () }
-  match store::put_workspace_pref(db, LW_WS, "lockSafe", "{\"on\":true,\"stations\":[],\"keys\":[],\"moved\":true}") { _ => () }
-  core.lock_seen = Some(base_codec::json_arr([base_codec::json_str("d")]))
-  let cloud = LwCloud::new(rt)
-  cloud.wire(core)
-  st.routes.set("GET /lock?after=1", (200, mv_reset_answer(mv_st_seed(), g)))
-  core.moved_reset_read_k(LW_WS, fn(_b : Bool) -> Unit { })
-  let _ = rt.run_ready()
-  cloud.reply(200, base_codec::json_obj([]))
-  let _ = rt.run_ready()
-  mv_must(core.lock_state.is_none() && core.lock_seen.is_none(), "nothing held, nothing seen")
-  mv_must(!mv_pref(core, "lockServes").contains("pinned"), "the stations seen keeping it let go of")
-  mv_must(mv_pref(core, "lockSafe") == "", "what TS keeps beside it let go of")
 }
 
 test "moved review: a head not whole, or a chain that does not hold, reads nothing of the station" {

@@ -14,8 +14,6 @@ pub struct SyncScheduler {
   pub events : StationEvents
   pub mut transport : StationTransport
   mut transport_epoch : Int64
-  // (moved on as the lock held of the workspace ends: a `GET /lock` sent before is never taken after, `endConfirmedLock`)
-  mut lock_gen : Int64
   mut admitted_cred_epoch : Int64
   mut auth : Option[AuthGenTracker]
   pending_refresh : Map[String, Bool]
@@ -54,7 +52,6 @@ pub fn SyncScheduler::new(
     events: events,
     transport: transport,
     transport_epoch: 1L,
-    lock_gen: 0L,
     admitted_cred_epoch: 0L,
     auth: None,
     pending_refresh: Map::new(),
@@ -486,7 +483,6 @@ fn SyncScheduler::fetch_lock_inner_k(
 ) -> Unit {
   let key = self.task_key("lock")
   let enqueue_epoch = self.transport_epoch
-  let enqueue_lock_gen = self.lock_gen
   self.lane.run_k(
     key,
     priority,
@@ -497,10 +493,6 @@ fn SyncScheduler::fetch_lock_inner_k(
       }
       let req_fn = self.transport.request_k
       req_fn("GET", "/lock", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
-        if self.lock_gen != enqueue_lock_gen {
-          tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("lock_ended"))))
-          return
-        }
         if self.transport_epoch != enqueue_epoch {
           tk(effect::Exit::Succeeded(LockFetchOutcome::PermanentFail(effect::EffectError::Custom("transport_epoch_changed"))))
           return
@@ -541,10 +533,8 @@ fn SyncScheduler::fetch_lock_inner_k(
                   Some(base_codec::Json::Arr(xs)) => xs.length() > 0
                   _ => false
                 }
-                // (a station keeping none that gives a reset receipt is read too: a moved lock's end, `readLockOnce`)
-                // (and one keeping a head with no entry after it, saying what it serves: a moved chain's making read of it)
-                let says_reset = match base_codec::json_get(j, "head") {
-                  Some(base_codec::Json::Null) => base_codec::json_get(j, "reset").is_some()
+                // (one keeping a head with no entry after it, saying what it serves: a moved chain's making read of it)
+                let says_serves = match base_codec::json_get(j, "head") {
                   Some(base_codec::Json::Obj(_)) =>
                   match base_codec::json_get(j, "serves") {
                     Some(base_codec::Json::Arr(xs)) => xs.length() > 0
@@ -555,7 +545,7 @@ fn SyncScheduler::fetch_lock_inner_k(
                 // (a station's answer that says no head at all is no answer, `classifyLockHead`'s unknown: nothing of it
                 // held or taken as its word on the lock)
                 let says_head = base_codec::json_get(j, "head").is_some()
-                if says_head && (has_entries || says_reset) {
+                if says_head && (has_entries || says_serves) {
                   match self.events.notify_lock_payload_result(j) {
                     Ok(_) => ()
                     Err(msg) => {
@@ -571,7 +561,8 @@ fn SyncScheduler::fetch_lock_inner_k(
                   }
                 }
                 self.completed_order.push("lock")
-                tk(effect::Exit::Succeeded(LockFetchOutcome::Done(has_entries)))
+                // (a chain taken only where its answer said its head: one that said none brought nothing)
+                tk(effect::Exit::Succeeded(LockFetchOutcome::Done(has_entries && says_head)))
               }
             }
           }
@@ -938,9 +929,4 @@ pub fn SyncScheduler::fetch_snapshot_k(
       }
     },
   )
-}
-
-/// The lock held of this scheduler's workspace ended here: a read of the lock sent before is dropped as it lands.
-pub fn SyncScheduler::bump_lock_gen(self : SyncScheduler) -> Unit {
-  self.lock_gen = self.lock_gen + 1L
 }
