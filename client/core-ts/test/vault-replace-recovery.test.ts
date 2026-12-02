@@ -30,7 +30,7 @@ import type { StationAddr } from "../src/station/addr.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { hex, utf8 } from "../src/util.ts";
 import {
-  type Item, type Vault, TAG, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, toWords,
+  type Item, type Vault, TAG, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, recoveryWsTag, sealWith, sign, signPersonRecoveryPub, toWords,
 } from "../src/vault/crypto.ts";
 import { vaultCome, vaultsView } from "../src/views/vault.ts";
 import { signerKnown } from "../src/views/lock.ts";
@@ -1336,5 +1336,178 @@ test("Wave 6C-2 E2E (Astra R7 P1 #4 & #5, Opus P1-R7-A): distinct-key vault migr
     assert.equal((await dBCheck.ask("vault.open", { vault: v1Id, item: item1Id })).plain.fields.value, "v1_secret_ok");
   } finally {
     dBCheck.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Astra R8 P1 #1 & #2, P2 #1): returning secondary after successful recovery migrates exclusive epoch-0 item via reanchorBefore, SQLite rollback blocks PUT /vault/vaults, and ownStationChains stays <= 16", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(171)).hex;
+  const oldSignerSeed = fill(172);
+  const oldPersonalSeed = fill(173);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(181)).hex;
+  const newSignerSeed = fill(182);
+  const newPersonalSeed = fill(183);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const st1 = makeRealNodeStation("ws", sub);
+  const st2 = makeRealNodeStation("ws", sub);
+  st1.addChain(rootA.genesis, rootA.entries);
+  st2.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1,
+  });
+  let vaultId = "";
+  let vaultId2 = "";
+  let words = "";
+  let itemIdSt2 = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const v0 = st1.vaults.vault("ws", vaultId)!;
+    const aChain = st1.getChain(rootA.genesis)!;
+    st2.addChain(rootA.genesis, aChain);
+
+    const created2 = await dOld.ask("vault.create", { name: "Second Personal Vault" });
+    vaultId2 = created2.id;
+    await dOld.ask("vault.putItem", {
+      vault: vaultId2,
+      plain: { kind: "token", name: "Vault 2 Secret", fields: { value: "tok_vault2_ok" }, domains: [], notes: "" },
+    });
+    await dOld.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "Prod Token", fields: { value: "tok_secret_1" }, domains: ["api.example.com"], notes: "n1" },
+    });
+
+    // Exclusive item written ONLY to st2 while st2 is still on root A.
+    const dOldSt2 = await bootDevice({
+      sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: aChain, st: st2,
+      persistStorage: new Map(dOld.s.host.storage), persistSecure: new Map(dOld.s.host.secure),
+    });
+    try {
+      for (const b of st1.vaults.boxes("ws")) {
+        assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(b)), oldDevId)).status, 200);
+      }
+      assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+      await dOldSt2.sync();
+      const p3 = await dOldSt2.ask("vault.putItem", {
+        vault: vaultId,
+        plain: { kind: "token", name: "Offline Station Token", fields: { value: "tok_secret_st2" }, domains: ["st2.example.com"], notes: "n3" },
+      });
+      itemIdSt2 = p3.id;
+    } finally {
+      dOldSt2.s.core.close();
+    }
+  } finally {
+    dOld.s.core.close();
+  }
+
+  // Astra R8 P1 #2: if SQLite `writtenDurableForWorkspace` fails before `#putVault`, `vault.recover` MUST fail closed
+  // with `"storage"` and send ZERO new vault headers to the station!
+  const { Effect } = await import("effect");
+  const dFailDb = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+  });
+  try {
+    await dFailDb.sync();
+    const origDurable = dFailDb.s.core.inner.data.writtenDurableForWorkspace.bind(dFailDb.s.core.inner.data);
+    dFailDb.s.core.inner.data.writtenDurableForWorkspace = () =>
+      Effect.fail(new Error("simulated sqlite rollback") as never);
+    const dbErr = await dFailDb.askRaw("vault.recover", { words });
+    assert.equal(dbErr.error?.code, "storage", "SQLite commit rollback MUST fail closed with storage error");
+    assert.equal(st1.vaults.vault("ws", vaultId)!.epoch, 0, "0 new vault headers committed to station on SQLite rollback");
+    assert.equal(st1.vaults.vault("ws", vaultId2)!.epoch, 0);
+    dFailDb.s.core.inner.data.writtenDurableForWorkspace = origDurable;
+  } finally {
+    dFailDb.s.core.close();
+  }
+
+  // Astra R8 P1 #1: clean first recovery on st1 alone (st2 offline), followed by normal `sync()` which runs
+  // `settleBefore` and clears `before[vaultId]`, while `reanchorBefore[vaultId]` survives durably across restart!
+  const dNew = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+  });
+  let storageSnap!: Map<string, Uint8Array>;
+  let secureSnap!: Map<string, { value: Uint8Array; user: boolean }>;
+  let vaultRecordSnap: unknown;
+  let itemsRecordSnap: unknown;
+  let rootBChainSnap!: Entry[];
+  try {
+    await dNew.sync();
+    const first = await dNew.ask("vault.recover", { words });
+    assert.equal(first.recovered, 2);
+    await dNew.sync();
+    assert.equal((dNew.s.core.inner.data.record("vault", "ws") as { before?: Record<string, unknown> }).before?.[vaultId], undefined, "settleBefore still clears ordinary before[vaultId]");
+    assert.ok((dNew.s.core.inner.data.record("vault", "ws") as { reanchorBefore?: Record<string, Record<string, Vault>> }).reanchorBefore?.[vaultId]?.["0"], "reanchorBefore retains pre-replace epoch-0 envelope");
+    rootBChainSnap = dNew.getCloudChain();
+    storageSnap = new Map(dNew.s.host.storage);
+    secureSnap = new Map(dNew.s.host.secure);
+    vaultRecordSnap = structuredClone(dNew.s.core.inner.data.record("vault", "ws"));
+    itemsRecordSnap = structuredClone(dNew.s.core.inner.data.record("vaultItems", `ws/${vaultId}`));
+  } finally {
+    dNew.s.core.close();
+  }
+
+  // Secondary st2 returns later after receiving rootB and v1Now (epoch 1), still carrying exclusive `itemIdSt2` at epoch 0!
+  st2.addChain(rootB.genesis, rootBChainSnap);
+  const v1Now = st1.vaults.vault("ws", vaultId)!;
+  assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v1Now)), newDevId)).status, 200);
+  const dRestart = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootBChainSnap, st: st1,
+    extraStations: [{ id: "st2", st: st2 }],
+    persistStorage: storageSnap, persistSecure: secureSnap,
+    persistVault: vaultRecordSnap, persistItems: { vaultId, items: itemsRecordSnap },
+  });
+  try {
+    await dRestart.sync();
+    assert.equal((vaultsView(dRestart.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, true, "late-returning st2 item re-surfaces canRecoverReplaced");
+    const again = await dRestart.ask("vault.recover", { words });
+    assert.equal(again.recovered, 2);
+    const opened = await dRestart.ask("vault.open", { vault: vaultId, item: itemIdSt2 });
+    assert.equal(opened.plain.fields.value, "tok_secret_st2", "late secondary exclusive item decrypts after re-recovery");
+    assert.equal((vaultsView(dRestart.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined);
+  } finally {
+    dRestart.s.core.close();
+  }
+
+  // Astra R8 P2 #1: >16 own chains carrying `recovery_pubs[wsTag]` MUST stay strictly capped at MAX_OWN_STATION_CHAINS (16).
+  const stMany = makeRealNodeStation("ws", sub);
+  const wsTag = recoveryWsTag(sub, "ws");
+  const recSign = recoverySignPair(fromWords(words));
+  for (let i = 0; i < 20; i++) {
+    const dId = edKey(fill(200 + i)).hex;
+    const pSeed = fill(220 + i);
+    const sSeed = fill(240 + i);
+    const pk = edKey(pSeed);
+    const base = makePersonalChain(sub, dId, pSeed, edKey(sSeed).id, 5000 + i * 10);
+    const e1 = next(`person:${sub}`, { seq: 0, hash: base.genesis, genesis: base.genesis }, 5005 + i * 10, "device", {
+      id: dId,
+      label: `D${i}`,
+      key: pk.id,
+      sign_key: edKey(sSeed).id,
+      recovery_pub: { t: wsTag, pub: recSign.pub, sig: signPersonRecoveryPub(recSign.seed, sub, wsTag, base.genesis) },
+    });
+    const h1 = entryHash(e1);
+    const recEntry: Entry = {
+      ...e1,
+      sig: { key: pk.id, alg: "Ed25519", sig: pk.signBytes(new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...unhex(h1)])) },
+    };
+    stMany.addChain(base.genesis, [...base.entries, recEntry]);
+  }
+  stMany.addChain(rootB.genesis, rootBChainSnap);
+  const dCap = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootBChainSnap, st: stMany,
+  });
+  try {
+    await dCap.sync();
+    const ownChains = (dCap.s.core.inner.data.record("vault", "ws") as { ownStationChains?: Record<string, Entry[]> }).ownStationChains ?? {};
+    assert.ok(Object.keys(ownChains).length <= 16, `ownStationChains must stay <= 16, got ${Object.keys(ownChains).length}`);
+  } finally {
+    dCap.s.core.close();
   }
 });

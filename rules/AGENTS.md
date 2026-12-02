@@ -92,4 +92,5 @@
   and Device B root-code comparison (`a_tofu_flow_can_complete`, `tofu_tuple_is_bases`, `pinned_compared_is_begun`)
   under the untrusted-cloud coordinator model, with corresponding planted negative checks (including cross-root
   `pdevice` replay and separate reset-receipt unsigned / ws / genesis / wrong-key / tag-confusion checks) in
-  `rules/protocol/check.sh`.
+  `rules/protocol/check.sh` (Tamarin lemmas for the `recovery_pub` / `recovery_succeeds` personal-lock recovery
+  extensions are tracked as a follow-up).
