@@ -32,9 +32,6 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "preset.copy" {
     return Some("presets")
   }
-  if call_name == "download.join" || call_name == "download.leave" {
-    return Some("downloads")
-  }
   if call_name == "chat.send" || call_name == "decision.answer" || call_name == "decision.reply" ||
   call_name == "chat.retry" || call_name == "chat.discard" {
     return Some("chat")

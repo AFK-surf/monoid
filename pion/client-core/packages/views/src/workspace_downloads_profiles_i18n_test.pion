@@ -1,20 +1,28 @@
 // Downloads status, profile group titles, station state and vault summary words in all five locales.
 
-fn g5_dl(state : String, err : Option[String]) -> DownloadEntry {
-  DownloadEntry::{
+fn g5_dl(state : String, err : Option[String]) -> DownloadRow {
+  DownloadRow::{
     id: "d1",
     station: "ws/st",
+    kind: "chat",
+    key: "k1",
+    file: "a.txt",
+    root: "",
+    path: "",
+    zipping: false,
     name: "a.txt",
     size: 1536L,
     loaded: 768L,
     state,
     error: err,
     started_at: 1L,
+    rate: 0L,
+    opened: None,
   }
 }
 
 fn g5_status(lang : String, state : String, err : Option[String]) -> String {
-  let v = project_downloads([g5_dl(state, err)], lang=lang)
+  let v = project_downloads([g5_dl(state, err)], [], lang=lang)
   j_str(j_arr(v, "downloads")[0], "statusText")
 }
 
