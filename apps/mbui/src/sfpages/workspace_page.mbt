@@ -569,9 +569,9 @@ fn ws_person_node(
 
 ///|
 /// A person in the workspace (MemberRow), `m` as it is now: their picture, name (你 for the viewer) and email, their
-/// role at its end; pressed (where the viewer may), opens their own workspace settings panel (`ws_self_panel`, for
-/// non-viewers) or what a manager can do about another member (`ws_member_panel`: a sheet with a finger, a popover
-/// with a mouse, beside the row).
+/// role at its end; pressed (where the viewer may), opens the Git commit identity dialog directly
+/// (`open_workspace_git_identity_dialog`, for non-viewers) or what a manager can do about another member
+/// (`ws_member_panel`: a sheet with a finger, a popover with a mouse, beside the row).
 fn ws_member_row_node(
   row : @view.View,
   core : Core,
@@ -633,10 +633,10 @@ fn ws_member_row_node(
       goes~,
       chevron=show_chevron,
       press=fn() {
-        let (x, y, w, h) = r.placed_window_now()
         if @signals.untracked(is_self) {
-          ws_self_panel(core, @signals.untracked(here), @signals.untracked(name), @signals.untracked(email), At(x, y, w, h))
+          open_workspace_git_identity_dialog(core, @signals.untracked(here))
         } else {
+          let (x, y, w, h) = r.placed_window_now()
           let mv = @signals.untracked(m)
           ws_member_panel(core, @signals.untracked(here), mv.unwrap_or(Json::null()), @signals.untracked(name), At(x, y, w, h))
         }

@@ -546,7 +546,7 @@ test "workspace auto-assign allowlist panel: managers toggle online stations, of
 }
 
 ///|
-test "workspace page pins the signed-in member first and keeps Git commit identity inside their member panel" {
+test "workspace page pins the signed-in member first and opens the Git commit identity dialog from their row" {
   let ways_with_git = fn(v : Json?, git : Json) -> Json? {
     match v {
       Some(Object(m)) => {
@@ -587,17 +587,17 @@ test "workspace page pins the signed-in member first and keeps Git commit identi
     assert_eq(t.first_line_faults(), [], msg=at)
     assert_eq(t.audit(), [], msg=at)
 
-    // Tapping the viewer's own member row opens the personal workspace settings panel with Git commit identity,
-    // outdated warning, sync error + Retry, and an explicit Clear action.
+    // Tapping the viewer's own member row opens the Git commit identity dialog directly (no intermediate panel),
+    // with prefilled fields, outdated warning, sync error + Retry, and only 取消 and 保存 at its foot.
     t.tap_text("lin@example.com")
     t.run_for(@ui.move_most_ms)
     assert_true(@sf.presenting(), msg=at)
-    assert_true(t.find("我的 workspace 设置") is Some(_), msg="\{at}: \{t.drawn_text()}")
-    assert_true(t.find("我的 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
-    assert_true(t.find("lin@spark.example.com") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.find("设置我的 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("Maple") is Some(_), msg="\{at}: \{t.drawn_text()}")
     assert_true(t.find("重试") is Some(_), msg="\{at}: \{t.drawn_text()}")
-    assert_true(t.find("清除 Git 提交署名") is Some(_), msg="\{at}: \{t.drawn_text()}")
+    assert_true(t.query(Button, label="清除") is None, msg=at)
+    assert_true(t.query(TextField, label="Git 姓名 (user.name)") is Some(_), msg=at)
+    assert_true(t.query(TextField, label="Git 邮箱 (user.email)") is Some(_), msg=at)
     assert_eq(t.first_line_faults(), [], msg=at)
     assert_eq(t.audit(), [], msg=at)
 
@@ -608,15 +608,7 @@ test "workspace page pins the signed-in member first and keeps Git commit identi
     assert_eq(calls[0].0, "gitIdentity.retry", msg=at)
     assert_eq(text(Some(calls[0].1), "workspace"), "ws1", msg=at)
 
-    // Tapping 我的 Git 提交署名 inside the panel opens the edit dialog directly (no nested menu),
-    // with only 取消 and 保存 at its foot, and submits gitIdentity.setMine with workspace: "ws1".
-    t.tap_text("我的 Git 提交署名")
-    t.run_for(@ui.move_most_ms)
-    assert_true(@sf.presenting(), msg=at)
-    assert_true(t.find("设置我的 Git 提交署名") is Some(_), msg=at)
-    assert_true(t.query(Button, label="清除") is None, msg=at)
-    assert_true(t.query(TextField, label="Git 姓名 (user.name)") is Some(_), msg=at)
-    assert_true(t.query(TextField, label="Git 邮箱 (user.email)") is Some(_), msg=at)
+    // Clicking 保存 submits gitIdentity.setMine with workspace: "ws1"
     ws_press(t, Button, "保存")
     t.draw()
     assert_eq(calls.length(), 2, msg=at)
@@ -626,33 +618,12 @@ test "workspace page pins the signed-in member first and keeps Git commit identi
     assert_eq(text(Some(calls[1].1), "gitEmail"), "lin@spark.example.com", msg=at)
     @sf.presenters_reset()
 
-    // 清除 Git 提交署名 from the self panel asks first, then clears (gitIdentity.clearMine for "ws1").
-    let clear_calls : Array[(String, Json)] = []
-    let tc = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
-      ws_changing(s, clear_calls, ways=fn(v) { ways_with_git(v, git_json) })
-    })
-    tc.tap_text("lin@example.com")
-    tc.run_for(@ui.move_most_ms)
-    tc.tap_text("清除 Git 提交署名")
-    tc.run_for(@ui.move_most_ms)
-    assert_true(tc.find("清除 Git 提交署名") is Some(_), msg=at)
-    assert_eq(clear_calls.length(), 0, msg=at)
-    ws_press(tc, Button, "清除")
-    tc.draw()
-    tc.run_for(@ui.move_most_ms)
-    assert_eq(clear_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
-    assert_eq(text(Some(clear_calls[0].1), "workspace"), "ws1", msg=at)
-    assert_false(@sf.presenting(), msg=at)
-    @sf.presenters_reset()
-
-    // Emptying both fields in the dialog and saving clears it as well.
+    // Emptying both fields in the dialog and saving clears it (gitIdentity.clearMine for "ws1").
     let empty_calls : Array[(String, Json)] = []
     let te = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, empty_calls, ways=fn(v) { ways_with_git(v, git_json) })
     })
     te.tap_text("lin@example.com")
-    te.run_for(@ui.move_most_ms)
-    te.tap_text("我的 Git 提交署名")
     te.run_for(@ui.move_most_ms)
     // (pressed at its end, so each backspace takes a letter before the caret)
     let at_end = fn(label : String) {
@@ -670,19 +641,16 @@ test "workspace page pins the signed-in member first and keeps Git commit identi
     ws_press(te, Button, "保存")
     te.draw()
     assert_eq(empty_calls.map(fn(c) { c.0 }), ["gitIdentity.clearMine"], msg=at)
+    assert_eq(text(Some(empty_calls[0].1), "workspace"), "ws1", msg=at)
     @sf.presenters_reset()
 
-    // Unset workspace: clear row is hidden; typing an invalid email shows actionable hint and blocks save.
+    // Unset workspace: typing an invalid email shows actionable hint and blocks save.
     let unset_calls : Array[(String, Json)] = []
     let unset_git : Json = { "gitName": "", "gitEmail": "", "outdated": [], "error": "", "seq": 1 }
     let tu = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(s, unset_calls, ways=fn(v) { ways_with_git(v, unset_git) })
     })
     tu.tap_text("lin@example.com")
-    tu.run_for(@ui.move_most_ms)
-    assert_true(tu.find("未设置 · 使用这个 workspace 各 station 的默认 git 配置") is Some(_), msg=at)
-    assert_true(tu.find("清除 Git 提交署名") is None, msg=at)
-    tu.tap_text("我的 Git 提交署名")
     tu.run_for(@ui.move_most_ms)
     ws_press(tu, TextField, "Git 邮箱 (user.email)")
     tu.type_text("not-an-email")
@@ -692,7 +660,7 @@ test "workspace page pins the signed-in member first and keeps Git commit identi
     assert_eq(unset_calls.length(), 0, msg=at)
     @sf.presenters_reset()
 
-    // Read-only viewer: own member row does not open the personal settings panel so viewers never see an editor that would 403.
+    // Read-only viewer: own member row does not open the dialog so viewers never see an editor that would 403.
     let viewer_calls : Array[(String, Json)] = []
     let tv = setting_tester(Workspace, w, platform~, h=2400.0, over=fn(s) {
       ws_changing(
