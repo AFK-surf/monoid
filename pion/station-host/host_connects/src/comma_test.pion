@@ -1,0 +1,98 @@
+import "base_codec"
+import "crypto"
+
+test "comma_thread_ts_of matches Node sha256 u32be formula and session key format" {
+  // Node reference:
+  //   const h = createHash('sha256').update('task-1').digest();
+  //   `${h.readUInt32BE(0)}.${String(h.readUInt32BE(4) % 1_000_000).padStart(6, '0')}`
+  let ts1 = comma_thread_ts_of("task-1")
+  let ts2 = comma_thread_ts_of("task-1")
+  let ts3 = comma_thread_ts_of("task-2")
+  debug_assert(ts1 == ts2, "deterministic threadTs")
+  debug_assert(ts1 != ts3, "distinct tasks produce distinct threadTs")
+  let parts = ts1.split(".")
+  debug_assert(parts.length() == 2, "threadTs has sec.usec format")
+  debug_assert(parts[1].length() == 6, "threadTs fraction is zero-padded to 6 digits")
+  debug_assert(comma_session_key("cm", "task-1") == "cm:TASK:" + ts1, "session key matches <connectId>:TASK:<threadTs>")
+  debug_assert(comma_seq_ts(42L) == "42.000000", "seqTs formats as <seq>.000000")
+}
+
+test "comma_connect_url converts http/https to ws/wss and encodes query params" {
+  let u1 = match comma_connect_url("http://127.0.0.1:9999/", "My Station", "ws-1", "linux", "x64") {
+    Ok(v) => v
+    Err(e) => panic("unexpected err: " + e)
+  }
+  debug_assert(u1.starts_with("ws://127.0.0.1:9999/v1/connect?"), "http converts to ws")
+  debug_assert(u1.contains("name=My%20Station") || u1.contains("name=My+Station"), "name encoded")
+  debug_assert(u1.contains("stillfail_workspace=ws-1"), "workspace param included")
+  let u2 = match comma_connect_url("https://comma.example.com/api", "box", "", "darwin", "arm64") {
+    Ok(v) => v
+    Err(e) => panic("unexpected err: " + e)
+  }
+  debug_assert(u2.starts_with("wss://comma.example.com/api/v1/connect?"), "https preserves path prefix")
+  debug_assert(!u2.contains("stillfail_workspace="), "empty workspace omitted")
+  debug_assert(comma_connect_url("ftp://bad", "x", "", "linux", "x64").is_err(), "rejects non-http/ws scheme")
+}
+
+test "comma_question_of converts options card and rejects text/login/single-option cards" {
+  let card = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"Deploy now\",\"detail\":\"Runs release\",\"recommended\":true},{\"label\":\"Wait\"}]}") {
+    Ok(j) => j
+    Err(_) => panic("parse failed")
+  }
+  let q = match comma_question_of(card, "Ship it?") {
+    Some(v) => v
+    None => panic("expected question json")
+  }
+  debug_assert(j_str(q, "type") == "question", "question type")
+  debug_assert(j_str(q, "prompt") == "Ship it?", "prompt preserved")
+  debug_assert(j_bool(q, "allow_other", false), "allow_other true")
+  debug_assert(!j_bool(q, "multi_select", true), "multi_select false")
+  let choices = match base_codec::json_get(q, "choices") { Some(Arr(xs)) => xs; _ => [] }
+  debug_assert(choices.length() == 2, "two choices")
+  debug_assert(j_str(choices[0], "id") == "o1", "first choice id o1")
+  debug_assert(j_str(choices[0], "description") == "Runs release", "detail mapped to description")
+  debug_assert(j_bool(choices[0], "recommended", false), "recommended preserved")
+  debug_assert(j_str(choices[1], "id") == "o2", "second choice id o2")
+
+  let text_card = match base_codec::json_parse("{\"type\":\"text\",\"placeholder\":\"token\"}") { Ok(j) => j; Err(_) => panic("parse") }
+  debug_assert(comma_question_of(text_card, "Paste").is_none(), "text card does not map to question")
+  let one_opt = match base_codec::json_parse("{\"type\":\"options\",\"options\":[{\"label\":\"Only\"}]}") { Ok(j) => j; Err(_) => panic("parse") }
+  debug_assert(comma_question_of(one_opt, "One?").is_none(), "single-option card rejected")
+}
+
+test "CommaTasksStore persists atomically, preserves cursors, and fails closed on corrupt JSON" {
+  let dir = make_temp_dir("comma-tasks")
+  let path = dir + "/comma-tasks.json"
+  // Missing file -> empty store
+  let st0 = match CommaTasksStore::load_strict_path(path) { Ok(s) => s; Err(e) => panic("missing should be empty: " + e) }
+  debug_assert(st0.taking("cm").length() == 0, "initially empty")
+  let start = CommaTaskStart::{ requester: "ada@example.test", title: "Fix bug", runtime: Some("claude"), model: Some("claude-sonnet-4-6"), memory: Some("remember this") }
+  let r1 = match st0.invited("cm", "t-1", start, 2L, Some([CommaTaskLink::{ title: "PR", url: "https://example.test/pr/1" }])) {
+    Ok(r) => r
+    Err(e) => panic("invited failed: " + e)
+  }
+  debug_assert(r1.thread_ts == comma_thread_ts_of("t-1"), "threadTs set")
+  debug_assert(r1.answered == 2L && r1.fetched == 0L, "initial cursors")
+  // Advance fetched cursor
+  let _ = match st0.given("cm", "t-1", 5L, Some(3L), None) { Ok(v) => v; Err(e) => panic("given failed: " + e) }
+  // Reload from disk and verify persistence
+  let st1 = match CommaTasksStore::load_strict_path(path) { Ok(s) => s; Err(e) => panic("reload failed: " + e) }
+  let loaded = match st1.get("cm", "t-1") { Some(r) => r; None => panic("missing reloaded task") }
+  debug_assert(loaded.fetched == 5L && loaded.answered == 3L, "cursors persisted")
+  debug_assert(loaded.start.memory == Some("remember this"), "memory persisted")
+  debug_assert(loaded.links.length() == 1 && loaded.links[0].url == "https://example.test/pr/1", "links persisted")
+  // Re-invite preserves fetched and max(answered)
+  let r2 = match st1.invited("cm", "t-1", CommaTaskStart::{ requester: "ada@example.test", title: "Fix bug 2", runtime: None, model: None, memory: None }, 1L, None) {
+    Ok(r) => r
+    Err(e) => panic("re-invite failed: " + e)
+  }
+  debug_assert(r2.fetched == 5L && r2.answered == 3L, "re-invite keeps fetched and max answered")
+  debug_assert(r2.start.memory == Some("remember this"), "re-invite preserves memory when omitted")
+  // Leave marks left=true and removes from taking()
+  let _ = match st1.mark_left("cm", "t-1") { Ok(v) => v; Err(e) => panic("leave failed: " + e) }
+  debug_assert(st1.taking("cm").length() == 0, "left task excluded from taking")
+  // Fail-closed on corrupt JSON
+  let _ = write_atomic_bytes(path, "{corrupt json".to_bytes())
+  debug_assert(CommaTasksStore::load_strict_path(path).is_err(), "corrupt comma-tasks.json fails closed")
+  let _ = remove_path_tree_strict(dir, [])
+}

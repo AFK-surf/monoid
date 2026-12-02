@@ -18,6 +18,12 @@ pub struct LiveConnectConfig {
   pub feishu_app_id : String
   pub feishu_app_secret : String
   pub feishu_domain : String
+  pub comma_server : String
+  pub comma_token : String
+  pub comma_product : String
+  pub comma_tenant_name : String
+  pub comma_group_name : String
+  pub owner_email : String
   pub starts_on : Option[String]
   pub starts_on_stations : Option[Array[String]]
   pub starts_on_auto : Bool
@@ -56,6 +62,8 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
     let bind_prof = j_str(bind, "profile").trim()
     let slack = match base_codec::json_get(item, "slack") { Some(v) => v; None => base_codec::json_null() }
     let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
+    let comma = match base_codec::json_get(item, "comma") { Some(v) => v; None => base_codec::json_null() }
+    let created_by = match base_codec::json_get(item, "createdBy") { Some(v) => v; None => base_codec::json_null() }
     let auto_st = j_bool(item, "autoStation", false)
     let raw_sts : Array[String] = []
     match base_codec::json_get(item, "stations") {
@@ -88,6 +96,12 @@ pub fn read_connects_config_path(data : String) -> Array[LiveConnectConfig] {
       feishu_app_id: j_str(feishu, "appId"),
       feishu_app_secret: j_str(feishu, "appSecret"),
       feishu_domain: j_str(feishu, "domain"),
+      comma_server: j_str(comma, "server").trim(),
+      comma_token: j_str(comma, "token").trim(),
+      comma_product: j_str(comma, "product").trim(),
+      comma_tenant_name: j_str(comma, "tenantName").trim(),
+      comma_group_name: j_str(comma, "groupName").trim(),
+      owner_email: j_str(created_by, "id").trim(),
       starts_on: starts_on,
       starts_on_stations: starts_on_stations,
       starts_on_auto: auto_st,
@@ -188,6 +202,7 @@ pub fn build_connects_overview(
   session_counts : Map[String, Int],
 ) -> Array[base_codec::Json] {
   let state_map : Map[String, String] = Map::new()
+  let err_map : Map[String, String] = Map::new()
   let parsed_ov = match base_codec::json_parse(handle.overviews_json()) {
     Ok(Arr(xs)) => xs
     Ok(Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "connects") {
@@ -208,14 +223,18 @@ pub fn build_connects_overview(
       "connected"
     } else if st == "Disabled" || st == "disabled" {
       "disabled"
-    } else if st == "Error" || st == "error" || st == "AuthFailed" {
+    } else if st == "Error" || st == "error" || st == "AuthFailed" || st == "stopped_auth" {
       "error"
-    } else if st == "Connecting" || st == "connecting" {
+    } else if st == "Connecting" || st == "connecting" || st == "reconnecting" || st == "starting" {
       "connecting"
     } else {
       "disconnected"
     }
-    if cid != "" { state_map.set(cid, norm_st) }
+    let last_err = j_str(x, "lastError")
+    if cid != "" {
+      state_map.set(cid, norm_st)
+      if last_err != "" { err_map.set(cid, last_err) }
+    }
   }
   let out : Array[base_codec::Json] = []
   for cfg in read_connects_config(w, data) {
@@ -223,6 +242,11 @@ pub fn build_connects_overview(
       "disabled"
     } else {
       state_map.get(cfg.id).unwrap_or("connecting")
+    }
+    let conn_fields : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(cstate))]
+    match err_map.get(cfg.id) {
+      Some(e) if e != "" && cfg.enabled => conn_fields.push(("error", base_codec::json_str(e)))
+      _ => ()
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(cfg.id)),
@@ -232,7 +256,7 @@ pub fn build_connects_overview(
       ("mode", base_codec::json_str(cfg.mode)),
       ("requireMention", base_codec::json_bool(cfg.require_mention)),
       ("bind", cfg.bind_json),
-      ("connection", base_codec::json_obj([("state", base_codec::json_str(cstate))])),
+      ("connection", base_codec::json_obj(conn_fields)),
       ("sessions", base_codec::json_int(session_counts.get(cfg.id).unwrap_or(0))),
       ("moves", base_codec::json_bool(true)),
       ("startsOn", match cfg.starts_on { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),

@@ -1,5 +1,6 @@
 import "host_runtime"
 import "host_http"
+import "host_connects"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
@@ -49,6 +50,7 @@ struct TurnOwner {
   archived : Array[String]
   // The logins other stations lend for profiles of theirs (borrow.pion).
   borrow : Borrowing
+  comma_bridge : host_connects::CommaBridge
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -59,10 +61,10 @@ fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_c
   }
 }
 
-fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String]) -> Result[Unit,String] {
+fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : String, error : Option[String], comma_bridge : Option[host_connects::CommaBridge] = None, data : String = "") -> Result[Unit,String] {
   e.app.gen().counters.now = clock_now_ms(w).to_double()
   let id = base_codec::json_str(turn)
-  let row = match db.first("SELECT declared,wait_seconds FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
+  let row = match db.first("SELECT declared,need,wait_seconds FROM turns WHERE id=? AND session_key=? AND ended_at IS NULL",[id,base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Ok(())
     Err(err) => return Err(err.message)
@@ -71,7 +73,12 @@ fn finish(w : World, e : SessionEngine, db : sql_db::Db, key : String, turn : St
   let detail = match error { Some(msg) => base_codec::json_str(msg); None => base_codec::json_null() }
   e.store("endTurn",[id,base_codec::json_str(if error.is_none() { "completed" } else { "failed" }),detail,sql_db::row_val(row,"declared"),sql_db::row_val(row,"wait_seconds")])?
   e.store("setRunning",[base_codec::json_str(key),base_codec::json_bool(false)])?
-  if error.is_some() || text_column(row,"declared") == "" { return Ok(()) }
+  let decl = text_column(row,"declared")
+  if error.is_some() || decl == "" { return Ok(()) }
+  match comma_bridge {
+    Some(cb) if data != "" => comma_stands_at(w, cb, data, db, key, decl, text_column(row, "need"))
+    _ => ()
+  }
   let notified = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
     let r = match t.first("SELECT p.key,th.id FROM opened_chats o JOIN sessions child ON child.key=o.child JOIN sessions p ON p.key=o.parent AND p.ws IS child.ws JOIN threads th ON th.home=p.key WHERE o.child_station='' AND o.child=?1 AND o.led=1 AND o.parent_station='' AND p.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(key)])? { Some(rec) => rec; None => return Ok(()) }
     let parent = text_column(r,"key")

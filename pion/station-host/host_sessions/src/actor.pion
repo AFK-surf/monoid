@@ -31,7 +31,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share)}
+  let comma_bridge = host_connects::CommaBridge::new()
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone()}
   take_up_left(w,db,owner,grace)
   let counter = UsageCounter::new()
   let started = clock_now_ms(w)
@@ -74,8 +75,19 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    let comma_rpc_in = comma_bridge.rpc_in
+    spawn(s, fn() -> Unit {
+      while true {
+        match comma_rpc_in.recv() {
+          None => break
+          Some(rpc) => {
+            if box.send(Request::CommaRpc(move rpc)) { wake() }
+          }
+        }
+      }
+    })
     match connects {
-      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop)
+      Some(ch) => host_connects::start_live_connects(w, s, data, ch.clone(), connect_inbound, overview_dirty, stop, comma_bridge=Some(comma_bridge.clone()))
       None => ()
     }
     while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
@@ -144,6 +156,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             if handle_connect_inbound(w, db, data, ev) {
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
             }
+          }
+          Some(CommaRpc(rpc)) => {
+            handle_comma_rpc(w, s, engine, db, data, owner, rpc)
           }
           Some(PostProgress(key, is_prog)) => {
             match owner.active.get(key) { Some(run) => run.progress_post = is_prog; None => () }
@@ -309,7 +324,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
             counter.changed(key)
-            match finish(w,engine,db,key,turn,error) { Err(e) => io_eprintln(w,e); _ => () }
+            match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),data=data) { Err(e) => io_eprintln(w,e); _ => () }
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
           None => ()
@@ -328,6 +343,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
     connect_inbound.close()
+    comma_bridge.rpc_in.close()
     overview_dirty.close()
     counter.wake.close()
     counter.done.close()

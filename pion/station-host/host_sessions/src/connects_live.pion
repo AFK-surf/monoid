@@ -440,7 +440,13 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
-    let post_res : Result[String, String] = if job.is_slack {
+    let post_res : Result[String, String] = if job.is_comma {
+      let card_opt = match job.card_raw {
+        Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
+        None => None
+      }
+      comma_post_message(w, job.comma_bridge, job.data, job.connect_id, job.reply_ts_opt.unwrap_or(""), job.session, job.text, card_opt, job.files.to_array())
+    } else if job.is_slack {
       host_connects::slack_post_message(w, job.data, job.connect_id, job.want_ws, job.home_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text)
     } else {
       let card_opt = match job.card_raw {
@@ -627,26 +633,28 @@ fn try_post_connect_async(
   let rid = base_codec::json_stringify(id)
   let home_ws = home_workspace(w, owner.data).unwrap_or("")
   let want_ws = workspace.unwrap_or(home_ws)
-  let (is_slack, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
+  let (is_slack, is_comma, connect_id, channel, reply_ts_opt, existing_tid) = match existing {
     Some(row) => {
       let surf = text_column(row, "surface")
       let cid = text_column(row, "connect")
       let ch = text_column(row, "channel")
       let tts = text_column(row, "thread_ts")
       let tid_n = match sql_db::row_val(row, "id") { Num(d, _) => d.to_int64(); _ => 0L }
-      (surf.starts_with("slack:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
+      (surf.starts_with("slack:"), surf.starts_with("comma:"), if cid != "" { cid } else { session_connect }, ch, Some(tts), tid_n)
     }
-    None => (false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
+    None => (false, false, if session_connect != "" && session_connect != "chat" { session_connect } else { "" }, new_feishu.unwrap_or(""), None, 0L)
   }
   let job = ConnectPostJob::{
     stop: stop,
     data: owner.data,
     box: owner.box,
+    comma_bridge: owner.comma_bridge.clone(),
     session: session,
     connect_id: connect_id,
     want_ws: want_ws,
     home_ws: home_ws,
     is_slack: is_slack,
+    is_comma: is_comma,
     channel: channel,
     reply_ts_opt: reply_ts_opt,
     existing_tid: existing_tid,

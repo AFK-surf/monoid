@@ -49,6 +49,7 @@ pub enum Request {
   Serving
   Http(Command, host_http::Pending)
   ConnectInbound(host_connects::ConnectInboundEvent)
+  CommaRpc(host_connects::CommaInboundRpc)
   PostProgress(String, Bool)
   PublishOverview
   RuntimeId(String,String,String)
