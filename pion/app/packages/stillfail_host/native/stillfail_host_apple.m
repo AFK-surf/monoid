@@ -34,11 +34,21 @@ const char *stillfail_host_apple_data_dir(void) {
           URLsForDirectory:NSApplicationSupportDirectory
                  inDomains:NSUserDomainMask]
                            .firstObject;
+#ifdef STILLFAIL_CORE_TS
+      // `client/core-ts`'s own place, as `apps/mbui/src/sfcore/apple_engine.m` `core_data_dir` gives it: still.fail's
+      // desktop app built as itself (Electron's ids) keeps its data where Electron kept it (its core reads Electron's
+      // sealed keys itself, `apple_core.mm`), any other app under its bundle id.
+      NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"mbui";
+      NSString *electron = @{@"fail.still.desktop" : @"still.fail", @"fail.still.desktop.beta" : @"youdid.wtf"}[app];
+      path = [[support.path stringByAppendingPathComponent:electron ?: app]
+          stringByAppendingPathComponent:@"core"];
+#else
       // Keep pure-Pion data directory separate from Electron's `still.fail`/`youdid.wtf`
       // until `pion/client-core` implements `electron_sealed` key migration.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"stillfail-pion";
       path = [[support.path stringByAppendingPathComponent:app]
           stringByAppendingPathComponent:@"core"];
+#endif
     }
     [NSFileManager.defaultManager createDirectoryAtPath:path
                             withIntermediateDirectories:YES
