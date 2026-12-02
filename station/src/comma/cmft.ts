@@ -661,6 +661,8 @@ export type CmftRuntimeDeps = {
   dataDir: string;
   /// Sends a JSON-RPC notification (`cmft.usage` / `cmft.draft`) over connect `connectId`'s active Comma socket.
   sendNotification: (connectId: string, method: string, params: Record<string, unknown>) => boolean;
+  /// Returns the configured server URL for Comma connect `connectId`, used to rehydrate mid-turn `session_mcp` after handover.
+  connectServerUrl?: (connectId: string) => string | null;
   /// Injectable MCP client factory for deterministic tests.
   makeClient?: (name: string, cfg: RemoteMcpServerConfig) => McpClient;
   fetchImpl?: FetchLike;
@@ -697,6 +699,7 @@ export class CmftConnectRuntime {
     if (this.closed) return;
     this.stopStore?.();
     this.stopLive?.();
+    this.hydrateRunningSessionMcps();
     this.stopStore = this.deps.store.subscribe((change) => {
       if (change.type === "sessionRemoved") {
         if (change.key.startsWith(CLOUD_CHANNEL_CONNECT_PREFIX)) {
@@ -750,7 +753,41 @@ export class CmftConnectRuntime {
     await Promise.all(closes);
   }
 
+  /// Rehydrates `session_mcp` for CMFT `/v1/connect` sessions already mid-turn across a hot handover (`running = 1`),
+  /// preserving active `cft__*` tools while validating same-origin against the owning connect's configured server URL.
+  private hydrateRunningSessionMcps(): void {
+    if (!this.deps.connectServerUrl || !this.hasTables()) return;
+    try {
+      const rows = this.deps.store.db
+        .prepare(
+          `SELECT c.chat_key, c.session_mcp_json, c.connect_id
+           FROM cloud_channel_sessions c
+           JOIN sessions s ON s.key = c.chat_key
+           WHERE c.transport = 'connect' AND s.running = 1 AND s.archived_at IS NULL AND length(c.session_mcp_json) > 2
+           LIMIT 64`,
+        )
+        .all() as { chat_key?: string; session_mcp_json?: string; connect_id?: string }[];
+      for (const r of rows) {
+        const chatKey = typeof r.chat_key === "string" ? r.chat_key : "";
+        const cid = typeof r.connect_id === "string" ? r.connect_id : "";
+        const raw = typeof r.session_mcp_json === "string" ? r.session_mcp_json : "";
+        if (chatKey === "" || cid === "" || raw === "") continue;
+        const serverUrl = this.deps.connectServerUrl(cid);
+        if (!serverUrl) continue;
+        try {
+          const parsed = JSON.parse(raw);
+          if (!isPlainObject(parsed) || Object.keys(parsed).length === 0) continue;
+          const validated = validateConnectSessionMcp(parsed, serverUrl);
+          if (validated.length > 0) {
+            void this.syncSessionServers(chatKey, validated, 0);
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
   /// Lazily creates `cloud_channel_sessions` and `cloud_channel_inbound` (exact Pion schema).
+  /// Must ONLY be called from top-level `dispatch()` outside any active store transaction.
   ensureTables(): void {
     if (this.tablesReady) return;
     const db = this.deps.store.db;
@@ -771,13 +808,14 @@ export class CmftConnectRuntime {
     }
   }
 
+  /// Read-only table presence check (safe inside `store.subscribe` listeners: never opens a write transaction).
   private hasTables(): boolean {
     if (this.tablesReady) return true;
     const row = this.deps.store.db
       .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'cloud_channel_sessions' LIMIT 1")
       .get();
     if (row !== undefined) {
-      this.ensureTables();
+      this.tablesReady = true;
       return true;
     }
     return false;
@@ -1084,6 +1122,59 @@ export class CmftConnectRuntime {
     throw new Error("no enabled agent profile is available in this workspace for cmft.dispatch");
   }
 
+  private resolveAllowedEffort(
+    targetWs: string | null,
+    runtime: string,
+    model: string | null,
+    rawEffort: string,
+  ): string | null {
+    const normalized = normalizeCmftEffort(rawEffort);
+    if (normalized === null) return null;
+    const rt = runtimeNamed(runtime);
+    if (rt === null) return null;
+    const modelEffortsFn = (this.deps.hub.accounts as { modelEfforts?: Function } | undefined)?.modelEfforts;
+    if (typeof modelEffortsFn === "function") {
+      try {
+        const home = this.deps.hub.workspaces()[0] ?? null;
+        const allowed = modelEffortsFn.call(
+          this.deps.hub.accounts,
+          rt,
+          model,
+          null,
+          (p: any) => p.enabled !== false && allowedIn(p, targetWs, home),
+        );
+        if (Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(normalized)) {
+          return null;
+        }
+      } catch {}
+    }
+    return normalized;
+  }
+
+  /// Wakes a still-pending delivery when a replayed `cmft.dispatch` hits dedupe after an interrupted wake.
+  private async wakePendingOnReplay(
+    chatKey: string,
+    msgId: string,
+    formattedText: string,
+    targetWs: string,
+    validatedMcp: readonly ValidatedSessionMcpServer[] | null,
+  ): Promise<void> {
+    const thread =
+      this.deps.store.sessionHomeThread(chatKey)?.thread ??
+      this.deps.store.threadAt(STILLFAIL_SURFACE, "CHAT", chatKey);
+    if (!thread) return;
+    const existingN = this.deps.store.messageNumberAt(thread.id, msgId);
+    if (existingN === null) return;
+    if (!this.deps.store.deliveryPending(thread.id, existingN, chatKey)) return;
+    if (validatedMcp !== null && !this.sessionServers.has(chatKey)) {
+      await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
+    }
+    this.deps.hub.deliver(thread.id, existingN, [chatKey], formattedText, {
+      retryPending: true,
+      workspace: targetWs || null,
+    });
+  }
+
   /// Handles `cmft.dispatch` JSON-RPC requests arriving over a Comma `/v1/connect` socket.
   /// Never requires `STILLFAIL_MANAGED_PROFILES=1`; reuses the workspace's own accounts/models.
   async dispatch(
@@ -1120,17 +1211,22 @@ export class CmftConnectRuntime {
       }
     }
 
+    const formattedText = formatCmftInboundText(msg);
+
     // Fast pre-check dedupe: replayed frames NEVER mutate session config, instructions, or session_mcp.
+    // If a prior commit succeeded but the station crashed/failed before waking the actor, retry the pending wake.
     const dupRow = db
       .prepare("SELECT chat_key FROM cloud_channel_inbound WHERE id = ?1 LIMIT 1")
       .get(msg.id) as { chat_key?: string } | undefined;
     if (dupRow !== undefined) {
-      if (dupRow.chat_key === chatKey) return { ok: true, chat_key: chatKey };
+      if (dupRow.chat_key === chatKey) {
+        await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+        return { ok: true, chat_key: chatKey };
+      }
       throw new Error("channel_inbound: duplicate id belongs to another session");
     }
 
     const wantModel = msg.model !== "" ? msg.model : null;
-    const wantEffort = normalizeCmftEffort(msg.effort);
     const now = this.deps.store.now();
     const title = msg.title !== "" ? msg.title : msg.threadKey;
     const author = `channel:${msg.sender !== "" ? msg.sender : "unknown"}`;
@@ -1142,15 +1238,17 @@ export class CmftConnectRuntime {
     if (existingSrow !== null) {
       existedBefore = true;
       if (existingSrow.archivedAt !== null) {
-        this.deps.store.setArchived(chatKey, false, "auto");
+        this.deps.hub.unarchiveSession(chatKey);
       }
       const wantedRt = msg.runtime !== "" ? runtimeNamed(msg.runtime) : null;
       const targetRt = wantedRt ?? runtimeNamed(existingSrow.runtime);
-      const nextModel = wantModel ?? existingSrow.model;
-      const nextEffort = wantEffort ?? existingSrow.effort;
+      const nextEffort =
+        targetRt !== null
+          ? (this.resolveAllowedEffort(targetWs || null, targetRt, wantModel ?? existingSrow.model, msg.effort) ?? existingSrow.effort)
+          : existingSrow.effort;
       if (wantedRt !== null && wantedRt !== existingSrow.runtime) {
         try {
-          const picked = this.pickRuntimeAndProfile(targetWs || null, wantedRt, nextModel);
+          const picked = this.pickRuntimeAndProfile(targetWs || null, wantedRt, wantModel);
           this.deps.store.setSessionRuntime(
             chatKey,
             picked.runtime,
@@ -1166,13 +1264,20 @@ export class CmftConnectRuntime {
         } catch {
           // Requested runtime unavailable in workspace: keep current runtime.
         }
-      } else if (
-        targetRt !== null &&
-        ((wantModel !== null && wantModel !== existingSrow.model) ||
-          (wantEffort !== null && wantEffort !== existingSrow.effort))
-      ) {
-        this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
-        sessionCfgChanged = true;
+      } else if (targetRt !== null) {
+        let nextModel = existingSrow.model;
+        if (wantModel !== null && wantModel !== existingSrow.model) {
+          const config = this.deps.hub.config();
+          const home = this.deps.hub.workspaces()[0] ?? null;
+          const served = config.profiles.some(
+            (p) => p.enabled !== false && allowedIn(p, targetWs || null, home) && p.runtimes.includes(targetRt) && serves(p, wantModel),
+          );
+          if (served) nextModel = wantModel;
+        }
+        if (nextModel !== existingSrow.model || nextEffort !== existingSrow.effort) {
+          this.deps.store.setSessionModel(chatKey, nextModel, nextEffort);
+          sessionCfgChanged = true;
+        }
       }
       const homeThread =
         this.deps.store.sessionHomeThread(chatKey)?.thread ??
@@ -1182,6 +1287,7 @@ export class CmftConnectRuntime {
       threadId = homeThread.id;
     } else {
       const picked = this.pickRuntimeAndProfile(targetWs || null, msg.runtime, wantModel);
+      const wantEffort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, msg.effort);
       const workspaceDir = cmftSessionWorkspaceDir(this.deps.dataDir, chatKey);
       await Promise.all([
         mkdir(workspaceDir, { recursive: true }),
@@ -1217,7 +1323,6 @@ export class CmftConnectRuntime {
       threadId = homeThread.id;
     }
 
-    const formattedText = formatCmftInboundText(msg);
     const metaJson = JSON.stringify(msg.metadata);
     let instrChanged = false;
     let nextInstructions = "";
@@ -1286,16 +1391,31 @@ export class CmftConnectRuntime {
             "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, at) VALUES (?1, ?2, ?3, ?4, ?5)",
           ).run(msg.id, chatKey, msg.threadKey, metaJson, now);
         },
+        (n) => {
+          // Persist the pending delivery row in the EXACT SAME `BEGIN IMMEDIATE` transaction as the message
+          // so a crash or restart before actor wakeup never loses the delivery on replay.
+          db.prepare(
+            `INSERT OR IGNORE INTO deliveries (thread, n, session)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS
+               (SELECT 1 FROM deliveries WHERE thread = ?1 AND n = ?2 AND session = ?3)`,
+          ).run(threadId, n, chatKey);
+        },
       );
     } catch (error) {
       if (error instanceof DuplicateInboundError) {
-        if (error.sameSession) return { ok: true, chat_key: chatKey };
+        if (error.sameSession) {
+          await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+          return { ok: true, chat_key: chatKey };
+        }
         throw new Error("channel_inbound: duplicate id belongs to another session");
       }
       throw error;
     }
 
-    if (!inserted) return { ok: true, chat_key: chatKey };
+    if (!inserted) {
+      await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+      return { ok: true, chat_key: chatKey };
+    }
     this.instructionsCache.set(chatKey, nextInstructions);
 
     // If system_instructions or runtime/model/effort changed on an existing session, mark the live
@@ -1309,8 +1429,11 @@ export class CmftConnectRuntime {
       await this.syncSessionServers(chatKey, validatedMcp, CMFT_MCP_WAKE_TIMEOUT_MS);
     }
 
-    // Deliver into the actor (starts a new turn if idle, or steers if mid-turn).
-    this.deps.hub.deliver(threadId, entryN, [chatKey], formattedText, { workspace: targetWs || null });
+    // Wake the actor for the atomically persisted pending delivery (`retryPending: true`).
+    this.deps.hub.deliver(threadId, entryN, [chatKey], formattedText, {
+      retryPending: true,
+      workspace: targetWs || null,
+    });
     return { ok: true, chat_key: chatKey };
   }
 
@@ -1333,12 +1456,35 @@ export class CmftConnectRuntime {
     return { input, output, cacheRead, cacheWrite, model: model || fallbackModel };
   }
 
-  private readDeliveryWatermark(chatKey: string): { deliveredAt: number; rowid: number } {
-    const r = this.deps.store.db
-      .prepare(
-        "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
-      )
-      .get(chatKey) as { delivered_at?: number; rid?: number } | undefined;
+  private readLatestTurnMeta(chatKey: string): { startedAt: number; kind: string } | null {
+    try {
+      const r = this.deps.store.db
+        .prepare("SELECT started_at, kind FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1")
+        .get(chatKey) as { started_at?: number; kind?: string } | undefined;
+      if (!r) return null;
+      return {
+        startedAt: typeof r.started_at === "number" ? r.started_at : 0,
+        kind: typeof r.kind === "string" ? r.kind : "",
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private readDeliveryWatermark(chatKey: string, beforeMs = -1): { deliveredAt: number; rowid: number } {
+    const r = (
+      beforeMs > 0
+        ? this.deps.store.db
+            .prepare(
+              "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL AND delivered_at < ?2 ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+            )
+            .get(chatKey, beforeMs)
+        : this.deps.store.db
+            .prepare(
+              "SELECT delivered_at, rowid AS rid FROM deliveries WHERE session = ?1 AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, rowid DESC LIMIT 1",
+            )
+            .get(chatKey)
+    ) as { delivered_at?: number; rid?: number } | undefined;
     return {
       deliveredAt: typeof r?.delivered_at === "number" ? r.delivered_at : 0,
       rowid: typeof r?.rid === "number" ? r.rid : 0,
@@ -1355,6 +1501,8 @@ export class CmftConnectRuntime {
       if (isPlainObject(parsed)) meta = parsed;
     } catch {}
     const now = this.deps.store.now();
+    const turnMeta = this.readLatestTurnMeta(row.key);
+    const turnStartedAt = turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : now;
     const curUsage = this.readSessionUsageTotals(row.key, row.model ?? "");
     const prevReported = this.lastReportedUsage.get(row.key);
     const baseUsage: UsageTotals = {
@@ -1364,8 +1512,11 @@ export class CmftConnectRuntime {
       cacheWrite: Math.max(curUsage.cacheWrite, prevReported?.cacheWrite ?? 0),
       model: curUsage.model,
     };
-    const wm = this.readDeliveryWatermark(row.key);
+    // Match Pion `cp_read_session_delivery_watermark(before_ms=started_at)` so deliveries taken by this
+    // turn are strictly AFTER the watermark and all appear in `_meta.source_message_ids`.
+    const wm = this.readDeliveryWatermark(row.key, turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : -1);
     const role = strField(meta, "role").trim();
+    const suppressDraft = turnMeta !== null && (turnMeta.kind === "title" || turnMeta.kind === "nudge");
     const turn: ActiveTurn = {
       turnSeq: ++this.turnSeq,
       chatKey: row.key,
@@ -1378,7 +1529,7 @@ export class CmftConnectRuntime {
       conversationId: strField(meta, "conversation_id").trim(),
       runtime: row.runtime,
       model: row.model ?? "",
-      startedAtMs: now,
+      startedAtMs: turnStartedAt,
       batchAfterDeliveredAt: wm.deliveredAt,
       batchAfterRowid: wm.rowid,
       baseUsage,
@@ -1386,7 +1537,7 @@ export class CmftConnectRuntime {
       preview: "",
       lastDraftSentMs: 0,
       lastSentPreview: "",
-      suppressDraft: role === "router",
+      suppressDraft,
       textStepIds: new Set(),
     };
     this.activeTurns.set(row.key, turn);
@@ -1398,19 +1549,25 @@ export class CmftConnectRuntime {
     if (!turn || turn.suppressDraft) return;
     if (message.type !== "step") return;
     const ev = message.event;
-    if (ev.kind === "start" && ev.step === "text" && ev.subagent !== true) {
-      turn.textStepIds.add(ev.id);
+    if (ev.kind === "start") {
+      if (ev.step === "text" && ev.subagent !== true) turn.textStepIds.add(ev.id);
+      return;
+    }
+    if (ev.kind === "end") {
+      turn.textStepIds.delete(ev.id);
       return;
     }
     if (ev.kind === "delta" && ev.field === "text" && ev.text !== "") {
-      if (turn.textStepIds.size > 0 && !turn.textStepIds.has(ev.id)) return;
+      // Strict allowlist: ONLY main-agent text steps may stream into user-visible drafts (never thinking or subagents).
+      if (!turn.textStepIds.has(ev.id)) return;
       const combined = turn.preview + ev.text;
       turn.preview = combined.length > CMFT_DRAFT_MAX_CHARS ? combined.slice(-CMFT_DRAFT_MAX_CHARS) : combined;
       const now = wall.now();
       if (turn.lastDraftSentMs === 0 || now - turn.lastDraftSentMs >= CMFT_DRAFT_THROTTLE_MS) {
         turn.lastDraftSentMs = now;
         turn.lastSentPreview = turn.preview;
-        this.emitDraft(turn, "streaming", turn.preview, now);
+        // Cue `CmftRuntimeEvents.session_draft` accepts only `"working"` (with preview) or `"idle"`.
+        this.emitDraft(turn, "working", turn.preview, now);
       }
     }
   }
@@ -1420,9 +1577,9 @@ export class CmftConnectRuntime {
     if (!turn) return;
     this.activeTurns.delete(row.key);
     const endMs = this.deps.store.now();
-    // Flush latest buffered preview before `idle` so the final streamed text is never lost to throttle.
+    // Flush latest buffered preview with `"working"` right before `"idle"` so throttled tail text is never lost.
     if (turn.preview !== "" && turn.preview !== turn.lastSentPreview) {
-      this.emitDraft(turn, "streaming", turn.preview, endMs);
+      this.emitDraft(turn, "working", turn.preview, endMs);
     }
     this.emitDraft(turn, "idle", "", endMs);
 

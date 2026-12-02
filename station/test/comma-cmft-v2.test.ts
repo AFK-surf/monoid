@@ -242,11 +242,13 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
   const fakeWs = new FakeCommaWs();
   await fakeWs.start();
 
-  const delivered: { thread: number; n: number; sessions: string[]; text: string }[] = [];
+  const delivered: { thread: number; n: number; sessions: string[]; text: string; retryPending?: boolean }[] = [];
   const restarted: { key: string; restart: boolean }[] = [];
+  const unarchived: string[] = [];
   const heldListeners = new Set<(key: string, message: any) => void>();
   const notifications: { connectId: string; method: string; params: Record<string, unknown> }[] = [];
   const createdClients: FakeSessionMcpClient[] = [];
+  let failNextDeliver = false;
 
   const fakeHub = {
     config: () => ({
@@ -258,14 +260,23 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     accounts: {
       pick: (fits: any[]) => fits[0]!,
     },
-    deliver: (thread: number, n: number, sessions: string[], text: string) => {
-      delivered.push({ thread, n, sessions, text });
-      // Simulate immediate delivery into the active turn so `deliveries.delivered_at` is populated.
-      store.deliver(thread, n, sessions);
+    deliver: (thread: number, n: number, sessions: string[], text: string, opts?: { retryPending?: boolean }) => {
+      if (failNextDeliver) {
+        failNextDeliver = false;
+        throw new Error("simulated wake failure after commit");
+      }
+      delivered.push({ thread, n, sessions, text, retryPending: opts?.retryPending });
+      // Delivery row is already inserted atomically inside insertMessage's `inserted` callback;
+      // simulate the actor taking it up by marking `delivered_at`.
+      assert.equal(store.deliveryPending(thread, n, sessions[0]!), true, "pending delivery row must already exist in DB");
       store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
     },
     notifySessionChanged: async (key: string, restart = true) => {
       restarted.push({ key, restart });
+    },
+    unarchiveSession: (key: string) => {
+      unarchived.push(key);
+      store.setArchived(key, false, "auto");
     },
     live: {
       addHeldListener: (fn: (key: string, message: any) => void) => {
@@ -285,6 +296,7 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
       notifications.push({ connectId, method, params });
       return surfaceRef?.sendNotification(method, params) ?? false;
     },
+    connectServerUrl: (cid) => (cid === "comma-2" ? fakeWs.base : null),
     makeClient: (name, cfg) => {
       const client = new FakeSessionMcpClient(name, cfg.url, cfg.headers ?? {}, [
         { name: "reply_to_user", description: "Reply via CFT", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
@@ -349,6 +361,7 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(metaFrame.capabilities.session_scoped_mcp, 1);
 
     // 1. Dispatch turn 1 via real WebSocket JSON-RPC `cmft.dispatch`.
+    const turn1StartedAt = store.now();
     const reply1 = await fakeWs.ask("cmft.dispatch", {
       id: "msg-1",
       thread_key: "cmft:worker:proj-1:agent-1",
@@ -372,7 +385,7 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
         project_id: "proj-1",
         agent_id: "agent-1",
         cft_session_id: "cft-sess-1",
-        role: "worker",
+        role: "router",
         conversation_id: "conv-1",
         source_message_id: "src-1",
         event_kind: "user_message",
@@ -454,8 +467,13 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     const sibToolNames = ((listSibling.body as Json).result.tools as { name: string }[]).map((t) => t.name);
     assert.ok(sibToolNames.includes("cft__legacy_only"), "sibling session sees global tools untouched");
 
-    // Start turn (`running: false -> true`) and steer a second message (`msg-2` / `src-2`) mid-turn,
-    // refreshing Bearer token in-place + changing `system_instructions`.
+    // Start turn (`running: false -> true`) with a recorded turn row (started_at <= msg-1's delivered_at)
+    // and steer a second message (`msg-2` / `src-2`) mid-turn, refreshing Bearer token in-place + changing `system_instructions`.
+    store.db
+      .prepare(
+        "INSERT INTO turns (id, session_key, kind, started_at, outcome) VALUES (?1, ?2, 'message', ?3, NULL)",
+      )
+      .run("turn-1", chatKey, turn1StartedAt);
     store.setRunning(chatKey, true);
     assert.equal(notifications.some((n) => n.method === "cmft.draft" && n.params.status === "working"), true);
 
@@ -487,7 +505,7 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(restarted.length, 1);
     assert.deepEqual(restarted[0], { key: chatKey, restart: true });
 
-    // Call `cft__reply_to_user` directly on McpEndpoint -> hits session client (NOT global) with `_meta`!
+    // Call `cft__reply_to_user` directly on McpEndpoint -> hits session client (NOT global) with full batch `_meta`!
     const callRes = await mcp.handle(
       "POST",
       `Bearer ${sessionRow.token}`,
@@ -498,14 +516,21 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(createdClients[0]!.calls.length, 1);
     const sentMeta = createdClients[0]!.calls[0]!.meta as Json;
     assert.equal(sentMeta.thread_key, "cmft:worker:proj-1:agent-1");
-    assert.ok(Array.isArray(sentMeta.source_message_ids));
-    assert.ok(sentMeta.source_message_ids.includes("src-2"));
+    assert.deepEqual(sentMeta.source_message_ids, ["src-1", "src-2"]);
 
-    // Stream draft deltas & end turn -> verify throttled streaming draft + idle + cmft.usage notification!
+    // Stream thinking + subagent deltas BEFORE main-agent text step: MUST NOT leak into draft preview!
+    // Router role MUST still emit drafts with status `"working"` (never `"streaming"`) and `"idle"`.
     for (const fn of heldListeners) {
+      fn(chatKey, { type: "step", event: { kind: "start", id: "think-1", step: "thinking" } });
+      fn(chatKey, { type: "step", event: { kind: "delta", id: "think-1", field: "text", text: "PRIVATE_THOUGHT" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "think-1" } });
+      fn(chatKey, { type: "step", event: { kind: "start", id: "sub-1", step: "text", subagent: true } });
+      fn(chatKey, { type: "step", event: { kind: "delta", id: "sub-1", field: "text", text: "SUBAGENT_TEXT" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "sub-1" } });
       fn(chatKey, { type: "step", event: { kind: "start", id: "s1", step: "text" } });
       fn(chatKey, { type: "step", event: { kind: "delta", id: "s1", field: "text", text: "Checking build..." } });
       fn(chatKey, { type: "step", event: { kind: "delta", id: "s1", field: "text", text: " All green!" } });
+      fn(chatKey, { type: "step", event: { kind: "end", id: "s1" } });
     }
     store.setRunning(chatKey, false);
 
@@ -514,11 +539,16 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.usage") &&
         fakeWs.frames.some((f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "idle"),
     );
-    const draftStreaming = fakeWs.frames.filter(
-      (f) => f.type === "notification" && f.method === "cmft.draft" && f.params?.status === "streaming",
-    );
-    assert.ok(draftStreaming.length >= 1);
-    assert.equal(draftStreaming[draftStreaming.length - 1].params.preview, "Checking build... All green!");
+    const allDrafts = fakeWs.frames.filter((f) => f.type === "notification" && f.method === "cmft.draft");
+    assert.ok(allDrafts.length >= 2);
+    for (const df of allDrafts) {
+      assert.ok(df.params.status === "working" || df.params.status === "idle", `unexpected draft status: ${df.params.status}`);
+      assert.ok(!String(df.params.preview).includes("PRIVATE_THOUGHT"), "thinking text must never leak into draft preview");
+      assert.ok(!String(df.params.preview).includes("SUBAGENT_TEXT"), "subagent text must never leak into draft preview");
+    }
+    const workingWithPreview = allDrafts.filter((f) => f.params.status === "working" && f.params.preview !== "");
+    assert.ok(workingWithPreview.length >= 1);
+    assert.equal(workingWithPreview[workingWithPreview.length - 1].params.preview, "Checking build... All green!");
     const usageFrame = fakeWs.frames.find((f) => f.type === "notification" && f.method === "cmft.usage");
     assert.equal(usageFrame.params.thread_key, "cmft:worker:proj-1:agent-1");
     assert.equal(usageFrame.params.project_id, "proj-1");
@@ -526,10 +556,29 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     assert.equal(usageFrame.params.cft_session_id, "cft-sess-1");
     assert.equal(usageFrame.params.tool_calls, 1);
 
-    // 5. Archiving session closes & removes its per-session MCP server.
+    // 5. Archiving session closes & removes its per-session MCP server; dispatching again unarchives via hub.unarchiveSession (cold restore)!
     store.setArchived(chatKey, true, "manual");
     assert.equal(createdClients[0]!.closed, true);
     assert.equal(cmft.sessionToolsFor(chatKey).tools.length, 0);
+
+    // Simulate wake failure after atomic DB commit, then replay same msg-3 -> must wake pending delivery cleanly!
+    failNextDeliver = true;
+    const failedWake = await fakeWs.ask("cmft.dispatch", {
+      id: "msg-3",
+      thread_key: "cmft:worker:proj-1:agent-1",
+      text: "Wake after archive",
+    });
+    assert.equal(failedWake.type, "error");
+    assert.deepEqual(unarchived, [chatKey], "archived session must be unarchived via hub.unarchiveSession");
+    const deliveredBeforeReplay = delivered.length;
+    const replayedWake = await fakeWs.ask("cmft.dispatch", {
+      id: "msg-3",
+      thread_key: "cmft:worker:proj-1:agent-1",
+      text: "Wake after archive",
+    });
+    assert.deepEqual(replayedWake.result, { ok: true, chat_key: chatKey });
+    assert.equal(delivered.length, deliveredBeforeReplay + 1, "replaying after interrupted wake must retry pending delivery");
+    assert.equal(delivered[delivered.length - 1]!.retryPending, true);
 
     // 6. Out-of-scope connect refuses `cmft.dispatch`.
     inScopeNow = false;

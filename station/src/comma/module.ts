@@ -11,7 +11,7 @@ import { member } from "../mesh/peer.ts";
 import { stationLang } from "../ops/i18n.ts";
 import { Agents } from "../sessions/agents.ts";
 import { ControlPlane, Parts, Paths, Peers, Previous, Readers, StationConfig, Store } from "../services.ts";
-import { makeComma } from "./index.ts";
+import { commaConnects, makeComma } from "./index.ts";
 import { CmftConnectRuntime } from "./cmft.ts";
 import { type CommaChats, OwnerActivity, workspaceMetaOf } from "./surface.ts";
 import { CHANGED, READ, READ_FILE, SAY, type WorkspaceReads, answerText, peerChangeNotifier, peerRead, workspaceRead } from "./peer.ts";
@@ -250,6 +250,7 @@ export const CommaLive = Layer.effectDiscard(
           store,
           dataDir: data,
           sendNotification: (connectId, method, params) => sendCommaNotification(connectId, method, params),
+          connectServerUrl: (connectId) => commaConnects(config.raw()).find((c) => c.id === connectId && c.enabled)?.server ?? null,
         });
         rt.start();
         agents.hub.setExtraInstructions((key) => rt.extraInstructions(key));

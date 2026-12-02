@@ -41,7 +41,7 @@ import { tr, stationLang } from "../ops/i18n.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
-import { type ArchivedWorkspace, type Attachment, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
+import { type ArchivedWorkspace, type Attachment, AUTO, type DeferredFileRow, deferredFileId, MANUAL, MessageWriteBusy, safeUploadName, type SessionRow, type Store, STILLFAIL_SURFACE, feishuSurface, commaSurface, groupSurface, slackSurface, type MessageRow, type ThreadRow, type ThreadSummary } from "../store/store.ts";
 import { dir as thumbsDir } from "../drive/thumbs.ts";
 import type { KeptSend } from "../api/admin.ts";
 import type { DeliveryCardState, InWorkspace, PendingMessage } from "../store/rows.ts";
@@ -87,7 +87,7 @@ import { Clones } from "./clones.ts";
 import { type Roots, roots as machineRoots } from "../read/machine.ts";
 import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, toldResumeLost } from "./afresh.ts";
 import { serves } from "./pool.ts";
-import { archive } from "./lifecycle.ts";
+import { archive, archiveBy } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
 import { type PeerDeliveryRequest, type PeerSender, sendDelivery } from "./others.ts";
 import { untitledChat } from "./titles.ts";
@@ -575,6 +575,11 @@ export class Hub {
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
   notifySessionChanged(key: string, restart = true): Promise<void> {
     return this.actors.get(key)?.changed(restart) ?? Promise.resolve();
+  }
+
+  /// Unarchives a session through `lifecycle.archiveBy` so in-flight cold-storage packs cancel and files restore.
+  unarchiveSession(key: string, by: string = AUTO): void {
+    archiveBy(this, key, false, by);
   }
 
   /// Comma-managed memory for session `key` (`task.invite` `start.memory`), or null when the station owns memory.
