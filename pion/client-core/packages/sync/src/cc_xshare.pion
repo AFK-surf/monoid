@@ -625,12 +625,20 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
       ("stations", base_codec::json_arr(ss)),
     ]))
   }
-  let body = base_codec::json_obj([("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
+  // (the conversation shared, so a station refuses where the session's key would give another: 409)
+  let body = match thread {
+    Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
+    None => base_codec::json_obj([("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
+  }
   self.xshare_request_k(station, "PUT", "/sessions/" + encode_uri_component(a.session) + "/xshare", body, fn(r : XshareAnswer) -> Unit {
     let answer = match r {
       XshareAnswer::Answered(j) => j
       XshareAnswer::Refused(404, _) => {
         done(Err(protocol::CoreError::{ code: "http_404", message: i18n::tr(lang, "core-misc.xshare.oldStation") }))
+        return
+      }
+      XshareAnswer::Refused(409, _) => {
+        done(Err(protocol::CoreError::{ code: "http_409", message: i18n::tr(lang, "core-misc.xshare.notItself") }))
         return
       }
       XshareAnswer::Refused(_, e) | XshareAnswer::Unreached(e) | XshareAnswer::Fenced(e) => {

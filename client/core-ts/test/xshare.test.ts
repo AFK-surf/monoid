@@ -128,8 +128,10 @@ test("a_chat_shared_shows_at_once_and_tells_each_new_workspace_through_a_station
   await host.settle();
   const answered = answerOf(host, values, 3);
   assert.ok(answered && "ok" in answered, JSON.stringify(answered));
-  // The chat's station got every workspace with its stations, as the viewer's account has them.
+  // The chat's station got every workspace with its stations, as the viewer's account has them, and the conversation
+  // shared (its key may give no other: the station refuses then).
   assert.deepEqual(bodies, [{
+    thread: 7,
     to: [
       { workspace: "wa", name: "甲", stations: [{ id: "a1", name: "A1" }] },
       { workspace: "wc", name: "丙", stations: [{ id: "c1", name: "C1" }, { id: "c2", name: "C2" }] },
@@ -150,7 +152,7 @@ test("a_chat_shared_shows_at_once_and_tells_each_new_workspace_through_a_station
   call(core, ui, 4, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: ["wa"], write: true });
   await host.settle();
   assert.ok("ok" in answerOf(host, values, 4));
-  assert.deepEqual(bodies[1], { to: [{ workspace: "wa", name: "甲", stations: [{ id: "a1", name: "A1" }] }], write: true });
+  assert.deepEqual(bodies[1], { thread: 7, to: [{ workspace: "wa", name: "甲", stations: [{ id: "a1", name: "A1" }] }], write: true });
   assert.equal(wire.asked.length, 3);
   assert.equal(v(values, 1).xshare.text, "甲 · 可发消息");
 
@@ -158,7 +160,7 @@ test("a_chat_shared_shows_at_once_and_tells_each_new_workspace_through_a_station
   call(core, ui, 5, "chat.xshare", { station: "ws/st", session: "k1", thread: 7, to: [] });
   await host.settle();
   assert.ok("ok" in answerOf(host, values, 5));
-  assert.deepEqual(bodies[2], { to: [], write: false });
+  assert.deepEqual(bodies[2], { thread: 7, to: [], write: false });
   assert.equal(v(values, 1).xshare.text, "未分享");
   core.close();
 });

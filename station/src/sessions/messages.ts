@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, resolveDeliveryTarget, resolveHandoverDelivery, scopeOf, sessionThreadOf, validateWirePeerRequest } from "./others.ts";
+import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, isSharedWith, resolveDeliveryTarget, resolveHandoverDelivery, scopeOf, sessionThreadOf, shareThreadOf, validateWirePeerRequest } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -234,7 +234,11 @@ export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: 
     return await hub.sendDelivery(handed.station, forwarded);
   }
   const destWs = assertDeliveryTargetAllowed(hub, target, ws, wantWs, callerAs);
-  const thread = sessionThreadOf(hub, target);
+  // One of another workspace writing by a share writes in the chat the share gives (shareThreadOf), not wherever the
+  // session last was; an answer by a reply grant (xshare/index.ts canAnswer) goes to the session's chat as ever.
+  const guestWs = callerAs !== null && callerAs !== destWs ? callerAs : ws !== null && ws !== destWs ? ws : null;
+  const shared = guestWs !== null && isSharedWith(hub, target, guestWs, true) ? shareThreadOf(hub, target) : null;
+  const thread = shared !== null ? { thread: shared, connect: hub.store.threadSessions(shared.id)[0]?.connect ?? "" } : sessionThreadOf(hub, target);
   if (hub.store.manuallyArchived(thread.thread.id)) throw new Error(`that chat was archived by hand: it takes no messages until someone restores it`);
   const targets = hub.store.threadSessions(thread.thread.id).map((m) => m.session);
   // Files sent ahead of it (session.put), into the uploads of the session the chat's files are read from,

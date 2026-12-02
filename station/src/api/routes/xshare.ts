@@ -28,14 +28,19 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
       handle: (r, [k]) =>
         answer(async (x, s) => {
           const key = segment(k!);
-          // Its own chat on the pages, else the Slack thread it is in.
-          const home = s.getSession(key) === null ? null : (s.homeChat(key) ?? s.sessionThreads(key, 1)[0]?.thread ?? null);
-          if (home === null) throw new Refused(404, `no chat ${key} on this station`);
+          // The one chat a share by this key gives (its own chat on the pages, else the conversation it is the first
+          // agent of): that chat alone is shared, never the other conversations its agent takes part in.
+          const home = s.getSession(key) === null ? null : s.shareThread(key);
+          if (home === null) throw new Refused(404, `no chat goes by ${key} on this station: share the chat from its own page`);
+          const i = input(r);
+          // The conversation the page shares (a core from before names none): refused where the key gives another.
+          if (typeof i.thread === "number" && i.thread !== home.id) {
+            throw new Refused(409, "this conversation cannot be shared by itself: its first agent has a chat of its own, which a share would give instead; share that chat, or start a chat for this work and share it");
+          }
           const viewer = r.viewer;
           if (home.createdBy !== viewer.email && viewer.role !== "owner" && viewer.role !== "admin") {
             throw new Refused(403, "only the chat's starter or a workspace owner or admin may share it");
           }
-          const i = input(r);
           if (!Array.isArray(i.to)) throw new Refused(400, "to: [{workspace, name, stations: [{id, name}]}]");
           const to: Target[] = i.to.map((t: any) => ({ workspace: str(t?.workspace), name: str(t?.name), stations: t?.stations }));
           return { xshare: await x.share(key, to, i.write === true, viewer.email) };

@@ -184,7 +184,7 @@ test "chat.xshare: shown at once as asked, its station told, the workspace newly
   xs_must(xs_s(asked, "text") == "Beta · " + sep && xs_s(asked, "write") == "true", "as asked: " + base_codec::json_stringify(asked))
   // its station asked with B's stations, as the cloud lists them
   match st.body_of("PUT", "/sessions/s-1/xshare") {
-    Some(b) => xs_must(b == "{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\",\"stations\":[{\"id\":\"sb1\",\"name\":\"Birch\"},{\"id\":\"sb2\",\"name\":\"Elm\"}]}],\"write\":true}", "body: " + b)
+    Some(b) => xs_must(b == "{\"thread\":7,\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\",\"stations\":[{\"id\":\"sb1\",\"name\":\"Birch\"},{\"id\":\"sb2\",\"name\":\"Elm\"}]}],\"write\":true}", "body: " + b)
     None => xs_must(false, "its station asked")
   }
   st.answer("PUT", "/sessions/s-1/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + XS_B + "\",\"name\":\"Beta\"}],\"write\":true}}")
@@ -279,7 +279,7 @@ test "chat.xshare: a workspace whose view is not read refuses before anything is
   let _ = xs_call(core, 2, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[]}")
   let _ = rt.run_ready()
   match st.body_of("PUT", "/sessions/s-1/xshare") {
-    Some(b) => xs_must(b == "{\"to\":[{\"workspace\":\"W-OUTSIDE\",\"name\":\"Far\",\"stations\":[]}],\"write\":false}", "kept: " + b)
+    Some(b) => xs_must(b == "{\"thread\":7,\"to\":[{\"workspace\":\"W-OUTSIDE\",\"name\":\"Far\",\"stations\":[]}],\"write\":false}", "kept: " + b)
     None => xs_must(false, "asked")
   }
 }

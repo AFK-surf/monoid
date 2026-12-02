@@ -621,7 +621,13 @@ export const AgentsLive = (control: Control) =>
           }
         },
         touches: (request) => chatsTouched(hub, request),
-        inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null, true),
+        // A read of another workspace's station is answered as its workspace (`as`) reaches: the one chat a share
+        // gives (sessions/others.ts shareThreadOf), what xshare checked it may.
+        inbox: (peer, request, targetWs) => {
+          const r = request as Record<string, unknown>;
+          const reader = (r.method === READ || r.method === FILE) && typeof r.as === "string" && r.as !== "" ? r.as : null;
+          return local(peer, request, reader, targetWs ?? null, true);
+        },
         chatWs: (chat) => {
           const ws = store.sessionWs(chat);
           return ws === undefined ? null : (ws ?? hub.wsOf(null));

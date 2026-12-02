@@ -2355,6 +2355,20 @@ export class Store {
     return next;
   }
 
+  /// The one chat a share by key `session` gives (chat_shares): its session's own chat on the pages, else the earliest
+  /// conversation of no session's own whose first agent it is (the key xshare/index.ts names it by); null where no chat
+  /// goes by that key. Reads every conversation of the session, as shares may (sessionThreads).
+  shareThread(session: string): ThreadRow | null {
+    const keyOf = (t: ThreadRow) => t.home ?? this.threadSessions(t.id)[0]?.session ?? "";
+    const home = this.homeChat(session);
+    if (home !== null) return keyOf(home) === session ? home : null;
+    let first: ThreadRow | null = null;
+    for (const { thread } of this.sessionThreads(session)) {
+      if (thread.home === null && keyOf(thread) === session && (first === null || thread.id < first.id)) first = thread;
+    }
+    return first;
+  }
+
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.
   setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string): void {
     this.#with((changes) => {
@@ -6030,6 +6044,16 @@ export class Store {
     const authors: string[] = this.#all("SELECT author FROM thread_people WHERE thread = ? ORDER BY first_n", thread).map((r) => r.author);
     if (surface === STILLFAIL_SURFACE) return authors;
     return connect === null ? [] : authors.map((a) => `slack:${connect}:${a}`);
+  }
+
+  /// Whether a file at `path` is attached to an entry or a letter of thread `thread`: what one of another workspace a
+  /// share gives that chat may fetch of it (sessions/peer-files.ts).
+  threadHasAttachment(thread: number, path: string): boolean {
+    const quoted = JSON.stringify(path);
+    return this.#one(
+      "SELECT 1 AS x FROM entries WHERE thread = ?1 AND instr(attachments, ?2) > 0 UNION ALL SELECT 1 FROM letters WHERE thread = ?1 AND instr(attachments, ?2) > 0 LIMIT 1",
+      thread, quoted,
+    ) !== undefined;
   }
 
   /// The first thing a person said in it (up to 300 characters).

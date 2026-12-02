@@ -152,8 +152,9 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
     const done = yield* Effect.result(
       Effect.gen(function* () {
         const answer = yield* Effect.mapError(
-          inner.stations.requests.call(addr, "PUT", `/sessions/${encode(a.session)}/xshare`, { to: targets, write: a.write }, { ctx }),
-          (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e),
+          // (the conversation shared, so a station refuses where the session's key would give another: 409)
+          inner.stations.requests.call(addr, "PUT", `/sessions/${encode(a.session)}/xshare`, { to: targets, write: a.write, ...(thread !== null ? { thread } : {}) }, { ctx }),
+          (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t("core-misc.xshare.notItself"), 409) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
         if (thread !== null) {
