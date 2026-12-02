@@ -1,7 +1,8 @@
-// What a Codex app-server says that the station reads of it, for comparing the program's reading (station/mb/src/codex)
-// with the TypeScript station's (codex-reference.ts): every kind of item, a pretty-printed call's input, every
-// `codexErrorInfo` branch, the station's tools out of reach, what is cut short. `node test/codex-cases.ts` writes what
-// the TypeScript says of them as station/mb/src/codex/as_typescript_said_test.mbt.
+// What a Codex app-server says that the station reads of it, for comparing the program's reading
+// (pion/station/packages/parse_codex) with the TypeScript station's (codex-reference.ts): every kind of item, a
+// pretty-printed call's input, every `codexErrorInfo` branch, the station's tools out of reach, what is cut short.
+// `node test/codex-cases.ts` writes what the TypeScript says of them as
+// pion/station/packages/parse_codex/src/as_typescript_said_test.pion.
 import { writeFileSync } from "node:fs";
 import { classifyCodexError, codexEvents, LiveFromCodex } from "./codex-reference.ts";
 
@@ -147,42 +148,8 @@ if (import.meta.main) {
   }
   const errorsOut: [string, string, string][] = ERRORS.map(([info, message]) => [json(info), json(message), classifyCodexError(info, message)]);
 
-  const lines: string[] = [];
-  lines.push("// What the TypeScript station made of a Codex thread's notifications and errors (station/test/codex-reference.ts,");
-  lines.push("// written by station/test/codex-cases.ts with node " + process.version + "): each notification's events with the thread's");
-  lines.push("// live steps after it, and each error's reason. Do not edit: run `node test/codex-cases.ts` in station/.");
-  lines.push("");
-  lines.push("///|");
-  lines.push("/// (method, params, events, live steps after), as node said.");
-  lines.push("let notices_said : Array[(String, String, String, String)] = [");
-  for (const tuple of noticesOut) {
-    lines.push(`  (`);
-    for (const s of tuple) {
-      lines.push(`    (`);
-      lines.push(`      #|${s}`);
-      lines.push(`    ),`);
-    }
-    lines.push(`  ),`);
-  }
-  lines.push("]");
-  lines.push("");
-  lines.push("///|");
-  lines.push("/// (codexErrorInfo, message, reason), as node said.");
-  lines.push("let errors_said : Array[(String, String, String)] = [");
-  for (const tuple of errorsOut) {
-    lines.push(`  (`);
-    for (const s of tuple) {
-      lines.push(`    (`);
-      lines.push(`      #|${s}`);
-      lines.push(`    ),`);
-    }
-    lines.push(`  ),`);
-  }
-  lines.push("]");
-  writeFileSync(new URL("../mb/src/codex/as_typescript_said_test.mbt", import.meta.url), lines.join("\n") + "\n");
-
   const pstr = (s: string) => JSON.stringify(s);
-  const pionLines: string[] = ["// Auto-converted 1:1 from `station/mb/src/codex/as_typescript_said_test.mbt` (do not edit manually).", ""];
+  const pionLines: string[] = ["// What the TypeScript station made of a Codex thread's notifications and errors (station/test/codex-reference.ts),", "// written by station/test/codex-cases.ts. Do not edit: run `node test/codex-cases.ts` in station/.", ""];
   const CHUNK = 40;
   const nChunks = Math.ceil(noticesOut.length / CHUNK);
   for (let c = 0; c < nChunks; c++) {

@@ -27,8 +27,10 @@
 #   MBUI_IOS_HOOK    a script sourced here that adds to the build (still.fail's core: its apps/mbui/scripts/ios-core.sh):
 #     APP_EXTRA (more C or Objective-C for the app: --extra=FILE ...), APP_LINK (its link flags), APP_ENTITLEMENTS (a
 #     plist the app is signed with), and the functions app_libs (before the link: what APP_LINK names made),
-#     app_bundle (after the link: into $APPDIR, as frameworks in $APPDIR/Frameworks, signed with it) and app_cmd
-#     (commands of its own)
+#     app_bundle (after the link: into $APPDIR, as frameworks in $APPDIR/Frameworks, signed with it), app_cmd
+#     (commands of its own) and app_program (an app whose program is not built here from moon's C: it makes the program
+#     itself, given the path to write and the simulator's entitlements' link flags, after app_libs; the rest of the app,
+#     its Info.plist, assets, share extension, app_bundle and signature, as for any)
 set -eE
 # A step that fails says which (a release's TestFlight build stopped with nothing said after its core's libraries,
 # 0.1.0 (69), 2026-11-15: set -e leaves a failed plutil, link or copy unsaid)
@@ -190,7 +192,9 @@ case "${1:-build}" in
     done
     # (mbui's film, none on a phone: src/host/film_none.c)
     EXTRA="$EXTRA --extra=$ROOT/src/host/film_none.c"
-    if [ -n "${MBUI_WASM_THUNKS:-}" ]; then
+    if type app_program >/dev/null 2>&1; then
+      : # the program is the hook's own (app_program, below)
+    elif [ -n "${MBUI_WASM_THUNKS:-}" ]; then
       # The app's Wasm shell (MBUI_WASM_THUNKS: the shell's side of the app's calls, tools/wasmhost's): the host, the
       # app's C and wasmtime (Frameworks/libwasmtime.dylib), with no C of moonc's; the app, a .wasm of its own, read
       # where MBUI_WASM_APP says (the simulator's: a file of this Mac's, still.fail's scripts/wasm-app.sh) or as
@@ -222,11 +226,15 @@ case "${1:-build}" in
         -c "Add :com.apple.security.application-groups:0 string group.$BID" $ENT
     fi
     [ -z "$ENT" ] || [ $IOS_SDK != iphonesimulator ] || SECT="-Wl,-sectcreate,__TEXT,__entitlements,$ENT"
+    if type app_program >/dev/null 2>&1; then
+      app_program $APPDIR/mbui "$SECT"
+    else
     "$D/mbc" link --out=$APPDIR/mbui --stamp=$OUT/mbui.mbc-link -- $CC $(cat $OUT/objs.txt) $(cat $OUT/link-flags.txt) -o $APPDIR/mbui -framework UIKit -framework Metal -framework QuartzCore \
       -framework CoreText -framework CoreGraphics -framework CoreImage -framework ImageIO -framework Foundation \
       -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework WebKit -framework Photos -framework PhotosUI \
       -framework SafariServices -framework UserNotifications -framework Network -framework UniformTypeIdentifiers -framework GameController \
       -lm $SECT $APP_LINK
+    fi
     cp ${MBUI_IOS_PLIST:-$ROOT/ios/Info.plist} $APPDIR/Info.plist
     plutil -replace CFBundleIdentifier -string $BID $APPDIR/Info.plist
     # the host's display link asks for up to 120 frames a second (ios_app.m): an iPhone with ProMotion lets an app have

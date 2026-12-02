@@ -24,7 +24,6 @@ import type { Runner, WorkPassed } from "./runner.ts";
 import { type BackupView, type NormalizedBackupConfig, type NormalizedS3Target, buildBackupView } from "./backup-config.ts";
 import { type S3ClientOptions, S3HttpError, S3Place } from "./s3.ts";
 import { CHAT_READ_TIMEOUT, type ChatCopy, type ChatReading, newestWhole, readChatSoon } from "./chat.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 
 const DEFAULT_BACKUP: NormalizedBackupConfig = { mode: "auto", stations: [], acceptOthers: true, s3: [] };
 export type RestoreFrom = { station: string } | { s3: string };
@@ -152,8 +151,6 @@ export type CopiesDeps = {
   s3ClientOptions?: S3ClientOptions;
   /// Active OTLP traces batcher for `replica.export` and `replica.level` spans.
   traces?: () => Traces | null;
-  /// Live `config.json` `readers` snapshot or getter for `replica-chat` engine selection; `chatBinary`: a test's program.
-  readers?: ReaderSelectConfig | (() => ReaderSelectConfig);
   chatBinary?: string;
 };
 
@@ -894,7 +891,7 @@ export class Copies {
     const work = join(scratch, name);
     this.#chatWork.add(name);
     const stop = new AbortController();
-    const reading = readChatSoon({ dir, work, thread, shellDir: join(this.#d.data, "shell"), readers: this.#d.readers, binary: this.#d.chatBinary, signal: stop.signal });
+    const reading = readChatSoon({ dir, work, thread, shellDir: join(this.#d.data, "shell"), binary: this.#d.chatBinary, signal: stop.signal });
     try {
       return await wall.within(CHAT_READ_MS, reading, "the chat's reading took too long");
     } catch (e) {

@@ -69,6 +69,8 @@ struct RuntimeSession {
   mut startup_sync_fiber : Option[effect::Fiber[Unit]]
   mut device_app : String
   mut device_locale : String
+  // this device's own keys (device_identity.pion), read as the core starts
+  mut identity : Option[DeviceIdentity]
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -244,6 +246,10 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   sess.core.stop()
   sess.db.close()
+  match sess.identity {
+    Some(identity) => identity.forget()
+    None => ()
+  }
   secure_close()
   shell_native::stop()
   pion_core_dir_owner_lock_release(sess.owner_lock_handle)
@@ -306,6 +312,7 @@ fn new_runtime_session(
     startup_sync_fiber: None,
     device_app: "desktop",
     device_locale: "",
+    identity: None,
   }
 }
 

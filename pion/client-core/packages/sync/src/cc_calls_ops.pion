@@ -10,16 +10,6 @@ import "protocol"
 import "sql"
 import "store"
 
-/// The station reads whose answer the TypeScript core shapes before it goes out (`station/calls.ts`
-/// `handlers.op`: `machineMeta`, `buildFusion`, `peekShown`, `looks.answer`): refused until that shaping
-/// is here, rather than answered in another shape.
-fn shaped_station_read(path : String) -> Bool {
-  path.starts_with("/machine-sessions") ||
-  path == "/memory" ||
-  (path.starts_with("/profiles/") && path.ends_with("/fusion")) ||
-  (path.starts_with("/sessions/") && path.contains("/peek?"))
-}
-
 /// Set the host's cloud executor: `(sub, method, path, body, k)` runs one cloud operation as account `sub`
 /// (its token, a refresh and one retry on `401`, the session fence) and calls `k` once with its answer.
 pub fn ClientCore::set_cloud_op_executor(
@@ -189,14 +179,8 @@ fn is_error_word(c : String) -> Bool {
 /// Answer a station read (`GET`) with one request over the station's mounted transport (`sync.ts` `perform`:
 /// its fallback on `404`), never through the outbox. Refused while the workspace's permissions are being
 /// confirmed again (`PendingAuthConfirm`), and an answer that comes after the workspace's access changed
-/// is dropped for the gate's error.
+/// is dropped for the gate's error. An answer is shaped as the clients show it (`shape_station_answer`).
 fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : String, req : OpRequest, st : String) -> Option[protocol::CoreEvent] {
-  if shaped_station_read(req.path) {
-    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{
-      code: "unsupported",
-      message: "not in the Pion core yet: " + call_name,
-    }))
-  }
   let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
@@ -251,7 +235,9 @@ fn ClientCore::call_station_read(self : ClientCore, id : Int64, call_name : Stri
             base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
           }
         }
-        protocol::CoreEvent::Ok(id, data, None)
+        // what the clients show of it, put in as `station/calls.ts` `handlers.op` does
+        let shown = shape_station_answer(lang, req.method, req.path, data, self.rt.now(), self.utc_offset_min)
+        protocol::CoreEvent::Ok(id, shown, None)
       } else {
         protocol::CoreEvent::Err(id, station_http_error(lang, reply.status, reply.body))
       }

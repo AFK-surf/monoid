@@ -10,7 +10,6 @@ import { type ScreenHub, ScreenRefused } from "../screens/hub.ts";
 import { USER_TAB_ID } from "../screens/source.ts";
 import type { SimDebug } from "../screens/sim-debug.ts";
 import type { Readers } from "../read/pool.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import type { PackedProgram } from "../sessions/packed-mb.ts";
 import { HttpError } from "../read/views.ts";
 import { toEntry } from "../store/rows.ts";
@@ -97,9 +96,7 @@ export type Tools = {
   agents?: AgentsParts;
   /// The part whose own kind of options card `card` is (parts.ts `cardChoice`): who may choose on it, and what then.
   cardChoice?(card: unknown): CardChoice | undefined;
-  /// Live `config.json` `readers` snapshot getter for `--builder packed` reads.
-  readerConfig?: () => ReaderSelectConfig;
-  /// Station-scoped `--builder packed` program bound to this station's `ReaderConfig`.
+  /// Station-scoped `--builder packed` program.
   packed?: PackedProgram;
 };
 
@@ -112,8 +109,6 @@ export type AdminDeps = {
   /// config.json, the data directory and where the station stands with its control plane, for the platform's routes
   /// (the drive, the device tools, the workspaces); the agents' when not given (tests).
   config?: ConfigFile;
-  /// Live `config.json` `readers` snapshot getter.
-  readerConfig?: () => ReaderSelectConfig;
   /// Station-scoped `--builder packed` program.
   packed?: PackedProgram;
   data?: string;
@@ -183,7 +178,6 @@ export class Admin {
         return agentsNow();
       },
       cardChoice: (card) => deps.parts?.cardChoiceOf(card),
-      readerConfig: deps.readerConfig,
       packed: deps.packed,
     };
     this.tools = tools;
@@ -404,7 +398,7 @@ export class Admin {
   /// Each kept slot's answer, as it settled (a slot's promise cannot be looked into).
   readonly #settled = new WeakMap<Slot, Kept>();
 
-  /// A person's message the MoonBit program writes (mesh/served.ts `say`): as `once` keeps a keyed write's answer,
+  /// A person's message the reader writes (mesh/served.ts `say`): as `once` keeps a keyed write's answer,
   /// asked before it is written (`kept`: the first one's answer, given again), with the timestamp it is written at
   /// (the hub's, one clock for every message) and what to settle the key with once answered; refused as POST
   /// /threads/:id/messages refuses (routes/hub.ts: the station starting, or moving away from the asker's workspace).
@@ -450,7 +444,7 @@ export class Admin {
     };
   }
 
-  /// A person's message the MoonBit program wrote (`row`, as the entries table has it): told the store's followers
+  /// A person's message the reader wrote (`row`, as the entries table has it): told the store's followers
   /// as the store's own write is told, and delivered to the chat's sessions as `say` delivers it (sessions/lifecycle.ts).
   saidElsewhere(thread: number, n: number, text: string, row: Record<string, unknown>) {
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;

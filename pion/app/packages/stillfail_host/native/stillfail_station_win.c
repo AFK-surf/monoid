@@ -18,6 +18,7 @@
 #include <taskschd.h>
 #include <oleauto.h>
 #include <wctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
@@ -165,6 +166,17 @@ static size_t json_put8(char *out, size_t o, size_t cap, const char *s) {
   return o;
 }
 
+// what `fmt` says, written at `*o` in `b` (`cap` bytes), `*o` left inside it: a snprintf cut at the end counts what it
+// would have written, and an `*o` past `cap` would turn the next `cap - *o` into a huge unsigned size
+static void said_put(char *b, size_t *o, size_t cap, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int n = vsnprintf(b + *o, cap - *o, fmt, ap);
+  va_end(ap);
+  if (n > 0) *o += (size_t)n;
+  if (*o >= cap) *o = cap - 1;
+}
+
 static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   WCHAR data[MAX_PATH], path[MAX_PATH * 2];
   local_data(data, MAX_PATH);
@@ -178,16 +190,16 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
   size_t cap = 8192, o = 0;
   char *b = (char *)malloc(cap);
   if (!b) return;
-  o += (size_t)snprintf(b + o, cap - o, "{");
+  said_put(b, &o, cap, "{");
   if (there || task) {
-    o += (size_t)snprintf(b + o, cap - o, "\"data\":\"");
+    said_put(b, &o, cap, "\"data\":\"");
     o = json_put(b, o, cap - 8, data, (int)wcslen(data));
-    o += (size_t)snprintf(b + o, cap - o, "\",");
+    said_put(b, &o, cap, "\",");
   }
   _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
   jv run = local_json(path);
   int alive = local_alive(jnumber(&run, "pid"));
-  o += (size_t)snprintf(b + o, cap - o, "\"runner\":\"%s\"", !alive ? "none" : task ? "service" : "other");
+  said_put(b, &o, cap, "\"runner\":\"%s\"", !alive ? "none" : task ? "service" : "other");
   const char *version = alive ? jtext(&run, "version") : "";
   char build[32] = "";
   if (!*version && task) {
@@ -202,56 +214,56 @@ static void sf_station_said_utf8(invar_utf8_sink_fn reply, void *reply_ctx) {
     if (num[0]) snprintf(build, sizeof build, "0.1.%s", num), version = build;
   }
   if (*version) {
-    o += (size_t)snprintf(b + o, cap - o, ",\"version\":\"");
+    said_put(b, &o, cap, ",\"version\":\"");
     o = json_put8(b, o, cap - 8, version);
-    o += (size_t)snprintf(b + o, cap - o, "\"");
+    said_put(b, &o, cap, "\"");
   }
   jv_free(&run);
   // a release of its own (<data>\app: the installer's); a station still.fail's desktop app ran from its own has none
   _snwprintf(path, MAX_PATH * 2, L"%ls\\app", data);
-  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) o += (size_t)snprintf(b + o, cap - o, ",\"installed\":true");
-  if (task) o += (size_t)snprintf(b + o, cap - o, ",\"service\":{\"kind\":\"task\",\"name\":\"%ls\"}", STATION_TASK);
+  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"installed\":true");
+  if (task) said_put(b, &o, cap, ",\"service\":{\"kind\":\"task\",\"name\":\"%ls\"}", STATION_TASK);
   // taken away here (stillfail uninstall, or 卸载本机 Station), its data kept: never brought back unasked
   _snwprintf(path, MAX_PATH * 2, L"%ls\\uninstalled", data);
-  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) o += (size_t)snprintf(b + o, cap - o, ",\"uninstalled\":true");
+  if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"uninstalled\":true");
   _snwprintf(path, MAX_PATH * 2, L"%ls\\mesh\\cloud.json", data);
   jv cloud = local_json(path);
   const char *ws = jtext(&cloud, "workspace");
   if (*ws) {
-    o += (size_t)snprintf(b + o, cap - o, ",\"workspace\":{\"id\":\"");
+    said_put(b, &o, cap, ",\"workspace\":{\"id\":\"");
     o = json_put8(b, o, cap - 8, ws);
-    o += (size_t)snprintf(b + o, cap - o, "\"");
+    said_put(b, &o, cap, "\"");
     static const char *const keys[][2] = {{"workspace_name", "name"}, {"station", "station"}, {"name", "stationName"}};
     for (int i = 0; i < 3; i++) {
       const char *v = jtext(&cloud, keys[i][0]);
       if (!*v) continue;
-      o += (size_t)snprintf(b + o, cap - o, ",\"%s\":\"", keys[i][1]);
+      said_put(b, &o, cap, ",\"%s\":\"", keys[i][1]);
       o = json_put8(b, o, cap - 8, v);
-      o += (size_t)snprintf(b + o, cap - o, "\"");
+      said_put(b, &o, cap, "\"");
     }
     const jv *removed = jget(&cloud, "removed_at");
-    o += (size_t)snprintf(b + o, cap - o, ",\"removed\":%s", removed && removed->kind != 'z' ? "true" : "false");
+    said_put(b, &o, cap, ",\"removed\":%s", removed && removed->kind != 'z' ? "true" : "false");
     // a machine that only runs tasks (enroll --rig): in that one workspace, never enrolled as a station beside it
     const jv *rig = jget(&cloud, "rig");
-    o += (size_t)snprintf(b + o, cap - o, "%s", rig && rig->kind == 'o' ? ",\"rig\":true}" : "}");
+    said_put(b, &o, cap, "%s", rig && rig->kind == 'o' ? ",\"rig\":true}" : "}");
   }
   jv_free(&cloud);
   AcquireSRWLockShared(&local_lock);
   if (local_doing[0]) {
-    o += (size_t)snprintf(b + o, cap - o, ",\"doing\":\"%s\"", local_doing);
+    said_put(b, &o, cap, ",\"doing\":\"%s\"", local_doing);
     if (local_said) {
-      o += (size_t)snprintf(b + o, cap - o, ",\"said\":\"");
+      said_put(b, &o, cap, ",\"said\":\"");
       o = json_put(b, o, cap - 8, local_said, (int)wcslen(local_said));
-      o += (size_t)snprintf(b + o, cap - o, "\"");
+      said_put(b, &o, cap, "\"");
     }
   }
   if (local_failed) {
-    o += (size_t)snprintf(b + o, cap - o, ",\"failed\":\"");
+    said_put(b, &o, cap, ",\"failed\":\"");
     o = json_put(b, o, cap - 8, local_failed, (int)wcslen(local_failed));
-    o += (size_t)snprintf(b + o, cap - o, "\"");
+    said_put(b, &o, cap, "\"");
   }
   ReleaseSRWLockShared(&local_lock);
-  o += (size_t)snprintf(b + o, cap - o, "}");
+  said_put(b, &o, cap, "}");
   // (never past what was written: a snprintf cut at `cap` counts what it would have written)
   if (reply) reply(reply_ctx, b, o < cap ? o : cap - 1);
   free(b);

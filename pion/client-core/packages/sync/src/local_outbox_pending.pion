@@ -1,0 +1,390 @@
+// Chats asked for here (`pending`) and what the person does with a message that has not gone yet (retry, discard),
+// 1:1 with `client/core-ts/src/views/local.ts` (`pendingNew`, `pendingTry`, `pendingMade`, `pendingFailed`) and
+// `client/core-ts/src/views/calls.ts` (`makeChat`, `chatRetry`, `chatDiscard`).
+
+import "base_codec"
+import "effect"
+import "sql"
+
+/// The prefix of a chat asked for here (`views/local.ts` `PENDING_PREFIX`).
+let PENDING_PREFIX : String = "new:"
+
+/// A pending row as it was kept: a chat asked for by `chat.create` (`{ station, ask, createdAt, queue, failed, made,
+/// listed, making }`, `views/local.ts` `Pending`), or a title-only one (`{ clientKey, title, at }`).
+fn pending_op_of_row(station : String, key : String, pj : base_codec::Json) -> PendingChatOp {
+  let at = match j_opt_int64(pj, "createdAt") {
+    Some(ts) => ts
+    None => j_int64(pj, "at")
+  }
+  let ask = match base_codec::json_get(pj, "ask") {
+    Some(base_codec::Json::Obj(fs)) => Some(base_codec::Json::Obj(fs))
+    _ => None
+  }
+  let made = match base_codec::json_get(pj, "made") {
+    Some(base_codec::Json::Arr(xs)) =>
+    if xs.length() == 2 {
+      match (xs[0], xs[1]) {
+        (base_codec::Json::Str(s), base_codec::Json::Num(n, _)) => Some((s, n.to_int()))
+        _ => None
+      }
+    } else {
+      None
+    }
+    _ => None
+  }
+  let failed = j_opt_str(pj, "failed")
+  // (a title-only row is asked for until its station answers; one of `chat.create` as it said: `unmade()`)
+  let making = match ask {
+    Some(_) => j_bool(pj, "making")
+    None => true
+  }
+  PendingChatOp::{ station, client_key: key, title: j_str(pj, "title"), created_at: at, ask, made, failed, making }
+}
+
+/// What a pending chat is kept as (`pending` table `json`).
+fn pending_row_json(op : PendingChatOp) -> String {
+  match op.ask {
+    None =>
+    base_codec::json_stringify(base_codec::json_obj([
+      ("clientKey", base_codec::json_str(op.client_key)),
+      ("title", base_codec::json_str(op.title)),
+      ("at", base_codec::json_int64(op.created_at)),
+    ]))
+    Some(ask) => {
+      let made = match op.made {
+        Some((s, t)) => base_codec::json_arr([base_codec::json_str(s), base_codec::json_int(t)])
+        None => base_codec::json_null()
+      }
+      let failed = match op.failed {
+        Some(f) => base_codec::json_str(f)
+        None => base_codec::json_null()
+      }
+      base_codec::json_stringify(base_codec::json_obj([
+        ("station", base_codec::json_str(op.station)),
+        ("ask", ask),
+        ("createdAt", base_codec::json_int64(op.created_at)),
+        ("queue", base_codec::json_arr([])),
+        ("failed", failed),
+        ("made", made),
+        ("listed", base_codec::json_bool(false)),
+        ("making", base_codec::json_bool(op.making)),
+      ]))
+    }
+  }
+}
+
+fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  let burst = sql::Burst::new(self.db)
+  burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run(sql_pending_put(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station), base_codec::json_str(pending_row_json(op))]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  })
+}
+
+/// Optimistically create a title-only pending chat in local SQLite `pending` table (`POST /sessions`).
+pub fn LocalOutbox::create_pending_chat(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  client_key : String,
+  title : String,
+  now : Int64,
+  station : Option[String] = None,
+) -> sql::SqlResult[Unit] {
+  let st = resolve_station(self.station, station)
+  let op = PendingChatOp::{ station: st, client_key, title, created_at: now, ask: None, made: None, failed: None, making: true }
+  self.add_pending(rt, op)
+}
+
+/// A chat asked for here (`chat.create`, `views/local.ts` `pendingNew` then `views/calls.ts` `makeChat`): kept as
+/// pending by `key` (a `new:` key never used), shown at once, and its station asked for it (`POST /sessions` with
+/// `ask` and the key as its client key) now or once the station is reached.
+pub fn LocalOutbox::ask_new_chat(
+  self : LocalOutbox,
+  rt : effect::Runtime,
+  key : String,
+  ask : base_codec::Json,
+  now : Int64,
+  station : String,
+) -> Result[Unit, String] {
+  if !key.starts_with(PENDING_PREFIX) || self.pending_of(key).is_some() {
+    return Err("newChat.create: a key already used")
+  }
+  let op = PendingChatOp::{ station, client_key: key, title: "", created_at: now, ask: Some(ask), made: None, failed: None, making: true }
+  match self.add_pending(rt, op) {
+    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+fn LocalOutbox::add_pending(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  self.queued_pending.push(op)
+  match self.keep_pending(op) {
+    sql::SqlResult::Err(e) => {
+      let _ = self.remove_queued_pending(op.station, op.client_key)
+      return sql::SqlResult::Err(e)
+    }
+    sql::SqlResult::Ok(_) => ()
+  }
+  self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
+  if self.online {
+    self.dispatch_pending_chat(rt, op)
+  }
+  sql::SqlResult::Ok(())
+}
+
+/// The chat asked for here by `key`, on any station.
+pub fn LocalOutbox::pending_of(self : LocalOutbox, key : String) -> Option[PendingChatOp] {
+  for i in 0..<self.queued_pending.length() {
+    if self.queued_pending[i].client_key == key {
+      return Some(self.queued_pending[i])
+    }
+  }
+  None
+}
+
+/// A chat asked for here on `station`: None when it is none; `Some(None)` while not made; its thread once made
+/// (`views/local.ts` `pendingThread`).
+pub fn LocalOutbox::pending_thread(self : LocalOutbox, station : String, key : String) -> Option[Option[Int]] {
+  match self.pending_of(key) {
+    Some(op) =>
+    if op.station != station {
+      None
+    } else {
+      match op.made {
+        Some((_, th)) => Some(Some(th))
+        None => Some(None)
+      }
+    }
+    None => None
+  }
+}
+
+/// Ask the station again for a chat asked for here and not made (`chat.retry` of its message: `makeChat`).
+pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime, key : String) -> Bool {
+  match self.pending_of(key) {
+    Some(op) =>
+    if op.made.is_none() {
+      op.failed = None
+      op.making = true
+      let _ = self.keep_pending(op)
+      self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
+      if self.online {
+        self.dispatch_pending_chat(rt, op)
+      }
+      true
+    } else {
+      false
+    }
+    None => false
+  }
+}
+
+/// Why a chat asked for here could not be made (`views/local.ts` `pendingFailed`): kept, said, asked for again once
+/// its station is reached only when its station was not (`again`).
+fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : String, again : Bool) -> Unit {
+  op.failed = Some(why)
+  op.making = again
+  let _ = self.keep_pending(op)
+  self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_failed", why))
+}
+
+fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> Unit {
+  if op.made.is_some() || !op.making {
+    return
+  }
+  let pk = station_item_key(op.station, op.client_key)
+  if self.in_flight_pending.get(pk).is_some() {
+    return
+  }
+  let transport = match self.transport_for(op.station) {
+    Some(t) => t
+    None => {
+      match op.ask {
+        // (its station not reached as it was asked for: asked once it is, `stationBack`)
+        Some(_) => self.pending_failed(op, station_unregistered_hint(op.station), true)
+        None =>
+        self.outbox.tell(CoreEvent::OverlayRolledBack(
+          op.station,
+          op.client_key,
+          "session.new",
+          "station_unregistered",
+          station_unregistered_hint(op.station),
+        ))
+      }
+      return
+    }
+  }
+  self.in_flight_pending.set(pk, true)
+  let req_fn = transport.request_k
+  let send_epoch = self.station_epoch(op.station)
+  let body_json = match op.ask {
+    Some(ask) => j_set_field(ask, "clientKey", base_codec::json_str(op.client_key))
+    None =>
+    base_codec::json_obj([
+      ("clientKey", base_codec::json_str(op.client_key)),
+      ("title", base_codec::json_str(op.title)),
+    ])
+  }
+  let body = base_codec::json_stringify(body_json).to_bytes()
+  let headers = [
+    ("content-type", "application/json"),
+    ("idempotency-key", op.client_key),
+  ]
+  let _ = rt.fork_quiet_named("pending-chat:" + op.station + ":" + op.client_key, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    req_fn("POST", "/sessions", headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      self.in_flight_pending.remove(pk)
+      if self.station_epoch(op.station) != send_epoch {
+        k(effect::Exit::Succeeded(()))
+        return
+      }
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        effect::Exit::Failed(_) => {
+          // (the station may have made it before its connection went: it knows this request by its client key)
+          match op.ask {
+            Some(_) => self.pending_failed(op, network_error_hint(op.station), true)
+            None => ()
+          }
+          k(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Succeeded(reply) => {
+          if reply.status >= 200 && reply.status < 300 {
+            match op.ask {
+              Some(_) => self.pending_answered(op, reply.body)
+              None =>
+              match base_codec::json_parse(bytes_to_str(reply.body)) {
+                base_codec::JsonParseResult::Ok(j) => {
+                  let cid = j_str(j, "key", fallback=j_str(j, "id", fallback=op.client_key))
+                  let burst = sql::Burst::new(self.db)
+                  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                    self.reconcile_pending_chat_in_burst(b, cid, op.client_key, station=Some(op.station))
+                    sql::SqlResult::Ok(())
+                  })
+                }
+                base_codec::JsonParseResult::Err(_) => ()
+              }
+            }
+          } else {
+            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            match op.ask {
+              // (refused: said, kept, not asked again by itself; 5xx asked again once reached)
+              Some(_) => self.pending_failed(op, recovery, reply.status >= 500)
+              None =>
+              if reply.status >= 400 && reply.status < 500 {
+                let _ = self.remove_queued_pending(op.station, op.client_key)
+                let burst = sql::Burst::new(self.db)
+                let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                  match b.run(sql_pending_delete(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station)]) {
+                    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+                    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+                  }
+                })
+                self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", code, recovery))
+              }
+            }
+          }
+          k(effect::Exit::Succeeded(()))
+        }
+      }
+    })
+  })
+}
+
+/// The station made the chat (`makeChat`): its session (`key`) and thread (`thread.id`) kept beside the pending one
+/// until its row is listed (`pendingMade`); an answer naming neither is a failure (`core-misc.call.no_new_session`).
+fn LocalOutbox::pending_answered(self : LocalOutbox, op : PendingChatOp, body : Bytes) -> Unit {
+  let answer = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  let session = match base_codec::json_get(answer, "key") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let thread = match base_codec::json_get(answer, "thread") {
+    Some(t) =>
+    match base_codec::json_get(t, "id") {
+      Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+      _ => None
+    }
+    None => None
+  }
+  match (session, thread) {
+    (Some(s), Some(th)) => {
+      op.made = Some((s, th))
+      op.failed = None
+      op.making = false
+      let _ = self.keep_pending(op)
+      self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
+    }
+    _ => self.pending_failed(op, "no_new_session", false)
+  }
+}
+
+// ── a message not gone yet: sent again, or taken back ──
+
+/// The outbox entry `id` (its local id or client key) of `(station, thread)`.
+fn LocalOutbox::outbox_entry(self : LocalOutbox, station : String, thread : Int, id : String) -> Option[OutboxMessage] {
+  for i in 0..<self.queued_messages.length() {
+    let m = self.queued_messages[i]
+    if m.station == station && m.thread == thread && (m.id == id || m.client_key == id) {
+      return Some(m)
+    }
+  }
+  None
+}
+
+/// `chat.retry` (`views/calls.ts` `chatRetry`): an entry not yet the station's sent again, by the same idempotency
+/// key. `Err("no_outbox")` for none, `Err("refused_for_good")` for one its station refused for good.
+pub fn LocalOutbox::retry_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
+  let m = match self.outbox_entry(station, thread, id) {
+    Some(m) => m
+    None => return Err("no_outbox")
+  }
+  if m.final_failed {
+    return Err("refused_for_good")
+  }
+  m.state = "sending"
+  m.unreached = false
+  m.error = None
+  let burst = sql::Burst::new(self.db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.write_thread_outbox_in_burst(b, station, thread)
+  })
+  self.outbox.tell(CoreEvent::OutboxQueued(station, thread, m.client_key, m.text))
+  if self.online {
+    self.pump_thread(rt, station, thread)
+  }
+  Ok(())
+}
+
+/// `chat.discard` (`views/calls.ts` `chatDiscard`): an entry taken back. Refused while its POST is out and not
+/// answered (`discard_sending`: the station may take it) and once out and never answered (`discard_unsure`,
+/// `looks.ts` `outboxUnsure`: only sent again); one not there is gone already.
+pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, station : String, thread : Int, id : String) -> Result[Unit, String] {
+  let m = match self.outbox_entry(station, thread, id) {
+    Some(m) => m
+    None => return Ok(())
+  }
+  match self.in_flight_threads.get(thread_flight_key(station, thread)) {
+    Some(ck) => if ck == m.client_key { return Err("discard_sending") }
+    None => ()
+  }
+  // (failed as its POST got no answer: the station may have it)
+  if m.state == "failed" && m.unreached && !m.final_failed && m.error == Some("network_error") {
+    return Err("discard_unsure")
+  }
+  let _ = self.remove_queued_message(station, m.client_key)
+  let burst = sql::Burst::new(self.db)
+  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.write_thread_outbox_in_burst(b, station, thread)
+  })
+  self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
+  // (what waited behind it goes now)
+  if self.online {
+    self.pump_thread(rt, station, thread)
+  }
+  Ok(())
+}

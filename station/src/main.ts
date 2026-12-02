@@ -35,7 +35,7 @@ import { ErrorReports, builtKey } from "./ops/telemetry.ts";
 import { answer, langOfBrowser } from "./ops/loopback.ts";
 import { ownPorts } from "./ops/own.ts";
 import { version } from "./ops/version.ts";
-import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, ReaderConfig, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up, restoreReaderConfig } from "./services.ts";
+import { AdminApi, AgentsSide, AdminHost, CheckpointsLive, ControlPlane, DeviceSources, Events, Grants, Helper, HelperFolders, Key, MeshNative, MeshSide, Own, Parts, Paths, Peers, Previous, Readers, ReadersAndStore, RigSide, ScreenRegistry, StationConfig, StationDrive, StationPacked, Up } from "./services.ts";
 import { VaultLive } from "./vault/module.ts";
 import { PasswordsLive } from "./passwords/module.ts";
 import { AdbLive } from "./adb/module.ts";
@@ -252,13 +252,13 @@ function run() {
   });
   hearLines((line) => stationLog.add(line));
   // A lost station's chats brought here to take back (replica/restore.ts): put in before the store opens.
-  const beforeStore = () => takeBackSoon(data, join(data, "stillfail.db"), wall.now(), undefined, { readers: restoreReaderConfig(settings.raw(), app, data) }).then(
+  const beforeStore = () => takeBackSoon(data, join(data, "stillfail.db"), wall.now()).then(
     (restored) => { if (restored !== null) log.info("copies", "a lost station's chats taken back", { station: restored.origin, from: restored.from }); },
     (e: Error) => log.error("copies", "a lost station's chats not taken back", { error: e.message }),
   );
   const paths = Layer.succeed(Paths)({ data, app, beforeStore, ...(control.restartFront ? { restartFront: control.restartFront } : {}) });
   // still.fail Helper, one for the screens and the drive, and one look at its grants.
-  const configLayer = StationPacked.layer.pipe(Layer.provideMerge(ReaderConfig.layer), Layer.provideMerge(StationConfig.layer));
+  const configLayer = StationPacked.layer.pipe(Layer.provideMerge(StationConfig.layer));
   const base = Layer.mergeAll(Key.layer, ReadersAndStore, MeshNative.layer, Up.layer, ScreenRegistry.layer.pipe(Layer.provideMerge(Grants.layer), Layer.provideMerge(Helper.layer))).pipe(Layer.provideMerge(configLayer), Layer.provideMerge(Previous.layer), Layer.provideMerge(paths));
   const parts = ControlPlane.layer.pipe(Layer.provideMerge(base));
   // A rig (a station that only runs tasks: cloud.json's `rig`, written by `enroll --rig`) is another program of the same release: of a station's
@@ -563,8 +563,7 @@ function run() {
           ...(l.diskFree !== null && l.diskTotal !== null ? { diskFreeMb: mb(l.diskFree), diskTotalMb: mb(l.diskTotal) } : {}),
           walBytes: l.walBytes,
           ...(rss.pionRssBytes !== null ? { pionRssMb: mb(rss.pionRssBytes) } : {}),
-          ...(rss.mbRssBytes !== null ? { mbRssMb: mb(rss.mbRssBytes) } : {}),
-          pionProcs: rss.pionProcs, mbProcs: rss.mbProcs,
+          pionProcs: rss.pionProcs,
         });
       });
     }));

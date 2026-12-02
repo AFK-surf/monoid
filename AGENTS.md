@@ -6,15 +6,16 @@ These rules apply to the whole repository. Each part has its own `AGENTS.md` bes
 
 monoid (also built as still.fail, the same code under its other name: `client/i18n/brand.ts`) runs coding-agent sessions in team chats (Slack, Feishu, Comma, and its own chats) on user-owned **stations** driven by Claude Code, Codex, and other runtimes.
 
-- `station/`: TypeScript station on bundled Node + Effect (`scripts/station-bundle.sh`), prebuilt native parts (`station/native`), and slimmed MoonBit reader/builder (`station/mb/src/reader`, detached from the frozen `station_main` which lives only in `stillfail-reader-harness` for tests). Holds chats, sessions, agents, jobs, and accounts over the mesh. **Cutover sync rule**: while cutting over to the pure-Pion station (`pion/station-main/`), every behavioral change to `station/src/` must update `pion/station-main/` in the same PR (`scripts/station-pion-sync.ts`; strictly Node-runtime-only fixes require a `Node-Station-Only: <reason>` trailer).
+- `station/`: TypeScript station on bundled Node + Effect (`scripts/station-bundle.sh`), prebuilt native parts (`station/native`), and the Pion reader/builder `stillfail-pion` (`pion/station`). Holds chats, sessions, agents, jobs, and accounts over the mesh. **Cutover sync rule**: while cutting over to the pure-Pion station (`pion/station-main/`), every behavioral change to `station/src/` must update `pion/station-main/` in the same PR (`scripts/station-pion-sync.ts`; strictly Node-runtime-only fixes require a `Node-Station-Only: <reason>` trailer).
 - `cloud/`: Cloudflare Workers for accounts, workspaces, member credentials, and relays. People only.
 - `client/core-ts/`: TypeScript + Effect client core for every app (accounts, station links, SQLite cache, views). UIs only render it. `client/shell` (Rust) is native IO, `client/iroh-wasm` is browser iroh, `client/i18n/catalog` holds shared zh/en strings with matching keys.
 - `apps/mbui/`: single app for Android, iOS, macOS, Windows, Linux, and web in MoonBit on `libs/ui` (`ui.monoid`: unified UI framework and component library). `libs/comma-ui` is Comma's component library.
-- `libs/base/`: program-agnostic MoonBit base (Rust shell binding, `sql`, `scheduler`, mesh wire/device side, `hash`, `net`). `station/mb` uses shell-free packages.
+- `libs/base/`: program-agnostic MoonBit base (Rust shell binding, `sql`, `scheduler`, mesh wire/device side, `hash`, `net`).
 - `libs/client-core/`: first MoonBit client-core slice on `libs/base` (zero-write chat open, `MdStore`, `FrameOutbox`). Unused in production yet.
 - `web/`: web host for the mbui app, Preact pages, and `web/ui`. `apps/extension` sends browser pages to a chat.
 - `website/`: official site. `rules/`: shared MoonBit lock/vault rules built to JS. `scripts/`: checks, releases, CI plan. `vendor/`: patched upstream code (see its README).
 - `docs/`: build, run, and operate guides (`docs/development.md`, `docs/operations.md`, station setup notes) and release notes. Design lives in code comments and `AGENTS.md`. A comment naming another `docs/` file refers to a design doc deleted in #4614 (`git show ec9da461f6^:docs/<name>.md`), which stays its format or protocol spec.
+- A comment naming station/mb (a `.mbt` file, its front, its reader) means the MoonBit station deleted with the MoonBit reader (`git show 3b36e2af87:station/mb/<path>`), which stays the reference for that format or protocol.
 
 ## These files are kept true
 

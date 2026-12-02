@@ -291,5 +291,36 @@ app_cmd() {
   esac
 }
 [ -z "${MBUI_IN_WIN_SH:-}" ] || { return 0 2>/dev/null || exit 0; }
+# STILLFAIL_UI=pion: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on this app's core instead of mbui's build:
+# src/host/win_core.c (its #pragma names the engine's and the shell's import libraries, found on -L as on LIB above)
+# and the app's resources (res: its icon, version and RCDATA MBUI_ENV), linked by pion/app/scripts/link-stillfail-ts.sh
+# with clang for x86_64-pc-windows-msvc and lld (CC, CXX; invar's host needs WebView2's SDK, fetched into its checkout
+# by its tools/fetch-webview2.sh) into out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode
+# beside it (build | run | core).
+case ${STILLFAIL_UI:-mbui} in
+  mbui) ;;
+  pion)
+    [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+    dir=$A/out/pion-ui/windows
+    case ${1:-build} in
+      build)
+        [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1
+        res || exit 1
+        mkdir -p "$dir"
+        # (Windows paths for clang's -I and -L: Git Bash turns a bare /c/… argument into one, not one after -I)
+        ${CC:-clang} -O2 -D_CRT_SECURE_NO_WARNINGS -c "$A/src/host/win_core.c" -I"$(cygpath -m "$A/engine")" \
+          -I"$(cygpath -m "$MBUI_DIR/src/host")" -o "$dir/win_core.obj" || exit 1
+        sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" windows "$dir/stillfail.exe" "$dir/win_core.obj" "$MBUI_WIN_RES" \
+          -L"$(cygpath -m "$engine")" -L"$(cygpath -m "$shell")" || exit 1
+        cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || exit 1
+        [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
+        ls -la "$dir" ;;
+      run) cd "$dir" && exec ./stillfail.exe ;;
+      core) core ;;
+      *) echo "win.sh: STILLFAIL_UI=pion has build, run and core, not $1" >&2; exit 1 ;;
+    esac
+    exit 0 ;;
+  *) echo "win.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;
+esac
 export MBUI_IN_WIN_SH=1 MBUI_WIN_HOOK="$AD/win.sh"
 exec bash "$MBUI_DIR/scripts/win.sh" "$@"

@@ -1,5 +1,5 @@
-// The measure of a directory's size as the station's main thread made it before it was the MoonBit program's
-// (src/sessions/footprint.ts, station/mb src/footprint): kept as the reference test/mb-footprint.test.ts holds the
+// The measure of a directory's size as the station's main thread made it before it was the reader's
+// (src/sessions/footprint.ts, stillfail-pion): kept as the reference test/mb-footprint.test.ts holds the
 // program to, on the walk it used (src/ops/walk.ts `walkBounded`, `stat`). `now` is the tests' clock for its budget.
 import { type BigIntStats, closeSync, existsSync, fstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,7 +45,7 @@ const answerNow = (p: Probe): Answer => {
   }
 };
 
-/// The gathering's own decision (carry.mbt `rebuilt_by_name`, the reference of before), from the listings it reads anyway, so that a directory that is none
+/// The gathering's own decision (stillfail-pion `rebuilt_by_name`, the reference of before), from the listings it reads anyway, so that a directory that is none
 /// costs it no look at the disk more than main's walk took: `name` a directory's, `beside` the names of the directory it
 /// is in. By its name and a file beside it (outside a checkout, MoonBit's manifest beside only).
 export function rebuiltByName(name: string, beside: ReadonlySet<string>): Rebuilt | null {
@@ -129,7 +129,7 @@ export function rebuildableKind(dir: string): Rebuilt | null {
 
 
 /// footprint.ts's rule, synchronous (`rebuildableKind`: by name and beside, by what is in or near it): what the
-/// program's measure (footprint.mbt `rebuildable`) is held to.
+/// program's measure (stillfail-pion `rebuildable`) is held to.
 export function rebuildable(dir: string): boolean {
   return rebuildableKind(dir) !== null;
 }

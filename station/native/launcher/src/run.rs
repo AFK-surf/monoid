@@ -131,6 +131,9 @@ impl Node {
     }
 }
 
+/// What the front answered each ask (`probe_front`'s threads): the asks' number and whether it answered.
+type Probed = (Sender<(u64, bool)>, Receiver<(u64, bool)>);
+
 /// Unix's processes: each Node given the listening sockets as fds 3 and 4, in a process group of its own.
 struct System {
     options: Options,
@@ -145,7 +148,7 @@ struct System {
     /// The station's endpoint kept for the Nodes (front.rs), where one runs.
     front: Option<crate::front::Front>,
     /// What the front answered each ask (`probe_front`'s threads), read as they wake serve().
-    probed: (Sender<(u64, bool)>, Receiver<(u64, bool)>),
+    probed: Probed,
     /// Engine label recorded when `spawn()` last resolved `station_of` (avoids re-invoking `station_of` in logs).
     last_engine: Cell<&'static str>,
     /// In-memory G6 Pion circuit breaker latch so ENOSPC / unwritable `<data>/run` still falls back to Node.
@@ -158,7 +161,7 @@ impl System {
     /// relay; and a launcher of that release, become at a handover (`renew`), takes up no front it is handed, the pipe to
     /// its stdin left open there for good. Ended before either: its stdin closed, then killed where it does not end.
     fn end_front_not_in_release(&mut self) {
-        if self.front.is_none() || crate::front::Front::in_release(&self.options.app, &self.options.data) {
+        if self.front.is_none() || crate::front::Front::in_release(&self.options.app) {
             return;
         }
         if let Some(front) = self.front.take() {
@@ -347,30 +350,17 @@ impl Os for System {
 
     fn switch_front_if_needed(&mut self) -> crate::lifecycle::FrontSwitch {
         use crate::lifecycle::FrontSwitch;
-        if let Some(front) = &mut self.front {
-            return match front.decide_transition(&self.options.app, &self.options.data) {
-                crate::front::FrontDecision::Keep => FrontSwitch::NoChange,
-                crate::front::FrontDecision::SwitchTo(resolved) => {
-                    let old = self.front.take().unwrap();
-                    log::info(&format!("the front (pid {}) engine changed ({} -> {}): replacing it before handover", old.pid, old.engine(), resolved.engine));
-                    old.end();
-                    self.front = crate::front::Front::start_resolved(resolved, &self.options.app, &self.options.data);
-                    if self.front.is_some() { FrontSwitch::Started } else { FrontSwitch::Failed }
-                }
-                crate::front::FrontDecision::EndForDirectBind => {
-                    let old = self.front.take().unwrap();
-                    let retryable = crate::front::Front::requested_program_available(&self.options.app, &self.options.data);
-                    if retryable {
-                        log::warn(&format!("the front (pid {}) engine ({}) could not transition now; ending it for direct bind and scheduling retry", old.pid, old.engine()));
-                    } else {
-                        log::info(&format!("the front (pid {}) engine ({}) has no usable binary in the release: ending it so the next Node binds directly", old.pid, old.engine()));
-                    }
-                    old.end();
-                    if retryable { FrontSwitch::Failed } else { FrontSwitch::EndedForDirectBind }
-                }
-            };
+        let in_release = crate::front::Front::in_release(&self.options.app);
+        if let Some(front) = self.front.take() {
+            if in_release {
+                self.front = Some(front);
+                return FrontSwitch::NoChange;
+            }
+            log::info(&format!("the front (pid {}) has no program in the release any more: ending it so the next Node binds directly", front.pid));
+            front.end();
+            return FrontSwitch::EndedForDirectBind;
         }
-        if !crate::front::Front::requested_program_available(&self.options.app, &self.options.data) {
+        if !in_release {
             return FrontSwitch::NoChange;
         }
         self.front = crate::front::Front::start(&self.options.app, &self.options.data);
@@ -378,7 +368,7 @@ impl Os for System {
     }
 
     fn reconcile_front_for_spawn(&mut self) -> crate::lifecycle::FrontSwitch {
-        if self.front.as_ref().is_some_and(|f| !f.engine_in_release(&self.options.app)) {
+        if self.front.is_some() && !crate::front::Front::in_release(&self.options.app) {
             return self.switch_front_if_needed();
         }
         crate::lifecycle::FrontSwitch::NoChange
@@ -464,7 +454,8 @@ struct Resumed {
     served: Vec<(String, u16)>,
     /// It says it is alive (none said: a launcher from before heard none, or did not say).
     heartbeats: bool,
-    /// Engine label of the adopted station process (`"Node"`, `"Pion"`, `"MoonBit"`).
+    /// Engine label of the adopted station process (`"Node"`, `"Pion"`; any other a launcher before this one wrote is
+    /// taken for Node, which is what such a station runs by now).
     engine: &'static str,
 }
 
@@ -487,7 +478,6 @@ impl Resumed {
         let heartbeats = node["heartbeats"].as_bool().unwrap_or(false);
         let engine = match node["engine"].as_str() {
             Some("Pion") => "Pion",
-            Some("MoonBit") => "MoonBit",
             _ => "Node",
         };
         let parent = state["parent"].as_i64().and_then(|n| i32::try_from(n).ok())?;
@@ -743,7 +733,7 @@ pub fn run(mut options: Options) -> i32 {
     let parent = unsafe { libc::getppid() };
     let own = std::env::current_exe().ok().and_then(|exe| hash_of(&exe));
     let front = crate::front::Front::start(&options.app, &options.data);
-    let wanted = front.is_none() && crate::front::Front::requested_program_available(&options.app, &options.data);
+    let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
     let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new("Node"), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
     // One the release has that did not start: tried again later (no Node is linked to it, so none hands over for it).
     if wanted {
@@ -779,9 +769,8 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
     // None handed on (a launcher from before the front, or one whose front would not run), or one handing streams as
     // a release before this one: one started here, before the Node the handover starts, so a station that only ever
     // updates comes to have one without being started again.
-    let front = match front.map(|f| f.current(&options.app, &options.data)) {
+    let front = match front.map(|f| f.current(&options.app)) {
         Some(crate::front::CurrentFront::Kept(f)) => Some(f),
-        Some(crate::front::CurrentFront::SwitchTo(resolved)) => crate::front::Front::start_resolved(resolved, &options.app, &options.data),
         Some(crate::front::CurrentFront::Ended) | None => crate::front::Front::start(&options.app, &options.data),
         Some(crate::front::CurrentFront::EndedForDirectBind) => None,
     };
@@ -789,7 +778,7 @@ fn resume(options: Options, run: PathBuf, state: &str) -> i32 {
     if let Some(kept) = &front {
         crate::front::clean_orphans(&options.data, Some(kept.pid));
     }
-    let wanted = front.is_none() && crate::front::Front::requested_program_available(&options.app, &options.data);
+    let wanted = front.is_none() && crate::front::Front::in_release(&options.app);
     let mut station = Lifecycle::new(System { options, lock, mcp, admin, parent, own, front, probed: channel(), last_engine: Cell::new(engine), breaker_tripped: Cell::new(false) }, Times::of_env(), run, with_parent);
     station.adopt(node, version, served, heartbeats);
     if linked_front && !station.os.has_front() {
@@ -897,7 +886,7 @@ fn reap(station: &mut Lifecycle<System>) {
         if station.os.front.as_ref().is_some_and(|f| f.pid == pid) {
             let front = station.os.front.take().unwrap();
             let (app, data) = (station.os.options.app.clone(), station.os.options.data.clone());
-            station.os.front = front.ended(&app, &data, status, &describe(status), station.is_stopping(), Times::of_env().front);
+            station.os.front = front.ended(&app, &data, &describe(status), Times::of_env().front);
             if station.os.front.is_none() {
                 station.front_gone();
             }

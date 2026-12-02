@@ -1,9 +1,9 @@
-// What the TypeScript station made of each runtime's output before the MoonBit program read it (station/mb/src/claude,
-// mb/src/dsh, mb/src/cursor, mb/src/acp; mb/src/reader/agents_own.mbt): live.ts's `LiveFrom*`, claude.ts `turnAfter`,
+// What the TypeScript station made of each runtime's output before the reader read it (stillfail-pion,
+// stillfail-pion): live.ts's `LiveFrom*`, claude.ts `turnAfter`,
 // and what dsh.ts, cursor.ts and acp.ts (with agy.ts, grok.ts, hermes.ts) did of a line as it was heard and of a
 // crash's lines read again, as they were, with what acp.ts's KeptTranscript wrote told as the program tells it
 // (`kept`). The tests hold the program to them (test/runtime-cases.ts writes what these say of each case as
-// station/mb/src/{dsh,cursor,acp}/as_typescript_said_test.mbt; test/mb-dsh.test.ts, mb-cursor.test.ts, mb-acp.test.ts
+// stillfail-pion; test/mb-dsh.test.ts, mb-cursor.test.ts, mb-acp.test.ts
 // hold that file to these).
 import type { LiveEvent } from "../../src/agents/runtime.ts";
 import { TOOL_SERVERS, failureOf, stationTool, unreachable, type FailureReason, type PlanItem, type TurnOutcome } from "../../src/agents/runtime.ts";
@@ -546,8 +546,8 @@ const ENDED = new Set(["completed", "failed", "killed", "stopped"]);
 const RENEW_ATTEMPTS = 2;
 
 /// Where the turn stands after a frame, as a station reads again what the one before it had handled when it crashed
-/// (`crashed`): what the frames say as they come (the turn's events, its outcome) is the MoonBit program's to tell
-/// (mb/src/claude `on_frame`), none of it here. `now`: when a task it tells of starts.
+/// (`crashed`): what the frames say as they come (the turn's events, its outcome) is the reader's to tell
+/// (stillfail-pion `on_frame`), none of it here. `now`: when a task it tells of starts.
 export function turnAfter(frame: Json, turn: Turn, now: () => number = wall.now) {
   const kind = typeof frame?.type === "string" ? frame.type : "";
   const subtype = typeof frame?.subtype === "string" ? frame.subtype : "";
@@ -589,7 +589,7 @@ export function turnAfter(frame: Json, turn: Turn, now: () => number = wall.now)
 // ── what a line did to a session, as the drivers heard it ───────────────────────────────────────────────────────
 
 /// What a line of a session's output came to: the runtime's events, and whether the driver read it as an answer of its
-/// own (a line the program gives Node: mb agents_own.mbt).
+/// own (a line the program gives Node: stillfail-pion).
 export type Said = { events: Json[]; node: boolean };
 
 const live = (event: LiveEvent): Json => ({ type: "live", event });
@@ -1107,7 +1107,7 @@ export class AcpReference {
     return { session: this.session, turn: this.turn, live: this.state(), opened, usages };
   }
 
-  /// What a station taking it up goes on from (mb/src/acp `Session::state`).
+  /// What a station taking it up goes on from (stillfail-pion `Session::state`).
   state(): Json {
     return {
       live: this.live.state(),

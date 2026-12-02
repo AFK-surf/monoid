@@ -1,4 +1,4 @@
-// The TypeScript reads the station answered before its reader moved to the MoonBit program, kept for the tests
+// The TypeScript reads the station answered before its reader moved to the reader, kept for the tests
 // to compare the program with; what the station itself still runs of it is station/src/read/store.ts's.
 //
 // The station's database as the admin API reads it (once ported from the Rust station's store.rs): the store's SQL over

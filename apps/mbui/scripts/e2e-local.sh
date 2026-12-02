@@ -319,9 +319,9 @@ export STILLFAIL_TEST_HOST=1
 export STILLFAIL_DATA=$STATION/data
 export STILLFAIL_MESH_NATIVE=$(native mesh)
 export STILLFAIL_RUNNER=$(native runner)
-# the station's MoonBit program, as a release has it beside main.js: its readers and the front that keeps its iroh
+# the station's reader, as a release has it beside main.js: its readers and the front that keeps its iroh
 # endpoint across handovers (station/native/launcher/src/front.rs)
-export STILLFAIL_MB_READER=$(native reader)
+export STILLFAIL_PION_READER=$(native pion-reader)
 export FAKE_DUMP=$STATION/fake-claude.jsonl
 # (E2E_DRILL_HOLD: the move drill's hold at a hand-over's step, given to a build of the station that has it: e2e/move.ts 9m)
 ${E2E_DRILL_HOLD:+export STILLFAIL_DRILL_HOLD=$E2E_DRILL_HOLD}
@@ -968,7 +968,7 @@ thaw() {
 }
 
 case "${1:-all}" in
-  install) sources; for n in iroh-relay mesh runner launcher reader; do native $n > /dev/null; done ;;
+  install) sources; for n in iroh-relay mesh runner launcher pion-reader; do native $n > /dev/null; done ;;
   up) up ;;
   snapshot) shift; snapshot "$@" ;;
   restore) shift; restore "$@" ;;

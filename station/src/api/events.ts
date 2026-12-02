@@ -1328,7 +1328,7 @@ export class Events {
         return { done: true, value: undefined };
       },
     };
-    // What carries the stream elsewhere (mesh/served.ts: the MoonBit program writes it) takes each piece as it is told,
+    // What carries the stream elsewhere (mesh/served.ts: the reader writes it) takes each piece as it is told,
     // what is waiting first; told when it ends from this side. The same text told several streams at once is one
     // string, which it gives the program once.
     (body as AsyncIterableIterator<Buffer> & { relay?: unknown }).relay = (send: (text: string) => void, ended: () => void) => {

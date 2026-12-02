@@ -528,6 +528,8 @@ pub fn validate_bundle(fs : station_ops::OpsFs, dir : String, sep : String = "/"
   let has_bin = fs.exists(nodepath::join(sep, [dir, "bin", "stillfail"])) ||
   fs.exists(nodepath::join(sep, [dir, "bin", "stillfail.ps1"]))
   let has_station = fs.exists(nodepath::join(sep, [dir, "station", "main.js"])) ||
+  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-pion"])) ||
+  fs.exists(nodepath::join(sep, [dir, "station", "stillfail-pion.exe"])) ||
   fs.exists(nodepath::join(sep, [dir, "station", "stillfail-reader"])) ||
   fs.exists(nodepath::join(sep, [dir, "station", "stillfail-reader.exe"])) ||
   fs.exists(nodepath::join(sep, [dir, "station", "stillfail-station-pion"]))
@@ -732,8 +734,8 @@ pub fn prepare_replace(
           Err(_) => return fail_clean("--reader not found: " + r_path)
         }
         let reader_name = match ports.platform_os {
-          station_ops::PlatformOs::Windows => "stillfail-reader.exe"
-          _ => "stillfail-reader"
+          station_ops::PlatformOs::Windows => "stillfail-pion.exe"
+          _ => "stillfail-pion"
         }
         match (ports.fs.write_bytes)(nodepath::join(ports.sep, [stage_station, reader_name]), bytes, 493) {
           Ok(_) => ()

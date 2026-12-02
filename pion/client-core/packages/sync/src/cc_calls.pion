@@ -100,6 +100,13 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)
     "account.switch" => self.call_account_switch(req, id, params)
+    "chat.create" => self.call_chat_create(id, params)
+    "chat.retry" | "chat.discard" => self.call_chat_outbox(id, call_name, params)
+    "decision.reply" => self.call_decision_reply(id, params)
+    "chat.older" => self.call_chat_older(id, params)
+    "chat.newer" => self.call_chat_newer(id, params)
+    "chat.latest" => self.call_chat_latest(id, params)
+    "chat.around" => self.call_chat_around(id, params)
     _ => self.router.handle(req)
   }
 }

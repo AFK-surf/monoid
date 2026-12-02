@@ -124,6 +124,8 @@ pub struct ClientCore {
   pub mut db_account_sub : Option[String]
   pub mut account_epoch : Int64
   chat_windows : Map[String, Int]
+  // windows moved by the person (`chat.older` …, cc_calls_chat_pages.pion), by `<station>:t:<thread>`
+  chat_pages : Map[String, ChatPage]
   chat_places : Map[String, Option[(Int, Option[Double])]]
   chat_place_order : Array[String]
   chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
@@ -265,6 +267,7 @@ pub fn ClientCore::new(
     db_account_sub: None,
     account_epoch: 1L,
     chat_windows: Map::new(),
+    chat_pages: Map::new(),
     chat_places: Map::new(),
     chat_place_order: [],
     chat_sub_snapshots: Map::new(),

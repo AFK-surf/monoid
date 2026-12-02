@@ -1,4 +1,4 @@
-// The TypeScript that read a runtime's transcript into a timeline before the MoonBit program did (mb/src/history), kept
+// The TypeScript that read a runtime's transcript into a timeline before the reader did (stillfail-pion), kept
 // for the tests to compare the program with; where transcripts are is station/src/read/transcript.ts's, found on this
 // thread as the tests' reference finds them (./transcript-paths.ts), which this gives on.
 //
@@ -209,7 +209,7 @@ function toText(v: Json): string {
 
 /// A post: shown whole in the history, where the agent made it (its words are what people read, not a call to cut).
 export const isPosting = (tool: string) => tool === "mcp__stillfail__chat_post" || tool === "mcp__ember__chat_post";
-/// A call kept whole, never cut short: a post (what it said), and a checklist's (the live view reads the list from it: mb/src/reader/live.mbt `read_plan`).
+/// A call kept whole, never cut short: a post (what it said), and a checklist's (the live view reads the list from it: stillfail-pion `read_plan`).
 const keptWhole = (tool: string) => isPosting(tool) || isPlanTool(tool);
 
 /// What reading keeps between lines: calls taken out of a script.

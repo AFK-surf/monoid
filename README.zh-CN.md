@@ -96,7 +96,7 @@
 
 | 路径 | 内容 |
 | --- | --- |
-| `station/` | station 服务（agent runtime、Slack / 飞书 / Comma、任务、文件、屏幕、密钥库）、原生组件（`station/native/`）、MoonBit 读取程序（`station/mb/`）与 Docker 镜像配置（`station/docker/`） |
+| `station/` | station 服务（agent runtime、Slack / 飞书 / Comma、任务、文件、屏幕、密钥库）、原生组件（`station/native/`）、Pion 读取程序（`pion/station/`）与 Docker 镜像配置（`station/docker/`） |
 | `client/` | 共享客户端 core（`core-ts/`）、Rust 原生外壳（`shell/`）、浏览器端 iroh（`iroh-wasm/`）与多语言文案（`i18n/`） |
 | `apps/mbui/` | 跨平台客户端（Android、iOS、macOS、Windows、Linux、网页），基于 `libs/ui` 构建（[README](apps/mbui/README.md)） |
 | `apps/extension/` | Chrome / Edge 浏览器扩展，可将网页、链接和选中文本发送到对话（[README](apps/extension/README.md)） |

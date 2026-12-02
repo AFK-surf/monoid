@@ -1,4 +1,4 @@
-// The usage counter (src/usage/counter.ts, its reads the MoonBit program's): the Rust station's usage/tests.rs ported, the
+// The usage counter (src/usage/counter.ts, its reads the reader's): the Rust station's usage/tests.rs ported, the
 // push-driven reads, and (when a copy of a real station is at $USAGE_WORK, default /tmp/usage-work) what it records
 // against what the Rust recorded. Each store is a file, as the program writes there; how a runtime's lines are read
 // into calls and a transcript read in parts are the TypeScript reference's (test/usage-counter-reference.ts).
@@ -1006,7 +1006,7 @@ for (const truncated of [false, true]) test(`a dense transcript whose read was s
   const count = 350;
   append(path, Array.from({ length: count }, (_, i) => claudeLine(`dense-${i}`, 2000 + i, "claude-opus-5-5", usage(1, 0, 0, 0, 1))));
   if (truncated) assert.ok(readFileSync(path).length < previous.offset);
-  // The program ended with the read under way: what it wrote is each batch with its position (mb/src/usagecount).
+  // The program ended with the read under way: what it wrote is each batch with its position (stillfail-pion).
   const read = r.usage.read(new Set(["k"]));
   // Done before the end, or stopped by it.
   const stopped = read.then(() => {}, (error: Error) => assert.match(error.message, /stopping/));

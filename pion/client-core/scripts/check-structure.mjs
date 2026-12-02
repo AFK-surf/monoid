@@ -18,13 +18,7 @@ import { fileURLToPath } from "node:url";
 const MAX_LINES = 1500;
 
 // Files still over `MAX_LINES`, each with the most lines it may have until it is split.
-const OVER = {
-  // Outside Core Wave 1A's files; split in a later wave, then delete these entries.
-  "packages/views/src/lock_view.pion": 2534,
-  "packages/views/src/presets_view.pion": 2110,
-  "packages/views/src/chats_view.pion": 1995,
-  "packages/views/src/format_view.pion": 1512,
-};
+const OVER = {};
 
 const ACCOUNT_DOC_CALL = /\b(get|put)_account_doc\s*\(/g;
 
@@ -87,13 +81,13 @@ function plainVaultReads(text) {
   return found;
 }
 
-function check(files, read) {
+function check(files, read, over = OVER) {
   const errors = [];
   const seen = new Set();
   for (const rel of files) {
     const text = read(rel);
     const n = lineCount(text);
-    const most = OVER[rel];
+    const most = over[rel];
     if (most !== undefined) {
       seen.add(rel);
       if (n > most) errors.push(`${rel}: ${n} lines, more than the ${most} it may have until it is split (${MAX_LINES} is the limit)`);
@@ -105,7 +99,7 @@ function check(files, read) {
       errors.push(`${rel}:${line}: reads or writes a plain "vault_secrets" account document; the vault is always encrypted`);
     }
   }
-  for (const rel of Object.keys(OVER)) {
+  for (const rel of Object.keys(over)) {
     if (!seen.has(rel)) errors.push(`${rel}: listed in OVER but not there; delete its entry`);
   }
   return errors;
@@ -119,15 +113,18 @@ function selfTest() {
     }
   };
   const lines = (n) => "x\n".repeat(n);
-  const run = (files) => check(Object.keys(files), (rel) => files[rel]);
+  // OVER as it stands, and a made-up one for the rules of a listed file (OVER may be empty).
+  const run = (files, listed = OVER) => check(Object.keys(files), (rel) => files[rel], listed);
   const over = Object.fromEntries(Object.entries(OVER).map(([rel, most]) => [rel, lines(most)]));
   assert(run({ ...over, "packages/a/src/a.pion": lines(MAX_LINES) }).length === 0, "a file at the limit passes");
   assert(run({ ...over, "packages/a/src/a.pion": lines(MAX_LINES + 1) }).length === 1, "a file over the limit fails");
-  const [first, most] = Object.entries(OVER)[0];
-  assert(run({ ...over, [first]: lines(most + 1) }).length === 1, "a listed file that grew fails");
-  assert(run({ ...over, [first]: lines(MAX_LINES) }).length === 1, "a listed file that fits fails until unlisted");
-  const { [first]: _gone, ...rest } = over;
-  assert(run(rest).length === 1, "a listed file that is gone fails");
+  const first = "packages/a/src/big.pion";
+  const most = MAX_LINES + 100;
+  const listed = { [first]: most };
+  assert(run({ [first]: lines(most) }, listed).length === 0, "a listed file at its most passes");
+  assert(run({ [first]: lines(most + 1) }, listed).length === 1, "a listed file that grew fails");
+  assert(run({ [first]: lines(MAX_LINES) }, listed).length === 1, "a listed file that fits fails until unlisted");
+  assert(run({}, listed).length === 1, "a listed file that is gone fails");
   assert(plainVaultReads('store::get_account_doc(self.db, "vault_secrets")').length === 1, "one-line read found");
   assert(plainVaultReads('let _ = store::put_account_doc(\n    db,\n    "vault_secrets",\n    "[]",\n  )').length === 1, "multi-line write found");
   assert(plainVaultReads('store::get_account_doc(self.db(), "vault_secrets")').length === 1, "a call as the first argument found");

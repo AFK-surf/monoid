@@ -5,7 +5,10 @@
 //   2. still.fail's desktop app's sealed file beside the data directory (Electron's safeStorage on Windows: "SFS1",
 //      the `user` byte, then OSCrypt's "v10" AES-256-GCM under the key `Local State` keeps DPAPI-sealed, made here as
 //      that app makes them) is taken once and sealed here again; a deleted key is not brought back from it, also after
-//      another open; a migration overlapped by a delete keeps nothing.
+//      another open; a migration overlapped by a delete keeps nothing;
+//   3. a sealed file there that does not open (no sealed file at all, cut short, changed, its outer `user` byte
+//      changed, a directory, its key not had from `Local State`) fails the call, never none; one kept with the other
+//      `user` is none.
 // clang -O2 -Wall -Wextra -Werror -I apps/mbui/src/host -I pion/base/packages/shell/native core_secure_win_test.c
 //   -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject
 static void (*before_write_back)(void);
@@ -246,6 +249,76 @@ int main(void) {
   pion_core_secure_get(14, KEY("lock-overlap"), 0, KEY(""));
   t = take_one(14);
   CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "the overlapped key came back after another open: %s", t.text);
+
+  // the desktop app's file there that does not open is an error, never none (taken as none, a caller would make a key
+  // anew in place of the person's); only no file, or one kept with the other `user`, is none
+  seal_file(udir, "lock-other", 1, seed, sizeof seed);
+  pion_core_secure_get(20, KEY("lock-other"), 0, KEY(""));
+  t = take_one(20);
+  CHECK(t.kind == 0 && !strcmp(t.text, "{\"none\":true}"), "a file kept as the person's not none for the other: %d %s", t.kind, t.text);
+  WCHAR wname[256];
+  char sealed_path[MAX_PATH];
+  es_name("lock-broken", wname, 256);
+  snprintf(sealed_path, sizeof sealed_path, "%s\\sealed\\%ls", udir, wname);
+  const char *broken[] = {"SFS1", "SFS1\0v10 not sealed at all, just words", "not a sealed file", "SFS1\x07v10"};
+  const size_t broken_n[] = {4, 38, 17, 8};
+  for (int i = 0; i < 4; i++) {
+    put_file(sealed_path, broken[i], broken_n[i]);
+    pion_core_secure_get(21 + i, KEY("lock-broken"), 0, KEY(""));
+    t = take_one(21 + i);
+    CHECK(t.kind == 2, "broken sealed file %d taken as %s", i, t.text);
+  }
+  // cut short, and changed: its GCM tag does not hold
+  seal_file(udir, "lock-broken", 0, seed, sizeof seed);
+  {
+    FILE *f = fopen(sealed_path, "rb");
+    uint8_t blob[512];
+    size_t n = f ? fread(blob, 1, sizeof blob, f) : 0;
+    if (f) fclose(f);
+    put_file(sealed_path, blob, n - 1);
+    pion_core_secure_get(25, KEY("lock-broken"), 0, KEY(""));
+    t = take_one(25);
+    CHECK(t.kind == 2, "a sealed file cut short taken as %s", t.text);
+    blob[n - 20] ^= 0x5a;
+    put_file(sealed_path, blob, n);
+    pion_core_secure_get(26, KEY("lock-broken"), 0, KEY(""));
+    t = take_one(26);
+    CHECK(t.kind == 2, "a changed sealed file taken as %s", t.text);
+    // its outer `user` byte changed to the one asked for: the inner one says otherwise
+    blob[n - 20] ^= 0x5a;
+    blob[4] = 1;
+    put_file(sealed_path, blob, n);
+    ResetEvent(woken);
+    pion_core_secure_get_many(27, "lock-broken\0", 12, 1, KEY("test"));
+    WaitForSingleObject(woken, INFINITE);
+    t = take_one(27);
+    CHECK(t.kind == 2, "a sealed file whose outer user byte was changed taken as %s", t.text);
+    // the same flip (0 → 1) asked as it was kept (`false`): the key is there, never none
+    pion_core_secure_get(30, KEY("lock-broken"), 0, KEY(""));
+    t = take_one(30);
+    CHECK(t.kind == 2, "outer user byte 0 → 1 taken as %s for `false`", t.text);
+  }
+  // an empty value kept ("0:"): read as empty, not as a file that does not open
+  seal_file(udir, "lock-empty", 0, seed, 0);
+  pion_core_secure_get(31, KEY("lock-empty"), 0, KEY(""));
+  t = take_one(31);
+  CHECK(t.kind == 1 && t.blen == 0, "an empty value kept: %d %s", t.kind, t.text);
+  // a directory in the sealed file's place
+  DeleteFileA(sealed_path);
+  CreateDirectoryA(sealed_path, NULL);
+  pion_core_secure_get(28, KEY("lock-broken"), 0, KEY(""));
+  t = take_one(28);
+  CHECK(t.kind == 2, "a directory in the sealed file's place taken as %s", t.text);
+  RemoveDirectoryA(sealed_path);
+  // a whole sealed file, its key not had (`Local State` gone)
+  seal_file(udir, "lock-broken", 0, seed, sizeof seed);
+  snprintf(p, sizeof p, "%s\\Local State", udir);
+  DeleteFileA(p);
+  pion_core_secure_get(29, KEY("lock-broken"), 0, KEY(""));
+  t = take_one(29);
+  CHECK(t.kind == 2, "a sealed file whose key is not had taken as %s", t.text);
+  snprintf(p, sizeof p, "%s\\secure\\6c6f636b2d62726f6b656e", data);
+  CHECK(!file_there(p), "a sealed file that does not open was kept here");
 
   // a call made before a close is dropped
   uint64_t old = cs_now_gen();

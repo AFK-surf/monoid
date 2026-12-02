@@ -34,6 +34,9 @@ function check(name: string, seen: string, ok: boolean) {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}\n     ${seen}`);
 }
 const native = (what: string) => execFileSync(process.execPath, [join(ROOT, "scripts/native.ts"), "file", what], { encoding: "utf8" }).trim();
+/// The launcher: the one the run names (STILLFAIL_LAUNCHER: one built from this commit's sources where none is
+/// prebuilt yet, as scripts/pion-station-e2e-gate.mjs passes it), else the prebuilt one.
+const launcher = () => process.env.STILLFAIL_LAUNCHER || native("launcher");
 process.env.STILLFAIL_MESH_NATIVE ??= native("mesh");
 const until = async <T>(what: () => Promise<T | null | undefined | false>, label: string, tries = 300): Promise<T> => {
   for (let i = 0; i < tries; i++) {
@@ -112,7 +115,7 @@ function makeStation(name: string, enroll: string[]): Station {
   mkdirSync(join(dir, "data/homes/fake"), { recursive: true });
   symlinkSync(join(ROOT, "station/dist"), join(dir, "app/station"));
   symlinkSync(process.execPath, join(dir, "app/node/bin/node"));
-  execFileSync(native("launcher"), ["enroll", ...enroll, "--app", join(dir, "app"), "--data", join(dir, "data")], { env: env(), encoding: "utf8" });
+  execFileSync(launcher(), ["enroll", ...enroll, "--app", join(dir, "app"), "--data", join(dir, "data")], { env: env(), encoding: "utf8" });
   writeFileSync(join(dir, "data/config.json"), JSON.stringify({ autoUpdate: false, maxNudges: 0, autoArchiveDays: 0, profiles: [{ id: "fake", runtime: "claude", home: "homes/fake", models: ["claude-opus-4-1"] }] }));
   writeFileSync(join(dir, "data/homes/fake/.credentials.json"), "{}");
   const id = JSON.parse(readFileSync(join(dir, "data/mesh/cloud.json"), "utf8")).station as string;
@@ -120,7 +123,7 @@ function makeStation(name: string, enroll: string[]): Station {
 }
 function run(s: Station) {
   const log = openSync(join(s.data, "../station.log"), "a");
-  spawn(native("launcher"), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] });
+  spawn(launcher(), ["run", "--app", join(s.data, "../app"), "--data", s.data], { env: env(), stdio: ["ignore", log, log] });
 }
 
 // ── the owner's core ──

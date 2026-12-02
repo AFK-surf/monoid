@@ -108,6 +108,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.pending_dirty_rows.clear()
   self.viewer_marks = views::ViewerMarks::new("")
   self.chat_windows.clear()
+  self.chat_pages.clear()
   self.chat_places.clear()
   self.chat_place_order.clear()
   self.chat_sub_snapshots.clear()
@@ -606,4 +607,22 @@ fn ClientCore::gate_err(self : ClientCore) -> protocol::CoreError {
 
 pub fn ClientCore::set_on_auth_key_confirmed(self : ClientCore, cb : (String, String) -> Unit) -> Unit {
   self.on_auth_key_confirmed = Some(cb)
+}
+
+/// This device's own keys as the runtime read them (`core_runtime` `device_identity.pion`, client/core-ts
+/// `views/lock.ts` `bases` and `signerKnown`): `device_id`, its base key (the mesh's endpoint id, hex) where known, and
+/// `sign_key`, its lock signing key (`ed25519:<hex>`), None where there is none or it could not be read this run.
+/// Device-level, kept across account and workspace switches. True when either changed (the `lock` topic then reads
+/// them anew through `current_safe_mode_view`).
+pub fn ClientCore::set_device_identity(self : ClientCore, device_id : String, sign_key : Option[String]) -> Bool {
+  let mut changed = false
+  if device_id.length() > 0 && device_id != self.device_id {
+    self.device_id = device_id
+    changed = true
+  }
+  if sign_key != self.device_sign_key {
+    self.device_sign_key = sign_key
+    changed = true
+  }
+  changed
 }

@@ -28,7 +28,7 @@ const { ownBuild, setOwnBuild } = await import("../src/station/oldest.ts");
 const { handOverState, held, inForceOf, lockSeen, lockView, read, safeMode } = await import("../src/views/lock.ts");
 const { verifies } = await import("../src/vault/verified.ts");
 const { walked, walkingBy } = await import("../src/work.ts");
-const { MbLockStation } = await import("./mb-lock-station.ts");
+const { LockStation } = await import("./lock-station.ts");
 const { grant, rig, withoutMesh } = await import("./lock-rig.ts");
 const { signIn } = await import("./helpers.ts");
 type Entry = import("../src/lock.ts").Entry;
@@ -122,7 +122,7 @@ async function setUp(o: Size) {
   r.cloud.chains.set("ws", chain);
   const stations = await Promise.all(ids.map(async (id) => {
     const data = mkdtempSync(join(tmpdir(), "lock-topic-work-"));
-    const c = await MbLockStation.create(data, { origin: "https://stillfail.test", station: id, workspace: "ws", workspace_name: "W", name: id.slice(0, 4), relay_url: "", relay_urls: [], grant_keys: g.keys, peers: ids.map((p, i) => ({ id: p, name: `s${i}` })), revocations: [] }, clock);
+    const c = await LockStation.create(data, { origin: "https://stillfail.test", station: id, workspace: "ws", workspace_name: "W", name: id.slice(0, 4), relay_url: "", relay_urls: [], grant_keys: g.keys, peers: ids.map((p, i) => ({ id: p, name: `s${i}` })), revocations: [] }, clock);
     await c.takeLock(chain);
     for (const l of logs) await c.bring(l, false, "ws");
     for (const [did, d] of stationFold(chain as unknown as StationEntry[], null).devices) if (d.kind === "app" && did !== base.hex) await c.deviceBuildsSaw(did, 0, Math.floor(clock() / 1000));

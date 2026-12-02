@@ -4,7 +4,7 @@
 // CLI's ACP server: the SDK says each model call's usage, steers a message into the running turn, compacts on request,
 // changes model and effort between turns, and lets the station refuse a subagent's call before it is made, none of which
 // that server does. The bridge speaks Cursor's lines (cursor-bridge.mjs), so the station's program reads it as Cursor's
-// (`hosting`, mb/src/cursor), and keeps Cursor's transcript, read by the same history and usage readers.
+// (`hosting`, stillfail-pion), and keeps Cursor's transcript, read by the same history and usage readers.
 //
 // Behaviour pinned against @microsoft/copilot-sdk 2.0.1 (its runtime 1.0.114):
 // - the SDK is installed by the station's updater into its own npm prefix (`sdkPrefix`, updates.ts readCopilot) with
@@ -281,7 +281,7 @@ export class CopilotDriver extends OwnProcessDriver<CopilotSession> {
   }
 }
 
-/// A session: what the bridge's lines do to its turn and its live steps is the program's to read (mb/src/cursor), which
+/// A session: what the bridge's lines do to its turn and its live steps is the program's to read (stillfail-pion), which
 /// gives this the answers to its requests and the bridge's notes.
 export class CopilotSession extends OwnProcessSession {
   /// The model and effort its turns run on (null: the runtime's).
