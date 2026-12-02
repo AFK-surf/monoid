@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 124.04 | 122.4 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 120.85 | 120.29 |
 | [ff24ff6c1](https://github.com/AFK-surf/monoid/commit/ff24ff6c13cc9221c07cd0612a927d7f7414df01) feat(web): Wave 8D — ship Web Beta (youdid.wtf) wi | 0 | 0 | 0 | 31.88 |  | 35.81 | 72.65 | 124.44 | 118.78 |
 | [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 3.09 | 4.23 | 17.99 | 31.88 |  | 35.81 | 72.65 | 124.44 | 118.78 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [d92c28e43](https://github.com/AFK-surf/monoid/commit/d92c28e43da50495340507f8823479ca70c72606) feat(pion): hotfix Android Beta (invar@44baa89c0d  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 123.86 | 124.86 |
-| [5e5d82cf1](https://github.com/AFK-surf/monoid/commit/5e5d82cf19e9971b7f5f1a9a9bd9e19d2b8bbe59) fix(station): keep auto-update handovers from stop | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.54 | 124.16 | 129.51 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [45e777d23](https://github.com/AFK-surf/monoid/commit/45e777d2333d07da7e5ad2f33c7add8bd008ed06) feat(pion-core): Core Wave 4H-10b — present.overvi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.25 |
 | [1d2546a46](https://github.com/AFK-surf/monoid/commit/1d2546a464c884f569ae0cca1ff75f465c26b4f5) feat(ui): unify compact nav_bar back button to cir | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.51 |
 | [ff24ff6c1](https://github.com/AFK-surf/monoid/commit/ff24ff6c13cc9221c07cd0612a927d7f7414df01) feat(web): Wave 8D — ship Web Beta (youdid.wtf) wi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.89 |
 | [5dd430211](https://github.com/AFK-surf/monoid/commit/5dd4302113686994b707f58ee313e5273f3a2ca9) fix(ui): align inline bare-text row tags on shared | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [83e4fc08f](https://github.com/AFK-surf/monoid/commit/83e4fc08fefcfbc0a6d03ec95284b89ae1d42985) feat(pion/station-host): lend a login with a moved | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.03 |
 | [c413d71fe](https://github.com/AFK-surf/monoid/commit/c413d71fe58ca81c8d3546eaea545530d3b66dd5) feat(pion/client-core): read a moved workspace's l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.18 |
 | [d92c28e43](https://github.com/AFK-surf/monoid/commit/d92c28e43da50495340507f8823479ca70c72606) feat(pion): hotfix Android Beta (invar@44baa89c0d  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.98 |
-| [5e5d82cf1](https://github.com/AFK-surf/monoid/commit/5e5d82cf19e9971b7f5f1a9a9bd9e19d2b8bbe59) fix(station): keep auto-update handovers from stop | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59 |
