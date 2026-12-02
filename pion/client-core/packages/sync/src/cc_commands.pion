@@ -474,6 +474,10 @@ pub fn ClientCore::current_safe_mode_view(self : ClientCore) -> views::SafeModeV
 pub fn ClientCore::safe_mode_view_for(self : ClientCore, ws : String) -> views::SafeModeView {
   // (what is kept beside the person's own lock read as the page is first shown, its failed rows among it: told as read)
   self.personal_load_shown()
+  // (a moved lock's state made again where the clock left what it stood for, `inForceOf`'s `goodFor`)
+  if self.moved_span.get(if ws.length() == 0 { self.workspace } else { ws }).is_some() || self.moved_unread.length() > 0 {
+    self.moved_effective_check(if ws.length() == 0 { self.workspace } else { ws })
+  }
   let station_names : Map[String, String] = Map::new()
   let online_stations : Map[String, Bool] = Map::new()
   let briefs = self.station_briefs_for_scope(ws)
