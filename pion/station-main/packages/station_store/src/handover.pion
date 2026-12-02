@@ -668,6 +668,41 @@ fn record_before_row(
   state.before_rows.push((table, was))
 }
 
+/// Row `was` of `table` as it was before this hand-over first put one of its composite key `keys` in (1:1 with
+/// `handover.ts` `madeBeforeKeys`): kept once, so that what was there before, not what a page of this one put, is put
+/// back.
+fn record_before_row_keys(
+  state : HandoverImportState,
+  table : String,
+  keys : Array[String],
+  was : Map[String, base_codec::Json],
+) -> Unit {
+  let same = fn(row : Map[String, base_codec::Json]) -> Bool {
+    for k in 0..<keys.length() {
+      let a = match row.get(keys[k]) { Some(v) => base_codec::json_stringify(v), None => return false }
+      let b = match was.get(keys[k]) { Some(v) => base_codec::json_stringify(v), None => return false }
+      if a != b { return false }
+    }
+    true
+  }
+  for i in 0..<state.added_rows.length() {
+    let (t, kvs) = state.added_rows[i]
+    if t == table && kvs.length() == keys.length() {
+      let row : Map[String, base_codec::Json] = Map::new()
+      for j in 0..<kvs.length() {
+        let (kc, kv) = kvs[j]
+        row.set(kc, kv)
+      }
+      if same(row) { return }
+    }
+  }
+  for i in 0..<state.before_rows.length() {
+    let (t, old) = state.before_rows[i]
+    if t == table && same(old) { return }
+  }
+  state.before_rows.push((table, was))
+}
+
 fn rewrite_attachments_json(raw : String, from_data : String, to_data : String) -> String {
   if raw.length() == 0 || from_data.length() == 0 || from_data == to_data {
     return raw
@@ -1194,7 +1229,7 @@ fn import_opened_row(
   let before = fn(sql : String, args : Array[base_codec::Json]) -> Result[Bool, sql_db::SqlError] {
     match db.first("SELECT * FROM opened_chats WHERE " + sql, args)? {
       Some(was) => {
-        record_before_row(next, "opened_chats", "child", base_codec::json_stringify(base_codec::json_str(child)), was)
+        record_before_row_keys(next, "opened_chats", ["child_station", "child"], was)
         Ok(true)
       }
       None => Ok(false)
