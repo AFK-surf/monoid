@@ -46,3 +46,18 @@ test "P2-2: replica exporter actor trims idle child and restarts on demand via E
   let (a5, k5) = step_exporter_cmd(ExporterCmd::Stop(r_stop), alive, pid_of, spawn_fn, close_fn)
   debug_assert(!k5 && a5.is_none() && r_stop.recv() == Some(Ok(())) && closes == 2, "Stop closes restarted exporter")
 }
+
+test "P1-7: disabled ExporterHandle (no reader) fails fast across 10 consecutive calls with zero blocking" {
+  let disabled = ExporterHandle::new(false)
+  let started = clock_monotonic_us()
+  let mut i = 0
+  while i < 10 {
+    let ens = ensure_exporter_running(disabled)
+    debug_assert(ens.is_err(), "ensure_exporter_running returns unavailable error when no reader")
+    let (rel, progs) = trim_exporter_idle(disabled)
+    debug_assert(rel == 0L && progs.length() == 0, "trim_exporter_idle returns 0 immediately when no reader")
+    i = i + 1
+  }
+  let elapsed_ms = (clock_monotonic_us() - started) / 1000L
+  debug_assert(elapsed_ms < 500L, "10 consecutive calls returned immediately without blocking on channel")
+}

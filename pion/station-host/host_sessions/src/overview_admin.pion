@@ -568,6 +568,13 @@ pub fn prepare_session_chat_scope(data : String, session_key : String) -> Result
   }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Option[base_codec::Json], sql_db::SqlError] {
     let sk = base_codec::json_str(session_key)
+    let ready = match t.first("SELECT complete FROM session_chat_scopes WHERE session=?1", [sk])? {
+      Some(sr) => match sr.get("complete") { Some(Num(d, _)) => d.to_int() == 1; _ => false }
+      None => false
+    }
+    if !ready {
+      return Err(sql_db::SqlError::{ code: 1, message: "session chat is still being prepared" })
+    }
     let row = t.first(
       "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, t.created_by, t.created_at, t.home FROM session_chat_rows r CROSS JOIN threads t ON t.id=r.thread WHERE r.session=?1 ORDER BY r.has_last DESC, r.last_at DESC, r.created_at DESC, r.thread DESC LIMIT 1",
       [sk],

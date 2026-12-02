@@ -13,6 +13,7 @@ extern "C" fn usleep(us : Int) -> Int
 extern "C" fn unlink(path : Ptr) -> Int
 extern "C" fn rename(old_path : Ptr, new_path : Ptr) -> Int
 extern "C" fn waitpid(pid : Int, status : Ptr, options : Int) -> Int
+extern "C" fn close(fd : Int) -> Int
 
 fn rig_cloud_fs() -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
@@ -42,31 +43,62 @@ fn rig_cloud_fs() -> station_cloud::CloudFs {
   }
 }
 
+// Gracefully stops a left-over runner: socket-first (`{"op":"done"}`), then fallback OS signal
+// ONLY after verifying OS process start time via `station_drivers::is_runner_live_strict`
+// (preventing PID-reuse mis-kills).
 fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let info_path = runners + "/" + id + ".json"
-  let pid = match station_sys::read_file_strict(info_path) {
+  let doc = match station_sys::read_file_strict(info_path) {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
-      Ok(j) => match base_codec::json_get(j, "runner") { Some(Num(n, _)) => n.to_int(); _ => 0 }
-      Err(_) => 0
+      Ok(j) => j
+      Err(_) => base_codec::json_null()
     }
-    Err(_) => 0
+    Err(_) => base_codec::json_null()
   }
+  let pid = match base_codec::json_get(doc, "runner") { Some(Num(n, _)) => n.to_int(); _ => 0 }
+  let socket = field(doc, "socket").trim()
+  let started_at = {
+    let s1 = json_int64_field(doc, "startedAt")
+    if s1 > 0L { s1 } else { json_int64_field(doc, "started_at") }
+  }
+  // 1. Socket-first graceful close
+  if pid > 1 && socket != "" {
+    let fd = host_runner_connect(socket.as_cstr(), pid)
+    if fd >= 0 {
+      let done_line = station_drivers::encode_runner_done()
+      let _ = host_runner_write(fd, done_line.as_cstr(), done_line.to_bytes().length().to_int64())
+      let eh = host_runner_exit_handle(fd)
+      let _ = close(fd)
+      host_runner_wait_exit(eh)
+    }
+  }
+  // 2. Fallback OS signal ONLY if strict start-time identity matches (never kill a reused PID)
   if pid > 1 {
-    let _ = station_sys::proc_kill(pid, station_sys::SIG_TERM, false)
-    let deadline = clock_monotonic_us() / 1000L + 3000L
-    while true {
-      let _ = waitpid(pid, ptr_null(), 1) // WNOHANG: reap zombie if direct child
-      if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) { break }
-      if clock_monotonic_us() / 1000L >= deadline {
-        let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
-        let _ = usleep(50000)
-        let _ = waitpid(pid, ptr_null(), 1)
-        if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
-          return Err("left runner pid " + pid.to_string() + " did not exit")
-        }
-        break
+    let _ = waitpid(pid, ptr_null(), 1)
+    let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
+    if alive && started_at > 0L {
+      let rinfo = station_drivers::RunnerInfo::{
+        id: id, runner_pid: pid, pid: pid, pgid: pid, started_at: started_at,
+        program: "", args: [], socket: socket, keeps: false, pty: false, cwd: None,
       }
-      let _ = usleep(20000)
+      if station_drivers::is_runner_live_strict(rinfo, true, station_sys::proc_start_time_ms(pid)) {
+        let _ = station_sys::proc_kill(pid, station_sys::SIG_TERM, false)
+        let deadline = clock_monotonic_us() / 1000L + 3000L
+        while true {
+          let _ = waitpid(pid, ptr_null(), 1)
+          if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) { break }
+          if clock_monotonic_us() / 1000L >= deadline {
+            let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+            let _ = usleep(50000)
+            let _ = waitpid(pid, ptr_null(), 1)
+            if !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
+              return Err("left runner pid " + pid.to_string() + " did not exit")
+            }
+            break
+          }
+          let _ = usleep(20000)
+        }
+      }
     }
   }
   let _ = unlink(info_path.as_cstr())
@@ -266,26 +298,31 @@ fn stop_all_live_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, why : St
 }
 
 // Terminates a WarmRunner WITHOUT cancelling `leave` (cancelling `leave` would send a handover
-// leave command and keep the runner process alive!) and collects its `joined` exit channel.
-fn stop_warm_runner_hard(owner : TurnOwner, key : String, wait_chs : Array[Channel[Bool]]) -> Unit {
+// leave command and keep the runner process alive!) and collects `(key, joined)`.
+// Keeps `key` in `owner.warm` until exit is confirmed so a retry after timeout keeps tracking it.
+fn stop_warm_runner_hard(owner : TurnOwner, key : String, wait_chs : Array[(String, Channel[Bool])]) -> Unit {
   match owner.warm.get(key) {
     Some(r) => {
       // Never cancel `r.leave`: only cancel `r.stop` + close `r.box` so `spawned()` kills and reaps the child.
       host_runtime::cancel(r.stop)
       r.box.stop()
-      wait_chs.push(r.joined)
-      let _ = owner.warm.remove(key)
+      wait_chs.push((key, r.joined))
     }
     None => ()
   }
 }
 
-fn wait_warm_runners_exited(wait_chs : Array[Channel[Bool]]) -> Result[Unit, String] {
-  for ch in wait_chs {
-    match ch.recv_timeout(5000L) {
-      Ok(_) => ()
-      Err(_) => return Err("timed out waiting for warm runner process to exit")
+fn wait_warm_runners_exited(owner : TurnOwner, wait_chs : Array[(String, Channel[Bool])], timeout_ms : Int64 = 5000L) -> Result[Unit, String] {
+  let mut timed_out = false
+  for pair in wait_chs {
+    let (key, ch) = pair
+    match ch.recv_timeout(timeout_ms) {
+      Ok(_) => { let _ = owner.warm.remove(key) }
+      Err(_) => { timed_out = true }
     }
+  }
+  if timed_out {
+    return Err("timed out waiting for warm runner process to exit")
   }
   Ok(())
 }
@@ -299,9 +336,10 @@ fn apply_rig_downgrade_in_actor(
   home_ws : String,
   rig_only : Bool,
   persons_json : String,
+  warm_wait_ms : Int64 = 5000L,
 ) -> Result[Unit, String] {
   let persons = match base_codec::json_parse(persons_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
-  let wait_chs : Array[Channel[Bool]] = []
+  let wait_chs : Array[(String, Channel[Bool])] = []
   let runners = station_drivers::runners_dir(owner.data, "/")
   if rig_only {
     // Whole station becoming rig-only (station/src/sessions/agents.ts#L999-1003):
@@ -313,10 +351,10 @@ fn apply_rig_downgrade_in_actor(
       stop_warm_runner_hard(owner, key, wait_chs)
     }
     for id in owner.left.keys() {
-      let _ = owner.left.remove(id)
       end_left_runner_hard(runners, id)?
+      let _ = owner.left.remove(id)
     }
-    wait_warm_runners_exited(wait_chs)?
+    wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
     let _ = stop_all_live_jobs(db, jobs, "this station only runs tasks now")?
     let sql_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let _ = t.run("UPDATE sessions SET running=0 WHERE running<>0", [])?
@@ -350,14 +388,14 @@ fn apply_rig_downgrade_in_actor(
       for k in keys {
         match owner.active.get(k) { Some(r) => host_runtime::cancel(r.stop); None => () }
         stop_warm_runner_hard(owner, k, wait_chs)
-        let rid = "claude-" + k
+        let rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, k)
         if owner.left.contains(rid) {
-          let _ = owner.left.remove(rid)
           end_left_runner_hard(runners, rid)?
+          let _ = owner.left.remove(rid)
         }
       }
     }
-    wait_warm_runners_exited(wait_chs)?
+    wait_warm_runners_exited(owner, wait_chs, timeout_ms=warm_wait_ms)?
   }
   for ws in due_ws {
     clear_rig_grants_workspace(data, ws, field(persons, ws))?

@@ -9,6 +9,23 @@ enum ExporterCmd {
   Stop(Channel[Result[Unit, String]])
 }
 
+// Tracks whether the replica exporter actor is active (only when a reader binary exists).
+// When `enabled == 0`, `ensure_exporter_running` and `trim_exporter_idle` return immediately
+// without ever sending to an unconsumed channel.
+struct ExporterHandle {
+  enabled : AtomicInt
+  pid : AtomicInt
+  cmds : Channel[ExporterCmd]
+}
+
+fn ExporterHandle::new(enabled : Bool) -> ExporterHandle {
+  ExporterHandle::{
+    enabled: AtomicInt::new(if enabled { 1 } else { 0 }),
+    pid: AtomicInt::new(0),
+    cmds: Channel::new(4),
+  }
+}
+
 fn exporter_ask(w : World, worker : proc::Child, message : json::JsonValue, id : Int64) -> Result[Unit,String] {
   let line = json::stringify(replace_field(replace_field(message,"id",json::JsonValue::JInt(id)),"now",json::JsonValue::JInt(clock_now_ms(w)))) + "\n"
   if proc::child_write_stdin_str(w,worker,line)? != line.length() { return Err("replica exporter input closed") }
@@ -59,9 +76,12 @@ fn spawn_exporter_child(w : World, argv : Array[String], pid : AtomicInt) -> Res
   }
 }
 
-fn ensure_exporter_running(cmds : Channel[ExporterCmd]) -> Result[Int, String] {
+fn ensure_exporter_running(exporter : ExporterHandle) -> Result[Int, String] {
+  if exporter.enabled.load() == 0 {
+    return Err("replica exporter unavailable")
+  }
   let reply : Channel[Result[Int, String]] = Channel::new(1)
-  if !cmds.send(ExporterCmd::Ensure(reply)) { return Err("replica exporter actor stopped") }
+  if !exporter.cmds.send(ExporterCmd::Ensure(reply)) { return Err("replica exporter actor stopped") }
   match reply.recv_timeout(5000L) {
     Ok(Some(r)) => r
     Ok(None) => Err("replica exporter actor stopped")
@@ -148,10 +168,14 @@ fn run_exporter_actor(w : World, argv : Array[String], pid : AtomicInt, cmds : C
   }
 }
 
-fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, pid : AtomicInt, cmds : Channel[ExporterCmd]) -> Result[Unit,String] {
+fn service_loop(w : World, data : String, dir : String, ver : String, mcp : Int, api : Int, control : Launcher, signals : Int, watch : Int, token : host_runtime::CancelToken, events : host_runtime::Mailbox[host_http::Publication], reader : String, exporter : ExporterHandle) -> Result[Unit,String] {
   if !fs_exists(w,reader) {
+    exporter.enabled.store(0)
     return supervise(w,data,dir,ver,mcp,api,control,signals,watch,token,events)
   }
+  exporter.enabled.store(1)
+  let pid = exporter.pid
+  let cmds = exporter.cmds
   let state = state_file(w,data + "/mesh/cloud.json")?
   let argv = [reader,"--builder","replica-export","--db",data + "/stillfail.db","--replica",data + "/replica","--data-dir",data,"--origin",string_field(state,"station"),"--sep","/","--compact-heads"]
   let mut result : Result[Unit,String] = Ok(())

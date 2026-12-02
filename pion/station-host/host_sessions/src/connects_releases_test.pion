@@ -334,22 +334,38 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
 
   let jobs = station_jobs::JobManager::new(d1, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
 
-  // Spawn a REAL live runner child (`sleep 30`) and register both WarmRunner (verifying !cancelled(leave) + joined wait)
-  // AND left-runner metadata (`claude-s-home.json` -> verifies real OS process termination + ESRCH wait).
+  // Spawn a REAL live runner child (`sleep 30`) for a long/special-character session key using canonical `runner_id(Claude, key)`
+  // with real OS `startedAt` (verifying P1-3 start-time check + P1-4 long/special key runner_id).
+  let long_key = "s-home:very/long/session@key#with-special-chars-1234567890"
+  debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) VALUES(?1,'chat','s','claude','cc','m','/tmp','tok-long',1,1000,1000,NULL)", [base_codec::json_str(long_key)]).is_ok(), "insert long_key session")
   let runner_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-runner", name: "fake-runner", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
     Ok(j) => j
     Err(e) => panic("spawn fake runner failed: " + e)
   }
   let rpid = match runner_job.pgid { Some(p) => p; None => panic("expected runner pid") }
+  let rstart = match station_sys::proc_start_time_ms(rpid) { Some(ms) => ms; None => panic("expected runner start time") }
   debug_assert(rpid > 1 && !station_sys::proc_kill_is_esrch(station_sys::proc_kill(rpid, station_sys::SIG_PROBE, false)), "runner child alive before downgrade")
-  let _ = station_sys::write_file_atomic(runners_dir + "/claude-s-home.json", ("{\"runner\":" + rpid.to_string() + "}").to_bytes())
+  let long_rid = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, long_key)
+  debug_assert(long_rid != "claude-" + long_key, "P1-4: long/special key hashes via runner_id")
+  let _ = station_sys::write_file_atomic(runners_dir + "/" + long_rid + ".json", ("{\"runner\":" + rpid.to_string() + ",\"startedAt\":" + rstart.to_string() + "}").to_bytes())
   let left_map : Map[String, Int64] = Map::new()
-  left_map.set("claude-s-home", 9999999999L)
+  left_map.set(long_rid, 9999999999L)
+
+  // P1-3 PID-reuse guard: a stale runner JSON whose startedAt does NOT match OS start time MUST NOT kill the process!
+  let reuse_job = match jobs.start(station_jobs::JobStartRequest::{ session: "s-reuse", name: "reused-pid", command: "sleep 30", cwd: d1, port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }, host_shim::wall_ms()) {
+    Ok(j) => j
+    Err(e) => panic("spawn reuse guard child failed: " + e)
+  }
+  let reuse_pid = match reuse_job.pgid { Some(p) => p; None => panic("expected reuse pid") }
+  let _ = station_sys::write_file_atomic(runners_dir + "/claude-reused.json", ("{\"runner\":" + reuse_pid.to_string() + ",\"startedAt\":1000}").to_bytes())
+  debug_assert(end_left_runner_hard(runners_dir, "claude-reused").is_ok(), "stale pid-reuse entry cleaned")
+  debug_assert(!station_sys::proc_kill_is_esrch(station_sys::proc_kill(reuse_pid, station_sys::SIG_PROBE, false)), "P1-3: mismatched startedAt did NOT kill reused PID")
+  let _ = station_sys::proc_kill(reuse_pid, station_sys::SIG_KILL, true)
+  let _ = waitpid(reuse_pid, ptr_null(), 0)
 
   let warm_stop = host_runtime::CancelToken::new()
   let warm_leave = host_runtime::CancelToken::new()
   let warm_joined : Channel[Bool] = Channel::new(1)
-  let _ = warm_joined.send(true)
   let warm_box_r : Result[host_runtime::Mailbox[ClaudeTurn], String] = host_runtime::Mailbox::new(4)
   let warm_box = match warm_box_r { Ok(m) => m; Err(e) => panic(e) }
   let warm_map : Map[String, WarmRunner] = Map::new()
@@ -361,6 +377,13 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
     warm_count: 0, warm_grace: 0L, accounts: Map::new(), events: ev_box,
     active: active, box: req_box, data: d1, port: 0, archived: [], borrow: Borrowing::new(None),
   }
+
+  // P1-5: Timeout waiting on warm runner MUST preserve tracking entry in owner.warm for retry!
+  let timeout_res = apply_rig_downgrade_in_actor(db, jobs, owner, d1, ["ws-a"], "ws-a", false, "{\"ws-a\":\"" + person + "\"}", warm_wait_ms=20L)
+  debug_assert(timeout_res.is_err(), "P1-5: unexited warm runner returns retryable error")
+  debug_assert(owner.warm.contains("s-home"), "P1-5: warm runner stays tracked in owner.warm after timeout")
+  // Now runner finishes exiting -> retry succeeds and removes it from owner.warm!
+  let _ = warm_joined.send(true)
 
   // (1) Mixed mode: kills runner WITHOUT setting `leave`, waits for real OS exit, preserves concurrent CloudStore revocation!
   let live_store = station_cloud::CloudStore::open(d1, rig_cloud_fs())
@@ -419,21 +442,36 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(d1)
 
-  // (4) P1-3: step_rig_watch does NOT advance last_cloud or checked_initial on WriteFailed, and succeeds on backoff retry
+  // (4) P1-3 + P1-6: step_rig_watch does NOT advance last_cloud on WriteFailed, retries with backoff,
+  // AND keeps triggering when workspace B arrives in rig_due while A was being processed!
   let rw = RigWatchState::{ checked_initial: false, last_cloud: "v1", retry_at: 0L, backoff_ms: 500L }
   let mut attempts = 0
+  let mut ws_b_pending = false
   let apply_flaky = fn() -> RigApplyOutcome {
     attempts = attempts + 1
-    if attempts == 1 { RigApplyOutcome::WriteFailed } else { RigApplyOutcome::MixedMode }
+    if attempts == 1 {
+      RigApplyOutcome::WriteFailed
+    } else if attempts == 2 {
+      // While processing A, workspace B arrived in rig_due!
+      ws_b_pending = true
+      RigApplyOutcome::MixedMode
+    } else {
+      ws_b_pending = false
+      RigApplyOutcome::MixedMode
+    }
   }
-  let (y1, c1) = step_rig_watch(rw, 1000L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
+  let has_due = fn() -> Bool { ws_b_pending }
+  let (y1, c1) = step_rig_watch(rw, 1000L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
   debug_assert(!y1 && !c1 && !rw.checked_initial && rw.last_cloud == "v1" && rw.retry_at == 1500L && attempts == 1, "P1-3: WriteFailed preserves pending state & last_cloud")
   // Before backoff expires -> no retry yet
-  let (y2, c2) = step_rig_watch(rw, 1200L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
+  let (y2, c2) = step_rig_watch(rw, 1200L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
   debug_assert(!y2 && !c2 && attempts == 1, "P1-3: respects backoff before retry_at")
-  // At retry_at -> retries and succeeds!
-  let (y3, c3) = step_rig_watch(rw, 1500L, true, "v2", apply_flaky, fn() -> String { "v2-done" })
-  debug_assert(!y3 && c3 && rw.checked_initial && rw.last_cloud == "v2-done" && rw.retry_at == 0L && attempts == 2, "P1-3: backoff retry succeeds and advances last_cloud")
+  // At retry_at -> retries A and succeeds (now last_cloud == "v2-with-B", and ws_b_pending == true!)
+  let (y3, c3) = step_rig_watch(rw, 1500L, true, "v2", has_due, apply_flaky, fn() -> String { "v2-with-B" })
+  debug_assert(!y3 && c3 && rw.checked_initial && rw.last_cloud == "v2-with-B" && rw.retry_at == 0L && attempts == 2, "P1-3: backoff retry succeeds for A")
+  // P1-6: Even though cloud_now == rw.last_cloud ("v2-with-B"), has_due() is true for B so next tick MUST process B!
+  let (y4, c4) = step_rig_watch(rw, 1650L, true, "v2-with-B", has_due, apply_flaky, fn() -> String { "v2-clean" })
+  debug_assert(!y4 && c4 && !ws_b_pending && rw.last_cloud == "v2-clean" && attempts == 3, "P1-6: pending rig_due B still triggered even when file matched last_cloud")
 }
 
 test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted plain & preserves owner, keeps v2 on post-commit retry, and rejects corrupt JSON untouched" {
@@ -480,6 +518,9 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
     ])),
   ])
   debug_assert(host_vault::move_vault_put_local(dir, "w1", put_req).is_ok(), "move_vault_put ok")
+  // P1-1: Bidirectional Pion -> Node compatibility: `put` mirrors Node-format `ws\u0000owner` entry to `move/vaults.json`!
+  let mf_after_put = match station_sys::read_file_strict(dir + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(mf_after_put.contains("p-new") && mf_after_put.contains("v1"), "P1-1: Pion put mirrored Node-compatible move/vaults.json")
 
   let db1 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let del_body = match db1.first("SELECT body FROM vault_plain WHERE ws='w1' AND id='p-del'", []) {
@@ -511,17 +552,42 @@ test "P1-5/P1-6/P1-7: move_vault uses forgetVault (4 tables=0), redacts deleted 
   let c_j = cnt("SELECT COUNT(*) AS c FROM vault_joins WHERE ws='w1' AND vault='v1'")
   debug_assert(c_v == 0 && c_i == 0 && c_a == 0 && c_j == 0, "P1-6: forgetVault cleared all 4 tables (0,0,0,0)")
 
-  // (3) P1-5: Post-commit crash -> version 2 written for same ID -> retry move_vault_back preserves version 2!
+  // (3) P1-5 + P1-2: Post-commit crash -> version 2 written for same ID -> retry move_vault_back preserves version 2,
+  // AND after normal cleanup a second legitimate Node move with the exact same ID rolls back cleanly!
   debug_assert(db2.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-new','alice@example.com',2,'{\"name\":\"v2-keep\"}')", []).is_ok(), "write v2 after commit")
+  // Simulate crash between SQLite COMMIT and move/vaults.json cleanup:
+  let leg_body = "{\"plain\":[\"p-new\"],\"vaults\":[],\"items\":[]}"
+  debug_assert(db2.run("INSERT OR REPLACE INTO move_vault_undo_done(key,body) VALUES(?1,?2)", [base_codec::json_str(host_vault::move_vault_key("w1", "alice@example.com")), base_codec::json_str(leg_body)]).is_ok(), "seed crash-window done marker")
+  let _ = station_sys::mkdir_p(dir + "/move")
+  let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + leg_body + "}").to_bytes())
   db2.close()
-  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "retry back is no-op")
+  debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "crash-recovery retry back ok")
   let db3 = match sql_db::Db::attach(dir + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let v2_ver = match db3.first("SELECT version FROM vault_plain WHERE ws='w1' AND id='p-new'", []) {
     Ok(Some(r)) => match r.get("version") { Some(Num(d, _)) => d.to_int(); _ => 0 }
     _ => 0
   }
+  let done_left = match db3.first("SELECT COUNT(*) AS c FROM move_vault_undo_done", []) {
+    Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+    _ => -1
+  }
+  debug_assert(v2_ver == 2 && done_left == 0, "P1-2/P1-5: post-commit crash retry preserved v2 AND cleared temporary undo_done marker")
+
+  // Now perform TWO legitimate Node move-in + rollback rounds with the exact same ID `p-dup`: BOTH must delete `p-dup`!
+  let dup_body = "{\"plain\":[\"p-dup\"],\"vaults\":[],\"items\":[]}"
+  let mut round = 0
+  while round < 2 {
+    debug_assert(db3.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('w1','p-dup','alice@example.com',1,'{}')", []).is_ok(), "seed p-dup round")
+    let _ = station_sys::write_file_atomic(dir + "/move/vaults.json", ("{\"w1\\u0000alice@example.com\":" + dup_body + "}").to_bytes())
+    debug_assert(host_vault::move_vault_back_local(dir, "w1", back_req).is_ok(), "round back ok")
+    let dup_cnt = match db3.first("SELECT COUNT(*) AS c FROM vault_plain WHERE ws='w1' AND id='p-dup'", []) {
+      Ok(Some(r)) => match r.get("c") { Some(Num(d, _)) => d.to_int(); _ => -1 }
+      _ => -1
+    }
+    debug_assert(dup_cnt == 0, "P1-2: both legitimate Node move rounds rolled back p-dup cleanly")
+    round = round + 1
+  }
   db3.close()
-  debug_assert(v2_ver == 2, "P1-5: post-commit retry did NOT delete newly written version 2")
 
   // (4) P1-5: Corrupt legacy move/vaults.json fails closed AND leaves original bytes untouched!
   let _ = station_sys::mkdir_p(dir + "/move")
