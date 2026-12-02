@@ -82,6 +82,10 @@ pub struct ClientCore {
   // workspace-wide settings: how many changes were taken here (`seq`), and the stations carried them this run
   // (cc_workspace_settings.pion)
   mut ws_settings_seq : Int
+  // what this run did of the stations' ways (`GET /ways`, cc_ways.pion): the account's
+  ways : WaysRun
+  // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
+  mut releases_told : Int64
   ws_settings_read : Map[String, Bool]
   // the words of messages sent as files (`agyFileInput`, cc_agy_texts.pion): the account's
   agy_texts : AgyTexts
@@ -281,6 +285,8 @@ pub fn ClientCore::new(
     screens: ScreensStore::new(),
     cap_revs: CapRevs::new(),
     ws_settings_seq: 1,
+    ways: WaysRun::new(),
+    releases_told: 0L,
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),

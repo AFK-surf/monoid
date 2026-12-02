@@ -102,6 +102,8 @@ fn ClientCore::ws_settings_take(self : ClientCore, ws : String, given : views::W
     None => ()
   }
   self.ws_settings_seq += 1
+  // (the workspace's ways page says whether its Antigravity messages go as files)
+  self.ways.touched = true
   self.ws_settings_write(ws, views::WorkspaceSettingsHeld::{ sub: held.sub, settings: Some(given), owed: held.owed, met: held.met })
   if !self.ws_settings_manager(ws) {
     return
