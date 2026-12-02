@@ -483,3 +483,87 @@ test "chat.outsideRefs: a chat of a workspace not readable here is not read" {
     None => xs_must(false, "answered at once")
   }
 }
+
+test "chat.xshareAdd: refused as a write is while permissions are confirmed again, before its row answers anything; refs of a workspace not readable none" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  // its row says it is shared with A already: answered null at once
+  sc_put_chat(core, XS_B + "/sb1", "c1", 1.0, "s-1", "{\"id\":\"c1\",\"session\":\"s-1\",\"xshare\":{\"to\":[\"" + OPS_WS + "\"],\"write\":false}}")
+  let add = "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c1\",\"workspace\":\"" + OPS_WS + "\"}"
+  let _ = xs_call(core, 1, "chat.xshareAdd", add)
+  let _ = rt.run_ready()
+  xs_must(xs_s(xs_answer_of(core, 1).unwrap_or(base_codec::json_null()), "ok") == "null", "shared already")
+  // B's permissions confirmed again: refused, not answered from the row
+  let gen = core.auth.workspace_auth_gen(XS_B).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(XS_B, gen, 2L)
+  let _ = xs_call(core, 2, "chat.xshareAdd", add)
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 2)) == "auth_confirm_pending", "held while confirmed again")
+  // B's links read only while B may be read
+  let _ = xs_call(core, 3, "chat.refs", "{\"links\":[[\"t1\",\"https://example.com/w/" + XS_B + "/s/sb1/chats/c1\"]]}")
+  xs_must(core.refs_marked(XS_B + "/sb1", "@[t1]").length() == 1, "readable: found")
+  let _ = core.membership.latch_purge(XS_B, [XS_B + "/sb1"])
+  xs_must(core.refs_marked(XS_B + "/sb1", "@[t1]").length() == 0, "not readable: none")
+  let _ = xs_call(core, 4, "chat.xshareAdd", add)
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 4)) != "" && xs_s(xs_answer_of(core, 4).unwrap_or(base_codec::json_null()), "ok") == "absent", "revoked: refused")
+}
+
+test "chat.outsideShare: one refused at once, the rest not asked" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st, b_role="admin")
+  let sb1 = XsStation::new()
+  core.attach_station_transport(XS_B + "/sb1", sb1.transport(), workspace=XS_B)
+  let _ = xs_call(core, 1, "chat.refs", "{\"links\":[[\"t1\",\"https://example.com/w/" + XS_B + "/s/sb1/chats/c1\"],[\"t2\",\"https://example.com/w/" + XS_B + "/s/sb1/chats/c2\"]]}")
+  let _ = xs_call(core, 2, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c1\",\"title\":\"t1\",\"base\":\"https://example.com\",\"into\":\"" + OPS_WS + "\"}")
+  let _ = xs_call(core, 3, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c2\",\"title\":\"t2\",\"base\":\"https://example.com\",\"into\":\"" + OPS_WS + "\"}")
+  // c1's row not read (refused at once), c2's read
+  sc_put_chat(core, XS_B + "/sb1", "c2", 1.0, "s-2", "{\"id\":\"c2\",\"session\":\"s-2\",\"xshare\":{\"to\":[],\"write\":false}}")
+  let _ = xs_call(core, 4, "chat.outsideShare", "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"@[t1] @[t2]\"}")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 4)) == "not_ready", "the first refused")
+  xs_must(sb1.count("PUT", "/sessions/s-2/xshare") == 0, "the second not asked")
+}
+
+test "workspace dropped: what was asked of its chats let go" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let _ = xs_call(core, 1, "chat.xshare", "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"]}")
+  let _ = rt.run_ready()
+  xs_must(core.xshare.asked.get(OPS_WS + "/st1\ts-1").is_some(), "asked")
+  core.xshare.asked.set(XS_B + "/sb1\ts-9", XshareAsked::{ to: [], write: false, seq: 99 })
+  core.purge_workspace_memory(OPS_WS, [OPS_WS + "/st1"])
+  xs_must(core.xshare.asked.get(OPS_WS + "/st1\ts-1").is_none(), "let go with its workspace")
+  xs_must(core.xshare.asked.get(XS_B + "/sb1\ts-9").is_some(), "another workspace's kept")
+}
+
+test "chats: a list of one workspace takes only its own dirty rows, another's rebuilt by its own list" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  let a = OPS_WS + "/st1"
+  let b = XS_B + "/sb1"
+  sc_put_chat(core, a, "ca", 1.0, "sa", "{\"id\":\"ca\",\"session\":\"sa\",\"title\":\"A1\"}")
+  sc_put_chat(core, b, "cb", 2.0, "sb", "{\"id\":\"cb\",\"session\":\"sb\",\"title\":\"B1\"}")
+  let list = fn(ws : String, keys : Option[Array[(String, String)]]) -> String {
+    let topic = protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(ws))] }
+    match core.answer_chats_topic(1L, topic, core.own_topic_host(), changed_keys=keys) {
+      Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+      _ => "no value"
+    }
+  }
+  xs_must(list(OPS_WS, None).contains("A1") && list(XS_B, None).contains("B1"), "both listed")
+  sc_put_chat(core, a, "ca", 1.0, "sa", "{\"id\":\"ca\",\"session\":\"sa\",\"title\":\"A2\"}")
+  sc_put_chat(core, b, "cb", 2.0, "sb", "{\"id\":\"cb\",\"session\":\"sb\",\"title\":\"B2\"}")
+  core.mark_row_dirty(a, "ca")
+  core.mark_row_dirty(b, "cb")
+  xs_must(list(OPS_WS, Some([])).contains("A2"), "A's rebuilt")
+  xs_must(core.pending_dirty_rows.length() == 1, "B's kept")
+  let bl = list(XS_B, Some([]))
+  xs_must(bl.contains("B2") && !bl.contains("B1"), "B's rebuilt by its own list: " + bl)
+  xs_must(core.pending_dirty_rows.length() == 0, "none left")
+}

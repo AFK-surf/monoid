@@ -272,6 +272,9 @@ pub fn ClientCore::refs_marked(self : ClientCore, station : String, text : Strin
     at if at > 0 => station.slice(0, at)
     _ => station
   }
+  if !self.can_read_workspace(ws) {
+    return []
+  }
   let all = ref_record(self.db, ws)
   let titles = ref_marks_in(text)
   let out : Array[String] = []

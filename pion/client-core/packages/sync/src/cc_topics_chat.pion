@@ -34,15 +34,28 @@ fn ClientCore::evaluate_chats_topic(self : ClientCore, id : Int64, topic : proto
 /// The rows to rebuild as the `chats` topic is answered: `changed_keys` (all where `None`) and the rows the
 /// stations' marks touched since it was last answered (`mark_row_dirty`), which are taken here whoever answers it
 /// (the core, or a runtime answering it itself with its own changed keys), so none is left stale or kept for ever.
-fn ClientCore::take_dirty_rows(self : ClientCore, changed_keys : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
+/// A scoped list (`ws_scope`) takes only its own workspace's rows: another's stay for that one's list.
+fn ClientCore::take_dirty_rows(self : ClientCore, ws_scope : String, changed_keys : Option[Array[(String, String)]]) -> Option[Array[(String, String)]] {
   if self.pending_dirty_rows.length() == 0 {
     return changed_keys
   }
   let dirty : Array[(String, String)] = []
+  let left : Array[(String, String)] = []
   for i in 0..<self.pending_dirty_rows.length() {
-    dirty.push(self.pending_dirty_rows[i])
+    let row = self.pending_dirty_rows[i]
+    if ws_scope.length() == 0 || self.membership.station_workspace(row.0, fallback_ws=self.workspace) == ws_scope {
+      dirty.push(row)
+    } else {
+      left.push(row)
+    }
+  }
+  if dirty.length() == 0 {
+    return changed_keys
   }
   self.pending_dirty_rows.clear()
+  for i in 0..<left.length() {
+    self.pending_dirty_rows.push(left[i])
+  }
   match changed_keys {
     None => None
     Some(keys) => {
@@ -104,7 +117,7 @@ pub fn ClientCore::answer_chats_topic(
       return Some(protocol::CoreEvent::Waiting(id))
     }
   }
-  let changed_keys = self.take_dirty_rows(changed_keys)
+  let changed_keys = self.take_dirty_rows(ws_scope, changed_keys)
   match views::project_chats(
     self.db,
     ws_scope,

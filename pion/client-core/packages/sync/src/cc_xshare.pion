@@ -45,6 +45,16 @@ pub fn XshareAsking::clear(self : XshareAsking) -> Unit {
   self.asked.clear()
 }
 
+/// What was asked of a workspace's chats, let go with the workspace (`workspace.ts` `part`).
+pub fn XshareAsking::drop_workspace(self : XshareAsking, ws : String) -> Unit {
+  let keys = self.asked.keys()
+  for i in 0..<keys.length() {
+    if keys[i].starts_with(ws + "/") {
+      self.asked.remove(keys[i])
+    }
+  }
+}
+
 fn xshare_key(station : String, session : String) -> String {
   station + "\t" + session
 }
@@ -717,6 +727,9 @@ fn ClientCore::xshare_tell_one(self : ClientCore, target : XshareTarget, order :
 /// A chat's row in its station's list (by its id, else its agent's session): what says whom it is shared with, who
 /// started it (`rowOf`, `data.ts` `chatForSession`).
 fn ClientCore::xshare_row(self : ClientCore, station : String, id : String) -> Option[base_codec::Json] {
+  if !self.can_read_station(station) {
+    return None
+  }
   let rec = match store::get_chat_by_key(self.db, station, 0, id) {
     sql::SqlResult::Ok(Some(r)) => Some(r)
     _ => match store::get_chat_by_key(self.db, station, 1, id) {
@@ -783,7 +796,7 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     if ws == here {
       continue
     }
-    let row = if self.can_read_station(chat_st) { self.xshare_row(chat_st, chat_id) } else { None }
+    let row = self.xshare_row(chat_st, chat_id)
     let (shared_to, _) = xshare_row_share(row)
     if shared_to.contains(here) {
       continue
@@ -887,9 +900,13 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
 /// One workspace more for a chat (as it was otherwise), its row read for whom it is shared with (`chatXshareAdd`);
 /// `null` where it is shared with it already.
 fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, workspace : String, prefer : Option[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  if !self.can_read_station(station) {
-    k(Err(self.gate_err()))
-    return
+  // (refused as a write to its station is, before its row is read or anything answered of it)
+  match self.write_refused(station) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
   }
   let row = match self.xshare_row(station, chat) {
     Some(r) => r
@@ -975,6 +992,10 @@ fn ClientCore::call_chat_outside_share(self : ClientCore, id : Int64, params : b
   // (how many are still to answer; 0 once answered)
   let left = [may.length()]
   for i in 0..<may.length() {
+    // (one already refused at once: the rest not asked)
+    if left[0] == 0 {
+      break
+    }
     self.xshare_add(may[i].0, may[i].1, xshare_ws_of(station), Some(station), fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       if left[0] == 0 {
         return
