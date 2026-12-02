@@ -1,3 +1,4 @@
+import "host_mesh"
 import "base_codec"
 import "sql_db"
 import "station_jobs"
@@ -92,10 +93,35 @@ fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_code
   } else {
     let name = field(args,if tool == "chat_read" { "chat" } else { "to" })
     let th = match db.first("SELECT t.id FROM sessions c JOIN sessions s ON s.ws IS c.ws JOIN threads t ON t.home=s.key WHERE c.key=?1 AND (s.key=?2 OR t.channel||'/'||t.thread_ts=?2) ORDER BY t.id DESC LIMIT 1",[caller,base_codec::json_str(name)])? { Some(r) => sql_db::row_val(r,"id"); None => return Err(reject("unknown chat")) }
-    let rows = db.all("SELECT ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,base_codec::json_str(field(args,"before")),count])?
-    for r in rows { lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+text_column(r,"text")+"\n") }
+    lines.write_string(thread_lines(db,th,field(args,"before"),count)?)
   }
   Ok(lines.to_string())
+}
+
+fn thread_lines(db : sql_db::Db, th : base_codec::Json, before : String, count : base_codec::Json) -> Result[String,sql_db::SqlError] {
+  let lines = StringBuilder()
+  let rows = db.all("SELECT ts,author,text FROM (SELECT n,ts,author,text FROM entries WHERE thread=?1 AND kind='message' AND (?2='' OR ts<?2) ORDER BY n DESC LIMIT ?3) ORDER BY n",[th,base_codec::json_str(before),count])?
+  for r in rows { lines.write_string(text_column(r,"ts")+" "+text_column(r,"author")+" "+text_column(r,"text")+"\n") }
+  Ok(lines.to_string())
+}
+
+// What another station's session reads of a chat here (sessions/others.ts `forPeer`), in the workspace its request was
+// admitted in.
+fn read_for_peer(data : String, home : String, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
+  let request = match base_codec::json_parse(req.request) { Ok(j) => j; Err(_) => return Err("not a read") }
+  let args = prop(request,"args")
+  if field(request,"tool") != "chat_read" { return Err("cannot read with " + field(request,"tool")) }
+  let name = field(args,"chat").trim()
+  if name == "" { return Err("chat is required") }
+  let limit = match prop(args,"limit") { Num(n,_) if n >= 1.0 && n <= 200.0 => n.to_int(); _ => 30 }
+  let db = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let r = match db.first("SELECT t.id FROM sessions s JOIN threads t ON t.home=s.key WHERE s.key=?1 AND COALESCE(s.ws,?2)=?3 ORDER BY t.id DESC LIMIT 1",[base_codec::json_str(name),base_codec::json_str(home),base_codec::json_str(req.workspace)]) {
+    Ok(Some(row)) => match thread_lines(db,sql_db::row_val(row,"id"),field(args,"before"),base_codec::json_int(limit)) { Ok(t) => Ok(base_codec::json_obj([("text",base_codec::json_str(t)),("files",base_codec::json_arr([]))])); Err(e) => Err(e.message) }
+    Ok(None) => Err("unknown chat")
+    Err(e) => Err(e.message)
+  }
+  db.close()
+  r
 }
 
 fn archive_chat(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, caller : Option[String], key : String) -> Result[String,sql_db::SqlError] {

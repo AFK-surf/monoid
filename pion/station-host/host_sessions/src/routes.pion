@@ -28,7 +28,6 @@ pub enum Command {
   DeletePreset(String)
   GetUsage
   GetSessionDetail(String)
-  GetMove(String)
   DeleteSession(String)
   Mcp(String, String)
   Open(String)
@@ -67,6 +66,10 @@ pub enum Request {
   Ended(String,String,Option[String])
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
   Renewed(String,String)
+  // A chat held for a hand-over: its warm runner ended, no turn starts (false: it is in one).
+  Hold(String,Channel[Bool])
+  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
+  Moved(String)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -82,7 +85,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None) -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -200,10 +203,25 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetSessionDetail(key), done) })
     }))
-    routes.get("/admin-api/move",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
-      let to_peer = req.params.get("to").unwrap_or("")
-      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetMove(to_peer), done) })
-    }))
+    match moves {
+      Some(m) => {
+        routes.get("/admin-api/move",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          let q = req.query
+          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.page_later("",q,done) })
+        }))
+        routes.add("POST","/admin-api/move",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.start_later("",false,text,"local",done) })
+        }))
+        routes.add("POST","/admin-api/move/back",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+          host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { m.start_later("",true,text,"local",done) })
+        }))
+        routes.get("/admin-api/moved",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+          let q = req.query
+          host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { m.moved_later("",q,done) })
+        }))
+      }
+      None => ()
+    }
     routes.pattern("POST","/admin-api/browser/sign-ins/:id/:action",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let parts = req.path.split("/")
       let sid = if parts.length() >= 5 { http::url_decode(parts[4].replace("+","%2B")) } else { "" }
