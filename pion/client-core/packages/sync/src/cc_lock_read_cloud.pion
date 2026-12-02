@@ -81,13 +81,53 @@ fn ClientCore::read_lock_said(self : ClientCore, ws : String, says : String) -> 
     return
   }
   at.set(ws, says)
+  let f = self.lock_read_fence(ws)
   self.read_lock_k(ws, fn(out : LockReadOut) -> Unit {
     if out.err.is_some() || (!out.got && self.held_lock_of(ws).is_none()) {
       if at.get(ws) == Some(says) {
         at.remove(ws)
       }
     }
+    // (the cloud asked to wait: read again a little later, as the view says then, one wait at a time per workspace,
+    // never for an account or a workspace let go of meanwhile)
+    if out.err == Some("rate_limited") && self.lock_writes.said_again.get(ws).is_none() {
+      self.lock_writes.said_again.set(ws, true)
+      let again = self.lock_writes.said_again
+      // timer: a retry after a failure (429), as `readSaid`'s `LIMITED_WAIT`
+      self.rt.after_with(LOCK_SAID_LIMITED_MS, fn() -> Unit {
+        if again.get(ws).is_none() {
+          return
+        }
+        again.remove(ws)
+        if !self.lock_read_stands(f) {
+          return
+        }
+        match self.lock_view_cloud_says(ws) {
+          Some(now) => self.read_lock_said(ws, now)
+          None => ()
+        }
+      }, true, "lock:said-again")
+    }
   })
+}
+
+/// How long the view's read waits after the cloud asked it to (`LIMITED_WAIT`).
+let LOCK_SAID_LIMITED_MS : Int = 10000
+
+/// `cloudSays` of the workspace view kept now: its `lock`'s hash ("" for one with none), None where it has no `lock`.
+fn ClientCore::lock_view_cloud_says(self : ClientCore, ws : String) -> Option[String] {
+  match store::get_workspace(self.db, ws) {
+    sql::SqlResult::Ok(Some(row)) =>
+    match base_codec::json_parse(row.json) {
+      base_codec::JsonParseResult::Ok(j) =>
+      match base_codec::json_get(j, "lock") {
+        Some(l) => Some(match proto_str(l, "hash") { Some(h) => h; None => "" })
+        None => None
+      }
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
 }
 
 /// `readOnce`: the cloud's chain of `f.ws`, checked here (its `ws`, its signatures, its head its own), held where it

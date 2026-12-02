@@ -256,6 +256,9 @@ struct LockServed {
   reset : Option[base_codec::Json]
   receipt_only : Bool
   given_later : Option[Array[String]]
+  /// What it gave of a moved chain's making came whole (`MovedGiven.complete`; true where none was asked of it): one
+  /// thing a read's end and `given_later` both go by.
+  complete : Bool
 }
 
 /// How a keeper's chain of the lock held stands to it (`ahead`).
@@ -418,6 +421,7 @@ fn ClientCore::lock_read_ask_k(
             reset: base_codec::json_get(j, "reset"),
             receipt_only: true,
             given_later: None,
+            complete: true,
           }))
           None => k(None)
         }
@@ -519,7 +523,7 @@ fn ClientCore::lock_read_ask_k(
           Some(dj) => mv_arr(base_codec::json_get(dj, "devices"))
           None => []
         }
-        let served = fn(g : MovedGiven, later : Option[Array[String]]) -> Unit {
+        let served = fn(g : MovedGiven, later : Option[Array[String]], asked : Bool) -> Unit {
           k(Some(LockServed::{
             id: id,
             head: named,
@@ -533,6 +537,7 @@ fn ClientCore::lock_read_ask_k(
             reset: reset,
             receipt_only: false,
             given_later: later,
+            complete: !asked || g.complete,
           }))
         }
         let nothing = MovedGiven::{ bodies: [], lacking: [], logs: [], answered: false, complete: false }
@@ -542,15 +547,15 @@ fn ClientCore::lock_read_ask_k(
           if kept_moved && (serves.contains("heads") || serves.contains("bodies") || serves.contains("logs")) {
             let mf0 = self.moved_read_fence(ws, was_genesis)
             self.moved_given_of_k(mf0, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), false, fn(gv : MovedGiven) -> Unit {
-              served(gv, None)
+              served(gv, None, true)
             })
             return
           }
-          served(nothing, None)
+          served(nothing, None, false)
           return
         }
         if !moves {
-          served(nothing, None)
+          served(nothing, None, false)
           return
         }
         // (what a moved chain is made of: read of it now where that chain is held here, else once it is, `given_later`)
@@ -560,11 +565,11 @@ fn ClientCore::lock_read_ask_k(
         }
         let mf = self.moved_read_fence(ws, g)
         if !self.moved_read_stands(mf) {
-          served(nothing, Some(serves))
+          served(nothing, Some(serves), false)
           return
         }
         self.moved_given_of_k(mf, id, serves.contains("heads"), serves.contains("bodies"), serves.contains("logs"), true, fn(gv : MovedGiven) -> Unit {
-          served(gv, None)
+          served(gv, None, true)
         })
       }, may=may)
     }

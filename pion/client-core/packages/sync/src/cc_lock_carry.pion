@@ -16,19 +16,20 @@ fn lock_entries_json(es : Array[form::Json]) -> base_codec::Json {
   base_codec::json_arr(out)
 }
 
-/// One request a read brings to station `id` of `f.ws`, sent only while what the read was asked under (`f`) stands,
-/// answered to `k` (`true` where it took it).
-fn ClientCore::lock_bring_k(self : ClientCore, f : LockReadFence, id : String, path : String, body : base_codec::Json, k : (Bool) -> Unit) -> Unit {
+/// One request a read brings to station `id` of `f.ws`, sent only while what the read was asked under (`f`) stands and
+/// `may` (the read's own `may_carry`, the one it was queued by) still says so as its task runs; answered to `k` (`true`
+/// where it took it).
+fn ClientCore::lock_bring_k(self : ClientCore, f : LockReadFence, may : () -> Bool, id : String, path : String, body : base_codec::Json, k : (Bool) -> Unit) -> Unit {
   let ws = f.ws
   self.lock_station_ask_k(ws, id, "POST", path, base_codec::json_stringify(body).to_bytes(), fn(said : StationSaid) -> Unit {
     k(mv_ok(said).is_some())
-  }, may=Some(fn() -> Bool { self.lock_read_stands(f) }))
+  }, may=Some(fn() -> Bool { self.lock_read_stands(f) && may() }))
 }
 
 /// `carry`: of the lock held and on, what this device keeps and a station read showed (`shown`) brought to each that
 /// keeps this lock and lacks some of it: whole with `keep` to one that keeps another keeper's (`serves` `forks`), else
 /// the tail after its head where it is behind on the chain held. Never to one that keeps none or another lock.
-fn ClientCore::lock_carry(self : ClientCore, f : LockReadFence, served : Array[LockServed]) -> Unit {
+fn ClientCore::lock_carry(self : ClientCore, f : LockReadFence, may : () -> Bool, served : Array[LockServed]) -> Unit {
   let ws = f.ws
   let was = self.lock_was(ws)
   let held = match was.head {
@@ -92,7 +93,7 @@ fn ClientCore::lock_carry(self : ClientCore, f : LockReadFence, served : Array[L
         continue
       }
       p.carried.set(at, true)
-      self.lock_bring_k(f, a.id, "/lock", base_codec::json_obj([("entries", lock_entries_json(kept)), ("keep", base_codec::json_bool(true))]), fn(_ok : Bool) -> Unit { () })
+      self.lock_bring_k(f, may, a.id, "/lock", base_codec::json_obj([("entries", lock_entries_json(kept)), ("keep", base_codec::json_bool(true))]), fn(_ok : Bool) -> Unit { () })
       continue
     }
     // (linear catch-up of one that keeps no other keeper's: the tail after its head, where it is on the chain held)
@@ -117,7 +118,7 @@ fn ClientCore::lock_carry(self : ClientCore, f : LockReadFence, served : Array[L
       continue
     }
     p.carried.set(at, true)
-    self.lock_bring_k(f, a.id, "/lock", base_codec::json_obj([("entries", lock_entries_json(tail))]), fn(ok : Bool) -> Unit {
+    self.lock_bring_k(f, may, a.id, "/lock", base_codec::json_obj([("entries", lock_entries_json(tail))]), fn(ok : Bool) -> Unit {
       if !ok {
         p.carried.remove(at)
       }
@@ -126,7 +127,7 @@ fn ClientCore::lock_carry(self : ClientCore, f : LockReadFence, served : Array[L
 }
 
 /// `carryBodies`: the bodies a station just read named as lacking that this device keeps, brought to it.
-fn ClientCore::lock_carry_bodies(self : ClientCore, rf : LockReadFence, served : Array[LockServed]) -> Unit {
+fn ClientCore::lock_carry_bodies(self : ClientCore, rf : LockReadFence, may : () -> Bool, served : Array[LockServed]) -> Unit {
   let ws = rf.ws
   let mut any = false
   for i in 0..<served.length() {
@@ -167,7 +168,7 @@ fn ClientCore::lock_carry_bodies(self : ClientCore, rf : LockReadFence, served :
     if out.length() == 0 {
       continue
     }
-    self.lock_bring_k(rf, a.id, "/lock/bodies", base_codec::json_obj([("bodies", base_codec::json_arr(out))]), fn(_ok : Bool) -> Unit { () })
+    self.lock_bring_k(rf, may, a.id, "/lock/bodies", base_codec::json_obj([("bodies", base_codec::json_arr(out))]), fn(_ok : Bool) -> Unit { () })
   }
 }
 
@@ -175,7 +176,7 @@ fn ClientCore::lock_carry_bodies(self : ClientCore, rf : LockReadFence, served :
 /// not one the chain named as it moved, was never seen keeping this one (`pinnedHeld`) and gave no receipt that holds
 /// (reset on its machine: protected again only by an owner's press, `stationMoved`), brought the chain as it moved
 /// with the logs and bodies its state is made of (`POST /lock`, `pinBrought` there). An owner's device only.
-fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, served : Array[LockServed]) -> Unit {
+fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, may : () -> Bool, served : Array[LockServed]) -> Unit {
   let ws = rf.ws
   let was = self.lock_was(ws)
   let held = match was.head {
@@ -236,7 +237,7 @@ fn ClientCore::lock_bring_moved(self : ClientCore, rf : LockReadFence, served : 
     let genesis = held.genesis
     let id = a.id
     let ends = p.ends
-    self.lock_bring_k(rf, id, "/lock", body, fn(ok : Bool) -> Unit {
+    self.lock_bring_k(rf, may, id, "/lock", body, fn(ok : Bool) -> Unit {
       // (seen keeping it only where the account, the workspace and the lock held stand as they were brought it)
       if !self.lock_read_stands(rf) || p.ends != ends || self.held_genesis_of(ws) != Some(genesis) {
         return

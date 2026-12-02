@@ -160,7 +160,8 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
     match r {
       Ok(v) => {
         // (brought the chain as it moved, as a station keeping no lock is; refused or not reached, as it is next read)
-        self.lock_bring_moved(self.lock_read_fence(ws), [LockServed::{
+        let rf = self.lock_read_fence(ws)
+        self.lock_bring_moved(rf, fn() -> Bool { self.lock_read_stands(rf) }, [LockServed::{
           id: station,
           head: None,
           entries: Some([]),
@@ -173,6 +174,7 @@ fn ClientCore::station_moved_k(self : ClientCore, ws : String, station : String,
           reset: None,
           receipt_only: false,
           given_later: None,
+          complete: true,
         }])
         k(Ok(v))
       }
@@ -309,7 +311,7 @@ fn ClientCore::web_moved_k(self : ClientCore, ws : String, id : String, kind : S
       return
     }
   }
-  let d = match force.state.devices.get(id) {
+  let d = match moved_device_for(force.state, sub, id) {
     Some(d) => d
     None => {
       // (a removal retried after its answer was lost: done already where the person's log says so)
@@ -718,7 +720,7 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
       // (a web page taken off on its person's own log; an app device of theirs waits for the vaults keyed anew without
       // it, `levelVaults`, as on a chain that has not moved)
       let is_web = match self.moved_force(ws) {
-        Some((f, _)) => match f.state.devices.get(param("device")) {
+        Some((f, _)) => match moved_device_for(f.state, self.membership.effective_sub(), param("device")) {
           Some(d) => d.kind == "web"
           None => true
         }
@@ -732,4 +734,22 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
     _ => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }
   None
+}
+
+/// The device `id` of the state in force as `sub` asks for it (the rules' `find_device_for`): the one listed by that id
+/// where it is `sub`'s, else `sub`'s own of the same id among those that collided with another member's
+/// (`extra_devices`), else the one listed. A device id is not one person's alone.
+fn moved_device_for(state : lock::LockState, sub : String, id : String) -> Option[lock::Device] {
+  let primary = state.devices.get(id)
+  match primary {
+    Some(x) => if x.sub == sub { return primary }
+    None => ()
+  }
+  for i in 0..<state.extra_devices.length() {
+    let x = state.extra_devices[i].0
+    if x.id == id && x.sub == sub {
+      return Some(x)
+    }
+  }
+  primary
 }

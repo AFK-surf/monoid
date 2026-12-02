@@ -54,6 +54,8 @@ struct LockWrites {
   reads : Map[String, LockReadPart]
   // (how far the cloud's lock went as each workspace's view said it last, read for: `readSaid`'s `readAt`)
   said_read : Map[String, String]
+  // (workspaces whose view is read again after the cloud asked to wait, `readSaid`'s `again`: one at a time each)
+  said_again : Map[String, Bool]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -78,6 +80,7 @@ fn LockWrites::new() -> LockWrites {
     personal: PersonalState::new(),
     reads: Map::new(),
     said_read: Map::new(),
+    said_again: Map::new(),
   }
 }
 
@@ -95,6 +98,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.personal = PersonalState::new()
   self.reads.clear()
   self.said_read.clear()
+  self.said_again.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting

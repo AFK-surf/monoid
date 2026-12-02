@@ -386,12 +386,21 @@ fn ClientCore::lock_read_decide_k(
     if kept_err[0].is_none() {
       kept_err[0] = later
     }
+    // (what a moved chain held is made of, as each station gave it now, not whole: the read's failure all the same)
+    if kept_err[0].is_none() {
+      for i in 0..<served.length() {
+        if !served[i].complete && kept_err[0].is_none() {
+          kept_err[0] = Some("what the moved chain is made of not read whole of " + served[i].id)
+        }
+      }
+    }
     // (brought only while what the read was asked under stands, no lock ended here since and the root it held held
     // still: a workspace let go of and joined again meanwhile is another's to bring to)
-    if self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends && self.held_genesis_of(ws) == held_g {
-      self.lock_carry(f, served)
-      self.lock_carry_bodies(f, served)
-      self.lock_bring_moved(f, served)
+    let may_carry = fn() -> Bool { self.lock_read_stands(f) && self.lock_read_part(ws).ends == ends && self.held_genesis_of(ws) == held_g }
+    if may_carry() {
+      self.lock_carry(f, may_carry, served)
+      self.lock_carry_bodies(f, may_carry, served)
+      self.lock_bring_moved(f, may_carry, served)
     }
     k(LockReadOut::{ got: true, err: kept_err[0], cloud: false })
   })
