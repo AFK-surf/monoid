@@ -1,5 +1,7 @@
 import "base_codec"
 import "crypto"
+import "host_runtime"
+import "station_common"
 
 // What a profile of config.json is known by across the workspace (move/station.ts `accountOf`, `accountHere`,
 // `machineHere`; accounts.ts `accountItemId`), one rule for the plan, the lending and the hand-over: the share it is or
@@ -112,15 +114,24 @@ fn machine_here(w : World, profiles : Array[base_codec::Json], runtime : String)
   None
 }
 
-// Whether this machine's own login of `runtime` is signed in, as its usual home says (accounts/machine.ts: Claude
-// Code's `~/.claude/.credentials.json`, Codex's `auth.json` in CODEX_HOME or `~/.codex`); one of another runtime,
-// whose sign-in this station does not read, as Node takes it (`?? true`).
+// Whether this machine's own login of `runtime` is signed in, as accounts/machine.ts reads it (`loggedIn`, what
+// live.ts `machineSignedIn` goes by): Claude Code's `claude auth status` saying `loggedIn`, Codex's `codex login
+// status` saying it is logged in, each run as the machine's own CLI would be (none of what points it at another home
+// or account), within machine.ts's 20 s; one not installed, refusing or not answering is signed out. One of another
+// runtime, whose sign-in this station does not read, as Node takes it (`?? true`).
 fn machine_signed_in(w : World, runtime : String) -> Bool {
-  let home = env_get(w,"HOME").unwrap_or("")
+  let t = host_runtime::CancelToken::new()
   if runtime == "claude" {
-    match read_json(w,home + "/.claude/.credentials.json") { Ok(j) => jstr(jget(j,"claudeAiOauth"),"accessToken") != ""; Err(_) => false }
+    match command(w,t,["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","claude","auth","status"],20000) {
+      Ok(text) => match base_codec::json_parse(text) { Ok(j) => jtrue(j,"loggedIn"); Err(_) => false }
+      Err(_) => false
+    }
   } else if runtime == "codex" {
+    let home = env_get(w,"HOME").unwrap_or("")
     let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
-    match read_json(w,codex + "/auth.json") { Ok(j) => jstr(jget(j,"tokens"),"access_token") != "" || jstr(j,"OPENAI_API_KEY") != ""; Err(_) => false }
+    match command(w,t,["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"/bin/sh","-c","codex login status 2>&1"],20000) {
+      Ok(text) => { let said = station_common::ascii_lower(text); said.contains("logged in") && !said.contains("not logged in") }
+      Err(_) => false
+    }
   } else { true }
 }

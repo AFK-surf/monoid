@@ -47,8 +47,11 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
     host_upkeep::lent_look(w,a,"","",fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Ok(2) },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
     host_upkeep::lent_look(w,a,"","",fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Ok(0) },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend-failed"); false })?
     debug_assert(lent_now(w,a) == share + "=0" && !calls.contains("unlend"),"kept while used there or not taken back: " + lent_now(w,a) + " " + calls.join(","))
-    // (nothing runs on it there: taken back, forgotten)
-    host_upkeep::lent_look(w,a,"B","",fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Ok(0) },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
+    // (its borrower says it is done with it (`move.unused`), another chat there on it meanwhile: asked again, kept)
+    host_upkeep::lent_look(w,a,"B",share,fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Ok(1) },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
+    debug_assert(lent_now(w,a) == share + "=0" && !calls.contains("unlend"),"said done with, used there now: kept: " + lent_now(w,a))
+    // (said done with, nothing runs on it there now: taken back, forgotten)
+    host_upkeep::lent_look(w,a,"B",share,fn(_ : String, _ : String, _ : String) -> Result[Int,String] { Ok(0) },fn(_ : host_upkeep::LentShare, _ : String) -> Bool { calls.push("unlend"); true })?
     debug_assert(lent_now(w,a) == "" && calls.contains("unlend"),"taken back: " + lent_now(w,a))
     // (lent again and not gone, first lent this turn, the other not answering: taken back at once)
     let again = host_upkeep::lend_for_chat(w,a,db,"A","w1","w1","B",key,ask,lend,unlend)?
@@ -89,6 +92,11 @@ fn lend_with(w : World, a : String, db : sql_db::Db, case : String, calls : Arra
     begun(share,base_codec::json_arr([base_codec::json_str("A"),base_codec::json_str("B")]))?
     host_upkeep::lent_recover(w,a,db)?
     debug_assert(lent_now(w,a) == "","a login open to both before is not closed: " + lent_now(w,a))
+    // (one following the whitelist, its `allow` as it was: nothing lending changed, nothing kept to take back)
+    fs_write(w,a + "/config.json","{\"profiles\":[{\"id\":\"cc\",\"name\":\"Claude\",\"runtime\":\"claude\",\"share\":{\"id\":\"" + share + "\",\"allow\":[],\"allowAuto\":true}}]}")?
+    begun(share,base_codec::json_arr([]))?
+    host_upkeep::lent_recover(w,a,db)?
+    debug_assert(lent_now(w,a) == "","a whitelist one not widened is not said widened: " + lent_now(w,a))
     // (a chat's line kept, its hand-over never begun as the station stopped: taken off, the chat here)
     let log2 = host_upkeep::lent_load(w,a)?
     log2.set_base(share,base_codec::json_obj([("to",base_codec::json_str("B")),("item",base_codec::json_str("own:cc@A")),("pid",base_codec::json_str("cc")),("made",base_codec::json_bool(true)),("widened",base_codec::json_bool(false))]))

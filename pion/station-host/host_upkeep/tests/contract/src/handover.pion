@@ -66,7 +66,11 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
   if case == "machine-signed-out" {
-    // (that station's own login of the tool signed out (its home holds no credentials): the chat refused there)
+    // (that station's own login of the tool signed out as its CLI says (integration.mjs puts it on PATH), a credentials
+    // file left in its home: refused)
+    let home = env_get(w,"HOME").unwrap_or("")
+    if !fs_mkdir_p(w,home + "/.claude") { return Err("no ~/.claude") }
+    fs_write(w,home + "/.claude/.credentials.json","{\"claudeAiOauth\":{\"accessToken\":\"at-old\"}}")?
     fs_write(w,a + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}]}")?
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"local\",\"runtime\":\"claude\",\"machine\":true}]}")?
     debug_assert(hand(w,a,b,"",false).is_err(),"refused: no login there to go on")
@@ -74,10 +78,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     return Ok(())
   }
   if case == "machine-login" || case == "env-key" {
-    // (signed in: the home the station reads holds its credentials)
-    let home = match env_get(w,"HOME") { Some(h) => h; None => return Err("no HOME") }
-    if !fs_mkdir_p(w,home + "/.claude") { return Err("no ~/.claude") }
-    fs_write(w,home + "/.claude/.credentials.json","{\"claudeAiOauth\":{\"accessToken\":\"at-1\"}}")?
+    // (signed in as its CLI says (integration.mjs puts it on PATH), no credentials file in its home: as on a Mac, the
+    // login in the keychain)
     // (as move/station.ts `accountOf` knows a login across stations: this machine's own by its tool, one of an
     // environment of its own by the key of it, whatever each station calls it)
     let mine = if case == "machine-login" { "{\"id\":\"cc\",\"runtime\":\"claude\",\"machine\":true}" } else { "{\"id\":\"cc\",\"runtime\":\"claude\",\"env\":{\"B_VAR\":\"2\",\"ANTHROPIC_API_KEY\":\"sk-1\"}}" }

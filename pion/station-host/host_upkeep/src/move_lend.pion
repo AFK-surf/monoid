@@ -220,16 +220,16 @@ fn take_back(w : World, log : LentLog, share : String, fresh : Bool, uses : (Str
   log.save(w)
 }
 
-// The logins lent for nothing more looked at again (accounts.ts `lookAt`): at start, as the stations are settled with,
-// and as the one lent one says its last chat on it is gone (`move.unused`: `only`, with what it said). `from`: only those
-// lent to that station ("": every one).
+// The logins lent for nothing more looked at again (accounts.ts `lookAt`): as the stations are settled with, and as the
+// one lent one says its last chat on it is gone (`move.unused`: `only`, that share), each taken back only where that
+// station says now that nothing there runs on it. `from`: only those lent to that station ("": every one).
 pub fn lent_look(w : World, data : String, from : String, only : String, uses : (String,String,String) -> Result[Int,String], unlend : (LentShare,String) -> Bool) -> Result[Unit,String] {
   let log = lent_load(w,data)?
   for share in log.shares() {
     let b = match log.base(share) { Some(b) => b; None => continue }
     if (from != "" && jstr(b,"to") != from) || (only != "" && share != only) { continue }
-    let said = fn(to : String, ws : String, s : String) -> Result[Int,String] { if only != "" { Ok(0) } else { uses(to,ws,s) } }
-    take_back(w,log,share,false,said,unlend)?
+    // (asked again now, as said or not: another chat there may have begun on it since)
+    take_back(w,log,share,false,uses,unlend)?
   }
   Ok(())
 }
@@ -253,7 +253,8 @@ pub fn lent_recover(w : World, data : String, db : sql_db::Db) -> Result[Unit,St
           let share = jstr(s,"id")
           let before = json_strings(jget(it,"allow"))
           let made = share != "" && jstr(it,"share") == ""
-          let widened = share != "" && jstr(it,"share") == share && !before.contains(to) && (json_strings(jget(s,"allow")).contains(to) || jtrue(s,"allowAuto"))
+          // (widened only where the station was put in its `allow`, as `lend_to` puts it, a whitelist one's too)
+          let widened = share != "" && jstr(it,"share") == share && !before.contains(to) && json_strings(jget(s,"allow")).contains(to)
           if (made || widened) && log.base(share).is_none() {
             log.set_base(share,base_codec::json_obj([("to",base_codec::json_str(to)),("item",jget(it,"item")),("pid",base_codec::json_str(pid)),("made",base_codec::json_bool(made)),("widened",base_codec::json_bool(widened)),("ws",jget(it,"ws"))]))
           }
