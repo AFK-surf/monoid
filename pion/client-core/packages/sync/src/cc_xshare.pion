@@ -27,15 +27,18 @@ pub struct XsharePlace {
 pub struct XshareAsked {
   pub to : Array[String]
   pub write : Bool
+  /// Which asking this is: an answer lets go only of its own, never of one asked after it.
+  pub seq : Int
 }
 
 /// A chat's sharing asked here and not answered yet, by `<station>\t<session>`.
 pub struct XshareAsking {
   asked : Map[String, XshareAsked]
+  mut seq : Int
 }
 
 pub fn XshareAsking::new() -> XshareAsking {
-  XshareAsking::{ asked: Map::new() }
+  XshareAsking::{ asked: Map::new(), seq: 0 }
 }
 
 pub fn XshareAsking::clear(self : XshareAsking) -> Unit {
@@ -206,7 +209,7 @@ fn ClientCore::xshare_asked(self : ClientCore, station : String, session : Strin
 
 /// What a chat's "…" shows of its sharing (`ChatView.xshare`, `shown`), or `None`: no chat or agent yet, or no other
 /// workspace.
-pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : base_codec::Json, me : Option[String]) -> Option[base_codec::Json] {
+pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : base_codec::Json, me : Option[String], lang : Option[String] = None) -> Option[base_codec::Json] {
   match thread {
     base_codec::Json::Obj(_) => ()
     _ => return None
@@ -280,7 +283,10 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
     }
     None => false
   }
-  let lang = self.lang
+  let lang = match lang {
+    Some(l) => l
+    None => self.lang
+  }
   let text = if to.length() == 0 {
     i18n::tr(lang, "core-views.xshare.none")
   } else {
@@ -316,7 +322,7 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
 }
 
 /// A chat's view with its sharing put in (`views.ts` `chatView`: `v.xshare`), as its thread is kept here.
-fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station : String, me : String) -> base_codec::Json {
+fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station : String, me : String, lang : String) -> base_codec::Json {
   let th = match base_codec::json_get(view, "thread") {
     Some(t) => match base_codec::json_get(t, "id") {
       Some(base_codec::Json::Num(n, _)) => n.to_int()
@@ -328,7 +334,7 @@ fn ClientCore::with_xshare(self : ClientCore, view : base_codec::Json, station :
     Some(t) => t
     None => return view
   }
-  match self.xshare_shown(station, thread, if me.length() > 0 { Some(me) } else { None }) {
+  match self.xshare_shown(station, thread, if me.length() > 0 { Some(me) } else { None }, lang=Some(lang)) {
     Some(shared) => xs_with(view, "xshare", shared)
     None => view
   }
@@ -581,10 +587,17 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
   }
   let key = xshare_key(station, a.session)
   let epoch = self.account_epoch
-  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write })
+  self.xshare.seq += 1
+  let seq = self.xshare.seq
+  self.xshare.asked.set(key, XshareAsked::{ to, write: a.write, seq })
   self.xshare_told(station, thread)
   let done = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch == epoch {
+    // (only its own asking let go: one asked after it, still on its way, stays shown)
+    let own = match self.xshare.asked.get(key) {
+      Some(was) => was.seq == seq
+      None => false
+    }
+    if self.account_epoch == epoch && own {
       self.xshare.asked.remove(key)
       self.xshare_told(station, thread)
     }
@@ -756,6 +769,10 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
   // (who is looking: the account that reaches the workspace, `views.ts` `me`)
   let me = if self.viewer_marks.me.length() > 0 { Some(self.viewer_marks.me) } else { None }
   let out : Array[base_codec::Json] = []
+  // (what is read of a workspace or a station only where it may be read here)
+  if !self.can_read_workspace(here) {
+    return out
+  }
   let links = self.refs_marked(station, text)
   for i in 0..<links.length() {
     let (chat_st, chat_id) = match ref_linked_chat(links[i]) {
@@ -766,7 +783,7 @@ pub fn ClientCore::xshare_outside_refs(self : ClientCore, station : String, text
     if ws == here {
       continue
     }
-    let row = self.xshare_row(chat_st, chat_id)
+    let row = if self.can_read_station(chat_st) { self.xshare_row(chat_st, chat_id) } else { None }
     let (shared_to, _) = xshare_row_share(row)
     if shared_to.contains(here) {
       continue
@@ -870,6 +887,10 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
 /// One workspace more for a chat (as it was otherwise), its row read for whom it is shared with (`chatXshareAdd`);
 /// `null` where it is shared with it already.
 fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, workspace : String, prefer : Option[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  if !self.can_read_station(station) {
+    k(Err(self.gate_err()))
+    return
+  }
   let row = match self.xshare_row(station, chat) {
     Some(r) => r
     // Not read yet: whom it is shared with is not known, and must not be lost.

@@ -429,3 +429,57 @@ test "station briefs say a station offline in the language of the host asking" {
   let chats_en = core.confirmed_station_briefs(OPS_WS, is_online=off, lang=Some("en"))
   xs_must(chats_en.length() == 1 && chats_en[0].offline_text == Some("Maple offline"), "confirmed briefs too")
 }
+
+test "chat.xshare: an answer lets go only of its own asking; the page's words in the host's language" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st)
+  xs_put_thread(core, OPS_WS + "/st1", 7, "{\"id\":7,\"home\":\"s-1\"}")
+  let params = fn(write : Bool) -> String {
+    "{\"station\":\"" + OPS_WS + "/st1\",\"session\":\"s-1\",\"thread\":7,\"to\":[\"" + XS_B + "\"],\"write\":" + (if write { "true" } else { "false" }) + "}"
+  }
+  let _ = xs_call(core, 1, "chat.xshare", params(false))
+  let _ = xs_call(core, 2, "chat.xshare", params(true))
+  let _ = rt.run_ready()
+  // the first refused: the second, asked after it and still on its way, stays shown
+  st.answer("PUT", "/sessions/s-1/xshare", 403, "{\"code\":\"forbidden\",\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  xs_must(err_code(xs_answer_of(core, 1)) == "forbidden", "the first refused")
+  let shown = xs_chat_share(core, 3)
+  xs_must(xs_s(shown, "write") == "true" && xs_s(shown, "text").contains("Beta"), "the second still shown: " + base_codec::json_stringify(shown))
+  st.answer("PUT", "/sessions/s-1/xshare", 403, "{\"code\":\"forbidden\",\"error\":\"no\"}")
+  let _ = rt.run_ready()
+  xs_must(xs_s(xs_chat_share(core, 4), "text") == i18n::tr("zh", "core-views.xshare.none"), "let go once its own is answered")
+  // in the language of the host asking
+  let host = TopicHost::{ now_ms: 0L, utc_offset_min: 0, lang: "en", viewer_email: "lin@example.com", is_online: None }
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("thread", base_codec::json_int(7))] }
+  match core.answer_chat_topic(5L, topic, host) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => {
+      let x = base_codec::json_get(v, "xshare").unwrap_or(base_codec::json_null())
+      xs_must(xs_s(x, "text") == i18n::tr("en", "core-views.xshare.none") && i18n::tr("en", "core-views.xshare.none") != i18n::tr("zh", "core-views.xshare.none"), "in English: " + base_codec::json_stringify(x))
+    }
+    _ => xs_must(false, "chat answered")
+  }
+}
+
+test "chat.outsideRefs: a chat of a workspace not readable here is not read" {
+  let rt = effect::Runtime::new()
+  let st = XsStation::new()
+  let core = xs_core(rt, st, b_role="admin")
+  let _ = xs_call(core, 1, "chat.ref", "{\"station\":\"" + XS_B + "/sb1\",\"id\":\"c1\",\"title\":\"t1\",\"base\":\"https://example.com\",\"into\":\"" + OPS_WS + "\"}")
+  sc_put_chat(core, XS_B + "/sb1", "c1", 1.0, "s-1", "{\"id\":\"c1\",\"session\":\"s-1\",\"title\":\"Secret plan\"}")
+  let text = "{\"station\":\"" + OPS_WS + "/st1\",\"text\":\"@[t1]\"}"
+  match ok_value(xs_call(core, 2, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(xs_s(v, "chats").contains("Secret plan"), "readable: its title")
+    None => xs_must(false, "answered")
+  }
+  let _ = core.membership.latch_purge(XS_B, [XS_B + "/sb1"])
+  match ok_value(xs_call(core, 3, "chat.outsideRefs", text)) {
+    Some(v) => xs_must(!xs_s(v, "chats").contains("Secret plan") && xs_s(v, "chats").contains("\"may\":false"), "not read: " + xs_s(v, "chats"))
+    None => xs_must(false, "answered")
+  }
+  match ok_value(xs_call(core, 4, "chat.outsideShare", text)) {
+    Some(v) => xs_must(base_codec::json_stringify(v) == "{\"shared\":0}", "nothing it may share")
+    None => xs_must(false, "answered at once")
+  }
+}
