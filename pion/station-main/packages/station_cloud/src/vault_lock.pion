@@ -130,13 +130,7 @@ fn extract_verified_sign_keys(
         match form::canonical(payload) {
           Ok(text) => {
             let digest = station_rules_bridge::sha256_hex_str(text)
-            if station_rules_bridge::tagged_sig_valid_with(
-              sign_key,
-              sign_key_sig,
-              tag,
-              digest,
-              verify_fn,
-            ) {
+            if station_rules_bridge::tagged_sig_valid_with(sign_key, sign_key_sig, tag, digest, verify_fn) {
               out.set(sign_key, true)
             }
           }
@@ -163,10 +157,8 @@ fn extract_person_supersedes(
     }
     if sig_key != "" {
       let dev : Option[form::Json] = match form::json_field(Some(entry), "kind") {
-        Some(form::Json::Str("genesis")) =>
-          form::json_field(form::json_field(Some(entry), "body"), "device")
-        Some(form::Json::Str("device")) =>
-          form::json_field(Some(entry), "body")
+        Some(form::Json::Str("genesis")) => form::json_field(form::json_field(Some(entry), "body"), "device")
+        Some(form::Json::Str("device")) => form::json_field(Some(entry), "body")
         _ => None
       }
       let dev_key = match form::json_field(dev, "key") {
@@ -347,13 +339,7 @@ fn fold_one_person(
     genesis_at: genesis_at,
     chain: chain,
     devices: devices,
-    verified_sign_keys: extract_verified_sign_keys(
-      chain,
-      sub,
-      genesis,
-      devices,
-      verify_fn,
-    ),
+    verified_sign_keys: extract_verified_sign_keys(chain, sub, genesis, devices, verify_fn),
     supersedes: extract_person_supersedes(chain, genesis),
   })
 }
