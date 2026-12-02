@@ -101,6 +101,7 @@ pub fn ClientCore::set_db_account_sub(
 pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit {
   // (approving face to face is the account's: its try given up, the new devices showing its code let go)
   self.pair_let_go()
+  self.classify_let_go()
   self.account_epoch += 1L
   self.lock_writes.reset_account()
   self.station_admitted_epochs.clear()
@@ -115,6 +116,9 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.sync.reset_admitted_cred_epoch()
   self.outbox.clear()
   self.pending_wire_events.clear()
+  // (what is held open for the page is the account's: let go of under the account's new epoch, its `auth_stale`
+  // said after what was waiting to go out was dropped)
+  self.open_calls_let_go()
   self.rows_memo = views::RowsMemo::new()
   self.project_pages.clear()
   self.pending_dirty_rows.clear()

@@ -23,6 +23,24 @@ fn ClientCore::station_transport_of(self : ClientCore, st : String) -> Option[St
   }
 }
 
+/// What station `st`'s transport carries beside whole answers: as attached, else its whole answers handed on as
+/// they come (a transport attached without them); none where no transport is mounted.
+fn ClientCore::station_streams_of(self : ClientCore, st : String) -> Option[StationStreams] {
+  let canon = self.membership.canonicalize(st, fallback_ws=self.workspace)
+  match self.station_streams.get(canon) {
+    Some(x) => return Some(x)
+    None => ()
+  }
+  match self.station_streams.get(st) {
+    Some(x) => return Some(x)
+    None => ()
+  }
+  match self.station_transport_of(st) {
+    Some(t) => Some(streams_over(t))
+    None => None
+  }
+}
+
 /// Whether station `st` may be read now: readable, and, while its workspace's permissions are confirmed again after a
 /// downgrade (`PendingAuthConfirm`), only once the station itself confirmed them (`chats:<st>`).
 fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {

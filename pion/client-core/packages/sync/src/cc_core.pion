@@ -128,6 +128,12 @@ pub struct ClientCore {
   pub mut drive_kept : DriveKept
   /// The reads of stations' files under way (`cc_station_files.pion`).
   station_files : StationFiles
+  /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
+  station_streams : Map[String, StationStreams]
+  /// The calls that hold something open for the page, which it may cancel (`cc_calls_open.pion`).
+  open_calls : OpenCalls
+  /// Classifications asked from here, by their `changing` id (`cc_calls_classify.pion`).
+  classify_changes : Map[Int, ClassifyChange]
   /// This device's downloads of the account mounted (`cc_downloads.pion`).
   downloads : Downloads
   /// What is opened and let go, brought whole after everything else (`cc_fill.pion`).
@@ -298,6 +304,9 @@ pub fn ClientCore::new(
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     station_files: StationFiles::new(),
+    station_streams: Map::new(),
+    open_calls: OpenCalls::new(),
+    classify_changes: Map::new(),
     downloads: Downloads::new(),
     fill: Fill::new(),
     status: Status::new(),
