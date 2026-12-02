@@ -83,10 +83,11 @@ export class Cursor {
     return this.#reading > 0;
   }
 
-  /// A list of the reading could not be read: nothing is written down until a read of it brings it (`paid`), or
+  /// A list of reading `epoch` could not be read: nothing is written down until a read of it brings it (`paid`), or
   /// another reading reads it all.
-  owe(list: string): void {
-    this.#owed.add(list);
+  owe(list: string, epoch: number): void {
+    // (a failure of an earlier reading, landing late, says nothing of this one)
+    if (epoch === this.#epoch) this.#owed.add(list);
   }
 
   /// A list read, by a read begun in reading `epoch`: one owed of that reading no longer is. The id to write down now,

@@ -44,6 +44,8 @@ export class KeptCacheStore {
   #logBytes = false;
   /// The tables whose every station's logs are counted in `log_bytes` (countLogs), as far as this core knows.
   #logsCounted = new Set<string>();
+  /// What the transcripts take as last counted (`transcriptsUsed`), till anything is written.
+  #transcripts: number | null | undefined = undefined;
 
   constructor(env: DbEnv, logs: KeptCacheLogs) {
     this.#env = env;
@@ -323,11 +325,25 @@ export class KeptCacheStore {
     return this.#logsCounted.has("transcript");
   }
 
-  /// What the agents' transcripts take, in characters of their JSON (near enough their bytes), of their counts
-  /// (`log_bytes`), never of their rows; null until every station's are counted (`countLogs`), or where they cannot be.
+  /// What the agents' transcripts take, in characters of their JSON (`length(json)`, as `log_bytes` counts every log,
+  /// `cacheUsage` and `md_kept` too: near enough their bytes), of their counts, never of their rows; null until every
+  /// station's are counted (`countLogs`), or where they cannot be. Kept till anything is written (`invalidate`).
   transcriptsUsed(): number | null {
+    if (this.#transcripts !== undefined) return this.#transcripts;
     if (!this.transcriptsCounted()) return null;
-    return Number(this.#env.sql.all("SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'transcript'")[0]?.[0] ?? 0);
+    this.#transcripts = Number(this.#env.sql.all("SELECT coalesce(sum(bytes), 0) FROM log_bytes WHERE tbl = 'transcript'")[0]?.[0] ?? 0);
+    return this.#transcripts;
+  }
+
+  /// What one session's transcript takes, as `transcriptsUsed` counts it (0 where it is not counted), by its key.
+  transcriptBytes(station: string, session: string): number {
+    if (!this.transcriptsCounted()) return 0;
+    return Number(this.#env.sql.all("SELECT bytes FROM log_bytes WHERE tbl = 'transcript' AND station = ? AND id = ?", [station, session])[0]?.[0] ?? 0);
+  }
+
+  /// Something was written or rolled back: what the transcripts take is counted again when next asked.
+  invalidate(): void {
+    this.#transcripts = undefined;
   }
 
   /// What this database keeps of each chat (a thread): its entries, its sessions' transcripts and what it shows small, in

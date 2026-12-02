@@ -2394,3 +2394,25 @@ test("the_room_is_the_transcripts_alone_messages_past_it_let_none_go_and_one_let
     assert.deepEqual(sql.reads.slice(reads).filter((q) => /json/.test(q) && /\bentry\b/.test(q)), [], "every chat's messages read stay parsed: none read again");
   } finally { runner.shutdown(); }
 });
+
+test("letting_many_transcripts_go_counts_what_they_take_once_not_once_for_each", async () => {
+  const host = new FakeHost();
+  const runner = new Runner(host.time.clock);
+  const sql = new Counted(new NodeSql(new DatabaseSync(":memory:"), true));
+  host.openDbHook = () => sql;
+  const data = new Data(host, runner, { owner: () => "s1", kept: 16 * 1024 });
+  await run(data.open(["s1"]));
+  try {
+    const text = "字".repeat(2000);
+    // Forty transcripts of some 2,000 characters each, five times the room: most of them go.
+    for (let i = 0; i < 40; i++) data.putItems("transcript", "w/a", `k${String(i).padStart(2, "0")}`, [[0, { text }]]);
+    const from = sql.reads.length;
+    await run(data.written);
+    // (a turn between each let go)
+    for (let i = 0; i < 20; i++) await flush();
+    const gone = Array.from({ length: 40 }, (_, i) => data.evicted("transcript", "w/a", `k${String(i).padStart(2, "0")}`)).filter(Boolean).length;
+    assert.ok(gone >= 30, `${gone} let go`);
+    const sums = sql.reads.slice(from).filter((q) => /sum\(bytes\)/.test(q) && /log_bytes/.test(q)).length;
+    assert.ok(sums <= 2, `${sums} sums of every transcript's count for ${gone} let go`);
+  } finally { runner.shutdown(); }
+});

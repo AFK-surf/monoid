@@ -292,8 +292,10 @@ export class Link {
   /// one it has none of (topics.ts `job`: gone), not one still to come.
   jobsRead = false;
   /// What no log of the station's events keeps (its screens, terminals, logins) and was not read as the stream opened,
-  /// nothing showing it then: read once something does (sync.ts `owedShown`).
+  /// nothing showing it then: read once something does (sync.ts `owedShown`). `wanted`: asked for before its stream
+  /// opened (a login card made before it): read as it opens.
   readonly owed = new Set<OwedRead>();
+  readonly wanted = new Set<OwedRead>();
   /// Its last host reading is not one this core can read (a station newer than the app).
   hostUnreadable = false;
 
@@ -526,7 +528,8 @@ export class Links {
       }
       const fiber = core.runner.fork(
         Effect.andThen(
-          laterSleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
+          // (what it waits for is shown, the other workspaces' unread and marks: Effect.sleep, not laterSleep)
+          Effect.sleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
           Effect.sync(() => {
             if (this.#waiting.get(address) !== fiber) return;
             this.#waiting.delete(address);

@@ -284,8 +284,11 @@ async function openChat(host: FakeHost): Promise<ChatOpened> {
     // (something shown already, as Home is: what goes out has put the clock's minute (present.ts clockAt), a module's
     // own, at this core's time, not left it at the last core's in this process, which would make the chat again as it
     // goes out; then at rest, before what is read ahead as the core starts: md-ahead.ts AHEAD_AFTER_MS)
+    // Home's long jobs too, as the app keeps them: its stations' screens, which the chat's bar shows, read as they are
+    // shown (sync.ts `SHOWN_BY`), not as the chat opens.
     const ui = core.connect();
     subscribe(core, ui, 99, { topic: "prefs" });
+    subscribe(core, ui, 98, { topic: "longJobs", scope: "ws" });
     await host.time.pass(1000, 100);
     for (let i = 0; i < 100; i++) {
       const before = statements;

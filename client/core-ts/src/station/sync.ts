@@ -215,17 +215,16 @@ const SEARCHED = new Set(["session", "session-removed", "thread", "thread-remove
 const RETOLD = new Set(["session", "session-pending", "session-removed", "thread-removed", "read", "chat-shared", "chat-shared-removed", "job", "job-removed", "overview", "overview-patch", "pin", "dismiss", "kept", "hidden", "muted"]);
 const SHARED_RETOLD = new Set(["chat-shared", "chat-shared-removed"]);
 /// What no log of a station's events keeps and the topics that show it: read as the stream opens only where one of them
-/// is in use (a page or card shows it; Home's long jobs, the screens and terminals of its workspace's stations), else
-/// owed and read once one is (`owedShown`). A device following several workspaces read every station's of all of them
-/// at every start for nothing shown. A chat's bar watches its station's screens too, but opening a chat asks nothing
-/// (what is kept of them shows, and their events keep them): that alone reads none.
+/// is in use (a page or card shows it, or a view made of it is watched: a chat's bar its station's screens, Home's long
+/// jobs the screens and terminals of its workspace's), else owed and read once one is (`owedShown`). A device following
+/// several workspaces read every station's of all of them at every start for nothing shown.
 const SHOWN_BY: Record<OwedRead, readonly string[]> = {
-  screens: ["screenCard"],
-  terminals: ["terminalCard"],
+  screens: ["screens", "screenCard"],
+  terminals: ["terminals", "terminalCard"],
   machineLogins: ["machineLogins", "machineLogin", "machineLoginScreen"],
 };
-/// Those of SHOWN_BY's that a page subscribes to itself, and a view of Home's watches (`longJobs`).
-const LISTED_BY: Partial<Record<OwedRead, string>> = { screens: "screens", terminals: "terminals" };
+/// Where each is held in a link's memory: read on this link once there.
+const HELD_AT: Record<OwedRead, string> = { screens: "screens", terminals: "terminals", machineLogins: logins.HELD };
 
 function overviewPatchTouches(data: unknown, key: string): boolean {
   const set = get(data, "set");
@@ -636,7 +635,8 @@ export class StationsSync {
     }
     this.#catchingFrom(address);
     this.checkRestores(address);
-    const unread = (list: string) => () => link?.cursor.owe(list);
+    const epoch = link?.cursor.epoch ?? 0;
+    const unread = (list: string) => () => link?.cursor.owe(list, epoch);
     const read = (topic: Topic, path: string) => this.#read(address, topic, path, undefined, ctx, 0, unread(topic.topic));
     // The chats a UI has open, first: what was said in them after what is held, in the room kept for what is open. The
     // lists and the history behind them take a slow link a minute, and what an agent said while the stream was away
@@ -848,26 +848,14 @@ export class StationsSync {
   /// Whether a topic showing `what` of `address` is in use (`SHOWN_BY`).
   #shown(address: string, what: OwedRead): boolean {
     const store = this.#core.store;
-    const listed = LISTED_BY[what];
-    const ws = ofAddress(address);
-    return store.liveTopics().some((t) =>
-      (t.station === address && SHOWN_BY[what].includes(t.topic) && store.inUse(t)) ||
-      (listed !== undefined && t.station === address && t.topic === listed && store.subscribed(t)) ||
-      (listed !== undefined && t.topic === "longJobs" && t.scope === ws && store.inUse(t)));
-  }
-
-  /// Whether a station's `screens` or `terminals` (`topic`) is shown as it starts or is shown again: a page subscribes
-  /// to it, or Home's long jobs of its workspace are in use (`SHOWN_BY`).
-  shownNow(topic: Topic): boolean {
-    const what: OwedRead = topic.topic === "screens" ? "screens" : "terminals";
-    return typeof topic.station === "string" && this.#shown(topic.station, what);
+    return store.liveTopics().some((t) => t.station === address && SHOWN_BY[what].includes(t.topic) && store.inUse(t));
   }
 
   /// `what` of `address`, read in the background where something shows it, else owed till something does (`SHOWN_BY`).
   #readOrOwe(address: string, what: OwedRead, ctx: SpanContext | null = null): void {
     const link = this.#links.get(address);
     if (!link) return;
-    if (!this.#shown(address, what)) {
+    if (!link.wanted.delete(what) && !this.#shown(address, what)) {
       link.owed.add(what);
       return;
     }
@@ -883,7 +871,10 @@ export class StationsSync {
   /// in 待处理): what its stream's opening left owed is read now. One not reached reads it as its stream opens.
   owedShown(address: string, what: OwedRead, priority: number = Priority.shown): void {
     const link = this.#links.get(address);
-    if (!link?.owed.has(what) || !this.reachable(address)) return;
+    if (!link) return;
+    // (not read on this link and its stream not opened yet: read as it opens, `#readOrOwe`)
+    if (!link.owed.has(what) && !link.memory.fresh(HELD_AT[what])) link.wanted.add(what);
+    if (!link.owed.has(what) || !this.reachable(address)) return;
     link.owed.delete(what);
     this.#enqueue(address, what, priority, this.#owedRead(address, what, null, priority < Priority.shown));
   }
@@ -3327,6 +3318,7 @@ export class StationsSync {
     this.#enqueue(address, "marks", Priority.shown, this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link?.own || !this.reachable(address)) return;
+      const epoch = link.cursor.epoch;
       const whole = link.marksWanted.whole;
       const scope = { sessions: [...link.marksWanted.sessions], threads: [...link.marksWanted.threads] };
       link.marksWanted.sessions.clear();
@@ -3342,6 +3334,8 @@ export class StationsSync {
       if (whole) {
         link.marksPending = false;
         link.own = new OwnHeld(read, this.#me(address) ?? "");
+        // (all the marks: what a reading's read of them could not bring, as `#marksWhole`'s)
+        this.#paid(address, link, "chats", epoch);
       } else {
         if (!link.own.scoped(read, scope)) remakeWhole = true;
         for (const s of scope.sessions) link.pendingScopedMarks.sessions.add(s);

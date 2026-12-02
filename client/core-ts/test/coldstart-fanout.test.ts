@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { EVENTS_COALESCE_MS, READ_RETRY_MS } from "../src/station/sync.ts";
-import { subscribe } from "./helpers.ts";
+import { apply, subscribe } from "./helpers.ts";
 import { run } from "./run.ts";
 import { base, started, stationReplies, status } from "./station-fixture.ts";
 
@@ -121,3 +121,118 @@ for (const [list, path] of [["shared", "/admin/api/chats?shared=1"], ["marks", "
     }
   });
 }
+
+test("a chat opened alone on a station whose screens nothing read reads them once: its bar offers a browser tab", async () => {
+  const s = await started({ ...base(), "GET /screens": { screens: [{ id: "desktop", kind: "desktop", title: "桌面", width: 1280, height: 800, viewers: [] }], browser: true } });
+  try {
+    await s.host.time.pass(5_000, 50);
+    assert.ok(!asked(s.host).includes("/screens"), "nothing shows them yet");
+    const ui = s.core.connect();
+    const from = s.host.requests.length;
+    subscribe(s.core, ui, 1, { topic: "chat", station: "ws/st", thread: 7, session: null });
+    await s.host.time.pass(1_000, 50);
+    assert.deepEqual(asked(s.host, from).filter((p) => p === "/screens"), ["/screens"]);
+    const values = new Map<number, unknown>();
+    apply(s.host, values);
+    const chat = values.get(1) as { screens?: { id: string }[]; canBrowser?: boolean };
+    assert.deepEqual((chat.screens ?? []).map((x) => x.id), ["desktop"]);
+    assert.equal(chat.canBrowser, true, "its bar's way to the station's browser");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("Home shown after a chat of the same station has its screens as read, nothing owed", async () => {
+  const s = await started({ ...base(), "GET /screens": { screens: [{ id: "desktop", kind: "desktop", title: "桌面", width: 1280, height: 800, viewers: [] }], browser: true } });
+  try {
+    await s.host.time.pass(5_000, 50);
+    const ui = s.core.connect();
+    subscribe(s.core, ui, 1, { topic: "chat", station: "ws/st", thread: 7, session: null });
+    await s.host.time.pass(1_000, 50);
+    subscribe(s.core, ui, 2, { topic: "longJobs", scope: "ws" } as never);
+    await s.host.time.pass(1_000, 50);
+    assert.equal(s.core.inner.stations.isConfirmed("screens", "ws/st"), true, "the station's screens read in this run");
+    assert.equal(s.core.inner.stations.link("ws/st")!.owed.has("screens"), false);
+    assert.equal(asked(s.host).filter((p) => p === "/screens").length, 1);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a login a card names before its station's stream opened is read as the stream opens", async () => {
+  const s = await started(base(), 0, undefined, (f) => {
+    f.gate.stream = "hang";
+  });
+  try {
+    await s.host.time.pass(1_000, 50);
+    // (the card made before the station was reached: nothing owed yet, the want kept)
+    s.core.inner.views.loginOf("ws/st", "login-1");
+    await s.host.time.pass(100, 10);
+    assert.ok(!asked(s.host).includes("/machine-logins"));
+    s.gate.stream = "open";
+    const from = s.host.requests.length;
+    s.core.inner.stations.openEvents("ws/st", true);
+    await s.host.time.pass(5_000, 50);
+    assert.deepEqual(asked(s.host, from).filter((p) => p === "/machine-logins"), ["/machine-logins"]);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a station's rigs, devices and transfers are read again as their page is shown again, one read each at a time", async () => {
+  const s = await started(base());
+  try {
+    await s.host.time.pass(5_000, 50);
+    const ui = s.core.connect();
+    for (const [id, topic, path] of [[1, { topic: "rigs", workspace: "ws" }, "/rigs"], [2, { topic: "devices", workspace: "ws" }, "/devices"], [3, { topic: "driveTransfers", workspace: "ws" }, "/drive/transfers"]] as const) {
+      subscribe(s.core, ui, id, topic as never);
+      await s.host.time.pass(1_000, 50);
+      s.core.inner.store.unsubscribe(ui, id);
+      await s.host.time.pass(1_000, 50);
+      // Shown again before it is let go: what changed meanwhile is read.
+      const from = s.host.requests.length;
+      subscribe(s.core, ui, id, topic as never);
+      await s.host.time.pass(1_000, 50);
+      assert.ok(asked(s.host, from).includes(path), `${path} again: ${JSON.stringify(asked(s.host, from))}`);
+    }
+    // Shown, a stream opening reads each once, not once for the page and once for the stream.
+    const from = s.host.requests.length;
+    s.core.inner.stations.snapshot("ws/st");
+    await s.host.time.pass(5_000, 50);
+    const again = asked(s.host, from);
+    for (const path of ["/rigs", "/devices", "/drive/transfers"]) assert.equal(again.filter((p) => p === path).length, 1, `${path}: ${JSON.stringify(again)}`);
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a reading whose marks failed is not held back once a read of all the marks asked by an event brings them", async () => {
+  let fail = false;
+  const s = await started(base(), 0, undefined, (f) => {
+    f.gate.marks = true;
+    stationReplies(f.host, (req) => {
+      if (fail && req.method === "GET" && req.url.endsWith("/admin/api/chats?marks=1&own=1")) {
+        fail = false;
+        return status(503, { error: "busy" });
+      }
+      return undefined;
+    });
+  });
+  try {
+    await s.host.time.pass(1_000, 50);
+    await run(s.core.inner.data.written);
+    assert.equal(typeof s.core.inner.data.record("heard", "ws/st"), "string");
+    // Read afresh, its marks failing once; before their read is tried again, the station tells all of them changed.
+    fail = true;
+    s.core.inner.stations.snapshot("ws/st");
+    await s.host.time.pass(100, 10);
+    await run(s.core.inner.data.written);
+    assert.equal(s.core.inner.data.record("heard", "ws/st"), undefined, "not while the marks are owed");
+    s.push("chat-changed", {});
+    await s.host.time.pass(READ_RETRY_MS / 2, 10);
+    await run(s.core.inner.data.written);
+    assert.equal(typeof s.core.inner.data.record("heard", "ws/st"), "string", "the read of all the marks brings what was owed");
+  } finally {
+    s.core.close();
+  }
+});

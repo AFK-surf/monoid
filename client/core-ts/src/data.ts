@@ -2652,6 +2652,10 @@ export class Data {
         // (the logs opened lately written first: they go last, by when they were opened)
         this.flushMd();
         const to = this.#cap() * KEPT_TO;
+        // What the transcripts take, counted once and less each one let go by its own count (`log_bytes` by its key):
+        // summed again after each, a few thousand transcripts were a sum of all of them each (null: not counted here,
+        // what the whole database takes asked again).
+        let left = db.transcriptsUsed();
         const gone = new Set<string>();
         // (how many are asked for at once: more where all of those are shown or read, until none is left to ask for)
         let most = 50;
@@ -2675,9 +2679,10 @@ export class Data {
             // A chat may have opened since this list was read.
             if (this.#transcriptRead(l.station, l.id)) continue;
             gone.add(key);
+            if (left !== null) left -= db.transcriptBytes(l.station, l.id);
             db.evict(l.station, l.id);
             evicted = true;
-            if (!this.#transcriptsPast(db, to)) return;
+            if (left !== null ? left <= to : !this.#transcriptsPast(db, to)) return;
             yield* Effect.yieldNow;
           }
         }

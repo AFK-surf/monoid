@@ -409,6 +409,10 @@ test("a_chat_opening_is_one_trace_its_requests_carry_and_ember_cloud_gets", asyn
   // nothing; what the Rust core's chat.open traced is the station's own reading, one trace from its connecting on.
   const { host, core } = await started({ ...base(), "GET /memory": { global: "" } }, 1);
   const ui = core.connect();
+  // (Home's long jobs, as the app keeps them: its stations' screens, which a chat's bar shows too, read as they are
+  // shown, sync.ts `SHOWN_BY`; a chat opened on a station whose screens nothing read reads them, coldstart-fanout.test.ts)
+  subscribe(core, ui, 2, { topic: "longJobs", scope: "ws" });
+  await host.settle();
   const before = host.requests.length;
   subscribe(core, ui, 1, { topic: "chat", station: "ws/st", thread: 7 });
   await host.settle();

@@ -171,16 +171,21 @@ export function transfersView(inner: Inner, ws: string): J {
   return { supported: held.some(([, h]) => h?.supported === true), loaded: held.some(([, h]) => h !== undefined && h.supported !== null), transfers };
 }
 
+/// A station's transfers read, under one key whoever asks (the list shown, a stream opening while it is): one at a time.
+function readSoon(inner: Inner, address: string, priority: number): void {
+  inner.scheduler.enqueue(address, `${address} driveTransfers`, priority, read(inner, address));
+}
+
 function owner(inner: Inner): Owner {
+  // (shown again, too: what changed while it was not is not known)
+  const shown = (topic: Topic) => {
+    const ws = topic.workspace as string;
+    for (const s of stationsOf(inner, ws)) readSoon(inner, `${ws}/${s.id}`, Priority.shown);
+  };
   return {
     owns: (topic: Topic) => topic.topic === "driveTransfers",
-    start: (topic: Topic) => {
-      const ws = topic.workspace as string;
-      for (const s of stationsOf(inner, ws)) {
-        const address = `${ws}/${s.id}`;
-        inner.scheduler.enqueue(address, `${address} driveTransfers`, Priority.shown, read(inner, address));
-      }
-    },
+    start: shown,
+    resume: shown,
     compute: (topic: Topic) => ({ ok: transfersView(inner, typeof topic.workspace === "string" ? topic.workspace : "") }),
   };
 }
@@ -229,7 +234,7 @@ export function install(inner: Inner): void {
   inner.stations.also.push({
     // (as its stream opens only while its workspace's list is shown, which reads every station of it as it starts: the
     // stream tells each change meanwhile)
-    read: (address) => (inner.store.inUse({ topic: "driveTransfers", workspace: ofAddress(address) }) ? read(inner, address) : Effect.void),
+    read: (address) => Effect.sync(() => inner.store.inUse({ topic: "driveTransfers", workspace: ofAddress(address) }) && readSoon(inner, address, Priority.background)),
     event: (address, name, data) => {
       if (name === "drive-transfers" && isObject(get(data, "transfer"))) put(inner, address, get(data, "transfer"), true);
     },
