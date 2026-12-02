@@ -356,7 +356,7 @@ test "station update rows place version changes on their own line below the name
 fn su_row_title(t : @ui.Tester, name : String, at : String) -> (Double, Double, Double, Double) {
   match t.words_said().iter().find_first(fn(w) { w.0 == name && w.5 > 0.5 }) {
     Some((_, x, y, w, h, _)) => (x, y, w, h)
-    None => abort("\{at}: no row title \{name} read out in the dialog: \{Repr(t.words_said().map(fn(w) { w.0 }))}")
+    None => @halt.saying("\{at}: no row title \{name} read out in the dialog: \{Repr(t.words_said().map(fn(w) { w.0 }))}")
   }
 }
 
