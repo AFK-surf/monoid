@@ -8,6 +8,7 @@ import { personStations, personalStations, read as readLock } from "../src/views
 import { t } from "../src/i18n.ts";
 import { apply, call, subscribe, v } from "./helpers.ts";
 import { Status, base, started, stationReplies } from "./station-fixture.ts";
+import { OTHER_WORKSPACE_DELAY_MS } from "../src/station/link.ts";
 
 const S = "ws/st";
 
@@ -52,7 +53,44 @@ test("with otherWorkspaces off, a workspace's stations are linked only while it 
     assert.equal(s.core.inner.stations.link(S), undefined);
     call(s.core, ui, 7, "prefs.set", { otherWorkspaces: null });
     await s.host.time.pass(500, 10);
+    // (behind the workspace in view, a moment: link.ts OTHER_WORKSPACE_DELAY_MS)
+    assert.equal(s.core.inner.stations.link(S), undefined, "a workspace not in view waits behind the one in view");
+    await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS, 10);
     assert.ok(s.core.inner.stations.link(S), "linked again once every workspace is followed");
+  } finally {
+    s.core.close();
+  }
+});
+
+test("following every workspace, those not in view are dialed a moment after the one in view; one switched to, at once", async () => {
+  const s = await started(base());
+  const ui = s.core.connect();
+  try {
+    call(s.core, ui, 1, "client.focus", { visible: true, focused: true, workspace: "other-ws" });
+    await s.host.time.pass(500, 10);
+    // (its stations let go, as a core starting anew has none linked)
+    s.core.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({ ...(w as object), stations: [] }));
+    s.core.inner.stations.reconcile();
+    await s.host.time.pass(500, 10);
+    assert.equal(s.core.inner.stations.link(S), undefined);
+    s.core.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({ ...(w as object), stations: [{ id: "st", name: "studio", online: true, last_seen: null }] }));
+    s.core.inner.stations.reconcile();
+    await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS - 500, 10);
+    assert.equal(s.core.inner.stations.link(S), undefined, "not in view: waits behind the one in view");
+    // Switched to: dialed at once.
+    call(s.core, ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(10, 10);
+    assert.ok(s.core.inner.stations.link(S), "switched to: no wait");
+    // And let go again while another is in view, it waits the moment again, out of the way.
+    call(s.core, ui, 3, "client.focus", { visible: true, focused: true, workspace: "other-ws" });
+    s.core.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({ ...(w as object), stations: [] }));
+    s.core.inner.stations.reconcile();
+    s.core.inner.data.update({ topic: "workspace", workspace: "ws" }, (w) => ({ ...(w as object), stations: [{ id: "st", name: "studio", online: true, last_seen: null }] }));
+    s.core.inner.stations.reconcile();
+    await s.host.time.pass(OTHER_WORKSPACE_DELAY_MS - 500, 10);
+    assert.equal(s.core.inner.stations.link(S), undefined);
+    await s.host.time.pass(1_000, 10);
+    assert.ok(s.core.inner.stations.link(S), "dialed once its wait is over");
   } finally {
     s.core.close();
   }

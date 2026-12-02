@@ -27,9 +27,9 @@ test("frequent_combos_rank_usage_break_ties_by_recency_and_never_substitute_unav
   const combos = frequentCombos(history, options, current);
   assert.equal(combos.length, 3);
   // (the effort as the model's picker says it)
-  assert.equal(combos[0].label, "Astra · 中");
+  assert.equal(combos[0].label, "Astra · Medium");
   assert.equal(combos[0].name, "Astra");
-  assert.equal(combos[0].effortText, "中");
+  assert.equal(combos[0].effortText, "Medium");
   assert.equal(combos[0].runtimeText, undefined);
   assert.equal(combos[0].selected, true);
   assert.equal(combos[1].effort, "high");
@@ -42,13 +42,13 @@ test("frequent_combos_name_the_runtime_only_where_the_model_runs_on_more_than_on
   const options = [{ model: "deepseek-v4-1-flash", name: "DeepSeek V4.1 Flash", ids: ["deepseek-v4-1-flash"], runtimes: ["claude", "dsh"], efforts: { claude: ["low", "high"], dsh: ["low", "high"] }, accounts: { claude: [], dsh: [] } }];
   const history = recordCombo([], { model: "deepseek-v4-1-flash", runtime: "dsh", effort: "high" }, 1);
   const [combo] = frequentCombos(history, options, resolve(options, {}));
-  assert.equal(combo.label, "DeepSeek V4.1 Flash · DeepSeek Harness · 高");
+  assert.equal(combo.label, "DeepSeek V4.1 Flash · DeepSeek Harness · High");
   assert.equal(combo.name, "DeepSeek V4.1 Flash");
   assert.equal(combo.runtimeText, "DeepSeek Harness");
-  assert.equal(combo.effortText, "高");
+  assert.equal(combo.effortText, "High");
   // after its name in the panel the runtime's short name; its own control says the full one (the user, 2026-11-10:
   // 「agent runtime 可以用缩写，比如 CC，DSH」)
-  assert.equal(combo.text, "DSH · 高");
+  assert.equal(combo.text, "DSH · High");
 });
 
 test("frequent_combos_deduplicate_aliases_and_limit_visible_and_stored_history", () => {
@@ -112,12 +112,12 @@ test("frequent_combos_are_configurations_each_context_and_effort_counted_on_its_
   const combos = frequentCombos(history, options, current);
   // (a context no longer offered, 300K, drops its entry; a model only another station has is left out)
   assert.deepEqual(combos.map((c) => [c.effort, c.runtime, c.context]), [["high", "claude", 200_000], ["high", "claude", null], ["high", "dsh", null], ["low", "claude", null]]);
-  assert.deepEqual(combos.map((c) => c.text), ["CC · 高 · 200K", "CC · 高", "DSH · 高", "CC · 低"]);
+  assert.deepEqual(combos.map((c) => c.text), ["CC · High · 200K", "CC · High", "DSH · High", "CC · Low"]);
   assert.deepEqual(combos.map((c) => c.selected), [true, false, false, false]);
   // fixed to one runtime: its own alone, the runtime not said
   const fixed = frequentCombos(history, options, current, "claude");
   assert.deepEqual(fixed.map((c) => c.runtime), ["claude", "claude", "claude"]);
-  assert.deepEqual(fixed.map((c) => c.text), ["高 · 200K", "高", "低"]);
+  assert.deepEqual(fixed.map((c) => c.text), ["High · 200K", "High", "Low"]);
 });
 
 test("speed_choices_preserve_false_and_follow_the_runtime", () => {
@@ -261,7 +261,7 @@ test("devin_is_offered_after_cursor_each_model_at_its_own_thinking_levels", () =
   const fusionResolved = resolve(list, { runtime: "devin", model: "fusion-claude-opus-5-5-sidekick-swe-2-medium", effort: "high" });
   assert.deepEqual([fusionResolved.entry?.model, fusionResolved.entry?.name, fusionResolved.runtime, fusionResolved.effort], [
     "fusion-claude-opus-5-5-sidekick-swe-2-medium",
-    "Opus 5.5 + SWE-2 (中)",
+    "Opus 5.5 + SWE-2 (Medium)",
     "devin",
     "high",
   ]);
@@ -412,7 +412,7 @@ test("presetMeta builds summary, maker, runtime, and first folder metadata", () 
     station: "ws1/st1",
     instructions: "先跑测试",
   }, names);
-  assert.equal(full.summary, "Opus 5.5 高 Fast · still.fail, web-app +1 · Willow · 含指令");
+  assert.equal(full.summary, "Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令");
   assert.equal(full.runtime, "claude");
   assert.equal(full.maker?.id, "anthropic");
   assert.equal(full.dirName, "still.fail");
@@ -424,7 +424,7 @@ test("presetMeta builds summary, maker, runtime, and first folder metadata", () 
     autoStation: true,
     instructions: "   ",
   }, names);
-  assert.equal(auto.summary, "GPT-6 Astra 高 Ultrafast · 自动分配");
+  assert.equal(auto.summary, "GPT-6 Astra High Ultrafast · 自动分配");
   assert.equal(auto.dirName, undefined);
 
   const multi = presetMeta({ dirs: [], stations: ["st1", "st2"], instructions: "" }, names);

@@ -50,6 +50,9 @@ pub struct RowScope {
   priv mut tone : RowTone
   priv mut title_cut : Bool
   priv mut title_after : ((@view.View) -> Unit)?
+  priv mut title_after_shown : () -> Bool
+  priv mut title_after_baseline : Bool
+  priv mut lines_from_lead : Bool
   priv mut note : () -> String
   priv mut note_tone : RowNoteTone
   priv mut note_cut : Bool
@@ -83,8 +86,14 @@ pub fn RowScope::control(self : RowScope, build : (@view.View) -> Unit) -> Unit 
 /// What the row is by, before its title, made by `make`: held by its first line where lines are under it as a line
 /// icon is (`icon_line`: a status's dot, a mark), else as tall as it makes itself, across the row's middle (a person's
 /// picture, a tile).
-pub fn RowScope::lead(self : RowScope, make : (@view.View) -> Unit, icon_line? : Bool = true) -> Unit {
+pub fn RowScope::lead(
+  self : RowScope,
+  make : (@view.View) -> Unit,
+  icon_line? : Bool = true,
+  lines_from_lead? : Bool = false,
+) -> Unit {
   self.lead = if icon_line { LeadLine(make) } else { LeadMade(make) }
+  self.lines_from_lead = lines_from_lead
 }
 
 ///|
@@ -95,16 +104,22 @@ pub fn RowScope::icon(self : RowScope, name : String) -> Unit {
 
 ///|
 /// How its title (the row's `label`) is drawn: `tone`; `cut` short on its line where it has less room; `after` it on
-/// its line (a tag: whose it is, row_tag_node), the title cut short where the line has not the room for both.
+/// its line while `after_shown` says (a tag: whose it is, row_tag_node), the title cut short where the line has not
+/// the room for both; `after_baseline` lines bare text up on the title's first-line baseline (filled pills leave it
+/// false to stay centred across the row's middle).
 pub fn RowScope::title(
   self : RowScope,
   tone? : RowTone = RowNormal,
   cut? : Bool = false,
   after? : (@view.View) -> Unit,
+  after_shown? : () -> Bool = fn() { true },
+  after_baseline? : Bool = false,
 ) -> Unit {
   self.tone = tone
   self.title_cut = cut
   self.title_after = after
+  self.title_after_shown = after_shown
+  self.title_after_baseline = after_baseline
 }
 
 ///|
@@ -181,6 +196,9 @@ pub fn row_box_node(
     tone: RowNormal,
     title_cut: false,
     title_after: None,
+    title_after_shown: fn() { true },
+    title_after_baseline: false,
+    lines_from_lead: false,
     note: fn() { "" },
     note_tone: NoteMuted,
     note_cut: false,
@@ -229,12 +247,15 @@ pub fn row_box_node(
     below_open=s.below_open,
     note_cut=s.note_cut,
     title_after?=s.title_after,
+    title_after_shown=s.title_after_shown,
+    title_after_baseline=s.title_after_baseline,
     folds?,
     tail?=s.tail,
     tail_shown=s.tail_shown,
     title_cut=s.title_cut,
     value_cut=s.value_cut,
     chevron_room~,
+    lines_from_lead=s.lines_from_lead,
     busy?,
   )
 }

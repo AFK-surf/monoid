@@ -91,6 +91,8 @@ struct PairMet {
   workspaces : Array[String]
   mut until : Int64
   mut confirmed : Bool
+  // the roots of the person's own locks it said once it proved it knows the code (`Met`'s `roots`), by account
+  mut roots : Option[base_codec::Json]
 }
 
 /// What one trusted device answered a code typed (`tryOne`'s).
@@ -129,6 +131,10 @@ struct PairTry {
   mut hello : Option[base_codec::Json]
   mut oversized : Bool
   mut on_signed : Option[(String) -> Unit]
+  // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
+  mut personal : Option[PairTryPersonal]
+  // a try of a workspace root's confirmation (`lock.adoptNewRoot`, `cc_lock_adopt.pion`)
+  mut adopt : Option[PairAdopt]
 }
 
 fn PairTry::met_list(self : PairTry) -> Array[PairMet] {
@@ -290,6 +296,8 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
     hello: None,
     oversized: false,
     on_signed: None,
+    personal: None,
+    adopt: None,
   }
   self.pair.trying = Some(y)
   self.pair_changed()
@@ -665,6 +673,31 @@ fn ClientCore::pair_dial_answered(
     }
     _ => ()
   }
+  // (a root's confirmation shown only by a device that reads one, for that workspace alone: any other is one from
+  // before it, `pair_old_app`, its code never typed)
+  match y.adopt {
+    Some(ad) => {
+      let said_adopt = match base_codec::json_get(pair_or_null(answer), "adoptRoot") {
+        Some(base_codec::Json::Bool(true)) => true
+        _ => false
+      }
+      if !said_adopt || wss.length() != 1 || wss[0] != ad.ws {
+        let mut said = false
+        for i in 0..<y.last_ends.length() {
+          if y.last_ends[i].code == "pair_old_app" {
+            said = true
+          }
+        }
+        if !said {
+          y.last_ends.push(protocol::CoreError::{ code: "pair_old_app", message: "the trusted device's app is too old for this request" })
+        }
+        line.close()
+        k(true)
+        return
+      }
+    }
+    None => ()
+  }
   self.pair_keep(y, id, line, wss)
   k(true)
 }
@@ -734,6 +767,7 @@ fn ClientCore::pair_keep(self : ClientCore, y : PairTry, id : String, line : Pai
     workspaces: workspaces,
     until: self.rt.now() + PAIR_WAIT_MS.to_int64(),
     confirmed: false,
+    roots: None,
   }
   y.met.set(id, m)
   if !y.met_order.contains(id) {
@@ -987,11 +1021,22 @@ fn ClientCore::pair_try_one_k(
     }
     match proved {
       Some(ks) => {
-        m.line.send(base_codec::json_obj([
+        let confirm : Array[(String, base_codec::Json)] = [
           ("t", base_codec::json_str("confirm")),
           ("mac", base_codec::json_str(base_codec::hex_encode(ks.mine))),
           ("waitAsk", base_codec::json_bool(true)),
-        ]))
+        ]
+        // (what this device says of itself only now, to the device that proved it knows the code: `later`)
+        match y.personal {
+          Some(pp) => match pp.later {
+            Some(l) => confirm.push(("later", l))
+            None => ()
+          }
+          None => ()
+        }
+        m.line.send(base_codec::json_obj(confirm))
+        // (the roots of the person's own locks it said: taken only now, from a device that proved it knows the code)
+        m.roots = personal_roots_said(base_codec::json_get(reply, "roots"))
         m.confirmed = true
         self.pair_next_k(m.line, within(PAIR_PROVE_MS), fn(a0 : Option[base_codec::Json]) -> Unit {
           let asked_until = self.rt.now() + PAIR_ASK_MS.to_int64()
@@ -1002,7 +1047,13 @@ fn ClientCore::pair_try_one_k(
             }
             if t == Some("approved") {
               let n = match base_codec::json_get(pair_or_null(a), "workspaces") {
-                Some(base_codec::Json::Arr(xs)) => xs.length()
+                Some(base_codec::Json::Arr(xs)) => {
+                  // (a root's confirmation: only one naming its workspace is one)
+                  match y.adopt {
+                    Some(ad) => if xs.contains(base_codec::json_str(ad.ws)) { xs.length() } else { 0 }
+                    None => xs.length()
+                  }
+                }
                 _ => 0
               }
               if n > 0 {
@@ -1017,6 +1068,7 @@ fn ClientCore::pair_try_one_k(
                 Some(base_codec::Json::Num(left, _)) => if left > 0.0 {
                   // (nothing signed there: its confirmation is not taken for one it may have signed)
                   m.confirmed = false
+                  m.roots = None
                   let said = match pair_jstr(pair_or_null(a), "error") {
                     Some(e) => if e.length() > 0 { Some(e) } else { None }
                     None => None
@@ -1092,6 +1144,7 @@ fn ClientCore::pair_conclude_k(
     return
   }
   let mut approved : Option[base_codec::Json] = None
+  let mut by : Option[String] = None
   let mut left = 0
   let mut retry_error : Option[String] = None
   let ends : Array[protocol::CoreError] = []
@@ -1099,7 +1152,10 @@ fn ClientCore::pair_conclude_k(
   for i in 0..<results.length() {
     let (m, r) = results[i]
     match r {
-      PairTried::Approved(a) => approved = Some(a)
+      PairTried::Approved(a) => {
+        approved = Some(a)
+        by = Some(m.id)
+      }
       PairTried::Left(l, e) => {
         if l > left {
           left = l
@@ -1118,15 +1174,14 @@ fn ClientCore::pair_conclude_k(
       }
     }
   }
-  let finish = fn(found : Option[base_codec::Json]) -> Unit {
+  // (`kept`: what was found is already pinned here, as `signedAnyway` found it, not pinned again)
+  let finish = fn(found : Option[base_codec::Json], kept : Bool) -> Unit {
     if !self.pair_current(y) {
       k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, ends) }))
       return
     }
     match found {
       Some(a) => {
-        pair_drop(y)
-        y.state = "done"
         let inn : Array[String] = []
         match base_codec::json_get(a, "workspaces") {
           Some(base_codec::Json::Arr(xs)) => {
@@ -1139,10 +1194,70 @@ fn ClientCore::pair_conclude_k(
           }
           _ => ()
         }
-        y.approved_in = Some(inn)
-        self.pair_changed()
-        // (each workspace it was signed in to read again at once, within one call's wait of the cloud)
-        self.pair_read_all_k(y.sub, inn, fn() -> Unit { k(Ok(a)) })
+        let wss : Array[String] = []
+        for i in 0..<inn.length() {
+          if !inn[i].starts_with("person:") {
+            wss.push(inn[i])
+          }
+        }
+        // (the try said done only once what it was approved with is taken here, `approvedNow`; failed where it is not)
+        let settle = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          if self.pair_current(y) {
+            pair_drop(y)
+            match r {
+              Err(e) => {
+                y.state = "failed"
+                y.error = Some(e.message)
+                self.pair_changed()
+                k(Err(e))
+                return
+              }
+              Ok(_) => {
+                y.state = "done"
+                y.approved_in = Some(inn)
+                self.pair_changed()
+              }
+            }
+          } else {
+            match r {
+              Err(e) => {
+                k(Err(e))
+                return
+              }
+              Ok(_) => ()
+            }
+          }
+          k(Ok(a))
+        }
+        // (a root's confirmation: the pin swapped as `commitAdoptedRoot` checks it, nothing else taken of the answer)
+        if y.adopt.is_some() {
+          self.adopt_approved_now_k(y, by, inn, a, settle)
+          return
+        }
+        // (the person's own locks it was put on pinned first; then each workspace it was signed in to read again at
+        // once, within one call's wait of the cloud)
+        let pinned = fn(pk : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+          if kept { pk(Ok(())) } else { self.personal_approved_now_k(y, by, inn, base_codec::json_get(a, "chains"), pk) }
+        }
+        pinned(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          match r {
+            Err(e) => settle(Err(e))
+            Ok(_) => {
+              // (put on the person's own lock: every workspace of theirs whose lock is held read too, as it may let
+              // this device in by it, `theirs`)
+              let affected = wss.copy()
+              if inn.contains(lock::person_ws(y.sub)) {
+                let owned = self.personal_owned_workspaces()
+                for i in 0..<owned.length() {
+                  if !affected.contains(owned[i]) && self.held_lock_of(owned[i]).is_some() {
+                    affected.push(owned[i])
+                  }
+                }
+              }
+              self.pair_read_all_k(y.sub, affected, fn() -> Unit { settle(Ok(())) })
+            }
+          }
+        })
       }
       None => {
         let mut still = false
@@ -1190,30 +1305,14 @@ fn ClientCore::pair_conclude_k(
       }
     }
   }
-  if approved.is_some() || ends.length() == 0 {
-    finish(approved)
+  // (a root's confirmation signs nothing anywhere: no lock to find it signed in by)
+  if approved.is_some() || ends.length() == 0 || y.adopt.is_some() {
+    finish(approved, false)
     return
   }
   // Not approved as far as this device heard, a trusted device having ended as the code was proved to it: it may
   // have signed it in all the same, its answer lost on the way back. The locks as they are kept say.
-  self.pair_signed_anyway_k(y, results, finish)
-}
-
-/// Each of `wss`' locks read again of the cloud, all at once; `k` once every read ended.
-fn ClientCore::pair_read_all_k(self : ClientCore, sub : String, wss : Array[String], k : () -> Unit) -> Unit {
-  if wss.length() == 0 {
-    k()
-    return
-  }
-  let left = [wss.length()]
-  for i in 0..<wss.length() {
-    self.pair_read_lock_k(sub, wss[i], fn() -> Unit {
-      left[0] -= 1
-      if left[0] == 0 {
-        k()
-      }
-    })
-  }
+  self.pair_signed_anyway_k(y, results, fn(found : Option[base_codec::Json]) -> Unit { finish(found, true) })
 }
 
 /// Where this device is signed in though no approval came (`signedAnyway`), as an approval would say it, or None:
@@ -1234,8 +1333,16 @@ fn ClientCore::pair_signed_anyway_k(
       _ => ()
     }
   }
-  let places = y.workspaces
-  unheard = unheard && places.length() > 0
+  let places : Array[String] = []
+  for i in 0..<y.workspaces.length() {
+    if !y.workspaces[i].starts_with("person:") {
+      places.push(y.workspaces[i])
+    }
+  }
+  // (the person's own lock it asked into: looked for by the roots the devices that went said, `recoverJoined`)
+  let (roots, gone) = self.personal_gone_roots(y, results)
+  let chain : Array[Option[Array[form::Json]]] = [None]
+  unheard = unheard && (places.length() > 0 || roots.length() > 0)
   let signed_in = fn() -> Array[String] {
     let now = self.pair_now_secs()
     let out : Array[String] = []
@@ -1252,18 +1359,28 @@ fn ClientCore::pair_signed_anyway_k(
   }
   let found = fn() -> Option[base_codec::Json] {
     let inn = signed_in()
-    if inn.length() == 0 {
+    if inn.length() == 0 && chain[0].is_none() {
       return None
     }
     let ws_json : Array[base_codec::Json] = []
     for i in 0..<inn.length() {
       ws_json.push(base_codec::json_str(inn[i]))
     }
-    Some(base_codec::json_obj([
-      ("t", base_codec::json_str("approved")),
-      ("workspaces", base_codec::json_arr(ws_json)),
-      ("failed", base_codec::json_arr([])),
-    ]))
+    let fields = [("t", base_codec::json_str("approved")), ("workspaces", base_codec::json_arr(ws_json)), ("failed", base_codec::json_arr([]))]
+    match chain[0] {
+      Some(c) => {
+        let sub = self.membership.effective_sub()
+        ws_json.push(base_codec::json_str(lock::person_ws(sub)))
+        let arr : Array[base_codec::Json] = []
+        for i in 0..<c.length() {
+          arr.push(form_to_codec(c[i]))
+        }
+        fields[1] = ("workspaces", base_codec::json_arr(ws_json))
+        fields.push(("chains", base_codec::json_obj([(sub, base_codec::json_arr(arr))])))
+      }
+      None => ()
+    }
+    Some(base_codec::json_obj(fields))
   }
   let answered = [false]
   let answer = fn() -> Unit {
@@ -1274,15 +1391,35 @@ fn ClientCore::pair_signed_anyway_k(
     y.on_signed = None
     k(found())
   }
-  let look = fn(lk : () -> Unit) -> Unit {
-    let inn = signed_in()
-    let unread : Array[String] = []
-    for i in 0..<places.length() {
-      if !inn.contains(places[i]) {
-        unread.push(places[i])
-      }
+  // (the wait ended, `expired`, takes no lock found after it; one being taken as it ends, `taking`, is waited for, so
+  // what is answered is what is kept: never a failure said of a lock pinned)
+  let expired = [false]
+  let taking = [false]
+  let deadline = fn() -> Unit {
+    expired[0] = true
+    if !taking[0] {
+      answer()
     }
-    self.pair_read_all_k(y.sub, unread, lk)
+  }
+  // (each lock of the person's not found yet looked for first, then each place not signed in yet read)
+  let look = fn(lk : () -> Unit) -> Unit {
+    let joins = if unheard { roots } else { [] }
+    self.personal_signed_look_k(y, joins, gone, chain, waited=fn() -> Bool { !answered[0] && !expired[0] }, taking=fn() -> Unit { taking[0] = true }, fn() -> Unit {
+      if taking[0] {
+        taking[0] = false
+        if expired[0] {
+          answer()
+        }
+      }
+      let inn = signed_in()
+      let unread : Array[String] = []
+      for i in 0..<places.length() {
+        if !inn.contains(places[i]) {
+          unread.push(places[i])
+        }
+      }
+      self.pair_read_all_k(y.sub, unread, lk)
+    })
   }
   if unheard {
     y.on_signed = Some(fn(ws : String) -> Unit {
@@ -1290,7 +1427,7 @@ fn ClientCore::pair_signed_anyway_k(
         answer()
       }
     })
-    self.pair_after(PAIR_SIGNED_MS, "pair signed", answer)
+    self.pair_after(PAIR_SIGNED_MS, "pair signed", deadline)
   }
   look(fn() -> Unit {
     if found().is_some() || !unheard {
@@ -1298,32 +1435,6 @@ fn ClientCore::pair_signed_anyway_k(
       return
     }
     self.pair_look_again(0, look, found, answer, answered)
-  })
-}
-
-fn ClientCore::pair_look_again(
-  self : ClientCore,
-  n : Int,
-  look : (() -> Unit) -> Unit,
-  found : () -> Option[base_codec::Json],
-  answer : () -> Unit,
-  answered : Array[Bool],
-) -> Unit {
-  if n >= PAIR_SIGNED_AGAIN.length() || answered[0] {
-    return
-  }
-  // timer: a retry after a failure (its answer lost), with a backoff, within PAIR_SIGNED_MS
-  self.pair_after(PAIR_SIGNED_AGAIN[n], "pair signed again", fn() -> Unit {
-    if answered[0] {
-      return
-    }
-    look(fn() -> Unit {
-      if found().is_some() {
-        answer()
-      } else {
-        self.pair_look_again(n + 1, look, found, answer, answered)
-      }
-    })
   })
 }
 

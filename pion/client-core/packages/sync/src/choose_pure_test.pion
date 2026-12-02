@@ -51,7 +51,7 @@ test "frequent combos rank by use, break ties by recency and never substitute an
   }
   let combos = cpt_combos(history, options, "{\"model\":\"astra\",\"runtime\":\"codex\",\"effort\":\"medium\"}")
   cpt_must(combos.length() == 3, "three: " + combos.length().to_string())
-  cpt_must(cpt_s(combos[0], "label") == "Astra · 中" && cpt_s(combos[0], "effortText") == "中" && cpt_s(combos[0], "runtimeText") == "absent" && cpt_s(combos[0], "selected") == "true", "first: " + base_codec::json_stringify(combos[0]))
+  cpt_must(cpt_s(combos[0], "label") == "Astra · Medium" && cpt_s(combos[0], "effortText") == "Medium" && cpt_s(combos[0], "runtimeText") == "absent" && cpt_s(combos[0], "selected") == "true", "first: " + base_codec::json_stringify(combos[0]))
   cpt_must(cpt_s(combos[1], "effort") == "high", "then high")
   cpt_must(cpt_s(combos[2], "label") == "Astra · 默认深度" && cpt_s(combos[2], "selected") == "false", "the default last: " + base_codec::json_stringify(combos[2]))
 }
@@ -60,7 +60,7 @@ test "frequent combos name the runtime only where the model runs on more than on
   let options = cpj_arr("[{\"model\":\"deepseek-v4-1-flash\",\"name\":\"DeepSeek V4.1 Flash\",\"ids\":[\"deepseek-v4-1-flash\"],\"runtimes\":[\"claude\",\"dsh\"],\"efforts\":{\"claude\":[\"low\",\"high\"],\"dsh\":[\"low\",\"high\"]},\"accounts\":{\"claude\":[],\"dsh\":[]}}]")
   let history = cpt_record([], "{\"model\":\"deepseek-v4-1-flash\",\"runtime\":\"dsh\",\"effort\":\"high\"}", 1)
   let combo = cpt_combos(history, options, "{}")[0]
-  cpt_must(cpt_s(combo, "label") == "DeepSeek V4.1 Flash · DeepSeek Harness · 高" && cpt_s(combo, "runtimeText") == "DeepSeek Harness" && cpt_s(combo, "text") == "DSH · 高", "named: " + base_codec::json_stringify(combo))
+  cpt_must(cpt_s(combo, "label") == "DeepSeek V4.1 Flash · DeepSeek Harness · High" && cpt_s(combo, "runtimeText") == "DeepSeek Harness" && cpt_s(combo, "text") == "DSH · High", "named: " + base_codec::json_stringify(combo))
   let mut h : Array[base_codec::Json] = []
   let many : Array[base_codec::Json] = []
   for i in 0..<70 {
@@ -124,14 +124,14 @@ test "frequent combos are configurations: each context and effort counted on its
     said.push(cpt_s(combos[i], "text"))
     sel.push(cpt_s(combos[i], "selected"))
   }
-  cpt_must(mn_join(said, "|") == "CC · 高 · 200K|CC · 高|DSH · 高|CC · 低", "their words: " + mn_join(said, "|"))
+  cpt_must(mn_join(said, "|") == "CC · High · 200K|CC · High|DSH · High|CC · Low", "their words: " + mn_join(said, "|"))
   cpt_must(mn_join(sel, "|") == "true|false|false|false", "selected: " + mn_join(sel, "|"))
   let fixed = cpt_combos(history, options, "{\"model\":\"opus\",\"runtime\":\"claude\",\"effort\":\"high\",\"context\":200000}", fixed=Some("claude"))
   let ftext : Array[String] = []
   for i in 0..<fixed.length() {
     ftext.push(cpt_s(fixed[i], "text"))
   }
-  cpt_must(mn_join(ftext, "|") == "高 · 200K|高|低", "fixed: " + mn_join(ftext, "|"))
+  cpt_must(mn_join(ftext, "|") == "High · 200K|High|Low", "fixed: " + mn_join(ftext, "|"))
 }
 
 test "a choice resolved: speed kept where its runtime has one; accounts' levels; context steps" {
@@ -203,10 +203,10 @@ test "a preset's summary, maker, runtime and first folder; how wide words are" {
     base_codec::json_obj(out)
   }
   let full = meta("{\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\",\"effort\":\"high\",\"fast\":true},\"dirs\":[{\"path\":\"/Users/me/projects/still.fail\",\"repo\":\"github.com/AFK-surf/still.fail\"},{\"path\":\"/Users/me/code/web-app\",\"repo\":\"github.com/acme/web-app\"},{\"path\":\"/Users/me/code/backend\"}],\"station\":\"ws1/st1\",\"instructions\":\"先跑测试\"}")
-  cpt_must(cpt_s(full, "summary") == "Opus 5.5 高 Fast · still.fail, web-app +1 · Willow · 含指令" && cpt_s(full, "runtime") == "claude" && cpt_s(full, "dirName") == "still.fail" && cpt_s(full, "dirRepo") == "github.com/AFK-surf/still.fail", "full: " + base_codec::json_stringify(full))
+  cpt_must(cpt_s(full, "summary") == "Opus 5.5 High Fast · still.fail, web-app +1 · Willow · 含指令" && cpt_s(full, "runtime") == "claude" && cpt_s(full, "dirName") == "still.fail" && cpt_s(full, "dirRepo") == "github.com/AFK-surf/still.fail", "full: " + base_codec::json_stringify(full))
   cpt_must(cpt_s(cj_at(full, "maker"), "id") == "anthropic", "its maker")
   let auto = meta("{\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\",\"effort\":\"high\",\"speed\":\"ultrafast\"},\"dirs\":[],\"autoStation\":true,\"instructions\":\"   \"}")
-  cpt_must(cpt_s(auto, "summary") == "GPT-6 Astra 高 Ultrafast · 自动分配" && cpt_s(auto, "dirName") == "absent", "auto: " + base_codec::json_stringify(auto))
+  cpt_must(cpt_s(auto, "summary") == "GPT-6 Astra High Ultrafast · 自动分配" && cpt_s(auto, "dirName") == "absent", "auto: " + base_codec::json_stringify(auto))
   cpt_must(cpt_s(meta("{\"dirs\":[],\"stations\":[\"st1\",\"st2\"],\"instructions\":\"\"}"), "summary") == "2 台 station", "stations")
   let win = meta("{\"dirs\":[{\"path\":\"D:\\\\Work\\\\monoid\\\\\"},{\"path\":\"C:\\\\Code\\\\app\"}],\"instructions\":\"\"}")
   cpt_must(cpt_s(win, "dirName") == "monoid" && cpt_s(win, "summary") == "monoid, app", "Windows folders: " + base_codec::json_stringify(win))

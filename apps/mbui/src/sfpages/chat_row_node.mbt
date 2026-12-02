@@ -1187,12 +1187,7 @@ fn row_aside_w_node(v : @view.View, item : ChatItem, lead : String) -> Double {
   let more_w = fn(n : Int) { @ui.text_advance("+\{n}", size=@sf.node_sp(v, th.text_size(Meta).0)) }
   let parts : Array[Double] = []
   if groups.length() > 0 {
-    let shown = if groups.length() > aside_most { aside_most } else { groups.length() }
-    let mut w = aside_in + shown.to_double() * aside_agent_w + (shown - 1).to_double() * aside_agent_gap
-    if groups.length() > aside_most {
-      w = w + aside_agent_gap + more_w(groups.length() - aside_most)
-    }
-    parts.push(w)
+    parts.push(agents_w_of(groups, more_w))
   }
   if row_with_people(item, lead) {
     let shown = if people.length() > aside_most { aside_most } else { people.length() }
@@ -1214,6 +1209,42 @@ fn row_aside_w_node(v : @view.View, item : ChatItem, lead : String) -> Double {
     return 0.0
   }
   parts.fold(init=0.0, fn(a, b) { a + b }) + (parts.length() - 1).to_double() * aside_parts_gap
+}
+
+///|
+/// How wide row_agents_node's marks of `groups` (agent_groups') are, a +N `more_w` wide.
+fn agents_w_of(groups : Array[@sfbase.RowAgent], more_w : (Int) -> Double) -> Double {
+  let shown = if groups.length() > aside_most { aside_most } else { groups.length() }
+  let mut w = aside_in + shown.to_double() * aside_agent_w + (shown - 1).to_double() * aside_agent_gap
+  if groups.length() > aside_most {
+    w = w + aside_agent_gap + more_w(groups.length() - aside_most)
+  }
+  w
+}
+
+///|
+/// How wide row_agents_node shows `agents` (alone in a row's corner: a sub-chat's), its words at the system's size of
+/// words where `v` is drawn; 0 for none.
+pub fn row_agents_w_node(v : @view.View, agents : Array[@sfbase.RowAgent]) -> Double {
+  let groups = @sfbase.agent_groups(agents)
+  if groups.is_empty() {
+    return 0.0
+  }
+  let size = @sf.node_sp(v, @ui.tree_theme().text_size(Meta).0)
+  agents_w_of(groups, fn(n) { @ui.text_advance("+\{n}", size~) })
+}
+
+///|
+/// Twice the distance from the end of row_agents_node's marks of `agents` to the centre of the last of them (its +N's
+/// words, else a mark): for list_row_node's `corner_end`, so that last one stands in the row's end column.
+pub fn row_agents_end_w_node(v : @view.View, agents : Array[@sfbase.RowAgent]) -> Double {
+  let groups = @sfbase.agent_groups(agents)
+  if groups.length() > aside_most {
+    let size = @sf.node_sp(v, @ui.tree_theme().text_size(Meta).0)
+    @ui.text_advance("+\{groups.length() - aside_most}", size~)
+  } else {
+    aside_agent_w
+  }
 }
 
 ///|

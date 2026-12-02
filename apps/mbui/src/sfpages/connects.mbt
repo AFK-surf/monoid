@@ -883,28 +883,26 @@ fn cn_waiting_app_node(
       },
     )
   }
-  @sf.link_row_node(
-    r,
-    fn() { text(av(), "name") },
-    fn() {  },
-    note=where_,
-    note_cut=true,
-    goes=false,
-    lead=LeadLine(fn(l) {
+  @sf.row_box_node(r, fn() { text(av(), "name") }, fn(row) {
+    row.lead(fn(l) {
       l.margin(Is((-4.0, 0.0, 0.0, 0.0))) |> ignore
       l.box(fn(k) {
         @sf.style_node(k, fn() { cn_kind_box })
         @sf.drawable_node(k, "slack", cn_waiting_mark) |> ignore
       })
       |> ignore
-    }),
+    })
     // its Slack workspace after its name, no mark again (the row leads with Slack's: a platform's mark said once)
-    title_after=fn(t) {
-      t.drops(Is(cn_drop_team)) |> ignore
-      @sf.words_node(t, fn() { text(av(), "team") }, fn() { cn_meta }) |> ignore
-    },
-    title_after_shown=fn() { opt_text(av(), "team") is Some(_) },
-    control=fn(e) {
+    row.title(
+      after=fn(t) {
+        t.drops(Is(cn_drop_team)) |> ignore
+        @sf.words_node(t, fn() { text(av(), "team") }, fn() { cn_meta }) |> ignore
+      },
+      after_shown=fn() { opt_text(av(), "team") is Some(_) },
+      after_baseline=true,
+    )
+    row.note(where_, cut=true)
+    row.control(fn(e) {
       @sf.row_end_facts_node(e, fn(e) {
         e.box(fn(f) {
           @sf.style_node(f, fn() { cn_facts })
@@ -927,8 +925,8 @@ fn cn_waiting_app_node(
         // dropped from under ⋯ (its menu), asked again first; it stays in Slack
         c.show(fn() { !dropping() }, fn(m) { cn_more_node(m, drop) })
       })
-    },
-  )
+    })
+  })
 }
 
 ///|

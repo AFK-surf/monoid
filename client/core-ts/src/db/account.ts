@@ -299,6 +299,7 @@ export class AccountDb {
       this.#hurry();
     } finally {
       this.#logs.invalidateUsed();
+      this.#keptCache.invalidate();
     }
   }
 
@@ -443,6 +444,7 @@ export class AccountDb {
       this.#cache.clear();
       this.kept.forget();
       this.#logs.onRollback();
+      this.#keptCache.invalidate();
       this.#lists.clear();
       this.#chats.onRollback();
       this.#slack.onRollback();
@@ -469,6 +471,7 @@ export class AccountDb {
       this.#said(error);
     }
     this.#logs.invalidateUsed();
+    this.#keptCache.invalidate();
     this.onCommit(changes);
     this.#settled(durableErr);
   }
@@ -586,6 +589,7 @@ export class AccountDb {
       return false;
     } finally {
       this.#logs.invalidateUsed();
+      this.#keptCache.invalidate();
     }
   }
 
@@ -909,6 +913,9 @@ export class AccountDb {
   keepMd(station: string, of: string, key: string, json: string, at: number, replaces?: string): void { this.#keptCache.keepMd(station, of, key, json, at, replaces); }
   flushMd(station: string, puts: readonly MdPut[], touches: readonly { key: string; at: number }[]): void { this.#keptCache.flushMd(station, puts, touches); }
   countLogs(): boolean { return this.#keptCache.countLogs(); }
+  transcriptsCounted(): boolean { return this.#keptCache.transcriptsCounted(); }
+  transcriptsUsed(): number | null { return this.#keptCache.transcriptsUsed(); }
+  transcriptBytes(station: string, session: string): number { return this.#keptCache.transcriptBytes(station, session); }
   cacheUsage(): { station: string; thread: number; view: J | null; sessions: string[]; bytes: number }[] { return this.#keptCache.cacheUsage(); }
   forgetChat(station: string, thread: number): void { this.#keptCache.forgetChat(station, thread); }
 

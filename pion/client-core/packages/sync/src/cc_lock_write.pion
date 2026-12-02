@@ -57,6 +57,8 @@ struct LockWrites {
   // (workspaces whose view is read again after the cloud asked to wait, `readSaid`'s `again`: one at a time each)
   said_again : Map[String, Int]
   mut said_seq : Int
+  // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
+  moving : Map[String, Bool]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -83,6 +85,7 @@ fn LockWrites::new() -> LockWrites {
     said_read: Map::new(),
     said_again: Map::new(),
     said_seq: 0,
+    moving: Map::new(),
   }
 }
 
@@ -101,6 +104,7 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.reads.clear()
   self.said_read.clear()
   self.said_again.clear()
+  self.moving.clear()
 }
 
 /// A lock held moved the workspace's authorization from `from` to `to` (`apply_lock_chain_for_workspace`), putting

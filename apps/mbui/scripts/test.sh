@@ -489,7 +489,8 @@ for t in $targets; do
           # took 82-107 s on one worker beside answers_still's 155 s, while 1/4 hit 217-226 s and 4/4 part 2/3 hit 304 s
           # timeout: refresh page-seconds.txt, give 3/4 four workers at 60 fps, drop 2/4's stale 300 s overhead, and
           # reckon 1/4 480, 3/4 180 and 4/4 240 so every 60 fps runner sits at ~148-154 core-s)
-          60) specs="4,4,480,1 4,4,0,1 4,4,180,1 12,12,240,1" ;;
+          # (small packages moved to realsize-rates: group 1 keeps only preview_tree's two halves (~200 s) beside its pages)
+          60) specs="4,4,200,1 4,4,0,1 4,4,180,1 12,12,240,1" ;;
           # (the first's packages' programs at 120 275 s beside its pages' 263, the job 295 s of its 5 minutes, main
           # 436755fc 43074044573, 2026-11-11: reckoned 160 s of its cores, they take some 500 now)
           # (the second's and the fourth's on three runners each at 120, twelve programs (mbui-check.yml's app-rates
@@ -499,7 +500,8 @@ for t in $targets; do
           # the fourth's part 1/3 ran 0.8-1.0: app 1/4 at 120 fps 223-275 s of its 5 minutes on main ec512e53 43542799229,
           # 93c11f44 43543602427, 64ef3c14 43546815737, the second's and fourth's parts 102-197. Reckoned 800: by the
           # table its pages 400 s to 242, the second's twelve programs +120, the fourth's +18, the third's +20)
-          120) specs="4,4,420,1 12,12,26,1 2,8,850,1 12,12,460,1" ;;
+          # (small packages moved to realsize-rates: group 1 has no other runs beside its pages at 120 fps)
+          120) specs="4,4,0,1 12,12,26,1 2,8,850,1 12,12,460,1" ;;
           # (the first's other runs at 24 and 7, the packages' programs, 105-133 s and 85-106 beside its pages, not the
           # 46 and 43 they were reckoned at: its job 235-266 s of its 5 minutes on main's runs of 2026-11-12, a3e59ea9
           # 43157398527, 36b56f21 43159426488, c9f8f144 43159891701; reckoned 300 of its cores, the third's 900 so that
@@ -517,7 +519,8 @@ for t in $targets; do
           # were 4.2 and 4.7 min of their 5 on main af1435b8 43476543010, the fourth's at 24 4.6 beside other runs of 600 s
           # of its cores (preview_tree's halves, chat_page_nodes' two, answers_still's) where it was reckoned 290. Each
           # reckoned for one rate: the first's packages' programs 75-87 s, the second's kept_rows run 12)
-          24 | 7) specs="4,4,225,1 4,4,50,1 1,4,500,2 4,4,600,1" ;;
+          # (small packages moved to realsize-rates: group 1 has no other runs beside its pages at 24 and 7 fps)
+          24 | 7) specs="4,4,0,1 4,4,50,1 1,4,500,2 4,4,600,1" ;;
           # (at the default rate each group's other runs reckoned as they now run, branch pushes of 2026-11-13
           # (mbui-chat-made-always 43343545286): the first's real_size half 190 s and preview_tree's halves 61 and 97
           # beside its pages, some 350 s of its cores where they were reckoned 80, its pages 215-229 s, app 1/4 209-242 s
@@ -710,7 +713,7 @@ for t in $targets; do
         runs+=("${rs_other[*]}")
       fi
     fi
-    # (default-rate small-package runs alongside realsize when PKGS_EXE is handed in without sfapp)
+    # (small-package runs alongside realsize at default and frame rates when PKGS_EXE is handed in without sfapp)
     if [ -n "${PKGS_EXE:-}" ] && [[ " $pkgs " != *" -p stillfail/sfapp "* ]]; then
       runs+=("@pkgs")
     fi
@@ -1074,18 +1077,14 @@ for t in $targets; do
     rm -rf "$d"
     return $c
   }
-  # pkgs_run DIR: the small packages' programs put there (PKGS_BUILD_OUT), side by side, each on two processes taking
-  # its next file (exe_run's): a process of all a package's files, as moon test runs it, was the first group's longest
-  # run at every rate on main's 14 runs of 2026-11-12, 124-246 s at 120 a second, its pages ending 30-93 s before it
-  # with its four cores to spare, app 1/4 at 120 fps 265 s of its 5 minutes (main 89fc703f 43324051783). On a runner
-  # of their own (APP_GROUP=pkgs) at the default rate too, each program on four: as moon test, one process a package,
-  # sfpages' 683 tests ran on one of its four cores and were cut at its deadline after a build of 130 s (#7244,
-  # 2026-11-18).
+  # pkgs_run DIR: the small packages' programs put there (PKGS_BUILD_OUT), side by side on PKGS_JOBS (4) workers taking
+  # balanced chunks of at most PKGS_CHUNK (12) tests, largest files first: with j=2 and unsplit alphabetical files,
+  # accounts_wbtest.mbt (72 tests, 146-173 s at 120 fps) ran as a single straggler and sfpages left 2 cores idle for
+  # 139 s while hitting the 5-minute timeout on main 0a73b4d1e (46967624590).
   # (testexe says each file's seconds of its package: scripts/page-seconds.sh takes sfapp's alone)
   # (PKGS_FILES: only those of a package's files, a package with none of them not run)
   pkgs_run() {
-    local e q k i=0 c=0 pids=() o f mine j=2
-    [ "${APP_GROUP:-}" = pkgs ] && j=4
+    local e q k i=0 c=0 pids=() o f mine j=${PKGS_JOBS:-4}
     o=$(mktemp -d)
     for e in $(cd "$1" && find . -name '*_test.exe' | sed 's|^\./||' | LC_ALL=C sort); do
       q=$(dirname "$e") k=${e%_test.exe}
@@ -1096,7 +1095,7 @@ for t in $targets; do
         for f in $PKGS_FILES; do [ "$(dirname "$f")" = "src/$q" ] && mine+=("$f"); done
         [ ${#mine[@]} != 0 ] || continue
       fi
-      exe_run "$1/$e" "$1/$q/__${k}_test_info.json" "$j" "stillfail/$q" "${mine[@]}" > "$o/$i" 2>&1 &
+      exe_run "$1/$e" "$1/$q/__${k}_test_info.json" "$j" "stillfail/$q" --chunk "${PKGS_CHUNK:-12}" "${mine[@]}" > "$o/$i" 2>&1 &
       pids+=($!) i=$((i + 1))
     done
     for e in "${pids[@]}"; do wait $e || c=1; done

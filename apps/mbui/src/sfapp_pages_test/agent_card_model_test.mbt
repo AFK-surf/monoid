@@ -19,10 +19,10 @@ test "a phone's agent card: 模型 says its model and how hard it thinks, over �
   // (2026-11-10: the only way to the model's panel was the row named 账号, and how hard it thinks was said nowhere
   // short of the panel)
   let t = phone_agent_card()
-  let model = t.get(Button, label="模型 Opus 5.5 · 高").rect
+  let model = t.get(Button, label="模型 Opus 5.5 · High").rect
   let account = t.get(Button, label="账号 林的 Max · 自动 5h 62% W 18%").rect
   assert_true(model.1 + model.3 <= account.1, msg="\{Repr(model)} \{Repr(account)}")
-  t.click(Button, label="模型 Opus 5.5 · 高")
+  t.click(Button, label="模型 Opus 5.5 · High")
   t.run_for(@ui.move_most_ms)
   t.run_for(@ui.move_most_ms)
   assert_true(t.query(Slider, label="思考深度") is Some(_) && t.query(Button, label="Opus 5.5") is Some(_), msg=t.semantics_dump())

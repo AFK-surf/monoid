@@ -76,9 +76,9 @@ jobs:
         # of five runners compiled the same program again, 60-150 s each, more than half of a push's runner time, and
         # four branches pushed at once waited up to 4 minutes for runners, 2026-10-31, as asked)
         # (the small packages' programs built once here (test.sh PKGS_BUILD_OUT, PKGS_BUILD_ONLY=1) and put in an
-        # artifact: their default-rate runs ride on realsize beside real_size_test.mbt's 3 idle cores (0 extra jobs),
-        # keeping cold release/* builds well under 5 minutes after 46160393323 (199 s build + >47 s run hit 246 s cut);
-        # their runs at 120, 60, 24 and 7 frames a second stay on app-rates' 1/4)
+        # artifact: their runs at the default rate and at 120, 60, 24 and 7 frames a second ride on realsize and
+        # realsize-rates (0 extra jobs), keeping cold release/* builds well under 5 minutes after 46160393323 and
+        # removing sfpages' 1094-test contention from app 1/4 at 120/60 fps after 46967624590's 306 s timeout)
         include:
           - { part: app, group: pkgs, store: app-pkgs }
           # (the flows at every rate, the default's too: replay-fps below, on the program replay-build makes once)
@@ -539,9 +539,9 @@ jobs:
       - if: steps.tests.outcome == 'success' && env.GROUP == 'build' && env.PART == 'pages_test' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-pages-test-${{ github.run_id }}", path: "${{ runner.temp }}/pages-test", retention-days: 1, compression-level: 6, overwrite: true }
-      # (the small packages' test programs and their tests' lists, for app-rates' 1/4's runs: after red tests too, the
-      # programs put there before they ran, so the rates' runs still say what they find; none put, the build failed.
-      # A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
+      # (the small packages' test programs and their tests' lists, for realsize's and realsize-rates' runs: after red
+      # tests too, the programs put there before they ran, so the rates' runs still say what they find; none put, the
+      # build failed. A branch's too, for rates-changed's runs of the packages' test files it changed: some 2 s of upload)
       - if: always() && !cancelled() && env.GROUP == 'pkgs' && github.event_name != 'workflow_run' && steps.handoff.outputs.manifest == ''
         uses: actions/upload-artifact@v4
         with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test", retention-days: 1, compression-level: 6, if-no-files-found: ignore, overwrite: true }
@@ -772,8 +772,6 @@ jobs:
     env: &app-env
       FPS: ${{ matrix.fps }}
       APP_PART: ${{ matrix.part }}
-      # (the first's at a rate runs the small packages' programs native built too, beside its pages: PKGS_EXE)
-      PKGS: ${{ matrix.group == '1/4' && matrix.fps != '' && 'yes' || '' }}
       MBUI_TEST_MOTION: ${{ (matrix.fps == '120' || matrix.fps == '60') && 'count' || '' }}
       # (and at the default rate each file's bars and what was found under them said too, where motion-bars sets them
       # beside the rates': a bar holds what the default run's frames find as well)
@@ -786,27 +784,20 @@ jobs:
       - if: needs.app-build.outputs.manifest == ''
         uses: actions/download-artifact@v4
         with: { name: "mbui-app-test-${{ github.run_id }}", path: "${{ runner.temp }}/app-test" }
-      - if: env.PKGS == 'yes' && needs.native.outputs.manifest == ''
-        uses: actions/download-artifact@v4
-        with: { name: "mbui-pkgs-test-${{ github.run_id }}", path: "${{ runner.temp }}/pkgs-test" }
       - name: The mbui app's tests (native, app ${{ matrix.group }}, on app-build's program)
         id: tests
         env:
           APP_MANIFEST: ${{ needs.app-build.outputs.manifest }}
-          PKGS_MANIFEST: ${{ needs.native.outputs.manifest }}
         run: |
           set -o pipefail
           MBUI_HANDOFF_MANIFEST="$APP_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/app-test" "$GITHUB_SHA"
-          [ "$PKGS" != yes ] || MBUI_HANDOFF_MANIFEST="$PKGS_MANIFEST" bash scripts/mbui-artifact-handoff.sh get "$RUNNER_TEMP/pkgs-test" "$GITHUB_SHA"
           chmod +x "$RUNNER_TEMP/app-test/sfapp.whitebox_test.exe" "$RUNNER_TEMP/app-test/testexe"
-          [ "$PKGS" != yes ] || find "$RUNNER_TEMP/pkgs-test" -type f \( -name '*.exe' -o -name testexe \) -exec chmod +x {} +
           # (each of FPS's rates in its turn, MBUI_TEST_FPS; none said: once, as by default)
           code=0
           for r in ${FPS:-default}; do
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
             TESTEXE="$RUNNER_TEMP/app-test/testexe" \
             APP_EXE="$RUNNER_TEMP/app-test/sfapp.whitebox_test.exe" APP_INFO="$RUNNER_TEMP/app-test/__whitebox_test_info.json" \
-            PKGS_EXE=${{ env.PKGS == 'yes' && format('{0}/pkgs-test', runner.temp) || '' }} \
               TIMES=1 TARGETS=native PARTS=app APP_GROUP=${{ matrix.group }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 \
               bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || code=1
           done
@@ -846,11 +837,9 @@ jobs:
   # The page tests again with frames drawn on run_for's way while the app asks for them (MBUI_TEST_FPS, mbui's
   # scripts/fps_check.sh): the same results, what a test asserts at a moment what is so at it however many frames came
   # before. Main's own run after a merge and the day's run; not a branch's pushes (the file's head).
-  # The first group's at each rate runs the small packages' programs too, native's: so these wait for native, and run
-  # whatever it said
   app-rates:
     name: native (app ${{ matrix.group }}${{ matrix.fps && format(' at {0} fps', matrix.fps) || '' }}${{ matrix.part && format(' part {0}', matrix.part) || '' }})
-    needs: [app-build, native]
+    needs: app-build
     if: ${{ !cancelled() && needs.app-build.result == 'success' && github.event_name != 'workflow_run' && inputs.rates != 'no' }}
     runs-on: ubuntu-24.04
     # (a push's 5 minutes; the day's, its pages in one process, 10)
@@ -922,7 +911,7 @@ jobs:
         fps: [""]
     env: &realsize-env
       FPS: ${{ matrix.fps }}
-      PKGS: ${{ matrix.fps == '' && 'yes' || '' }}
+      PKGS: "yes"
       MBUI_TEST_MOTION: ${{ (matrix.fps == '120' || matrix.fps == '60') && 'count' || '' }}
       MBUI_TEST_BARS: ${{ matrix.fps == '' && inputs.rates != 'no' && github.event_name != 'workflow_run' && '1' || '' }}
       MOTION_OUT: ${{ github.workspace }}/motion.txt
@@ -977,11 +966,12 @@ jobs:
           why=$(grep -a '^flow: \|assert_idle: not\|^test\.sh: ' "$RUNNER_TEMP/mbui-test.log" | grep -v 'not checked idle\|^test\.sh: \(a run of \|run in \|built in \|what failed, whole\|still running after \)\|^test\.sh: .* put in ' | sort -u | head -10)
           echo "::error title=check-mbui (realsize${{ matrix.fps && format(' at {0} fps', matrix.fps) || '' }}) failed at ${GITHUB_SHA:0:9}::$(printf '%s' "${failed:-${why:-(no test named: see the job summary)}}" | tr '\n' ';')"
 
-  # Real-size non-sweep tests at 120, 60, 24 and 7 frames a second on main and the day's run.
+  # Real-size non-sweep tests and small-package tests (PKGS_EXE from native) at 120, 60, 24 and 7 frames a second on
+  # main and the day's run.
   realsize-rates:
     name: native (realsize at ${{ matrix.fps }} fps)
-    needs: realsize-build
-    if: ${{ !cancelled() && needs.realsize-build.result == 'success' && github.event_name != 'workflow_run' && inputs.rates != 'no' }}
+    needs: [realsize-build, native]
+    if: ${{ !cancelled() && needs.realsize-build.result == 'success' && needs.native.result == 'success' && github.event_name != 'workflow_run' && inputs.rates != 'no' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:

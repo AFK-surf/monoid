@@ -252,6 +252,11 @@ export class StationTopics implements Owner {
     // A folder of the drive: read again each time it is shown (what is held is shown meanwhile); while shown, the station
     // says when something in it changes (sync.ts `driveWatch`).
     if (topic.topic === "drive") this.#sync.driveShown(station, topic.root as string, topic.path as string);
+    // Its screens, terminals and logins: read as its stream opens only where shown then, else once shown (sync.ts
+    // `SHOWN_BY`).
+    if (topic.topic === "screens" || topic.topic === "screenCard") this.#sync.owedShown(station, "screens");
+    if (topic.topic === "terminals" || topic.topic === "terminalCard") this.#sync.owedShown(station, "terminals");
+    if (topic.topic === "machineLogins" || topic.topic === "machineLogin" || topic.topic === "machineLoginScreen") this.#sync.owedShown(station, "machineLogins");
     // What a search finds there: asked once its words settle, while shown (sync.ts `searchShown`).
     if (topic.topic === "stationSearch") this.#sync.searchShown(topic);
     // The agents' memory: read each time it is shown (agents write it as they work), what was read last shown meanwhile.

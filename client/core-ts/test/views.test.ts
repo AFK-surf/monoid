@@ -360,21 +360,21 @@ test("a notice that a chat's run changed says what changed, what it runs on now 
   const shown = (was: J, now: J) => shownMessage({ authorKind: "ember", author: "ember", text: "已切换：…", change: { was, now } }, [], null, [], [], [], undefined).notice;
   // Another model and effort: those alone, before and after; the station's words given way to the viewer's.
   let notice = shown(run, { ...run, model: "claude-sonnet-5-5", effort: "medium" });
-  assert.equal(notice.words, "Opus 5.5 · 高 → Sonnet 5.5 · 中");
-  assert.equal(notice.short, "换成 Sonnet 5.5 · 中");
-  assert.deepEqual(notice.lines, ["之前：Claude Code · Opus 5.5 · 高 · 自动 · a@x.com", "现在：Claude Code · Sonnet 5.5 · 中 · 自动 · a@x.com"]);
+  assert.equal(notice.words, "Opus 5.5 · High → Sonnet 5.5 · Medium");
+  assert.equal(notice.short, "换成 Sonnet 5.5 · Medium");
+  assert.deepEqual(notice.lines, ["之前：Claude Code · Opus 5.5 · High · 自动 · a@x.com", "现在：Claude Code · Sonnet 5.5 · Medium · 自动 · a@x.com"]);
   assert.equal(notice.failed, false);
   // Its two sides apart, each with the mark it is drawn with: who made the model, else the runtime's maker.
-  assert.deepEqual(notice.sides, { was: "Opus 5.5 · 高", now: "Sonnet 5.5 · 中", to: "换成", wasMaker: "anthropic", wasRuntime: "claude", nowMaker: "anthropic", nowRuntime: "claude" });
+  assert.deepEqual(notice.sides, { was: "Opus 5.5 · High", now: "Sonnet 5.5 · Medium", to: "换成", wasMaker: "anthropic", wasRuntime: "claude", nowMaker: "anthropic", nowRuntime: "claude" });
   // Another runtime: its speed said only where both have one; the account kept to and the most context said whole.
   notice = shown(run, { ...run, runtime: "codex", model: "gpt-6", effort: "high", fast: true, profile: "cx", account: "b@x.com", pinned: true, context: 200000 });
   assert.equal(notice.words, "Claude Code · Opus 5.5 → Codex · GPT-6");
   assert.deepEqual(notice.sides, { was: "Claude Code · Opus 5.5", now: "Codex · GPT-6", to: "换成", wasMaker: "anthropic", wasRuntime: "claude", nowMaker: "openai", nowRuntime: "codex" });
   // The runtime's default model: no maker said, the app draws the runtime's.
   assert.equal(shown(run, { ...run, runtime: "agy", model: null }).sides.nowMaker, "");
-  assert.equal(notice.lines[1], "现在：Codex · GPT-6 · 高 · Fast · b@x.com · 上下文 200K");
+  assert.equal(notice.lines[1], "现在：Codex · GPT-6 · High · Fast · b@x.com · 上下文 200K");
   // An effort or a speed alone is named.
-  assert.equal(shown(run, { ...run, effort: "low" }).words, "思考深度：高 → 低");
+  assert.equal(shown(run, { ...run, effort: "low" }).words, "思考深度：High → Low");
   assert.equal(shown(run, { ...run, effort: "low" }).sides, undefined);
   assert.equal(shown({ ...run, fast: false }, { ...run, fast: true }).short, "速度：Fast");
   const codex = { ...run, runtime: "codex", model: "gpt-6-astra", fast: true };
@@ -387,7 +387,7 @@ test("a notice that a chat's run changed says what changed, what it runs on now 
   notice = shown(run, { ...run, profile: "cc2", account: "b@x.com" });
   assert.equal(notice.words, "账号：a@x.com → b@x.com");
   assert.equal(notice.short, "账号：b@x.com");
-  assert.equal(notice.lines[1], "现在：Claude Code · Opus 5.5 · 高 · 自动 · b@x.com");
+  assert.equal(notice.lines[1], "现在：Claude Code · Opus 5.5 · High · 自动 · b@x.com");
   // Not a change (an old station's notice, a message of an agent): as it was.
   assert.equal(shownMessage({ authorKind: "ember", author: "ember", text: "已压缩上下文" }, [], null, [], [], [], undefined).notice.short, undefined);
 });

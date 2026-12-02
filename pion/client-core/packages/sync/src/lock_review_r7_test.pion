@@ -216,3 +216,61 @@ test "review r8: a station keeping none whose roster's making was not read whole
   r7_must(mv_pref(w.core, "lockBodies").contains("\"kind\":\"station\""), "the adding kept")
   r7_must(w.asked("DELETE") == 0 && w.core.held_genesis_of(LW_WS) == Some(g), "the first station's receipt alone ends nothing")
 }
+
+test "review r9: a new log head and body hash said by heads alone, their making held back to the next answer, ends nothing though the roster kept here would" {
+  let k = lw_keys()
+  // (the lock and the logs kept here name the first station alone: its receipt alone would end the lock)
+  let (fx, body) = rd_stated(k, [mv_st()])
+  let kept_log = [fx.root_log[0], fx.root_log[1]]
+  let heads_of = fn(log : Array[form::Json], bodies : Array[form::Json]) -> String {
+    let bs : Array[String] = []
+    for i in 0..<bodies.length() {
+      bs.push("\"" + mv_body_hash(bodies[i]) + "\"")
+    }
+    "{\"bodies\":[" + bs.join(",") + "],\"lacking\":[],\"logs\":[[\"" + fx.root + "\",\"" + lw_hash(log[log.length() - 1]) + "\"]]}"
+  }
+  let none_of = fn(w : RdWorld) -> String {
+    base_codec::json_stringify(base_codec::json_obj([
+      ("head", base_codec::json_null()),
+      ("entries", base_codec::json_arr([])),
+      ("reset", rd_receipt(mv_st_seed(), w.genesis(), 100L)),
+      ("serves", base_codec::json_arr([base_codec::json_str("told"), base_codec::json_str("heads"), base_codec::json_str("bodies"), base_codec::json_str("logs")])),
+    ]))
+  }
+  let after = "GET /lock?after=" + (fx.chain.length() - 1).to_string()
+  let disk = MvFixture::{ chain: fx.chain, root_log: kept_log, open: fx.open, root: fx.root }
+  // control: heads saying nothing new, the receipt alone ends it (the roster kept here suffices)
+  let c = rd_world_of("r9-control", disk, [fx.open])
+  c.core.membership.set_role(LW_WS, "owner")
+  c.core.refresh_moved_effective(LW_WS)
+  c.st1.routes.set(after, (200, none_of(c)))
+  c.st1.routes.set("GET /lock/heads", (200, heads_of(kept_log, [fx.open])))
+  c.st2.routes.set(after, (503, "{}"))
+  let _ = c.read([mv_st()])
+  r7_must(c.st1.count("POST /lock/given") == 0, "nothing lacking, nothing asked: " + c.st1.seen.join(" | "))
+  r7_must(c.asked("DELETE") == 1, "the roster kept here alone ends it: " + c.cloud.asked.length().to_string())
+  // heads saying the root's log moved on and a body not held, their making held back to the next answer
+  let w = rd_world_of("r9-making", disk, [fx.open])
+  w.core.membership.set_role(LW_WS, "owner")
+  w.core.refresh_moved_effective(LW_WS)
+  let g = w.genesis()
+  w.st1.routes.set(after, (200, none_of(w)))
+  w.st1.routes.set("GET /lock/heads", (200, heads_of(fx.root_log, [fx.open, body])))
+  w.st1.routes.set("POST /lock/given", (503, "{}"))
+  w.st2.routes.set(after, (503, "{}"))
+  let ends = w.core.lock_read_part(LW_WS).ends
+  let out = w.read([mv_st()])
+  r7_must(w.st1.count("POST /lock/given") == 1, "its making asked once: " + w.st1.seen.join(" | "))
+  r7_must(!out.got && out.err.is_some(), "the making not read whole is the read's failure")
+  r7_must(w.asked("DELETE") == 0 && w.cloud.asked.length() == 0, "the cloud asked nothing though the roster kept here would end it")
+  r7_must(w.held() && w.core.held_genesis_of(LW_WS) == Some(g) && w.core.lock_read_part(LW_WS).ends == ends, "held as it was")
+  // the next answer gives both: kept, and the station the log adds, giving no receipt, holds the end back
+  w.st1.routes.set("POST /lock/given", (200, base_codec::json_stringify(base_codec::json_obj([
+    ("bodies", base_codec::json_arr([form_to_codec(body)])),
+    ("chains", base_codec::json_arr([mv_log_json(fx.root, fx.root_log)])),
+  ]))))
+  let _ = w.read([mv_st()])
+  r7_must(mv_pref(w.core, "lockBodies").contains("\"kind\":\"station\""), "the body kept")
+  r7_must(w.st1.count("POST /lock/given") == 2, "its making asked again")
+  r7_must(w.asked("DELETE") == 0 && w.core.held_genesis_of(LW_WS) == Some(g), "the station it adds holds the end back")
+}

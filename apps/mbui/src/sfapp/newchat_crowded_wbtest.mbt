@@ -114,7 +114,7 @@ test "narrow: the configurations used most under their title nearest how hard it
     // the models over them, 常用搭配 between the two: the user, 2026-11-10, 「常用模型配置需要跟普通的收藏模型从 ui 上区分开」;
     // each a configuration, the same model run two ways two of them: 「常用包括了思考深度和速度还有上下文长度」「是一种配置」)
     let rows = [
-      "Opus 5.5", "SWE-2", "Kimi For Coding · 高", "GPT-6 Astra · 高", "DeepSeek V4.1 Flash · DSH · 高", "GPT-6 Astra · 中",
+      "Opus 5.5", "SWE-2", "Kimi For Coding · High", "GPT-6 Astra · High", "DeepSeek V4.1 Flash · DSH · High", "GPT-6 Astra · Medium",
     ].map(fn(l) { t.get(Button, label=l) })
     for i in 1..<rows.length() {
       assert_true(rows[i].rect.1 > rows[i - 1].rect.1, msg="\{rows[i - 1].label} \{rows[i].label}")
@@ -148,16 +148,16 @@ test "narrow: the configurations used most under their title nearest how hard it
       .map(fn(b) { b.text })
       .collect()
     }
-    assert_true(words_of("SWE-2").contains("高"), msg="\{Repr(words_of("SWE-2"))}")
-    assert_true(words_of("GPT-6 Astra").contains("中"), msg="\{Repr(words_of("GPT-6 Astra"))}")
+    assert_true(words_of("SWE-2").contains("High"), msg="\{Repr(words_of("SWE-2"))}")
+    assert_true(words_of("GPT-6 Astra").contains("Medium"), msg="\{Repr(words_of("GPT-6 Astra"))}")
     let deep = words_of("DeepSeek V4.1 Flash")
     assert_true(deep.contains("DeepSeek V4.1 Flash"), msg="\{Repr(deep)}")
     assert_true(deep.iter().all(fn(w) { w == "DeepSeek V4.1 Flash" || w.has_prefix("DeepSeek H") }), msg="\{Repr(deep)}")
     // a configuration: how it runs in its capsule after its name
     let (rx, ry, rw, rh) = rows[4].rect
     assert_true(
-      t.boxes_held().iter().any(fn(b) { b.kind == "text" && b.text == "DSH · 高" && b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh }),
-      msg="DeepSeek V4.1 Flash's DSH · 高",
+      t.boxes_held().iter().any(fn(b) { b.kind == "text" && b.text == "DSH · High" && b.x >= rx && b.x < rx + rw && b.y >= ry && b.y < ry + rh }),
+      msg="DeepSeek V4.1 Flash's DSH · High",
     )
     assert_eq(t.audit().filter(fn(f) { !held.contains(f) }), [])
   })
@@ -170,7 +170,7 @@ test "narrow, models starred: a starred model's configuration under 常用搭配
     let t = crowded("newchat-crowded-model-liked")
     run_to_sheet_rest(t)
     let head = t.find("常用搭配").unwrap()
-    let combo = t.get(Button, label="Kimi For Coding · 高").rect
+    let combo = t.get(Button, label="Kimi For Coding · High").rect
     let model = t.get(Button, label="Kimi For Coding").rect
     assert_true(combo.1 > head.1 && model.1 < head.1, msg="\{Repr(combo)} \{Repr(model)} 常用搭配 at \{Repr(head)}")
     // (the star a model's: beside the model's row, none beside the configuration's)
@@ -186,12 +186,12 @@ test "narrow, models starred: a starred model's configuration under 常用搭配
       t.boxes_held().rev().iter().find_first(fn(b) { b.kind == "text" && b.text == name && b.x >= x && b.x < x + w && b.y >= y && b.y < y + h }).map(fn(b) { b.weight }).unwrap_or(0)
     }
     assert_true(
-      weight("DeepSeek V4.1 Flash · DSH · 高", "DeepSeek V4.1 Flash") > weight("GPT-6 Astra · 高", "GPT-6 Astra"),
+      weight("DeepSeek V4.1 Flash · DSH · High", "DeepSeek V4.1 Flash") > weight("GPT-6 Astra · High", "GPT-6 Astra"),
       msg="the picked one not drawn picked",
     )
-    assert_true(weight("GPT-6 Astra · 中", "GPT-6 Astra") == weight("GPT-6 Astra · 高", "GPT-6 Astra"))
+    assert_true(weight("GPT-6 Astra · Medium", "GPT-6 Astra") == weight("GPT-6 Astra · High", "GPT-6 Astra"))
     assert_eq(t.audit().filter(fn(f) { !held.contains(f) }), [])
-    t.click(Button, label="GPT-6 Astra · 高")
+    t.click(Button, label="GPT-6 Astra · High")
     t.run_for(@ui.move_most_ms)
     assert_eq((new_fix.model, new_fix.runtime, new_fix.effort), ("gpt-6-astra", "codex", "high"))
   })
@@ -202,11 +202,11 @@ test "narrow, crowded: the configuration used most wholly in view nearest how ha
   both_pages(fn() raise {
     let t = crowded("newchat-crowded-model")
     t.run_for(@ui.move_most_ms)
-    let first = t.get(Button, label="GPT-6 Astra · 中").rect
+    let first = t.get(Button, label="GPT-6 Astra · Medium").rect
     let effort = t.get(Slider, label="思考深度").rect
     assert_true(wholly_in_view(t, first), msg="\{Repr(first)}")
     assert_true(first.1 + first.3 <= effort.1, msg="\{Repr(first)} \{Repr(effort)}")
-    t.click(Button, label="GPT-6 Astra · 中")
+    t.click(Button, label="GPT-6 Astra · Medium")
     t.run_for(@ui.move_most_ms)
     assert_eq((new_fix.model, new_fix.runtime, new_fix.effort, new_fix.context), ("gpt-6-astra", "codex", "medium", ""))
   })
@@ -218,24 +218,24 @@ test "narrow, crowded: a configuration taken out of those used most leaves the s
     // (the user, 2026-11-13: 「去掉后要有补位（如果有的话），还要有动效」)
     let t = crowded("newchat-crowded-model-liked")
     t.run_for(@ui.move_most_ms)
-    for l in ["GPT-6 Astra · 中", "DeepSeek V4.1 Flash · DSH · 高", "GPT-6 Astra · 高", "Kimi For Coding · 高"] {
+    for l in ["GPT-6 Astra · Medium", "DeepSeek V4.1 Flash · DSH · High", "GPT-6 Astra · High", "Kimi For Coding · High"] {
       assert_true(t.query(Button, label="从常用搭配移除 " + l) is Some(_), msg="\{l} can not be taken out")
     }
-    assert_true(t.query(Button, label="Sonnet 5 · 中") is None, msg="a fifth used most shown")
-    let (rx, ry, rw, rh) = t.get(Button, label="GPT-6 Astra · 高").rect
-    let kimi = t.get(Button, label="Kimi For Coding · 高").rect
-    t.click(Button, label="从常用搭配移除 GPT-6 Astra · 高")
+    assert_true(t.query(Button, label="Sonnet 5 · Medium") is None, msg="a fifth used most shown")
+    let (rx, ry, rw, rh) = t.get(Button, label="GPT-6 Astra · High").rect
+    let kimi = t.get(Button, label="Kimi For Coding · High").rect
+    t.click(Button, label="从常用搭配移除 GPT-6 Astra · High")
     // (leaving: still drawn where it was, nothing to press there; the next not come yet, the rest where they were)
     t.run_for(@sf.leave_ms / 2.0)
     assert_true(
       t.boxes_held().iter().any(fn(b) { b.kind == "text" && b.text == "GPT-6 Astra" && b.opacity > 0.0 && b.y >= ry - 1.0 && b.y < ry + rh && b.x >= rx && b.x < rx + rw }),
       msg="gone at once from where it was",
     )
-    assert_true(t.query(Button, label="Sonnet 5 · 中") is None, msg="the next come before it has gone")
+    assert_true(t.query(Button, label="Sonnet 5 · Medium") is None, msg="the next come before it has gone")
     // (nothing to press where it leaves: what is under it, the panel's own ground)
     t.tap(rx + rw / 2.0, ry + rh / 2.0)
     assert_true(t.query(@ui.Role::Dialog) is Some(_) && new_fix.model == "deepseek-v4-1-flash", msg="it was pressed as it left")
-    assert_eq(t.get(Button, label="Kimi For Coding · 高").rect, kimi)
+    assert_eq(t.get(Button, label="Kimi For Coding · High").rect, kimi)
     // (gone: what was over it on its way down into its room)
     // (where its words are drawn: the configuration's, under the starred Kimi For Coding's)
     let kimi_drawn = fn() {
@@ -250,10 +250,10 @@ test "narrow, crowded: a configuration taken out of those used most leaves the s
     let kimi_there = kimi_drawn()
     assert_true(kimi_on_way > kimi_was + 0.5 && kimi_on_way < kimi_there - 0.5, msg="\{kimi_was} \{kimi_on_way} \{kimi_there}: not on its way")
     // (at rest: gone, the next used most in its place, the sheet open)
-    assert_true(t.query(@ui.Role::Dialog) is Some(_) && t.query(Button, label="从常用搭配移除 GPT-6 Astra · 高") is None)
-    assert_true(t.query(Button, label="GPT-6 Astra · 高") is None, msg="still in the sheet")
-    assert_true(t.query(Button, label="Sonnet 5 · 中") is Some(_), msg="none in its place")
-    assert_true(t.query(Button, label="GPT-6 Astra · 中") is Some(_) && t.query(Button, label="Kimi For Coding") is Some(_))
+    assert_true(t.query(@ui.Role::Dialog) is Some(_) && t.query(Button, label="从常用搭配移除 GPT-6 Astra · High") is None)
+    assert_true(t.query(Button, label="GPT-6 Astra · High") is None, msg="still in the sheet")
+    assert_true(t.query(Button, label="Sonnet 5 · Medium") is Some(_), msg="none in its place")
+    assert_true(t.query(Button, label="GPT-6 Astra · Medium") is Some(_) && t.query(Button, label="Kimi For Coding") is Some(_))
     assert_eq(new_fix.model, "deepseek-v4-1-flash", msg="a configuration picked")
   })
 }
@@ -264,7 +264,7 @@ test "narrow: a frequent model is applied without rearranging the sheet as it le
     let t = crowded("newchat-crowded-model")
     let used = t.find("常用搭配").unwrap()
     let runtime = t.find_last("DeepSeek Harness").unwrap()
-    t.click(Button, label="GPT-6 Astra · 中")
+    t.click(Button, label="GPT-6 Astra · Medium")
     assert_eq(new_fix.model, "gpt-6-astra")
     assert_eq(t.find("常用搭配"), Some(used), msg="the rows stay where they were as the sheet starts to close")
     t.run_for(@motion.pop_out_ms / 2.0)
@@ -278,7 +278,7 @@ test "narrow: a frequent model is applied without rearranging the sheet as it le
 test "narrow: no frequent combination left on the new chat's page" {
   both_pages(fn() raise {
     let t = crowded("newchat-crowded")
-    assert_true(t.query(Button, label="SWE-2 · 高") is None)
+    assert_true(t.query(Button, label="SWE-2 · High") is None)
   })
 }
 
@@ -300,7 +300,7 @@ test "narrow, a short window, models starred and used most: they scroll, how it 
     // of them, the last of them
     let all = t.get(Button, label="全部模型").rect
     assert_true(all.1 >= sheet.1 && all.1 + all.3 <= effort.1, msg="全部模型 \{Repr(all)}: the sheet \{Repr(sheet)}, how hard it thinks \{Repr(effort)}")
-    let models = t.get(Button, label="GPT-6 Astra · 中").rect
+    let models = t.get(Button, label="GPT-6 Astra · Medium").rect
     assert_true(models.1 < effort.1, msg="\{Repr(models)} \{Repr(effort)}")
   })
 }
@@ -325,20 +325,20 @@ test "narrow: the model's panel has those used most across it, every name whole,
     let t = crowded("newchat-providers-model", h=crowded_short)
     run_to_sheet_rest(t)
     let sheet = t.get(@ui.Role::Dialog).rect
-    for name in ["GPT-6 Astra", "DeepSeek V4.1 Flash", "Kimi For Coding", "DSH · 高"] {
+    for name in ["GPT-6 Astra", "DeepSeek V4.1 Flash", "Kimi For Coding", "DSH · High"] {
       assert_true(words_whole(t, name, sheet) is Some(_), msg="\{name} not whole in the sheet")
     }
     // how hard it thinks under the models, the runtime at the foot, each saying the one picked, the others a pick away
     // (2026-11-02 用户「手机上只有模型是平铺的」); their words whole, in the sheet
     let runtime = t.get(Button, label="DeepSeek Harness").rect
     let effort = t.get(Slider, label="思考深度").rect
-    let model = t.get(Button, label="GPT-6 Astra · 中").rect
+    let model = t.get(Button, label="GPT-6 Astra · Medium").rect
     assert_true(effort.1 > model.1 && runtime.1 > effort.1 + effort.3, msg="\{Repr(model)} \{Repr(effort)} \{Repr(runtime)}")
     assert_true(t.query(Radio, label="Claude Code") is None, msg="the runtimes not picked laid out")
     // (how hard it thinks: its stops on one line, the one it is at alone named)
-    assert_true(t.query(Radio, label="最高") is None && t.words().iter().all(fn(w) { w.0 != "最高" }), msg="the levels not picked named")
+    assert_true(t.query(Radio, label="Max") is None && t.words().iter().all(fn(w) { w.0 != "Max" }), msg="the levels not picked named")
     assert_true(runtime.1 + runtime.3 <= sheet.1 + sheet.3 && runtime.0 + runtime.2 <= sheet.0 + sheet.2)
-    for name in ["DeepSeek Harness", "高"] {
+    for name in ["DeepSeek Harness", "High"] {
       assert_true(words_whole(t, name, sheet) is Some(_), msg="\{name} not whole")
     }
     // all of them, a step in: the makers, more than the sheet has room for, scrolling, how hard it thinks and how it
@@ -350,7 +350,7 @@ test "narrow: the model's panel has those used most across it, every name whole,
     for name in ["Anthropic", "OpenAI", "DeepSeek"] {
       assert_true(words_whole(t, name, sheet) is Some(_), msg="\{name} not whole in the sheet")
     }
-    assert_true(t.query(Button, label="GPT-6 Astra · 中") is None, msg="the step before still said")
+    assert_true(t.query(Button, label="GPT-6 Astra · Medium") is None, msg="the step before still said")
     assert_true(t.query(Slider, label="思考深度") is Some(_) && t.query(Button, label="DeepSeek Harness") is Some(_))
     t.click(Button, label="Anthropic")
     t.run_for(@ui.move_most_ms)
@@ -367,7 +367,7 @@ test "narrow: the model's panel has those used most across it, every name whole,
     // and by the system's back: its first step, the sheet still open
     t.back()
     t.run_for(@ui.move_most_ms)
-    assert_true(t.query(Button, label="GPT-6 Astra · 中") is Some(_) && t.query(Button, label="DeepSeek") is None)
+    assert_true(t.query(Button, label="GPT-6 Astra · Medium") is Some(_) && t.query(Button, label="DeepSeek") is None)
   })
 }
 
@@ -380,7 +380,7 @@ test "narrow, few models: the same panel; one runtime, nothing to choose of it" 
     let model = t.get(Button, label="GPT-6").rect
     assert_true(t.query(Button, label="Claude Code") is None)
     assert_true(t.get(Slider, label="思考深度").rect.1 > model.1)
-    for name in ["Opus 5.5", "Sonnet 5", "GPT-6", "高"] {
+    for name in ["Opus 5.5", "Sonnet 5", "GPT-6", "High"] {
       assert_true(words_whole(t, name, sheet) is Some(_), msg="\{name} not whole in the sheet")
     }
     // (three models: all of them in the one list)
@@ -396,12 +396,12 @@ test "narrow: how hard it thinks its stops under the models: one tapped is made 
     let t = crowded("newchat-crowded-model")
     run_to_sheet_rest(t)
     let stops = t.get(Slider, label="思考深度")
-    assert_eq(stops.value, "高")
+    assert_eq(stops.value, "High")
     let (x, y, w, h) = stops.rect
     t.tap(x + w - w / 8.0, y + h / 2.0)
     t.run_for(@ui.move_most_ms)
     assert_eq(new_fix.effort, "max")
-    assert_eq(t.get(Slider, label="思考深度").value, "最高")
+    assert_eq(t.get(Slider, label="思考深度").value, "Max")
     let dot_side = @ui.Space::px(S1)
     let dots = t.drawn_rects().filter(fn(r) {
       r.2 == dot_side && r.3 == dot_side && r.0 >= x && r.0 <= x + w && r.1 >= y && r.1 <= y + h
@@ -422,9 +422,9 @@ test "wide: the model's panel beside its control has the models, how hard it thi
     // (the models, then the configurations used most at the foot of their column, then how it runs at the panel's foot;
     // seven models: all of them in the one list)
     let model = t.get(Button, label="Opus 5.5").rect
-    let used = t.get(Button, label="GPT-6 Astra · 中").rect
+    let used = t.get(Button, label="GPT-6 Astra · Medium").rect
     let runtime = t.get(Button, label="DeepSeek Harness").rect
-    let effort = t.get(Radio, label="高").rect
+    let effort = t.get(Radio, label="High").rect
     assert_true(model.1 < used.1 && used.1 < runtime.1, msg="\{Repr(model)} \{Repr(used)} \{Repr(runtime)}")
     assert_true(t.query(Button, label="全部模型") is None)
     // (2026-11-02 用户「思考深度放在整个面板的右边」「模型跟思考深度的并排的」)
@@ -444,7 +444,7 @@ test "wide: how hard it thinks one under another, from the least to the most" {
     let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
     t.run_for(squeeze_opening)
     // (in their order down their column: from the least to the most)
-    let order = ["低", "中", "高", "最高"].map(fn(l) { t.get(Radio, label=l).rect })
+    let order = ["Low", "Medium", "High", "Max"].map(fn(l) { t.get(Radio, label=l).rect })
     for i in 1..<order.length() {
       assert_true(order[i].0 == order[0].0 && order[i].1 > order[i - 1].1, msg="\{Repr(order)}")
     }
@@ -460,7 +460,7 @@ test "narrow, a short window, many models starred: the sheet opens at its foot, 
     // (2026-11-27 用户「还是默认滚到最下面吧，手机往上操作不方便」, in place of 2026-11-05's the one picked in view)
     let t = crowded("newchat-providers-model-far", h=crowded_short)
     run_to_sheet_rest(t)
-    let used = t.get(Button, label="GPT-6 Astra · 中").rect
+    let used = t.get(Button, label="GPT-6 Astra · Medium").rect
     assert_true(wholly_in_view(t, used), msg="those used most from \{Repr(used)}")
     let picked = t.get(Button, label="Sonnet 5").rect
     assert_true(!wholly_in_view(t, picked), msg="the one picked \{Repr(picked)} in view: not at the foot")
@@ -473,18 +473,18 @@ test "closed capsule uses short runtime label and keeps runtime ahead of effort 
     let roomy = crowded("newchat-crowded", w=520.0)
     let roomy_model = crowded_controls(roomy)[2]
     let roomy_texts = runs_in(roomy, (roomy_model.x, roomy_model.y, roomy_model.w, roomy_model.h)).map(fn(r) { r.text })
-    assert_true(roomy_texts.contains("DSH") && roomy_texts.contains("高"), msg="\{Repr(roomy_texts)}")
+    assert_true(roomy_texts.contains("DSH") && roomy_texts.contains("High"), msg="\{Repr(roomy_texts)}")
     assert_true(!roomy_texts.contains("DeepSeek Harness"), msg="\{Repr(roomy_texts)}")
-    // Narrowed to 420, model steps to short name (`V4.1 Flash`) first so both runtime (`DSH`) and effort (`高`) still fit.
+    // Narrowed to 420, model steps to short name (`V4.1 Flash`) first so both runtime (`DSH`) and effort (`High`) still fit.
     let mid = crowded("newchat-crowded", w=420.0)
     let mid_model = crowded_controls(mid)[2]
     let mid_texts = runs_in(mid, (mid_model.x, mid_model.y, mid_model.w, mid_model.h)).map(fn(r) { r.text })
-    assert_true(mid_texts.contains("V4.1 Flash") && mid_texts.contains("DSH") && mid_texts.contains("高"), msg="420: \{Repr(mid_texts)}")
-    // Narrowed further to 380, effort (`高`) drops while short name (`V4.1 Flash`) and short runtime (`DSH`) stay.
+    assert_true(mid_texts.contains("V4.1 Flash") && mid_texts.contains("DSH") && mid_texts.contains("High"), msg="420: \{Repr(mid_texts)}")
+    // Narrowed further to 380, effort (`High`) drops while short name (`V4.1 Flash`) and short runtime (`DSH`) stay.
     let squeezed = crowded("newchat-crowded", w=380.0)
     let squeezed_model = crowded_controls(squeezed)[2]
     let squeezed_texts = runs_in(squeezed, (squeezed_model.x, squeezed_model.y, squeezed_model.w, squeezed_model.h)).map(fn(r) { r.text })
-    assert_true(squeezed_texts.contains("V4.1 Flash") && squeezed_texts.contains("DSH") && !squeezed_texts.contains("高"), msg="380: \{Repr(squeezed_texts)}")
+    assert_true(squeezed_texts.contains("V4.1 Flash") && squeezed_texts.contains("DSH") && !squeezed_texts.contains("High"), msg="380: \{Repr(squeezed_texts)}")
   })
 }
 

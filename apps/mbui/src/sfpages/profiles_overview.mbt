@@ -1444,16 +1444,17 @@ fn ov_alert_block(
         }
       }
       let plan = fn() { text(field(ev(), "profile"), "planText") }
-      @sf.link_row_node(
+      @sf.row_box_node(
         card,
         fn() { ov_account_name(ev()) },
-        fn() { ov_open_account(core, open_profile, @signals.untracked(ev)) },
-        title_cut=true,
-        title_after=fn(a) { @sf.row_tag_node(a, plan) },
-        title_after_shown=fn() { plan() != "" },
-        value=fn() { ov_issue_action_label(ev()) },
-        trouble=fn() { ov_issue_short(ev()) },
-        lead=LeadLine(fn(l) { ov_account_mark_node(l, ev) }),
+        press=fn() { ov_open_account(core, open_profile, @signals.untracked(ev)) },
+        fn(r) {
+          r.lead(fn(l) { ov_account_mark_node(l, ev) })
+          r.title(cut=true, after=fn(a) { @sf.row_tag_node(a, plan) }, after_shown=fn() { plan() != "" }, after_baseline=true)
+          r.value(fn() { ov_issue_action_label(ev()) })
+          r.note(fn() { ov_issue_short(ev()) }, tone=NoteBad)
+          r.chevron()
+        },
       )
     } else {
       let ev = fn() {
@@ -1463,30 +1464,33 @@ fn ov_alert_block(
         }
       }
       let plan = fn() { text(field(ev(), "profile"), "planText") }
-      @sf.link_row_node(
+      @sf.row_box_node(
         card,
         fn() { ov_account_name(ev()) },
-        fn() { ov_open_account(core, open_profile, @signals.untracked(ev)) },
-        title_cut=true,
-        title_after=fn(a) { @sf.row_tag_node(a, plan) },
-        title_after_shown=fn() { plan() != "" },
-        note=fn() {
-          match now.get() {
-            Some((OvWaste(_, left, dur), _)) => {
-              let l = left.to_string()
-              match @sf.language() {
-                "zh" => "周额度剩 " + l + "% 未用 · " + dur + "后重置清零"
-                "zh-TW" => "週額度剩 " + l + "% 未用 · " + dur + "後重置歸零"
-                "ja" => "週間枠の " + l + "% が未使用 · " + dur + "後にリセット"
-                "ko" => "주간 한도 " + l + "% 미사용 · " + dur + " 후 초기화"
-                _ => l + "% weekly unused · resets to zero in " + dur
+        press=fn() { ov_open_account(core, open_profile, @signals.untracked(ev)) },
+        fn(r) {
+          r.lead(fn(l) { ov_account_mark_node(l, ev) })
+          r.title(cut=true, after=fn(a) { @sf.row_tag_node(a, plan) }, after_shown=fn() { plan() != "" }, after_baseline=true)
+          r.note(
+            fn() {
+              match now.get() {
+                Some((OvWaste(_, left, dur), _)) => {
+                  let l = left.to_string()
+                  match @sf.language() {
+                    "zh" => "周额度剩 " + l + "% 未用 · " + dur + "后重置清零"
+                    "zh-TW" => "週額度剩 " + l + "% 未用 · " + dur + "後重置歸零"
+                    "ja" => "週間枠の " + l + "% が未使用 · " + dur + "後にリセット"
+                    "ko" => "주간 한도 " + l + "% 미사용 · " + dur + " 후 초기화"
+                    _ => l + "% weekly unused · resets to zero in " + dur
+                  }
+                }
+                _ => ""
               }
-            }
-            _ => ""
-          }
+            },
+            tone=NoteWarn,
+          )
+          r.chevron()
         },
-        lacks=true,
-        lead=LeadLine(fn(l) { ov_account_mark_node(l, ev) }),
       )
     }
   })
