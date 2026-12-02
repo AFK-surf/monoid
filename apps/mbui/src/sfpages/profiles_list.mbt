@@ -733,8 +733,7 @@ fn pl_station_slot_node(parent : @view.View, st_info : () -> PlStationInfo?) -> 
   let name = fn() { st_info().map(fn(s) { s.name }).unwrap_or("") }
   parent.show(at_once=true, fn() { name() != "" }, fn(st) {
     @sf.style_node(st, fn() { pl_station_slot })
-    // (held at its own width up to the cap: what follows on the line gives way first, the name never cut to nothing)
-    st.max_width(Is(Some(pl_station_max_w))).shrink(Is(0.0)) |> ignore
+    st.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
     @sfbase.station_mark_at_node(
       st,
       fn() { st_info().map(fn(s) { s.address }).unwrap_or("") },
@@ -986,13 +985,21 @@ fn pl_account_row_node(
             @sf.words_node(rest, state_text, state_style) |> ignore
           }
           2 => {
-            rest.row(Is(true)).gap(Is(@ui.Space::S2.px())).lines_up(Is(Some(Middle))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+            rest
+            .row(Is(true))
+            .gap(Is(@ui.Space::S2.px()))
+            .lines_up(Is(Some(Middle)))
+            .basis(By(fn() { if text(quota(), "detail") != "" { Some(88.0) } else { None } }))
+            .grow(Is(1.0))
+            .shrink(Is(1.0))
+            .min_width(Is(Some(0.0)))
+            |> ignore
             @sf.words_node(rest, fn() { text(quota(), "creditsText") }, fn() { pl_meta_muted_cut })
             .shrink(Is(1.0))
             .min_width(Is(Some(0.0)))
             |> ignore
             rest.show(at_once=true, fn() { text(quota(), "detail") != "" }, fn(dt) {
-              dt.grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+              dt.basis(Is(Some(0.0))).grow(Is(1.0)).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
               @sf.words_node(dt, fn() { text(quota(), "detail") }, fn() { pl_meta_muted_cut }) |> ignore
             })
           }
@@ -1631,9 +1638,6 @@ let pl_sub_row : @ui.Style = @ui.css("row w=Full gap=S2 align=ACenter")
 ///|
 // kept across runs: a value (no field of it changes)
 let pl_station_slot : @ui.Style = @ui.css("row gap=S1 align=ACenter")
-
-///|
-let pl_station_max_w : Double = 120.0
 
 ///|
 // kept across runs: a value (no field of it changes)
