@@ -15,10 +15,13 @@ struct DpKeep {
   mut asks : Int
   mut sets : Int
   mut plain_err : Option[String]
+  // (the id's write held until let go of)
+  mut hold_plain : Bool
+  held : Array[() -> Unit]
 }
 
 fn DpKeep::new() -> DpKeep {
-  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, sets: 0, plain_err: None }
+  DpKeep::{ sealed: Map::new(), plain: Map::new(), ask: Ok(()), asks: 0, sets: 0, plain_err: None, hold_plain: false, held: [] }
 }
 
 fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
@@ -38,6 +41,13 @@ fn DpKeep::keep(self : DpKeep) -> PersonalKeep {
       }
     },
     set_plain: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      if self.hold_plain {
+        self.held.push(fn() -> Unit {
+          self.plain.set(key, copy_bytes(v))
+          k(Ok(()))
+        })
+        return
+      }
       self.plain.set(key, copy_bytes(v))
       k(Ok(()))
     },
@@ -205,8 +215,99 @@ test "personal key: a key made with nobody asked and taken up by nothing is forg
       _ => panic("not made")
     }
   }, quietly=true)
-  id3.keep_fresh_personal(q3[0])
+  match id3.keep_fresh_personal(q3[0]) {
+    Some(h) => id3.release_personal(h)
+    None => panic("its seed kept beside it")
+  }
   let kept3 : Array[Bool] = []
   id3.forget_fresh_personal_k(q3[0], fn(g : Bool) -> Unit { kept3.push(g) })
   dp_must(kept3 == [false], "taken up by its begin: kept")
+}
+
+test "personal key r5: a key given out by a make queued behind the quiet one lets its kept seed go in that make's turn" {
+  let d = DpKeep::new()
+  let id = dp_identity(FakeKeep::new(), d)
+  d.hold_plain = true
+  let quiet : Array[(String, Option[Int])] = []
+  id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok(x) => quiet.push(x)
+      Err(e) => panic("quiet: " + e)
+    }
+  }, quietly=true)
+  // (an act of the person's makes a key meanwhile: queued behind the quiet one)
+  let given : Array[String] = []
+  id.make_personal_k(Some("join"), fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, _)) => given.push(k)
+      Err(e) => panic("given: " + e)
+    }
+  })
+  dp_must(quiet.length() == 0 && given.length() == 0 && d.held.length() == 1, "the quiet make held")
+  d.hold_plain = false
+  (d.held[0])()
+  dp_must(quiet.length() == 1 && given.length() == 1 && given[0] == quiet[0].0, "both answered, the same key")
+  // (the quiet begin's own seed in hand still signs its genesis; the kept one is gone)
+  match quiet[0].1 {
+    Some(h) => {
+      dp_must(id.sign_personal(h, Bytes::new(32)).is_some(), "its own seed signs")
+      id.release_personal(h)
+    }
+    None => panic("no seed in hand")
+  }
+  dp_must(id.keep_fresh_personal(quiet[0].0).is_none(), "given out: no seed kept for approving")
+  let gone : Array[Bool] = []
+  id.forget_fresh_personal_k(quiet[0].0, fn(g : Bool) -> Unit { gone.push(g) })
+  dp_must(gone == [false], "given out: never forgotten")
+}
+
+test "personal key r5: the quiet key's kept seed given once to what it approves, and let go of by an unseal, a forget or a close" {
+  let mk = fn(id : DeviceIdentity) -> String {
+    let out : Array[String] = []
+    id.make_personal_k(None, fn(r : Result[(String, Option[Int]), String]) -> Unit {
+      match r {
+        Ok((k, Some(h))) => {
+          id.release_personal(h)
+          out.push(k)
+        }
+        _ => panic("not made")
+      }
+    }, quietly=true)
+    out[0]
+  }
+  // (asked of another key: none given, and it is let go of)
+  let id0 = dp_identity(FakeKeep::new(), DpKeep::new())
+  let key0 = mk(id0)
+  dp_must(id0.keep_fresh_personal("ed25519:" + key0).is_none(), "another key's: none")
+  dp_must(id0.keep_fresh_personal(key0).is_none(), "let go of")
+  let id = dp_identity(FakeKeep::new(), DpKeep::new())
+  let key = mk(id)
+  match id.keep_fresh_personal(key) {
+    Some(h) => {
+      dp_must(id.sign_personal(h, Bytes::new(32)).is_some(), "the kept seed signs")
+      id.release_personal(h)
+    }
+    None => panic("kept for what it approves")
+  }
+  dp_must(id.keep_fresh_personal(key).is_none(), "given once")
+  // (unsealed for an act of the person's: let go of)
+  let id2 = dp_identity(FakeKeep::new(), DpKeep::new())
+  let key2 = mk(id2)
+  id2.unseal_personal_k("sign", fn(r : Result[Int, String]) -> Unit {
+    match r {
+      Ok(h) => id2.release_personal(h)
+      Err(e) => panic("unseal: " + e)
+    }
+  })
+  dp_must(id2.keep_fresh_personal(key2).is_none(), "unsealed: gone")
+  // (let go of by name, as the lock is forgotten or the account goes)
+  let id3 = dp_identity(FakeKeep::new(), DpKeep::new())
+  let key3 = mk(id3)
+  dp_must(id3.keep_fresh_personal("").is_none(), "let go of")
+  dp_must(id3.keep_fresh_personal(key3).is_none(), "and gone")
+  // (closed)
+  let id4 = dp_identity(FakeKeep::new(), DpKeep::new())
+  let key4 = mk(id4)
+  id4.forget()
+  dp_must(id4.personal_fresh_seed.is_none() && id4.keep_fresh_personal(key4).is_none(), "closed: gone")
 }

@@ -731,3 +731,44 @@ test "personal read r4: a first pin's write that fails after its account was let
   let _ = w.rt.run_ready()
   pr_must(writes[0] == 1, "not written again: " + writes[0].to_string())
 }
+
+test "personal read r5: a first pin not written yet is adopted by no mount till its write holds, then by the account mounted" {
+  let run = fn(name : String, ok : Bool) -> (PrWorld, Array[Int]) {
+    let pseed = lw_seed(772)
+    let w = pr_world(name, pseed, true)
+    let g = pl_genesis(pseed, None)
+    w.h.kv.set(personal_tofu_wal_key("u-alice"), pr_wal(g, [g], 1, "u-alice", "publishing"))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    let held : Array[(Bool) -> Unit] = []
+    let writes = [0]
+    w.core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+      writes[0] += 1
+      held.push(done)
+    })
+    let _ = w.read()
+    pr_must(held.length() == 1 && w.core.person_lock_entries.length() == 1, "the first pin's write out")
+    // (another account mounted and this one mounted again while it is out: the disk keeps nothing of it yet)
+    w.core.account_epoch += 1L
+    w.core.person_lock_entries = []
+    w.core.person_lock_aside = []
+    w.core.merge_person_writes("u-alice")
+    pr_must(w.core.person_lock_entries.length() == 0, "not adopted before its write holds")
+    (held[0])(ok)
+    let _ = w.rt.run_ready()
+    (w, writes)
+  }
+  // (its write fails: nothing adopted, nothing left to write)
+  let (w1, writes1) = run("pr-r5-fail", false)
+  pr_must(w1.core.person_lock_entries.length() == 0, "failed: nothing pinned")
+  match w1.core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => pr_must(pw.kept && pw.latest.length() == 0, "nothing left to be written")
+    None => panic("no write kept")
+  }
+  w1.core.retry_person_write("u-alice")
+  let _ = w1.rt.run_ready()
+  pr_must(writes1[0] == 1, "not written again")
+  // (its write holds: the account mounted adopts what is kept now)
+  let (w2, _) = run("pr-r5-ok", true)
+  pr_must(w2.core.person_lock_entries.length() == 1, "written: adopted")
+}

@@ -108,3 +108,36 @@ test "personal lock R5: a page whose own read failed is told once a later act re
   let shown = base_codec::json_stringify(core.current_safe_mode_view().to_json())
   lw_must(shown.contains("own:f1"), "and shows it: " + shown)
 }
+
+test "personal lock R5: a restart's new root whose write fails is taken back and never written after by a retry" {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(512)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, "pl-r5-restart", h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let old = pl_genesis(lw_seed(513), None)
+  pl_pin(core, [old])
+  lw_must(core.personal_standing() == "outside", "outside")
+  let _ = lw_call(core, 91, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  lw_must(cloud.asked.length() == 1, "one cloud request")
+  cloud.reply(200, base_codec::json_obj([]))
+  // (the new root's write fails as it is pinned)
+  h.fail_keep = true
+  let writes = kept.length()
+  st.reply_any(200, "{}")
+  lw_must(kept.length() == writes + 1, "its write tried")
+  lw_must(core.person_lock_root() == lw_hash(old), "taken back to the root before")
+  match core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => lw_must(pw.kept && pw.latest.length() == 0 && !pw.drop_on_fail, "nothing left to be written")
+    None => panic("no write kept")
+  }
+  // (a later word of the cloud's of the root before: the new root never written)
+  h.fail_keep = false
+  core.retry_person_write("u-alice")
+  core.merge_person_writes("u-alice")
+  lw_must(kept.length() == writes + 1, "not written again: " + kept.length().to_string())
+  lw_must(core.person_lock_root() == lw_hash(old), "the root before still pinned")
+}

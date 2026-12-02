@@ -89,6 +89,8 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         k(Err("unreadable"))
         return
       }
+      // (given out: the quiet key's mark and its seed let go of, as `DeviceIdentity` does in this make's turn)
+      self.fresh = None
       match self.id {
         Some(id) => k(Ok((id, None)))
         None => {
@@ -117,6 +119,7 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         k(Err("personal_no_key"))
         return
       }
+      self.fresh = None
       self.next += 1
       self.seeds.set(self.next, self.seed)
       k(Ok(self.next))
@@ -144,7 +147,17 @@ fn PlHost::host(self : PlHost) -> PersonalHost {
         }
       }
     },
-    keep_fresh: fn(id : String) -> Unit { if self.fresh == Some(id) { self.fresh = None } },
+    keep_fresh: fn(id : String) -> Option[Int] {
+      let mine = id.length() > 0 && self.fresh == Some(id)
+      self.fresh = None
+      if mine {
+        self.next += 1
+        self.seeds.set(self.next, self.seed)
+        Some(self.next)
+      } else {
+        None
+      }
+    },
     forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
       if self.id == Some(id) && self.fresh == Some(id) {
         self.fresh = None

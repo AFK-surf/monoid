@@ -36,8 +36,9 @@ pub struct PersonalHost {
   /// This device's key made with nobody asked for a begin of that kind (`#madeKey` `quietly`): one forgotten later
   /// only while nothing else took it up.
   make_quiet : ((Result[(String, Option[Int]), String]) -> Unit) -> Unit
-  /// That key taken up (its lock begun): no longer one to forget.
-  keep_fresh : (String) -> Unit
+  /// That key taken up (its lock begun): no longer one to forget, the seed kept beside it given once under a handle of
+  /// its own (`#freshSeed`, for `#addApproved`), None where it is no longer that key's; "" lets it go.
+  keep_fresh : (String) -> Option[Int]
 }
 
 /// Give the core its host for the person's own lock (once, as the session starts).
@@ -88,9 +89,6 @@ struct PersonalState {
   /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
   /// a chain of that root is only seen here, its check the vault's.
   mut prereg_claimed : Option[String]
-  /// The seed of a key made with nobody asked whose genesis is kept to be sent again (`#freshSeed`), by its key's id
-  /// and handle: a retry in this run puts on the devices approved elsewhere with it, nobody asked.
-  mut fresh_seed : Option[(String, Int)]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -131,7 +129,6 @@ fn PersonalState::new() -> PersonalState {
     blocked: None,
     tofu_wal: None,
     prereg_claimed: None,
-    fresh_seed: None,
     shown_read: false,
     stated: Map::new(),
     stated_order: [],
@@ -920,8 +917,9 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    // (a first pin's write that fails is let go of by the write itself, `drop_on_fail`)
-    self.keep_person_lock_pinned_k(sub, drop_on_fail=rollback && was.length() == 0, fn(ok : Bool) -> Unit {
+    // (a pin taken back where its write fails is let go of by the write itself as it fails, and adopted by no mount
+    // before it is written, `drop_on_fail`, `rollbackPendingGenesis`)
+    self.keep_person_lock_pinned_k(sub, drop_on_fail=rollback, fn(ok : Bool) -> Unit {
       match self.personal_fence_broken(fence) {
         Some(e) => {
           k(Err(e))
@@ -970,8 +968,8 @@ fn ClientCore::personal_pin_k(
 }
 
 /// This device's key on the person's own lock made, or found kept, for one that goes by it (`#madeKey`, not quietly):
-/// the one way a key is given out, so a key a quiet begin made is no longer its to forget and the seed it kept in hand
-/// for its retry is let go of (`#keyFresh`, `#freshSeed`).
+/// the one way a key is given out; `DeviceIdentity` lets go of the quiet key's mark and seed in that make's own turn
+/// (`#keyFresh`, `#freshSeed`), before any later op of its runs.
 fn ClientCore::personal_make_k(self : ClientCore, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -980,21 +978,7 @@ fn ClientCore::personal_make_k(self : ClientCore, reason : Option[String], k : (
       return
     }
   }
-  self.personal_drop_fresh_seed()
   (host.make)(reason, k)
-}
-
-/// The seed a quiet begin keeps in hand for its key (`#freshSeed`) let go of: its one owner, `PersonalState.fresh_seed`;
-/// nothing else holds it, so a key given out, a lock forgotten or the account gone leave no handle on its way.
-fn ClientCore::personal_drop_fresh_seed(self : ClientCore) -> Unit {
-  match (self.lock_writes.personal.fresh_seed, self.lock_writes.personal_host) {
-    (Some((_, h)), Some(host)) => {
-      self.lock_writes.personal.fresh_seed = None
-      (host.release)(h)
-    }
-    (Some(_), None) => self.lock_writes.personal.fresh_seed = None
-    _ => ()
-  }
 }
 
 /// The genesis kept as not known taken let go of for the act `fence` (`#clearPendingGenesis`): nothing for an

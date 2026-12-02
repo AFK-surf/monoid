@@ -117,10 +117,12 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.drafts.clear()
   self.draft_touched = true
   self.cloud_only.clear()
-  // (a quiet begin's seed kept in hand for its retry let go of with the account, `#freshSeed`)
-  match (self.personal.fresh_seed, self.personal_host) {
-    (Some((_, h)), Some(host)) => (host.release)(h)
-    _ => ()
+  // (a quiet begin's seed kept for its retry let go of with the account, where `DeviceIdentity` keeps it, `#freshSeed`)
+  match self.personal_host {
+    Some(host) => {
+      let _ = (host.keep_fresh)("")
+    }
+    None => ()
   }
   self.personal = PersonalState::new()
   // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)

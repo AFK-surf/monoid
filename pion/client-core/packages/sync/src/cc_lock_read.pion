@@ -669,6 +669,14 @@ fn ClientCore::read_lock_once_k(self : ClientCore, ws : String, stations : Array
   let was = self.lock_was(ws)
   let p = self.lock_read_part(ws)
   let ends = p.ends
+  // (what a station no longer the workspace's said of it let go of)
+  let now_of = self.lock_stations(ws)
+  let said = p.heads.keys()
+  for i in 0..<said.length() {
+    if !now_of.contains(said[i]) {
+      p.heads.remove(said[i])
+    }
+  }
   let got : Array[Option[LockServed]] = []
   for _ in 0..<stations.length() {
     got.push(None)

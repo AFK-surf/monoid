@@ -132,7 +132,7 @@ fn runtime_personal_host(sess : RuntimeSession, identity : DeviceIdentity) -> sy
         let _ = drain_and_emit(sess)
       }, quietly=true)
     },
-    keep_fresh: fn(id : String) -> Unit { identity.keep_fresh_personal(id) },
+    keep_fresh: fn(id : String) -> Option[Int] { identity.keep_fresh_personal(id) },
     forget_fresh: fn(id : String, k : (Bool) -> Unit) -> Unit {
       identity.forget_fresh_personal_k(id, fn(gone : Bool) -> Unit {
         k(gone)

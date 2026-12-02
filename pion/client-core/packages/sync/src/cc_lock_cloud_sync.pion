@@ -175,17 +175,25 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
       return
     }
     w.kept = ok
-    // (a first pin whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount writes or
-    // pins it again)
-    if !ok && w.drop_on_fail {
+    // (asked of this write alone: none after it lets go of what it writes)
+    let dropped = w.drop_on_fail
+    w.drop_on_fail = false
+    // (a pin taken back whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount
+    // writes or pins it again)
+    if !ok && dropped {
       w.latest = []
       w.deleting = false
       w.kept = true
     }
-    // (asked of this write alone: none after it lets go of what it writes)
-    w.drop_on_fail = false
     for i in 0..<told.length() {
       (told[i])(ok)
+    }
+    // (one written now that a mount meanwhile did not adopt: adopted as the account is the one mounted)
+    if ok && dropped && w.latest.length() > 0 && sub == self.membership.effective_sub() && person_lock_entries_fingerprint(self.person_lock_entries) != person_lock_entries_fingerprint(w.latest) {
+      self.merge_person_writes(sub)
+      self.refresh_all_moved_effective()
+      self.wake_paused_stations_on_lock_change("")
+      self.pair_told(false, true)
     }
   })
 }
@@ -208,6 +216,10 @@ pub fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit 
   let w = match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => return
+  }
+  // (a pin taken back should its write fail, not written yet: never adopted before its write says it holds)
+  if w.drop_on_fail {
+    return
   }
   if w.deleting {
     // (the lock let go of here is the latest word: what the disk still keeps of it, a deletion not written yet or

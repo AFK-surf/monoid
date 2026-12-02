@@ -205,8 +205,8 @@ test "own lock r2: a quiet begin whose answer is lost keeps its key and seed for
     None => panic("the key forgotten while its genesis may land")
   }
   ol_must(!w.h.writes.join(" ").contains("forget "), "not forgotten")
-  match w.core.lock_writes.personal.fresh_seed {
-    Some((kk, _)) => ol_must(kk == key, "its seed kept for the retry")
+  match w.h.fresh {
+    Some(kk) => ol_must(kk == key, "its seed kept for the retry")
     None => panic("no seed kept")
   }
   ol_must(w.h.fresh == Some(key), "still fresh until taken up")
@@ -219,8 +219,8 @@ test "own lock r2: a quiet begin whose answer is lost keeps its key and seed for
   let seeds_before = w.h.seeds.length()
   pt_call(w.core, 9, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   let _ = w.rt.run_ready()
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "its seed let go of as the key is given out")
-  ol_must(w.h.seeds.length() < seeds_before, "released: " + w.h.seeds.length().to_string())
+  ol_must(w.h.fresh.is_none(), "its seed let go of as the key is given out")
+  ol_must(w.h.seeds.length() <= seeds_before, "nothing more in hand: " + w.h.seeds.length().to_string())
 }
 
 test "own lock r3: a root pinned with no chain, or a record of none holding entries, is not known; one of none is" {
@@ -287,6 +287,8 @@ test "own lock r3: a read whose station said a head and whose chain could not be
 test "own lock r4: a head said since a lock was known none, its chain not had, holds the begin back till decided" {
   let w = ol_world("ol-r4-head", false)
   let ws2 = "ws-two"
+  let raw2 = "{\"id\":\"" + ws2 + "\",\"name\":\"W2\",\"stations\":[{\"id\":\"" + mv_st() + "\"}]}"
+  let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws2), base_codec::json_str(raw2), base_codec::json_int64(1000L)])
   // (known none by a read, then by the record of none)
   w.core.lock_read_part(ws2).known = true
   ol_must(w.core.own_lock_known(ws2), "none, known")
@@ -313,7 +315,7 @@ test "own lock r4: a seed let go of while a retry is out is never brought back o
     w.rt.advance(CLOUD_WRITE_MS + 1)
     let _ = w.rt.run_ready()
   }
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_some(), "kept for the retry")
+  ol_must(w.h.fresh.is_some(), "kept for the retry")
   // (the retry goes; while it is out the key is given out)
   let again : Array[Result[Bool, protocol::CoreError]] = []
   w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { again.push(r) })
@@ -324,7 +326,7 @@ test "own lock r4: a seed let go of while a retry is out is never brought back o
   ))
   pt_call(w.core, 9, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   let _ = w.rt.run_ready()
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "let go of at once")
+  ol_must(w.h.fresh.is_none(), "let go of at once")
   let left = w.h.seeds.length()
   let mut m = 0
   while w.cloud.waiting() > 0 && m < 6 {
@@ -332,7 +334,7 @@ test "own lock r4: a seed let go of while a retry is out is never brought back o
     m += 1
   }
   let _ = w.rt.run_ready()
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "never brought back")
+  ol_must(w.h.fresh.is_none(), "never brought back")
   ol_must(w.h.seeds.length() <= left, "no seed used or kept anew: " + w.h.seeds.length().to_string())
   // (a lost answer's seed let go of as the lock is forgotten)
   let w2 = ol_world("ol-r4-forget", false)
@@ -346,11 +348,26 @@ test "own lock r4: a seed let go of while a retry is out is never brought back o
     w2.rt.advance(CLOUD_WRITE_MS + 1)
     let _ = w2.rt.run_ready()
   }
-  ol_must(w2.core.lock_writes.personal.fresh_seed.is_some(), "kept")
+  ol_must(w2.h.fresh.is_some(), "kept")
   w2.core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
   w2.core.personal_forget_k(w2.core.personal_fence(), "forget", fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
   let _ = w2.rt.run_ready()
-  ol_must(w2.core.lock_writes.personal.fresh_seed.is_none(), "let go of with the lock forgotten")
+  ol_must(w2.h.fresh.is_none(), "let go of with the lock forgotten")
+  // (and as the account goes)
+  let w3 = ol_world("ol-r4-account", false)
+  let _ = w3.read()
+  w3.core.personal_begin_quietly_k(w3.core.personal_fence(), true, None, fn(_ : Result[Bool, protocol::CoreError]) -> Unit { () })
+  let _ = w3.rt.run_ready()
+  let mut r = 0
+  while w3.cloud.waiting() > 0 && r < 6 {
+    w3.cloud.fail("network")
+    r += 1
+    w3.rt.advance(CLOUD_WRITE_MS + 1)
+    let _ = w3.rt.run_ready()
+  }
+  ol_must(w3.h.fresh.is_some(), "kept")
+  w3.core.lock_writes.reset_account()
+  ol_must(w3.h.fresh.is_none(), "let go of with the account")
 }
 
 test "own lock r4: a read that said a head it could not hold knows nothing, though the head is let go of since" {
@@ -391,6 +408,8 @@ test "own lock r4: a lock ended here leaves no head of it standing for one not h
   let g = mv_genesis(k, [mv_st()])
   let st1 = MhStation::new(rt)
   let core = mh_core(rt, mv_db(rt, "ol-r4-ended"), k, st1, LW_WS, [g])
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"" + mv_st() + "\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
   ol_must(core.held_lock_state(LW_WS).is_some(), "held")
   // (its stations said its head as it was held)
   core.lock_read_part(LW_WS).heads.set(mv_st(), Some(LockHeadSaid::{ seq: 0, hash: lw_hash(g), genesis: lw_hash(g) }))
@@ -415,7 +434,7 @@ test "own lock r4: a retry that lands takes the seed out of its one owner, leavi
     w.rt.advance(CLOUD_WRITE_MS + 1)
     let _ = w.rt.run_ready()
   }
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_some(), "kept for the retry")
+  ol_must(w.h.fresh.is_some(), "kept for the retry")
   let _ = w.read()
   let again : Array[Result[Bool, protocol::CoreError]] = []
   w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { again.push(r) })
@@ -436,11 +455,11 @@ test "own lock r4: a retry that lands takes the seed out of its one owner, leavi
     Ok(false) => panic("the retry began nothing")
     Err(e) => panic("the retry: " + e.code)
   }
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "the seed taken out of its owner as it landed")
+  ol_must(w.h.fresh.is_none(), "the seed taken out of its owner as it landed")
   ol_must(w.h.seeds.length() == 0, "and let go of after: " + w.h.seeds.length().to_string())
 }
 
-test "own lock r5: a seed let go of while this device's signer is made begins nothing with it" {
+test "own lock r5: a key given out while this device's signer is made begins with the begin's own seed, approving nothing with the seed let go of" {
   let w = ol_world("ol-r5-signer", false)
   let _ = w.read()
   let k = lw_keys()
@@ -452,26 +471,50 @@ test "own lock r5: a seed let go of while this device's signer is made begins no
   w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
   let _ = w.rt.run_ready()
   ol_must(held.length() == 1 && w.cloud.waiting() == 0, "the signer being made, nothing sent: " + held.length().to_string())
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_some(), "the seed with its owner")
-  // (the key given out meanwhile: its seed let go of)
+  ol_must(w.h.fresh.is_some(), "the quiet key's seed kept beside it")
+  // (the key given out meanwhile: the host lets its kept seed go)
   w.core.set_pair_host(PairHost::new(
     fn(_ws : String, k : (Result[String, PairCredError]) -> Unit) -> Unit { k(Err(PairCredError::{ message: "no cloud here", final_: true })) },
     fn(_d : String, _r : Array[String], k : (Result[PairDuplex, String]) -> Unit) -> Unit { k(Err("offline")) },
   ))
   pt_call(w.core, 9, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
   let _ = w.rt.run_ready()
-  ol_must(w.core.lock_writes.personal.fresh_seed.is_none(), "let go of")
-  let seeds = w.h.seeds.length()
-  // (the signer made: nothing begun with the seed let go of)
+  ol_must(w.h.fresh.is_none(), "let go of")
+  // (the signer made: the begin goes on with the seed it holds alone, and lands)
   let sk = ed25519_key_id(k.a1_sign)
   let _ = w.core.set_device_identity(lw_pub_hex(k.a1_base), Some(sk))
   (held[0])(Ok(sk))
   let _ = w.rt.run_ready()
-  ol_must(got.length() == 1, "answered")
-  match got[0] {
-    Ok(false) => ()
-    _ => panic("began with a seed let go of")
+  let mut m = 0
+  while got.length() == 0 && m < 12 {
+    if w.cloud.waiting() > 0 {
+      w.cloud.reply(200, base_codec::json_obj([]))
+    } else {
+      w.rt.advance(LOCK_TAKEN_MS + 1)
+    }
+    m += 1
+    let _ = w.rt.run_ready()
   }
-  ol_must(w.cloud.waiting() == 0, "no genesis sent")
-  ol_must(w.h.seeds.length() <= seeds, "no seed used or kept anew")
+  ol_must(got.length() == 1, "answered")
+  ol_must(w.h.fresh.is_none(), "the seed let go of never brought back")
+  ol_must(w.h.seeds.length() == 0, "every seed let go of, none given for approving: " + w.h.seeds.length().to_string())
+}
+
+test "own lock r5: a head said by a station taken out of the workspace since holds nothing back" {
+  let w = ol_world("ol-r5-gone", false)
+  let ws2 = "ws-gone"
+  let put = fn(stations : String) -> Unit {
+    let raw = "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[" + stations + "]}"
+    let _ = w.core.db.run(sql_workspace_put(), params=[base_codec::json_str(ws2), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  }
+  put("{\"id\":\"st-gone\"},{\"id\":\"" + mv_st() + "\"}")
+  match store::put_workspace_pref(w.core.db, ws2, "lock", "{\"head\":null,\"entries\":[]}") { _ => () }
+  // (the station said a head whose chain did not come)
+  w.core.lock_read_part(ws2).heads.set("st-gone", Some(LockHeadSaid::{ seq: 1, hash: "ab", genesis: "cd" }))
+  w.core.lock_read_part(ws2).heads.set(mv_st(), None)
+  ol_must(w.core.lock_head_unheld(ws2) && !w.core.own_lock_known(ws2), "held back while it is the workspace's")
+  // (taken out of the workspace: what it said says nothing of it)
+  put("{\"id\":\"" + mv_st() + "\"}")
+  ol_must(!w.core.lock_head_unheld(ws2), "no head of the workspace's stations unheld")
+  ol_must(w.core.own_lock_known(ws2), "known none")
 }
