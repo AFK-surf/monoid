@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [532fcf9fc](https://github.com/AFK-surf/monoid/commit/532fcf9fc2d94423a7dc38bab08835f9d8b4279b) feat(pion/station-host): hooks parity, live comma/ | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 | [d53732dba](https://github.com/AFK-surf/monoid/commit/d53732dba544ea8772363aa1beeaf21ecec615b3) feat(android): ship the beta Android app with the  | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3ea4754c0](https://github.com/AFK-surf/monoid/commit/3ea4754c04b54a9f6773529375968070b216ec15) feat(usage): roll workload window to current bucke | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 123.83 | 144.47 |
 | [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 | [fd9e2c368](https://github.com/AFK-surf/monoid/commit/fd9e2c36801fac89fe55ffb2dea86b7274d131f7) feat(pion/client-core): add second-account sign-in | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
-| [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 3.06 | 4.19 | 17.83 | 40.49 | 63.15 | 35.6 | 72.39 | 123.9 | 145.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
 | [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
 | [532fcf9fc](https://github.com/AFK-surf/monoid/commit/532fcf9fc2d94423a7dc38bab08835f9d8b4279b) feat(pion/station-host): hooks parity, live comma/ | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.13 |
 | [d53732dba](https://github.com/AFK-surf/monoid/commit/d53732dba544ea8772363aa1beeaf21ecec615b3) feat(android): ship the beta Android app with the  | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.16 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3ea4754c0](https://github.com/AFK-surf/monoid/commit/3ea4754c04b54a9f6773529375968070b216ec15) feat(usage): roll workload window to current bucke | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.21 |
 | [695cfc2b1](https://github.com/AFK-surf/monoid/commit/695cfc2b16c5fd6f545ae2ccbb229981e63628f6) fix(core): verify missing lock signer on personal- | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
 | [fd9e2c368](https://github.com/AFK-surf/monoid/commit/fd9e2c36801fac89fe55ffb2dea86b7274d131f7) feat(pion/client-core): add second-account sign-in | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.18 |
-| [dd3cc373c](https://github.com/AFK-surf/monoid/commit/dd3cc373c0cad25fc4cb2b1aad447fad839cac66) fix(ci): exclude CLAUDE.md from Pion native inputs | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
