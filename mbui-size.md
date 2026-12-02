@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 | [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 | [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 | [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 3.07 | 4.2 | 17.89 | 31.82 |  | 35.68 | 72.42 | 123.75 | 125.7 |
 | [ea2c8d351](https://github.com/AFK-surf/monoid/commit/ea2c8d351f45be31271be6f431a9fcd7f4e1a51d) fix(profiles): hide the status dot on disabled row | 3.06 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 123.95 | 118.15 |
 | [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
-| [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 3.07 | 4.2 | 17.88 | 31.82 |  | 35.66 | 72.37 | 124.19 | 118.36 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.21 |
 | [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
 | [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.97 |
 | [c2d84e722](https://github.com/AFK-surf/monoid/commit/c2d84e72203ec6ffe3e7fb22acf2b8e09a998a42) test(pion): give the readops selftests' chat share | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.18 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [22159b60b](https://github.com/AFK-surf/monoid/commit/22159b60b7efb677bd5cc802b9c93fa006ba5abe) perf(ui): specialize ride_put, eliminate per-node  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.92 |
 | [ea2c8d351](https://github.com/AFK-surf/monoid/commit/ea2c8d351f45be31271be6f431a9fcd7f4e1a51d) fix(profiles): hide the status dot on disabled row | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.07 |
 | [3878e3507](https://github.com/AFK-surf/monoid/commit/3878e35070832c49c001d2cdfd83c8cea359a40d) fix(core,mbui): show three-hop chain in station di | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.02 |
-| [44bb0f36d](https://github.com/AFK-surf/monoid/commit/44bb0f36d5ba383c5b21feff9b60ed349a6e05b4) fix(mbui): stack version change and show station i | 0.62 | 0.81 | 3.13 | 4.15 | 7.7 | 2.31 | 6.47 | 59.18 |
