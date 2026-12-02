@@ -167,12 +167,17 @@ pub fn CommaBridge::disconnect(self : CommaBridge, connect_id : String, reason :
   let _ = self.send_outbound(connect_id, CommaOutboundCmd::Disconnect(reason))
 }
 
-pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Result[String, String] {
+pub fn CommaBridge::start_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Result[Channel[Result[String, String]], String] {
   let reply : Channel[Result[String, String]] = Channel::new(1)
   let rpc = CommaInboundRpc::{ connect_id: connect_id, kind: move kind, reply: reply }
   if !self.rpc_in.send(move rpc) {
     return Err("sessions actor unavailable")
   }
+  Ok(reply)
+}
+
+pub fn CommaBridge::call_rpc(self : CommaBridge, connect_id : String, kind : CommaRpcKind) -> Result[String, String] {
+  let reply = self.start_rpc(connect_id, move kind)?
   match reply.recv() {
     Some(r) => r
     None => Err("sessions actor closed")
@@ -368,14 +373,41 @@ struct PostingEntry {
   files : ImmArray[CommaOutFile]
 }
 
+struct InflightInbound {
+  req_id : String
+  conn_gen : Int64
+  dial_eff_ws : String
+  scope_err : String
+  reply : Channel[Result[String, String]]
+}
+
+fn enqueue_async_rpc(
+  inflight : Array[InflightInbound],
+  ws : Int64,
+  req_id : String,
+  conn_gen : Int64,
+  eff_ws : String,
+  bridge : CommaBridge,
+  connect_id : String,
+  kind : CommaRpcKind,
+  scope_err : String,
+) -> Unit {
+  match bridge.start_rpc(connect_id, move kind) {
+    Ok(reply) => inflight.push(InflightInbound::{ req_id: req_id, conn_gen: conn_gen, dial_eff_ws: eff_ws, scope_err: scope_err, reply: reply })
+    Err(e) => ws_send_error(ws, req_id, e)
+  }
+}
+
 fn handle_comma_request(
   w : World,
   data : String,
   ws : Int64,
   cfg : LiveConnectConfig,
   eff_ws : String,
+  conn_gen : Int64,
   bridge : CommaBridge,
   posting : Map[String, PostingEntry],
+  inflight : Array[InflightInbound],
   req_id : String,
   method : String,
   params : base_codec::Json,
@@ -589,19 +621,7 @@ fn handle_comma_request(
     let after = json_non_neg_i64(params, "after").unwrap_or(0L)
     let limit_raw = json_non_neg_i64(params, "limit").unwrap_or(100L)
     let limit = if limit_raw <= 0L { 100 } else if limit_raw > 100L { 100 } else { limit_raw.to_int() }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterRead(eff_ws, task_ref, after, limit)) {
-      Err(e) => ws_send_error(ws, req_id, e)
-      Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg, eff_ws) {
-          ws_send_error(ws, req_id, "the workspace changed while reading")
-          return
-        }
-        match base_codec::json_parse(raw) {
-          Ok(j) => ws_send_response(ws, req_id, j)
-          Err(e) => ws_send_error(ws, req_id, e)
-        }
-      }
-    }
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterRead(eff_ws, task_ref, after, limit), "the workspace changed while reading")
     return
   }
 
@@ -618,19 +638,7 @@ fn handle_comma_request(
       Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => d.to_int64()
       _ => { ws_send_error(ws, req_id, "offset must be a non-negative integer"); return }
     }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterReadFile(eff_ws, task_ref, seq, file, offset)) {
-      Err(e) => ws_send_error(ws, req_id, e)
-      Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg, eff_ws) {
-          ws_send_error(ws, req_id, "the workspace changed while reading")
-          return
-        }
-        match base_codec::json_parse(raw) {
-          Ok(j) => ws_send_response(ws, req_id, j)
-          Err(e) => ws_send_error(ws, req_id, e)
-        }
-      }
-    }
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterReadFile(eff_ws, task_ref, seq, file, offset), "the workspace changed while reading")
     return
   }
 
@@ -649,19 +657,7 @@ fn handle_comma_request(
     let task_ref = j_str(params, "task").trim()
     let say_key = j_str(params, "key").trim()
     let close_card = j_bool(params, "close_card", false)
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email)) {
-      Err(e) => ws_send_error(ws, req_id, e)
-      Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg, eff_ws) {
-          ws_send_error(ws, req_id, "the workspace changed while writing")
-          return
-        }
-        match base_codec::json_parse(raw) {
-          Ok(j) => ws_send_response(ws, req_id, j)
-          Err(e) => ws_send_error(ws, req_id, e)
-        }
-      }
-    }
+    enqueue_async_rpc(inflight, ws, req_id, conn_gen, eff_ws, bridge, cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email), "the workspace changed while writing")
     return
   }
 

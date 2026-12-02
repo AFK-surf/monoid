@@ -169,10 +169,10 @@ fn read_ro_file_chunk(ro : station_sys::ReadOnlyFile, file_name : String, offset
   ])))
 }
 
-fn take_tar_waiter(owner : TurnOwner, id : Int64) -> Option[(host_shim::ShellDone) -> Unit] {
-  let cb = owner.tar_waiters.get(id)
-  if cb.is_some() { let _ = owner.tar_waiters.remove(id) }
-  cb
+fn take_tar_waiter(owner : TurnOwner, id : Int64) -> Option[TarInflight] {
+  let entry = owner.tar_waiters.get(id)
+  if entry.is_some() { let _ = owner.tar_waiters.remove(id) }
+  entry
 }
 
 fn take_tar_lock_waiter(owner : TurnOwner, id : Int64) -> Option[(Result[station_sys::FlockHandle, String]) -> Unit] {
@@ -181,6 +181,8 @@ fn take_tar_lock_waiter(owner : TurnOwner, id : Int64) -> Option[(Result[station
   cb
 }
 
+// On shutdown: fail pending lock waiters immediately, and fail callers of already-submitted native `tar.file`
+// calls WITHOUT synthesizing a fake ShellDone or prematurely unlinking `.reading-*` / unlocking `archive.lock`.
 fn drain_tar_waiters_stopping(owner : TurnOwner) -> Unit {
   let lock_keys = owner.tar_lock_waiters.keys()
   for lid in lock_keys {
@@ -191,8 +193,14 @@ fn drain_tar_waiters_stopping(owner : TurnOwner) -> Unit {
   }
   let tar_keys = owner.tar_waiters.keys()
   for tid in tar_keys {
-    match take_tar_waiter(owner, tid) {
-      Some(cb) => cb(host_shim::ShellDone::{ id: tid, error: "station stopping", json: "", bytes: None })
+    match owner.tar_waiters.get(tid) {
+      Some(entry) => match entry.reply {
+        Some(on_done) => {
+          entry.reply = None
+          on_done(Err("station stopping"))
+        }
+        None => ()
+      }
       None => ()
     }
   }
@@ -229,26 +237,37 @@ fn start_tar_file_with_lock(
   let tag = station_sys::random_hex(8).unwrap_or(id.to_string())
   let out_name = "workspace.tar.zst.reading-" + tag
   let out_path = room + "/" + out_name
-  owner.tar_waiters.set(id, fn(d : host_shim::ShellDone) -> Unit {
-    let res = if d.error != "" {
-      Err(d.error)
-    } else {
-      let found = match base_codec::json_parse(d.json) {
-        Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
-        Err(_) => false
-      }
-      if !found {
-        Ok("{\"missing\":\"no longer on its station\"}")
-      } else {
-        match station_sys::file_open_ro_under_nofollow(room, out_name) {
-          Ok(ro) => read_ro_file_chunk(ro, file_name, offset)
-          Err(rc) => Err("failed to open extracted archive member (rc=" + rc.to_string() + ")")
+  owner.tar_waiters.set(id, TarInflight::{
+    reply: Some(on_done),
+    on_shell_done: fn(d : host_shim::ShellDone, reply_opt : Option[(Result[String, String]) -> Unit]) -> Unit {
+      match reply_opt {
+        Some(cb) => {
+          let res = if d.error != "" {
+            Err(d.error)
+          } else {
+            let found = match base_codec::json_parse(d.json) {
+              Ok(j) => match base_codec::json_get(j, "found") { Some(Bool(true)) => true; _ => false }
+              Err(_) => false
+            }
+            if !found {
+              Ok("{\"missing\":\"no longer on its station\"}")
+            } else {
+              match station_sys::file_open_ro_under_nofollow(room, out_name) {
+                Ok(ro) => read_ro_file_chunk(ro, file_name, offset)
+                Err(rc) => Err("failed to open extracted archive member (rc=" + rc.to_string() + ")")
+              }
+            }
+          }
+          let _ = station_sys::unlink(out_path)
+          let _ = lock_h.unlock()
+          cb(res)
+        }
+        None => {
+          let _ = station_sys::unlink(out_path)
+          let _ = lock_h.unlock()
         }
       }
-    }
-    let _ = station_sys::unlink(out_path)
-    let _ = lock_h.unlock()
-    on_done(res)
+    },
   })
   let args = base_codec::json_stringify(base_codec::json_obj([
     ("path", base_codec::json_str(archive)),

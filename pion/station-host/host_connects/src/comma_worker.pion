@@ -412,6 +412,46 @@ fn handle_pending_reply(
   }
 }
 
+fn drain_inflight_inbound(
+  w : World,
+  data : String,
+  ws : Int64,
+  cfg : LiveConnectConfig,
+  conn_gen : Int64,
+  inflight : Array[InflightInbound],
+) -> Bool {
+  if inflight.length() == 0 { return true }
+  let still : Array[InflightInbound] = []
+  let mut ok = true
+  for item in inflight {
+    match item.reply.try_recv() {
+      Err(_) => still.push(item)
+      Ok(None) => {
+        if ok && item.conn_gen == conn_gen {
+          if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("error")), ("id", base_codec::json_str(item.req_id)), ("error", base_codec::json_str("sessions actor closed"))])) { ok = false }
+        }
+      }
+      Ok(Some(res)) => {
+        if !ok || item.conn_gen != conn_gen { continue }
+        if !check_live_in_scope(w, data, cfg, item.dial_eff_ws) {
+          if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("error")), ("id", base_codec::json_str(item.req_id)), ("error", base_codec::json_str(item.scope_err))])) { ok = false }
+          continue
+        }
+        match res {
+          Err(e) => if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("error")), ("id", base_codec::json_str(item.req_id)), ("error", base_codec::json_str(e))])) { ok = false }
+          Ok(raw) => match base_codec::json_parse(raw) {
+            Ok(j) => if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("response")), ("id", base_codec::json_str(item.req_id)), ("result", j)])) { ok = false }
+            Err(e) => if !ws_send_json(ws, base_codec::json_obj([("type", base_codec::json_str("error")), ("id", base_codec::json_str(item.req_id)), ("error", base_codec::json_str(e))])) { ok = false }
+          }
+        }
+      }
+    }
+  }
+  inflight.clear()
+  for item in still { inflight.push(item) }
+  ok
+}
+
 pub fn run_comma_worker(
   w : World,
   data : String,
@@ -498,6 +538,7 @@ pub fn run_comma_worker(
     state = CommaConnState::Handshaking
     let pending : Map[String, PendingAsk] = Map::new()
     let posting : Map[String, PostingEntry] = Map::new()
+    let inflight_in : Array[InflightInbound] = []
     let cancel_fd = host_runtime::subscribe(stop)
     let mut should_stop = false
     let mut last_cfg_check = clock_now_ms(w)
@@ -541,6 +582,7 @@ pub fn run_comma_worker(
         if close_now { break }
       }
       expire_pending(now_ms, pending, posting)
+      if !drain_inflight_inbound(w, data, ws, cfg, conn_gen, inflight_in) { break }
       if now_ms - last_rx_ms >= stale_ms { break }
       if now_ms - last_cfg_check >= 200L {
         last_cfg_check = now_ms
@@ -624,7 +666,8 @@ pub fn run_comma_worker(
         let rid = j_str(msg, "id")
         let method = j_str(msg, "method")
         let params = base_codec::json_get(msg, "params").unwrap_or(base_codec::json_obj([]))
-        handle_comma_request(w, data, ws, cfg, eff_ws, bridge, posting, rid, method, params)
+        handle_comma_request(w, data, ws, cfg, eff_ws, conn_gen, bridge, posting, inflight_in, rid, method, params)
+        if !drain_inflight_inbound(w, data, ws, cfg, conn_gen, inflight_in) { break }
       }
     }
     if cancel_fd >= 0 { host_runtime::unsubscribe(w, stop, cancel_fd) }

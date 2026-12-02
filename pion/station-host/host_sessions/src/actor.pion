@@ -356,7 +356,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(ShellDone(d)) if d.id==usage_shell_id => { let _ = counter.done.send(UsageCompletion::{error:d.error,json:d.json,bytes:match d.bytes { Some(b) => Some(base_codec::base64_encode(b)); None => None }}) }
         Some(ShellDone(d)) if d.id > usage_shell_id && d.id < -9000000000000000000L => {
           match take_tar_waiter(owner, d.id) {
-            Some(cb) => cb(d)
+            Some(entry) => (entry.on_shell_done)(d, entry.reply)
             None => ()
           }
         }

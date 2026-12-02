@@ -101,7 +101,7 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
   debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("server", base_codec::json_str("https://a.example"))]))])).is_ok(), "same server patch")
   let c_kept = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   debug_assert(field(prop(c_kept, "comma"), "product") == "cft", "same server preserves product")
-  debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("token", base_codec::json_str("tok_2"))]))])).is_ok(), "new token patch")
+  debug_assert(host_connects::apply_connect_config_patch(cfg_fs, "cm", base_codec::json_obj([("comma", base_codec::json_obj([("token", base_codec::json_str("tok_2")), ("product", base_codec::json_str("cft")), ("tenantName", base_codec::json_str("Acme"))]))])).is_ok(), "new token patch ignores stale org fields")
   let c_clr = match base_codec::json_get(base_codec::json_obj(cfg_fs), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   debug_assert(field(prop(c_clr, "comma"), "product") == "" && field(prop(c_clr, "comma"), "tenantName") == "", "new token clears org identity")
   let stale_ok = host_connects::apply_comma_peer_info_fields(cfg_fs, "cm", "https://a.example", "tok_1", host_connects::CommaPeerInfo::{ product: Some("cft"), tenant_name: Some("Old"), group_name: None })

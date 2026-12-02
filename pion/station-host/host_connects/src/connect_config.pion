@@ -183,8 +183,6 @@ pub fn apply_connect_config_patch(
               if nt != prev_token { cred_changed = true }
               applied.push(("token", base_codec::json_str(nt)))
             }
-          } else {
-            applied.push(pair)
           }
         }
         let next_c : Array[(String, base_codec::Json)] = []

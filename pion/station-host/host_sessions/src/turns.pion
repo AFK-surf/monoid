@@ -30,6 +30,11 @@ struct Running {
   turn : String
 }
 
+struct TarInflight {
+  mut reply : Option[(Result[String, String]) -> Unit]
+  on_shell_done : (host_shim::ShellDone, Option[(Result[String, String]) -> Unit]) -> Unit
+}
+
 struct TurnOwner {
   rooms : RoomUses
   mut inbox_changed : Bool
@@ -53,7 +58,7 @@ struct TurnOwner {
   borrow : Borrowing
   comma_bridge : host_connects::CommaBridge
   owner_active : Map[String, Int64]
-  tar_waiters : Map[Int64, (host_shim::ShellDone) -> Unit]
+  tar_waiters : Map[Int64, TarInflight]
   tar_lock_waiters : Map[Int64, (Result[station_sys::FlockHandle, String]) -> Unit]
   mut next_tar_id : Int64
   stop : host_runtime::CancelToken

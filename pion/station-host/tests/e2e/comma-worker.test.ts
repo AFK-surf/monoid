@@ -662,9 +662,14 @@ setTimeout(main, 120);
       await new Promise<void>((res) => lockProc.stdout!.once("data", () => res()));
       let rfArchDone = false;
       const rfArchP = fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 }).then((r) => { rfArchDone = true; return r; });
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 150));
       assert.equal(rfArchDone, false, "P1-2: task.read_file must wait while archive.lock is exclusively held");
-      assert.equal((await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`)).status, 200, "P1-2: sessions actor must not block");
+      // P1-1: while task.read_file waits on archive.lock, SAME WS connection must echo heartbeat & answer task.status immediately
+      const hbBefore = fake.frames.filter((f) => f.type === "heartbeat").length;
+      fake.sendJson({ type: "heartbeat" });
+      await waitFor("P1-1: heartbeat echoed while task.read_file waits", () => fake.frames.filter((f) => f.type === "heartbeat").length > hbBefore);
+      assert.equal((await fake.request("task.status", { task: "cnv_1" })).type, "response", "P1-1: task.status answered on same WS while task.read_file waits");
+      assert.equal(rfArchDone, false, "P1-2: task.read_file still waiting until archive.lock released");
       lockProc.stdin!.end(); rfArch = await rfArchP;
     } finally { lockProc.kill(); }
     assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-2: archived read succeeds after archive.lock released");
@@ -702,19 +707,14 @@ setTimeout(main, 120);
     const crossTh = db.prepare(
       "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','888.000001','Cross','u',1,?) RETURNING id",
     ).get(key1) as any;
-    db.prepare(
-      "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ws2_sess','chat','ws2_sess','B','u','claude','cc',?,'tok2',1,1,'ws_2')",
-    ).run(dir);
+    db.prepare("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('ws2_sess','chat','ws2_sess','B','u','claude','cc',?,'tok2',1,1,'ws_2')").run(dir);
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,1)").run(crossTh.id, key1, "chat");
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,2)").run(crossTh.id, "ws2_sess", "chat");
     const crossSay = await fake.request("task.say", { task: String(crossTh.id), text: "cross ws", key: "rk-cross", requester_name: "Router" });
-    assert.equal(crossSay.type, "error");
-    assert.match(crossSay.error, /no such chat of the workspace/);
+    assert.equal(crossSay.type, "error"); assert.match(crossSay.error, /no such chat of the workspace/);
 
     // 7. Leave scoped ONLY to current thread + Re-invite clears left_at and delivers new messages (P1-4)
-    const otherTh = db.prepare(
-      "INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','999.000001','Other','u',1,?) RETURNING id",
-    ).get(key1) as any;
+    const otherTh = db.prepare("INSERT INTO threads(surface,channel,thread_ts,title,created_by,created_at,home) VALUES('chat','CHAT','999.000001','Other','u',1,?) RETURNING id").get(key1) as any;
     db.prepare("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?,?,?,1)").run(otherTh.id, key1, "chat");
 
     await fake.request("task.leave", { task: "cnv_1" });
@@ -727,20 +727,13 @@ setTimeout(main, 120);
 
     // Re-invite cnv_1 and send a new message -> left_at cleared and message delivered!
     await fake.request("task.invite", { task: "cnv_1", start: { requester: "u_ada", runtime: "claude" } });
-    await fake.request("task.put", {
-      task: "cnv_1",
-      through: 60,
-      messages: [{ seq: 60, author: { kind: "person", id: "u_ada" }, text: "after reinvite" }],
-    });
-    const rejoined = db.prepare("SELECT left_at FROM thread_sessions WHERE thread=? AND session=?").get(thRow.id, key1) as any;
-    assert.equal(rejoined.left_at, null, "re-invite must clear left_at");
-    const reinviteMsg = db.prepare("SELECT text FROM entries WHERE thread=? AND ts='60.000000'").get(thRow.id) as any;
-    assert.equal(reinviteMsg?.text, "after reinvite");
+    await fake.request("task.put", { task: "cnv_1", through: 60, messages: [{ seq: 60, author: { kind: "person", id: "u_ada" }, text: "after reinvite" }] });
+    assert.equal((db.prepare("SELECT left_at FROM thread_sessions WHERE thread=? AND session=?").get(thRow.id, key1) as any).left_at, null, "re-invite must clear left_at");
+    assert.equal((db.prepare("SELECT text FROM entries WHERE thread=? AND ts='60.000000'").get(thRow.id) as any)?.text, "after reinvite");
 
     // Unknown method refused
     const unknownRes = await fake.request("exec", { cmd: "ls" });
-    assert.equal(unknownRes.type, "error");
-    assert.match(unknownRes.error, /not something a still\.fail station does/);
+    assert.equal(unknownRes.type, "error"); assert.match(unknownRes.error, /not something a still\.fail station does/);
     db.close();
 
     // 8. P0-1: Workspace A -> B switch disconnects old socket, reconnects with ws_2,
@@ -766,8 +759,8 @@ setTimeout(main, 120);
     const afterBlank = JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0];
     assert.equal(afterBlank.comma.token, "salix_conn_test123", "P1-1: blank token must keep existing token");
     assert.equal(afterBlank.comma.product, "cft", "P1-1: blank token must preserve org identity");
-    assert.equal((await putCm({ comma: { token: "salix_bad_tok" } })).status, 200);
-    assert.equal(JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0].comma.product, undefined, "P2-2: token change clears org identity");
+    assert.equal((await putCm({ comma: { token: "salix_bad_tok", product: "cft", tenantName: "Acme Org" } })).status, 200);
+    assert.equal(JSON.parse(readFileSync(join(data, "config.json"), "utf8")).connects[0].comma.product, undefined, "P2-1/P2-2: token change clears org identity and ignores submitted product");
     await waitFor("401 auth failure stops worker", () => fake.rejected401Count >= 1 && fake.socket === null);
     const rejAfterStop = fake.rejected401Count;
     await new Promise((r) => setTimeout(r, 450));
