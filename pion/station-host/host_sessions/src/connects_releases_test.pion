@@ -1,0 +1,77 @@
+import "base_codec"
+import "crypto"
+import "sql_db"
+
+test "P1-5: release feed requires valid Ed25519 signature and extracts only verified inner payload" {
+  let seed = Bytes::new(32)
+  for i in 0..<32 { seed[i] = (i + 7) as Byte }
+  let pk = match crypto::ed25519_public_key(seed) { Ok(k) => k; Err(_) => panic("ed25519_public_key failed") }
+  let pk_b64 = base_codec::base64_encode(pk)
+  let (kid, parsed_pk) = match release_key_id_of(pk_b64) {
+    Some(p) => p
+    None => panic("release_key_id_of failed")
+  }
+  let trusted : Map[String, Bytes] = Map::new()
+  trusted.set(kid, parsed_pk)
+
+  let inner_json = "{\"kind\":\"stillfail-station-release\",\"version\":\"0.1.999\",\"build\":999,\"commit\":\"abc1234\",\"builds\":{\"linux-x64\":{\"url\":\"https://example.com/a.tar.gz\",\"sha256\":\"00\"}}}"
+  let inner_bytes = inner_json.to_bytes()
+  let sig = match crypto::ed25519_sign(seed, inner_bytes) { Ok(s) => s; Err(_) => panic("ed25519_sign failed") }
+  let rel_b64 = base_codec::base64_encode(inner_bytes)
+  let sig_b64 = base_codec::base64_encode(sig)
+
+  // 1. Valid signed feed succeeds and returns verified inner fields
+  let good = base_codec::json_obj([
+    ("release", base_codec::json_str(rel_b64)),
+    ("signature", base_codec::json_str(sig_b64)),
+    ("key", base_codec::json_str(kid)),
+  ])
+  match verify_and_extract_release_feed(trusted, good) {
+    Some(v) => {
+      debug_assert(field(v, "version") == "0.1.999", "verified version matches inner")
+      debug_assert(field(v, "commit") == "abc1234", "verified commit matches inner")
+    }
+    None => panic("valid signed release feed should verify")
+  }
+
+  // 2. Unsigned feed (only outer version) is refused
+  let unsigned = base_codec::json_obj([("version", base_codec::json_str("0.1.999"))])
+  debug_assert(verify_and_extract_release_feed(trusted, unsigned).is_none(), "unsigned feed refused")
+
+  // 3. Untrusted key is refused
+  let empty_trusted : Map[String, Bytes] = Map::new()
+  debug_assert(verify_and_extract_release_feed(empty_trusted, good).is_none(), "untrusted key refused")
+
+  // 4. Tampered outer version mismatch is refused
+  let mismatched = base_codec::json_obj([
+    ("version", base_codec::json_str("0.1.1000")),
+    ("release", base_codec::json_str(rel_b64)),
+    ("signature", base_codec::json_str(sig_b64)),
+    ("key", base_codec::json_str(kid)),
+  ])
+  debug_assert(verify_and_extract_release_feed(trusted, mismatched).is_none(), "outer version mismatch refused")
+}
+
+test "P1-2: check_slack_write_owner refuses writing to another session's Slack thread on the same connect" {
+  let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, archived_at INTEGER)")
+  let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT)")
+  let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, connect TEXT, left_at INTEGER)")
+  let _ = db.exec("CREATE TABLE entries (thread INTEGER, ts TEXT)")
+  let _ = db.run("INSERT INTO sessions(key,archived_at) VALUES('sess-owner',NULL),('sess-other',NULL)", [])
+  let _ = db.run("INSERT INTO threads(id,surface,channel,thread_ts) VALUES(1,'slack:T1','C123','1700.001')", [])
+  let _ = db.run("INSERT INTO thread_sessions(thread,session,connect,left_at) VALUES(1,'sess-owner','sl-1',NULL)", [])
+
+  let write_params = base_codec::json_obj([
+    ("channel", base_codec::json_str("C123")),
+    ("thread_ts", base_codec::json_str("1700.001")),
+    ("text", base_codec::json_str("hi")),
+  ])
+  // Another session on same connect CANNOT write to sess-owner's thread
+  debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", "chat.postMessage", write_params).is_err(), "other session write refused")
+  // Owning session CAN write to its own thread
+  debug_assert(check_slack_write_owner(db, "sess-owner", "sl-1", "chat.postMessage", write_params).is_ok(), "owner session write allowed")
+  // Read method IS allowed
+  debug_assert(check_slack_write_owner(db, "sess-other", "sl-1", "conversations.replies", write_params).is_ok(), "read method allowed")
+  db.close()
+}

@@ -1,6 +1,8 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "host_vault"
 
@@ -99,6 +101,52 @@ enum Job {
   Waited(Wait)
   Tool(StationTool)
   Grant(GrantJob)
+  ConnectApi(ConnectApiJob)
+  ConnectPost(ConnectPostJob)
+}
+
+struct ConnectApiJob {
+  stop : host_runtime::CancelToken
+  data : String
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  method_arg : String
+  params_raw : String
+  slack_channel : String
+  slack_thread_ts : String
+  identity : String
+  rid : String
+  done : host_http::Pending
+}
+
+struct ConnectPostJob {
+  stop : host_runtime::CancelToken
+  data : String
+  box : host_runtime::Mailbox[Request]
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  channel : String
+  reply_ts_opt : Option[String]
+  existing_tid : Int64
+  to : String
+  text : String
+  files : ImmArray[String]
+  card_raw : Option[String]
+  kind : String
+  state : String
+  why : String
+  turn_id : String
+  identity : String
+  is_progress : Bool
+  args_str : String
+  rid : String
+  done : host_http::Pending
 }
 
 struct WaitPool {
@@ -129,6 +177,8 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           }
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
+          Some(ConnectApi(job)) => run_connect_api_job(w, job)
+          Some(ConnectPost(job)) => run_connect_post_job(w, job)
         }
         let _ = held.fetch_add(-1)
       }

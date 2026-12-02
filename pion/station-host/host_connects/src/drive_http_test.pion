@@ -1,0 +1,66 @@
+import "base_codec"
+
+test "P1-1: plaintext ws:// to non-loopback host is refused" {
+  let h = hc_ws_connect("ws://example.com/socket".as_cstr(), 1000)
+  debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")
+}
+
+test "P1-2: find_connect_cfg enforces workspace isolation and refuses disabled connects" {
+  let dir = make_temp_dir("hc-cfg")
+  let cfg = "{\"connects\":[{\"id\":\"sl-a\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-a\"}},{\"id\":\"sl-dis\",\"kind\":\"slack\",\"workspace\":\"ws_a\",\"enabled\":false,\"slack\":{\"botToken\":\"xoxb-dis\"}},{\"id\":\"sl-b\",\"kind\":\"slack\",\"workspace\":\"ws_b\",\"enabled\":true,\"slack\":{\"botToken\":\"xoxb-b\"}}]}"
+  debug_assert(write_atomic_bytes(dir + "/config.json", cfg.to_bytes()), "write config")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-a", "ws_a", "ws_a").is_ok(), "ws_a finds sl-a")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-b", "ws_a", "ws_a").is_err(), "ws_a cannot access ws_b connect")
+  debug_assert(find_connect_cfg_in_data(dir, "slack", "sl-dis", "ws_a", "ws_a").is_err(), "disabled connect refused")
+  let _ = remove_path_tree_strict(dir)
+}
+
+test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves source, workspace isolation and grants enforced" {
+  let base = make_temp_dir("drv-sec")
+  let data = base + "/data"
+  let root = base + "/root"
+  let folder = root + "/sub"
+  let ws_b_root = base + "/ws_b_root"
+  debug_assert(hc_mkdir_p(data.as_cstr()) == 0 && hc_mkdir_p(folder.as_cstr()) == 0 && hc_mkdir_p(ws_b_root.as_cstr()) == 0, "mkdir test dirs")
+  debug_assert(write_atomic_bytes(base + "/outside.txt", "secret-outside".to_bytes()), "write outside")
+  debug_assert(write_atomic_bytes(root + "/a.txt", "precious-data".to_bytes()), "write a.txt")
+  debug_assert(write_atomic_bytes(folder + "/ok.txt", "inside".to_bytes()), "write ok.txt")
+  let cfg = "{\"drive\":{\"roots\":[\"" + root + "\"],\"workspaces\":{\"ws_b\":[\"" + ws_b_root + "\"]}}}"
+  debug_assert(write_atomic_bytes(data + "/config.json", cfg.to_bytes()), "write drive config")
+  let prot = protected_dirs_in_data(data, "")
+
+  // 1. Workspace isolation: non-home ws_c gets [] and cannot access home root; ws_b sees only ws_b_root.
+  let v_c = DriveViewer::for_workspace("ws_c", false, false)
+  let v_b = DriveViewer::for_workspace("ws_b", false, false)
+  let v_home = DriveViewer::local_home()
+  debug_assert(read_configured_roots_in_data(data, v_c).length() == 0, "unconfigured non-home ws has no roots")
+  debug_assert(drive_op_list_with_prot(data, prot, v_c, root, "", true).is_err(), "non-home ws cannot access home root even with anywhere=true")
+  debug_assert(drive_op_list_with_prot(data, prot, v_b, root, "", true).is_err(), "ws_b cannot access home root")
+  debug_assert(drive_op_list_with_prot(data, prot, v_b, ws_b_root, "", false).is_ok(), "ws_b can access its own root")
+
+  // 2. Same-path replace guard: transferring a.txt onto same folder with conflicts.replace MUST fail and preserve a.txt!
+  let state = DriveHttpState::new()
+  let same_body = "{\"from\":{\"root\":\"" + root + "\",\"path\":\"\",\"names\":[\"a.txt\"]},\"to\":{\"root\":\"" + root + "\",\"path\":\"\"},\"conflicts\":{\"a.txt\":\"replace\"},\"move\":false}"
+  let rec = execute_drive_transfer_with_prot(data, prot, v_home, state, "tr-same", same_body)
+  debug_assert(rec.state == "failed", "same-path replace must fail")
+  let kept = match read_file_bytes(root + "/a.txt") { Ok(b) => b.to_string(); Err(_) => "" }
+  debug_assert(kept == "precious-data", "same-path replace MUST preserve source file")
+
+  // 3. Symlink inside directory refused by ZIP (never leaks outside.txt).
+  debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), (folder + "/escape.txt").as_cstr()) == 0, "create escape symlink")
+  let zip_res = drive_op_zip_with_prot(data, prot, v_home, root, "sub", true)
+  debug_assert(zip_res.is_err(), "ZIP must refuse folder containing symlink")
+
+  // 4. Real grant issuance & verification: valid succeeds, wrong path/root/ws/move/expired/unknown refused.
+  let root_real = path_realpath_opt(root).unwrap_or(root)
+  let now = 1700000000000L
+  let (tok, exp) = state.issue_grant_at(now, "ws_a", root_real, "sub", ["ok.txt"], false)
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "sub/ok.txt", false).is_ok(), "valid grant accepted")
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "sub/ok.txt", true).is_err(), "move refused when grant allow_move=false")
+  debug_assert(state.verify_grant(tok, now, "ws_b", root_real, "sub/ok.txt", false).is_err(), "cross-workspace grant refused")
+  debug_assert(state.verify_grant(tok, now, "ws_a", root_real, "a.txt", false).is_err(), "out-of-scope path refused")
+  debug_assert(state.verify_grant(tok, exp + 1L, "ws_a", root_real, "sub/ok.txt", false).is_err(), "expired grant refused")
+  debug_assert(state.verify_grant("dg_bogus", now, "ws_a", root_real, "sub/ok.txt", false).is_err(), "unknown grant refused")
+
+  let _ = remove_path_tree_strict(base)
+}

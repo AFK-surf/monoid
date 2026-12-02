@@ -15,7 +15,7 @@ fn is_hidden_devices_tool(name : String) -> Bool {
 }
 
 fn is_connects_tool(name : String) -> Bool {
-  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen" || name == "permissions" || name == "computer" || name == "login"
+  name == "browser" || name == "sign_in" || name == "slack_api" || name == "feishu_api" || name == "screen" || name == "permissions" || name == "computer"
 }
 
 fn valid_signin_host(site : String) -> Bool {
@@ -146,6 +146,7 @@ fn call_devices_or_connects_tool(
   w : World,
   workers : Scope,
   stop : host_runtime::CancelToken,
+  connect_pool : WaitPool,
   db : sql_db::Db,
   data : String,
   session : String,
@@ -262,7 +263,6 @@ fn call_devices_or_connects_tool(
       "screen" => handle_screen_mcp(args)
       "permissions" => handle_permissions_mcp(args)
       "computer" => handle_computer_mcp(args)
-      "login" => text_result("login tool requires an interactive CLI command", true)
       "browser" => match svc.handle_browser_json(force_session_field(args, session)) {
         Ok(v) => {
           let msg = match base_codec::json_parse(v) {
@@ -312,39 +312,64 @@ fn call_devices_or_connects_tool(
         }
       }
       "slack_api" | "feishu_api" => {
-        let session_connect = match db.first("SELECT COALESCE(connect, '') AS connect FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
-          Ok(Some(row)) => text_column(row, "connect")
-          _ => ""
+        let sess_row = match db.first("SELECT COALESCE(connect, '') AS connect, model, effort, runtime FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(session)]) {
+          Ok(Some(row)) => Some(row)
+          _ => None
         }
+        let session_connect = match sess_row { Some(r) => text_column(r, "connect"); None => "" }
+        let identity = match sess_row {
+          Some(r) => base_codec::json_stringify(base_codec::json_obj([
+            ("model", sql_db::row_val(r, "model")),
+            ("effort", sql_db::row_val(r, "effort")),
+            ("runtime", sql_db::row_val(r, "runtime")),
+          ]))
+          None => "{}"
+        }
+        let home_ws = home_workspace(w, data).unwrap_or("")
+        let want_ws = workspace.unwrap_or(home_ws)
         let explicit_id = field(args, "connect").trim()
-        let connect_id = if explicit_id != "" { explicit_id } else { session_connect }
-        let method_arg = field(args, "method")
-        let params_raw = base_codec::json_stringify(base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([])))
-        let rid = base_codec::json_stringify(id)
         let is_slack = name == "slack_api"
-        spawn(workers, fn() -> Unit {
-          let body = if host_runtime::cancelled(stop) {
-            text_result("station stopping", true)
-          } else {
-            let pjson = match base_codec::json_parse(params_raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
-            let res = if is_slack {
-              host_connects::slack_api_call(w, data, connect_id, method_arg, pjson)
-            } else {
-              host_connects::feishu_api_call(w, data, connect_id, method_arg, pjson)
-            }
-            match res {
-              Ok(resp) => text_result(resp, false)
-              Err(e) => text_result(e, true)
-            }
+        let wanted_id = if explicit_id != "" {
+          explicit_id
+        } else if session_connect != "" && session_connect != "chat" {
+          session_connect
+        } else {
+          ""
+        }
+        let resolved_cfg = match host_connects::find_connect_cfg(w, data, if is_slack { "slack" } else { "feishu" }, wanted_id, want_ws, home_ws) {
+          Ok(c) => c
+          Err(e) => return Some(Some(text_result(e, true)))
+        }
+        let method_arg = field(args, "method").trim()
+        let params_obj = base_codec::json_get(args, "params").unwrap_or(base_codec::json_obj([]))
+        let (slack_ch, slack_tts) = if is_slack {
+          match check_slack_write_owner(db, session, resolved_cfg.id, method_arg, params_obj) {
+            Ok(pair) => pair
+            Err(e) => return Some(Some(text_result(e, true)))
           }
-          let rpc = RpcResult::{
-            jsonrpc: "2.0",
-            id: match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },
-            result: body,
-          }
-          let _ = done.send(reply(200, rpc.to_json()))
-        })
-        return Some(None)
+        } else {
+          ("", "")
+        }
+        let job = ConnectApiJob::{
+          stop: stop,
+          data: data,
+          session: session,
+          connect_id: resolved_cfg.id,
+          want_ws: want_ws,
+          home_ws: home_ws,
+          is_slack: is_slack,
+          method_arg: method_arg,
+          params_raw: base_codec::json_stringify(params_obj),
+          slack_channel: slack_ch,
+          slack_thread_ts: slack_tts,
+          identity: identity,
+          rid: base_codec::json_stringify(id),
+          done: done,
+        }
+        if connect_pool.submit(Job::ConnectApi(job)) {
+          return Some(None)
+        }
+        text_result("connect outbound pool busy; retry shortly", true)
       }
       _ => text_result("unknown connects tool: " + name, true)
     }))

@@ -6,6 +6,7 @@ version = "0.1.0"
 host_runtime = { path = "../host_runtime" }
 host_http = { path = "../host_http" }
 base_codec = { path = "../../base/packages/base_codec" }
+station_common = { path = "../../station-main/packages/station_common" }
 connects_proto = { path = "proto/connects_proto" }
 group_proto = { path = "proto/group_proto" }
 comma_proto = { path = "proto/comma_proto" }
@@ -24,11 +25,11 @@ net = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4
 proc = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4d5a38d963897627cfba57", subdir = "std/proc" }
 
 [link.linux]
-c_sources = ["native/connects_sys.c", "native/connects_net.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
 libs = ["pthread", "util", "curl", "ssl", "crypto"]
 
 [link.macos]
-c_sources = ["native/connects_sys.c", "native/connects_net.c"]
+c_sources = ["native/connects_sys.c", "native/connects_net.c", "native/connects_drive_fs.c"]
 cc_flags = ["-I/opt/homebrew/opt/openssl@3/include"]
 search_paths = ["/opt/homebrew/opt/openssl@3/lib"]
 libs = ["pthread", "curl", "ssl", "crypto"]

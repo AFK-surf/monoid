@@ -38,6 +38,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let waits = WaitPool::new(4,16)
   // (a grant's command may run an hour: these are kept apart from the short waits above)
   let grants = WaitPool::new(8,8)
+  // Bounded pool for outbound Slack/Feishu API & chat_post calls (never raw per-call spawn).
+  let connect_pool = WaitPool::new(8,32)
   let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
   remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
   let awake = AwakeHolder::new()
@@ -47,6 +49,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
+    connect_pool.start(w,s,runs)
     spawn(s,fn() -> Unit { counter.serve(w,data,started,stop) })
     counter.changed("")
     match upkeep { Some(h) => spawn(s,fn() -> Unit { patrol_rooms(w,data,box,rooms,h.limits,stop) }); None => () }
@@ -142,7 +145,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(Http(command,done)) => {
             owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
             let r = match command {
-              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,devices,connects,done) { Some(r) => r; None => continue }
+              Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,done) { Some(r) => r; None => continue }
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
@@ -311,6 +314,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     match runs { Some(r) => r.stop(); None => () }
     waits.stop()
     grants.stop()
+    connect_pool.stop()
     for key in owner.warm.keys() { host_runtime::cancel(owner.warm[key].leave); host_runtime::cancel(owner.warm[key].stop) }
     host_runtime::cancel(stop)
     connect_inbound.close()

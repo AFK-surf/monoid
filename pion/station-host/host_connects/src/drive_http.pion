@@ -1,0 +1,561 @@
+import "base_codec"
+import "crypto"
+import "drive_transfer_proto"
+import "host_http"
+import "host_runtime"
+import "station_common"
+
+// HTTP Drive dispatch, real grant registry, and transfer orchestration in `host_connects`.
+// All recursive transfers reuse `DriveRootRegistry` + `DriveManager::transfers_post`
+// (`dirfd` + `O_NOFOLLOW`, canonical overlap/same-path refusal, fail-closed dir read,
+// verified complete copy before `move_files` source release).
+
+pub struct DriveGrantRecord {
+  pub token : String
+  pub workspace : String
+  pub root : String
+  pub path : String
+  pub names : ImmArray[String]
+  pub allow_move : Bool
+  pub expires_at : Int64
+}
+
+pub struct DriveTransferRecord {
+  pub id : String
+  pub state : String
+  pub count : Int
+  pub done : Int
+  pub total : Int64
+  pub copied : Int64
+  pub error : Option[String]
+}
+
+fn transfer_record_json(r : DriveTransferRecord) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(r.id)),
+    ("state", base_codec::json_str(r.state)),
+    ("count", base_codec::json_int(r.count)),
+    ("done", base_codec::json_int(r.done)),
+    ("total", base_codec::json_int64(r.total)),
+    ("copied", base_codec::json_int64(r.copied)),
+  ]
+  match r.error {
+    Some(e) => fs.push(("error", base_codec::json_str(e)))
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+pub struct DriveHttpState {
+  records : Mutex[Map[String, DriveTransferRecord]]
+  grants : Mutex[Map[String, DriveGrantRecord]]
+  next_id : AtomicInt
+}
+
+pub fn DriveHttpState::new() -> DriveHttpState {
+  DriveHttpState::{
+    records: Mutex::new(Map::new()),
+    grants: Mutex::new(Map::new()),
+    next_id: AtomicInt::new(1),
+  }
+}
+
+pub fn DriveHttpState::list_transfers_json(self : DriveHttpState) -> String {
+  let m = self.records.lock()
+  let arr : Array[base_codec::Json] = []
+  for k in m.keys() {
+    match m.get(k) {
+      Some(r) => arr.push(transfer_record_json(r))
+      None => ()
+    }
+  }
+  self.records.unlock()
+  base_codec::json_stringify(base_codec::json_obj([("transfers", base_codec::json_arr(arr))]))
+}
+
+fn DriveHttpState::set_transfer(self : DriveHttpState, r : DriveTransferRecord) -> Unit {
+  let m = self.records.lock()
+  m.set(r.id, r)
+  self.records.unlock()
+}
+
+pub fn DriveHttpState::issue_grant_at(
+  self : DriveHttpState,
+  now : Int64,
+  workspace : String,
+  root_real : String,
+  rel_path : String,
+  names : Array[String],
+  allow_move : Bool,
+) -> (String, Int64) {
+  let expires = now + 3600000L
+  let nonce = random_hex_str(16)
+  let token = "dg_" + crypto::sha256_hex((workspace + "\n" + root_real + "\n" + rel_path + "\n" + expires.to_string() + "\n" + nonce).to_bytes())
+  let m = self.grants.lock()
+  // Prune expired grants and enforce bounded size.
+  let expired_keys : Array[String] = []
+  for k in m.keys() {
+    match m.get(k) {
+      Some(g) if g.expires_at <= now => expired_keys.push(k)
+      _ => ()
+    }
+  }
+  for k in expired_keys { let _ = m.remove(k) }
+  if m.length() >= 512 {
+    for k in m.keys() {
+      let _ = m.remove(k)
+      if m.length() < 512 { break }
+    }
+  }
+  m.set(token, DriveGrantRecord::{
+    token: token,
+    workspace: workspace,
+    root: root_real,
+    path: rel_path,
+    names: names.to_imm(),
+    allow_move: allow_move,
+    expires_at: expires,
+  })
+  self.grants.unlock()
+  (token, expires)
+}
+
+pub fn DriveHttpState::issue_grant(
+  self : DriveHttpState,
+  w : World,
+  workspace : String,
+  root_real : String,
+  rel_path : String,
+  names : Array[String],
+  allow_move : Bool,
+) -> (String, Int64) {
+  self.issue_grant_at(clock_now_ms(w), workspace, root_real, rel_path, names, allow_move)
+}
+
+pub fn DriveHttpState::verify_grant(
+  self : DriveHttpState,
+  token : String,
+  now_ms : Int64,
+  workspace : String,
+  root_real : String,
+  rel_path : String,
+  need_move : Bool,
+) -> Result[DriveGrantRecord, DriveErr] {
+  let m = self.grants.lock()
+  let rec_opt = m.get(token)
+  self.grants.unlock()
+  let rec = match rec_opt {
+    Some(r) => r
+    None => return Err(d_err(403, "forbidden", "invalid or unknown drive grant"))
+  }
+  if rec.expires_at <= now_ms {
+    let mg = self.grants.lock()
+    let _ = mg.remove(token)
+    self.grants.unlock()
+    return Err(d_err(403, "forbidden", "drive grant expired"))
+  }
+  if rec.workspace != "" && workspace != "" && rec.workspace != workspace {
+    return Err(d_err(403, "forbidden", "drive grant belongs to another workspace"))
+  }
+  if rec.root != root_real {
+    return Err(d_err(403, "forbidden", "drive grant root mismatch"))
+  }
+  if need_move && !rec.allow_move {
+    return Err(d_err(403, "forbidden", "drive grant does not allow move"))
+  }
+  if rec.path != "" && rel_path != rec.path && !rel_path.starts_with(rec.path + "/") {
+    return Err(d_err(403, "forbidden", "path outside drive grant scope"))
+  }
+  let gnames = rec.names.to_array()
+  if gnames.length() > 0 && rel_path != rec.path {
+    let mut ok_name = false
+    for n in gnames {
+      let prefix = if rec.path == "" { n } else { rec.path + "/" + n }
+      if rel_path == prefix || rel_path.starts_with(prefix + "/") {
+        ok_name = true
+        break
+      }
+    }
+    if !ok_name { return Err(d_err(403, "forbidden", "name outside drive grant scope")) }
+  }
+  Ok(rec)
+}
+
+fn json_ok_reply(j : base_codec::Json) -> host_http::Reply {
+  host_http::Reply::{ status: 200, body: base_codec::json_stringify(j) }
+}
+
+fn reply_drive_err(e : DriveErr) -> host_http::Reply {
+  host_http::Reply::{ status: e.status, body: base_codec::json_stringify(drive_err_json(e)) }
+}
+
+fn parse_conflict_map(body : base_codec::Json) -> Map[String, drive_transfer_proto::DriveConflict] {
+  let out : Map[String, drive_transfer_proto::DriveConflict] = Map::new()
+  match base_codec::json_get(body, "conflicts") {
+    Some(Obj(fs)) => {
+      for kv in fs {
+        match kv.1 {
+          Str("skip") => out.set(kv.0, drive_transfer_proto::DriveConflict::Skip)
+          Str("keep") => out.set(kv.0, drive_transfer_proto::DriveConflict::Keep)
+          Str("replace") => out.set(kv.0, drive_transfer_proto::DriveConflict::Replace)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn execute_drive_transfer_with_prot(
+  data : String,
+  prot : Array[String],
+  viewer : DriveViewer,
+  state : DriveHttpState,
+  tid : String,
+  raw : String,
+) -> DriveTransferRecord {
+  let fail = fn(msg : String) -> DriveTransferRecord {
+    let rec = DriveTransferRecord::{ id: tid, state: "failed", count: 0, done: 0, total: 0L, copied: 0L, error: Some(msg) }
+    state.set_transfer(rec)
+    rec
+  }
+  let body = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return fail("invalid JSON") }
+  let move_files = station_common::json_bool_field(body, "move").unwrap_or(false)
+  let from_obj = base_codec::json_get(body, "from").unwrap_or(base_codec::json_null())
+  let to_obj = base_codec::json_get(body, "to").unwrap_or(base_codec::json_null())
+  let from_root = station_common::json_str_field(from_obj, "root").unwrap_or("")
+  let from_path = station_common::json_str_field(from_obj, "path").unwrap_or("")
+  let to_root = station_common::json_str_field(to_obj, "root").unwrap_or("")
+  let to_path = station_common::json_str_field(to_obj, "path").unwrap_or("")
+  let names : Array[String] = []
+  match base_codec::json_get(from_obj, "names") {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) if s != "" => names.push(s); _ => () } } }
+    _ => ()
+  }
+  if names.length() == 0 { return fail("names must be a non-empty array") }
+  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  let (src_root_real, src_rel, _) = match resolve_drive_target_with_prot(data, prot, viewer, from_root, from_path, eff_anywhere, true) {
+    Ok(v) => v
+    Err(e) => return fail(e.message)
+  }
+  let (dst_root_real, dst_rel, _) = match resolve_drive_target_with_prot(data, prot, viewer, to_root, to_path, eff_anywhere, true) {
+    Ok(v) => v
+    Err(e) => return fail(e.message)
+  }
+  let reg = DriveRootRegistry::new()
+  for p in prot { reg.protect_path(p) }
+  if reg.register_root("src", src_root_real, true).is_err() {
+    reg.close_all()
+    return fail("cannot open source root")
+  }
+  let dst_key = if dst_root_real == src_root_real { "src" } else {
+    if reg.register_root("dst", dst_root_real, true).is_err() {
+      reg.close_all()
+      return fail("cannot open destination root")
+    }
+    "dst"
+  }
+  let mgr = DriveManager::new()
+  let req = drive_transfer_proto::DriveTransferPostRequest::{
+    from_root: "src",
+    from_path: src_rel,
+    to_root: dst_key,
+    to_path: dst_rel,
+    names: names,
+    move_files: move_files,
+    conflicts: parse_conflict_map(body),
+  }
+  let res = mgr.transfers_post(reg, DriveCaller::member_rw(), req)
+  reg.close_all()
+  match res {
+    Ok(st) => {
+      let rec = DriveTransferRecord::{
+        id: tid,
+        state: "done",
+        count: st.count,
+        done: st.done,
+        total: st.total,
+        copied: st.copied,
+        error: None,
+      }
+      state.set_transfer(rec)
+      rec
+    }
+    Err(e) => fail(e)
+  }
+}
+
+pub fn execute_drive_transfer(
+  w : World,
+  data : String,
+  viewer : DriveViewer,
+  state : DriveHttpState,
+  tid : String,
+  raw : String,
+) -> DriveTransferRecord {
+  execute_drive_transfer_with_prot(data, protected_dirs(w, data), viewer, state, tid, raw)
+}
+
+pub fn resolve_drive_watch_dir(
+  w : World,
+  data : String,
+  viewer : DriveViewer,
+  root : String,
+  rel : String,
+) -> Result[String, host_http::Reply] {
+  match resolve_drive_target(w, data, viewer, root, rel, viewer.allow_anywhere, true) {
+    Ok((_, _, full)) => Ok(full)
+    Err(e) => Err(reply_drive_err(e))
+  }
+}
+
+fn check_optional_grant(
+  w : World,
+  data : String,
+  viewer : DriveViewer,
+  state : DriveHttpState,
+  params : Map[String, String],
+  root : String,
+  rel : String,
+  need_move : Bool,
+) -> Result[Unit, DriveErr] {
+  match params.get("grant") {
+    Some(tok) if tok.trim() != "" => {
+      let root_real = resolve_drive_root(w, data, viewer, root, viewer.allow_anywhere)?
+      let clean_rel = validate_rel_http(rel)?
+      let _ = state.verify_grant(tok.trim(), clock_now_ms(w), viewer.workspace, root_real, clean_rel, need_move)?
+      Ok(())
+    }
+    _ => Ok(())
+  }
+}
+
+pub fn execute_drive_http(
+  w : World,
+  data : String,
+  viewer : DriveViewer,
+  state : DriveHttpState,
+  action : String,
+  params : Map[String, String],
+  body_raw : String,
+  done : host_http::Pending,
+) -> Unit {
+  let eff_anywhere = viewer.home && viewer.allow_anywhere
+  if action == "read" {
+    let root = params.get("root").unwrap_or("")
+    let rel = params.get("path").unwrap_or("")
+    match check_optional_grant(w, data, viewer, state, params, root, rel, false) {
+      Err(e) => { let _ = done.send(reply_drive_err(e)); return }
+      Ok(_) => ()
+    }
+    let off = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    let len = match params.get("length") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+    match drive_op_read(w, data, viewer, root, rel, off, len, eff_anywhere) {
+      Ok((bytes, total, mtime, mime)) => {
+        let hdrs = [
+          ("Content-Type", mime),
+          ("Cache-Control", "no-store"),
+          ("stillfail-total", total.to_string()),
+          ("stillfail-mtime", mtime.to_string()),
+        ]
+        let _ = done.send_raw(200, hdrs, bytes.to_string())
+      }
+      Err(e) => { let _ = done.send(reply_drive_err(e)) }
+    }
+    return
+  }
+  let rep = match action {
+    "get" => {
+      let roots = read_configured_roots(w, data, viewer)
+      json_ok_reply(base_codec::json_obj([
+        ("roots", drive_roots_json_arr(roots)),
+        ("manage", base_codec::json_bool(viewer.home)),
+        ("write", base_codec::json_bool(true)),
+        ("anywhere", base_codec::json_bool(eff_anywhere)),
+        ("watch", base_codec::json_bool(true)),
+        ("zip", base_codec::json_bool(true)),
+        ("transfers", base_codec::json_bool(true)),
+      ]))
+    }
+    "put_roots" => {
+      if !viewer.home {
+        reply_drive_err(d_err(403, "forbidden", "only home workspace may manage drive roots"))
+      } else {
+        match base_codec::json_parse(body_raw) {
+          Err(_) => reply_drive_err(d_err(400, "invalid_request", "invalid JSON"))
+          Ok(parsed) => match base_codec::json_get(parsed, "roots") {
+            Some(Arr(xs)) => {
+              let dedup : Array[String] = []
+              let mut bad : Option[DriveErr] = None
+              for x in xs {
+                match x {
+                  Str(s) if s.trim() != "" => {
+                    let p = s.trim()
+                    match stat_follow(p) {
+                      Ok(st) if st.is_dir => { if !dedup.contains(p) { dedup.push(p) } }
+                      _ => { bad = Some(d_err(404, "not_found", "root folder not found: " + p)); break }
+                    }
+                  }
+                  _ => { bad = Some(d_err(400, "invalid_request", "root must be a non-empty string")); break }
+                }
+              }
+              match bad {
+                Some(e) => reply_drive_err(e)
+                None => {
+                  let mut cfg_fields : Array[(String, base_codec::Json)] = []
+                  match read_config_json(data) {
+                    Some(Obj(fs)) => { for kv in fs { cfg_fields.push(kv) } }
+                    _ => ()
+                  }
+                  let rarr : Array[base_codec::Json] = []
+                  for p in dedup { rarr.push(base_codec::json_str(p)) }
+                  let mut drv_fields : Array[(String, base_codec::Json)] = []
+                  match base_codec::json_get(base_codec::json_obj(cfg_fields), "drive") {
+                    Some(Obj(dfs)) => { for kv in dfs { drv_fields.push(kv) } }
+                    _ => ()
+                  }
+                  base_codec::json_obj_set(drv_fields, "roots", base_codec::json_arr(rarr))
+                  base_codec::json_obj_set(cfg_fields, "drive", base_codec::json_obj(drv_fields))
+                  if !write_atomic_bytes(data + "/config.json", (base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n").to_bytes()) {
+                    reply_drive_err(d_err(500, "io_error", "cannot write config.json"))
+                  } else {
+                    json_ok_reply(base_codec::json_obj([("roots", drive_roots_json_arr(dedup))]))
+                  }
+                }
+              }
+            }
+            _ => reply_drive_err(d_err(400, "invalid_request", "roots must be an array"))
+          }
+        }
+      }
+    }
+    "folders" => {
+      if !eff_anywhere {
+        reply_drive_err(d_err(403, "forbidden", "folder browsing requires local home admin"))
+      } else {
+        let path = params.get("path").unwrap_or("/")
+        let prot = protected_dirs(w, data)
+        match read_dir_names(path) {
+          Some(names) => {
+            let dirs : Array[base_codec::Json] = []
+            for name in names {
+              let full = if path == "/" { "/" + name } else { path + "/" + name }
+              let real = path_realpath_opt(full).unwrap_or(full)
+              if is_protected_candidate(real, prot) { continue }
+              match stat_follow(full) {
+                Ok(st) if st.is_dir => dirs.push(base_codec::json_obj([("name", base_codec::json_str(name)), ("path", base_codec::json_str(full)), ("dir", base_codec::json_bool(true))]))
+                _ => ()
+              }
+            }
+            json_ok_reply(base_codec::json_obj([("path", base_codec::json_str(path)), ("entries", base_codec::json_arr(dirs))]))
+          }
+          None => reply_drive_err(d_err(404, "not_found", "folder not found"))
+        }
+      }
+    }
+    "list" => {
+      let root = params.get("root").unwrap_or("")
+      let rel = params.get("path").unwrap_or("")
+      match check_optional_grant(w, data, viewer, state, params, root, rel, false) {
+        Err(e) => reply_drive_err(e)
+        Ok(_) => match drive_op_list(w, data, viewer, root, rel, eff_anywhere) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => reply_drive_err(e)
+        }
+      }
+    }
+    "stat" => {
+      let root = params.get("root").unwrap_or("")
+      let rel = params.get("path").unwrap_or("")
+      match check_optional_grant(w, data, viewer, state, params, root, rel, false) {
+        Err(e) => reply_drive_err(e)
+        Ok(_) => match drive_op_stat(w, data, viewer, root, rel, eff_anywhere) {
+          Ok(v) => json_ok_reply(v)
+          Err(e) => reply_drive_err(e)
+        }
+      }
+    }
+    "upload" => {
+      let root = params.get("root").unwrap_or("")
+      let rel = params.get("path").unwrap_or("")
+      let id = params.get("id").unwrap_or("up")
+      let off = match params.get("offset") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => 0L }
+      let tot = match params.get("total") { Some(s) => base_codec::parse_int64_str(s).unwrap_or(0L); None => body_raw.length().to_int64() }
+      let rep_flag = params.get("replace") == Some("1") || params.get("replace") == Some("true")
+      match drive_op_upload(w, data, viewer, root, rel, id, off, tot, body_raw.to_bytes(), rep_flag, eff_anywhere) {
+        Ok((have, entry_opt)) => json_ok_reply(base_codec::json_obj([
+          ("have", base_codec::json_int64(have)),
+          ("entry", entry_opt.unwrap_or(base_codec::json_null())),
+        ]))
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "mkdir" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      match drive_op_mkdir(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere) {
+        Ok(v) => json_ok_reply(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "rename" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      match drive_op_rename(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "from").unwrap_or(""), station_common::json_str_field(j, "to").unwrap_or(""), eff_anywhere) {
+        Ok(v) => json_ok_reply(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "remove" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      match drive_op_remove(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere) {
+        Ok(v) => json_ok_reply(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "zip" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      match drive_op_zip(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), eff_anywhere) {
+        Ok(v) => json_ok_reply(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "stage" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let zip = station_common::json_bool_field(j, "zip").unwrap_or(false)
+      match drive_op_stage(w, data, viewer, station_common::json_str_field(j, "root").unwrap_or(""), station_common::json_str_field(j, "path").unwrap_or(""), zip, eff_anywhere) {
+        Ok(v) => json_ok_reply(v)
+        Err(e) => reply_drive_err(e)
+      }
+    }
+    "grant" => {
+      let j = match base_codec::json_parse(body_raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let root = station_common::json_str_field(j, "root").unwrap_or("")
+      let rel = station_common::json_str_field(j, "path").unwrap_or("")
+      let allow_move = station_common::json_bool_field(j, "move").unwrap_or(false)
+      let names : Array[String] = []
+      match base_codec::json_get(j, "names") {
+        Some(Arr(xs)) => { for x in xs { match x { Str(s) if s.trim() != "" => names.push(s.trim()); _ => () } } }
+        _ => ()
+      }
+      match resolve_drive_target(w, data, viewer, root, rel, eff_anywhere, true) {
+        Err(e) => reply_drive_err(e)
+        Ok((root_real, clean_rel, _)) => {
+          let (tok, expires) = state.issue_grant(w, viewer.workspace, root_real, clean_rel, names, allow_move)
+          json_ok_reply(base_codec::json_obj([
+            ("grant", base_codec::json_str(tok)),
+            ("expires", base_codec::json_int64(expires)),
+          ]))
+        }
+      }
+    }
+    "transfers_post" => {
+      let tid = "tr-" + state.next_id.fetch_add(1).to_string()
+      let running = DriveTransferRecord::{ id: tid, state: "running", count: 0, done: 0, total: 0L, copied: 0L, error: None }
+      state.set_transfer(running)
+      let cur = execute_drive_transfer(w, data, viewer, state, tid, body_raw)
+      json_ok_reply(base_codec::json_obj([("transfer", transfer_record_json(cur))]))
+    }
+    _ => reply_drive_err(d_err(404, "not_found", "unknown drive action"))
+  }
+  let _ = done.send(rep)
+}

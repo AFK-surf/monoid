@@ -66,7 +66,7 @@ fn VaultDoor::route(self : VaultDoor, w : World, db : sql_db::Db, m : Member, me
     ("POST", "/plain/saves") => {
       let rid = field(body, "request").trim()
       let extra = base_codec::json_get(body, "fields").unwrap_or(base_codec::json_obj([]))
-      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) })
+      let res = approve_plain_save(db, m.workspace, home, m.email, rid, extra, now_ms / 1000L, fn() -> Bool { plain_library(w, self.data, m.workspace) }, Some(self.actor.unsaved))
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
     }
     ("POST", "/plain/described") => {
@@ -93,7 +93,7 @@ fn VaultDoor::route(self : VaultDoor, w : World, db : sql_db::Db, m : Member, me
     }
     ("POST", "/plain/denials") => {
       let rid = field(body, "request").trim()
-      let res = deny_plain_any(db, m.workspace, home, m.email, rid)
+      let res = deny_plain_any(db, m.workspace, home, m.email, rid, Some(self.actor.unsaved))
       return match res { Ok(ok_body) => (200, ok_body); Err(e) => said(409, "vault_refused", grant_error(e)) }
     }
     ("POST", "/grants") | ("POST", "/denials") => {

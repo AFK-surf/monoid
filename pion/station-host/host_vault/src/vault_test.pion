@@ -1,6 +1,8 @@
 import "sql_db"
 import "base_codec"
 
+extern "C" fn vault_test_generate_rsa_pem(out_len : Ptr) -> Ptr
+
 test "installed vault indexes need no write permission" {
   let db = match sql_db::Db::create("") {
     Ok(db) => db
@@ -74,6 +76,7 @@ test "secret_save, secret_describe, and secret_delete end-to-end member approval
   let _ = db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT)")
   let _ = db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT)")
   let _ = db.exec("CREATE TABLE entries (thread INTEGER, n INTEGER, kind TEXT, author_kind TEXT, author TEXT, at INTEGER)")
+  let _ = db.exec("CREATE TABLE vaults (ws TEXT, id TEXT, body TEXT)")
   let _ = db.exec("CREATE TABLE vault_plain (ws TEXT, id TEXT, owner TEXT, body TEXT, PRIMARY KEY(ws, id))")
   let _ = db.exec("CREATE TABLE vault_plain_lasts (ws TEXT, owner TEXT, lasts TEXT)")
   match ensure_vault_use_index_schema(db) { Ok(_) => (); Err(e) => panic(e.message) }
@@ -81,35 +84,98 @@ test "secret_save, secret_describe, and secret_delete end-to-end member approval
   let caller = Caller::{ token: "tok1", workspace: "w1" }
   let now_ms = 1700000000000L
   let now = 1700000000L
+  let unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
 
-  // 1. secret_save creates pending request + card; wrong owner and wrong workspace cannot approve
+  // 1a. Valueless secret_save marks save.typed=true, stores zero plaintext in SQLite,
+  //     refuses wrong owner/workspace/empty fields, and approves with typed fields + hour idle 3600s grant.
   let save_args = base_codec::json_obj([
     ("kind", text("token")),
     ("name", text("Stripe Key")),
     ("about", text("Test key")),
     ("reason", text("Run billing tests")),
   ])
-  let saved_card = match request_save_in_db(db, caller, "w1", save_args, now_ms, true) {
+  let saved_card = match request_save_in_db(db, caller, "w1", save_args, now_ms, true, Some(unsaved)) {
     Ok(c) => c
     Err(e) => panic("request_save_in_db failed: " + grant_error(e))
   }
   debug_assert(saved_card.owner == "alice@example.com", "save owner matches starter")
-  let extra = base_codec::json_obj([("value", text("sk_test_123"))])
-  debug_assert(approve_plain_save(db, "w1", "w1", "bob@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "wrong owner refused")
-  debug_assert(approve_plain_save(db, "w2", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "wrong workspace refused")
-  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, base_codec::json_obj([]), now, fn() -> Bool { true }).is_err(), "missing secret value refused")
+  let req_body1 = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(saved_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing vault_requests row")
+  }
+  debug_assert(req_body1.contains("\"typed\":true"), "valueless save must set save.typed=true")
+  debug_assert(!req_body1.contains("\"fields\""), "vault_requests.body must never contain fields")
 
-  // Owner approves save with value -> item stored & immediate grant issued; replay refused
-  let save_ok = match approve_plain_save(db, "w1", "w1", "Alice@Example.com", saved_card.request_id, extra, now, fn() -> Bool { true }) {
+  let extra = base_codec::json_obj([("value", text("sk_test_123"))])
+  debug_assert(approve_plain_save(db, "w1", "w1", "bob@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }, Some(unsaved)).is_err(), "wrong owner refused")
+  debug_assert(approve_plain_save(db, "w2", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }, Some(unsaved)).is_err(), "wrong workspace refused")
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, base_codec::json_obj([]), now, fn() -> Bool { true }, Some(unsaved)).is_err(), "missing secret value refused")
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { false }, Some(unsaved)).is_err(), "safe mode refuses plain save")
+
+  // Owner approves save with value -> item stored & immediate grant issued (hour idle 3600s); replay refused
+  let save_ok = match approve_plain_save(db, "w1", "w1", "Alice@Example.com", saved_card.request_id, extra, now, fn() -> Bool { true }, Some(unsaved)) {
     Ok(s) => s
     Err(e) => panic("approve_plain_save failed: " + grant_error(e))
   }
   debug_assert(save_ok.contains("\"ok\":true"), "save approval returns ok")
-  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }).is_err(), "replay save approval refused")
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", saved_card.request_id, extra, now, fn() -> Bool { true }, Some(unsaved)).is_err(), "replay save approval refused")
+  let grant_body1 = match db.first("SELECT body FROM vault_grants WHERE ws='w1' AND id=?", [text(saved_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing immediate grant row")
+  }
+  debug_assert(grant_body1.contains("\"scope\":\"hour\"") && grant_body1.contains("\"kind\":\"idle\"") && grant_body1.contains("3600"), "default immediate grant is hour idle 3600s")
+
+  // 1b. Staged-value secret_save keeps plaintext ONLY in memory unsaved map (never in SQLite),
+  //     respects vault_plain_lasts='once' (scope='once' with no timeout), and refuses after restart.
+  let _ = db.run("INSERT INTO vault_plain_lasts(ws,owner,lasts) VALUES('w1','alice@example.com','once')", [])
+  let staged_args = base_codec::json_obj([
+    ("kind", text("token")),
+    ("name", text("Staged Token")),
+    ("about", text("Memory-only staged")),
+    ("reason", text("Keep token")),
+    ("value", text("sk_mem_only_999")),
+  ])
+  let staged_card = match request_save_in_db(db, caller, "w1", staged_args, now_ms + 500L, true, Some(unsaved)) {
+    Ok(c) => c
+    Err(e) => panic("staged request_save_in_db failed: " + grant_error(e))
+  }
+  let staged_req_body = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(staged_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing staged request row")
+  }
+  debug_assert(!staged_req_body.contains("sk_mem_only_999"), "staged plaintext MUST NEVER be persisted to SQLite")
+  debug_assert(!staged_req_body.contains("\"typed\":true"), "staged save is not typed")
+  // Simulate restart with empty unsaved map -> refused!
+  let empty_unsaved : Mutex[Map[String, String]] = Mutex::new(Map::new())
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", staged_card.request_id, base_codec::json_obj([]), now, fn() -> Bool { true }, Some(empty_unsaved)).is_err(), "missing in-memory secret after restart refused")
+  // Approve with live unsaved map -> succeeds, clears unsaved, and issues scope='once' grant without timeout!
+  debug_assert(approve_plain_save(db, "w1", "w1", "alice@example.com", staged_card.request_id, base_codec::json_obj([]), now, fn() -> Bool { true }, Some(unsaved)).is_ok(), "staged save approval succeeds from memory")
+  debug_assert(unsaved_get(Some(unsaved), "w1", staged_card.request_id).is_none(), "unsaved cleared after approval")
+  let grant_body2 = match db.first("SELECT body FROM vault_grants WHERE ws='w1' AND id=?", [text(staged_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing staged grant row")
+  }
+  debug_assert(grant_body2.contains("\"scope\":\"once\"") && !grant_body2.contains("\"timeout\""), "vault_plain_lasts=once yields scope=once without timeout")
+
+  // 1c. Safe mode (is_plain=false) refuses explicit vault='plain' and never defaults to 'plain'.
+  let _ = db.run("INSERT INTO vaults(ws,id,body) VALUES('w1','v_enc','{\"members\":[\"alice\"]}')", [])
+  let bad_plain_args = base_codec::json_obj([
+    ("kind", text("token")), ("name", text("Safe Token")), ("about", text("Safe")), ("reason", text("Test")), ("vault", text("plain")),
+  ])
+  debug_assert(request_save_in_db(db, caller, "w1", bad_plain_args, now_ms + 700L, false, Some(unsaved)).is_err(), "safe mode refuses explicit vault=plain")
+  let safe_card = match request_save_in_db(db, caller, "w1", save_args, now_ms + 800L, false, Some(unsaved)) {
+    Ok(c) => c
+    Err(e) => panic("safe mode save failed: " + grant_error(e))
+  }
+  let safe_body = match db.first("SELECT body FROM vault_requests WHERE ws='w1' AND id=?", [text(safe_card.request_id)]) {
+    Ok(Some(r)) => row_text(r, "body")
+    _ => panic("missing safe request row")
+  }
+  debug_assert(safe_body.contains("\"vault\":\"v_enc\"") && !safe_body.contains("\"vault\":\"plain\""), "safe mode selects encrypted vault, never plain")
 
   let listed1 = match list_plain(db, caller, "w1", "", now) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
   debug_assert(listed1.contains("Stripe Key") && listed1.contains("Test key") && listed1.contains(saved_card.request_id), "saved item and immediate grant visible in secret_list")
-  debug_assert(!listed1.contains("sk_test_123"), "secret value never exposed in secret_list")
+  debug_assert(!listed1.contains("sk_test_123") && !listed1.contains("sk_mem_only_999"), "secret value never exposed in secret_list")
 
   // 2. secret_describe -> owner approves -> updated name/about visible
   let desc_args = base_codec::json_obj([
@@ -141,4 +207,35 @@ test "secret_save, secret_describe, and secret_delete end-to-end member approval
   let listed3 = match list_plain(db, caller, "w1", "", now + 2L) { Ok(s) => s; Err(e) => panic(grant_error(e)) }
   debug_assert(!listed3.contains("Stripe Sandbox") && !listed3.contains(saved_card.request_id), "deleted item and its grant removed")
   db.close()
+}
+
+test "production SSH grant pre-check accepts RSA PEM keys via inspect_ssh_pem and signs rsa-sha2-256" {
+  let lp = ptr_alloc(4L)
+  let raw = vault_test_generate_rsa_pem(lp)
+  let n = ptr_read_i32(lp, 0L)
+  ptr_free(lp)
+  debug_assert(!ptr_is_null(raw) && n > 100, "OpenSSL generated RSA-2048 PEM")
+  let pem = bytes_from_ptr(raw, n).to_string()
+  ptr_free(raw)
+  // Ed25519-only parser rejects RSA PEM, while production inspect_ssh_pem accepts it and extracts ssh-rsa pub blob.
+  debug_assert(station_vault::parse_ssh_private_key(pem).is_err(), "ed25519-only parser rejects RSA PEM")
+  let (kind, blob_hex) = match inspect_ssh_pem(pem) {
+    Ok(pair) => pair
+    Err(e) => panic("inspect_ssh_pem failed on RSA PEM: " + e)
+  }
+  debug_assert(kind == "ssh-rsa", "RSA PEM kind must be ssh-rsa, got " + kind)
+  debug_assert(blob_hex.length() > 64, "RSA public key blob hex non-empty")
+  // Verify OpenSSL RSA-SHA2-256 signing path used by evp_ssh_loop
+  let k = vault_ssh_load_pem(pem.as_cstr())
+  debug_assert(!ptr_is_null(k), "vault_ssh_load_pem opens RSA PEM")
+  let payload = "hello ssh-rsa challenge"
+  let sp = ptr_alloc(4L)
+  let sig = vault_ssh_sign(k, payload.as_cstr(), payload.length(), 2, sp)
+  let slen = ptr_read_i32(sp, 0L)
+  ptr_free(sp)
+  debug_assert(!ptr_is_null(sig) && slen > 64, "rsa-sha2-256 signature non-empty")
+  let sig_str = bytes_from_ptr(sig, slen).to_string()
+  ptr_free(sig)
+  vault_ssh_free(k)
+  debug_assert(sig_str.contains("rsa-sha2-256"), "signature encodes rsa-sha2-256 algorithm name")
 }

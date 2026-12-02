@@ -6,12 +6,15 @@
 #include <netdb.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
+#include <openssl/sha.h>
 #include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -253,8 +256,13 @@ typedef struct {
 static int hc_ws_raw_write(hc_ws_t *ws, const unsigned char *buf, size_t len) {
   size_t off = 0;
   while (off < len) {
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
     ssize_t w = ws->ssl ? (ssize_t)SSL_write(ws->ssl, buf + off, (int)(len - off))
-                        : send(ws->fd, buf + off, len - off, MSG_NOSIGNAL);
+                        : send(ws->fd, buf + off, len - off, flags);
     if (w <= 0) {
       if (!ws->ssl && errno == EINTR) continue;
       return -1;
@@ -326,6 +334,73 @@ static int hc_ws_read_exact(hc_ws_t *ws, unsigned char *dst, size_t n, int cance
   return 1;
 }
 
+static int hc_is_loopback_host(const char *host) {
+  if (!host) return 0;
+  if (strcmp(host, "127.0.0.1") == 0 || strcasecmp(host, "localhost") == 0 ||
+      strcmp(host, "::1") == 0 || strcmp(host, "[::1]") == 0) {
+    return 1;
+  }
+  return 0;
+}
+
+static int hc_ws_verify_handshake(const char *resp, size_t resp_len, const char *key_b64) {
+  // 1. Strict HTTP/1.1 101 status line on first line only.
+  const char *eol = strstr(resp, "\r\n");
+  if (!eol) return 0;
+  size_t slen = (size_t)(eol - resp);
+  if (slen < 12 || strncmp(resp, "HTTP/1.1 101", 12) != 0) return 0;
+  if (slen > 12 && resp[12] != ' ') return 0;
+
+  // 2. Compute expected RFC 6455 Sec-WebSocket-Accept = base64(SHA1(key + GUID)).
+  static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  char concat[128];
+  int clen = snprintf(concat, sizeof(concat), "%s%s", key_b64, guid);
+  if (clen <= 0 || clen >= (int)sizeof(concat)) return 0;
+  unsigned char digest[SHA_DIGEST_LENGTH];
+  SHA1((const unsigned char *)concat, (size_t)clen, digest);
+  unsigned char expected[64];
+  int elen = EVP_EncodeBlock(expected, digest, SHA_DIGEST_LENGTH);
+  expected[elen] = '\0';
+
+  // 3. Scan headers line by line for Upgrade: websocket, Connection: Upgrade, Sec-WebSocket-Accept.
+  int has_upgrade = 0;
+  int has_conn = 0;
+  int has_accept = 0;
+  const char *p = eol + 2;
+  const char *end = resp + resp_len;
+  while (p < end) {
+    const char *nl = strstr(p, "\r\n");
+    if (!nl || nl == p) break;
+    size_t llen = (size_t)(nl - p);
+    const char *colon = memchr(p, ':', llen);
+    if (colon) {
+      size_t klen = (size_t)(colon - p);
+      const char *v = colon + 1;
+      const char *vend = nl;
+      while (v < vend && (*v == ' ' || *v == '\t')) v++;
+      while (vend > v && (vend[-1] == ' ' || vend[-1] == '\t')) vend--;
+      size_t vlen = (size_t)(vend - v);
+      if (klen == 7 && strncasecmp(p, "upgrade", 7) == 0 && vlen == 9 && strncasecmp(v, "websocket", 9) == 0) {
+        has_upgrade = 1;
+      } else if (klen == 10 && strncasecmp(p, "connection", 10) == 0) {
+        // Connection header may be a comma-separated token list containing "Upgrade".
+        char tmp[128];
+        size_t copy = vlen < sizeof(tmp) - 1 ? vlen : sizeof(tmp) - 1;
+        memcpy(tmp, v, copy);
+        tmp[copy] = '\0';
+        for (size_t i = 0; i < copy; i++) {
+          if (tmp[i] >= 'A' && tmp[i] <= 'Z') tmp[i] = (char)(tmp[i] - 'A' + 'a');
+        }
+        if (strstr(tmp, "upgrade") != NULL) has_conn = 1;
+      } else if (klen == 20 && strncasecmp(p, "sec-websocket-accept", 20) == 0) {
+        if (vlen == (size_t)elen && memcmp(v, expected, vlen) == 0) has_accept = 1;
+      }
+    }
+    p = nl + 2;
+  }
+  return has_upgrade && has_conn && has_accept;
+}
+
 int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
   if (!url) return 0;
   int use_tls = 0;
@@ -351,7 +426,7 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
   char host[520];
   char port_str[16];
   char *colon = strrchr(auth, ':');
-  if (colon) {
+  if (colon && !(auth[0] == '[' && strchr(auth, ']') > colon)) {
     size_t hlen = (size_t)(colon - auth);
     if (hlen == 0 || hlen >= sizeof(host)) return 0;
     memcpy(host, auth, hlen);
@@ -361,18 +436,36 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
     snprintf(host, sizeof(host), "%s", auth);
     snprintf(port_str, sizeof(port_str), "%s", use_tls ? "443" : "80");
   }
+  // Refuse plaintext ws:// unless targeting explicit loopback test addresses.
+  if (!use_tls && !hc_is_loopback_host(host)) {
+    return 0;
+  }
+  // Strip IPv6 brackets for getaddrinfo / X509_VERIFY_PARAM.
+  char bare_host[520];
+  size_t hl = strlen(host);
+  if (hl >= 2 && host[0] == '[' && host[hl - 1] == ']') {
+    memcpy(bare_host, host + 1, hl - 2);
+    bare_host[hl - 2] = '\0';
+  } else {
+    snprintf(bare_host, sizeof(bare_host), "%s", host);
+  }
 
   struct addrinfo hints;
   memset(&hints, 0, sizeof(hints));
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   struct addrinfo *res = NULL;
-  if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res) return 0;
+  if (getaddrinfo(bare_host, port_str, &hints, &res) != 0 || !res) return 0;
 
   int fd = -1;
   for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-    int s = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
+    int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
     if (s < 0) continue;
+    fcntl(s, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
     struct timeval tv;
     int tms = timeout_ms > 0 ? timeout_ms : 15000;
     tv.tv_sec = tms / 1000;
@@ -402,10 +495,24 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
       free(ws);
       return 0;
     }
-    SSL_CTX_set_default_verify_paths(ws->ctx);
+    SSL_CTX_set_verify(ws->ctx, SSL_VERIFY_PEER, NULL);
+    if (!SSL_CTX_set_min_proto_version(ws->ctx, TLS1_2_VERSION)) {
+      SSL_CTX_free(ws->ctx);
+      close(fd);
+      free(ws);
+      return 0;
+    }
     const char *ca = getenv("SSL_CERT_FILE");
     if (!ca || !ca[0]) ca = getenv("NODE_EXTRA_CA_CERTS");
-    if (ca && ca[0]) SSL_CTX_load_verify_locations(ws->ctx, ca, NULL);
+    int roots_ok = (ca && ca[0])
+      ? SSL_CTX_load_verify_locations(ws->ctx, ca, NULL)
+      : SSL_CTX_set_default_verify_paths(ws->ctx);
+    if (!roots_ok) {
+      SSL_CTX_free(ws->ctx);
+      close(fd);
+      free(ws);
+      return 0;
+    }
     ws->ssl = SSL_new(ws->ctx);
     if (!ws->ssl) {
       SSL_CTX_free(ws->ctx);
@@ -413,9 +520,13 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
       free(ws);
       return 0;
     }
-    SSL_set_tlsext_host_name(ws->ssl, host);
-    SSL_set_fd(ws->ssl, fd);
-    if (SSL_connect(ws->ssl) != 1) {
+    unsigned char ip_buf[16];
+    X509_VERIFY_PARAM *vp = SSL_get0_param(ws->ssl);
+    X509_VERIFY_PARAM_set_hostflags(vp, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+    int host_ok = (inet_pton(AF_INET, bare_host, ip_buf) == 1 || inet_pton(AF_INET6, bare_host, ip_buf) == 1)
+      ? (X509_VERIFY_PARAM_set1_ip_asc(vp, bare_host) == 1)
+      : (SSL_set_tlsext_host_name(ws->ssl, bare_host) == 1 && X509_VERIFY_PARAM_set1_host(vp, bare_host, 0) == 1);
+    if (!host_ok || !SSL_set_fd(ws->ssl, fd) || SSL_connect(ws->ssl) != 1 || SSL_get_verify_result(ws->ssl) != X509_V_OK) {
       SSL_free(ws->ssl);
       SSL_CTX_free(ws->ctx);
       close(fd);
@@ -426,7 +537,11 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
 
   unsigned char rand16[16];
   if (RAND_bytes(rand16, sizeof(rand16)) != 1) {
-    for (int i = 0; i < 16; i++) rand16[i] = (unsigned char)(i * 37 + 11);
+    if (ws->ssl) SSL_free(ws->ssl);
+    if (ws->ctx) SSL_CTX_free(ws->ctx);
+    close(fd);
+    free(ws);
+    return 0;
   }
   unsigned char key_b64[32];
   int klen = EVP_EncodeBlock(key_b64, rand16, 16);
@@ -462,14 +577,14 @@ int64_t hc_ws_connect(const char *url, int32_t timeout_ms) {
     end_hdr = strstr((char *)hbuf, "\r\n\r\n");
     if (end_hdr) break;
   }
-  if (!end_hdr || (strstr((char *)hbuf, " 101 ") == NULL && strstr((char *)hbuf, " 101\r") == NULL)) {
+  size_t hdr_bytes = end_hdr ? (size_t)(end_hdr - (char *)hbuf) + 4 : 0;
+  if (!end_hdr || !hc_ws_verify_handshake((const char *)hbuf, hdr_bytes, (const char *)key_b64)) {
     if (ws->ssl) SSL_free(ws->ssl);
     if (ws->ctx) SSL_CTX_free(ws->ctx);
     close(fd);
     free(ws);
     return 0;
   }
-  size_t hdr_bytes = (size_t)(end_hdr - (char *)hbuf) + 4;
   size_t extra = hlen - hdr_bytes;
   if (extra > 0) {
     ws->rbuf = (unsigned char *)malloc(extra > 16384 ? extra : 16384);

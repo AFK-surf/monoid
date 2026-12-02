@@ -47,7 +47,7 @@ fn find_tool_decl(name : String) -> Option[station_tools::ToolDecl] {
   None
 }
 
-fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
+fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, owner : TurnOwner, auth : String, raw : String, plane : Option[host_mesh::PlaneInbox], upkeep : Option[host_upkeep::UpkeepHandle], vault : Option[host_vault::VaultDoor], remoting : Remoting, waits : WaitPool, grants : WaitPool, connect_pool : WaitPool, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], done : host_http::Pending) -> Option[host_http::Reply] {
   let token = station_tools::extract_bearer_token(Some(auth))
   let unauthorized = reply(401,"{\"error\":\"unknown session token\"}")
   if token == "" || token.starts_with("revoked:") { return Some(unauthorized) }
@@ -210,7 +210,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
                 Err(e) => text_result(e.message,true)
               }
             }
-            "chat_post" => match try_post_connect_async(w,workers,db,owner,session,id,coerced,done) {
+            "chat_post" => match try_post_connect_async(w,stop,connect_pool,db,owner,session,workspace,id,coerced,done) {
               Some(Some(res)) => res
               Some(None) => return None
               None => guarded_post(w,db,owner,session,coerced)
@@ -223,7 +223,7 @@ fn mcp(w : World, workers : Scope, stop : host_runtime::CancelToken, db : sql_db
             "archive_policy" => mcp_archive_policy(w, db, owner.data, session, workspace, coerced)
             "station_version" => handle_station_version_mcp(w, owner.data, coerced)
             "station_move" => handle_station_move_mcp(w, db, owner.data, coerced)
-            _ => match call_devices_or_connects_tool(w,workers,stop,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
+            _ => match call_devices_or_connects_tool(w,workers,stop,connect_pool,db,owner.data,session,workspace,id,call_name,coerced,devices,connects,done) {
               Some(Some(res)) => res
               Some(None) => return None
               None => return Some(failure(id, -32602, "unknown tool: " + call_name))

@@ -173,12 +173,13 @@ fn publish_overview(
   data : String,
   connects : Option[host_connects::ConnectsHandle],
   owner : TurnOwner,
-  admin : host_runtime::Mailbox[host_http::Publication],
+  _admin : host_runtime::Mailbox[host_http::Publication],
   events : host_runtime::Mailbox[host_http::Publication],
 ) -> Unit {
   if is_rig_station(w, data) { return }
   let payload = base_codec::json_stringify(build_overview_json(w, db, data, None, connects, owner))
-  let _ = admin.send(host_http::Publication::{ name: "overview", data: payload })
+  // Publish only to the local-admin SessionEvents stream so the numbered Admin
+  // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
 }
 

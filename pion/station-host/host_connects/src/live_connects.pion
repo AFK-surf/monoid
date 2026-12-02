@@ -6,6 +6,7 @@ import "http"
 pub struct ConnectInboundEvent {
   pub kind : String
   pub connect_id : String
+  pub workspace : String
   pub surface : String
   pub channel : String
   pub thread_ts : String
@@ -165,6 +166,7 @@ fn run_slack_worker(
               let ev_item = ConnectInboundEvent::{
                 kind: "slack",
                 connect_id: cfg.id,
+                workspace: cfg.workspace,
                 surface: "slack:" + tid,
                 channel: ch,
                 thread_ts: root_ts,
@@ -287,6 +289,7 @@ fn run_feishu_worker(
                     let ev_item = ConnectInboundEvent::{
                       kind: "feishu",
                       connect_id: cfg.id,
+                      workspace: cfg.workspace,
                       surface: surface,
                       channel: chat_id,
                       thread_ts: thread_ts,

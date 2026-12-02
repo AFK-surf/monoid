@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_runtime"
 import "host_sessions"
@@ -32,7 +33,7 @@ enum AdminTask {
   RunArchiveUpkeepIfDue(Int64, host_http::Pending)
   CheckProfile(String, host_http::Pending)
   Search(AdminSearchReq, host_http::Pending)
-  Drive(String, ImmArray[(String, String)], String, host_http::Pending)
+  Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
 }
 
@@ -69,7 +70,7 @@ fn AdminPool::start(
   data : String,
   sessions : host_runtime::Mailbox[host_sessions::Request],
   upkeep : host_upkeep::UpkeepHandle,
-  transfers : DriveTransferState,
+  drive_state : host_connects::DriveHttpState,
   ui_ctx : UiAskCtx,
   stop : host_runtime::CancelToken,
 ) -> Unit {
@@ -87,7 +88,6 @@ fn AdminPool::start(
       stop: ui_ctx.stop,
       io_held: ui_ctx.io_held,
       next_proxy_id: ui_ctx.next_proxy_id,
-      test_devices: ui_ctx.test_devices,
     }
     spawn(s, fn() -> Unit {
       let local_ctx = move w_ctx
@@ -101,7 +101,7 @@ fn AdminPool::start(
             if host_runtime::cancelled(stop) {
               reply_admin_task_cancelled(task)
             } else {
-              run_admin_task(w, s, data, sessions, upkeep, transfers, local_ctx, stop, make_owner, search_cache, task)
+              run_admin_task(w, s, data, sessions, upkeep, drive_state, local_ctx, stop, make_owner, search_cache, task)
             }
             let _ = held.fetch_add(-1)
           }
@@ -125,7 +125,7 @@ fn reply_admin_task_cancelled(task : AdminTask) -> Unit {
     RunArchiveUpkeepIfDue(_, d) => d
     CheckProfile(_, d) => d
     Search(_, d) => d
-    Drive(_, _, _, d) => d
+    Drive(_, _, _, _, d) => d
     UiAsk(_, d) => d
   }
   let _ = done.send(r)
@@ -148,7 +148,7 @@ fn run_admin_task(
   data : String,
   sessions : host_runtime::Mailbox[host_sessions::Request],
   upkeep : host_upkeep::UpkeepHandle,
-  transfers : DriveTransferState,
+  drive_state : host_connects::DriveHttpState,
   ui_ctx : UiAskCtx,
   stop : host_runtime::CancelToken,
   make_owner : () -> host_upkeep::SessionMaintenance,
@@ -248,10 +248,10 @@ fn run_admin_task(
     Search(req, done) => {
       let _ = done.send(execute_search_http(w, data, stop, search_cache, req))
     }
-    Drive(action, params_imm, body_raw, done) => {
+    Drive(viewer, action, params_imm, body_raw, done) => {
       let pmap : Map[String, String] = Map::new()
       for kv in params_imm.to_array() { pmap.set(kv.0, kv.1) }
-      execute_drive_http(w, data, stop, transfers, action, pmap, body_raw, done)
+      host_connects::execute_drive_http(w, data, viewer, drive_state, action, pmap, body_raw, done)
     }
     UiAsk(raw, done) => {
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))

@@ -157,7 +157,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
   let devices = actors.devices
   let connects = actors.connects
   let admin_pool = AdminPool::new(4, 32)
-  let drive_transfers = DriveTransferState::new()
+  let drive_state = host_connects::DriveHttpState::new()
   let ui_ctx = UiAskCtx::{
     data: data,
     station_id: station_id,
@@ -168,10 +168,9 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
     stop: token,
     io_held: AtomicInt::new(0),
     next_proxy_id: AtomicInt::new(1),
-    test_devices: Mutex::new(Map::new()),
   }
   scope(w, fn(owners : Scope) -> Unit {
-    admin_pool.start(w, owners, data, sessions, upkeep, drive_transfers, ui_ctx, token)
+    admin_pool.start(w, owners, data, sessions, upkeep, drive_state, ui_ctx, token)
     let sess_devices = devices.clone()
     let sess_connects = connects.clone()
     spawn(owners, fn() -> Unit {
@@ -205,7 +204,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_host_routes(w,routes,data,local_admin,parts)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts)
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
-              register_drive_routes(w,routes,data,admin_pool,drive_transfers,local_admin)
+              register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
               register_screens_browser_routes(w,routes,data,move scr_connects,local_admin)
               register_ui_ask(w,routes,admin_pool)
               if parts {

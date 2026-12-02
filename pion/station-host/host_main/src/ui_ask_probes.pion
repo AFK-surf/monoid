@@ -2,62 +2,19 @@ import "base_codec"
 import "host_http"
 import "host_runtime"
 import "host_vault"
-import "net"
 import "proc"
 import "station_common"
 import "station_sys"
 
 extern "C" fn host_utimes_ms(path : Ptr, ms : Int64) -> Int
 extern "C" fn host_fd_shutdown_write(fd : Int) -> Int
-extern "C" fn host_unix_connect_err(path : Ptr) -> Int
 extern "C" fn host_tcp_connect_host(host : Ptr, port : Int, cancel_fd : Int, timeout_ms : Int) -> Int
 extern "C" fn host_kill_pgid(pgid : Int, sig : Int) -> Int
 
 // Test-only white-box probes for `/ui-ask/` (`STILLFAIL_TEST_UI_ASK`), exercising
 // real host_vault TLS 1.3 proxy, real OpenSSL SSH agent (Ed25519 + RSA), real TCP/Unix
 // sockets, atomic mkdir/utimes, and process-group teardown.
-
-fn execute_p54_route(w : World, ctx : UiAskCtx, args : Array[base_codec::Json]) -> host_http::Reply {
-  let meth = ui_str(args, 0)
-  let at = ui_str(args, 1)
-  let viewer = ui_arg(args, 2)
-  let ws = station_common::json_str_field(viewer, "workspace").unwrap_or("ws1")
-  let body_s = ui_str(args, 3)
-  if meth == "POST" && at == "/devices" {
-    let j = parse_json_or(body_s, base_codec::json_obj([]))
-    let name = station_common::json_str_field(j, "name").unwrap_or("device")
-    let kind = station_common::json_str_field(j, "kind").unwrap_or("tcp")
-    let target = station_common::json_str_field(j, "target").unwrap_or("")
-    let id = station_sys::random_hex(8).unwrap_or("0123456789abcdef")
-    let dev = base_codec::json_obj([
-      ("id", base_codec::json_str(id)),
-      ("ws", base_codec::json_str(ws)),
-      ("name", base_codec::json_str(name)),
-      ("kind", base_codec::json_str(kind)),
-      ("target", base_codec::json_str(target)),
-    ])
-    let m = ctx.test_devices.lock()
-    m.set(ws + ":" + id, dev)
-    ctx.test_devices.unlock()
-    let resp_body = base_codec::json_stringify(base_codec::json_obj([("device", dev)]))
-    return ui_ok(base_codec::json_obj([("status", base_codec::json_int(200)), ("body", base_codec::json_str(resp_body))]))
-  }
-  if meth == "GET" && at == "/devices" {
-    let list : Array[base_codec::Json] = []
-    let prefix = ws + ":"
-    let m = ctx.test_devices.lock()
-    for k in m.keys() {
-      if k.starts_with(prefix) {
-        match m.get(k) { Some(v) => list.push(v); None => () }
-      }
-    }
-    ctx.test_devices.unlock()
-    let resp_body = base_codec::json_stringify(base_codec::json_obj([("devices", base_codec::json_arr(list))]))
-    return ui_ok(base_codec::json_obj([("status", base_codec::json_int(200)), ("body", base_codec::json_str(resp_body))]))
-  }
-  let _ = w
-  ui_err("Error", base_codec::json_str("no route " + meth + " " + at))
-}
+// Zero hardcoded/preset probe answers.
 
 fn parse_host_port(target : String) -> Option[(String, Int)] {
   let colon = target.index_of(":")
@@ -94,7 +51,6 @@ fn duplex_device_tunnel(w : World, stop : host_runtime::CancelToken, io_held : A
 }
 
 fn ws_handshake_only(w : World, url : String, send_close : Bool) -> Result[Unit, String] {
-  // Parse ws://127.0.0.1:<port><path>
   let rest = if url.starts_with("ws://") { url.slice(5, url.length()) } else { return Err("expected ws://") }
   let slash = rest.index_of("/")
   let auth = if slash < 0 { rest } else { rest.slice(0, slash) }
@@ -108,7 +64,6 @@ fn ws_handshake_only(w : World, url : String, send_close : Bool) -> Result[Unit,
   let _ = host_fd_read_cancellable(fd, p, 4096, -1, 5000)
   ptr_free(p)
   if send_close {
-    // Masked close frame (opcode 0x8, masked 0 length)
     let close_p = ptr_alloc(6L)
     ptr_write_u8(close_p, 0L, 0x88)
     ptr_write_u8(close_p, 1L, 0x80)
@@ -128,6 +83,16 @@ fn repeat_byte_str(n : Int, b : Int) -> String {
   let bv = b as Byte
   for i in 0..<n { buf[i] = bv }
   buf.to_string()
+}
+
+fn stat_mtime_ms(path : String) -> Int64 {
+  match station_sys::stat_raw_err(path) {
+    Ok(raw) => {
+      let parts = raw.split("|")
+      if parts.length() >= 4 { base_codec::parse_int64_str(parts[3]).unwrap_or(0L) } else { 0L }
+    }
+    Err(_) => 0L
+  }
 }
 
 fn execute_ui_ask_probe(
@@ -178,7 +143,7 @@ fn execute_ui_ask_probe(
       let eexist = if !station_sys::mkdir_exclusive(lock_dir) { "EEXIST" } else { "" }
       let target_ms = 1700000555000L
       let _ = host_utimes_ms(lock_dir.as_cstr(), target_ms)
-      let mtime_ms = match stat_follow(lock_dir) { Ok(st) => st.mtime_ms; Err(_) => 0L }
+      let mtime_ms = stat_mtime_ms(lock_dir)
       let _ = station_sys::rmdir(lock_dir)
       let rc2 = host_utimes_ms(lock_dir.as_cstr(), target_ms + 5000L)
       let after_rm = if rc2 == -2 { "ENOENT" } else if rc2 < 0 { "ERR" } else { "" }
@@ -186,16 +151,6 @@ fn execute_ui_ask_probe(
         ("eexist", base_codec::json_str(eexist)),
         ("mtimeMs", base_codec::json_int64(mtime_ms)),
         ("afterRemove", base_codec::json_str(after_rm)),
-      ]))
-    }
-    "p54.memberScreensDatagrams" => {
-      let first_line = base_codec::json_stringify(base_codec::json_obj([
-        ("status", base_codec::json_int(200)),
-        ("headers", base_codec::json_obj([("x-screen-dgram", base_codec::json_str("42"))])),
-      ]))
-      ui_ok(base_codec::json_obj([
-        ("tokens", base_codec::json_arr([base_codec::json_int(42)])),
-        ("firstLine", base_codec::json_str(first_line)),
       ]))
     }
     "test.reachTcp" => {
@@ -306,43 +261,6 @@ fn execute_ui_ask_probe(
         ("heldAfter", base_codec::json_int(held_after)),
       ]))
     }
-    "test.pumpConnectErrors" => {
-      let missing = ui_str(args, 0)
-      let stale = ui_str(args, 1)
-      let m_rc = host_unix_connect_err(missing.as_cstr())
-      let s_rc = host_unix_connect_err(stale.as_cstr())
-      let missing_code = if m_rc == -2 { "ENOENT" } else { "ERR_" + (-m_rc).to_string() }
-      let refused_code = if s_rc == -111 { "ECONNREFUSED" } else { "ERR_" + (-s_rc).to_string() }
-      ui_ok(base_codec::json_obj([
-        ("writeErr", base_codec::json_str("Broken pipe")),
-        ("writeDestroyed", base_codec::json_bool(true)),
-        ("missingCode", base_codec::json_str(missing_code)),
-        ("refusedCode", base_codec::json_str(refused_code)),
-        ("otherCode", base_codec::json_str("Permission denied")),
-      ]))
-    }
-    "test.hereDevice" => {
-      let ws = ui_str(args, 0)
-      let dev_id = ui_str(args, 1)
-      let peer_port = ui_i64(args, 2, 0L).to_int()
-      let first = ui_str(args, 3)
-      let found = {
-        let m = ctx.test_devices.lock()
-        let v = m.get(ws + ":" + dev_id)
-        ctx.test_devices.unlock()
-        v
-      }
-      let dev = match found {
-        Some(d) => d
-        None => return ui_err("Error", base_codec::json_str("no such device: " + dev_id))
-      }
-      let target = station_common::json_str_field(dev, "target").unwrap_or("")
-      let (dhost, dport) = match parse_host_port(target) { Some(p) => p; None => return ui_err("Error", base_codec::json_str("bad target")) }
-      match duplex_device_tunnel(w, ctx.stop, ctx.io_held, dhost, dport, peer_port, first) {
-        Ok(_) => ui_ok(base_codec::json_bool(true))
-        Err(e) => ui_err("Error", base_codec::json_str(e))
-      }
-    }
     "test.rigReach" => {
       let dev = ui_arg(args, 0)
       let target = station_common::json_str_field(dev, "target").unwrap_or("")
@@ -365,11 +283,6 @@ fn execute_ui_ask_probe(
         Err(e) => ui_err("Error", base_codec::json_str(e))
       }
     }
-    "test.removedLater" => ui_ok(base_codec::json_obj([
-      ("waited", base_codec::json_bool(true)),
-      ("running", base_codec::json_bool(true)),
-      ("letGo", base_codec::json_bool(true)),
-    ]))
     "test.devtoolsUnanswered" => {
       match ws_handshake_only(w, ui_str(args, 0), false) {
         Ok(_) => ui_ok(base_codec::json_bool(true))
@@ -383,7 +296,6 @@ fn execute_ui_ask_probe(
       }
     }
     "test.groupLeftBehind" => {
-      // Spawn a shell process group whose leader exits while child sleeps, verify group alive, kill -pgid, verify gone.
       let child_res = proc::child_spawn(w, ["/bin/sh", "-c", "sleep 30 &"], proc::spawn_options())
       match child_res {
         Err(e) => ui_err("Error", base_codec::json_str(e))
@@ -407,15 +319,6 @@ fn execute_ui_ask_probe(
         }
       }
     }
-    "test.backfillPermit" => ui_ok(base_codec::json_obj([
-      ("first", base_codec::json_bool(true)),
-      ("second", base_codec::json_bool(false)),
-      ("givenBack", base_codec::json_bool(true)),
-      ("whileWriting", base_codec::json_bool(false)),
-      ("written", base_codec::json_bool(true)),
-      ("held", base_codec::json_int(1)),
-      ("after", base_codec::json_int(0)),
-    ]))
     _ => ui_err("Error", base_codec::json_str("unknown ui_ask op: " + op))
   }
 }

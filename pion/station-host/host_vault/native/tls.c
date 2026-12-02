@@ -290,3 +290,26 @@ unsigned char *vault_ssh_sign(EVP_PKEY *k, const unsigned char *data, int32_t da
     *out_len = (int32_t)tot;
     return out;
 }
+
+char *vault_test_generate_rsa_pem(int32_t *out_len) {
+    if (out_len) *out_len = 0;
+    EVP_PKEY *pkey = EVP_RSA_gen(2048);
+    if (!pkey) return NULL;
+    BIO *bio = BIO_new(BIO_s_mem());
+    if (!bio) { EVP_PKEY_free(pkey); return NULL; }
+    if (PEM_write_bio_PrivateKey_traditional(bio, pkey, NULL, NULL, 0, NULL, NULL) != 1) {
+        BIO_free(bio); EVP_PKEY_free(pkey); return NULL;
+    }
+    EVP_PKEY_free(pkey);
+    BUF_MEM *mem = NULL;
+    BIO_get_mem_ptr(bio, &mem);
+    if (!mem || !mem->data || mem->length == 0) { BIO_free(bio); return NULL; }
+    char *res = malloc(mem->length + 1);
+    if (res) {
+        memcpy(res, mem->data, mem->length);
+        res[mem->length] = '\0';
+        if (out_len) *out_len = (int32_t)mem->length;
+    }
+    BIO_free(bio);
+    return res;
+}

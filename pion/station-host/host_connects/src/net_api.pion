@@ -186,257 +186,15 @@ fn trim_trailing_slash(s : String) -> String {
   out
 }
 
-pub struct LiveConnectConfig {
-  pub id : String
-  pub name : String
-  pub kind : String
-  pub enabled : Bool
-  pub mode : String
-  pub require_mention : Bool
-  pub bind_json : base_codec::Json
-  pub bind_runtime : String
-  pub bind_profile : String
-  pub slack_app_token : String
-  pub slack_bot_token : String
-  pub feishu_app_id : String
-  pub feishu_app_secret : String
-  pub feishu_domain : String
-  pub starts_on : Option[String]
-  pub starts_on_stations : Option[Array[String]]
-  pub starts_on_auto : Bool
-}
-
-fn normalize_station_list(raw : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for item in raw {
-    let t = item.trim()
-    if t == "" { continue }
-    let slash = t.index_of("/")
-    let name = if slash >= 0 { t.slice(slash + 1, t.length()).trim() } else { t }
-    if name == "" { continue }
-    if !out.contains(name) { out.push(name) }
-  }
-  out
-}
-
-pub fn read_connects_config(w : World, data : String) -> Array[LiveConnectConfig] {
-  let out : Array[LiveConnectConfig] = []
-  let text = match fs_read(w, data + "/config.json") { Ok(t) => t; Err(_) => return out }
-  let cfg = match base_codec::json_parse(text) { Ok(j) => j; Err(_) => return out }
-  let arr = match base_codec::json_get(cfg, "connects") { Some(Arr(xs)) => xs; _ => return out }
-  for item in arr {
-    let id = j_str(item, "id").trim()
-    let kind = http::ascii_lower(j_str(item, "kind").trim())
-    if id == "" || kind == "" { continue }
-    let name = j_str(item, "name").trim()
-    let enabled = j_bool(item, "enabled", true)
-    let mode = j_str(item, "mode").trim()
-    let require_mention = j_bool(item, "requireMention", true)
-    let bind = match base_codec::json_get(item, "bind") { Some(Obj(fs)) => base_codec::json_obj(fs); _ => base_codec::json_obj([]) }
-    let bind_rt = j_str(bind, "runtime").trim()
-    let bind_prof = j_str(bind, "profile").trim()
-    let slack = match base_codec::json_get(item, "slack") { Some(v) => v; None => base_codec::json_null() }
-    let feishu = match base_codec::json_get(item, "feishu") { Some(v) => v; None => base_codec::json_null() }
-    let auto_st = j_bool(item, "autoStation", false)
-    let raw_sts : Array[String] = []
-    match base_codec::json_get(item, "stations") {
-      Some(Arr(xs)) => {
-        for x in xs {
-          match x { Str(s) => raw_sts.push(s); _ => () }
-        }
-      }
-      _ => ()
-    }
-    let norm = normalize_station_list(raw_sts)
-    let (starts_on, starts_on_stations) = if auto_st || norm.length() == 0 {
-      (None, None)
-    } else {
-      (Some(norm[0]), Some(norm))
-    }
-    out.push(LiveConnectConfig::{
-      id: id,
-      name: if name != "" { name } else { id },
-      kind: kind,
-      enabled: enabled,
-      mode: if mode != "" { mode } else { "socket" },
-      require_mention: require_mention,
-      bind_json: bind,
-      bind_runtime: if bind_rt != "" { bind_rt } else { "claude" },
-      bind_profile: bind_prof,
-      slack_app_token: j_str(slack, "appToken"),
-      slack_bot_token: j_str(slack, "botToken"),
-      feishu_app_id: j_str(feishu, "appId"),
-      feishu_app_secret: j_str(feishu, "appSecret"),
-      feishu_domain: j_str(feishu, "domain"),
-      starts_on: starts_on,
-      starts_on_stations: starts_on_stations,
-      starts_on_auto: auto_st,
-    })
-  }
-  out
-}
-
-pub fn update_connect_config(w : World, data : String, connect_id : String, patch : base_codec::Json) -> Result[Unit, String] {
-  let path = data + "/config.json"
-  let text = match fs_read(w, path) { Ok(t) => t; Err(_) => "{}" }
-  let cfg_fields = match base_codec::json_parse(text) {
-    Ok(Obj(fs)) => fs
-    _ => []
-  }
-  let connects = match base_codec::json_get(base_codec::json_obj(cfg_fields), "connects") {
-    Some(Arr(xs)) => xs
-    _ => return Err("unknown connect: " + connect_id)
-  }
-  let mut found = false
-  let next_connects : Array[base_codec::Json] = []
-  for item in connects {
-    if j_str(item, "id") != connect_id {
-      next_connects.push(item)
-      continue
-    }
-    found = true
-    let fs = match item { Obj(pairs) => pairs; _ => [] }
-    match base_codec::json_get(patch, "enabled") {
-      Some(Bool(b)) => base_codec::json_obj_set(fs, "enabled", base_codec::json_bool(b))
-      _ => ()
-    }
-    match base_codec::json_get(patch, "name") {
-      Some(Str(s)) => base_codec::json_obj_set(fs, "name", base_codec::json_str(s))
-      _ => ()
-    }
-    match base_codec::json_get(patch, "requireMention") {
-      Some(Bool(b)) => base_codec::json_obj_set(fs, "requireMention", base_codec::json_bool(b))
-      _ => ()
-    }
-    match base_codec::json_get(patch, "bind") {
-      Some(Obj(bfs)) => base_codec::json_obj_set(fs, "bind", base_codec::json_obj(bfs))
-      _ => ()
-    }
-    let has_auto = match base_codec::json_get(patch, "autoStation") {
-      Some(Bool(true)) => {
-        base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(true))
-        base_codec::json_obj_set(fs, "stations", base_codec::json_null())
-        true
-      }
-      Some(Bool(false)) => {
-        base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        false
-      }
-      _ => false
-    }
-    if !has_auto {
-      match base_codec::json_get(patch, "stations") {
-        Some(Arr(xs)) => {
-          let raw : Array[String] = []
-          for x in xs {
-            match x { Str(s) => raw.push(s); _ => () }
-          }
-          let norm = normalize_station_list(raw)
-          let jarr : Array[base_codec::Json] = []
-          for s in norm { jarr.push(base_codec::json_str(s)) }
-          base_codec::json_obj_set(fs, "stations", base_codec::json_arr(jarr))
-          base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        }
-        Some(Null) => {
-          base_codec::json_obj_set(fs, "stations", base_codec::json_arr([]))
-          base_codec::json_obj_set(fs, "autoStation", base_codec::json_bool(false))
-        }
-        _ => ()
-      }
-    }
-    next_connects.push(base_codec::json_obj(fs))
-  }
-  if !found { return Err("unknown connect: " + connect_id) }
-  base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
-  let out = base_codec::json_stringify(base_codec::json_obj(cfg_fields)) + "\n"
-  let tmp = path + ".tmp." + clock_now_ms(w).to_string()
-  if fs_write(w, tmp, out).is_err() || !fs_rename(w, tmp, path) {
-    let _ = fs_remove(w, tmp)
-    return Err("cannot write config.json")
-  }
-  Ok(())
-}
-
-pub fn build_connects_overview(
-  w : World,
-  data : String,
-  handle : ConnectsHandle,
-  session_counts : Map[String, Int],
-) -> Array[base_codec::Json] {
-  let state_map : Map[String, String] = Map::new()
-  let parsed_ov = match base_codec::json_parse(handle.overviews_json()) {
-    Ok(Arr(xs)) => xs
-    Ok(Obj(fs)) => match base_codec::json_get(base_codec::json_obj(fs), "connects") {
-      Some(Arr(xs)) => xs
-      _ => []
-    }
-    _ => []
-  }
-  for x in parsed_ov {
-    let cid = j_str(x, "id")
-    let st = match base_codec::json_get(x, "status") {
-      Some(Obj(sfs)) => j_str(base_codec::json_obj(sfs), "kind")
-      Some(Str(s)) => s
-      _ => ""
-    }
-    let connected = j_bool(x, "connected", false)
-    let norm_st = if connected || st == "Connected" || st == "connected" {
-      "connected"
-    } else if st == "Disabled" || st == "disabled" {
-      "disabled"
-    } else if st == "Error" || st == "error" || st == "AuthFailed" {
-      "error"
-    } else if st == "Connecting" || st == "connecting" {
-      "connecting"
-    } else {
-      "disconnected"
-    }
-    if cid != "" { state_map.set(cid, norm_st) }
-  }
-  let out : Array[base_codec::Json] = []
-  for cfg in read_connects_config(w, data) {
-    let cstate = if !cfg.enabled {
-      "disabled"
-    } else {
-      state_map.get(cfg.id).unwrap_or("connecting")
-    }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(cfg.id)),
-      ("name", base_codec::json_str(cfg.name)),
-      ("enabled", base_codec::json_bool(cfg.enabled)),
-      ("kind", base_codec::json_str(cfg.kind)),
-      ("mode", base_codec::json_str(cfg.mode)),
-      ("requireMention", base_codec::json_bool(cfg.require_mention)),
-      ("bind", cfg.bind_json),
-      ("connection", base_codec::json_obj([("state", base_codec::json_str(cstate))])),
-      ("sessions", base_codec::json_int(session_counts.get(cfg.id).unwrap_or(0))),
-      ("moves", base_codec::json_bool(true)),
-      ("startsOn", match cfg.starts_on { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
-      ("startsOnStations", match cfg.starts_on_stations {
-        Some(xs) => {
-          let arr : Array[base_codec::Json] = []
-          for x in xs { arr.push(base_codec::json_str(x)) }
-          base_codec::json_arr(arr)
-        }
-        None => base_codec::json_null()
-      }),
-    ]
-    if cfg.starts_on_auto {
-      fields.push(("startsOnAuto", base_codec::json_bool(true)))
-    }
-    out.push(base_codec::json_obj(fields))
-  }
-  out
-}
-
-fn find_connect_cfg(w : World, data : String, kind : String, wanted_id : String) -> Result[LiveConnectConfig, String] {
-  let all = read_connects_config(w, data)
-  for c in all {
-    if c.kind == kind && (wanted_id == "" || c.id == wanted_id) {
-      return Ok(c)
-    }
-  }
-  Err("no matching " + kind + " connect configured on this station")
+pub fn is_slack_write_method(m : String) -> Bool {
+  m == "chat.postMessage" ||
+  m == "chat.update" ||
+  m == "chat.delete" ||
+  m == "chat.postEphemeral" ||
+  m == "reactions.add" ||
+  m == "reactions.remove" ||
+  m == "files.upload" ||
+  m == "files.completeUploadExternal"
 }
 
 fn slack_base_url(w : World) -> String {
@@ -460,13 +218,21 @@ fn is_valid_slack_method(m : String) -> Bool {
   true
 }
 
-pub fn slack_api_call(w : World, data : String, connect_id : String, method_name : String, params : base_codec::Json) -> Result[String, String] {
+pub fn slack_api_call(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  method_name : String,
+  params : base_codec::Json,
+) -> Result[String, String] {
   let m = method_name.trim()
   if !is_valid_slack_method(m) { return Err("invalid Slack API method") }
   if m.starts_with("apps.manifest.") || m.starts_with("admin.") || m.starts_with("apps.connections.") || m.starts_with("oauth.") || m == "auth.revoke" {
     return Err(m + " is not for agents")
   }
-  let cfg = find_connect_cfg(w, data, "slack", connect_id)?
+  let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let url = slack_base_url(w) + "/" + m
   let body = form_encode_json(params)
@@ -489,8 +255,17 @@ pub fn slack_api_call(w : World, data : String, connect_id : String, method_name
   Ok(resp)
 }
 
-pub fn slack_post_message(w : World, data : String, connect_id : String, channel : String, thread_ts : String, text : String) -> Result[String, String] {
-  let cfg = find_connect_cfg(w, data, "slack", connect_id)?
+pub fn slack_post_message(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  channel : String,
+  thread_ts : String,
+  text : String,
+) -> Result[String, String] {
+  let cfg = find_connect_cfg(w, data, "slack", connect_id, want_ws, home_ws)?
   if cfg.slack_bot_token == "" { return Err("Slack connect has no bot token") }
   let params : Array[(String, base_codec::Json)] = [
     ("channel", base_codec::json_str(channel)),
@@ -555,7 +330,15 @@ pub fn feishu_tenant_token(base : String, app_id : String, app_secret : String) 
   }
 }
 
-pub fn feishu_api_call(w : World, data : String, connect_id : String, method_and_path : String, params : base_codec::Json) -> Result[String, String] {
+pub fn feishu_api_call(
+  w : World,
+  data : String,
+  connect_id : String,
+  want_ws : String,
+  home_ws : String,
+  method_and_path : String,
+  params : base_codec::Json,
+) -> Result[String, String] {
   let trimmed = method_and_path.trim()
   let sp = trimmed.index_of(" ")
   let (http_method, raw_path) = if sp > 0 {
@@ -580,7 +363,7 @@ pub fn feishu_api_call(w : World, data : String, connect_id : String, method_and
   if path_no_q.starts_with("/open-apis/auth/") {
     return Err("auth endpoints are not for agents")
   }
-  let cfg = find_connect_cfg(w, data, "feishu", connect_id)?
+  let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
   }
@@ -669,13 +452,15 @@ pub fn feishu_post_message(
   w : World,
   data : String,
   connect_id : String,
+  want_ws : String,
+  home_ws : String,
   target_chat : String,
   reply_to_ts : Option[String],
   text : String,
   files : Array[String],
   card : Option[base_codec::Json],
 ) -> Result[String, String] {
-  let cfg = find_connect_cfg(w, data, "feishu", connect_id)?
+  let cfg = find_connect_cfg(w, data, "feishu", connect_id, want_ws, home_ws)?
   if cfg.feishu_app_id == "" || cfg.feishu_app_secret == "" {
     return Err("Feishu connect missing app credentials")
   }

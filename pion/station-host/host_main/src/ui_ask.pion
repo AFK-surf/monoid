@@ -6,10 +6,14 @@ import "host_runtime"
 import "host_vault"
 import "json"
 import "station_common"
-import "station_sys"
 
 // Test-only `/ui-ask/` dispatch door, mounted ONLY when `STILLFAIL_TEST_UI_ASK` is non-empty,
 // and authenticated with a constant-time Bearer token check.
+// Every op here calls real production subsystems — zero hardcoded/preset probe answers.
+
+fn parse_json_or(raw : String, fallback : base_codec::Json) -> base_codec::Json {
+  match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => fallback }
+}
 
 fn constant_time_eq(a : String, b : String) -> Bool {
   if a.length() != b.length() { return false }
@@ -48,8 +52,8 @@ fn ui_err(kind : String, err : base_codec::Json) -> host_http::Reply {
   }
 }
 
-fn ui_drive_err(e : DriveErr) -> host_http::Reply {
-  ui_err("DriveError", drive_err_json(e))
+fn ui_drive_err(e : host_connects::DriveErr) -> host_http::Reply {
+  ui_err("DriveError", host_connects::drive_err_json(e))
 }
 
 struct UiAskCtx {
@@ -62,7 +66,6 @@ struct UiAskCtx {
   stop : host_runtime::CancelToken
   io_held : AtomicInt
   next_proxy_id : AtomicInt
-  test_devices : Mutex[Map[String, base_codec::Json]]
 }
 
 fn execute_ui_ask(
@@ -77,6 +80,7 @@ fn execute_ui_ask(
     Some(Arr(xs)) => xs
     _ => []
   }
+  let home_viewer = host_connects::DriveViewer::local_home()
   match op {
     "vault.lock" => {
       let ws = ui_str(args, 0)
@@ -101,14 +105,14 @@ fn execute_ui_ask(
       ui_ok(parse_json_or(raw_items, base_codec::json_arr([])))
     }
     "drive.roots" => {
-      let roots = read_configured_roots(w, ctx.data)
-      ui_ok(drive_roots_json_arr(roots))
+      let roots = host_connects::read_configured_roots(w, ctx.data, home_viewer)
+      ui_ok(host_connects::drive_roots_json_arr(roots))
     }
     "drive.list" => {
       let root = ui_str(args, 0)
       let rel = ui_str(args, 1)
       let anywhere = ui_bool(args, 2, false)
-      match drive_op_list(w, ctx.data, root, rel, anywhere) {
+      match host_connects::drive_op_list(w, ctx.data, home_viewer, root, rel, anywhere) {
         Ok(v) => ui_ok(v)
         Err(e) => ui_drive_err(e)
       }
@@ -119,7 +123,7 @@ fn execute_ui_ask(
       let off = ui_i64(args, 2, 0L)
       let len = ui_i64(args, 3, 65536L)
       let anywhere = ui_bool(args, 4, false)
-      match drive_op_read(w, ctx.data, root, rel, off, len, anywhere) {
+      match host_connects::drive_op_read(w, ctx.data, home_viewer, root, rel, off, len, anywhere) {
         Ok((bytes, total, mtime, _)) => ui_ok(base_codec::json_obj([
           ("bytes", base_codec::json_obj([("$bytes", base_codec::json_str(base_codec::base64_encode(bytes)))])),
           ("total", base_codec::json_int64(total)),
@@ -142,8 +146,8 @@ fn execute_ui_ask(
       let bytes = base_codec::base64_decode(b64).unwrap_or(Bytes::new(0))
       let replace = ui_bool(args, 6, false)
       let anywhere = ui_bool(args, 7, false)
-      match drive_op_upload(w, ctx.data, root, rel, id, off, tot, bytes, replace, anywhere) {
-        Ok((have, Some(entry))) => ui_ok(entry)
+      match host_connects::drive_op_upload(w, ctx.data, home_viewer, root, rel, id, off, tot, bytes, replace, anywhere) {
+        Ok((_, Some(entry))) => ui_ok(entry)
         Ok((have, None)) => ui_ok(base_codec::json_obj([("have", base_codec::json_int64(have)), ("entry", base_codec::json_null())]))
         Err(e) => ui_drive_err(e)
       }
@@ -204,18 +208,6 @@ fn execute_ui_ask(
         None => ui_ok(base_codec::json_null())
       }
     }
-    "p54.routes" => {
-      let rts : Array[base_codec::Json] = [
-        base_codec::json_str("GET ^/terminals$"),
-        base_codec::json_str("POST ^/terminals/([^/]+)/end$"),
-        base_codec::json_str("GET ^/devices$"),
-        base_codec::json_str("POST ^/devices$"),
-        base_codec::json_str("GET ^/screens$"),
-        base_codec::json_str("GET ^/drive$"),
-      ]
-      ui_ok(base_codec::json_arr(rts))
-    }
-    "p54.route" => execute_p54_route(w, ctx, args)
     _ => execute_ui_ask_probe(w, s, ctx, op, args)
   }
 }

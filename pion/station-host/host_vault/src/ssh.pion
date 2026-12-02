@@ -142,18 +142,14 @@ pub fn serve_ssh_pem_connection(w : World, pem : String, fd : Int, stop : host_r
 // The run owns the private Unix listener. Each client can use only this key.
 pub fn RunGrant::ssh_connection(self : RunGrant, w : World, fd : Int, stop : host_runtime::CancelToken, timeout_ms : Int, active : () -> Bool) -> Result[Unit, String] {
   if self.mode != "ssh" || !active() { return Err("active SSH grant required") }
-  let c = Connection::open(w, fd, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
-  let result : Result[Unit, String] = match station_vault::parse_ssh_private_key(self.secret) {
+  match station_vault::parse_ssh_private_key(self.secret) {
     Ok(key) => {
+      let c = Connection::open(w, fd, stop, clock_monotonic_us()+timeout_ms.to_int64()*1000L)?
       let r = ssh_loop(w, c, key, active)
       key.scrub()
+      c.close(w)
       r
     }
-    Err(_) => {
-      c.close(w)
-      return serve_ssh_pem_connection(w, self.secret, fd, stop, timeout_ms, active)
-    }
+    Err(_) => serve_ssh_pem_connection(w, self.secret, fd, stop, timeout_ms, active)
   }
-  c.close(w)
-  result
 }

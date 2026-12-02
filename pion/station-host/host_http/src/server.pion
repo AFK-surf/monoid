@@ -95,17 +95,19 @@ fn Server::answer(self : Server, w : World, workers : Scope, fd : Int, c : Clien
     Health => reply(c, "200 OK", "ok\n")
     Status => reply(c, "200 OK", status())
     Events | SessionEvents => {
-      match route {
+      let is_session = match route {
         SessionEvents => {
           c.live = target.params.get("live")
+          true
         }
-        _ => ()
+        _ => false
       }
       c.answered = true
       c.streaming = true
-      c.cursor = self.history.cursor(req.header("last-event-id"))
-      let initial = match (c.live, self.last_overview) {
-        (None, Some(ov)) => "event: overview\ndata: " + ov + "\n\n"
+      let last_id = req.header("last-event-id")
+      c.cursor = self.history.cursor(last_id)
+      let initial = match (is_session, last_id, c.live, self.last_overview) {
+        (true, None, None, Some(ov)) => "event: overview\ndata: " + ov + "\n\n"
         _ => ""
       }
       c.response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n: connected\n\n" + initial

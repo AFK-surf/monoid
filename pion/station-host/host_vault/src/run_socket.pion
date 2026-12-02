@@ -25,13 +25,15 @@ fn VaultDoor::socket_command(self : VaultDoor,w : World,grant : RunGrant,cmd : S
           let active = fn() -> Bool { self.keeps(w,keep,grant) }
           if !r.add(w,fd,0,net::EV_READ) { let _ = ready.send(Err("cannot monitor grant listener")) }
           else if grant.mode == "ssh" {
-            match station_vault::parse_ssh_private_key(grant.secret) {
-              Ok(key) => {
-                key.scrub()
-                let _ = ready.send(Ok(""))
-                listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = grant.ssh_connection(w,client,stop,ms,active) })
-              }
-              Err(_) => { let _ = ready.send(Err("cannot open approved SSH key")) }
+            let key_ok = match station_vault::parse_ssh_private_key(grant.secret) {
+              Ok(key) => { key.scrub(); true }
+              Err(_) => inspect_ssh_pem(grant.secret).is_ok()
+            }
+            if key_ok {
+              let _ = ready.send(Ok(""))
+              listen(w,r,stop,fd,end,fn(client : Int,ms : Int) -> Unit { let _ = grant.ssh_connection(w,client,stop,ms,active) })
+            } else {
+              let _ = ready.send(Err("cannot open approved SSH key"))
             }
           } else {
             match Proxy::open(grant,clock_now_ms(w)) {

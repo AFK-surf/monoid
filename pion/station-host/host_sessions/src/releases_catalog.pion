@@ -51,25 +51,64 @@ fn current_station_version(w : World, data : String) -> String {
   }
 }
 
-fn verify_release_feed_sig(w : World, doc : base_codec::Json) -> Bool {
-  let keys_raw = env_get(w, "STILLFAIL_RELEASE_KEYS").unwrap_or("").trim()
-  if keys_raw == "" { return true }
-  let rel_b64 = field(doc, "release")
-  let sig_b64 = field(doc, "signature")
-  if rel_b64 == "" || sig_b64 == "" { return false }
-  let rel_bytes = match base_codec::base64_decode(rel_b64) { Some(b) => b; None => return false }
-  let sig_bytes = match base_codec::base64_decode(sig_b64) { Some(b) if b.length() == 64 => b; _ => return false }
-  for part in keys_raw.split(",") {
-    let k = part.trim()
-    if k == "" { continue }
-    match base_codec::base64_decode(k) {
-      Some(pk) if pk.length() == 32 => {
-        if crypto::ed25519_verify(pk, rel_bytes, sig_bytes) { return true }
-      }
-      _ => ()
+// Trusted release signing keys (1:1 with pion/station-main/packages/station_cli/src/update_signed.pion).
+let BUILTIN_RELEASE_KEYS : Array[String] = [
+  "vJeYSXYJW04ANrn49w+I7nzS/8NFsh1MKwRCiJ8PVPI=",
+  "pvYJzkDfZGPRIPSLQ0jQDTXwhkwfbMsUtXxdVavugxc=",
+]
+
+fn release_key_id_of(raw_b64 : String) -> Option[(String, Bytes)] {
+  match base_codec::base64_decode(raw_b64.trim()) {
+    Some(pk) if pk.length() == 32 => {
+      let hex = crypto::sha256_hex(pk)
+      let kid = if hex.length() >= 16 { hex.slice(0, 16) } else { hex }
+      Some((kid, pk))
+    }
+    _ => None
+  }
+}
+
+fn trusted_release_key_map(w : World) -> Map[String, Bytes] {
+  let out : Map[String, Bytes] = Map::new()
+  for k in BUILTIN_RELEASE_KEYS {
+    match release_key_id_of(k) {
+      Some((kid, pk)) => out.set(kid, pk)
+      None => ()
     }
   }
-  false
+  let extra = env_get(w, "STILLFAIL_RELEASE_KEYS").unwrap_or("").trim()
+  if extra != "" {
+    for part in extra.split(",") {
+      match release_key_id_of(part) {
+        Some((kid, pk)) => out.set(kid, pk)
+        None => ()
+      }
+    }
+  }
+  out
+}
+
+// Fail-closed Ed25519 release feed verification; returns ONLY the verified inner payload.
+fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_codec::Json) -> Option[base_codec::Json] {
+  let rel_b64 = field(doc, "release").trim()
+  let sig_b64 = field(doc, "signature").trim()
+  let kid = field(doc, "key").trim()
+  if rel_b64 == "" || sig_b64 == "" || kid == "" { return None }
+  let pk = match trusted.get(kid) { Some(k) => k; None => return None }
+  let rel_bytes = match base_codec::base64_decode(rel_b64) { Some(b) => b; None => return None }
+  let sig_bytes = match base_codec::base64_decode(sig_b64) { Some(b) if b.length() == 64 => b; _ => return None }
+  if !crypto::ed25519_verify(pk, rel_bytes, sig_bytes) { return None }
+  let inner = match base_codec::json_parse(rel_bytes.to_string()) { Ok(j) => j; Err(_) => return None }
+  if field(inner, "kind") != "stillfail-station-release" { return None }
+  let ver = field(inner, "version").trim()
+  let build_n = match base_codec::json_get(inner, "build") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
+  if ver == "" || build_n < 0L || ver != "0.1." + build_n.to_string() { return None }
+  let outer_ver = field(doc, "version").trim()
+  if outer_ver != "" && outer_ver != ver { return None }
+  match base_codec::json_get(inner, "builds") {
+    Some(Obj(_)) => Some(inner)
+    _ => None
+  }
 }
 
 fn fetch_release_feed(w : World, data : String) -> Option[base_codec::Json] {
@@ -83,12 +122,15 @@ fn fetch_release_feed(w : World, data : String) -> Option[base_codec::Json] {
   }
   if st != 200 || body == "" { return None }
   let doc = match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return None }
-  if !verify_release_feed_sig(w, doc) { return None }
+  let inner = match verify_and_extract_release_feed(trusted_release_key_map(w), doc) {
+    Some(v) => v
+    None => return None
+  }
   let out = base_codec::json_obj([
     ("channel", base_codec::json_str(ch)),
-    ("version", base_codec::json_str(field(doc, "version"))),
-    ("build", prop(doc, "build")),
-    ("commit", base_codec::json_str(field(doc, "commit"))),
+    ("version", base_codec::json_str(field(inner, "version"))),
+    ("build", prop(inner, "build")),
+    ("commit", base_codec::json_str(field(inner, "commit"))),
     ("fetchedAt", base_codec::json_int64(clock_now_ms(w))),
   ])
   let _ = station_sys::write_file_atomic(data + "/run/latest-release.json", (base_codec::json_stringify(out) + "\n").to_bytes())

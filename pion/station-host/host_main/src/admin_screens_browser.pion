@@ -157,10 +157,8 @@ fn handle_signin_action(w : World, data : String, id : String, action : String, 
   }
   if action == "fill" {
     if status != "pending" { db.close(); return signin_refused("sign-in already " + status) }
-    let _ = db.run("UPDATE signin_asks SET status='filled', body=json_set(body,'$.status','filled') WHERE id=?1", [base_codec::json_str(id)])
-    write_signin_card_outcome(w, db, thread_id, card_ts, "filled")
     db.close()
-    return parts_json_ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    return parts_err(501, "browser sign-in autofill requires a running browser tab")
   }
   db.close()
   signin_refused("unknown sign-in action: " + action)
