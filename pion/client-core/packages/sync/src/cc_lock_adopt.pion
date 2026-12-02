@@ -87,6 +87,9 @@ pub fn ClientCore::replaced_genesis(self : ClientCore, ws : String) -> Option[St
   let known = self.adopt_stations(ws, old)
   let mut candidate : Option[String] = None
   for i in 0..<known.length() {
+    if p.unreachable.contains(known[i]) {
+      continue
+    }
     match p.heads.get(known[i]) {
       Some(Some(h)) => {
         if h.genesis == old {
@@ -159,18 +162,28 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
   for i in 0..<all.length() {
     let id = all[i]
     self.lock_station_ask_k(ws, id, "GET", "/lock", Bytes::new(0), fn(said : StationSaid) -> Unit {
+      // (a refusal saying the head that station holds: its own word of now, `CoreError.data.head`)
+      let reached = fn(h : LockHeadSaid) -> Unit {
+        p.unreachable.remove(id)
+        p.heads.set(id, Some(h))
+      }
+      let not_reached = fn() -> Unit {
+        p.unreachable.set(id, true)
+        out.push(AdoptProbe::Unreachable(id))
+      }
       match said {
         StationSaid::Answered(status, j) =>
         if status >= 200 && status < 300 {
           match classify_station_lock_reply(j) {
             StationLockReply::Empty => {
+              p.unreachable.remove(id)
               p.heads.set(id, None)
               out.push(AdoptProbe::Empty(id))
             }
             StationLockReply::Head(hj) =>
             match lock_head_said_of(hj) {
               Some(h) => {
-                p.heads.set(id, Some(h))
+                reached(h)
                 let entries : Array[form::Json] = []
                 match base_codec::json_get(j, "entries") {
                   Some(base_codec::Json::Arr(xs)) => { for x in 0..<xs.length() { entries.push(codec_to_form(xs[x])) } }
@@ -178,32 +191,48 @@ fn ClientCore::adopt_probe_k(self : ClientCore, ws : String, old_genesis : Strin
                 }
                 out.push(AdoptProbe::Head(id, h, Some(entries)))
               }
-              None => out.push(AdoptProbe::Unreachable(id))
+              None => not_reached()
             }
-            StationLockReply::Unknown => out.push(AdoptProbe::Unreachable(id))
+            StationLockReply::Unknown => not_reached()
           }
         } else {
-          // (a refusal's own head, its `data.head`: the lock that station holds)
-          let h = match base_codec::json_get(j, "head") {
-            Some(x) => lock_head_said_of(x)
-            None => match base_codec::json_get(j, "lock") {
-              Some(x) => lock_head_said_of(x)
-              None => None
-            }
-          }
-          match h {
-            Some(x) => if is_hex64(x.genesis) && is_hex64(x.hash) && x.seq >= 0 {
+          match adopt_refusal_head(j) {
+            Some(x) => {
+              reached(x)
               out.push(AdoptProbe::Head(id, x, None))
-            } else {
-              out.push(AdoptProbe::Unreachable(id))
             }
-            None => out.push(AdoptProbe::Unreachable(id))
+            None => not_reached()
           }
         }
-        StationSaid::NoAnswer(_) => out.push(AdoptProbe::Unreachable(id))
+        StationSaid::NoAnswer(_) => not_reached()
       }
       one()
     })
+  }
+}
+
+/// The head a station's refusal says it holds (`readHead(failure.data.head)`): its `head` or `lock` as the body says it,
+/// or as its error's `data` does; whole, 64-hex, or none.
+fn adopt_refusal_head(j : base_codec::Json) -> Option[LockHeadSaid] {
+  let of = fn(o : base_codec::Json) -> Option[LockHeadSaid] {
+    match base_codec::json_get(o, "head") {
+      Some(x) => lock_head_said_of(x)
+      None => match base_codec::json_get(o, "lock") {
+        Some(x) => lock_head_said_of(x)
+        None => None
+      }
+    }
+  }
+  let h = match of(j) {
+    Some(x) => Some(x)
+    None => match base_codec::json_get(j, "data") {
+      Some(d) => of(d)
+      None => None
+    }
+  }
+  match h {
+    Some(x) => if is_hex64(x.genesis) && is_hex64(x.hash) && x.seq >= 0 { Some(x) } else { None }
+    None => None
   }
 }
 
@@ -286,11 +315,22 @@ fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : Strin
     return
   }
   let sub = self.membership.effective_sub()
+  let epoch = self.account_epoch
+  // (all of it the account's that asked: another mounted meanwhile, nothing asked of the cloud, no try touched)
+  let gone = fn() -> Bool { self.account_epoch != epoch || self.membership.effective_sub() != sub }
   self.adopt_probe_k(ws, old_genesis, expected, fn(pr : Result[Array[AdoptProbe], protocol::CoreError]) -> Unit {
+    if gone() {
+      k(Err(signed_out_error(self.lang)))
+      return
+    }
     match pr {
       Err(e) => k(Err(e))
       Ok(_) =>
       self.adopt_cloud_k(ws, expected, fn(cr : Result[(LockHeadSaid, Array[form::Json]), protocol::CoreError]) -> Unit {
+        if gone() {
+          k(Err(signed_out_error(self.lang)))
+          return
+        }
         let (_, entries) = match cr {
           Ok(x) => x
           Err(e) => {
@@ -698,6 +738,10 @@ fn ClientCore::adopt_commit_k(self : ClientCore, y : PairTry, ad : PairAdopt, by
           k(Err(self.adopt_changed()))
           return
         }
+        // (one not reached: its last head says nothing of now, neither old nor agreeing)
+        if p.unreachable.contains(id) {
+          continue
+        }
         match p.heads.get(id) {
           Some(Some(h)) => if h.genesis == ad.old_genesis {
             old_alive.push(id)
@@ -722,22 +766,27 @@ fn ClientCore::adopt_commit_k(self : ClientCore, y : PairTry, ad : PairAdopt, by
         k(Err(self.adopt_err("lock_station_offline", "core-misc.lock.adoptStationMissing")))
         return
       }
-      // (the old lock let go of and the new held, with nothing between: `letPinnedGo` and the swap)
-      match self.end_confirmed_lock(ws, ad.old_genesis, ad.old_hash) {
-        Ok(true) => ()
-        _ => {
-          k(Err(self.adopt_changed()))
+      // (the old lock and the new swapped in one write of the chain, from exactly the head held: where it cannot be
+      // written, the old one stays held as it was, its safe mode with it; what the device saw kept, `cur.seen`)
+      match self.apply_lock_chain_for_workspace(ws, best, ad.expected, from_station=true, swap_from=Some((ad.old_genesis, ad.old_hash))) {
+        Ok(_) => ()
+        Err(e) => {
+          k(Err(lock_err("lock_refused", e)))
           return
         }
       }
-      match self.apply_lock_chain_for_workspace(ws, best, ad.expected, from_station=true) {
-        Ok(_) => {
-          self.keep_pinned(ws, ad.expected, agreed)
-          self.pair_told(false, true)
-          k(Ok(()))
-        }
-        Err(e) => k(Err(lock_err("lock_refused", e)))
-      }
+      // (what the read kept of the old root let go of: a read begun before never holds it, nothing carried of it)
+      p.ends += 1
+      p.carried.clear()
+      p.shown.clear()
+      p.forks.clear()
+      p.unreachable.clear()
+      self.clear_reset_genesis(ws)
+      self.keep_pinned(ws, ad.expected, agreed)
+      self.pair_told(false, true)
+      k(Ok(()))
+      // (then read once more, as a lock held is)
+      self.read_lock_of_k(ws, agreed, fn(_ : LockReadOut) -> Unit { () })
     })
   })
 }

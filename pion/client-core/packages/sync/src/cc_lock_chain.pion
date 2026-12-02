@@ -14,6 +14,7 @@ fn ClientCore::apply_lock_chain_for_workspace(
   emit_rejected : Bool = true,
   cloud_only : Bool = false,
   from_station : Bool = false,
+  swap_from : Option[(String, String)] = None,
 ) -> Result[VerifiedWorkspaceLock, String] {
   let tell_rejected = fn(msg : String) -> Unit {
     if emit_rejected {
@@ -94,8 +95,14 @@ fn ClientCore::apply_lock_chain_for_workspace(
     Some(st) => st.disabled
     None => false
   }
+  // (the one root-to-root move a person proves face to face, `commitAdoptedRoot`: from exactly the head held, `swap_from`,
+  // in this one write of the chain, so nothing ends the lock held before the new one is)
+  let swapping = match (swap_from, cur_root, cur_state) {
+    (Some((g, h)), Some(pinned), Some(st)) => pinned == g && pinned != root_hash && st.head == h && !cur_disabled
+    _ => false
+  }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
+    Some(pinned) => if pinned != root_hash { swapping || cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
     None => false
   }
   match cur_root {

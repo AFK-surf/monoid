@@ -49,7 +49,7 @@ fn Harness::storage_set_text(self : Harness, key : String) -> Option[String] {
 }
 
 /// A person genesis of `u-a`'s naming `seed`'s key, signed by it (another device of theirs).
-fn rp_person_genesis(seed : Bytes) -> base_codec::Json {
+fn rp_person_genesis(seed : Bytes, id : String = RFC_PUB) -> base_codec::Json {
   let unsigned = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str("person:u-a")),
@@ -61,7 +61,7 @@ fn rp_person_genesis(seed : Bytes) -> base_codec::Json {
       ("sub", form::Json::Str("u-a")),
       ("device", form::Json::Obj([
         ("key", form::Json::Str(sync::ed25519_key_id(seed))),
-        ("id", form::Json::Str(RFC_PUB)),
+        ("id", form::Json::Str(id)),
         ("label", form::Json::Str("Other")),
       ])),
     ])),
@@ -327,4 +327,18 @@ test "runtime: a read of the person's own lock answered after the session stoppe
   rp_settle(h, sess)
   runtime_integration_must(emitted("\"id\":51,\"ok\"") == 0, "nothing answered ok for a session stopped: " + emitted_text())
   runtime_integration_must(sess.core.personal_standing() == "none", "nothing of it taken")
+}
+
+test "runtime: a station refusing this device's link tells what it keeps of the person's lock: that station's word, by its id" {
+  let h = Harness::new()
+  let sess = rp_session_none(h)
+  let chain = base_codec::json_arr([base_codec::json_obj([("entries", base_codec::json_arr([rp_person_genesis(seed_of_hex(OTHER_SEED), id="abababababababababababababababababababababababababababababababab")]))])])
+  let adm = sync::parse_mesh_admission(base_codec::json_obj([("code", base_codec::json_str("lock_unconfirmed")), ("lock", base_codec::json_null()), ("person", chain)]))
+  runtime_mesh_admitted(sess, IT_WS1, IT_WS1 + "/" + IT_ST1, adm)
+  rp_kept_read(h, sess)
+  rp_settle(h, sess)
+  let told = match sess.core.lock_writes.personal.read.refused.get(IT_ST1) { Some(cs) => cs.length(); None => -1 }
+  runtime_integration_must(told == 1, "that station's word kept by its id: " + told.to_string())
+  // (what a station says by refusing pins nothing)
+  runtime_integration_must(sess.core.personal_standing() != "member", "never on it by a refusal's word")
 }

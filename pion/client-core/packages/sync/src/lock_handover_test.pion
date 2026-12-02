@@ -135,3 +135,36 @@ test "handover: a member the chain binds to a log not held here holds it back, n
   let _ = rt.run_ready()
   ho_must(cloud.asked.length() == 0, "nothing signed")
 }
+
+test "handover: a moved signed by itself for an account let go of leaves the next account's own handing over alone" {
+  let (rt, core, _st, cloud) = ho_world("ho-switch", 0.0)
+  ho_advance(rt, HAND_OVER_FROM + 10.0)
+  let _ = core.put_lock_serves(LW_WS, base_codec::json_obj([("ready", base_codec::json_arr([base_codec::json_str(LW_ST)]))]))
+  core.moved_by_self(LW_WS)
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() == 1, "asked of the cloud")
+  core.clear_account_scoped_runtime_state()
+  ho_must(!core.lock_writes.moving.contains(LW_WS), "let go of with its account")
+  // (the next account handing the same workspace over by itself)
+  core.lock_writes.moving.set(LW_WS, true)
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = rt.run_ready()
+  ho_must(core.lock_writes.moving.contains(LW_WS), "the next account's own handing over stays")
+}
+
+test "handover: a hand over by itself set going for an account let go of in the same turn signs nothing" {
+  let (rt, core, _st, cloud) = ho_world("ho-soon", 0.0)
+  ho_advance(rt, HAND_OVER_FROM + 10.0)
+  let _ = core.put_lock_serves(LW_WS, base_codec::json_obj([("ready", base_codec::json_arr([base_codec::json_str(LW_ST)]))]))
+  // (set going, then the account let go of before its turn comes)
+  core.moved_by_self_soon(LW_WS)
+  core.account_epoch += 1L
+  rt.advance(1)
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() == 0, "nothing signed for the account let go of")
+  // (set going for the account mounted: signed in its turn)
+  core.moved_by_self_soon(LW_WS)
+  rt.advance(1)
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() == 1, "signed for the account mounted: " + cloud.asked.length().to_string())
+}

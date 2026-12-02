@@ -466,8 +466,12 @@ fn ClientCore::personal_recover_joined_k(self : ClientCore, fence : PersonalFenc
     if ok_main && ok_by { Some(entries) } else { None }
   }
   let take = fn(found : Array[form::Json]) -> Unit {
-    self.personal_joined_k(fence, found, by, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
-      if self.personal_root() == Some(personal_root_of(found)) { k(Some(found)) } else { k(None) }
+    self.personal_joined_k(fence, found, by, fn(j : Result[Unit, protocol::CoreError]) -> Unit {
+      // (not joined, or not kept: nothing found, as `joined` failing fails `recoverJoined`)
+      match j {
+        Err(_) => k(None)
+        Ok(_) => if self.personal_root() == Some(personal_root_of(found)) { k(Some(found)) } else { k(None) }
+      }
     })
   }
   self.personal_refresh_k(fence, None, fn(r : Result[Option[LockRead], protocol::CoreError]) -> Unit {
@@ -526,13 +530,15 @@ fn ClientCore::personal_recover_joined_k(self : ClientCore, fence : PersonalFenc
   })
 }
 
-/// Where this device was put on its person's own lock though no approval came (`signedAnyway`'s personal part): the
-/// devices that went without a word after the confirmation, the roots they said looked for (`recoverJoined`); found,
-/// said as an approval would say it.
-fn ClientCore::personal_signed_anyway_k(self : ClientCore, y : PairTry, results : Array[(PairMet, PairTried)], k : (Option[base_codec::Json]) -> Unit) -> Unit {
-  let sub = self.membership.effective_sub()
+/// The roots of the person's own lock the trusted devices that went without a word after the confirmation said
+/// (`signedAnyway`'s `roots`, `Met`'s `roots`), and those devices: what `recoverJoined` looks for, and by whom.
+fn ClientCore::personal_gone_roots(self : ClientCore, y : PairTry, results : Array[(PairMet, PairTried)]) -> (Array[String], Array[String]) {
   let roots : Array[String] = []
   let gone : Array[String] = []
+  if y.personal.is_none() {
+    return (roots, gone)
+  }
+  let sub = self.membership.effective_sub()
   for i in 0..<results.length() {
     let (m, r) = results[i]
     match r {
@@ -553,26 +559,21 @@ fn ClientCore::personal_signed_anyway_k(self : ClientCore, y : PairTry, results 
       _ => ()
     }
   }
-  if roots.length() == 0 {
-    k(None)
+  (roots, gone)
+}
+
+/// Where this device was put on its person's own lock though no approval came, looked for once (`signedAnyway`'s
+/// `joins`): by the roots the devices that went said (`recoverJoined`); found, kept in `chain`.
+fn ClientCore::personal_signed_look_k(self : ClientCore, roots : Array[String], gone : Array[String], chain : Array[Option[Array[form::Json]]], k : () -> Unit) -> Unit {
+  if roots.length() == 0 || chain[0].is_some() {
+    k()
     return
   }
   let by = if self.personal_unverified_in() { Some(gone) } else { None }
-  self.personal_recover_joined_k(self.personal_fence(), roots, by, fn(chain : Option[Array[form::Json]]) -> Unit {
-    match chain {
-      None => k(None)
-      Some(c) => {
-        let arr : Array[base_codec::Json] = []
-        for i in 0..<c.length() {
-          arr.push(form_to_codec(c[i]))
-        }
-        k(Some(base_codec::json_obj([
-          ("t", base_codec::json_str("approved")),
-          ("workspaces", base_codec::json_arr([base_codec::json_str(lock::person_ws(sub))])),
-          ("failed", base_codec::json_arr([])),
-          ("chains", base_codec::json_obj([(sub, base_codec::json_arr(arr))])),
-        ])))
-      }
+  self.personal_recover_joined_k(self.personal_fence(), roots, by, fn(c : Option[Array[form::Json]]) -> Unit {
+    if c.is_some() {
+      chain[0] = c
     }
+    k()
   })
 }

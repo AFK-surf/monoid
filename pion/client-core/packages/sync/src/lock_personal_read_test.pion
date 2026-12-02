@@ -438,3 +438,93 @@ test "personal read: one request out a station, reads meanwhile sharing the next
   pr_must(w.s1.seen[w.s1.seen.length() - 1].contains("inm=t1"), "the tag held sent: " + w.s1.seen.join(" | "))
   pr_must(r[0].is_some() && w.core.personal_standing() == "member", "a 304 is that answer again")
 }
+
+test "personal read: a station with no way to it answers none at once and holds no request out after it" {
+  let pseed = lw_seed(297)
+  let w = pr_world("pr-ask-none", pseed, true)
+  let got : Array[String] = []
+  let note = fn(r : PersonAsked) -> Unit {
+    got.push(match r {
+      PersonAsked::Failed => "failed"
+      PersonAsked::Unconfirmed => "unconfirmed"
+      PersonAsked::Answer(_, _) => "answer"
+    })
+  }
+  w.core.personal_ask_k(LW_WS, "st-nowhere", false, note)
+  let _ = w.rt.run_ready()
+  pr_must(got.length() == 1 && got[0] == "failed", "none: " + got.join(","))
+  // (the clock not moved: the next read is not held behind the one that never went)
+  w.core.personal_ask_k(LW_WS, "st-nowhere", false, note)
+  let _ = w.rt.run_ready()
+  pr_must(got.length() == 2 && got[1] == "failed", "the next answered at once: " + got.join(","))
+  pr_must(w.core.lock_writes.personal.read.asks.get(LW_WS + "/st-nowhere").is_none(), "nothing left out")
+}
+
+test "personal read: what a station refusing this device's link told of the person's lock is its word, heard with no cloud" {
+  let pseed = lw_seed(298)
+  let w = pr_world("pr-refused", pseed, true)
+  let other = lw_person_genesis(lw_seed(299), "u-alice")
+  let adm = parse_mesh_admission(base_codec::json_obj([
+    ("code", base_codec::json_str("lock_unconfirmed")),
+    ("lock", base_codec::json_null()),
+    ("person", base_codec::json_arr([base_codec::json_obj([("genesis", base_codec::json_str(lw_hash(other))), ("entries", base_codec::json_arr([form_to_codec(other)]))])])),
+  ]))
+  let _ = w.core.absorb_mesh_admission_lock(LW_WS, adm, station=LW_ST)
+  let _ = w.rt.run_ready()
+  pr_must(w.core.personal_standing() == "outside", "seen, outside it: " + w.core.personal_standing())
+  w.s1.routes.set("GET /lock/person", (403, "{\"code\":\"lock_unconfirmed\"}"))
+  w.s2.routes.set("GET /lock/person", (403, "{\"code\":\"lock_unconfirmed\"}"))
+  let r = pr_read_of(w.read()[0])
+  pr_must(w.cloud.asked.length() == 0, "the cloud not asked: a refusal told the lock")
+  pr_must(!r.kept_none, "the lock the refusal told is a lock kept")
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "a refusal's word never pins another's genesis")
+}
+
+test "personal read: what is kept beside the lock that cannot be read refuses turning it on: nothing read, nothing written" {
+  let pseed = lw_seed(300)
+  let w = pr_world("pr-unread", pseed, true)
+  w.h.fail_reads.push(personal_pending_key("u-alice"))
+  w.s1.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  w.s2.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  pt_call(w.core, 1, "adb.personalOpen", "{\"sub\":\"u-alice\"}")
+  let _ = w.rt.run_ready()
+  pr_must(pt_err(pt_answer(w.core, 1)) == "personal_unknown", "refused: " + pt_err(pt_answer(w.core, 1)))
+  pr_must(w.s1.count("GET /lock/person") == 0 && w.s2.count("GET /lock/person") == 0 && w.cloud.asked.length() == 0, "nothing read")
+  pr_must(w.h.writes.length() == 0 && w.h.asked.length() == 0, "nothing written, nobody asked")
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "nothing pinned")
+}
+
+test "personal read: an older key of a device let in again not taken off: the new device is not told it was let in" {
+  let pseed = lw_seed(330)
+  let w = pr_world("pr-supersede", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let old = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(331), 332)
+  pl_pin(w.core, [g, old])
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  w.s2.routes.set("POST /lock/person", (200, "{}"))
+  let host = match w.core.lock_writes.personal_host { Some(h) => h; None => panic("no host") }
+  let got : Array[String] = []
+  (host.unseal)("let in", fn(u : Result[Int, String]) -> Unit {
+    let handle = match u { Ok(h) => h; Err(e) => panic(e) }
+    w.core.personal_add_device_k(w.core.personal_fence(), handle, ed25519_key_id(lw_seed(333)), lw_pub_hex(lw_seed(332)), "Alice Phone", None, true, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+      got.push(match r { Ok(_) => "ok"; Err(e) => e.code })
+    })
+  })
+  let _ = w.rt.run_ready()
+  // (this device said again with its signer first, `#restate`; then the device let in)
+  let mut rounds = 0
+  while w.cloud.waiting() > 0 && rounds < 4 {
+    let es = lw_posted_entries(w.cloud.asked[w.cloud.asked.length() - 1].3)
+    if es.length() > 0 && form_str(es[0], "kind") == Some("device.remove") {
+      break
+    }
+    w.cloud.reply(200, base_codec::json_obj([]))
+    rounds += 1
+  }
+  let last = lw_posted_entries(w.cloud.asked[w.cloud.asked.length() - 1].3)
+  pr_must(w.cloud.waiting() == 1 && last.length() == 1 && form_str(last[0], "kind") == Some("device.remove"), "the older key's removal committed next")
+  pr_must(got.length() == 0, "nobody told yet")
+  w.cloud.reply(400, base_codec::json_obj([("error", base_codec::json_str("refused"))]))
+  let _ = w.rt.run_ready()
+  pr_must(got.length() == 1 && got[0] != "ok", "the removal's refusal told: " + got.join(","))
+}

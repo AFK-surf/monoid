@@ -497,7 +497,7 @@ fn ClientCore::personal_heard_from(self : ClientCore, fence : PersonalFence, cha
     return
   }
   self.personal_loaded_k(fence, fn() -> Unit {
-    if self.personal_fence_broken(fence).is_some() {
+    if self.personal_unloaded(fence).is_some() {
       return
     }
     self.personal_record_candidates(chains, false)
@@ -520,7 +520,8 @@ fn ClientCore::personal_refresh_k(
   join : Bool = false,
 ) -> Unit {
   self.personal_loaded_k(fence, fn() -> Unit {
-    match self.personal_fence_broken(fence) {
+    // (what is kept not read: no read goes by a lock not known, `#read` failing the refresh)
+    match self.personal_unloaded(fence) {
       Some(e) => {
         k(Err(e))
         return

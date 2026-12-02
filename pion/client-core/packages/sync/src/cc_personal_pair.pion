@@ -228,9 +228,13 @@ fn ClientCore::personal_add_device_k(
               return
             }
             self.in_personal_turn(fn(d2 : () -> Unit) -> Unit {
-              self.personal_sign_here_k(fence, handle, "device.remove", form::Json::Obj([("key", form::Json::Str(stale[i]))]), false, 0, None, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+              self.personal_sign_here_k(fence, handle, "device.remove", form::Json::Obj([("key", form::Json::Str(stale[i]))]), false, 0, None, fn(rr : Result[Unit, protocol::CoreError]) -> Unit {
                 d2()
-                (removes[0])(i + 1)
+                // (an older key of its id not taken off: the new device is not told it was let in, `#append` failing)
+                match rr {
+                  Err(e) => k(Err(e))
+                  Ok(_) => (removes[0])(i + 1)
+                }
               })
             })
           }
@@ -491,8 +495,12 @@ fn ClientCore::personal_remove_batch_k(
     }
     match out {
       PersonalCommit::Committed =>
-      self.personal_took_all_k(fence, chain, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
-        self.personal_fast_path_k(fence, self.personal_pinned(), k)
+      self.personal_took_all_k(fence, chain, fn(t : Result[Unit, protocol::CoreError]) -> Unit {
+        // (what the cloud took not kept here: said, as `#tookAll` fails the act)
+        match t {
+          Err(e) => k(Err(e))
+          Ok(_) => self.personal_fast_path_k(fence, self.personal_pinned(), k)
+        }
       })
       PersonalCommit::Conflict(e) | PersonalCommit::Failed(e, _) => {
         let now = self.personal_pinned()

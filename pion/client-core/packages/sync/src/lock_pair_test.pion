@@ -220,8 +220,12 @@ fn pt_random(seed : Int) -> (Int) -> Bytes {
 }
 
 /// A core signed in as `sub` with `role` in `PT_WS`, its lock held as `chain`, this device `base` signing with `sign`.
+/// Each core's stood-in database by its name, for a test to make one of its writes fail.
+let PT_SIMS : Map[String, SimAccountDb] = Map::new()
+
 fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, role : String, chain : Array[form::Json], base : Bytes, sign : Option[Bytes], st : LwStation) -> ClientCore {
   let sim_db = SimAccountDb::new(rt)
+  PT_SIMS.set(name, sim_db)
   let db = match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open: " + e.to_string())

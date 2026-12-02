@@ -1027,17 +1027,13 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
     }
   }
   self.personal_loaded_k(fence, fn() -> Unit {
-    match self.personal_fence_broken(fence) {
+    // (what is kept beside the lock not read: nothing done by a lock not known, read again by the next act)
+    match self.personal_unloaded(fence) {
       Some(e) => {
         answer(Err(e))
         return
       }
       None => ()
-    }
-    // (what is kept beside the lock not read: nothing done by a lock not known, read again by the next act)
-    if !self.lock_writes.personal.loaded {
-      answer(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
-      return
     }
     // (what is kept here this core does not take up, or a genesis kept that could not be read: nothing done that
     // begins the lock anew or lets go of it, the disk as it is)

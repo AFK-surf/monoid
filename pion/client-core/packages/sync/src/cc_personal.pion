@@ -142,6 +142,21 @@ fn ClientCore::personal_fence_broken(self : ClientCore, f : PersonalFence) -> Op
   None
 }
 
+/// Why an act waiting on what is kept beside the lock (`personal_loaded_k`) goes no further: its account let go of, or
+/// what is kept not read (`personal_unknown`: a record there that could not be read is never taken as none; the next act
+/// reads it all again).
+fn ClientCore::personal_unloaded(self : ClientCore, f : PersonalFence) -> Option[protocol::CoreError] {
+  match self.personal_fence_broken(f) {
+    Some(e) => Some(e)
+    None =>
+    if self.lock_writes.personal.loaded {
+      None
+    } else {
+      Some(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown")))
+    }
+  }
+}
+
 // ── where it is kept (`personal-lock.ts` `asideAs`, `pendingAs`, `genesisAs`, `leftAs`) ──
 
 fn personal_aside_key(sub : String) -> String {

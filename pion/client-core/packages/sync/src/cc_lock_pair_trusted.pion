@@ -411,7 +411,8 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
   let (places, who, off) = if adopt.is_some() { ([], Some(PairWho::{ sub: "", email: "", name: "" }), []) } else { self.pair_places_for(hello, s.peer, s.me, stale) }
   // Into the person's own lock, where this device is on it: beside the workspaces that let it in where it asks into
   // both, only for the person those are asked for, so that one code never lets in two people's devices.
-  let asked_personal = match self.personal_asked(hello) {
+  // (a root's confirmation takes nothing else of its hello: no person's own lock beside it, `rawPersonal`)
+  let asked_personal = match if adopt.is_some() { None } else { self.personal_asked(hello) } {
     Some((p, pw)) => match who {
       Some(w) => if places.length() == 0 || p.subs.contains(w.sub) { Some((p, pw)) } else { None }
       None => Some((p, pw))
@@ -546,7 +547,11 @@ fn ClientCore::pair_served_hello(self : ClientCore, s : PairServe, m : Option[ba
     ws_json.push(base_codec::json_str(where[i]))
   }
   s.phase = 1
-  self.pair_serve_say(s, base_codec::json_obj([("t", base_codec::json_str("code")), ("workspaces", base_codec::json_arr(ws_json))]))
+  let code_fields = [("t", base_codec::json_str("code")), ("workspaces", base_codec::json_arr(ws_json))]
+  if adopt.is_some() {
+    code_fields.push(("adoptRoot", base_codec::json_bool(true)))
+  }
+  self.pair_serve_say(s, base_codec::json_obj(code_fields))
   // (too old PAIR_WAIT_MS after it showed: wrong codes do not put it off)
   self.pair_after((asking.until - self.rt.now()).to_int(), "pair code", fn() -> Unit {
     if s.phase == 1 {

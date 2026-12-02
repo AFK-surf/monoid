@@ -620,6 +620,7 @@ pub fn ClientCore::moved_by_self(self : ClientCore, ws : String) -> Unit {
     return
   }
   self.lock_writes.moving.set(ws, true)
+  let epoch = self.account_epoch
   let fence = self.lock_fence(ws, who.sub)
   let body_of = fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
     match self.hand_over_guard(ws, who, self.lock_kept_entries_for(ws)) {
@@ -628,7 +629,10 @@ pub fn ClientCore::moved_by_self(self : ClientCore, ws : String) -> Unit {
     }
   }
   self.lock_append_k(fence, "moved", body_of, [], fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    self.lock_writes.moving.remove(ws)
+    // (an account switched to since let go of every `moving` of this one: its own, put there since, stays)
+    if self.account_epoch == epoch {
+      self.lock_writes.moving.remove(ws)
+    }
     self.pair_told(false, true)
   })
 }
@@ -680,7 +684,12 @@ fn ClientCore::moved_by_self_soon(self : ClientCore, ws : String) -> Unit {
     return
   }
   let wss = if ws.length() == 0 { self.personal_owned_workspaces() } else { [ws] }
+  let epoch = self.account_epoch
   self.pair_after(0, "moved by itself", fn() -> Unit {
+    // (the workspaces of the account that held the lock: another mounted meanwhile hands none of them over)
+    if self.account_epoch != epoch {
+      return
+    }
     for i in 0..<wss.length() {
       self.moved_by_self(wss[i])
     }

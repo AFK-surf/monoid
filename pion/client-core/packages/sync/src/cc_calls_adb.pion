@@ -696,7 +696,7 @@ fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : ba
     }
   }
   self.personal_loaded_k(fence, fn() -> Unit {
-    match self.personal_fence_broken(fence) {
+    match self.personal_unloaded(fence) {
       Some(e) => {
         k(Err(e))
         return
@@ -710,6 +710,18 @@ fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : ba
         let key = adb_text(params, "key")
         if key.length() == 0 {
           k(Err(self.adb_missing("key")))
+          return
+        }
+        // Another device of the person's taken off may hold the vaults' keys: its vaults are read first and keyed anew
+        // without it (`tookOff`, `levelVaultsOf`), which this core does not do yet. Refused as `lock.removeDevice` is,
+        // nothing signed: never a device off the person's lock still holding the keys. A key the lock names no device
+        // for, or this device's own, needs none of that.
+        let on_chain = match personal_check(self.personal_pinned(), fence.sub) {
+          Some(devs) => devs.get(key).is_some()
+          None => false
+        }
+        if on_chain && self.personal_key() != Some(key) {
+          k(Err(lock_err("unknown_call", i18n::tr(self.lang, "core-misc.call.unknown", [("name", "adb.personalRemove")]))))
           return
         }
         self.personal_remove_device_k(fence, key, done)

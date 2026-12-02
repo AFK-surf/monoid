@@ -509,6 +509,7 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   self : ClientCore,
   ws : String,
   adm : MeshAdmission,
+  station : String = "",
 ) -> Bool {
   let is_lock_err = adm.lock_unconfirmed || match adm.error_code {
     Some(c) => c == "lock_unconfirmed" || c == "lock_station"
@@ -570,6 +571,11 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   }
   match person_opt {
     Some(p_arr) => {
+      // (that station's own word of the person's lock, as a read of it hears it: what a device let in nowhere knows,
+      // `heardRefused`)
+      if station.length() > 0 {
+        self.personal_heard_refused(ws, station, p_arr)
+      }
       let sub = self.membership.effective_sub()
       if sub.length() > 0 {
         // Untrusted station refusal MUST NOT pin an initial personal genesis (`allow_initial_pin=false`):

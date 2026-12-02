@@ -157,3 +157,79 @@ test "personal pair: a lock brought is pinned only with this device's key on it,
   pt_settle(w.rt)
   pp_must(out.length() == 3 && out[2].is_ok() && w.fresh.person_lock_kept_entries().length() == 2, "by the device on it: pinned")
 }
+
+test "personal pair: adb.personalRemove of another device is refused until the vaults are keyed anew; nothing signed" {
+  let k = pt_keys()
+  let tp = lw_seed(311)
+  let other = lw_seed(312)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let d = pr_device(tp, "u-alice", 1, lw_hash(g), other, 313)
+  let (w, th, _nh) = pp_world("pp-remove", [g, d], tp, lw_seed(314))
+  pp_must(w.trusted.personal_standing() == "member", "on her own lock")
+  pt_call(w.trusted, 1, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(other) + "\"}")
+  pt_settle(w.rt)
+  pp_must(pt_err(pt_answer(w.trusted, 1)) == "unknown_call", "refused: " + pt_err(pt_answer(w.trusted, 1)))
+  pp_must(th.asked.length() == 0 && w.t_cloud.waiting() == 0, "the person not asked, the cloud not asked")
+  pp_must(w.trusted.person_lock_kept_entries().length() == 2, "her lock as it was")
+  // (this device taking itself off: nothing of the vaults' left for it to hold, so it goes on, the person asked)
+  pt_call(w.trusted, 2, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(tp) + "\"}")
+  pt_settle(w.rt)
+  pp_must(th.asked.length() == 1 && w.t_cloud.waiting() == 1, "itself: asked, committed to the cloud first")
+}
+
+test "personal pair: a line gone after the confirmation: the person's lock read again, with a backoff, finds it put on" {
+  let k = pt_keys()
+  let tp = lw_seed(321)
+  let np = lw_seed(322)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let (w, _th, _nh) = pp_world("pp-lost", [g], tp, np)
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g])
+  let code = pt_code(w.trusted)
+  pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
+  pt_settle(w.rt)
+  // the trusted device puts it on, but its line is gone before its answer comes
+  let (n_end, _) = w.ends[0]
+  n_end.closed = true
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  let full : Array[form::Json] = []
+  let kept = w.trusted.person_lock_kept_entries()
+  for i in 0..<kept.length() {
+    full.push(codec_to_form(kept[i]))
+  }
+  pp_must(full.length() == 2, "put on by the trusted device")
+  // (the lock read as the line is taken for gone says nothing of it yet; read again after a while, it does)
+  let mut replies = 0
+  for _ in 0..<40 {
+    w.rt.advance(1000)
+    pt_settle(w.rt)
+    while w.n_cloud.waiting() > 0 {
+      w.n_cloud.reply(200, lw_chain_json(if replies < 2 { [g] } else { full }))
+      replies += 1
+      pt_settle(w.rt)
+    }
+  }
+  pp_must(replies > 2, "read again: " + replies.to_string())
+  pp_must(pt_ok(pt_answer(w.fresh, 2)), "approved by what its lock says: " + pt_err(pt_answer(w.fresh, 2)))
+  pp_must(w.fresh.personal_standing() == "member", "on it: " + w.fresh.personal_standing())
+}
+
+test "personal pair: approved, but the lock it was put on not kept here: the try failed with why, never done" {
+  let k = pt_keys()
+  let tp = lw_seed(341)
+  let np = lw_seed(342)
+  let g = pp_genesis(tp, k.a1_base, k.a1_sign)
+  let (w, _th, _nh) = pp_world("pp-unkept", [g], tp, np)
+  w.fresh.set_on_person_lock_pinned(fn(_s : String, _e : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(false) })
+  pt_call(w.fresh, 1, "adb.personalJoin", "{\"sub\":\"u-alice\"}")
+  pp_cloud_says(w, [g])
+  let code = pt_code(w.trusted)
+  pt_call(w.fresh, 2, "adb.personalCode", "{\"code\":\"" + code + "\"}")
+  pt_settle(w.rt)
+  w.t_cloud.reply(200, base_codec::json_obj([]))
+  pt_settle(w.rt)
+  pp_must(!pt_ok(pt_answer(w.fresh, 2)), "not approved here: " + pt_err(pt_answer(w.fresh, 2)))
+  let st = match w.fresh.pair.trying { Some(t) => (t.state, t.error); None => ("-", None) }
+  pp_must(st.0 == "failed" && st.1.is_some(), "failed, with why: " + st.0)
+}

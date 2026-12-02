@@ -138,7 +138,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
   let tr = match self.lock_station_transport(ws, id) {
     Some(t) => t
     None => {
-      person_ask_done(d, PersonAsked::Failed)
+      finish(PersonAsked::Failed)
       return
     }
   }

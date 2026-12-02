@@ -33,6 +33,15 @@ fn drive_mesh_admission(
   )
 }
 
+/// A station's answer as its link opened (`MeshAdmission`): what its refusal told of the workspace's lock and of the
+/// person's own taken (that station's own word of it, by its id, `heardRefused`), the `lock` topic told where it moved.
+fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : String, adm : sync::MeshAdmission) -> Unit {
+  let st_id = if target_st.starts_with(target_ws + "/") { target_st.slice(target_ws.length() + 1, target_st.length()) } else { target_st }
+  if sess.core.absorb_mesh_admission_lock(target_ws, adm, station=st_id) {
+    emit_topic_refresh(sess, "lock")
+  }
+}
+
 fn runtime_attach_mesh_station(
   sess : RuntimeSession,
   target_ws : String,
@@ -89,11 +98,7 @@ fn runtime_attach_mesh_station(
     get_cred,
     theirs=Some(theirs),
     off=Some(off),
-    on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit {
-      if core_ref.absorb_mesh_admission_lock(target_ws, adm) {
-        emit_topic_refresh(sess, "lock")
-      }
-    }),
+    on_admission=Some(fn(adm : sync::MeshAdmission) -> Unit { runtime_mesh_admitted(sess, target_ws, target_st, adm) }),
     get_lock_carry=Some(fn() -> sync::MeshLockCarry {
       sync::mesh_lock_carry_for_core(core_ref, workspace=target_ws)
     }),
