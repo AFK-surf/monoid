@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7bfda1963](https://github.com/AFK-surf/monoid/commit/7bfda196325cb6b0fb4956cc283471aca3d4fa87) feat(station-pion): add CMFT v2 full parity and /v | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [7d55b5d07](https://github.com/AFK-surf/monoid/commit/7d55b5d07b01f7b7a22230aa94b3225156a7d497) feat(pion/client-core): port the forms, agent env, | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ab4680cbf](https://github.com/AFK-surf/monoid/commit/ab4680cbf786d6aea66a8328db3d662b0462b693) feat(ios): drag to select in Bitwarden settings (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 3.06 | 4.19 | 17.85 | 40.52 | 63.21 | 35.62 | 72.44 | 120.77 | 131.21 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
-| [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 3.06 | 4.19 | 17.85 | 40.52 | 63.2 | 35.62 | 72.44 | 123.75 | 135.35 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7bfda1963](https://github.com/AFK-surf/monoid/commit/7bfda196325cb6b0fb4956cc283471aca3d4fa87) feat(station-pion): add CMFT v2 full parity and /v | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.25 |
 | [7d55b5d07](https://github.com/AFK-surf/monoid/commit/7d55b5d07b01f7b7a22230aa94b3225156a7d497) feat(pion/client-core): port the forms, agent env, | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
 | [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.98 |
 | [16e9861fb](https://github.com/AFK-surf/monoid/commit/16e9861fb82fea3743bfc690ed3a997100c20dee) fix(station): follow moved chats for agy cwd and l | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ab4680cbf](https://github.com/AFK-surf/monoid/commit/ab4680cbf786d6aea66a8328db3d662b0462b693) feat(ios): drag to select in Bitwarden settings (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.79 |
 | [6a5d886bc](https://github.com/AFK-surf/monoid/commit/6a5d886bcec4dfa49af3ec6271ceceb93b946fda) feat(ios): drag to select in compact choosers (#96 | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.39 |
 | [0b2866cb3](https://github.com/AFK-surf/monoid/commit/0b2866cb3eba4ddbac8f4e27419bf3f4d0f1cc55) feat(ios): drag to select in model options (#9692) | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.33 |
-| [cf9ceadb9](https://github.com/AFK-surf/monoid/commit/cf9ceadb995617ac424a280444e7c40717d6003b) feat(ios): drag to select in form select fields (# | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.23 |
