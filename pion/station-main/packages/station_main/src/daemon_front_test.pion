@@ -691,6 +691,27 @@ test "daemon_front: TypedFrontClient error propagation, meshScopes cap, disconne
     _ => panic("meshScopes exceeding MAX_MESH_SCOPES must be Ignored")
   }
 
+  // streamNotHanded event parses stream, conn, and error without disturbing pending asks.
+  let nh_ev = base_codec::json_stringify(
+    base_codec::json_obj([
+      ("event", base_codec::json_str("streamNotHanded")),
+      ("stream", base_codec::json_int(9901)),
+      ("conn", base_codec::json_int(2002)),
+      ("error", base_codec::json_str("Connection refused")),
+    ]),
+  )
+  match client.on_line(nh_ev) {
+    mesh_door::FrontReply::StreamNotHandedEvent(sid, cid, err_msg) => {
+      df_assert(sid == 9901L, "streamNotHanded stream id")
+      df_assert(cid == 2002L, "streamNotHanded conn id")
+      df_str_eq(err_msg, "Connection refused", "streamNotHanded error message")
+    }
+    _ => panic("streamNotHanded event must parse to StreamNotHandedEvent")
+  }
+  df_assert(should_requeue_local_handoff(0), "attempt 0 may requeue")
+  df_assert(should_requeue_local_handoff(MAX_LOCAL_HANDOFF_RETRIES - 1), "attempt below cap may requeue")
+  df_assert(!should_requeue_local_handoff(MAX_LOCAL_HANDOFF_RETRIES), "attempt at cap must stop requeuing")
+
   // Disconnect abandons remaining pending requests (id_acc) and rejects new asks until reconnect.
   let abandoned = client.close("front disconnected")
   df_assert(client.is_gone(), "client is_gone after close")

@@ -58,6 +58,18 @@ async function sweepStreams(dir: string): Promise<void> {
   }
 }
 
+/// Listen backlog for the Unix socket the mesh front delivers streams onto (matches client/shell's UNIX_LISTEN_BACKLOG).
+export const STREAMS_LISTEN_BACKLOG = 1024;
+
+/// Local front-to-Node Unix stream handoff failed (e.g. accept backlog transiently full during a main-thread stall).
+/// Distinct from a remote QUIC stream timeout so `peerCall` does not blame or close a healthy peer connection.
+export class LocalStreamHandoffError extends Error {
+  constructor(detail?: string) {
+    super(detail ? `local mesh stream handoff failed: ${detail}` : "local mesh stream handoff failed");
+    this.name = "LocalStreamHandoffError";
+  }
+}
+
 /// One process's link to the front: its asks and answers, and the streams it is given.
 export class Front {
   meshScopes: MeshScopeView[] | null = null;
@@ -69,6 +81,7 @@ export class Front {
   readonly #asked = new Map<number, { resolve(v: any): void; reject(e: Error): void }>();
   /// Streams whose socket came before what asked for them was answered, and asks answered before their socket came.
   readonly #sockets = new Map<number, { conn: number; socket: Socket; carry: Buffer }>();
+  readonly #failedSockets = new Map<number, { conn: number; error: string }>();
   readonly #wanted = new Map<number, { conn: number; resolve(s: { socket: Socket; carry: Buffer }): void; reject(e: Error): void }>();
   /// The streams each connection's other end opened, in the order it opened them, till they are taken (`acceptBi`).
   readonly #incoming = new Map<number, Incoming>();
@@ -94,12 +107,25 @@ export class Front {
     createInterface({ input: control })
       .on("error", end)
       .on("line", (line) => {
-        let said: { id: number; ok?: unknown; error?: string; event?: string; scopes?: MeshScopeView[] };
+        let said: { id: number; ok?: unknown; error?: string; event?: string; scopes?: MeshScopeView[]; stream?: number; conn?: number };
         try { said = JSON.parse(line); }
         catch { return void log.warn("mesh", "the front said what is not JSON", { line: line.slice(0, 200) }); }
         if (said.event === "meshScopes" && Array.isArray(said.scopes) && said.scopes.length <= 32) {
           this.meshScopes = said.scopes;
           this.onMeshScopes?.(said.scopes);
+          return;
+        }
+        if (said.event === "streamNotHanded" && typeof said.stream === "number") {
+          const detail = typeof said.error === "string" ? said.error : "";
+          const conn = typeof said.conn === "number" ? said.conn : -1;
+          const wanted = this.#wanted.get(said.stream);
+          if (wanted) {
+            this.#wanted.delete(said.stream);
+            wanted.reject(new LocalStreamHandoffError(detail));
+          } else if (!this.#forgotten.has(conn)) {
+            this.#failedSockets.set(said.stream, { conn, error: detail });
+            if (this.#failedSockets.size > 1024) this.#failedSockets.delete(this.#failedSockets.keys().next().value!);
+          }
           return;
         }
         const asked = this.#asked.get(said.id);
@@ -119,8 +145,8 @@ export class Front {
     await rm(streamsPath, { force: true });
     await sweepStreams(dirname(socket));
     const server = createServer({ allowHalfOpen: true });
-    // what the front gives this process its streams on
-    await new Promise<void>((resolve, reject) => server.once("error", reject).listen(streamsPath, () => resolve())); // a Unix socket, by its path
+    // what the front gives this process its streams on (explicit backlog avoids Node's default 511 cap when somaxconn is raised)
+    await new Promise<void>((resolve, reject) => server.once("error", reject).listen({ path: streamsPath, backlog: STREAMS_LISTEN_BACKLOG }, () => resolve())); // a Unix socket, by its path
     // (the front not reached: what was listened on for its streams is let go, not left open for each try)
     const control = await new Promise<Socket>((resolve, reject) => {
       const s = connect(socket);
@@ -173,6 +199,10 @@ export class Front {
       this.#sockets.delete(id);
       s.socket.destroy();
     }
+    for (const [id, f] of this.#failedSockets) {
+      if (f.conn !== conn) continue;
+      this.#failedSockets.delete(id);
+    }
   }
 
   /// The socket of stream `id`, once it came.
@@ -181,6 +211,11 @@ export class Front {
     if (came) {
       this.#sockets.delete(id);
       return Promise.resolve({ socket: came.socket, carry: came.carry });
+    }
+    const failed = this.#failedSockets.get(id);
+    if (failed) {
+      this.#failedSockets.delete(id);
+      return Promise.reject(new LocalStreamHandoffError(failed.error));
     }
     if (this.#gone) return Promise.reject(this.#gone);
     if (this.#forgotten.has(conn)) return Promise.reject(new Error("the connection is closed"));
@@ -248,6 +283,7 @@ export class Front {
     this.#connSockets.clear();
     this.#forgotten.clear();
     this.#sockets.clear();
+    this.#failedSockets.clear();
     this.#server.close();
     void rm(this.streamsPath, { force: true });
   }
