@@ -6705,7 +6705,7 @@ fn fx_profile_flow_plan() -> Json {
     ("hint", str("")),
     ("method", str("plan")),
     ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("subscription")), ("runtime", str("claude")), ("mark", str("anthropic"))])),
-    ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str(""))])),
+    ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str("")), ("kind", str("claude"))])),
     ("groups", []),
     ("choices", []),
     ("showEndpoint", Json::boolean(false)),
@@ -6808,7 +6808,12 @@ fn fx_profile_flow_google(at : String) -> Json {
   if at == "plan" || at == "enterprise" {
     fields.push((
       "signIn",
-      obj([("runtime", str("agy")), ("provider", str("Google")), ("access", str(if at == "enterprise" { "agy-enterprise" } else { "" }))]),
+      obj([
+        ("runtime", str("agy")),
+        ("provider", str("Google")),
+        ("access", str(if at == "enterprise" { "agy-enterprise" } else { "" })),
+        ("kind", str("google")),
+      ]),
     ))
   }
   obj(fields)
@@ -6970,7 +6975,7 @@ fn fx_profile_flow_colab_login() -> Json {
     ("hint", str("")),
     ("method", str("colab")),
     ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini"))])),
-    ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab"))])),
+    ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab")), ("kind", str("colab"))])),
     ("groups", []),
     ("choices", []),
     ("showEndpoint", Json::boolean(false)),

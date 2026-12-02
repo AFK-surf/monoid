@@ -1201,6 +1201,7 @@ test "service profile hides model, fast, and env rows while keeping station cont
     "kindText": "服务账号",
     "planText": "",
     "signInProvider": "",
+    "signInKind": "",
     "checkLine": "连接正常",
   }
   let t = setting_tester(Profile("ws1/st1", "svc-gpu"), 1280.0, over=fn(s) {
@@ -1285,6 +1286,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "已登录",
   }
   let t = setting_tester(Profile("ws1/st1", "colab-1"), 1280.0, over=fn(s) {
@@ -1368,6 +1370,7 @@ test "colab service profile shows CU credits, active VM note, and relogin on exp
     "kindText": "Google Colab",
     "planText": "",
     "signInProvider": "Google Colab",
+    "signInKind": "colab",
     "checkLine": "未登录",
   }
   let t2 = setting_tester(Profile("ws1/st1", "colab-exp"), 1280.0, over=fn(s) {
@@ -1556,7 +1559,7 @@ test "profiles list shows Google Colab as its own group apart from Google and ad
     "title": "连接 Google Colab",
     "groups": [],
     "choices": [],
-    "signIn": { "service": "colab", "provider": "Google Colab" },
+    "signIn": { "service": "colab", "provider": "Google Colab", "kind": "colab" },
     "usesLine": "添加后可用于 Google Colab GPU 算力任务",
     "showKey": false,
     "showEndpoint": false,
@@ -3568,7 +3571,7 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
     "title": "连接 Kiro",
     "groups": [],
     "choices": [],
-    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google" },
+    "signIn": { "runtime": "kiro", "access": "kiro-google", "provider": "Google", "kind": "kiro" },
     "usesLine": "添加后可用于：Kiro",
     "showKey": false,
     "showEndpoint": false,
@@ -3627,7 +3630,8 @@ test "new profile Kiro sign-in keeps fixed title, shows method line above code, 
 
 ///|
 test "new profile Copilot sign-in shows GitHub's device-code note, from a core that names its kind and one that does not" {
-  // (a core of before `kind` names GitHub alone: told from Kiro's GitHub way by its runtime)
+  // (a core of before `kind` names GitHub alone: told from Kiro's GitHub way by its runtime; that second case exercises
+  // the old-core shim sign_in_kind, dropped with it)
   let sign_ins : Array[Json] = [
     { "runtime": "copilot", "provider": "GitHub", "kind": "copilot" },
     { "runtime": "copilot", "provider": "GitHub" },
@@ -3814,7 +3818,8 @@ test "a sign-in of a kind the app does not know names no vendor in its steps; Cu
     assert_true(t.find(@sf.t("web-pages.profiles.deviceCodeNoteCursor")) is None, msg="nor Cursor's (code \{code})")
     assert_eq(t.audit(), [])
   }
-  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is (an older core naming it alone too)
+  // Cursor's page only asks to confirm: nothing to copy, its page opened as it is (an older core naming it alone too:
+  // the second case exercises the old-core shim sign_in_kind, dropped with it)
   let cursors : Array[Array[(String, Json)]] = [
     [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "cursor")],
     [("runtime", "cursor"), ("signInProvider", "Cursor"), ("signInKind", "")],
@@ -3830,6 +3835,7 @@ test "a sign-in of a kind the app does not know names no vendor in its steps; Cu
 
 ///|
 test "sign-in steps' words follow the core's kind, else whom an older core says it goes to" {
+  // (the old-core shim sign_in_kind's own table: dropped with it)
   // (the core's kind decides, whatever the provider's name)
   assert_eq(sign_in_kind("copilot", "GitHub", "copilot"), "copilot")
   assert_eq(sign_in_kind("kiro", "GitHub", "kiro"), "kiro")
