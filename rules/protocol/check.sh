@@ -28,6 +28,14 @@ plant "a binding taken on an approval's signature (no tag of its own)" bound_onl
   "In(<'bind', log, pk(signer), sign(<'bind', log>, signer)>) ]" "In(<'bind', log, pk(signer), sign(<'device', log>, signer)>) ]"
 plant "a vault's key sealed to a box key no device certified" sealed_to_certified \
   "In(<'box', boxPub, pk(d), sign(<'box', boxPub>, d)>)" "In(<'box', boxPub, pk(d)>)"
+plant "a verifier takes a reset receipt unsigned" reset_receipt_is_stations \
+  "In(<'lock_reset', \$ws, pk(st), \$gen, at, sign(<'lock_reset', \$ws, pk(st), \$gen, at>, st)>)" \
+  "In(<'lock_reset', \$ws, pk(st), \$gen, at>)"
+plant "a reset receipt omits ws/genesis binding (cross-workspace or cross-genesis replay)" reset_receipt_is_stations \
+  "sign(<'lock_reset', \$ws, pk(st), \$gen, at>, st)" "sign(<'lock_reset', otherWs, pk(st), otherGen, at>, st)"
+plant "a reset receipt reuses another station signature tag" reset_receipt_is_stations \
+  "In(<'lock_reset', \$ws, pk(st), \$gen, at, sign(<'lock_reset', \$ws, pk(st), \$gen, at>, st)>)" \
+  "In(<'lock_reset', \$ws, pk(st), \$gen, at, sign(<'station_other', <\$ws, pk(st), \$gen, at>>, st)>)"
 for l in $(grep -oE '^lemma [a-z_]+' person.spthy | cut -d' ' -f2); do
   r=$(said person.spthy "$l")
   if [ "$r" = verified ]; then echo "protocol: person: $l: verified"; else echo "protocol: person: $l: ${r:-not ended in a minute}" >&2; bad=1; fi
@@ -61,5 +69,7 @@ plantp "B confirms compared root without !ShownRoot (unauthenticated genesis)" p
       !ShownRoot(h(<pk(sa), pk(saBase), pk(sa), pkAW>)) ]" "sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>) ]"
 plantp "B confirms compared root without verifying B's approval entry on that root" pinned_compared_was_approved \
   "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa), sign(<'pdevice', pk(sa), pk(~k), pk(~w)>, sa)>)," "In(<'pdevice', pk(sa), pk(~k), pk(~w), pk(sa)>),"
+plantp "a station accepts a pdevice entry across roots (cross-root replay by malicious cloud)" each_key_as_its_signer_approved \
+  "sign(<'pdevice', root, pkNew, wk>, s)" "sign(<'pdevice', otherRoot, pkNew, wk>, s)"
 rm -rf "$work"
 exit $bad
