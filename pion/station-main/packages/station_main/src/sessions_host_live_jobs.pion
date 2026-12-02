@@ -619,6 +619,11 @@ fn build_jobs_host_ports(
             if j.small {
               pairs.push(("small", base_codec::json_bool(true)))
             }
+            // When it last began running (`started_at` keeps the queued time): how long it has held the small slot.
+            match j.ran_at {
+              Some(r) => pairs.push(("ranAt", base_codec::json_int64(r)))
+              None => ()
+            }
             items.push(base_codec::json_obj(pairs))
           }
         }

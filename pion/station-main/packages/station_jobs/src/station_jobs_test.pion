@@ -3465,3 +3465,62 @@ test "wave1_remote_pool_slots_gen_uploads_handoff_and_idle_cap" {
   expect((fs.exists)("/data/remote/sessions/" + rid + "/work/monoid-s2"), "2nd newest idle pool slot kept")
   expect((fs.exists)("/data/remote/sessions/" + rid + "/work/monoid-s3"), "newest idle pool slot kept")
 }
+
+test "a small task that outstays the small slot no longer holds the next one back (FB-108 #2)" {
+  let t0 = 500000L
+  let mfs = MemFs::new(t0)
+  let fs = mfs.to_port()
+  let (backend, _killed, _opts, _alive) = make_test_backend()
+  let jm = JobManager::new("/data", fs, backend, "", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
+  let rm = RemoteManager::new("/data", fs, jm, noop_remote_callbacks())
+  let small_task = fn(key : String, command : String, at : Int64) -> RemoteTaskRecord {
+    let r = match rm.prepare_scoped(
+      RemotePrepareRequest::{
+        key: key,
+        workspace: "ws1",
+        source_station: "peer1",
+        source_session: "sess-slot",
+        name: key,
+        command: command,
+        mirror_name: None,
+        back_paths: [],
+        screen: false,
+        small: true,
+      },
+      at,
+    ) {
+      Ok(r) => r
+      Err(e) => panic("prepare " + key + " failed: " + e)
+    }
+    match rm.start_scoped("ws1", "peer1", "sess-slot", key, at + 1L) {
+      Ok(_) => r
+      Err(e) => panic("start " + key + " failed: " + e)
+    }
+  }
+  let hung = small_task("hung", "find ~ -maxdepth 3", t0)
+  let next = small_task("next", "echo ok", t0 + 10L)
+  // Before any drain, queue_info times the slot from the clock start_scoped was given.
+  match rm.queue_info(next.task_id) {
+    Some(qi) => expect(qi.why == Some("small"), "next waits for the small slot right after it is queued")
+    None => panic("expected queue_info for next")
+  }
+  match rm.tasks.get(hung.task_id) {
+    Some(t) => expect(remote_task_state_str(t.state) == "running", "the first small task runs")
+    None => panic("missing hung")
+  }
+  // A minute on: the first small task still holds the slot.
+  let minute = t0 + 60000L
+  expect(rm.drain_queue(minute).length() == 0, "a brief small task keeps the slot")
+  match rm.queue_info(next.task_id) {
+    Some(qi) => expect(qi.why == Some("small"), "next waits for the small slot")
+    None => panic("expected queue_info for next")
+  }
+  // A day on: the hung one runs on, but the slot is free and the next small task starts.
+  let day = t0 + 86400000L
+  let drained = rm.drain_queue(day)
+  expect(drained.length() == 1 && drained[0] == next.task_id, "the next small task starts once the first outstays the slot")
+  match rm.tasks.get(hung.task_id) {
+    Some(t) => expect(remote_task_state_str(t.state) == "running", "the hung small task is not stopped")
+    None => panic("missing hung")
+  }
+}
