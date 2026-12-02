@@ -683,30 +683,55 @@ fn ClientCore::lock_bring_and_confirm_k(
     }
   }
   if waited.length() == 0 {
-    self.bring_lock_k(fence, latest, others, fn(said : Array[(String, base_codec::Json)]) -> Unit {
-      self.taken_by_any_k(fence, said, entry, 0, fn(took : Bool) -> Unit {
-        match self.fence_broken(fence) {
-          Some(e) => {
-            k(Err(e))
-            return
-          }
-          None => ()
-        }
-        if took {
-          k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+    // (`#firstTaken`: the first station to take it answers the call; the rest are brought it still, each on its own)
+    let finished = [false]
+    let checked = [0]
+    let said_all : Array[(String, base_codec::Json)] = []
+    let finish = fn(took : Bool) -> Unit {
+      finished[0] = true
+      match self.fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
           return
         }
-        match lock_station_refusal(said) {
-          Some(words) => {
-            if ws == self.workspace {
-              self.sync.schedule_lock_refresh(self.rt)
-            }
-            k(Err(lock_err("lock_refused", words)))
+        None => ()
+      }
+      if took {
+        k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+        return
+      }
+      match lock_station_refusal(said_all) {
+        Some(words) => {
+          if ws == self.workspace {
+            self.sync.schedule_lock_refresh(self.rt)
           }
-          None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+          k(Err(lock_err("lock_refused", words)))
         }
-      })
-    })
+        None => k(Ok(self.lock_write_answer(ws, base_codec::json_obj([]))))
+      }
+    }
+    if others.length() == 0 || self.fence_broken(fence).is_some() {
+      finish(false)
+      return
+    }
+    self.bring_lock_k(
+      fence,
+      latest,
+      others,
+      fn(_ : Array[(String, base_codec::Json)]) -> Unit { () },
+      each=Some(fn(id : String, v : base_codec::Json) -> Unit {
+        said_all.push((id, v))
+        self.taken_by_any_k(fence, [(id, v)], entry, 0, fn(took : Bool) -> Unit {
+          checked[0] += 1
+          if finished[0] {
+            return
+          }
+          if took || self.fence_broken(fence).is_some() || checked[0] == others.length() {
+            finish(took)
+          }
+        })
+      }),
+    )
     return
   }
   self.bring_lock_k(fence, latest, others, fn(_ : Array[(String, base_codec::Json)]) -> Unit { () })
@@ -805,13 +830,15 @@ fn ClientCore::lock_station_transport(self : ClientCore, ws : String, id : Strin
 }
 
 /// `entries` brought to each of `stations` (`#bring`: `POST /lock { entries }`), each on its own, LOCK_ASKED_MS at
-/// most: what each said (its `head`, or `{ error }`), once all did. A station with no transport mounted is offline.
+/// most: what each said (its `head`, or `{ error }`), told `each` as it comes and `k` once all did. A station with no
+/// transport mounted is offline.
 fn ClientCore::bring_lock_k(
   self : ClientCore,
   fence : LockFence,
   entries : Array[form::Json],
   stations : Array[String],
   k : (Array[(String, base_codec::Json)]) -> Unit,
+  each : Option[(String, base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let ws = fence.ws
   let said : Array[(String, base_codec::Json)] = []
@@ -828,6 +855,10 @@ fn ClientCore::bring_lock_k(
   let left = [stations.length()]
   let one_said = fn(id : String, v : base_codec::Json) -> Unit {
     said.push((id, v))
+    match each {
+      Some(f) => f(id, v)
+      None => ()
+    }
     left[0] -= 1
     if left[0] == 0 {
       k(said)

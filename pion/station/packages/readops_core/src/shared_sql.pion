@@ -80,6 +80,9 @@ pub let LISTED_LAST_SAID_ALL_SQL : String = "SELECT t.thread, m.n, m.ts, m.autho
 
 pub let LISTED_LAST_SAID_OF_SQL : String = "SELECT t.thread, m.n, m.ts, m.author_kind, m.author,\n    CASE\n      WHEN m.text IS NULL THEN NULL\n      WHEN length(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))) > 200\n        THEN substr(trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)), 1, 200) || 'x'\n      ELSE trim(m.text, char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288))\n    END AS text,\n    NULL AS attachments,\n    CASE\n      WHEN trim(COALESCE(m.text, ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) = ''\n        THEN m.quotes\n      ELSE NULL\n    END AS quotes,\n    m.declared, m.client, m.agent_identity, m.created_at, m.edited_at, m.letter\n  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.said_n"
 
+/// The latest letter queued for an agent in the chat. Each subquery seeks the thread's primary key.
+pub let LATEST_LETTER_TASK_AT_SQL : String = "CASE WHEN t.surface = 'chat' THEN (SELECT l.at FROM letters l WHERE l.thread = t.id AND l.n = (SELECT d.n FROM letter_deliveries d WHERE d.thread = t.id ORDER BY d.n DESC LIMIT 1)) END"
+
 pub let LISTED_FIRST_TEXT_ALL_SQL : String = "SELECT t.thread, substr(m.text, 1, 300) AS t\n  FROM thread_state t\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n"
 
 pub let LISTED_FIRST_TEXT_OF_SQL : String = "SELECT t.thread, substr(m.text, 1, 300) AS t\n  FROM json_each(?1) req\n  CROSS JOIN thread_state t ON t.thread = req.value\n  CROSS JOIN merged m ON m.thread = t.thread AND m.n = t.person_n"

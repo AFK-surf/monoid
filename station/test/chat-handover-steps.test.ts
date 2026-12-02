@@ -4,6 +4,7 @@
 // longer than ANSWER_MS on the test's clock (`answerMs`); the work the station asked does (a placing, a gathering, git,
 // a removal) held for HOLD_MS, far past it.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
@@ -381,24 +382,25 @@ async function round(n: number) {
   const room = a.rig.session(key).workspace;
   for (let i = 0; i < n; i++) writeFileSync(join(room, `f${i}.md`), `file ${i}`);
   const repo = withWorktree(a, key);
-  /// The requests to each station open now, and the work begun inside each.
-  const open = new Map<Station, Set<{ method: string; work: number }>>();
+  /// The request currently running on a station, tracked by async context so detached background cleanup
+  /// from an earlier completed request (e.g. a failed handover's `drop.files` reaching `dropping()` while a
+  /// subsequent `handover.begin` is open) is never misattributed to an unrelated concurrent request.
+  const requestScope = new AsyncLocalStorage<{ station: Station; method: string; work: number; open: boolean }>();
   const most: Record<string, number> = {};
   for (const s of [a, b]) {
-    open.set(s, new Set());
     const handle = s.bus.handle.bind(s.bus);
     s.bus.handle = ((ws: string, peer: string, request: Json) => {
-      const it = { method: String(request?.method ?? ""), work: 0 };
-      open.get(s)!.add(it);
+      const it = { station: s, method: String(request?.method ?? ""), work: 0, open: true };
       const done = () => {
-        open.get(s)!.delete(it);
+        it.open = false;
         most[it.method] = Math.max(most[it.method] ?? 0, it.work);
       };
-      return handle(ws, peer, request).finally(done);
+      return requestScope.run(it, () => handle(ws, peer, request).finally(done));
     }) as typeof s.bus.handle;
   }
   const held = async (s: Station) => {
-    for (const it of open.get(s)!) it.work++;
+    const it = requestScope.getStore();
+    if (it !== undefined && it.station === s && it.open) it.work++;
     await w.get(s.id).fibers.sleep(ROUND_HOLD_MS);
   };
   for (const s of [a, b]) {

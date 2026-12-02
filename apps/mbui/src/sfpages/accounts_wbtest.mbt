@@ -4204,7 +4204,7 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_true(t.find("Workspace") is Some(_), msg="all-workspaces heading shown")
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace starts enabled")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace starts enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="no disabledHere pill while enabled")
+  assert_true(t.find("对此 workspace 停用") is None, msg="no disabledHere pill while enabled")
   // Turn off home workspace ws1
   t.click(Switch, label="星火工作室")
   t.frame()
@@ -4213,14 +4213,14 @@ test "profileWithheld station lists all full workspaces (including home) and tog
   assert_eq(field(field(Some(calls[0].1), "input"), "withheld"), Some(Json::array([Json::string("ws1")])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off), msg="home workspace toggled off")
   assert_eq(t.get(Switch, label="个人").check, Some(@view.Check::On), msg="joined workspace unaffected")
-  assert_true(t.find("此 workspace 已停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
+  assert_true(t.find("对此 workspace 停用") is Some(_), msg="disabledHere pill shown when current workspace is withheld")
   // Turn home workspace ws1 back on
   t.click(Switch, label="星火工作室")
   t.frame()
   assert_eq(calls.length(), 2)
   assert_eq(field(field(Some(calls[1].1), "input"), "withheld"), Some(Json::array([])))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::On), msg="home workspace re-enabled")
-  assert_true(t.find("此 workspace 已停用") is None, msg="disabledHere pill cleared")
+  assert_true(t.find("对此 workspace 停用") is None, msg="disabledHere pill cleared")
   assert_eq(t.audit(), [])
 }
 
@@ -4236,12 +4236,12 @@ test "borrowed profile has no workspace switches" {
 ///|
 test "a withheld home workspace keeps its switch when the other workspace only runs tasks" {
   let t = setting_tester(Profile("ws1/st1", "cc"), 1280.0, h=2400.0, mode="settings-profile-workspaces-off-home-only")
-  assert_true(t.find("此 workspace 已停用") is Some(_))
+  assert_true(t.find("对此 workspace 停用") is Some(_))
   assert_eq(t.get(Switch, label="星火工作室").check, Some(@view.Check::Off))
   assert_true(t.find("个人") is None)
   t.click(Switch, label="星火工作室")
   t.frame()
-  assert_true(t.find("此 workspace 已停用") is None)
+  assert_true(t.find("对此 workspace 停用") is None)
   assert_true(t.find("Workspace") is None)
   assert_eq(t.audit(), [])
 }

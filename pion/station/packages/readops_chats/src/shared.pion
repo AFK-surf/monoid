@@ -410,7 +410,8 @@ pub fn listed_threads(
   db.savepoint_swallow_err(
     "listed_threads_read",
     fn(sp_db : sql_db::Db) -> Result[Array[Listed], readops_core::ReadError] {
-      let base = "SELECT t.*, COALESCE(r.n, 0) AS read_n FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1"
+      let base = "SELECT t.*, COALESCE(r.n, 0) AS read_n, " + readops_core::LATEST_LETTER_TASK_AT_SQL +
+      " AS letter_task_at FROM threads t LEFT JOIN reads r ON r.thread = t.id AND r.viewer = ?1"
       let (rows, ids_param) = match of {
         None => {
           let rs = match sp_db.all(base, [base_codec::json_str("")]) {
@@ -1583,7 +1584,9 @@ pub fn shared_rows(
       _ => base_codec::json_null()
     }
     let created_at = readops_core::num(readops_core::field(t.thread, "created_at"))
-    let last_active_at = if created_at > t.last_at { created_at } else { t.last_at }
+    let task_at = readops_core::num(readops_core::field(t.thread, "letter_task_at"))
+    let last_said_or_created = if created_at > t.last_at { created_at } else { t.last_at }
+    let last_active_at = if task_at > last_said_or_created { task_at } else { last_said_or_created }
     let connect_val = match from_opt {
       Some(f) => {
         match readops_core::slack_connect_of(f.sessions) {

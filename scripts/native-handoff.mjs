@@ -53,16 +53,66 @@ async function directAddresses(dns, host, ms, signal) {
   }
 }
 
+/**
+ * Build an AbortSignal that aborts after `ms` or when `callerSignal` aborts, using an explicit
+ * AbortController + setTimeout instead of `AbortSignal.any([AbortSignal.timeout(ms), callerSignal])`
+ * so timeout enforcement never relies on composite-signal retention semantics.
+ */
+function timeoutSignal(ms, callerSignal, unref = false) {
+  const controller = new AbortController();
+  let timer = null;
+  const onCallerAbort = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    controller.abort(callerSignal.reason);
+  };
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+  }
+  if (!controller.signal.aborted) {
+    timer = setTimeout(() => {
+      timer = null;
+      callerSignal?.removeEventListener("abort", onCallerAbort);
+      const err = new Error("The operation was aborted due to timeout");
+      err.name = "TimeoutError";
+      controller.abort(err);
+    }, ms);
+    if (unref) timer.unref?.();
+  }
+  const cleanup = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    callerSignal?.removeEventListener("abort", onCallerAbort);
+  };
+  return { signal: controller.signal, cleanup };
+}
+
+/** Reject promptly when `signal` aborts even if a wedged fetch()/body read ignores the signal. */
+function raceAbort(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
+  let onAbort;
+  const aborted = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  promise.catch(() => {});
+  return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
+}
+
 /** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
 function directRequest(url, address, init, routeMs, idleMs) {
-  const signal = AbortSignal.any([AbortSignal.timeout(routeMs), ...(init.signal ? [init.signal] : [])]);
   const headers = Object.fromEntries(new Headers(init.headers));
   headers.host = url.host;
   let body = init.body ?? null;
   if (typeof body === "string") body = Buffer.from(body);
   else if (body !== null && !(body instanceof Uint8Array)) throw new TypeError("Unsupported body for a direct request");
   if (body !== null && headers["content-length"] === undefined) headers["content-length"] = String(body.byteLength);
+  const { signal, cleanup } = timeoutSignal(routeMs, init.signal, true);
   return new Promise((ok, fail) => {
+    const failClean = (err) => { cleanup(); fail(err); };
     const request = httpsRequest({ hostname: address, port: url.port || 443, servername: url.hostname,
       path: url.pathname + url.search, method: init.method ?? "GET", headers, signal }, (response) => {
       const status = response.statusCode ?? 0;
@@ -70,13 +120,13 @@ function directRequest(url, address, init, routeMs, idleMs) {
         response.resume();
         // The server's own answer, as fetch's redirect: "error" would refuse it: no other route is tried.
         const location = r2Host.test(url.hostname) ? "" : " to " + response.headers.location;
-        fail(Object.assign(new Error("HTTP " + status + ": redirected" + location), { status, redirect: true }));
+        failClean(Object.assign(new Error("HTTP " + status + ": redirected" + location), { status, redirect: true }));
         return;
       }
       // The route's deadline and the caller's signal hold over the body too: a stalled read is cut, not waited on.
       const stop = () => response.destroy(signal.reason);
       signal.addEventListener("abort", stop, { once: true });
-      response.once("close", () => signal.removeEventListener("abort", stop));
+      response.once("close", () => { signal.removeEventListener("abort", stop); cleanup(); });
       const resultHeaders = new Headers();
       for (const [name, value] of Object.entries(response.headers)) {
         if (Array.isArray(value)) for (const item of value) resultHeaders.append(name, item);
@@ -87,7 +137,7 @@ function directRequest(url, address, init, routeMs, idleMs) {
       ok(new Response(nobody ? null : Readable.toWeb(response), { status, headers: resultHeaders }));
     });
     request.setTimeout(idleMs, () => request.destroy(new Error("no bytes moved in " + idleMs + " ms")));
-    request.on("error", fail);
+    request.on("error", failClean);
     request.end(body ?? undefined);
   });
 }
@@ -95,8 +145,8 @@ function directRequest(url, address, init, routeMs, idleMs) {
 const preferredRoutes = new Map();
 
 function usualRequest(at, init, usualMs) {
-  const signal = AbortSignal.any([AbortSignal.timeout(usualMs), ...(init.signal ? [init.signal] : [])]);
-  return fetch(at, { ...init, redirect: "error", signal });
+  const { signal, cleanup } = timeoutSignal(usualMs, init.signal, true);
+  return fetch(at, { ...init, redirect: "error", signal }).catch((err) => { cleanup(); throw err; });
 }
 
 /**
@@ -241,23 +291,27 @@ async function transfer(url, options, consume, policy = {}) {
   for (let attempt = 1; ; attempt++) {
     callerSignal?.throwIfAborted();
     try {
-      // Directly, pass the escalating attempt deadline to fetchHandoff's routeMs so retries do not stay pinned at 15 s;
-      // otherwise GETs cut stalls fast and retry via AbortSignal.timeout.
       const timeoutMs = timeouts[Math.min(attempt - 1, timeouts.length - 1)];
-      const signal = direct
-        ? callerSignal
-        : callerSignal
-          ? AbortSignal.any([AbortSignal.timeout(timeoutMs), callerSignal])
-          : AbortSignal.timeout(timeoutMs);
-      const fetcher = policy.fetcher ?? fetchHandoff;
-      const response = await fetcher(
-        url,
-        { ...options, redirect: "error", ...(signal ? { signal } : {}) },
-        direct ? { routeMs: timeoutMs } : undefined,
-      );
-      if (response.ok) return await consume(response);
-      const text = (await response.text().catch(() => "")).trim().slice(0, 200);
-      throw Object.assign(new Error("HTTP " + response.status + (text ? ": " + text : "")), { status: response.status });
+      const attemptTimeout = direct ? null : timeoutSignal(timeoutMs, callerSignal);
+      const signal = direct ? callerSignal : attemptTimeout.signal;
+      try {
+        // Directly, pass the escalating attempt deadline to fetchHandoff's routeMs so retries do not stay pinned at 15 s;
+        // otherwise GETs cut stalls fast via an explicit AbortController timer (and raceAbort in case fetch ignores abort).
+        const fetcher = policy.fetcher ?? fetchHandoff;
+        const attemptWork = (async () => {
+          const response = await fetcher(
+            url,
+            { ...options, redirect: "error", ...(signal ? { signal } : {}) },
+            direct ? { routeMs: timeoutMs } : undefined,
+          );
+          if (response.ok) return await consume(response);
+          const text = (await response.text().catch(() => "")).trim().slice(0, 200);
+          throw Object.assign(new Error("HTTP " + response.status + (text ? ": " + text : "")), { status: response.status });
+        })();
+        return await raceAbort(attemptWork, signal);
+      } finally {
+        attemptTimeout?.cleanup();
+      }
     } catch (error) {
       const status = error?.status;
       if (direct && !callerSignal?.aborted && !(status && status < 500 && status !== 429)) {
@@ -310,20 +364,25 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
   for (let attempt = 1; ; attempt++) {
     const remaining = deadline - now();
     const timeoutMs = Math.min(timeouts[Math.min(attempt - 1, timeouts.length - 1)], Math.max(1, remaining));
+    const attemptTimeout = timeoutSignal(timeoutMs, null);
     let response;
     try {
-      response = await fetcher(
-        url,
-        {
-          method: "PUT",
-          headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
-          body: bytes,
-          redirect: "error",
-          signal: AbortSignal.timeout(timeoutMs),
-        },
-        direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
+      response = await raceAbort(
+        fetcher(
+          url,
+          {
+            method: "PUT",
+            headers: { "content-length": String(bytes.byteLength), "if-none-match": "*" },
+            body: bytes,
+            redirect: "error",
+            signal: attemptTimeout.signal,
+          },
+          direct ? { routeMs: Math.min(timeoutMs, 15_000), usualMs: timeoutMs } : undefined,
+        ),
+        attemptTimeout.signal,
       );
     } catch (error) {
+      attemptTimeout.cleanup();
       const redirected = isRedirectError(error);
       if (direct && !redirected) preferredRoutes.delete(direct + "\0" + url.origin);
       const delay = backoffMs(attempt);
@@ -334,6 +393,7 @@ export async function uploadToR2(upload, key, bytes, policy = {}) {
       await new Promise((resolve) => setTimeout(resolve, delay));
       continue;
     }
+    attemptTimeout.cleanup();
     await response.body?.cancel().catch(() => {});
     // Each URL names a fresh, immutable object. A retry can find the preceding route's completed write.
     if (response.ok || response.status === 412) return;
@@ -578,4 +638,8 @@ if (isMain()) {
     }
     await restore(dir, arg, { targets, excludeParts });
   } else throw new Error("Usage: native-handoff.mjs put DIR MANIFEST | get DIR COMMIT [--targets SPEC] [--exclude-parts PARTS]");
+  // Exit promptly once all output is flushed so a wedged HTTP socket left behind by a timed-out
+  // fetch attempt cannot pin the Node event loop until the job timeout.
+  await new Promise((resolve) => process.stdout.write("", () => process.stderr.write("", resolve)));
+  process.exit(0);
 }

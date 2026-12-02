@@ -71,6 +71,8 @@ struct Harness {
   workspaces : Map[String, String]
   held : Array[HeldCall]
   ran : Array[String]
+  // (databases whose `sql.open` fails, by name)
+  fail_open : Array[String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -79,6 +81,12 @@ fn param_text(params : Array[base_codec::Json], i : Int) -> String {
 
 fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::AskResult {
   if op == "sql.open" {
+    match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(n)) => if self.fail_open.contains(n) {
+        return shell::AskResult::Err(shell::ShellError::{ message: "cannot open " + n })
+      }
+      _ => ()
+    }
     return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
   }
   if op == "sql.close" {
@@ -142,7 +150,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [] }
   holder.push(h)
   h
 }

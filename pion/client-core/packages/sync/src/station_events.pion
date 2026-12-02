@@ -202,8 +202,23 @@ pub fn sql_entry_put() -> String {
   "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)"
 }
 
+/// A chat's record put with the columns SQLite makes of its JSON (`project`, `hidden`, `led`, …: `store::chat_columns`,
+/// as `client/core-ts/src/db/collection.ts` `PUT_CHAT` puts them), so its `chat_tag` rows and the `projects` topic see
+/// them at once; `made` left NULL, so the TypeScript core still derives `state` and `watched` at its next open. The
+/// parameters are those of the plain insert, the JSON last.
 pub fn sql_chat_upsert() -> String {
-  "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  let cols = store::chat_columns("r.json")
+  let names : Array[String] = []
+  let exprs : Array[String] = []
+  for i in 0..<cols.length() {
+    names.push(cols[i].0)
+    exprs.push(cols[i].1)
+  }
+  "INSERT OR REPLACE INTO chat (station, id, archived, ord, thread, session, client_key, last_active, pinned_at, unread, mine, running, tone, asks, desk, json, " +
+  names.join(", ") +
+  ") SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, r.json, " +
+  exprs.join(", ") +
+  " FROM (SELECT ? AS json) AS r WHERE true"
 }
 
 pub fn sql_thread_upsert() -> String {

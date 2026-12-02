@@ -106,6 +106,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.outbox.clear()
   self.pending_wire_events.clear()
   self.rows_memo = views::RowsMemo::new()
+  self.project_pages.clear()
   self.pending_dirty_rows.clear()
   self.viewer_marks = views::ViewerMarks::new("")
   self.chat_windows.clear()

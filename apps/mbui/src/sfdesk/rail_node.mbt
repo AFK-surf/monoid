@@ -749,9 +749,9 @@ fn rail_transfers_node(
 
 ///|
 /// The app's and stations' updates (brand.mbt) as a key of the rail in `u`, over the ＋ beside transfers: uses the
-/// shared `@sf.update_mark_node` (three stages with crossfade: download mark when offered, progress ring or spinner
-/// while downloading, update arrow-in-ring when ready; rising arrow while checking/installing), alert dot hung on its
-/// corner when failed, tooltip at its right (shown while busy too, dismissed on press).
+/// shared `@sf.update_mark_node` (crossfade between the update arrow-in-ring when offered or ready, progress ring or
+/// spinner while downloading, and rising arrow while checking/installing), alert dot hung on its corner when failed,
+/// tooltip at its right (shown while busy too, dismissed on press).
 fn rail_update_node(
   u : @view.View,
   src : Source,
@@ -778,7 +778,6 @@ fn rail_update_node(
           k.ink,
           rail_update_busy,
           rail_update_coming,
-          offered=rail_update_offered,
         )
       })
       |> ignore
@@ -830,6 +829,8 @@ fn rail_workspaces_node(
       body.box(fn(col) {
         @sf.style_node(col, fn() { rail_ws_list })
         col.padding(Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in))) |> ignore
+        let rows : Map[String, @view.View] = Map([])
+        let dragging = @signals.signal("", same=fn(a, b) { a == b })
         // the ＋
         let add = rail_key_node(
           col,
@@ -935,6 +936,7 @@ fn rail_workspaces_node(
                 })
               },
             )
+            workspace_drag(row, key, src, id, rows, cap, list, dragging)
             // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
             key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
           },
