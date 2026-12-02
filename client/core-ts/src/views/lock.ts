@@ -226,6 +226,9 @@ type Part = {
   waitingAt: Set<string>;
   /// Stations asking this carried member to enroll their first app.
   leftFirst: Set<string>;
+  /// Monotonic per-station counter bumped whenever a refusal records `left` or `waitingAt`, so a concurrent/earlier
+  /// read completion never wipes a refusal recorded more recently than that read began.
+  leftSeq: Map<string, number>;
   /// Where the chain moved: this device's try was approved here this run (views/pair.ts `prove`), so a station that
   /// refuses it still may not have taken what let it in yet, and is tried again shortly, as one behind is (`refused`).
   approved: boolean;
@@ -389,7 +392,7 @@ export function live<D extends { exp?: unknown }>(d: D | undefined, at: number):
 }
 
 const part = (inner: Inner, ws: string): Part =>
-  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), unreachable: new Set(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
+  inner.workspaces.of(ws).part<Part>("lock", () => ({ force: null, plan: null, shownUntil: -Infinity, refused: new Map(), left: new Map(), leftApps: new Map(), waitingAt: new Set(), leftFirst: new Set(), leftSeq: new Map(), approved: false, behind: new Map(), excluded: new Set(), devices: null, probes: new Map(), heads: new Map(), unreachable: new Set(), serving: new Set(), base: bases.get(inner) ?? null, reading: null, turn: Semaphore.makeUnsafe(1), forks: new Set(), deviceKeys: new Set(), shown: new Set(), carried: new Set(), handled: new Set(), tries: new Map(), again: new Map(), delivering: { running: false, again: false } }));
 
 /// Whether `station` in `ws` advertised `"device-keys"` in `GET /lock` `serves`.
 export const servesDeviceKeys = (inner: Inner, ws: string, station: string): boolean => part(inner, ws).deviceKeys.has(station);
@@ -1065,11 +1068,40 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // (whether a station said another head than it did before: what its lock shows, `keeps`, told as the lock is held)
     let headsMoved = false;
     let probesChanged = false;
-    const pionMoved: { id: string; logs: J[]; bodies: unknown[] }[] = [];
+    const applyPionMoved = (id: string, expectedGenesis: string, leftAtStart: number, logs: readonly J[], bodies: readonly J[]): void => {
+      const cur = held(inner, ws);
+      if (!cur?.head || cur.head.genesis !== expectedGenesis || movedRoot(cur.entries) === null) return;
+      const wasForcePion = inForceOf(inner, ws, cur.entries);
+      const logsKept = keepLogs(inner, ws, logs);
+      const bodiesKept = keepBodies(inner, ws, bodies);
+      const forceAfterPion = inForceOf(inner, ws, cur.entries);
+      const newlyOffPion = forceAfterPion.said === "off" && (wasForcePion.said !== "off" || wasForcePion.checked?.head !== forceAfterPion.checked?.head);
+      let leftCleared = false;
+      if (newlyOffPion) {
+        if (p.left.size > 0 || p.leftApps.size > 0 || p.waitingAt.size > 0 || p.leftFirst.size > 0) leftCleared = true;
+        p.left.clear();
+        p.leftApps.clear();
+        p.waitingAt.clear();
+        p.leftFirst.clear();
+      } else if (forceAfterPion.said !== "waiting" && (p.leftSeq.get(id) ?? 0) === leftAtStart) {
+        const hadLeft = p.left.delete(id);
+        const hadApps = p.leftApps.delete(id);
+        const hadWaiting = p.waitingAt.delete(id);
+        const hadFirst = p.leftFirst.delete(id);
+        if (hadLeft || hadApps || hadWaiting || hadFirst) leftCleared = true;
+      }
+      if (logsKept || bodiesKept || leftCleared) {
+        keepSafe(inner, ws);
+        moved(inner, ws);
+        touch(inner, ws);
+      }
+      if (leftCleared) pairs.moved(inner, ws);
+    };
     const answers = yield* answersOf(
       inner,
       stations.map((id) =>
         Effect.gen(function* () {
+          const leftAtStart = p.leftSeq.get(id) ?? 0;
           const r = yield* ask(id, `/lock?after=${was?.head && !off ? was.head.seq : -1}`);
           if (r._tag === "Success") {
             if (p.unreachable.delete(id)) headsMoved = true;
@@ -1125,9 +1157,10 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             const observedHead = classified.kind === "empty" ? null : classified.head;
             if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, observedHead)) headsMoved = true;
             p.heads.set(id, observedHead);
-            // Pion stations omit `"told"` while serving `/lock/heads` + `/lock/given` (`heads`, `bodies`). Defer
-            // merging logs/bodies until AFTER `answersOf` + `changedWhileReading` so a delayed old-root read can never
-            // overwrite a newly adopted root and an `off` transition still clears stale `left` refusals.
+            // Pion stations omit `"told"` while serving `/lock/heads` + `/lock/given` (`heads`, `bodies`). Apply when
+            // `givenOf` completes ONLY if the subsequent request succeeded (`complete === true`) and the locally pinned
+            // genesis still matches `was.head.genesis` (so delayed old-genesis reads are discarded, late same-genesis
+            // Pion responses past `OTHERS_MS` still take effect, and subsequent refusals never get wiped).
             if (
               classified.kind === "head"
               && was?.head != null
@@ -1137,8 +1170,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             ) {
               const serves = arr(get(r.success, "serves"));
               if (serves.includes("heads") || (serves.includes("bodies") && serves.includes("logs"))) {
-                const { bodies, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: true });
-                pionMoved.push({ id, logs, bodies });
+                const g = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: true });
+                if (g.complete) applyPionMoved(id, was.head.genesis, leftAtStart, g.logs, g.bodies);
               }
             }
             if (verifiedReset === null) return null;
@@ -1190,46 +1223,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       stations.map((id) => `${ws}/${id}`),
     );
     const served = answers.flatMap((r) => (r._tag === "Success" && r.success !== null ? [r.success] : []));
-    const latestHeld = held(inner, ws);
-    // If local lock state changed while station reads were in flight (cleared, advanced, adopted, or newly confirmed),
-    // never apply stale station answers or delayed Pion moved logs/bodies on top of the new root.
-    const changedWhileReading =
-      (latestHeld?.head?.genesis ?? null) !== (was?.head?.genesis ?? null)
-      || (latestHeld?.head?.hash ?? null) !== (was?.head?.hash ?? null)
-      || (latestHeld?.head != null && latestHeld.cloudOnly !== true && was?.cloudOnly === true);
-    const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
     if (served.length === 0) {
-      let pionChanged = false;
-      let pionLeftCleared = false;
-      if (pionMoved.length > 0 && !changedWhileReading && isMovedWas) {
-        const wasForcePion = inForceOf(inner, ws, was!.entries);
-        const logsKept = keepLogs(inner, ws, pionMoved.flatMap((a) => a.logs));
-        const bodiesKept = keepBodies(inner, ws, pionMoved.flatMap((a) => a.bodies));
-        const forceAfterPion = inForceOf(inner, ws, was!.entries);
-        const newlyOffPion = forceAfterPion.said === "off" && (wasForcePion.said !== "off" || wasForcePion.checked?.head !== forceAfterPion.checked?.head);
-        if (newlyOffPion) {
-          if (p.left.size > 0 || p.leftApps.size > 0 || p.waitingAt.size > 0 || p.leftFirst.size > 0) pionLeftCleared = true;
-          p.left.clear();
-          p.leftApps.clear();
-          p.waitingAt.clear();
-          p.leftFirst.clear();
-        } else if (forceAfterPion.said !== "waiting") {
-          for (const a of pionMoved) {
-            const hadLeft = p.left.delete(a.id);
-            const hadApps = p.leftApps.delete(a.id);
-            const hadWaiting = p.waitingAt.delete(a.id);
-            const hadFirst = p.leftFirst.delete(a.id);
-            if (hadLeft || hadApps || hadWaiting || hadFirst) pionLeftCleared = true;
-          }
-        }
-        if (logsKept || bodiesKept || pionLeftCleared) {
-          pionChanged = true;
-          keepSafe(inner, ws);
-          moved(inner, ws);
-        }
-      }
-      if (probesChanged || headsMoved || pionChanged) touch(inner, ws);
-      if (pionLeftCleared) pairs.moved(inner, ws);
+      if (probesChanged || headsMoved) touch(inner, ws);
       return false;
     }
     // Of the lock held: the longest chain that goes on from the one held, where all that do agree as far as they go and
@@ -1288,6 +1283,14 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     // members in and answers that it keeps none) says nothing of it: asked alone as its link opened, its answer was
     // every station's asked, and the device forgot a lock the others kept, with nothing to read it again (#5540).
     const none = new Set(served.filter((a) => a.head === null).map((a) => a.id));
+    const latestHeld = held(inner, ws);
+    // If local lock state changed while station reads were in flight (cleared, advanced, adopted, or newly confirmed),
+    // never let a stale empty read delete or overwrite the newer lock.
+    const changedWhileReading =
+      (latestHeld?.head?.genesis ?? null) !== (was?.head?.genesis ?? null)
+      || (latestHeld?.head?.hash ?? null) !== (was?.head?.hash ?? null)
+      || (latestHeld?.head != null && latestHeld.cloudOnly !== true && was?.cloudOnly === true);
+    const isMovedWas = was?.head != null && movedRoot(was.entries) !== null;
     // Snapshot pre-read `inForce` BEFORE merging this round's logs/bodies so `newlyOff` still detects an `off`
     // transition delivered in this read and clears stale `left` refusals across offline stations too.
     const wasForceBefore = isMovedWas ? inForceOf(inner, ws, was!.entries) : null;
@@ -1298,8 +1301,8 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
     let preBodiesKept = false;
     if (!changedWhileReading && isMovedWas) {
       preMergedMoved = true;
-      preLogsKept = keepLogs(inner, ws, [...served, ...pionMoved].flatMap((a) => a.logs));
-      preBodiesKept = keepBodies(inner, ws, [...served, ...pionMoved].flatMap((a) => a.bodies));
+      preLogsKept = keepLogs(inner, ws, served.flatMap((a) => a.logs));
+      preBodiesKept = keepBodies(inner, ws, served.flatMap((a) => a.bodies));
     }
     // (where the chain moved, the stations the state in force names: those the chain named as it moved may have been
     // taken out since, and others taken in; 2026-11-17, every station in force reset on its machine and the lock held
@@ -1434,7 +1437,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
       p.waitingAt.clear();
       p.leftFirst.clear();
     } else if (forceAfter === null || forceAfter.said !== "waiting") {
-      for (const a of [...served, ...pionMoved]) {
+      for (const a of served) {
         const hadLeft = p.left.delete(a.id);
         const hadApps = p.leftApps.delete(a.id);
         const hadWaiting = p.waitingAt.delete(a.id);
@@ -1471,7 +1474,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
 /// their heads first (GET /lock/heads) and only what this device holds none of asked (POST /lock/given, `lackedOf`):
 /// nothing changed, nothing asked. Else each whole (GET /lock/bodies, GET /lock/logs), as a station from before gives
 /// them. Taken by the caller as any given are (`keepLogs`, then `keepBodies`). `answered`: its first read was.
-function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodies: boolean; logs: boolean; always: boolean; fresh?: boolean }): Effect.Effect<{ bodies: J[]; lacking: string[]; logs: J[]; answered: boolean }> {
+function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodies: boolean; logs: boolean; always: boolean; fresh?: boolean }): Effect.Effect<{ bodies: J[]; lacking: string[]; logs: J[]; answered: boolean; complete: boolean }> {
   return Effect.gen(function* () {
     const at = new StationAddr(ws, id);
     const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true }));
@@ -1479,35 +1482,43 @@ function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodi
     let bodies: J[] = [], lacking: string[] = [], logs: J[] = [];
     if (o.heads) {
       const h = yield* ask("GET", "/lock/heads");
-      if (h._tag !== "Success") return { bodies, lacking, logs, answered: false };
+      if (h._tag !== "Success") return { bodies, lacking, logs, answered: false, complete: false };
       const hashes = strings(get(h.success, "bodies"));
       lacking = strings(get(h.success, "lacking"));
       const heads = arr(get(h.success, "logs")).flatMap((x): [string, string][] => (Array.isArray(x) && typeof x[0] === "string" && typeof x[1] === "string" ? [[x[0], x[1]]] : []));
       const want = o.fresh === true
         ? { logs: heads.map(([g]) => g), bodies: o.bodies ? hashes : [] }
         : lackedOf(inner, ws, o.always || hashes.length > 0 || lacking.length > 0 ? heads : [], o.bodies ? hashes : []);
-      if (want.logs.length === 0 && want.bodies.length === 0) return { bodies, lacking, logs, answered: true };
+      if (want.logs.length === 0 && want.bodies.length === 0) return { bodies, lacking, logs, answered: true, complete: true };
       const g = yield* ask("POST", "/lock/given", want);
       if (g._tag === "Success") {
         bodies = arr(get(g.success, "bodies"));
         logs = arr(get(g.success, "chains"));
+        return { bodies, lacking, logs, answered: true, complete: true };
       }
-      return { bodies, lacking, logs, answered: true };
+      return { bodies, lacking, logs, answered: true, complete: false };
     }
     let answered = true;
+    let complete = true;
     if (o.bodies) {
       const b = yield* ask("GET", "/lock/bodies");
       if (b._tag === "Success") {
         bodies = arr(get(b.success, "bodies"));
         lacking = strings(get(b.success, "lacking"));
-      } else answered = false;
+      } else {
+        answered = false;
+        complete = false;
+      }
     }
     if (o.logs && (o.always || bodies.length > 0 || lacking.length > 0)) {
       const l = yield* ask("GET", "/lock/logs");
       if (l._tag === "Success") logs = arr(get(l.success, "chains"));
-      else if (!o.bodies) answered = false;
+      else {
+        complete = false;
+        if (!o.bodies) answered = false;
+      }
     }
-    return { bodies, lacking, logs, answered };
+    return { bodies, lacking, logs, answered, complete };
   });
 }
 
@@ -1838,6 +1849,7 @@ function refused(inner: Inner, ws: string, station: string, theirs: unknown, tol
   // (a `lock_station` refusal, which says `why`: waiting for the workspace's settings is noted; it tells nothing of the
   // lock and nothing this device could ask there, so it stands as the station said it, whatever its `why`)
   const waitsThere = told?.why === "waiting";
+  if (waitsThere) p.leftSeq.set(station, (p.leftSeq.get(station) ?? 0) + 1);
   if (waitsThere !== p.waitingAt.has(station)) {
     if (waitsThere) p.waitingAt.add(station);
     else p.waitingAt.delete(station);
@@ -1942,6 +1954,7 @@ function heardLeft(inner: Inner, ws: string, station: string, raw: unknown): voi
     if (was === undefined) return;
     p.left.delete(station);
   } else {
+    p.leftSeq.set(station, (p.leftSeq.get(station) ?? 0) + 1);
     if (was !== undefined && was.join() === ids.join() && appsWere === apps && firstWas === first) return;
     p.left.set(station, ids);
     if (first) p.leftFirst.add(station);
@@ -4719,6 +4732,10 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     const chainHints = [...fCloud.devices.values()]
       .filter((d) => {
         if (d.kind !== "app" || typeof d.sign_key !== "string") return false;
+        // On a moved workspace, `fCloud` is the frozen pre-move chain (a member promoted to admin after the move still
+        // shows `role: "member"` there), so keep all pre-move signing apps as pure discovery hints; live role checking
+        // runs on the approver post-PAKE (`adoptRootLaterOf`/`approve`) and in `commitAdoptedRoot` when admitting.
+        if (isMoved) return true;
         const r = fCloud.members.get(d.sub)?.role;
         return d.sub === sub || r === "owner" || r === "admin";
       })

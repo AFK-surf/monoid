@@ -923,10 +923,11 @@ function adoptRootAsked(
   };
 }
 
-/// Validates the post-PAKE `later` payload (`{ label, sub }`) on a pure root-confirmation exchange and enforces the
-/// same approver authorization rule across unmoved, moved-admitted, and moved-unadmitted flows: this device may
-/// confirm root adoption ONLY for its own account (`reqSub === account`) OR when this account is a workspace
-/// `owner` or `admin` in `ws` (never allowing a non-admin member to confirm root replacement for another account).
+/// Validates the post-PAKE `later` payload (`{ label, sub }`) on a pure root-confirmation exchange. `sub` is a
+/// requester-reported honest-client policy guard (not a cryptographic security boundary on the approver, since the
+/// approver writes nothing; the adversarial boundary is PAKE + `commitAdoptedRoot`'s verification against verified
+/// station/Cloud state) so an honest regular member's device declines confirming root replacement for another account
+/// even when all stations refuse the requester, while self / owner / admin proceed to biometric confirmation.
 function adoptRootLaterOf(inner: Inner, a: Asking, later: unknown, me: string): boolean {
   if (a.adoptRoot === undefined || !isObject(later)) return false;
   const reqSub = str(get(later, "sub"));
