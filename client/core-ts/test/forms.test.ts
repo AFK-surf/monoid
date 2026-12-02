@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { CoreError } from "../src/error.ts";
+import * as format from "../src/format.ts";
 import { DecisionForms, PolicyForms, ProfileFlows, Tokens } from "../src/forms.ts";
 import { holdLanguage } from "../src/i18n.ts";
+import { profile as shownProfile, signInOf } from "../src/present.ts";
 import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
 import { Store } from "../src/store.ts";
@@ -240,11 +242,11 @@ test("opencode_go_is_signed_in_to_with_an_opencode_account_where_the_station_can
   assert.deepEqual([view.step, view.choices.map((c: J) => c.id), view.choices[0].title], ["method", ["plan", "key"], "订阅 · OpenCode Go"]);
   flows.change(topic, 1, "edit", { method: "plan" });
   view = flows.value(topic);
-  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "claude", access: "opencode-go", provider: "OpenCode" }, "添加后可用于：Claude Code · Codex"]);
+  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "claude", access: "opencode-go", provider: "OpenCode", kind: "opencode" }, "添加后可用于：Claude Code · Codex"]);
   // A vendor's plan says whose sign-in it is too.
   flows.change(topic, 1, "edit", { provider: "openai" });
   flows.change(topic, 1, "edit", { method: "plan" });
-  assert.deepEqual(flows.value(topic).signIn, { runtime: "codex", provider: "ChatGPT" });
+  assert.deepEqual(flows.value(topic).signIn, { runtime: "codex", provider: "ChatGPT", kind: "chatgpt" });
   // A station from before it: a key, straight to the form.
   s.set(overview, { ok: { apiProviders: [{ id: "deepseek" }] } });
   flows.change(topic, 1, "edit", { provider: "opencode-go" });
@@ -267,7 +269,7 @@ test("kimi_is_one_tile_its_plan_kimi_code_signed_in_with_a_kimi_account_beside_t
   // Signed in: Claude Code alone (the one that reads its token again as it is renewed).
   flows.change(topic, 1, "edit", { method: "plan" });
   view = flows.value(topic);
-  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "claude", access: "kimi-code", provider: "Kimi" }, "添加后可用于：Claude Code"]);
+  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "claude", access: "kimi-code", provider: "Kimi", kind: "kimi" }, "添加后可用于：Claude Code"]);
   // Its key: the open platform's, in the region chosen.
   flows.change(topic, 1, "edit", { back: true });
   flows.change(topic, 1, "edit", { method: "key", key: "sk-moon" });
@@ -369,7 +371,7 @@ test("supergrok_is_xais_plan_and_an_xai_key_runs_grok_build_where_the_station_ru
   updates({ installed: true });
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-  assert.deepEqual([view.step, view.signIn, view.install, view.usesLine], ["connect", { runtime: "grok", provider: "Grok" }, undefined, "添加后可用于：Grok Build"]);
+  assert.deepEqual([view.step, view.signIn, view.install, view.usesLine], ["connect", { runtime: "grok", provider: "Grok", kind: "grok" }, undefined, "添加后可用于：Grok Build"]);
   flows.change(topic, 1, "edit", { method: "key" });
   flows.change(topic, 1, "edit", { key: "xai-1" });
   view = flows.value(topic);
@@ -406,14 +408,14 @@ test("a_google_account_is_googles_plan_running_the_antigravity_cli_beside_its_ke
   flows.change(topic, 1, "edit", { method: "enterprise" });
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "agy", access: "agy-enterprise", provider: "Google" }, "添加后可用于：Antigravity CLI"]);
+  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "agy", access: "agy-enterprise", provider: "Google", kind: "google" }, "添加后可用于：Antigravity CLI"]);
   // Back: to the ways again.
   flows.change(topic, 1, "edit", { back: true });
   assert.deepEqual([flows.value(topic).step, flows.value(topic).choices.length], ["method", 3]);
   flows.change(topic, 1, "edit", { method: "plan" });
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "agy", provider: "Google" }, "添加后可用于：Antigravity CLI"]);
+  assert.deepEqual([view.step, view.signIn, view.usesLine], ["connect", { runtime: "agy", provider: "Google", kind: "google" }, "添加后可用于：Antigravity CLI"]);
   flows.change(topic, 1, "edit", { method: "key" });
   flows.change(topic, 1, "edit", { key: "AIza-1" });
   assert.deepEqual(flows.begin(topic, 1), { access: { kind: "api-provider", key: "AIza-1", provider: "google" } });
@@ -447,7 +449,7 @@ test("cursor_is_a_plan_alone_last_of_the_makers_and_runs_on_variables_by_hand_wh
   flows.change(topic, 1, "edit", { provider: "cursor" });
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-  assert.deepEqual([view.step, view.method, view.choices, view.showKey, view.signIn, view.install, view.usesLine], ["connect", "plan", [], false, { runtime: "cursor", provider: "Cursor" }, undefined, "添加后可用于：Cursor"]);
+  assert.deepEqual([view.step, view.method, view.choices, view.showKey, view.signIn, view.install, view.usesLine], ["connect", "plan", [], false, { runtime: "cursor", provider: "Cursor", kind: "cursor" }, undefined, "添加后可用于：Cursor"]);
   assert.throws(() => flows.begin(topic, 1));
   // Back from it is back to the picker.
   flows.change(topic, 1, "edit", { back: true });
@@ -468,6 +470,53 @@ test("cursor_is_a_plan_alone_last_of_the_makers_and_runs_on_variables_by_hand_wh
   assert.ok(!flows.value(topic).groups.flatMap((g: J) => g.providers).some((p: J) => p.runtime === "cursor"));
 });
 
+test("every_sign_in_names_whom_it_goes_to_and_its_steps_words_alike_on_the_add_profile_pages_and_a_profiles_page", () => {
+  const { s, flows, topic } = flow();
+  flows.change(topic, 1, "open", {});
+  // (every runtime installed, and every plan offered: OpenCode Go's console, Kimi Code, Colab)
+  const updates = [{ id: "station" }, ...format.RUNTIMES.map((id) => ({ id, name: id, installed: true }))];
+  s.set(overview, { ok: { apiProviders: [{ id: "moonshotai" }, { id: "kimi-code" }], consoleSignIn: true, profileServices: ["colab"], updates } });
+  const tiles: J[] = flows.value(topic).groups.flatMap((g: J) => g.providers);
+  const signIns: J[] = [];
+  for (const tile of tiles) {
+    flows.change(topic, 1, "edit", { provider: tile.id });
+    const view = flows.value(topic);
+    const methods: string[] = view.step === "method" ? view.choices.map((c: J) => c.id) : [view.method ?? ""];
+    for (const method of methods) {
+      flows.change(topic, 1, "edit", { provider: tile.id });
+      if (method !== "") flows.change(topic, 1, "edit", { method });
+      const signIn = flows.value(topic).signIn;
+      if (signIn) signIns.push(signIn);
+    }
+  }
+  // Every runtime with a subscription is signed in to on the add-profile pages, and only those.
+  const planned = new Set(signIns.flatMap((x) => (x.runtime !== undefined ? [x.runtime] : [])));
+  assert.deepEqual(format.RUNTIMES.filter((r) => signInOf(r).provider !== ""), format.RUNTIMES.filter((r) => planned.has(r)));
+  assert.deepEqual(
+    [...new Set(signIns.map((x) => x.kind))].sort(),
+    ["chatgpt", "claude", "colab", "copilot", "cursor", "devin", "google", "grok", "kimi", "kiro", "opencode"],
+  );
+  assert.deepEqual(signIns.find((x) => x.runtime === "copilot"), { runtime: "copilot", provider: "GitHub", kind: "copilot" });
+  // A runtime or access named as an object's own (a profile written by hand) is no sign-in, nor breaks the list.
+  for (const name of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.deepEqual(signInOf(name), { provider: "", kind: "" }, name);
+    assert.deepEqual(signInOf("kiro", name), { provider: "Kiro", kind: "kiro" }, name);
+  }
+  for (const x of signIns) {
+    assert.ok(x.provider !== "" && x.kind !== "", JSON.stringify(x));
+    // The profile it makes, as the station sends it (station/src/accounts/index.ts: OpenCode Go's and Kimi Code's have no
+    // runtime of their own, Kimi Code's a provider's key said `env` for an older core), says the same on its own page (a
+    // Kiro one names Kiro there, not whom it is signed in with).
+    const [runtime, access] = x.service !== undefined
+      ? [null, { kind: "service", key: "", service: x.service }]
+      : x.access === "opencode-go" ? [null, { kind: "opencode-go", key: "", login: true }]
+      : x.access === "kimi-code" ? [null, { kind: "env", key: "", provider: "kimi-code", login: true }]
+      : [x.runtime, { kind: "subscription", key: "" }];
+    const made = shownProfile({ id: "p", name: "p", runtime, service: x.service ?? null, runtimes: runtime !== null ? [runtime] : [], access, models: [], env: [] });
+    assert.deepEqual([made.signInProvider, made.signInKind], [x.runtime === "kiro" ? "Kiro" : x.provider, x.kind], JSON.stringify(x));
+  }
+});
+
 test("kiro_asks_which_way_its_account_is_signed_in_to_and_signs_in_that_way", () => {
   const { s, flows, topic } = flow();
   flows.change(topic, 1, "open", {});
@@ -486,7 +535,7 @@ test("kiro_asks_which_way_its_account_is_signed_in_to_and_signs_in_that_way", ()
     flows.change(topic, 1, "edit", { method });
     view = flows.value(topic);
     assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-    assert.deepEqual([view.step, view.method, view.title, view.signIn, view.install, view.usesLine], ["connect", method, "连接 Kiro", { runtime: "kiro", access: method, provider }, undefined, "添加后可用于：Kiro"]);
+    assert.deepEqual([view.step, view.method, view.title, view.signIn, view.install, view.usesLine], ["connect", method, "连接 Kiro", { runtime: "kiro", access: method, provider, kind: "kiro" }, undefined, "添加后可用于：Kiro"]);
     assert.throws(() => flows.begin(topic, 1));
     // Back from it is back to its ways, then to the picker.
     flows.change(topic, 1, "edit", { back: true });
@@ -530,7 +579,7 @@ test("devin_is_a_plan_alone_after_cursor_signed_in_with_a_code_and_runs_on_varia
   flows.change(topic, 1, "edit", { provider: "devin" });
   view = flows.value(topic);
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
-  assert.deepEqual([view.step, view.method, view.choices, view.showKey, view.signIn, view.install, view.usesLine], ["connect", "plan", [], false, { runtime: "devin", provider: "Devin" }, undefined, "添加后可用于：Devin"]);
+  assert.deepEqual([view.step, view.method, view.choices, view.showKey, view.signIn, view.install, view.usesLine], ["connect", "plan", [], false, { runtime: "devin", provider: "Devin", kind: "devin" }, undefined, "添加后可用于：Devin"]);
   assert.throws(() => flows.begin(topic, 1));
   flows.change(topic, 1, "edit", { back: true });
   assert.equal(flows.value(topic).step, "pick");
@@ -647,7 +696,7 @@ test("Google Colab is aggregated under Google tile across all runtime/key/servic
   assert.ok("ok" in conform("ProfileFlowView", view), JSON.stringify(conform("ProfileFlowView", view)));
   assert.equal(view.step, "connect");
   assert.equal(view.title, "连接 Google Colab");
-  assert.deepEqual(view.signIn, { service: "colab", provider: "Google Colab" });
+  assert.deepEqual(view.signIn, { service: "colab", provider: "Google Colab", kind: "colab" });
   assert.equal(view.usesLine, "添加后可用于 Google Colab GPU 算力任务");
 
   // 2. key + colab (no agy) -> 2 choices (colab + key, NO plan)
@@ -663,7 +712,7 @@ test("Google Colab is aggregated under Google tile across all runtime/key/servic
   view = flows.value(topic);
   assert.equal(view.step, "connect");
   assert.equal(view.title, "连接 Google Colab");
-  assert.deepEqual(view.signIn, { service: "colab", provider: "Google Colab" });
+  assert.deepEqual(view.signIn, { service: "colab", provider: "Google Colab", kind: "colab" });
 
   // 4. agy + key without profileServices -> original 3 choices (no colab)
   s.set(overview, { ok: { apiProviders: [{ id: "google" }], updates: [{ id: "agy", name: "Antigravity CLI", installed: true }] } });
