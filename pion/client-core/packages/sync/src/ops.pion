@@ -942,7 +942,7 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
     return ops_connect_request(op, params)
   }
   if op.starts_with("software.") || op.starts_with("drive.") || op.starts_with("machineLogin.") ||
-  op.starts_with("screen.") || op.starts_with("terminal.") || op.starts_with("signin.") {
+  op.starts_with("screen.") || op.starts_with("terminal.") || op.starts_with("signin.") || op.starts_with("gitIdentity.") {
     return ops_screen_drive_software_request(op, params)
   }
   ops_station_admin_request(op, params)

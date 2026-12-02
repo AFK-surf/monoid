@@ -1,0 +1,326 @@
+// Cloud operations (`ops.ts` `OpTarget::Cloud`): one authenticated request as an account, its errors in the
+// person's words, and what it changed that is read again, 1:1 with `client/core-ts/src/cloud.ts` `request`,
+// `cloudError`, `client/core-ts/src/core/execute.ts` (`op` with a `cloud` target) and
+// `client/core-ts/src/sync/cloud.ts` `afterWrite`.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "shell"
+
+/// What a write to the cloud changed that no event of the cloud's tells, read again after it
+/// (`sync/cloud.ts` `afterWrite`): the account's `/v1/me` (a workspace made or joined, the account's own
+/// writes, a workspace or the account's own membership deleted) and the workspaces still the account's
+/// whose view the write changed.
+pub struct CloudOpRereads {
+  pub me : Bool
+  pub workspaces : Array[String]
+}
+
+/// One cloud operation as an account, without the session around it: `token_k` hands the account's access
+/// token (refreshed first when it is about to end, `accounts.ts` `accessToken`), `refresh_k` refreshes it
+/// after a `401`, and `still_current` says whether the session it was asked in still stands (`session_gen`
+/// fence, read before each request goes out).
+pub struct CloudOpAuth {
+  pub token_k : ((Result[String, protocol::CoreError]) -> Unit) -> Unit
+  pub refresh_k : ((Result[String, protocol::CoreError]) -> Unit) -> Unit
+  pub still_current : () -> Bool
+}
+
+/// The cloud error codes the person reads in their words (`cloud.ts` `message`); any other code is said as it is.
+fn cloud_error_key(code : String) -> Option[String] {
+  match code {
+    "workspace_not_found" => Some("core-misc.cloud.workspace_not_found")
+    "member_not_found" => Some("core-misc.cloud.member_not_found")
+    "station_not_found" => Some("core-misc.cloud.station_not_found")
+    "invitation_not_found" => Some("core-misc.cloud.invitation_not_found")
+    "invitation_for_other_email" => Some("core-misc.cloud.invitation_for_other_email")
+    "forbidden" => Some("core-misc.cloud.forbidden")
+    "invalid_name" => Some("core-misc.cloud.invalid_name")
+    "invalid_emoji" => Some("core-misc.cloud.invalid_emoji")
+    "invalid_icon" => Some("core-misc.cloud.invalid_icon")
+    "invalid_relay" => Some("core-misc.cloud.invalid_relay")
+    "invalid_relays" => Some("core-misc.cloud.invalid_relays")
+    "already_member" => Some("core-misc.cloud.already_member")
+    "last_owner" => Some("core-misc.cloud.last_owner")
+    "sole_owner" => Some("core-misc.cloud.sole_owner")
+    "last_station" => Some("core-misc.cloud.last_station")
+    "locked_workspace" => Some("core-misc.cloud.locked_workspace")
+    "station_in_others" => Some("core-misc.cloud.station_in_others")
+    "too_many_workspaces" => Some("core-misc.cloud.too_many_workspaces")
+    "too_many_invitations" => Some("core-misc.cloud.too_many_invitations")
+    "too_many_members" => Some("core-misc.cloud.too_many_members")
+    "too_many_stations" => Some("core-misc.cloud.too_many_stations")
+    "too_many_rigs" => Some("core-misc.cloud.too_many_rigs")
+    "invalid_session" => Some("core-misc.cloud.invalid_session")
+    "rate_limited" => Some("core-misc.cloud.rate_limited")
+    "not_beta" => Some("core-misc.cloud.not_beta")
+    _ => None
+  }
+}
+
+/// The error for a cloud error code, in the person's language where there are words for it (`cloud.ts` `cloudError`).
+pub fn cloud_error(lang : String, origin : String, code : String) -> protocol::CoreError {
+  let message = if code == "invalid_email" {
+    i18n::tr(lang, "core-misc.cloud.invalid_email", [("brand", i18n::branded("still.fail", i18n::product_of(origin)))])
+  } else {
+    match cloud_error_key(code) {
+      Some(key) => i18n::tr(lang, key)
+      None => code
+    }
+  }
+  protocol::CoreError::{ code: code, message: message }
+}
+
+/// A failure under the core (the network's, the host's) as people read it (`error.ts` `CoreError.plainly`).
+pub fn host_failure(lang : String, said : String) -> protocol::CoreError {
+  let low = ascii_lower(said)
+  let words = [
+    "network", "connect", "dns", "resolve", "timed out", "timeout", "socket", "reset", "refused", "unreachable", "tls",
+    "certificate", "fetch failed", "load failed", "offline", "econn", "etimedout", "enotfound", "eai_again", "epipe",
+    "ehostunreach", "enetunreach",
+  ]
+  let mut networkish = false
+  for i in 0..<words.length() {
+    if low.contains(words[i]) {
+      networkish = true
+      break
+    }
+  }
+  let key = if networkish { "core-misc.host.network" } else { "core-misc.host.failed" }
+  protocol::CoreError::{ code: "host", message: i18n::tr(lang, key) }
+}
+
+/// The error for an account the core holds no signed-in session of (`accounts.ts` `accessToken`).
+pub fn signed_out_error(lang : String) -> protocol::CoreError {
+  protocol::CoreError::{ code: "signed_out", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+}
+
+fn cloud_answer(status : Int, body : Bytes, lang : String, origin : String) -> Result[base_codec::Json, protocol::CoreError] {
+  // Like the web app: an unreadable body counts as {}.
+  let data = match base_codec::json_parse(bytes_to_str(body)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
+  }
+  if status >= 200 && status < 300 {
+    return Ok(data)
+  }
+  let code = match base_codec::json_get(data, "error") {
+    Some(base_codec::Json::Str(c)) => c
+    _ => "http_" + status.to_string()
+  }
+  Err(cloud_error(lang, origin, code))
+}
+
+fn cloud_op_send_k(
+  sh : shell::Shell,
+  origin : String,
+  token : String,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  k : (effect::Exit[shell::FetchResponse]) -> Unit,
+) -> Unit {
+  let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
+  let bytes = match body {
+    Some(b) => {
+      headers.push(("content-type", "application/json"))
+      Some(base_codec::json_stringify(b).to_bytes())
+    }
+    None => None
+  }
+  sh.fetch_k(method, join_base_url(origin, path), headers, bytes, k)
+}
+
+/// One cloud operation as an account (`cloud.ts` `request`): the account's token in `authorization`, the
+/// answer parsed (`{}` when unreadable), a refusal said by the cloud's code. A `401` refreshes the token once
+/// (`refresh_k`) and asks again with the new one; a second `401` is the answer. Nothing goes out once the
+/// session it was asked in no longer stands (`still_current`).
+pub fn cloud_op_k(
+  sh : shell::Shell,
+  origin : String,
+  lang : String,
+  method : String,
+  path : String,
+  body : Option[base_codec::Json],
+  auth : CloudOpAuth,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  let stale = protocol::CoreError::{ code: "session_invalidated", message: i18n::tr(lang, "core-logic.accounts.signed_out") }
+  let send = fn(token : String, again : Bool, sk : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    if !(auth.still_current)() {
+      sk(Err(stale))
+      return
+    }
+    cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => sk(Err(host_failure(lang, "interrupted")))
+        effect::Exit::Failed(e) => sk(Err(host_failure(lang, effect_error_text(e))))
+        effect::Exit::Succeeded(resp) => {
+          if resp.status == 401 && !again {
+            sk(Err(protocol::CoreError::{ code: "__retry_401", message: "" }))
+            return
+          }
+          sk(cloud_answer(resp.status, resp.body, lang, origin))
+        }
+      }
+    })
+  }
+  (auth.token_k)(fn(tok : Result[String, protocol::CoreError]) -> Unit {
+    match tok {
+      Err(e) => k(Err(e))
+      Ok(token) => send(token, false, fn(first : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match first {
+          Err(e) => if e.code == "__retry_401" {
+            // (a session that ended meanwhile asks for no new token)
+            if !(auth.still_current)() {
+              k(Err(stale))
+              return
+            }
+            (auth.refresh_k)(fn(fresh : Result[String, protocol::CoreError]) -> Unit {
+              match fresh {
+                Err(re) => k(Err(re))
+                Ok(next) => send(next, true, k)
+              }
+            })
+          } else {
+            k(Err(e))
+          }
+          Ok(v) => k(Ok(v))
+        }
+      })
+    }
+  })
+}
+
+fn decode_segment(s : String) -> String {
+  // Path segments are `encodeURIComponent`'d (`ops.ts` `encode`); decode `%XX` back for comparison.
+  let bytes = s.to_bytes()
+  let out = StringBuilder::new()
+  let mut i = 0
+  let hex = fn(c : Int) -> Int {
+    if c >= 48 && c <= 57 { c - 48 } else if c >= 65 && c <= 70 { c - 55 } else if c >= 97 && c <= 102 { c - 87 } else { -1 }
+  }
+  while i < bytes.length() {
+    let c = bytes[i].to_int()
+    if c == 37 && i + 2 < bytes.length() && hex(bytes[i + 1].to_int()) >= 0 && hex(bytes[i + 2].to_int()) >= 0 {
+      out.write_byte((hex(bytes[i + 1].to_int()) * 16 + hex(bytes[i + 2].to_int())).to_byte())
+      i += 3
+    } else {
+      out.write_byte(bytes[i])
+      i += 1
+    }
+  }
+  out.to_string()
+}
+
+/// The segments of a cloud path without its query (`/v1/workspaces/W/members/M` -> `["v1", "workspaces", "W", "members", "M"]`).
+fn cloud_path_parts(path : String) -> Array[String] {
+  let at = match path.index_of("?") {
+    i if i >= 0 => path.slice(0, i)
+    _ => path
+  }
+  let out : Array[String] = []
+  let bytes = at.to_bytes()
+  let mut start = 0
+  for i in 0..<(bytes.length() + 1) {
+    if i == bytes.length() || bytes[i].to_int() == 47 {
+      if i > start {
+        out.push(at.slice(start, i))
+      }
+      start = i + 1
+    }
+  }
+  out
+}
+
+/// What a roster write of a workspace is (`execute.ts` `rosterOf`, plus adding and enrolling): the
+/// workspace it is in when it is one a lock must sign first, else `None`.
+pub fn cloud_op_lock_workspace(method : String, path : String) -> Option[String] {
+  let p = cloud_path_parts(path)
+  if p.length() < 3 || p[0] != "v1" || p[1] != "workspaces" {
+    return None
+  }
+  let ws = decode_segment(p[2])
+  if p.length() == 5 && (p[3] == "members" || p[3] == "stations" || p[3] == "added") {
+    if p[3] == "added" {
+      return if method == "DELETE" { Some(ws) } else { None }
+    }
+    if method == "DELETE" || (method == "PATCH" && p[3] == "members") {
+      return Some(ws)
+    }
+    return None
+  }
+  if p.length() == 4 && method == "POST" && (p[3] == "members" || p[3] == "enrollments" || p[3] == "provision-keys") {
+    return Some(ws)
+  }
+  None
+}
+
+/// The workspace view a write's answer carries (`sync/cloud.ts` `viewIn`): the answer itself or its `view`
+/// when it names an `id` and lists `members`.
+fn view_id_in(answer : base_codec::Json) -> Option[String] {
+  let is_view = fn(j : base_codec::Json) -> Option[String] {
+    match (base_codec::json_get(j, "id"), base_codec::json_get(j, "members")) {
+      (Some(base_codec::Json::Str(id)), Some(base_codec::Json::Arr(_))) => Some(id)
+      _ => None
+    }
+  }
+  match is_view(answer) {
+    Some(id) => Some(id)
+    None => match base_codec::json_get(answer, "view") {
+      Some(v) => is_view(v)
+      None => None
+    }
+  }
+}
+
+/// What a cloud write as `sub` changed that is read again (`sync/cloud.ts` `afterWrite`); `owner_of` says
+/// which account a workspace is (`""` for none). A read (`GET`) changes nothing.
+pub fn cloud_op_rereads(
+  sub : String,
+  method : String,
+  path : String,
+  answer : base_codec::Json,
+  owner_of : (String) -> String,
+) -> CloudOpRereads {
+  if method == "GET" {
+    return CloudOpRereads::{ me: false, workspaces: [] }
+  }
+  let p = cloud_path_parts(path)
+  let at = {
+    let sb = StringBuilder::new()
+    for i in 0..<p.length() {
+      sb.write_string("/")
+      sb.write_string(p[i])
+    }
+    sb.to_string()
+  }
+  let in_ws = p.length() >= 3 && p[0] == "v1" && p[1] == "workspaces"
+  let id = if in_ws { decode_segment(p[2]) } else { "" }
+  let made = method == "POST" && at == "/v1/workspaces"
+  let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
+  let reaches = made ||
+  joined ||
+  at == "/v1/me" ||
+  at.starts_with("/v1/me/") ||
+  (method == "DELETE" && in_ws && (p.length() == 3 || (p.length() == 5 && p[3] == "members" && decode_segment(p[4]) == sub)))
+  let out = CloudOpRereads::{ me: reaches, workspaces: [] }
+  let view = view_id_in(answer)
+  match view {
+    Some(vid) => {
+      let view_of = if made || joined { vid } else { id }
+      if view_of.length() > 0 && vid == view_of && owner_of(view_of) == sub {
+        out.workspaces.push(view_of)
+      }
+    }
+    None => ()
+  }
+  // A write inside a workspace still the account's that did not answer with its view (a bug report's
+  // answer is read by its own path).
+  if in_ws && p.length() > 3 && p[3] != "feedback" && view.is_none() && !reaches && owner_of(id) == sub {
+    out.workspaces.push(id)
+  }
+  out
+}

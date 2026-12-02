@@ -611,6 +611,7 @@ test "P0-6: MeshStationTransport real pion/base/packages/mesh control handshake,
 
   // Verify ALPN == "stillfail/admin/1"
   debug_assert(captured_alpn == "stillfail/admin/1", "ALPN must be stillfail/admin/1")
+  debug_assert(captured_http_req.contains("\"path\":\"/admin/api/threads/42/messages\""), "member door route under /admin/api: " + captured_http_req)
   // Verify control-stream hello carries protocol==2, Cloud credential, and valid Ed25519 claimBy proof!
   let hello_json = match base_codec::json_parse(captured_hello_line) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -1428,20 +1429,20 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
         let prev = match stream_req_buf.get(sid) { Some(p) => p; None => "" }
         let full = prev + payload
         stream_req_buf.set(sid, full)
-        if full.contains("\"/events") {
+        if full.contains("\"/admin/api/events") {
           sse_stream_id = sid
           mesh_get_events_count += 1
           let sse_body = "{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"}}\n" +
           "id: ev-1\nevent: chat-shared\ndata: {\"id\":\"c-mesh-1\",\"station\":\"st-prod-1\",\"thread\":11,\"title\":\"From Mesh SSE\",\"lastActive\":1700000001000}\n\n" +
           "id: ev-2\nevent: chat-mark\ndata: {\"session\":\"c-mesh-1\",\"thread\":11,\"read\":3}\n\n"
           stream_resp.set(sid, sse_body)
-        } else if full.contains("\"/lock\"") {
+        } else if full.contains("\"/admin/api/lock\"") {
           mesh_get_lock_count += 1
           stream_resp.set(sid, "{\"status\":404,\"headers\":{}}\n{\"error\":\"no_lock\"}")
         } else if full.contains("/chats?marks=1&own=1") {
           mesh_get_marks_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[]}")
-        } else if full.contains("\"/chats") {
+        } else if full.contains("\"/admin/api/chats") {
           mesh_get_chats_count += 1
           stream_resp.set(sid, "{\"status\":200,\"headers\":{}}\n{\"chats\":[],\"entries\":[]}")
         }
@@ -1778,4 +1779,12 @@ test "W27a-P1: ClientCore loads personal-lock-<hex(sub)>, rejects corrupt chains
     ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit { k(effect::Exit::Succeeded(())) })
   })
   let _ = rt.run_ready()
+}
+
+test "admin_api_path: every member-door route under /admin/api, never twice" {
+  debug_assert(admin_api_path("/threads/42/messages") == "/admin/api/threads/42/messages", "prefixed")
+  debug_assert(admin_api_path("/events?since=3") == "/admin/api/events?since=3", "stream prefixed")
+  debug_assert(admin_api_path("/admin/api/lock") == "/admin/api/lock", "not twice")
+  debug_assert(admin_api_path("/admin/api") == "/admin/api", "bare root kept")
+  debug_assert(admin_api_path("chats") == "/admin/api/chats", "relative joined")
 }
