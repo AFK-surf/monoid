@@ -13,6 +13,7 @@ pub struct VaultRecordSummary {
   pub deleted : Bool
   pub sig_key : String
   pub recovery_anchor_root : String
+  pub recovery_anchor_epoch : Int64
   pub members : Array[String]
 }
 
@@ -272,6 +273,9 @@ fn choose_person_log(
     let ba = match find_anchored(b) { Some(_) => 1, None => 0 }
     if aa != ba {
       return aa < ba
+    }
+    if aa == 1 && a.recovery_anchor_epoch != b.recovery_anchor_epoch {
+      return a.recovery_anchor_epoch < b.recovery_anchor_epoch
     }
     if a.at != b.at {
       return a.at < b.at
@@ -627,6 +631,30 @@ pub fn personal_vault_chains(
   while i < entries.length() {
     let (sub, f) = entries[i]
     out.set(sub, f.chain)
+    i = i + 1
+  }
+  out
+}
+
+/// All valid kept personal-lock chains of `sub` on this station outside security mode (`GET /vault/boxes` `ownChains`).
+pub fn personal_own_vault_chains(
+  sources : PersonalLockSources,
+  target_sub : String,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool] = None,
+) -> Array[Array[form::Json]] {
+  let out : Array[Array[form::Json]] = []
+  let mut i = 0
+  while i < sources.chains.length() {
+    let (gen, chain) = sources.chains[i]
+    match sub_of_chain(chain) {
+      Some(sub) if sub == target_sub => {
+        match fold_one_person(gen, chain, sub, verify_fn) {
+          Some(f) => out.push(f.chain)
+          None => ()
+        }
+      }
+      _ => ()
+    }
     i = i + 1
   }
   out

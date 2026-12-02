@@ -218,6 +218,7 @@ const ED_KEY = /^ed25519:[0-9a-f]{64}$/;
 /// (strictly advancing `anchor.epoch > prev.epoch` with `anchor.epoch <= next.epoch`).
 export function recoveryAnchorOk(prev: Vault, next: Vault): boolean {
   if (prev.scope === "workspace" || next.scope === "workspace" || prev.deleted) return false;
+  if (typeof prev.recovery !== "string") return false;
   if (next.id !== prev.id || next.ws !== prev.ws || next.owner !== prev.owner) return false;
   if (!Number.isSafeInteger(prev.epoch) || !Number.isSafeInteger(next.epoch) || next.epoch <= prev.epoch) return false;
   if (typeof prev.recoverySignPub !== "string" || !ED_KEY.test(prev.recoverySignPub)) return false;
@@ -227,6 +228,7 @@ export function recoveryAnchorOk(prev: Vault, next: Vault): boolean {
   if (keys.length !== 3 || !keys.includes("root") || !keys.includes("epoch") || !keys.includes("sig")) return false;
   if (typeof anchor.root !== "string" || !HEX32.test(anchor.root)) return false;
   if (!Number.isSafeInteger(anchor.epoch) || anchor.epoch <= prev.epoch || anchor.epoch > next.epoch) return false;
+  if (prev.recoveryAnchor && Number.isSafeInteger(prev.recoveryAnchor.epoch) && anchor.epoch <= prev.recoveryAnchor.epoch) return false;
   if (!sigShapeOk(anchor.sig) || anchor.sig.alg !== "Ed25519" || anchor.sig.key !== prev.recoverySignPub) return false;
   try {
     const payload = { epoch: anchor.epoch, id: next.id, owner: next.owner, root: anchor.root, ws: next.ws };

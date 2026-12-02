@@ -340,6 +340,19 @@ test "after personal-lock replace on a fresh device (canRecoverReplaced): offers
   )
   assert_true(vault_first_keys("ws1", Some(with_ws_vault)) is None)
   assert_true(vault_library_keys(Some(with_ws_vault)).contains("recover-replaced"))
+  // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
+  // keeps the `recover-replaced` resume card visible at the top of the library view so the user can finish migration.
+  let post_restart_resume = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([Json::object(Map::from_array([("id", Json::string("vp")), ("name", Json::string("个人密钥库")), ("keyed", Json::boolean(true))]))])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(post_restart_resume)) is None)
+  assert_true(vault_library_keys(Some(post_restart_resume)).contains("recover-replaced"))
   for case in page_cases {
     let (w, platform) = case
     let t = setting_tester(Vault, w, platform~, mode="settings-vault-recover-replaced")

@@ -694,7 +694,7 @@ pub fn handle_put_vault(
         }
       }
     }
-    if !sibling && l.genesis == "" {
+    if l.genesis == "" {
       match (prev_opt, recovery_lock_fn) {
         (Some(prev), Some(rf)) => {
           if json_str_f(prev, "scope") != "workspace" && json_str_f(next, "scope") != "workspace" && recovery_anchor_ok(prev, next, verify_fn=ctx.verify_fn) {
@@ -746,7 +746,63 @@ pub fn handle_put_vault(
               }
               if takeover { None } else { Some("a vault's owner does not change") }
             } else {
-              None
+              // Enforce identical recoverySignPub & recoveryAnchor transition constraints on same-seq siblings.
+              let next_del = json_is_deleted(next)
+              let prev_has_rec = match form::json_field(Some(prev), "recovery") { Some(form::Json::Str(_)) => true, _ => false }
+              let next_has_rec = match form::json_field(Some(next), "recovery") { Some(form::Json::Str(_)) => true, _ => false }
+              let prev_rsp = json_str_f(prev, "recoverySignPub")
+              let next_rsp = json_str_f(next, "recoverySignPub")
+              let mut sib_err : Option[String] = None
+              if !next_del && prev_rsp != "" {
+                let prev_revoked = prev_rsp == "revoked" || !prev_has_rec
+                if prev_revoked {
+                  if next_has_rec {
+                    sib_err = Some("recovery cannot be restored after recoverySignPub was revoked")
+                  } else if prev_rsp == "revoked" {
+                    if next_rsp != "revoked" {
+                      sib_err = Some("revoked recoverySignPub cannot be restored")
+                    }
+                  } else if next_rsp != "revoked" && next_rsp != prev_rsp {
+                    sib_err = Some("revoked recoverySignPub cannot be restored")
+                  }
+                } else if next_has_rec {
+                  if next_rsp != prev_rsp {
+                    sib_err = Some("recoverySignPub cannot be changed or removed")
+                  }
+                } else if next_rsp != "revoked" && next_rsp != prev_rsp {
+                  sib_err = Some("dropping recovery must mark recoverySignPub revoked")
+                }
+              }
+              if sib_err is None {
+                let pa = form::json_field(Some(prev), "recoveryAnchor")
+                let na = form::json_field(Some(next), "recoveryAnchor")
+                let same_anchor = match (pa, na) {
+                  (None, None) => true
+                  (Some(a), Some(b)) =>
+                  form::opt_json_eq(form::json_field(Some(a), "root"), form::json_field(Some(b), "root"))
+                  && form::opt_json_eq(form::json_field(Some(a), "epoch"), form::json_field(Some(b), "epoch"))
+                  && form::opt_json_eq(form::json_field(Some(a), "sig"), form::json_field(Some(b), "sig"))
+                  _ => false
+                }
+                if !same_anchor {
+                  match na {
+                    None => sib_err = Some("recoveryAnchor cannot be removed")
+                    Some(b) => {
+                      if (pa is None) && prev_rsp == "" {
+                        let na_key = match form::json_field(form::json_field(Some(b), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
+                        let na_ep = match form::json_field(Some(b), "epoch") { Some(form::Json::Num(n)) => n.to_int64(), _ => -1L }
+                        let n_ep = match form::json_field(Some(next), "epoch") { Some(form::Json::Num(n)) => n.to_int64(), _ => -2L }
+                        if !prev_has_rec || !next_has_rec || next_rsp == "" || na_key != next_rsp || na_ep != n_ep {
+                          sib_err = Some("previous vault has no recoverySignPub")
+                        }
+                      } else if !recovery_anchor_ok(prev, next, verify_fn=ctx.verify_fn) {
+                        sib_err = Some("recoveryAnchor must be signed by previous vault's recoverySignPub")
+                      }
+                    }
+                  }
+                }
+              }
+              sib_err
             }
           }
           None => None
@@ -1808,6 +1864,7 @@ pub fn handle_get_boxes(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   chains_fn : Option[(String) -> form::Json] = None,
+  own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1857,13 +1914,21 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
-    return route_ok(
-      form::Json::Obj([
-        ("boxes", form::Json::Arr(kept)),
-        ("chains", form::Json::Obj(chain_fields)),
-        ("roles", form::Json::Obj(role_fields)),
-      ]),
-    )
+    let resp_fields : Array[(String, form::Json)] = [
+      ("boxes", form::Json::Arr(kept)),
+      ("chains", form::Json::Obj(chain_fields)),
+      ("roles", form::Json::Obj(role_fields)),
+    ]
+    match own_chains_fn {
+      Some(ofn) if viewer.sub != "" => {
+        let oc = ofn(l.ws, viewer.sub)
+        if oc.length() > 0 {
+          resp_fields.push(("ownChains", form::Json::Arr(oc)))
+        }
+      }
+      _ => ()
+    }
+    return route_ok(form::Json::Obj(resp_fields))
   }
   route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))
 }

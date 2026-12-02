@@ -1,12 +1,13 @@
 // Wave 6C-2: 24-word persistent `recoveryAnchor` re-anchoring after personal-lock `replace` (`root A -> root B`)
-// on a non-safe-mode Node station, preserving protection against Cloud-login thieves, stolen-device `recoverySignPub`
-// hijacking, lagging-station divergence after subsequent updates/tombstones, key-collision ambiguity, and missing roots.
+// on a non-safe-mode Node station, preserving protection against unanchored replacement roots, `recoverySignPub`
+// mutation, lagging-station divergence after subsequent updates/tombstones, same-seq sibling forks, key-collision
+// ambiguity, missing roots, and `GET /vault/boxes` `ownChains` delivery.
 import assert from "node:assert/strict";
 import { createPrivateKey, createPublicKey, sign as nodeSign } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { type Entry, entryHash, signedBytes as lockBytes } from "../../shared/lock.ts";
-import { personalVaultLock, personalVaultLockWithOverride, type PersonalSources, type VaultsHeld } from "../src/cloud/vault-lock.ts";
+import { personalOwnVaultChains, personalVaultLock, personalVaultLockWithOverride, type PersonalSources, type VaultsHeld } from "../src/cloud/vault-lock.ts";
 import { routes } from "../src/api/routes/vault.ts";
 import type { Request } from "../src/api/request.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
@@ -90,10 +91,12 @@ function makeStationHarness(chains: [string, Entry[]][]) {
   };
   const getLock = (ws: string) => personalVaultLock(cacheOwner, ws, sources, held);
   const getRecoveryLock = (ws: string, sub: string, gen: string) => personalVaultLockWithOverride(ws, sources, held, sub, gen);
+  const getOwnChains = (ws: string, sub: string) => personalOwnVaultChains(ws, sources, sub);
   const api = routes({
     vaults,
     lock: (ws) => getLock(ws),
     recoveryLock: getRecoveryLock,
+    ownChains: getOwnChains,
   });
   const call = async (method: string, url: string, bodyObj?: unknown, device = "", sub = "alice") => {
     const [path, queryStr] = url.split("?");
@@ -273,6 +276,36 @@ test("Wave 6C-2: persistent recoveryAnchor re-anchors across lagging stations, t
   assert.equal(st3.getLock(WS).persons.get("alice"), rootA.genesis);
   assert.equal((await st3.call("PUT", "/vault/vaults?copy=1", v1Deleted)).status, 200);
   assert.equal(st3.getLock(WS).persons.get("alice"), rootB.genesis);
+
+  // 9. Same-seq sibling fork convergence (st4 has seq=1 epoch=0 normal edit on rootA; copy brings seq=1 epoch=1 re-anchor on rootB)
+  //    AND GET /vault/boxes exposes `ownChains` containing both rootA and rootB for fresh-device verification.
+  const st4 = makeStationHarness([[rootA.genesis, rootA.entries]]);
+  assert.equal((await st4.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
+  const v1NormalSeq1: Vault = signed({ ...v1Seq0Rest, seq: 1, lasts: "hour" as const, at: 1500 }, TAG.vault, aliceOldSigner);
+  assert.equal((await st4.call("PUT", "/vault/vaults", v1NormalSeq1)).status, 200);
+  st4.addChain(rootB.genesis, rootB.entries);
+  const boxesRes = await st4.call("GET", "/vault/boxes");
+  assert.equal(boxesRes.status, 200);
+  assert.equal(Array.isArray(boxesRes.body.ownChains), true);
+  assert.equal(boxesRes.body.ownChains.length, 2);
+  // Same-seq sibling copy with valid recoveryAnchor MUST converge cleanly to rootB (200) and switch chosen() to rootB!
+  const sibRes = await st4.call("PUT", "/vault/vaults?copy=1", v1New);
+  assert.equal(sibRes.status, 200);
+  assert.equal(st4.getLock(WS).persons.get("alice"), rootB.genesis);
+  assert.equal(st4.vaults.vault(WS, V1)?.epoch, 1);
+  // Same-seq sibling trying to swap recoverySignPub MUST still be rejected (400).
+  const v1BadSib: Vault = signed({
+    v: 1 as const, ws: WS, id: V1, seq: 1, owner: "alice", name: "Personal 1", members: ["alice"], epoch: 1,
+    keys: [{ cert: certNew, wrapped: sealWith(aliceNewBox, dek1, keyContext(WS, V1, 1), fill(0x73)) }],
+    recovery: sealWith(recBox.pub, dek1, keyContext(WS, V1, 1), fill(0x74)),
+    recoveryPub: recBox.pub, recoveryEpoch: 1, recoverySignPub: wrongRecSign.pub,
+    recoveryAnchor: anchorB, at: 2100,
+  }, TAG.vault, aliceNewSigner);
+  const st5 = makeStationHarness([[rootA.genesis, rootA.entries]]);
+  assert.equal((await st5.call("PUT", "/vault/vaults", v1Seq0)).status, 200);
+  assert.equal((await st5.call("PUT", "/vault/vaults", v1NormalSeq1)).status, 200);
+  st5.addChain(rootB.genesis, rootB.entries);
+  assert.equal((await st5.call("PUT", "/vault/vaults?copy=1", v1BadSib)).status, 400);
 });
 
 test("Wave 6C-2: chosen() uses recoveryAnchor.root to disambiguate chains sharing a signing key", async () => {

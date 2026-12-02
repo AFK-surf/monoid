@@ -684,10 +684,13 @@ pub fn vault_recover_dialog(core : Core, ws : String) -> Unit {
             match r {
               Ok(got) => {
                 let n = count(Some(got), "recovered")
-                let sanitized = count(Some(got), "sanitized")
+                let unrecoverable = count(Some(got), "unrecoverable")
                 (core.say)(
-                  if n > 0 && sanitized > 0 {
-                    @sf.t("web-pages.vault.recoveredSanitized", args=[("n", n.to_string())])
+                  if n > 0 && unrecoverable > 0 {
+                    @sf.t(
+                      "web-pages.vault.recoveredPartialUnrecoverable",
+                      args=[("n", n.to_string()), ("u", unrecoverable.to_string())],
+                    )
                   } else if n > 0 {
                     @sf.t("web-pages.vault.recovered", args=[("n", n.to_string())])
                   } else {

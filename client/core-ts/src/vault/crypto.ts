@@ -507,6 +507,27 @@ export function signRecoveryAnchor(
   };
 }
 
+/// Whether `anchor` is a syntactically valid `RecoveryAnchor` (`{root, epoch, sig}`) signed under `TAG.recover` over
+/// `{epoch, id, owner, root, ws}` by `expectedPub` (`ed25519:<64-hex>`).
+export function recoveryAnchorSignedOk(
+  ws: string,
+  id: string,
+  owner: string,
+  anchor: unknown,
+  expectedPub: string,
+): anchor is RecoveryAnchor {
+  if (!ED_KEY_RE.test(expectedPub)) return false;
+  if (anchor === null || typeof anchor !== "object" || Array.isArray(anchor)) return false;
+  const keys = Object.keys(anchor);
+  if (keys.length !== 3 || !keys.includes("root") || !keys.includes("epoch") || !keys.includes("sig")) return false;
+  const a = anchor as Partial<RecoveryAnchor>;
+  if (typeof a.root !== "string" || !HEX32_RE.test(a.root)) return false;
+  if (typeof a.epoch !== "number" || !Number.isSafeInteger(a.epoch) || a.epoch < 0) return false;
+  if (!sigShapeOk(a.sig) || a.sig.alg !== "Ed25519" || a.sig.key !== expectedPub) return false;
+  const bytes = concat(utf8(`${TAG.recover}\0`), sha256(utf8(canonical({ epoch: a.epoch, id, owner, root: a.root, ws }))));
+  return sigOver(a.sig, bytes);
+}
+
 /// Deterministic replacement DEK for post-replace 24-word re-anchoring: binds both the 24-word entropy (unknown to
 /// compromised old devices) and the previous epoch's DEK so concurrent recoveries on partitioned stations from the
 /// same epoch derive the exact same `nextEpoch` key and never orphan items across tie-breaks.

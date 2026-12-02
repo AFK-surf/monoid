@@ -548,7 +548,7 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
 
   // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
   let g0_vaults : Array[VaultRecordSummary] = [
-    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, recovery_anchor_root: "", members: [] },
+    VaultRecordSummary::{ id: "v_01ARZ3NDEKTSV4RRFFQ69G5FAV", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
   assert_true(vl_v.persons.get("alice") == Some(g0_h))
@@ -858,8 +858,8 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 0L, at: 1000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
@@ -884,8 +884,8 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 1L, at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, recovery_anchor_root: g_b, members: ["alice"] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 1L, at: 2100L, owner: "alice", deleted: false, sig_key: sk_b, recovery_anchor_root: g_b, recovery_anchor_epoch: 1L, members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },
@@ -897,8 +897,8 @@ test "wave_6c2: choose_person_log picks newest active own vault and personal_vau
     member_emails: members,
     member_roles: roles,
     vaults: [
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 2L, at: 2110L, owner: "alice", deleted: true, sig_key: sk_b, recovery_anchor_root: g_b, members: [] },
-      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", members: ["alice"] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ1", seq: 2L, at: 2110L, owner: "alice", deleted: true, sig_key: sk_b, recovery_anchor_root: g_b, recovery_anchor_epoch: 1L, members: [] },
+      VaultRecordSummary::{ id: "v_01HZZZZZZZZZZZZZZZZZZZZZZ2", seq: 0L, at: 5000L, owner: "alice", deleted: false, sig_key: sk_a, recovery_anchor_root: "", recovery_anchor_epoch: -1L, members: ["alice"] },
     ],
     boxes: [],
     cert_ok: fn(_l : lock::LockState, _c : BoxCertSummary) -> Bool { false },

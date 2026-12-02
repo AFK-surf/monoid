@@ -634,13 +634,7 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
       if is_workspace {
         return Some("only a personal vault carries recoverySignPub")
       }
-      if s == "revoked" {
-        ()
-      } else if ed25519_key(s) {
-        if !deleted && (field(v, "recovery") is None) {
-          return Some("recoverySignPub requires recovery")
-        }
-      } else {
+      if s != "revoked" && !ed25519_key(s) {
         return Some("recoverySignPub is an ed25519 key")
       }
     }
@@ -677,7 +671,7 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         }
         _ => return Some("recoveryAnchor.root is a 32-byte hex genesis")
       }
-      if !is_whole(field(next_anchor, "epoch")) || num(field(next_anchor, "epoch")) < 1.0 || num(field(next_anchor, "epoch")) > epoch {
+      if !is_whole(field(next_anchor, "epoch")) || num(field(next_anchor, "epoch")) < 0.0 || num(field(next_anchor, "epoch")) > epoch {
         return Some("recoveryAnchor.epoch is a whole number within the vault epoch")
       }
       let asig = field(next_anchor, "sig")
@@ -700,7 +694,19 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         return Some("a vault's first version is seq 0")
       }
       if has_anchor && !copy {
-        return Some("recoveryAnchor only follows an existing vault version")
+        if deleted || (field(v, "recovery") is None) {
+          return Some("recoveryAnchor at seq 0 requires active recovery")
+        }
+        let nrsp = match text_of(field(v, "recoverySignPub")) {
+          Some(s) => if ed25519_key(s) { s } else { return Some("recoveryAnchor at seq 0 requires recoverySignPub") }
+          None => return Some("recoveryAnchor at seq 0 requires recoverySignPub")
+        }
+        if !opt_str_eq(text_of(field(field(next_anchor, "sig"), "key")), nrsp) {
+          return Some("recoveryAnchor must be signed by recoverySignPub")
+        }
+        if num(field(next_anchor, "epoch")) != epoch {
+          return Some("recoveryAnchor.epoch at seq 0 must equal vault epoch")
+        }
       }
     }
     Some(_) => {
@@ -740,18 +746,28 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         return Some("a deleted vault stays deleted")
       }
       if !deleted {
+        let prev_has_rec = !(field(prev, "recovery") is None)
         let next_has_rec = !(field(v, "recovery") is None)
         match text_of(field(prev, "recoverySignPub")) {
           Some(prev_rsp) => {
-            if prev_rsp == "revoked" {
-              if !opt_str_eq(text_of(field(v, "recoverySignPub")), "revoked") {
+            let prev_revoked = prev_rsp == "revoked" || !prev_has_rec
+            let nrsp = text_of(field(v, "recoverySignPub"))
+            if prev_revoked {
+              if next_has_rec {
+                return Some("recovery cannot be restored after recoverySignPub was revoked")
+              }
+              if prev_rsp == "revoked" {
+                if !opt_str_eq(nrsp, "revoked") {
+                  return Some("revoked recoverySignPub cannot be restored")
+                }
+              } else if !opt_str_eq(nrsp, "revoked") && !opt_str_eq(nrsp, prev_rsp) {
                 return Some("revoked recoverySignPub cannot be restored")
               }
             } else if next_has_rec {
-              if !opt_str_eq(text_of(field(v, "recoverySignPub")), prev_rsp) {
+              if !opt_str_eq(nrsp, prev_rsp) {
                 return Some("recoverySignPub cannot be changed or removed")
               }
-            } else if !opt_str_eq(text_of(field(v, "recoverySignPub")), "revoked") {
+            } else if !opt_str_eq(nrsp, "revoked") && !opt_str_eq(nrsp, prev_rsp) {
               return Some("dropping recovery must mark recoverySignPub revoked")
             }
           }
@@ -770,24 +786,44 @@ pub fn vault_ok(lock : LockView, prev : Option[form::Json], next : form::Json, c
         if deleted && !copy {
           return Some("a deleted vault cannot set a new recoveryAnchor")
         }
-        let prev_rsp = match text_of(field(prev, "recoverySignPub")) {
-          Some(s) => if ed25519_key(s) { s } else { return Some("previous vault has no recoverySignPub") }
-          None => return Some("previous vault has no recoverySignPub")
-        }
-        if !opt_str_eq(text_of(field(field(next_anchor, "sig"), "key")), prev_rsp) {
-          return Some("recoveryAnchor must be signed by previous vault's recoverySignPub")
-        }
         let na_epoch = num(field(next_anchor, "epoch")).to_int64()
-        if na_epoch <= held_epoch {
-          return Some("recovery re-anchoring takes a new epoch (a new vault key)")
-        }
-        match prev_anchor {
-          Some(_) => {
-            if is_whole(field(prev_anchor, "epoch")) && na_epoch <= num(field(prev_anchor, "epoch")).to_int64() {
-              return Some("recoveryAnchor.epoch must advance")
-            }
+        let prev_rsp_opt = text_of(field(prev, "recoverySignPub"))
+        if (prev_anchor is None) && (prev_rsp_opt is None) {
+          if (field(prev, "recovery") is None) || (field(v, "recovery") is None) {
+            return Some("previous vault has no recoverySignPub")
           }
-          None => ()
+          let nrsp = match text_of(field(v, "recoverySignPub")) {
+            Some(s) => if ed25519_key(s) { s } else { return Some("previous vault has no recoverySignPub") }
+            None => return Some("previous vault has no recoverySignPub")
+          }
+          if !opt_str_eq(text_of(field(field(next_anchor, "sig"), "key")), nrsp) {
+            return Some("recoveryAnchor must be signed by recoverySignPub")
+          }
+          if na_epoch != epoch.to_int64() {
+            return Some("recoveryAnchor.epoch on backfill must equal vault epoch")
+          }
+        } else {
+          if field(prev, "recovery") is None {
+            return Some("previous vault has no active recovery")
+          }
+          let prev_rsp = match prev_rsp_opt {
+            Some(s) => if ed25519_key(s) { s } else { return Some("previous vault has no recoverySignPub") }
+            None => return Some("previous vault has no recoverySignPub")
+          }
+          if !opt_str_eq(text_of(field(field(next_anchor, "sig"), "key")), prev_rsp) {
+            return Some("recoveryAnchor must be signed by previous vault's recoverySignPub")
+          }
+          if na_epoch <= held_epoch {
+            return Some("recovery re-anchoring takes a new epoch (a new vault key)")
+          }
+          match prev_anchor {
+            Some(_) => {
+              if is_whole(field(prev_anchor, "epoch")) && na_epoch <= num(field(prev_anchor, "epoch")).to_int64() {
+                return Some("recoveryAnchor.epoch must advance")
+              }
+            }
+            None => ()
+          }
         }
       }
       let mut gone = false

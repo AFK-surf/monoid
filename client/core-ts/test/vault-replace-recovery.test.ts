@@ -1,18 +1,18 @@
 // Wave 6C-2: End-to-end client-core <-> REAL Node station (`station/src/api/routes/vault.ts` + SQLite `VaultStore` +
-// `personalVaultLock` / `personalVaultLockWithOverride`) tests for 24-word personal-vault re-anchoring after
-// personal-lock `replace` (`root A -> root B`), covering:
-// 1) Main chain: `vault.setup` stamps immutable `recoverySignPub`; `D_new` after `replace` sees `canRecoverReplaced: true`
-//    with `vaults: []` (zero unverified vault-name leakage); wrong 24 words return `{ recovered: 0, others: 0 }`;
-//    missing target root returns explicit `vault_recovery_root_missing`; valid `vault.recover(words)` commits persistent
-//    `recoveryAnchor`, switches station to root B, migrates all items, and allows `D_new` to open every secret;
-// 2) Offline lagging station `st2` catches up via `?copy=1` AFTER subsequent `setLasts` updates on `st1` (never needing
-//    the original seq=1 record) and switches to root B;
-// 3) Unverified station overrides of `v.members` / `v.name` / `v.lasts` / `it.listing` are neutralized on fresh
-//    `D_new` (sanitized to single-owner, `lasts: "once"`, `listing: undefined`, while AEAD `Plain` secret survives intact);
-// 4) Interrupted/failed item migration fails with `vault_recovery_incomplete` (never falsely claiming success) and resumes
-//    cleanly on retry with the same 24 words even after a full Core restart (using persisted `before[id][prevEpoch]`);
-// 5) Concurrent dual-station recovery from two partitioned new devices (`D1` on `st1`, `D2` on `st2`) derives the exact
-//    same deterministic `recoveryNextKey` so cross-station vault/item tie-breaks NEVER leave undecryptable items!
+// `personalVaultLock` / `personalVaultLockWithOverride` / `personalOwnVaultChains`) tests for 24-word personal-vault
+// re-anchoring after personal-lock `replace` (`root A -> root B`), covering:
+// 1) Main chain: `vault.setup` stamps `recoverySignPub` + initial `recoveryAnchor(rootA, epoch=0)`; `D_new` sees
+//    `canRecoverReplaced: true` with `vaults: []`; wrong 24 words return `{ recovered: 0, others: 0 }`; missing target
+//    root returns `vault_recovery_root_missing`; unverified altered vault fails closed (`vault_recovery_unverified`);
+//    valid recovery authenticates `v0` + items under `anchorLock(rootA)` via `ownChains`, preserves verified metadata
+//    and listings, survives transient item-write failure + full Core restart (keeping `canRecoverReplaced: true` until
+//    all items finish), and migrates late-arriving offline-station (`st2`) items using retained `before[id][0]`;
+// 2) Concurrent dual-station recovery from two partitioned new devices (`D1` on `st1`, `D2` on `st2`) derives the exact
+//    same deterministic `recoveryNextKey` so cross-station vault/item tie-breaks never leave undecryptable items;
+// 3) Normal same-root 24-word recovery succeeds when an earlier-epoch item exists without interrupting other vaults;
+// 4) Device retaining `vaultTook` from root A after switching to root B enters re-anchor cleanly (not `vault_waiting`);
+// 5) Missing/stale `PUT /vault/items` 200 response fails with `vault_recovery_incomplete`, while a permanently
+//    unverifiable earlier-epoch item reports `{ recovered: 1, unrecoverable: 1 }` without looping forever.
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -24,7 +24,7 @@ import { PERSONAL_KEY } from "../src/personal-lock.ts";
 import type { HttpRequest, HttpResponse } from "../src/host.ts";
 import { hex, utf8 } from "../src/util.ts";
 import {
-  type Item, type Vault, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, toWords,
+  type Item, type Vault, TAG, decrypt, fromWords, itemContext, keyContext, openSeal, recoveryPair, recoverySignPair, sealWith, sign, toWords,
 } from "../src/vault/crypto.ts";
 import { vaultCome, vaultsView } from "../src/views/vault.ts";
 import { signerKnown } from "../src/views/lock.ts";
@@ -32,7 +32,7 @@ import { account, call } from "./helpers.ts";
 import { withoutMesh } from "./lock-rig.ts";
 import { started, stationLater, stationReplies } from "./station-fixture.ts";
 import {
-  personalVaultChains, personalVaultLock, personalVaultLockWithOverride, type PersonalSources, type VaultsHeld,
+  personalOwnVaultChains, personalVaultChains, personalVaultLock, personalVaultLockWithOverride, type PersonalSources, type VaultsHeld,
 } from "../../../station/src/cloud/vault-lock.ts";
 import { routes as vaultRoutes } from "../../../station/src/api/routes/vault.ts";
 import { certOk } from "../../../station/src/vault/crypto.ts";
@@ -89,16 +89,19 @@ function makeRealNodeStation(ws: string, sub: string) {
   const getLock = (w: string) => personalVaultLock(cacheOwner, w, sources, held);
   const getRecoveryLock = (w: string, s: string, gen: string) => personalVaultLockWithOverride(w, sources, held, s, gen);
   const getChains = (w: string) => personalVaultChains(w, sources, held);
+  const getOwnChains = (w: string, s: string) => personalOwnVaultChains(w, sources, s);
   const api = vaultRoutes({
     vaults,
     lock: (w) => getLock(w),
     recoveryLock: getRecoveryLock,
     chains: (w) => getChains(w),
+    ownChains: (w, s) => getOwnChains(w, s),
   });
 
   let overrideGetVaults: ((vs: Vault[]) => Vault[]) | null = null;
   let overrideGetItems: ((its: Item[]) => Item[]) | null = null;
   let failPutItemOnce: ((it: Item) => boolean) | null = null;
+  let overridePutItemBody: ((it: Item) => unknown | null) | null = null;
 
   const callRoute = async (method: string, pathWithQuery: string, bodyBytes?: Uint8Array, device = ""): Promise<{ status: number; body: string }> => {
     const [path, queryStr] = pathWithQuery.split("?");
@@ -130,6 +133,17 @@ function makeRealNodeStation(ws: string, sub: string) {
             status: 503,
             headers: [["content-type", "application/json"]],
             body: utf8(JSON.stringify({ error: "transient item write error", code: "unavailable" })),
+          };
+        }
+      }
+      if (req.method === "PUT" && urlPath.startsWith("/vault/items") && overridePutItemBody !== null && req.body) {
+        const parsed = JSON.parse(new TextDecoder().decode(req.body)) as Item;
+        const custom = overridePutItemBody(parsed);
+        if (custom !== null) {
+          return {
+            status: 200,
+            headers: [["content-type", "application/json"]],
+            body: utf8(JSON.stringify(custom)),
           };
         }
       }
@@ -165,6 +179,9 @@ function makeRealNodeStation(ws: string, sub: string) {
     setFailPutItemOnce(fn: ((it: Item) => boolean) | null) {
       failPutItemOnce = fn;
     },
+    setOverridePutItemBody(fn: ((it: Item) => unknown | null) | null) {
+      overridePutItemBody = fn;
+    },
   };
 }
 
@@ -181,6 +198,7 @@ async function bootDevice(opts: {
   persistSecure?: Map<string, { value: Uint8Array; user: boolean }>;
   persistVault?: unknown;
   persistItems?: { vaultId: string; items: unknown };
+  persistTook?: unknown;
 }) {
   const signer = edKey(opts.signerSeed);
   const s = await started(undefined, 0, undefined, (x) => {
@@ -208,6 +226,7 @@ async function bootDevice(opts: {
   s.core.inner.mesh = () => withoutMesh(opts.devId);
   if (opts.persistVault !== undefined) s.core.inner.data.put("vault", "ws", opts.persistVault);
   if (opts.persistItems !== undefined) s.core.inner.data.put("vaultItems", `ws/${opts.persistItems.vaultId}`, opts.persistItems.items);
+  if (opts.persistTook !== undefined) s.core.inner.data.put("vaultTook", "ws", opts.persistTook);
   signerKnown(s.core.inner, signer.id);
   await s.host.time.pass(1000 * (++devSeq));
   s.core.inner.runner.fork(Effect.ignore(s.core.inner.adb.personal().refresh(opts.sub)));
@@ -244,7 +263,7 @@ async function bootDevice(opts: {
   return { s, ask, askRaw, sync };
 }
 
-test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> recoveryAnchor -> lagging st2 -> sanitization -> crash resume", async () => {
+test("Wave 6C-2 E2E (real Node stations): replace -> cryptographic anchor verification -> crash resume -> post-restart UI -> late st2 item", async () => {
   const sub = "alice";
   const email = "alice@example.com";
   const oldDevId = edKey(fill(1)).hex;
@@ -262,7 +281,8 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
   st1.addChain(rootA.genesis, rootA.entries);
   st2.addChain(rootA.genesis, rootA.entries);
 
-  // 1. D_old on root A sets up personal vault + saves 2 items with listing, and replicates v0 to st2 (then st2 goes offline).
+  // 1. D_old on root A sets up personal vault (with initial seq=0 recoveryAnchor) + saves 2 items on st1,
+  //    plus a 3rd item ONLY on st2 (simulating an offline secondary station before recovery).
   const dOld = await bootDevice({
     sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st1,
   });
@@ -270,6 +290,8 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
   let words = "";
   let itemId1 = "";
   let itemId2 = "";
+  let itemIdSt2 = "";
+  let itemSt2Record!: Item;
   try {
     await dOld.sync();
     const setupRes = await dOld.ask("vault.setup");
@@ -278,6 +300,8 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     const v0 = st1.vaults.vault("ws", vaultId)!;
     assert.ok(v0);
     assert.equal(v0.recoverySignPub, recoverySignPair(fromWords(words)).pub);
+    assert.equal(v0.recoveryAnchor?.root, rootA.genesis);
+    assert.equal(v0.recoveryAnchor?.epoch, 0);
 
     const p1 = await dOld.ask("vault.putItem", {
       vault: vaultId,
@@ -292,10 +316,29 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     itemId1 = p1.id;
     itemId2 = p2.id;
 
-    for (const b of st1.vaults.boxes("ws")) {
-      assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(b)), oldDevId)).status, 200);
+    // Write a 3rd item signed by D_old ONLY to st2 (absent from st1 during initial recovery).
+    const dOldSt2 = await bootDevice({
+      sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st: st2,
+      persistStorage: new Map(dOld.s.host.storage), persistSecure: new Map(dOld.s.host.secure),
+    });
+    try {
+      for (const b of st1.vaults.boxes("ws")) {
+        assert.equal((await st2.callRoute("PUT", "/vault/boxes", utf8(JSON.stringify(b)), oldDevId)).status, 200);
+      }
+      assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+      await dOldSt2.sync();
+      const p3 = await dOldSt2.ask("vault.putItem", {
+        vault: vaultId,
+        plain: { kind: "token", name: "Offline Station Token", fields: { value: "tok_secret_st2" }, domains: ["st2.example.com"], notes: "n3" },
+        listing: { name: "Offline Station Token", kind: "token", modes: ["proxy"], hosts: ["st2.example.com"] },
+      });
+      itemIdSt2 = p3.id;
+      itemSt2Record = st2.vaults.items("ws", vaultId).find((i) => i.id === itemIdSt2)!;
+      assert.equal(itemSt2Record.epoch, 0);
+    } finally {
+      dOldSt2.s.core.close();
     }
-    assert.equal((await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v0)), oldDevId)).status, 200);
+
     assert.equal(st1.getLock().persons.get(sub), rootA.genesis);
     assert.equal(st2.getLock().persons.get(sub), rootA.genesis);
   } finally {
@@ -313,7 +356,7 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
   try {
     await dNew.sync();
 
-    // 2a. UI visibility (Astra P1-1): vaultsView exposes `canRecoverReplaced: true` while `vaults` is empty!
+    // 2a. UI visibility: vaultsView exposes `canRecoverReplaced: true` while `vaults` is empty!
     const viewBefore = vaultsView(dNew.s.core.inner, "ws") as { canRecoverReplaced?: boolean; vaults: unknown[] };
     assert.equal(viewBefore.canRecoverReplaced, true);
     assert.equal(viewBefore.vaults.length, 0);
@@ -330,13 +373,29 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     assert.equal(missingRoot.error?.code, "vault_recovery_root_missing");
     assert.equal(st1.getLock().persons.get(sub), rootA.genesis);
 
-    // 3. Deliver root B to st1, simulate altered unverified v.members/name/lasts & it.listing,
-    //    and inject a transient PUT /vault/items error on item #2 to verify BOTH sanitization & crash resumption!
+    // 2d. Astra P1-5: if station serves an unverified modified vault record (breaking v0.sig under anchorLock(rootA)),
+    //     fresh D_new MUST fail closed with `vault_recovery_unverified` and NEVER accept or re-sign it!
     st1.addChain(rootB.genesis, rootB.entries);
     st1.setOverride(
       (vs) => vs.map((v) => v.epoch === 0 ? { ...v, name: "ALT_NAME", members: [sub, "eve"], lasts: "chat" } : v),
-      (its) => its.map((it) => it.epoch === 0 ? { ...it, listing: { name: "Alt", kind: "token", modes: ["env", "proxy"], hosts: ["*"], env: "ALL" } } : it),
+      null,
     );
+    const dAltered = await bootDevice({
+      sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
+    });
+    try {
+      await dAltered.sync();
+      const unverifiedRes = await dAltered.askRaw("vault.recover", { words });
+      assert.equal(unverifiedRes.error?.code, "vault_recovery_unverified");
+      assert.equal(st1.getLock().persons.get(sub), rootA.genesis);
+    } finally {
+      dAltered.s.core.close();
+    }
+    st1.setOverride(null, null);
+
+    // 3. With genuine v0 + ownChains, inject a transient PUT /vault/items 503 on item #2 to verify:
+    //    - verified metadata and item #1 listing are preserved intact (cryptographically verified under anchorLock(rootA)),
+    //    - transient failure surfaces `vault_recovery_incomplete` and leaves `canRecoverReplaced: true` across restart!
     let failedItem2Once = false;
     st1.setFailPutItemOnce((it) => {
       if (it.id === itemId2 && !failedItem2Once) {
@@ -349,21 +408,18 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
 
     const incomplete = await dNew.askRaw("vault.recover", { words });
     assert.equal(incomplete.error?.code, "vault_recovery_incomplete");
-    st1.setOverride(null, null);
     st1.setFailPutItemOnce(null);
 
-    // Vault re-anchored cleanly AND sanitized all unverified station-supplied metadata!
     assert.equal(st1.getLock().persons.get(sub), rootB.genesis);
     const v1 = st1.vaults.vault("ws", vaultId)!;
     assert.equal(v1.seq, 1);
     assert.equal(v1.epoch, 1);
-    assert.deepEqual(v1.members, [sub], "unverified station-injected member eve must be dropped");
-    assert.equal(v1.lasts, "once", "unverified station-supplied lasts must reset to strictest once");
+    assert.deepEqual(v1.members, [sub]);
     assert.equal(v1.recoveryAnchor?.root, rootB.genesis);
     assert.equal(v1.recoveryAnchor?.epoch, 1);
     const migrated1 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemId1)!;
     assert.equal(migrated1.epoch, 1);
-    assert.equal(migrated1.listing, undefined, "unverified altered item listing must be stripped");
+    assert.equal(migrated1.listing?.name, "Prod Token", "verified item listing must be preserved");
     const stuck2 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemId2)!;
     assert.equal(stuck2.epoch, 0);
 
@@ -376,7 +432,7 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
   }
 
   // 4. Full app crash/restart (brand-new Core with persisted storage/secure/SQLite from D_new, zero RAM keys):
-  //    re-entering the same 24 words resumes via persisted `before[id][0].recovery` and finishes item #2!
+  //    Astra P1-2: `vaultsView` MUST STILL expose `canRecoverReplaced: true` while item #2 is at epoch 0!
   const dRestart = await bootDevice({
     sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st: st1,
     persistStorage: storageSnap, persistSecure: secureSnap,
@@ -384,11 +440,15 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
   });
   try {
     await dRestart.sync();
+    const viewMid = vaultsView(dRestart.s.core.inner, "ws") as { canRecoverReplaced?: boolean; vaults: unknown[] };
+    assert.equal(viewMid.canRecoverReplaced, true, "post-restart partial migration MUST keep canRecoverReplaced: true");
+    assert.equal(viewMid.vaults.length, 1);
+
     const resumeRes = await dRestart.ask("vault.recover", { words });
     assert.equal(resumeRes.recovered, 1);
     const migrated2 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemId2)!;
     assert.equal(migrated2.epoch, 1);
-    assert.equal(migrated2.listing, undefined);
+    assert.equal(migrated2.listing?.name, "Second Token");
 
     const open1 = await dRestart.ask("vault.open", { vault: vaultId, item: itemId1 });
     const open2 = await dRestart.ask("vault.open", { vault: vaultId, item: itemId2 });
@@ -413,6 +473,22 @@ test("Wave 6C-2 E2E (real Node stations): replace -> UI flag -> missing root -> 
     const copyRes = await st2.callRoute("PUT", "/vault/vaults?copy=1", utf8(JSON.stringify(v2)), newDevId);
     assert.equal(copyRes.status, 200);
     assert.equal(st2.getLock().persons.get(sub), rootB.genesis);
+
+    // 6. Astra P1-1: late-arriving epoch-0 item from offline `st2` appears on sync AFTER `st1` finished and settled.
+    //    Because `settleBefore` retained `before[vaultId]["0"]`, `canRecoverReplaced` flips back to `true` and
+    //    re-entering the 24 words migrates `itemIdSt2` cleanly to epoch 1!
+    st1.setOverride(null, (its) => (its.some((i) => i.id === itemIdSt2) ? its : [...its, itemSt2Record]));
+    await dRestart.sync();
+    st1.setOverride(null, null);
+    const viewLate = vaultsView(dRestart.s.core.inner, "ws") as { canRecoverReplaced?: boolean };
+    assert.equal(viewLate.canRecoverReplaced, true, "late offline-station epoch-0 item MUST surface canRecoverReplaced: true");
+    const lateRes = await dRestart.ask("vault.recover", { words });
+    assert.equal(lateRes.recovered, 1);
+    const migrated3 = st1.vaults.items("ws", vaultId).find((i) => i.id === itemIdSt2)!;
+    assert.equal(migrated3.epoch, 1);
+    const open3 = await dRestart.ask("vault.open", { vault: vaultId, item: itemIdSt2 });
+    assert.equal(open3.plain.fields.value, "tok_secret_st2");
+    assert.equal((vaultsView(dRestart.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined);
   } finally {
     dRestart.s.core.close();
   }
@@ -481,10 +557,10 @@ test("Wave 6C-2 E2E (Astra P1-6): concurrent dual-station recovery from same pre
     await dev2.sync();
     const r1 = await dev1.ask("vault.recover", { words });
     assert.equal(r1.recovered, 1);
-    assert.equal(r1.sanitized, 1, "fresh-device unverified re-anchor must report sanitized: 1");
+    assert.equal(r1.unrecoverable, undefined);
     const r2 = await dev2.ask("vault.recover", { words });
     assert.equal(r2.recovered, 1);
-    assert.equal(r2.sanitized, 1);
+    assert.equal(r2.unrecoverable, undefined);
 
     const vSt1 = st1.vaults.vault("ws", vaultId)!;
     const vSt2 = st2.vaults.vault("ws", vaultId)!;
@@ -558,8 +634,6 @@ test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds w
     const recPub = recoveryPair(fromWords(words)).pub;
     const newDek = fill(0x91);
     const d1Cert = v1Cur.keys[0]!.cert;
-    const { sealWith, sign } = await import("../src/vault/crypto.ts");
-    const { TAG } = await import("../src/vault/crypto.ts");
     const d1SignerKey = edKey(dev1SignerSeed);
     const v1Ep1 = sign(
       {
@@ -591,10 +665,151 @@ test("Wave 6C-2 E2E (Opus R2 P1-A): normal same-root 24-word recovery succeeds w
     await d2.sync();
     const res = await d2.ask("vault.recover", { words });
     assert.equal(res.recovered, 2, "both personal vaults must recover without failing on uncarried epoch-0 item");
-    assert.equal(res.sanitized, undefined, "normal same-root recovery must not report sanitized");
+    assert.equal(res.unrecoverable, undefined);
     assert.equal(st1.vaults.vault("ws", v1Id)!.keys.some((k) => k.cert.device === dev2Id), true);
     assert.equal(st1.vaults.vault("ws", v2Id)!.keys.some((k) => k.cert.device === dev2Id), true);
   } finally {
     d2.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Astra P1-3): device retaining root-A vaultTook snapshot after replace enters re-anchor instead of vault_waiting", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(71)).hex;
+  const oldSignerSeed = fill(72);
+  const oldPersonalSeed = fill(73);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(81)).hex;
+  const newSignerSeed = fill(82);
+  const newPersonalSeed = fill(83);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const st = makeRealNodeStation("ws", sub);
+  st.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st,
+  });
+  let words = "";
+  let vaultId = "";
+  let itemId = "";
+  let tookSnap: unknown;
+  let vaultSnap: unknown;
+  let itemsSnap: unknown;
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const p = await dOld.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "Kept Secret", fields: { value: "took_secret_ok" }, domains: [], notes: "" },
+    });
+    itemId = p.id;
+    tookSnap = structuredClone(dOld.s.core.inner.data.record("vaultTook", "ws"));
+    vaultSnap = structuredClone(dOld.s.core.inner.data.record("vault", "ws"));
+    itemsSnap = structuredClone(dOld.s.core.inner.data.record("vaultItems", `ws/${vaultId}`));
+  } finally {
+    dOld.s.core.close();
+  }
+
+  // Now device switches to rootB while STILL holding rootA's `vaultTook` record in local SQLite!
+  st.addChain(rootB.genesis, rootB.entries);
+  const dSwitched = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st,
+    persistVault: vaultSnap, persistItems: { vaultId, items: itemsSnap }, persistTook: tookSnap,
+  });
+  try {
+    await dSwitched.sync();
+    const viewBefore = vaultsView(dSwitched.s.core.inner, "ws") as { canRecoverReplaced?: boolean; vaults: unknown[] };
+    assert.equal(viewBefore.canRecoverReplaced, true, "device holding old rootA vaultTook must still see canRecoverReplaced: true");
+    assert.equal(viewBefore.vaults.length, 0, "retired rootA vault must not appear as waiting on rootB");
+    const recRes = await dSwitched.ask("vault.recover", { words });
+    assert.equal(recRes.recovered, 1);
+    const opened = await dSwitched.ask("vault.open", { vault: vaultId, item: itemId });
+    assert.equal(opened.plain.fields.value, "took_secret_ok");
+  } finally {
+    dSwitched.s.core.close();
+  }
+});
+
+test("Wave 6C-2 E2E (Astra P1-6 & Opus P2-C): strict PUT /vault/items response verification + non-looping unrecoverable item handling", async () => {
+  const sub = "alice";
+  const email = "alice@example.com";
+  const oldDevId = edKey(fill(91)).hex;
+  const oldSignerSeed = fill(92);
+  const oldPersonalSeed = fill(93);
+  const rootA = makePersonalChain(sub, oldDevId, oldPersonalSeed, edKey(oldSignerSeed).id, 1000);
+
+  const newDevId = edKey(fill(101)).hex;
+  const newSignerSeed = fill(102);
+  const newPersonalSeed = fill(103);
+  const rootB = makePersonalChain(sub, newDevId, newPersonalSeed, edKey(newSignerSeed).id, 2000);
+
+  const st = makeRealNodeStation("ws", sub);
+  st.addChain(rootA.genesis, rootA.entries);
+
+  const dOld = await bootDevice({
+    sub, email, devId: oldDevId, signerSeed: oldSignerSeed, personalSeed: oldPersonalSeed, chain: rootA.entries, st,
+  });
+  let words = "";
+  let vaultId = "";
+  let goodItemId = "";
+  try {
+    await dOld.sync();
+    const setupRes = await dOld.ask("vault.setup");
+    vaultId = setupRes.made;
+    words = setupRes.words;
+    const p = await dOld.ask("vault.putItem", {
+      vault: vaultId,
+      plain: { kind: "token", name: "Good Item", fields: { value: "good_val" }, domains: [], notes: "" },
+    });
+    goodItemId = p.id;
+  } finally {
+    dOld.s.core.close();
+  }
+
+  // Inject an extra unverified earlier-epoch item (signed by an unrelated key) alongside the valid item,
+  // AND on the first PUT /vault/items return 200 with an empty `{}` body (missing verified item).
+  const otherKey = edKey(fill(109));
+  const badItem: Item = sign(
+    { v: 1 as const, ws: "ws", vault: vaultId, id: "i_01HZZZZZZZZZZZZZZZZZZZZ99", version: 0, epoch: 0, ct: "A".repeat(48), at: 1005 },
+    TAG.item,
+    otherKey,
+  );
+  st.addChain(rootB.genesis, rootB.entries);
+  st.setOverride(null, (its) => [...its, badItem]);
+  let returnedEmptyBodyOnce = false;
+  st.setOverridePutItemBody((it) => {
+    if (it.id === goodItemId && !returnedEmptyBodyOnce) {
+      returnedEmptyBodyOnce = true;
+      return {};
+    }
+    return null;
+  });
+
+  const dNew = await bootDevice({
+    sub, email, devId: newDevId, signerSeed: newSignerSeed, personalSeed: newPersonalSeed, chain: rootB.entries, st,
+  });
+  try {
+    await dNew.sync();
+    // 1. Astra P1-6: 200 response missing verified `item` MUST fail with `vault_recovery_incomplete`!
+    const firstTry = await dNew.askRaw("vault.recover", { words });
+    assert.equal(firstTry.error?.code, "vault_recovery_incomplete");
+    assert.equal(st.vaults.items("ws", vaultId).find((i) => i.id === goodItemId)!.epoch, 0);
+
+    // 2. Opus P2-C: once station responds normally, valid item migrates and unverified `badItem` is reported as
+    //    `unrecoverable: 1` (succeeding without infinite `vault_recovery_incomplete` loop and clearing `canRecoverReplaced`).
+    st.setOverridePutItemBody(null);
+    const secondTry = await dNew.ask("vault.recover", { words });
+    assert.equal(secondTry.recovered, 1);
+    assert.equal(secondTry.unrecoverable, 1);
+    const opened = await dNew.ask("vault.open", { vault: vaultId, item: goodItemId });
+    assert.equal(opened.plain.fields.value, "good_val");
+    assert.equal((vaultsView(dNew.s.core.inner, "ws") as { canRecoverReplaced?: boolean }).canRecoverReplaced, undefined);
+  } finally {
+    dNew.s.core.close();
   }
 });

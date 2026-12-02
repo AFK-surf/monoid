@@ -865,4 +865,94 @@ test "wave_6c2: Pion handle_put_vault accepts persistent recoveryAnchor re-ancho
   if r2.status != 200 {
     panic("expected 200 for lagging copy with persistent recoveryAnchor, got " + r2.status.to_string() + ": " + form::json_stringify(r2.body))
   }
+
+  // 5. Same-seq sibling fork: station holds seq=1 epoch=0 normal edit on root_a, then receives ?copy=1 seq=1 epoch=1
+  //    re-anchored on root_b -> must accept (200) and converge; swapping recoverySignPub on sibling must still be rejected (400).
+  let vstore_sib = stub_vault_store()
+  let ctx_sib = station_vault::VaultRouteCtx::{
+    store: vstore_sib,
+    lock_of: fn(_w : String) -> Option[lock::LockState] { Some(lock_a) },
+    on_event: None,
+    before_write: None,
+    boxed: None,
+    verify_fn: None,
+  }
+  if station_vault::handle_put_vault(ctx_sib, viewer, v0, recovery_lock_fn=Some(rec_lock_fn)).status != 200 {
+    panic("expected 200 for sibling seed v0")
+  }
+  let v1_normal = match station_vault::sign_record_ed25519(old_seed, old_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(0.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_old), ("wrapped", form::Json::Str("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))])])),
+    ("recovery", form::Json::Str("RRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRRR")),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("lasts", form::Json::Str("hour")),
+    ("at", form::Json::Num(1500.0)),
+  ], station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  if station_vault::handle_put_vault(ctx_sib, viewer, v1_normal, recovery_lock_fn=Some(rec_lock_fn)).status != 200 {
+    panic("expected 200 for normal seq=1 edit")
+  }
+  let v1_reanchor = match station_vault::sign_record_ed25519(new_seed, new_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
+    ("recovery", form::Json::Str("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS")),
+    ("recoverySignPub", form::Json::Str("ed25519:" + rec_pub)),
+    ("recoveryAnchor", ok_anchor),
+    ("at", form::Json::Num(2100.0)),
+  ], station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let r_sib = station_vault::handle_put_vault(ctx_sib, viewer, v1_reanchor, query=[("copy", "1")], recovery_lock_fn=Some(rec_lock_fn))
+  if r_sib.status != 200 {
+    panic("expected 200 for same-seq sibling recoveryAnchor copy, got " + r_sib.status.to_string() + ": " + form::json_stringify(r_sib.body))
+  }
+  let v1_bad_sib = match station_vault::sign_record_ed25519(new_seed, new_pub, [
+    ("v", form::Json::Num(1.0)),
+    ("ws", form::Json::Str(ws)),
+    ("id", form::Json::Str(vid)),
+    ("seq", form::Json::Num(1.0)),
+    ("owner", form::Json::Str("alice")),
+    ("name", form::Json::Str("Personal")),
+    ("members", form::Json::Arr([form::Json::Str("alice")])),
+    ("epoch", form::Json::Num(1.0)),
+    ("keys", form::Json::Arr([form::Json::Obj([("cert", cert_new), ("wrapped", form::Json::Str("CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"))])])),
+    ("recovery", form::Json::Str("SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS")),
+    ("recoverySignPub", form::Json::Str("ed25519:" + wrong_rec_pub)),
+    ("recoveryAnchor", ok_anchor),
+    ("at", form::Json::Num(2100.0)),
+  ], station_vault::TAG_VAULT) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let vstore_sib2 = stub_vault_store()
+  let ctx_sib2 = station_vault::VaultRouteCtx::{
+    store: vstore_sib2,
+    lock_of: fn(_w : String) -> Option[lock::LockState] { Some(lock_a) },
+    on_event: None,
+    before_write: None,
+    boxed: None,
+    verify_fn: None,
+  }
+  let _ = station_vault::handle_put_vault(ctx_sib2, viewer, v0, recovery_lock_fn=Some(rec_lock_fn))
+  let _ = station_vault::handle_put_vault(ctx_sib2, viewer, v1_normal, recovery_lock_fn=Some(rec_lock_fn))
+  if station_vault::handle_put_vault(ctx_sib2, viewer, v1_bad_sib, query=[("copy", "1")], recovery_lock_fn=Some(rec_lock_fn)).status != 400 {
+    panic("expected 400 for same-seq sibling attempting recoverySignPub change")
+  }
 }

@@ -121,6 +121,11 @@ function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null,
       const aa = anchoredLog(a) !== undefined ? 1 : 0;
       const ba = anchoredLog(b) !== undefined ? 1 : 0;
       if (ba !== aa) return ba - aa;
+      if (aa === 1) {
+        const ae = typeof a.recoveryAnchor?.epoch === "number" ? a.recoveryAnchor.epoch : -1;
+        const be = typeof b.recoveryAnchor?.epoch === "number" ? b.recoveryAnchor.epoch : -1;
+        if (be !== ae) return be - ae;
+      }
       if (b.at !== a.at) return b.at - a.at;
       if (b.seq !== a.seq) return b.seq - a.seq;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
@@ -208,6 +213,18 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   const { picked } = selectLogs(ws, from, held);
   const out: Record<string, unknown[]> = {};
   for (const [sub, f] of picked) out[sub] = f.chain;
+  return out;
+}
+
+/// All valid kept personal-lock chains of `sub` on this station (for `GET /vault/boxes` `ownChains` outside security
+/// mode so a replacement device can cryptographically verify pre-replace vaults anchored to a retired personal root).
+export function personalOwnVaultChains(_ws: string, from: PersonalSources, sub: string): unknown[][] {
+  const out: unknown[][] = [];
+  for (const [genesis, chain] of from.chains.every()) {
+    if (subOf(chain) !== sub) continue;
+    const f = fold(genesis, chain, sub);
+    if (f !== null) out.push(f.chain);
+  }
   return out;
 }
 

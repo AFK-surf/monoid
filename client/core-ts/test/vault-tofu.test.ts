@@ -4177,6 +4177,7 @@ test("R13 final invariants: revocation wins over missing recovery cert, ordinary
     const v2Key = new Uint8Array(32).fill(42);
     const v2Id = "v_01JA0000000000000000000002";
     const { sig: _s, ...v1Rest } = v1;
+    const { recoveryAnchor: _v1Anchor, ...v1RestNoAnchor } = v1Rest;
     const v2Ctx = keyContext("ws", v2Id, 0);
     const certWithPub2 = signVaultRecord(
       { v: 1 as const, ws: "ws", device: setupD.device, box: boxes.get(setupD.device)!.box, recovery: pub2, at: futureAt + 10 },
@@ -4185,7 +4186,7 @@ test("R13 final invariants: revocation wins over missing recovery cert, ordinary
     );
     const v2Real = signVaultRecord(
       {
-        ...v1Rest,
+        ...v1RestNoAnchor,
         id: v2Id,
         seq: 0,
         epoch: 0,

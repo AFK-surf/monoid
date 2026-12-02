@@ -3820,7 +3820,7 @@ let en : Map[String, String] = {
   "web-pages.vault.recoveryLost": "This personal vault currently has no usable recovery code. Keep at least one other trusted device so you can recover access if this device is lost.",
   "web-pages.vault.recoverReplaced.body": "If you saved your 24 recovery words, you can re-bind this vault to your current devices and restore its secrets.",
   "web-pages.vault.recoverReplaced.title": "Personal vault from previous trusted devices found",
-  "web-pages.vault.recoveredSanitized": "Recovered {n} vault(s); previous shared members and listing rules were reset — reconfigure if needed",
+  "web-pages.vault.recoveredPartialUnrecoverable": "Recovered {n} vault(s); {u} damaged or unverified earlier secret(s) could not be migrated",
   "web-pages.vault.setupConfirm.action": "Turn on",
   "web-pages.vault.setupConfirm.body": "Only authorized devices can decrypt your vault. Other devices need approval to open it.",
   "web-pages.vault.setupConfirm.bodyExisting": "Your personal vault only decrypts on authorized devices. Any unauthorized device will need approval from an authorized device while it's online.",
