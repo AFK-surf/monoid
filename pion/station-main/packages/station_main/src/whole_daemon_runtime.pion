@@ -708,7 +708,10 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
           let _ = st.core.remote.sweep(w_ms, low_disk=low_disk, disk_total=Some(disk_total), disk_still_low=if low_disk { Some(fn() -> Bool { station_ops::is_disk_low(ctx.data) }) } else { None })
         },
         on_runners=Some(fn(w_ms : Int64) -> Unit { sweep_whole_runners_os(ctx, st, w_ms) }),
-        on_disk_tier=Some(fn(tier : station_ops::DiskTier) -> Unit { let _ = update_replica_disk_tier(ctx, st, tier, wall) }),
+        on_disk_tier=Some(fn(tier : station_ops::DiskTier) -> Unit {
+          let _ = update_replica_disk_tier(ctx, st, tier, wall)
+          let _ = st.core.remote_disk_gate.update(tier, now)
+        }),
       )
       flush_status_watchers(ctx, st, now)
       // Enforce hard monotonic deadlines on all in-flight `WaitingAsyncOp` and `WaitingLinkPreview` streams.

@@ -765,3 +765,93 @@ test "w17j: WholeCore startup reconciles zombie small tasks via SQLite jobs tabl
     panic("new small:true task must start immediately with state=running, not blocked by zombies")
   }
 }
+
+test "whole_peer_tasks: low disk refuses write methods, advertises diskLow in describe, and keeps reads/cleanup open" {
+  // 1. Verify write-method classification covers all task/mirror/upload writes and allows read/stop/cleanup.
+  let writes = ["task.prepare", "task.start", "sync.begin", "sync.put", "sync.commit", "file.put"]
+  for i in 0..<writes.length() {
+    if !station_jobs::is_remote_disk_write_method(writes[i]) {
+      panic("expected write method to be gated: " + writes[i])
+    }
+  }
+  let allowed = ["describe", "task.get", "task.gets", "task.log", "task.list", "task.mirrors", "task.stop", "task.clean", "task.collected", "task.release", "file.get", "session.size", "session.close"]
+  for i in 0..<allowed.length() {
+    if station_jobs::is_remote_disk_write_method(allowed[i]) {
+      panic("expected read/stop/cleanup method to stay allowed: " + allowed[i])
+    }
+  }
+
+  // 2. End-to-end WholeCore::handle_peer_rpc low-disk refusal + describe advertisement + recovery.
+  let now_ref = [10000L]
+  let job_fs = mem_job_fs_port(fn() -> Int64 { now_ref[0] })
+  let fake_proc = w17f1_fake_proc_backend()
+  let core = w17f1_make_core(now_ref, job_fs, fake_proc)
+  let cur_tier : Array[station_ops::DiskTier] = [station_ops::DiskTier::Ok]
+  core.remote_disk_gate = station_ops::DiskLowGate::new(fn() -> station_ops::DiskTier { cur_tier[0] }, cache_ms=1000L)
+
+  // Healthy describe omits diskLow
+  let desc_ok = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), 10000L) {
+    Ok(v) => v
+    Err(e) => panic("healthy describe failed: " + e)
+  }
+  match desc_ok {
+    form::Json::Obj(es) => match form::json_obj_get(es, "diskLow") {
+      Some(_) => panic("healthy describe must omit diskLow")
+      None => ()
+    }
+    _ => panic("expected describe Obj")
+  }
+
+  // Enter Low disk tier -> describe advertises diskLow=true
+  cur_tier[0] = station_ops::DiskTier::Low
+  let desc_low = match core.handle_peer_rpc("peer-a", "ws-main", "describe", form::Json::Obj([]), 12000L) {
+    Ok(v) => v
+    Err(e) => panic("low-disk describe failed: " + e)
+  }
+  match desc_low {
+    form::Json::Obj(es) => match form::json_obj_get(es, "diskLow") {
+      Some(form::Json::Bool(true)) => ()
+      _ => panic("low-disk describe must advertise diskLow=true")
+    }
+    _ => panic("expected describe Obj")
+  }
+
+  // task.prepare & task.start are refused with REMOTE_DISK_LOW_REFUSAL
+  let prep_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-low")),
+    ("key", form::Json::Str("k-low-1")),
+    ("spec", form::Json::Obj([("command", form::Json::Str("echo hi"))])),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, 12001L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected prepare err: " + e) }
+    Ok(_) => panic("task.prepare must be refused on low disk")
+  }
+  let start_params = form::Json::Obj([
+    ("session", form::Json::Str("sess-low")),
+    ("key", form::Json::Str("k-low-1")),
+  ])
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.start", start_params, 12002L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected start err: " + e) }
+    Ok(_) => panic("task.start must be refused on low disk")
+  }
+
+  // Read/list stays open while disk is low
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.list", form::Json::Obj([("session", form::Json::Str("sess-low"))]), 12003L) {
+    Ok(_) => ()
+    Err(e) => panic("task.list must remain open on low disk: " + e)
+  }
+
+  // Hysteresis: Soft still refuses
+  cur_tier[0] = station_ops::DiskTier::Soft
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, 14000L) {
+    Err(e) => if e != station_jobs::REMOTE_DISK_LOW_REFUSAL { panic("unexpected soft err: " + e) }
+    Ok(_) => panic("task.prepare must stay refused across soft band (hysteresis)")
+  }
+
+  // Recovery to Ok clears refusal and allows task.prepare again
+  cur_tier[0] = station_ops::DiskTier::Ok
+  match core.handle_peer_rpc("peer-a", "ws-main", "task.prepare", prep_params, 16000L) {
+    Ok(_) => ()
+    Err(e) => panic("task.prepare must succeed after disk recovers to Ok: " + e)
+  }
+}

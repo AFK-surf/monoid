@@ -1265,6 +1265,7 @@ export const AgentsLive = (control: Control) =>
           const disk = await diskOf(data).catch(() => null);
           tier = disk === null ? "ok" : diskTier(disk.free, disk.total);
           notifyDiskTier(tier);
+          remote.setDiskTier(tier);
           const low = disk === null ? DISK_LOW_BYTES : diskLow(disk.total);
           if (tier !== "ok") {
             await upkeep.renewables(now, tier);

@@ -194,7 +194,7 @@ pub fn build_full_describe_base(
     ("sync", base_codec::json_int(1)),
     ("smallTasks", base_codec::json_int(1)),
   ])
-  base_codec::json_obj([
+  let fields : Array[(String, base_codec::Json)] = [
     ("protocol", base_codec::json_int(1)),
     ("version", base_codec::json_str(version)),
     ("os", base_codec::json_str(os_s)),
@@ -218,7 +218,11 @@ pub fn build_full_describe_base(
     ("mode", base_codec::json_str("full")),
     ("primaryOpen", base_codec::json_bool(core.store.is_primary_open())),
     ("activeObjects", base_codec::json_int(core.active_object_count())),
-  ])
+  ]
+  if core.remote_disk_gate.is_paused(now_ms) {
+    fields.push(("diskLow", base_codec::json_bool(true)))
+  }
+  base_codec::json_obj(fields)
 }
 
 pub fn build_full_describe_form(
@@ -423,6 +427,9 @@ pub fn handle_whole_core_task_rpc(
   params : form::Json,
   eff_now : Int64,
 ) -> Option[Result[form::Json, String]] {
+  if station_jobs::is_remote_disk_write_method(method) && core.remote_disk_gate.is_paused(eff_now) {
+    return Some(Err(station_jobs::REMOTE_DISK_LOW_REFUSAL))
+  }
   if method == "task.prepare" {
     let session = match require_peer_session_form(params) {
       Ok(s) => s

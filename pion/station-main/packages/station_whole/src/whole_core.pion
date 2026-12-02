@@ -419,6 +419,7 @@ pub struct WholeCore {
   pub job_notify_ready : Array[Bool]
   pub rig_can_migrate : Array[Bool]
   pub rig_load_failed : Array[Bool]
+  pub mut remote_disk_gate : station_ops::DiskLowGate
   pub sep : String
 }
 
@@ -879,6 +880,7 @@ pub fn WholeCore::init_pre_handover(
     job_notify_ready: job_notify_ready,
     rig_can_migrate: rig_can_migrate,
     rig_load_failed: rig_load_failed,
+    remote_disk_gate: station_ops::DiskLowGate::for_path(config.data_dir),
     sep: sep,
   }
 }

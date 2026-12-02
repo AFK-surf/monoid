@@ -8,6 +8,7 @@ pub let DISK_LOW_BYTES : Int64 = 20.to_int64() * 1073741824.to_int64()
 pub let DISK_SOFT_BYTES : Int64 = 30.to_int64() * 1073741824.to_int64()
 pub let DISK_EVERY_MS : Int64 = 300000.to_int64()
 pub let DISK_SOFT_EVERY_MS : Int64 = 30000.to_int64()
+pub let DISK_CHECK_CACHE_MS : Int64 = 10000.to_int64()
 
 pub enum DiskTier {
   Ok
@@ -52,6 +53,58 @@ pub fn next_disk_low_paused(paused : Bool, tier : DiskTier) -> Bool {
   }
 }
 
+/// Caches local disk-tier probes for `cache_ms` (default `DISK_CHECK_CACHE_MS`) with hysteresis
+/// (`next_disk_low_paused`), so incoming remote-task/mirror/upload bursts do at most one `statvfs`
+/// per `cache_ms` while catching sudden low-disk drops promptly.
+pub struct DiskLowGate {
+  pub mut paused : Bool
+  pub mut has_checked : Bool
+  pub mut checked_at_ms : Int64
+  pub cache_ms : Int64
+  pub probe : () -> DiskTier
+}
+
+pub fn DiskLowGate::new(
+  probe : () -> DiskTier,
+  cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
+) -> DiskLowGate {
+  DiskLowGate::{
+    paused: false,
+    has_checked: false,
+    checked_at_ms: 0L,
+    cache_ms: cache_ms,
+    probe: probe,
+  }
+}
+
+pub fn DiskLowGate::for_path(
+  data_dir : String,
+  cache_ms~ : Int64 = DISK_CHECK_CACHE_MS,
+) -> DiskLowGate {
+  DiskLowGate::new(
+    fn() -> DiskTier {
+      match disk_space(data_dir) {
+        Some(ds) => disk_tier(ds.free, ds.total)
+        None => DiskTier::Ok
+      }
+    },
+    cache_ms=cache_ms,
+  )
+}
+
+pub fn DiskLowGate::update(self : DiskLowGate, tier : DiskTier, now_ms : Int64) -> Bool {
+  self.paused = next_disk_low_paused(self.paused, tier)
+  self.has_checked = true
+  self.checked_at_ms = now_ms
+  self.paused
+}
+
+pub fn DiskLowGate::is_paused(self : DiskLowGate, now_ms : Int64) -> Bool {
+  if self.has_checked && now_ms - self.checked_at_ms < self.cache_ms {
+    return self.paused
+  }
+  self.update((self.probe)(), now_ms)
+}
 pub fn disk_every(tier : DiskTier) -> Int64 {
   match tier {
     DiskTier::Ok => DISK_EVERY_MS
