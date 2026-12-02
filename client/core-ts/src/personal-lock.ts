@@ -15,10 +15,6 @@ import { t } from "./i18n.ts";
 import { type Entry, WEB_DEVICE_SECS, canonical, entryHash, signedBytes } from "./lock.ts";
 import {
   PERSON_CHAIN_CANDIDATES_MAX,
-  TAG_PERSON_SIGN_KEY_DEVICE,
-  TAG_PERSON_SIGN_KEY_GENESIS,
-  personSignKeyDeviceForm,
-  personSignKeyGenesisForm,
   personSupersedes,
   unsupersededPersonChains,
 } from "./lock-form.ts";
@@ -68,6 +64,11 @@ const statedAs = (sub: string) => `personal-lock-stated-${hex(utf8(sub))}`;
 const STATED_KEPT = 64;
 /// The roots (genesis hashes) of the chains this device left behind when it began the lock anew, kept beside it.
 const leftAs = (sub: string) => `personal-lock-left-${hex(utf8(sub))}`;
+/// Roots this device was an active `member` signer on before switching to a different genesis via `joined(..., by)`
+/// where this device's same key is on the joined chain: persisted separately from `leftAs` (which also records
+/// unauthored `seen`/`landedOver` roots from `restart`) so only roots this key actually authorized require a
+/// `supersedes` attestation.
+const supersedeDueAs = (sub: string) => `personal-lock-supersede-due-${hex(utf8(sub))}`;
 /// The stations this device heard say they keep the lock pinned (`#seenBeside`), kept beside it with its root and when
 /// each last said so (seconds, this device's clock): what decides `replaced` asks them too, whatever the cloud lists.
 const keepersAs = (sub: string) => `personal-lock-keepers-${hex(utf8(sub))}`;
@@ -318,7 +319,7 @@ export class EarlyReads {
   readonly #reads = new Map<string, Effect.Effect<Uint8Array | null>>();
 
   constructor(host: Host, runner: Runner, subs: readonly string[]) {
-    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub), genesisAs(sub)])];
+    const keys = subs.length === 0 ? [] : [KEY_ID, ...subs.flatMap((sub) => [keptAs(sub), asideAs(sub), leftAs(sub), supersedeDueAs(sub), pendingAs(sub), statedAs(sub), preregMetaAs(sub), rejectedTofuAs(sub), notMineAs(sub), tofuWalAs(sub), tofuRecoveryKeepAs(sub), genesisAs(sub)])];
     for (const key of keys) this.#reads.set(key, Fiber.join(runner.fork(Effect.orElseSucceed(host.storageGet(key), () => null))));
   }
 
@@ -349,10 +350,6 @@ export type PersonalEnv = {
   /// The key this device signs workspaces' locks with (its signer), none while it has none: its entry on the chain
   /// says it, so any device of the person's that signs in a workspace can put the others in there (`signKeys`).
   signKey?: () => string | null;
-  /// Signs `bytes` with this device's vault/lock signer (`expectedKey`, `Signer.load`), returning 128-hex signature
-  /// or null when unavailable or mismatched. Used to emit `sign_key_sig` proving the holder of `sign_key` attested this
-  /// personal-lock root/entry.
-  signWithSignKey?: (expectedKey: string, bytes: Uint8Array) => Effect.Effect<string | null>;
   /// That signer, made where this device has none yet (as asking to be let in somewhere makes it, views/pair.ts
   /// `lock.pair`), nobody asked: what a lock begun here says of this device (`begin`). None where it signs nothing.
   makeSignKey?: () => Effect.Effect<string | null>;
@@ -510,6 +507,9 @@ export class PersonalLock {
   /// The roots of the chains this device left behind as it began anew, each person's: the stations may keep one still
   /// (they refused this device then, so the new chain reached only the cloud), and it is no lock begun elsewhere.
   readonly #left = new Map<string, Set<string>>();
+  /// Roots this device was an active signer on that still need an explicit `supersedes` attestation on the currently
+  /// pinned chain (`supersedeDueAs`).
+  readonly #supersedeDue = new Map<string, Set<string>>();
   /// The stations heard keeping the lock pinned, each person's (`keepersAs`): its root, and when each last said so.
   readonly #keepers = new Map<string, { root: string; at: Record<string, number>; over?: number }>();
   #myKey: string | null = null;
@@ -661,8 +661,8 @@ export class PersonalLock {
         // (read together, not one after another: at a start each waits its turn on the host's disk behind whatever else is
         // read or written then, and the vaults' pages and cards wait on all of them; core.start `own_lock_ms`)
         const read = (key: string) => this.#read(key);
-        const [kept, asideKept, left, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, genesisKept] = yield* Effect.all(
-          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(genesisAs(sub))],
+        const [kept, asideKept, left, supersedeDueKept, pendingKept, statedKept, id, preregKept, rejectedKept, walKept, recKeepKept, notMineKept, genesisKept] = yield* Effect.all(
+          [read(keptAs(sub)), read(asideAs(sub)), this.#leftKept(sub), read(supersedeDueAs(sub)), read(pendingAs(sub)), read(statedAs(sub)), read(KEY_ID), read(preregMetaAs(sub)), read(rejectedTofuAs(sub)), read(tofuWalAs(sub)), read(tofuRecoveryKeepAs(sub)), read(notMineAs(sub)), read(genesisAs(sub))],
           { concurrency: "unbounded" },
         );
         // (another refresh of this person read and took them meanwhile, and may have taken newer since: what was read here
@@ -677,6 +677,11 @@ export class PersonalLock {
             if (Array.isArray(aside)) this.#aside.set(sub, (aside as Entry[]).filter((e) => typeof e === "object" && e !== null && !on.has(hashOf(e))));
           }
           this.#left.set(sub, left);
+          const supDue = parseJson(supersedeDueKept) as unknown;
+          if (Array.isArray(supDue)) {
+            const set = new Set(supDue.filter((r): r is string => typeof r === "string" && HEX32.test(r)));
+            if (set.size > 0) this.#supersedeDue.set(sub, set);
+          }
           const pending = parseJson(pendingKept) as unknown;
           if (Array.isArray(pending)) this.#pending.set(sub, (pending as Pending[]).filter((x) => typeof x === "object" && x !== null && typeof x.id === "string" && typeof x.entry === "object"));
           const stated = parseJson(statedKept) as unknown;
@@ -992,17 +997,17 @@ export class PersonalLock {
     return unsupersededPersonChains(metas).map((m) => m.chain);
   }
 
-  /// Roots this device left behind that it has not yet attested as superseded on its pinned chain.
+  /// Roots this device was an active signer on that it has not yet attested as superseded on its pinned chain.
   #supersedesToSay(sub: string): string[] {
     if (this.standing(sub) !== "member") return [];
     const myKey = this.#keyOf(sub);
     const pinned = this.#pinned.get(sub);
-    const left = this.#left.get(sub);
-    if (myKey === null || pinned === undefined || pinned.length === 0 || left === undefined || left.size === 0) return [];
+    const due = this.#supersedeDue.get(sub);
+    if (myKey === null || pinned === undefined || pinned.length === 0 || due === undefined || due.size === 0) return [];
     const selfGenesis = entryHash(pinned[0]!);
     const said = personSupersedes(pinned, selfGenesis);
     const out: string[] = [];
-    for (const root of left) {
+    for (const root of due) {
       if (HEX32.test(root) && root !== selfGenesis && !said.get(root)?.has(myKey)) out.push(root);
     }
     out.sort();
@@ -1766,16 +1771,69 @@ export class PersonalLock {
       : writePin;
     return Effect.andThen(
       pinnedWrite,
-      Effect.suspend(() => {
-        const pendingGen = this.#cloudGenesis.get(sub);
-        if (pendingGen === undefined) return Effect.void;
-        const nowRoot = this.root(sub);
-        if (nowRoot !== null && (pendingGen.replace === null || nowRoot !== pendingGen.replace)) {
-          return this.#clearPendingGenesis(sub);
-        }
-        return Effect.void;
-      }),
+      Effect.andThen(
+        Effect.suspend(() => {
+          const pendingGen = this.#cloudGenesis.get(sub);
+          if (pendingGen === undefined) return Effect.void;
+          const nowRoot = this.root(sub);
+          if (nowRoot !== null && (pendingGen.replace === null || nowRoot !== pendingGen.replace)) {
+            return this.#clearPendingGenesis(sub);
+          }
+          return Effect.void;
+        }),
+        Effect.suspend(() => this.#pruneSupersedeDue(sub)),
+      ),
     );
+  }
+
+  /// Record roots this device was an active signer on that must still be attested via `supersedes` on the pinned chain.
+  #markSupersedeDue(sub: string, roots: readonly string[]): Effect.Effect<void, CoreError> {
+    return Effect.gen({ self: this }, function* () {
+      const pinned = this.#pinned.get(sub);
+      const selfGenesis = pinned && pinned.length > 0 ? entryHash(pinned[0]!) : null;
+      const myKey = this.#keyOf(sub);
+      const said = selfGenesis !== null && pinned !== undefined ? personSupersedes(pinned, selfGenesis) : new Map<string, Set<string>>();
+      const had = this.#supersedeDue.get(sub) ?? new Set<string>();
+      const next = new Set<string>();
+      for (const r of [...had, ...roots]) {
+        if (!HEX32.test(r)) continue;
+        if (r === selfGenesis) continue;
+        if (myKey !== null && said.get(r)?.has(myKey)) continue;
+        next.add(r);
+      }
+      if (next.size === had.size && [...next].every((r) => had.has(r))) return;
+      if (next.size === 0) {
+        this.#supersedeDue.delete(sub);
+        yield* Effect.mapError(this.#write(supersedeDueAs(sub), null), asCoreError);
+      } else {
+        this.#supersedeDue.set(sub, next);
+        yield* Effect.mapError(this.#write(supersedeDueAs(sub), utf8(JSON.stringify([...next].sort()))), asCoreError);
+      }
+    });
+  }
+
+  /// Drop any `#supersedeDue` root already matching the pinned genesis or already attested by this device's active key.
+  #pruneSupersedeDue(sub: string): Effect.Effect<void> {
+    const had = this.#supersedeDue.get(sub);
+    if (had === undefined || had.size === 0) return Effect.void;
+    const pinned = this.#pinned.get(sub);
+    const selfGenesis = pinned && pinned.length > 0 ? entryHash(pinned[0]!) : null;
+    const myKey = this.#keyOf(sub);
+    const said = selfGenesis !== null && pinned !== undefined ? personSupersedes(pinned, selfGenesis) : new Map<string, Set<string>>();
+    const next = new Set<string>();
+    for (const r of had) {
+      if (!HEX32.test(r)) continue;
+      if (r === selfGenesis) continue;
+      if (myKey !== null && said.get(r)?.has(myKey)) continue;
+      next.add(r);
+    }
+    if (next.size === had.size && [...next].every((r) => had.has(r))) return Effect.void;
+    if (next.size === 0) {
+      this.#supersedeDue.delete(sub);
+      return Effect.ignore(this.#write(supersedeDueAs(sub), null));
+    }
+    this.#supersedeDue.set(sub, next);
+    return Effect.ignore(this.#write(supersedeDueAs(sub), utf8(JSON.stringify([...next].sort()))));
   }
 
   /// `roots` kept as left behind (beside the pinned chain, its write failing as the pin's does), never the root of the
@@ -1824,16 +1882,6 @@ export class PersonalLock {
     return out;
   }
 
-  #signSignKeyTagged(signKey: string | null, tag: string, formText: string): Effect.Effect<string | null> {
-    if (signKey === null || this.#env.signWithSignKey === undefined) return Effect.succeed(null);
-    const a = utf8(`${tag}\0`);
-    const b = sha256(utf8(formText));
-    const msg = new Uint8Array(a.length + b.length);
-    msg.set(a, 0);
-    msg.set(b, a.length);
-    return Effect.orElseSucceed(this.#env.signWithSignKey(signKey, msg), () => null);
-  }
-
   /// With the seed in hand for something else: this device said again on the chain with the key it signs workspaces'
   /// locks with, where its entry lacks it or names another (the rules take a device entry for a key on the chain as that
   /// device said again). Nothing more is asked of the person; a failure only leaves it unsaid until the next time.
@@ -1845,23 +1893,17 @@ export class PersonalLock {
       const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
       const unsaidSup = this.#supersedesToSay(sub);
       const needSignKey = signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
-      const needProof = signKey !== null && mine !== undefined && mine.said?.sign_key === signKey && typeof mine.said?.sign_key_sig !== "string" && this.#env.signWithSignKey !== undefined;
-      if (mine === undefined || (!needSignKey && !needProof && unsaidSup.length === 0)) {
+      if (mine === undefined || (!needSignKey && unsaidSup.length === 0)) {
         yield* this.#addBinds(sub, seed, within);
         return;
       }
       const { key, id, label } = mine.device;
       const keepSignKey = signKey ?? (typeof mine.said?.sign_key === "string" && SIGN_KEY.test(mine.said.sign_key) ? mine.said.sign_key : null);
-      const genesis = this.root(sub);
-      const signKeySig = keepSignKey !== null && keepSignKey === signKey && genesis !== null
-        ? yield* this.#signSignKeyTagged(keepSignKey, TAG_PERSON_SIGN_KEY_DEVICE, personSignKeyDeviceForm({ sub, genesis, id, key, sign_key: keepSignKey }))
-        : null;
       const body = {
         key,
         id,
         label,
         ...(keepSignKey !== null ? { sign_key: keepSignKey } : {}),
-        ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}),
         ...(unsaidSup.length > 0 ? { supersedes: unsaidSup } : {}),
       };
       yield* Effect.ignore(this.#append(sub, seed, "device", body, true, within), { log: "Unhandled", message: "personal lock: this device said again" });
@@ -1894,24 +1936,14 @@ export class PersonalLock {
     return signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
   }
 
-  /// Whether this device's last entry on `sub`'s pinned chain names its current `sign_key` without a cryptographic
-  /// `sign_key_sig` binding: when a competing forged root copies `sign_key`, stations fail closed until this device
-  /// restates with `sign_key_sig`.
-  signKeyProofUnsaid(sub: string): boolean {
-    const signKey = this.#mySignKey();
-    const myKey = this.#keyOf(sub);
-    const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
-    return this.#env.signWithSignKey !== undefined && signKey !== null && mine !== undefined && mine.said?.sign_key === signKey && typeof mine.said?.sign_key_sig !== "string";
-  }
-
-  /// This device said again on `sub`'s chain with its signer (plus `sign_key_sig` proof and any unsaid `supersedes`),
+  /// This device said again on `sub`'s chain with its signer (and any unsaid `supersedes`),
   /// by itself, the person asked once (`reason`): what `#restate` does as it rides on another ask, for a device whose
   /// person asks nothing else of it (views/vault.ts `whyNot`, the call `lock.confirmSigner`). Nothing where already said.
   /// Null, or, no station of theirs taking it by the call's wait, `{pending}`, its row.
   confirmSigner(sub: string, reason: string): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      if (!this.signerUnsaid(sub) && !this.signKeyProofUnsaid(sub) && this.#supersedesToSay(sub).length === 0) return null;
+      if (!this.signerUnsaid(sub) && this.#supersedesToSay(sub).length === 0) return null;
       const seed = yield* this.#unseal(sub, reason);
       const within = this.asked();
       // (what lost its place signed again first, with the seed in hand: it may have said this device again already)
@@ -1921,25 +1953,19 @@ export class PersonalLock {
       const signKey = this.#mySignKey();
       const unsaidSup = this.#supersedesToSay(sub);
       const needSigner = signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
-      const needProof = this.#env.signWithSignKey !== undefined && signKey !== null && mine !== undefined && mine.said?.sign_key === signKey && typeof mine.said?.sign_key_sig !== "string";
       // (said meanwhile, as the person was asked, or as what lost its place was signed again)
-      if (mine === undefined || (!needSigner && !needProof && unsaidSup.length === 0)) {
+      if (mine === undefined || (!needSigner && unsaidSup.length === 0)) {
         yield* this.#addBinds(sub, seed, within);
         yield* this.#addApproved(sub, seed, within);
         return null;
       }
       const { key, id, label } = mine.device;
       const keepSignKey = signKey ?? (typeof mine.said?.sign_key === "string" && SIGN_KEY.test(mine.said.sign_key) ? mine.said.sign_key : null);
-      const genesis = this.root(sub);
-      const signKeySig = keepSignKey !== null && keepSignKey === signKey && genesis !== null
-        ? yield* this.#signSignKeyTagged(keepSignKey, TAG_PERSON_SIGN_KEY_DEVICE, personSignKeyDeviceForm({ sub, genesis, id, key, sign_key: keepSignKey }))
-        : null;
       const pending = yield* this.#append(sub, seed, "device", {
         key,
         id,
         label,
         ...(keepSignKey !== null ? { sign_key: keepSignKey } : {}),
-        ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}),
         ...(unsaidSup.length > 0 ? { supersedes: unsaidSup } : {}),
       }, false, within);
       if (pending === null) {
@@ -1950,13 +1976,13 @@ export class PersonalLock {
     });
   }
 
-  /// Genesis roots this device left behind that it has not yet attested as superseded on its pinned chain.
+  /// Genesis roots this device was an active signer on that it has not yet attested as superseded on its pinned chain.
   supersedeUnsaid(sub: string): readonly string[] {
     return this.#supersedesToSay(sub);
   }
 
   /// Publish a self-signed device entry attesting that this device left earlier genesis roots (`supersedeUnsaid`).
-  /// Preserves the device's current `sign_key` (and attaches `sign_key_sig`) so the restatement does not clear it.
+  /// Preserves the device's current `sign_key` so the restatement does not clear it.
   attestSupersede(sub: string, reason: string): Effect.Effect<{ pending: PendingRow } | null, CoreError> {
     return Effect.gen({ self: this }, function* () {
       if (this.standing(sub) !== "member") return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
@@ -1975,16 +2001,11 @@ export class PersonalLock {
       const { key, id, label } = mine.device;
       const signKey = this.#mySignKey();
       const keepSignKey = signKey ?? (typeof mine.said?.sign_key === "string" && SIGN_KEY.test(mine.said.sign_key) ? mine.said.sign_key : null);
-      const genesis = this.root(sub);
-      const signKeySig = keepSignKey !== null && keepSignKey === signKey && genesis !== null
-        ? yield* this.#signSignKeyTagged(keepSignKey, TAG_PERSON_SIGN_KEY_DEVICE, personSignKeyDeviceForm({ sub, genesis, id, key, sign_key: keepSignKey }))
-        : null;
       const pending = yield* this.#append(sub, seed, "device", {
         key,
         id,
         label,
         ...(keepSignKey !== null ? { sign_key: keepSignKey } : {}),
-        ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}),
         supersedes: unsaidSup,
       }, false, within);
       if (pending === null) {
@@ -2789,6 +2810,7 @@ export class PersonalLock {
     from: string | null = null,
     explicitRestart = false,
     confirmedReplace: string | null = null,
+    signingKeyOverride: string | null = null,
   ): Effect.Effect<Effect.Effect<Pending | null, CoreError>, CoreError> {
     return Effect.gen({ self: this }, function* () {
       // (after what is pending here that goes on from the chain pinned, one after another: what this device does is
@@ -2799,7 +2821,7 @@ export class PersonalLock {
       const stated = typeof said === "function" ? (said as (after: readonly Entry[]) => { ws: string; body: unknown } | null)(after) : null;
       if (typeof said === "function" && stated === null) return yield* Effect.fail(new CoreError("lock_unkept", "the body of a statement signed again is not kept here"));
       const body = stated === null ? said : { t: rules.ws_tag_js(stated.ws, entryHash(after[0]!), crypto) as string, h: rules.body_hash_js(stated.body, crypto) as string };
-      const signingKey = kind === "genesis" ? this.#myKey! : (this.#keyOf(sub) ?? this.#myKey!);
+      const signingKey = signingKeyOverride ?? (kind === "genesis" ? this.#myKey! : (this.#keyOf(sub) ?? this.#myKey!));
       // Use the exact target snapshotted BEFORE the biometric prompt (`confirmedReplace`), never re-reading mutable
       // `#seen` after the prompt so a concurrent root arriving during confirmation cannot be silently overwritten.
       const replaceTarget = explicitRestart ? confirmedReplace : null;
@@ -3077,7 +3099,7 @@ export class PersonalLock {
   /// device's whose fate is not known (not taken nor refused in time, or its ask given up, maybe on its way still)
   /// refuses a begin decided on a read begun before it gave up (`#doubted`): a read begun after hears it where it
   /// landed.
-  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, decidedOn: number | null, within?: Asked, confirmedReplace: string | null = null): Effect.Effect<void, CoreError> {
+  #beginHere(sub: string, seed: Uint8Array, body: unknown, over: string | null, decidedOn: number | null, within?: Asked, confirmedReplace: string | null = null, signingKeyOverride: string | null = null): Effect.Effect<void, CoreError> {
     return this.#turn(sub).withPermits(1)(Effect.gen({ self: this }, function* () {
       // (a begin on a read, none seen as it was decided (`#beginWith`): one seen now was heard meanwhile; the person's
       // `restart` goes on whatever is seen, as `#seen` of a device outside is only the chain a station told last)
@@ -3085,7 +3107,7 @@ export class PersonalLock {
       const doubt = this.#doubted.get(sub);
       if (decidedOn !== null && doubt !== undefined && decidedOn <= doubt) return yield* Effect.fail(this.notKnownNone());
       this.#beginning.set(sub, over);
-      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null, null, decidedOn === null, confirmedReplace), Effect.sync(() => void this.#beginning.delete(sub))));
+      const signing = Effect.flatten(Effect.ensuring(this.#signHere(sub, seed, "genesis", body, false, within, 0, null, null, decidedOn === null, confirmedReplace, signingKeyOverride), Effect.sync(() => void this.#beginning.delete(sub))));
       // (not pinned, it may land yet, refused as it was by one station while another still had it on its way)
       yield* Effect.onExit(signing, (exit) => Effect.sync(() => {
         if (exit._tag === "Success") this.#doubted.delete(sub);
@@ -3108,7 +3130,7 @@ export class PersonalLock {
   /// Like `begin`, also reading `extraKeys` in the same single biometric prompt (`#unsealWith`) when the personal
   /// signer key already exists (`made === null`), or reading `extraKeys` as the single prompt when generating it anew.
   /// `over`: the root of the lock pinned it is begun in place of (`restart`), none for one begun where none is.
-  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[] }, CoreError> {
+  #beginWith(sub: string, reason: string, extraKeys: readonly string[], over: string | null, decidedOn: number | null): Effect.Effect<{ seed: Uint8Array; extra: (Uint8Array | null)[]; key: string }, CoreError> {
     const { host } = this.#env;
     return Effect.gen({ self: this }, function* () {
       // (the lock seen as it was asked for, before the person is: one heard while they were asked is one begun meanwhile.
@@ -3119,23 +3141,38 @@ export class PersonalLock {
       // Snapshot the exact root the person sees BEFORE the biometric prompt so a concurrent root arriving while the
       // prompt is open can never be silently overwritten by `replace`.
       const confirmedReplace = decidedOn === null ? (seen ?? over) : null;
+      // When restarting as an active `member` whose current chain key is a claimed TOFU pre-registration key
+      // (`preregSecretAs(sub)`), sign the replacement genesis with that exact key so `supersedes: [over]` is
+      // authorized by a signer of `over` (allowing stations to converge automatically).
+      const slot = this.#prereg.get(sub);
+      const wasMember = over !== null && this.standing(sub) === "member";
+      const usePrereg = wasMember && slot?.claimed === true && this.#secretKeyOf(sub) === preregSecretAs(sub);
       const hasExtraRead = extraKeys.length > 0 && (host.secureGetMany !== undefined || host.secureGet !== undefined);
-      const { id: key, seed: made } = yield* this.#madeKey(hasExtraRead ? null : reason);
-      const id = yield* this.#env.device();
+      let key: string;
       let seed: Uint8Array;
       let extra: (Uint8Array | null)[] = [];
-      if (made === null) {
-        const unsealed = yield* this.#unsealKeyWith(KEY, reason, extraKeys);
+      if (usePrereg) {
+        key = slot!.key;
+        const unsealed = yield* this.#unsealKeyWith(preregSecretAs(sub), reason, extraKeys);
         seed = unsealed.seed;
         extra = unsealed.extra;
       } else {
-        seed = made;
-        if (extraKeys.length > 0 && host.secureGetMany) {
-          extra = [...(yield* Effect.mapError(host.secureGetMany(extraKeys, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key")))];
-        } else if (extraKeys.length > 0 && host.secureGet) {
-          for (const k of extraKeys) extra.push(yield* Effect.mapError(host.secureGet(k, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key")));
+        const { id: madeKey, seed: made } = yield* this.#madeKey(hasExtraRead ? null : reason);
+        key = madeKey;
+        if (made === null) {
+          const unsealed = yield* this.#unsealKeyWith(KEY, reason, extraKeys);
+          seed = unsealed.seed;
+          extra = unsealed.extra;
+        } else {
+          seed = made;
+          if (extraKeys.length > 0 && host.secureGetMany) {
+            extra = [...(yield* Effect.mapError(host.secureGetMany(extraKeys, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key")))];
+          } else if (extraKeys.length > 0 && host.secureGet) {
+            for (const k of extraKeys) extra.push(yield* Effect.mapError(host.secureGet(k, { user: true, reason }), (e) => CoreError.refused(e, "personal_no_key")));
+          }
         }
       }
+      const id = yield* this.#env.device();
       // The chains it leaves behind: the one pinned, and one seen where this device was outside it (a station that
       // refused this device keeps it still, and is to be brought the new one, not taken for a lock begun elsewhere).
       // (the one pinned let go of as the genesis lands: `#landed`)
@@ -3145,15 +3182,21 @@ export class PersonalLock {
       // a newcomer's says it, its signer made as it asks, round 24 of apps/mbui/e2e/locks-moved.ts, 2026-11-14)
       if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
       const signKey = this.#mySignKey();
-      const signKeySig = signKey !== null
-        ? yield* this.#signSignKeyTagged(signKey, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({ sub, id, key, sign_key: signKey }))
-        : null;
       const baseSig = signKey !== null && this.#env.signBase !== undefined
         ? yield* Effect.orElseSucceed(this.#env.signBase(tofuGenesisBaseBytes({ sub, base: id, key, sign_key: signKey })), () => null)
         : null;
-      // Additive optional fields (`supersedes`, `sign_key_sig`): older stations accept and store them without error
-      // (MoonBit `person_fold` ignores unknown device fields) and automatically converge once upgraded.
-      const supersedeRoots = [...new Set([over, ...(this.#left.get(sub) ?? [])].filter((r): r is string => typeof r === "string" && HEX32.test(r)))].sort();
+      // Only attest `supersedes` for roots this exact signing key was an active member signer on: `over` when
+      // restarting as `member` with the same key, plus any carried-over `#supersedeDue` roots for this key.
+      const sameKeyAsPinned = this.#keyOf(sub) === key;
+      const canSupersedeOver = wasMember && sameKeyAsPinned;
+      const supersedeRoots = [
+        ...new Set(
+          [
+            ...(canSupersedeOver ? [over] : []),
+            ...(sameKeyAsPinned ? [...(this.#supersedeDue.get(sub) ?? [])] : []),
+          ].filter((r): r is string => typeof r === "string" && HEX32.test(r)),
+        ),
+      ].sort();
       // (its wait made after the key's prompt: its time begins at the stations)
       this.#seenAsLanded.delete(sub);
       const begun = yield* Effect.result(this.#beginHere(sub, seed, {
@@ -3163,15 +3206,14 @@ export class PersonalLock {
           id,
           label: this.#env.label(),
           ...(signKey !== null ? { sign_key: signKey } : {}),
-          ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}),
           ...(baseSig !== null ? { base_sig: baseSig } : {}),
           ...(supersedeRoots.length > 0 ? { supersedes: supersedeRoots } : {}),
         },
-      }, over, decidedOn, this.asked(), confirmedReplace));
+      }, over, decidedOn, this.asked(), confirmedReplace, key));
       if (begun._tag === "Failure") {
         // (begun meanwhile by another ask of this device's, by the same key: that lock is the one asked for, its seed in
         // hand; another pinned meanwhile is told as the refusal says)
-        if (begun.failure.code === "personal_begun" && over === null && this.#myKey === key && this.#keyOf(sub) === key && this.standing(sub) === "member") return { seed, extra };
+        if (begun.failure.code === "personal_begun" && over === null && this.#myKey === key && this.#keyOf(sub) === key && this.standing(sub) === "member") return { seed, extra, key };
         return yield* Effect.fail(begun.failure);
       }
       // (and what was seen as it landed: a `restart` leaves every lock it knew of, a station's last word changing as the
@@ -3183,7 +3225,7 @@ export class PersonalLock {
       // one. A device still on the one left goes on hearing it was replaced, `#heard`.)
       this.#putSeen(sub, null);
       this.#env.changed();
-      return { seed, extra };
+      return { seed, extra, key };
     });
   }
 
@@ -3233,10 +3275,7 @@ export class PersonalLock {
         seed = made.seed;
         const id = yield* this.#env.device();
         const signKey = this.#mySignKey();
-        const signKeySig = signKey !== null
-          ? yield* this.#signSignKeyTagged(signKey, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({ sub, id, key, sign_key: signKey }))
-          : null;
-        body = { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}), ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}) } };
+        body = { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } };
       }
       const begun = yield* Effect.result(this.#beginHere(sub, seed ?? new Uint8Array(0), body, null, this.#decidedOn(sub, read)));
       if (begun._tag === "Failure") {
@@ -3747,18 +3786,32 @@ export class PersonalLock {
       const claimedKey = slot?.claimed === true ? slot.key : null;
       const hasMine = chain !== null && ((this.#myKey !== null && chain.devices.has(this.#myKey)) || (claimedKey !== null && chain.devices.has(claimedKey)));
       if (!hasMine) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
+      const beforeEntries = this.#pinned.get(sub);
       const before = this.root(sub);
+      const beforeStanding = this.standing(sub);
+      const beforeKey = this.#keyOf(sub);
       const other = before !== null && before !== entryHash(entries[0]!);
       if (by !== undefined) {
         // (the device whose code was typed on it: that device's own lock, as it vouched for it; also with nothing
         // pinned, where the stations keep several geneses and none is chosen by itself, views/pair.ts `approvedNow`)
         if (![...chain.devices.values()].some((d) => by.has(d.id))) return yield* Effect.fail(new CoreError("personal_outside", t("core-misc.personal.outside")));
-      } else if (other && this.standing(sub) === "member") return;
+      } else if (other && beforeStanding === "member") return;
+      const canSupersedeBefore = by !== undefined && other && beforeStanding === "member" && beforeKey !== null && chain.devices.has(beforeKey);
+      const dueBefore: string[] = [];
+      if (canSupersedeBefore && before !== null) {
+        dueBefore.push(before);
+        if (beforeEntries && beforeEntries.length > 0) {
+          for (const [supRoot, signers] of personSupersedes(beforeEntries, before)) {
+            if (signers.has(beforeKey)) dueBefore.push(supRoot);
+          }
+        }
+      }
       yield* this.#pin(sub, entries);
       this.#putSeen(sub, null);
       this.#candidates.delete(sub);
       // (`#leave` never keeps the root pinned now as left: the one joined is taken out where it was)
       yield* this.#leave(sub, by !== undefined && other ? [before!] : []);
+      yield* this.#markSupersedeDue(sub, dueBefore);
       this.#env.changed();
     });
   }
@@ -3830,12 +3883,14 @@ export class PersonalLock {
         // Clear any claimed TOFU pre-registration binding so `#heard` can never silently re-pin the forgotten lock
         // or an adversary root carrying this device's old pre-registration public key.
         this.#prereg.delete(sub);
+        this.#supersedeDue.delete(sub);
         this.#candidates.delete(sub);
         this.#clearCandidateCache(sub);
         yield* Effect.mapError(this.#write(keptAs(sub), null), asCoreError);
         yield* Effect.ignore(this.#write(asideAs(sub), null));
         yield* Effect.ignore(this.#write(genesisAs(sub), null));
         yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+        yield* Effect.ignore(this.#write(supersedeDueAs(sub), null));
         this.#env.changed();
       }));
       return null;
@@ -3844,13 +3899,34 @@ export class PersonalLock {
 
   /// All this person's devices lost but this one or a new one: a new lock, in the place of the one the cloud has. The
   /// devices that pinned that one do not follow it by themselves (`replaced`).
-  /// Only clears an existing TOFU pre-registration binding/WAL AFTER `this.begin` succeeds, so cancelling the
-  /// biometric prompt leaves a TOFU-joined device intact as `member`.
+  /// Only updates/clears an existing TOFU pre-registration binding/WAL AFTER `#beginWith` succeeds, so cancelling the
+  /// biometric prompt leaves a TOFU-joined device intact as `member`. When the restart signed with the claimed TOFU
+  /// pre-registration key (`preregSecretAs(sub)`), keeps the claimed binding pointed at the new root so the device
+  /// remains `member` across restarts.
   restart(sub: string, reason: string): Effect.Effect<null, CoreError> {
     return Effect.gen({ self: this }, function* () {
-      yield* this.#beginWith(sub, reason, [], this.root(sub), null);
-      this.#prereg.delete(sub);
-      yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+      const { key } = yield* this.#beginWith(sub, reason, [], this.root(sub), null);
+      const slot = this.#prereg.get(sub);
+      if (slot?.claimed === true && slot.key === key) {
+        const newPinned = this.#pinned.get(sub) ?? [];
+        const newRoot = newPinned.length > 0 ? entryHash(newPinned[0]!) : undefined;
+        const newHead = newPinned.length > 0 ? entryHash(newPinned[newPinned.length - 1]!) : undefined;
+        const updated: PreRegMeta = {
+          v: 1,
+          sub: slot.sub,
+          base: slot.base,
+          key: slot.key,
+          key_sig: slot.key_sig,
+          claimed: true,
+          ...(newRoot !== undefined ? { claimedRoot: newRoot } : {}),
+          ...(newHead !== undefined ? { claimedHead: newHead } : {}),
+        };
+        this.#prereg.set(sub, updated);
+        yield* Effect.ignore(this.#write(preregMetaAs(sub), utf8(JSON.stringify(updated))));
+      } else {
+        this.#prereg.delete(sub);
+        yield* Effect.ignore(this.#write(preregMetaAs(sub), null));
+      }
       yield* this.retireTofuWal(sub);
       this.#env.changed();
       return null;
@@ -4712,7 +4788,6 @@ export class PersonalLock {
           if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
           const signKey = this.#mySignKey();
           if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
-          const signKeySig = yield* this.#signSignKeyTagged(signKey, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({ sub, id: base, key, sign_key: signKey }));
           const baseSig = this.#env.signBase !== undefined
             ? yield* this.#env.signBase(tofuGenesisBaseBytes({ sub, base, key, sign_key: signKey }))
             : null;
@@ -4729,7 +4804,7 @@ export class PersonalLock {
             seed,
             key,
             "genesis",
-            { sub, device: { key, id: base, label: this.#env.label(), sign_key: signKey, ...(signKeySig !== null ? { sign_key_sig: signKeySig } : {}), ...(baseSig !== null ? { base_sig: baseSig } : {}) } },
+            { sub, device: { key, id: base, label: this.#env.label(), sign_key: signKey, ...(baseSig !== null ? { base_sig: baseSig } : {}) } },
             [],
           );
           const chain: Entry[] = [g];

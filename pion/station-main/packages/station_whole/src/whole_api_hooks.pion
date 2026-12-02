@@ -14,6 +14,7 @@ import "station_screens"
 pub struct WholeApiRuntimeHooks {
   pub mut lock_of : Option[(String) -> Option[lock::LockState]]
   pub mut chains_of : Option[(String) -> form::Json]
+  pub mut conflicts_of : Option[(String) -> Array[String]]
   pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
   pub mut on_cloud_origin : Option[(String, station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_workspace_join : Option[(base_codec::Json) -> Result[base_codec::Json, String]]
@@ -70,6 +71,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
   WholeApiRuntimeHooks::{
     lock_of: None,
     chains_of: None,
+    conflicts_of: None,
     on_restart: None,
     on_cloud_origin: None,
     on_workspace_join: None,

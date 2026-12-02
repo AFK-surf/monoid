@@ -25,6 +25,8 @@ export type VaultDeps = {
   lock(workspace: string, viewer?: Viewer): LockState | null;
   /// The personal chains selected for each member outside security mode (cloud/vault-lock.ts `personalVaultChains`).
   chains?(workspace: string): Record<string, unknown[]>;
+  /// Members with unresolved multi-root personal-lock conflicts outside security mode (`personalVaultConflicts`).
+  conflicts?(workspace: string): string[];
   events?: Events;
   /// Wait for an older station's writes to stop; undefined means the handover is already complete.
   beforeWrite?(): false | Promise<boolean> | undefined;
@@ -118,7 +120,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
   return members === null ? l : { ...l, members };
 }
 
-export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: VaultDeps): Route[] => {
+export const routes = ({ vaults, lock, chains, conflicts, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
   const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
@@ -381,7 +383,11 @@ export const routes = ({ vaults, lock, chains, events, boxed, beforeWrite }: Vau
           const rawChains = chains?.(l.ws) ?? {};
           const memberChains: Record<string, unknown[]> = {};
           for (const [sub, ch] of Object.entries(rawChains)) if (l.members.has(sub)) memberChains[sub] = ch;
-          return json(200, JSON.stringify({ boxes: kept, chains: memberChains, roles }));
+          const memberConflicts = (conflicts?.(l.ws) ?? []).filter((sub) => l.members.has(sub)).sort();
+          const payload = memberConflicts.length > 0
+            ? { boxes: kept, chains: memberChains, roles, conflicts: memberConflicts }
+            : { boxes: kept, chains: memberChains, roles };
+          return json(200, JSON.stringify(payload));
         }
         return json(200, JSON.stringify({ boxes: kept }));
       },

@@ -358,7 +358,7 @@ const S = "string" as const;
 const FILE_OPEN_PART = 4 * 1024 * 1024;
 
 /// The vault's calls (views/vault.ts).
-export const VAULT_CALLS = ["state", "lock", "setup", "setupPreview", "acceptTofu", "rejectTofu", "revealPendingRecovery", "confirmRecovery", "create", "delete", "addDevice", "setMembers", "addMember", "removeMember", "requestJoin", "cancelJoin", "dismissJoin", "ask", "hidePrompt", "prompts", "putItem", "deleteItem", "open", "recover", "approve", "deny", "setLasts", "migrate", "oauthBegin", "oauthComplete", "browseCandidates"];
+export const VAULT_CALLS = ["state", "lock", "setup", "setupPreview", "acceptTofu", "rejectTofu", "acceptMemberLock", "revealPendingRecovery", "confirmRecovery", "create", "delete", "addDevice", "setMembers", "addMember", "removeMember", "requestJoin", "cancelJoin", "dismissJoin", "ask", "hidePrompt", "prompts", "putItem", "deleteItem", "open", "recover", "approve", "deny", "setLasts", "migrate", "oauthBegin", "oauthComplete", "browseCandidates"];
 
 /// Built-in password manager plugin calls (views/passwords.ts).
 export const PASSWORD_CALLS = ["state", "setEnabled", "connect", "unlock", "lock", "sync", "setSettings", "disconnect", "approve", "deny", "signinFill"];

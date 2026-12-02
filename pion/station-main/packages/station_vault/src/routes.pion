@@ -1670,6 +1670,7 @@ pub fn handle_get_boxes(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   chains_fn : Option[(String) -> form::Json] = None,
+  conflicts_fn : Option[(String) -> Array[String]] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1719,13 +1720,27 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
-    return route_ok(
-      form::Json::Obj([
-        ("boxes", form::Json::Arr(kept)),
-        ("chains", form::Json::Obj(chain_fields)),
-        ("roles", form::Json::Obj(role_fields)),
-      ]),
-    )
+    let conflict_items : Array[form::Json] = []
+    match conflicts_fn {
+      Some(f) => {
+        let cs = f(l.ws)
+        for i in 0..<cs.length() {
+          if l.members.contains(cs[i]) {
+            conflict_items.push(form::Json::Str(cs[i]))
+          }
+        }
+      }
+      None => ()
+    }
+    let fields : Array[(String, form::Json)] = [
+      ("boxes", form::Json::Arr(kept)),
+      ("chains", form::Json::Obj(chain_fields)),
+      ("roles", form::Json::Obj(role_fields)),
+    ]
+    if conflict_items.length() > 0 {
+      fields.push(("conflicts", form::Json::Arr(conflict_items)))
+    }
+    return route_ok(form::Json::Obj(fields))
   }
   route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))
 }

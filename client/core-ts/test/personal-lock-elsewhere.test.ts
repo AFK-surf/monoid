@@ -872,14 +872,9 @@ test("restart writes directed supersedes in genesis; joined + attestSupersede hi
   }
 });
 
-test("selectMemberChain fails closed on unanchored/unverified teammate root conflicts and honors verified sign_key_sig regardless of order", async () => {
-  const { selectMemberChain } = await import("../src/views/vault.ts");
-  const { Signer } = await import("../src/lock.ts");
-  const { TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm } = await import("../src/lock-form.ts");
-  const { TAG, sign: signVault } = await import("../src/vault/crypto.ts");
-  type Vault = import("../src/vault/crypto.ts").Vault;
+test("selectMemberChain & updateMemberChains: pure directed supersession, persisted conflict across swaps/drops, station conflicts, and supersession convergence", async () => {
+  const { selectMemberChain, updateMemberChains } = await import("../src/views/vault.ts");
   const { ed25519 } = await import("@noble/curves/ed25519.js");
-  const { sha256 } = await import("@noble/hashes/sha2.js");
 
   const mkSigner = () => {
     const priv = ed25519.utils.randomSecretKey();
@@ -897,65 +892,156 @@ test("selectMemberChain fails closed on unanchored/unverified teammate root conf
     const msg = new Uint8Array([...utf8("stillfail-lock/1 sig\0"), ...Buffer.from(h, "hex")]);
     return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(msg) } } as Entry;
   };
-  const signProof = (signer: ReturnType<typeof mkSigner>, tag: string, formText: string) => {
-    const digest = sha256(utf8(formText));
-    const tagBytes = utf8(`${tag}\0`);
-    const msg = new Uint8Array(tagBytes.length + digest.length);
-    msg.set(tagBytes);
-    msg.set(digest, tagBytes.length);
-    return signer.sign(msg);
-  };
 
-  const ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
-  const aliceLog = mkSigner(), aliceSign = mkSigner(), eveLog = mkSigner(), eveSign = mkSigner();
-  const aliceDevId = aliceLog.hex;
-  const eveDevId = eveLog.hex;
-  // Verify Signer exists in import check (unused variable suppression not needed)
-  assert.ok(typeof Signer.load === "function");
-
-  const aLegacy: Entry[] = [mkEntry(aliceLog, 0, null, 1000, "genesis", {
+  const alice1 = mkSigner(), alice2 = mkSigner(), eveLog = mkSigner();
+  const a0 = mkEntry(alice1, 0, null, 1000, "genesis", {
     sub: SUB,
-    device: { key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id },
-  })];
-  const aVerified: Entry[] = [mkEntry(aliceLog, 0, null, 1000, "genesis", {
-    sub: SUB,
-    device: {
-      key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id,
-      sign_key_sig: signProof(aliceSign, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({
-        sub: SUB, id: aliceDevId, key: aliceLog.id, sign_key: aliceSign.id,
-      })),
-    },
-  })];
-  const eveForged0 = mkEntry(eveLog, 0, null, 9000, "genesis", {
-    sub: SUB,
-    device: { key: eveLog.id, id: eveDevId, label: "eve", sign_key: eveSign.id },
+    device: { key: alice1.id, id: alice1.hex, label: "a1", sign_key: alice1.id },
   });
-  const eveForged1 = mkEntry(eveLog, 1, entryHash(eveForged0), 9001, "device", {
-    key: aliceLog.id, id: aliceDevId, label: "alice", sign_key: aliceSign.id,
+  const rootA = entryHash(a0);
+  const chainA: Entry[] = [a0];
+
+  const e0 = mkEntry(eveLog, 0, null, 9000, "genesis", {
+    sub: SUB,
+    device: { key: eveLog.id, id: eveLog.hex, label: "eve", sign_key: eveLog.id },
   });
-  const eveForged: Entry[] = [eveForged0, eveForged1];
+  const rootE = entryHash(e0);
+  const e1Forged = mkEntry(eveLog, 1, rootE, 9001, "device", {
+    key: alice1.id, id: alice1.hex, label: "a1", sign_key: alice1.id, supersedes: [rootA],
+  });
+  const chainEve: Entry[] = [e0, e1Forged];
 
-  const vault: Vault = signVault(
-    {
-      v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZAA", seq: 0, owner: SUB, name: "Personal",
-      members: [SUB], epoch: 0, keys: [], at: 1200,
-    },
-    TAG.vault,
-    { id: aliceSign.id, signBytes: (m: Uint8Array) => aliceSign.sign(m) } as never,
-  );
-  const vaults: Record<string, Vault> = { [vault.id]: vault };
+  // 1. Unattested conflict and forged supersession both fail closed (`null`) regardless of order.
+  assert.equal(selectMemberChain([chainA, chainEve], SUB), null);
+  assert.equal(selectMemberChain([chainEve, chainA], SUB), null);
 
-  // 1. Unanchored conflict (no vaults): fails closed (`null`) regardless of order.
-  assert.equal(selectMemberChain([aVerified, eveForged], SUB, ws, {}), null);
-  assert.equal(selectMemberChain([eveForged, aVerified], SUB, ws, {}), null);
+  // 2. Authorized supersession (alice1 joins chainB begun by alice2 and self-signs `supersedes: [rootA]`) wins regardless of order.
+  const b0 = mkEntry(alice2, 0, null, 2000, "genesis", {
+    sub: SUB,
+    device: { key: alice2.id, id: alice2.hex, label: "a2", sign_key: alice2.id },
+  });
+  const rootB = entryHash(b0);
+  const b1 = mkEntry(alice2, 1, rootB, 2001, "device", {
+    key: alice1.id, id: alice1.hex, label: "a1", sign_key: alice1.id,
+  });
+  const b2 = mkEntry(alice1, 2, entryHash(b1), 2002, "device", {
+    key: alice1.id, id: alice1.hex, label: "a1", sign_key: alice1.id, supersedes: [rootA],
+  });
+  const chainB: Entry[] = [b0, b1, b2];
+  assert.equal(entryHash(selectMemberChain([chainA, chainB], SUB)![0]!), rootB);
+  assert.equal(entryHash(selectMemberChain([chainB, chainA], SUB)![0]!), rootB);
 
-  // 2. Own vault conflict without `sign_key_sig` on either chain: fails closed (`null`).
-  assert.equal(selectMemberChain([aLegacy, eveForged], SUB, ws, vaults), null);
-  assert.equal(selectMemberChain([eveForged, aLegacy], SUB, ws, vaults), null);
+  // 3. Mutual cycle fails closed (`null`).
+  const c1 = mkEntry(alice1, 0, null, 3000, "genesis", { sub: SUB, device: { key: alice1.id, id: alice1.hex, label: "a1" } });
+  const rootC1 = entryHash(c1);
+  const c2 = mkEntry(alice1, 0, null, 3100, "genesis", { sub: SUB, device: { key: alice1.id, id: alice1.hex, label: "a1", supersedes: [rootC1] } });
+  const rootC2 = entryHash(c2);
+  const c1Back = mkEntry(alice1, 1, rootC1, 3050, "device", { key: alice1.id, id: alice1.hex, label: "a1", supersedes: [rootC2] });
+  assert.equal(selectMemberChain([[c1, c1Back], [c2]], SUB), null);
 
-  // 3. Own vault conflict with valid `sign_key_sig` on Alice's root: selects Alice regardless of order.
-  assert.equal(entryHash(selectMemberChain([aVerified, eveForged], SUB, ws, vaults)![0]!), entryHash(aVerified[0]!));
-  assert.equal(entryHash(selectMemberChain([eveForged, aVerified], SUB, ws, vaults)![0]!), entryHash(aVerified[0]!));
+  // 4. `updateMemberChains`: single-station swap `A -> unattested Eve`, drop-then-swap `A -> empty -> Eve`,
+  //    explicit station `conflicts`, and automatic convergence once superseding `B` arrives.
+  const mkHeld = () => ({ vaults: {}, boxes: {}, items: {}, requests: {}, askSeq: 0, memberChains: undefined, memberChainsByStation: undefined, memberRoots: undefined, memberConflictsByStation: undefined, memberConflicts: undefined }) as unknown as Parameters<typeof updateMemberChains>[0];
+
+  // 4a. Multi-station conflict (`st1` has A, `st2` has Eve) fails closed.
+  const h1 = mkHeld();
+  updateMemberChains(h1, "st1", { [SUB]: chainA }, [], () => true);
+  assert.equal(entryHash(h1.memberChains![SUB]![0]!), rootA);
+  assert.equal(h1.memberConflicts, undefined);
+  updateMemberChains(h1, "st2", { [SUB]: chainEve }, [], () => true);
+  assert.equal(h1.memberChains?.[SUB], undefined, "conflicting member must be excluded from memberChains");
+  assert.deepEqual(new Set(h1.memberConflicts![SUB]!.roots), new Set([rootA, rootE]));
+  assert.deepEqual(new Set(h1.memberConflicts![SUB]!.stations), new Set(["st1", "st2"]));
+
+  // 4b. Single-station silent root swap (`st1` reports A, then swaps to unattested Eve) STILL fails closed via persisted memberRoots!
+  const h2 = mkHeld();
+  updateMemberChains(h2, "st1", { [SUB]: chainA }, [], () => true);
+  updateMemberChains(h2, "st1", { [SUB]: chainEve }, [], () => true);
+  assert.equal(h2.memberChains?.[SUB], undefined, "silent root swap on one station must fail closed");
+  assert.deepEqual(new Set(h2.memberConflicts![SUB]!.roots), new Set([rootA, rootE]));
+
+  // 4c. Drop-then-swap (`st1` reports A, then empty {}, then unattested Eve): stale station copy cleared on empty,
+  //     memberRoots remembers A, so Eve still conflicts and fails closed!
+  const h3 = mkHeld();
+  updateMemberChains(h3, "st1", { [SUB]: chainA }, [], () => true);
+  updateMemberChains(h3, "st1", {}, [], () => true);
+  assert.equal(h3.memberChainsByStation?.[SUB]?.st1, undefined, "empty response clears stale station entry");
+  assert.equal(h3.memberChains?.[SUB], undefined);
+  updateMemberChains(h3, "st1", { [SUB]: chainEve }, [], () => true);
+  assert.equal(h3.memberChains?.[SUB], undefined, "drop-then-swap must still conflict against remembered root A");
+  assert.deepEqual(new Set(h3.memberConflicts![SUB]!.roots), new Set([rootA, rootE]));
+
+  // 4d. Station reports explicit `conflicts: [SUB]` (with empty chains): clears memberChains and records conflict.
+  const h4 = mkHeld();
+  updateMemberChains(h4, "st1", { [SUB]: chainA }, [], () => true);
+  updateMemberChains(h4, "st1", {}, [SUB], () => true);
+  assert.equal(h4.memberChains?.[SUB], undefined);
+  assert.deepEqual(h4.memberConflicts![SUB]!.stations, ["st1"]);
+
+  // 4e. Authorized superseding chain `B` (`supersedes: [rootA]`) prunes `A` and auto-converges!
+  const h5 = mkHeld();
+  updateMemberChains(h5, "st1", { [SUB]: chainA }, [], () => true);
+  updateMemberChains(h5, "st1", { [SUB]: chainB }, [], () => true);
+  assert.equal(h5.memberConflicts, undefined);
+  assert.equal(entryHash(h5.memberChains![SUB]![0]!), rootB);
+  assert.deepEqual(Object.keys(h5.memberRoots![SUB]!), [rootB]);
+});
+
+test("supersedeDue persists across reload, confirmSigner clears it, and unauthored restart while outside does not trigger supersedeUnsaid", async () => {
+  const st = stations();
+  const x = device("x", st);
+  const y = device("y", st);
+  const z = device("z", st);
+  try {
+    // 1. x starts A, y starts B and adds x's key, x joins B leaving A -> supersedeUnsaid has [rootA].
+    await x.runner.run(x.lock.signGrant(SUB, body(), "why"));
+    const chainA = x.lock.pinnedOf(SUB) as Entry[];
+    const rootA = entryHash(chainA[0]!);
+    await y.runner.run(y.lock.signGrant(SUB, body(), "why"));
+    const chainB = await y.runner.run(y.lock.addDevice(SUB, { key: x.lock.keyId(SUB)!, id: x.id, label: "x" }, "add x"));
+    st.kept.set("st1", [chainA, chainB]);
+    await x.runner.run(x.lock.joined(SUB, chainB, new Set([y.id])));
+    assert.deepEqual(x.lock.supersedeUnsaid(SUB), [rootA]);
+
+    // 2. Reload a fresh PersonalLock on x's same host storage/keychain (simulating app restart after cancelled biometric):
+    //    `supersedeUnsaid` must still be `[rootA]`!
+    const xReloaded = new PersonalLock({
+      host: x.host,
+      runner: x.runner,
+      cloud: x.cloud.call,
+      device: () => Effect.succeed(x.id),
+      label: () => "x",
+      changed: () => {},
+      stations: st.env,
+    });
+    await x.runner.run(xReloaded.refresh(SUB));
+    assert.deepEqual(xReloaded.supersedeUnsaid(SUB), [rootA], "supersedeDue must survive app reload");
+
+    // 3. Biometric failure during confirmSigner leaves supersedeUnsaid intact; subsequent confirmSigner clears it.
+    const origGet = x.host.secureGet;
+    x.host.secureGet = () => Effect.fail(new CoreError("cancelled", "cancelled", 400) as never);
+    await assert.rejects(x.runner.run(xReloaded.confirmSigner(SUB, "confirm")));
+    assert.deepEqual(xReloaded.supersedeUnsaid(SUB), [rootA], "failed confirmSigner keeps supersedeUnsaid pending");
+
+    x.host.secureGet = origGet;
+    await x.runner.run(xReloaded.confirmSigner(SUB, "confirm"));
+    assert.deepEqual(xReloaded.supersedeUnsaid(SUB), [], "successful confirmSigner attests supersession and clears supersedeUnsaid");
+    const chainBAfter = xReloaded.pinnedOf(SUB) as Entry[];
+    assert.equal(chainBAfter.length, chainB.length + 1);
+
+    // 4. Device z is `outside` (never a member on A), sees A, and calls `restart` while outside:
+    //    `left` records rootA so elsewhere stays quiet, but `supersedeUnsaid` MUST be empty (not authorized on A).
+    st.kept.set("st1", [chainA]);
+    await z.runner.run(z.lock.refresh(SUB));
+    assert.equal(z.lock.standing(SUB), "outside");
+    await z.runner.run(z.lock.restart(SUB, "fresh start"));
+    assert.deepEqual(await leftOf(z), [rootA]);
+    assert.deepEqual(z.lock.supersedeUnsaid(SUB), [], "unauthored restart while outside must not create supersedeUnsaid");
+  } finally {
+    x.runner.shutdown();
+    y.runner.shutdown();
+    z.runner.shutdown();
+  }
 });
 
 test("when B supersedes A, a device still pinned to A still sees B in elsewhere", async () => {

@@ -39,68 +39,9 @@ export function shortCodeOf(hash: Uint8Array): string {
 }
 
 const HEX64 = /^[0-9a-f]{64}$/;
-const HEX128 = /^[0-9a-f]{128}$/;
 
 /// Upper bound on distinct candidate personal-lock roots evaluated together for a single person.
 export const PERSON_CHAIN_CANDIDATES_MAX = 32;
-
-/// Domain-separation tags for `sign_key_sig`: proves the holder of a device's vault signing key (`sign_key`)
-/// explicitly attested this personal-lock genesis/entry, preventing an attacker who copies `sign_key` onto a forged
-/// genesis from impersonating the vault signer.
-export const TAG_PERSON_SIGN_KEY_GENESIS = "stillfail.person.sign_key.genesis.v1";
-export const TAG_PERSON_SIGN_KEY_DEVICE = "stillfail.person.sign_key.device.v1";
-
-export function personSignKeyGenesisForm(p: { sub: string; id: string; key: string; sign_key: string }): string {
-  return canonical({ id: p.id, key: p.key, sign_key: p.sign_key, sub: p.sub });
-}
-
-export function personSignKeyDeviceForm(p: { sub: string; genesis: string; id: string; key: string; sign_key: string }): string {
-  return canonical({ genesis: p.genesis, id: p.id, key: p.key, sign_key: p.sign_key, sub: p.sub });
-}
-
-/// Vault signing keys (`sign_key`) cryptographically bound to this folded personal-lock chain via a valid
-/// `sign_key_sig` on a self-signed `genesis` or `device` entry for a currently-active device key.
-export function personVerifiedSignKeys(
-  chain: readonly unknown[],
-  sub: string,
-  genesis: string,
-  activeDeviceKeys: ReadonlySet<string>,
-  verifyTagged: (signKey: string, sigHex: string, tag: string, formText: string) => boolean,
-): Set<string> {
-  const out = new Set<string>();
-  for (const raw of chain) {
-    const e = raw as { kind?: unknown; body?: unknown; sig?: { key?: unknown } } | undefined;
-    const sigKey = e?.sig?.key;
-    if (typeof sigKey !== "string" || sigKey === "" || !activeDeviceKeys.has(sigKey)) continue;
-    let dev: { key?: unknown; id?: unknown; sign_key?: unknown; sign_key_sig?: unknown } | undefined;
-    let tag: string | null = null;
-    if (e?.kind === "genesis") {
-      const body = e.body as { device?: unknown } | undefined;
-      dev = body?.device as { key?: unknown; id?: unknown; sign_key?: unknown; sign_key_sig?: unknown } | undefined;
-      tag = TAG_PERSON_SIGN_KEY_GENESIS;
-    } else if (e?.kind === "device") {
-      dev = e.body as { key?: unknown; id?: unknown; sign_key?: unknown; sign_key_sig?: unknown } | undefined;
-      tag = TAG_PERSON_SIGN_KEY_DEVICE;
-    }
-    if (
-      dev === undefined ||
-      tag === null ||
-      dev.key !== sigKey ||
-      typeof dev.id !== "string" ||
-      !HEX64.test(dev.id) ||
-      typeof dev.sign_key !== "string" ||
-      !dev.sign_key.startsWith("ed25519:") ||
-      typeof dev.sign_key_sig !== "string" ||
-      !HEX128.test(dev.sign_key_sig)
-    ) continue;
-    const formText =
-      tag === TAG_PERSON_SIGN_KEY_GENESIS
-        ? personSignKeyGenesisForm({ sub, id: dev.id, key: sigKey, sign_key: dev.sign_key })
-        : personSignKeyDeviceForm({ sub, genesis, id: dev.id, key: sigKey, sign_key: dev.sign_key });
-    if (verifyTagged(dev.sign_key, dev.sign_key_sig, tag, formText)) out.add(dev.sign_key);
-  }
-  return out;
-}
 
 /// Verified supersession declarations on a folded personal-lock chain.
 /// Maps each target genesis hash to the set of personal-lock keys (`sig.key`) that self-signed a `genesis` or `device`

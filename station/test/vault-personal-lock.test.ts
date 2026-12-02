@@ -1,18 +1,18 @@
 // A workspace's vault where the workspace is not in security mode (src/cloud/vault-lock.ts, Cloud `vaultLock`): its
 // members' own locks as one lock of no chain (`genesis` ""), so that a vault is always encrypted and kept by its person's
-// own devices; who of a person's logs is theirs (the one their vaults are signed by, then the one their box certificate
-// checks against, then the newest); its devices let in by their own proof alone; a secret to keep for someone whose own
-// lock is not heard here yet waiting, sealed to their device as it comes; turned down from their app before any vault.
+// own devices; of a person's multiple logs, only an authorized `supersedes` edge drops an older root (unattested
+// multi-root conflicts fail closed and are reported in `personalVaultConflicts` / `GET /vault/boxes` `conflicts`); its
+// devices let in by their own proof alone; a secret to keep for someone whose own lock is not heard here yet waiting,
+// sealed to their device as it comes; turned down from their app before any vault.
 import assert from "node:assert/strict";
-import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { TAG_PERSON_SIGN_KEY_DEVICE, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyDeviceForm, personSignKeyGenesisForm } from "../../client/core-ts/src/lock-form.ts";
 import { type Entry, LockRefusal, admit, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes } from "../../shared/lock.ts";
-import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { personalVaultChains, personalVaultConflicts, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
@@ -84,21 +84,23 @@ test("a workspace not in security mode: its vault's lock is its members' own, of
   assert.equal(after.devices.get(bob.base.hex)?.sub, "bob");
 });
 
-test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against, then the newest: a log brought later takes neither", () => {
+test("of a person's two unsuperseded logs, neither is chosen (fails closed with conflict) regardless of vaults, box certificates, or timestamps", () => {
   const first = person("alice", 1000);
   const later = { ...person("alice", 2000) };
   const s = sources([first, later], { alice: "alice@x.com" });
   const devicesOf = (l: ReturnType<typeof personalVaultLock>) => [...l.devices.keys()];
-  // Neither said by anything of the vault's: the newest.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), [later.base.hex]);
-  // Their box certificate, signed by the first log's device.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), [first.base.hex]);
-  // Their vault, signed by the first log's device's signer, over a certificate of the later one's.
+  // Neither supersedes the other: fails closed (`devices` empty, `alice` reported in conflicts).
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), []);
+  assert.deepEqual(personalVaultConflicts(WS, s), ["alice"]);
+  assert.equal(personalVaultChains(WS, s).alice, undefined);
+  // Box certificates and vaults do NOT override an unattested root conflict.
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), []);
   const vault: Vault = signed(
     { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0, keys: [{ cert: first.cert(), wrapped: seal(first.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000 },
     TAG.vault, first.signer,
   );
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([vault], [later.cert(3000)]))), [first.base.hex]);
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([vault], [later.cert(3000)]))), []);
+  assert.deepEqual(personalVaultConflicts(WS, s, held([vault], [later.cert(3000)])), ["alice"]);
 });
 
 test("its devices let in by their own proof alone: a person's app device on their own lock; another's, a key not on it, or a proof that does not hold, not", () => {
@@ -806,7 +808,7 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
   }
 });
 
-test("personalVaultLock: cryptographic sign_key_sig, fail-closed anti-Eve defenses, shared vault anchors, and directed supersession (#9639)", () => {
+test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET /vault/boxes conflicts, and anti-Eve defenses (#9639)", async () => {
   const mkEntry = (signer: Key, seq: number, prev: string | null, at: number, kind: string, body: unknown): Entry => {
     const e = { v: 1, ws: "person:alice", seq, prev, at, kind, body } as Omit<Entry, "sig">;
     return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(lockBytes(entryHash(e as Entry))) } } as Entry;
@@ -818,26 +820,17 @@ test("personalVaultLock: cryptographic sign_key_sig, fail-closed anti-Eve defens
     cert: certOf(d),
     wrapped: seal(d.box.pub, fill(5), keyContext(WS, vid, 0)),
   });
-  const signTagged = (signer: Key, tag: string, formText: string) =>
-    signer.sign(Buffer.concat([Buffer.from(`${tag}\0`, "utf8"), createHash("sha256").update(formText, "utf8").digest()]));
   const devBody = (d: ReturnType<typeof mkDevice>, extra: Record<string, unknown> = {}) => ({
     key: d.log.id, id: d.base.hex, label: d.label, sign_key: d.signer.id, ...extra,
   });
-  const verifiedGenesis = (d: ReturnType<typeof mkDevice>, at: number, extra: Record<string, unknown> = {}) => {
-    const sig = signTagged(d.signer, TAG_PERSON_SIGN_KEY_GENESIS, personSignKeyGenesisForm({ sub: "alice", id: d.base.hex, key: d.log.id, sign_key: d.signer.id }));
-    return mkEntry(d.log, 0, null, at, "genesis", { sub: "alice", device: devBody(d, { sign_key_sig: sig, ...extra }) });
-  };
-  const verifiedDevice = (d: ReturnType<typeof mkDevice>, seq: number, prev: string, genesis: string, at: number, extra: Record<string, unknown> = {}) => {
-    const sig = signTagged(d.signer, TAG_PERSON_SIGN_KEY_DEVICE, personSignKeyDeviceForm({ sub: "alice", genesis, id: d.base.hex, key: d.log.id, sign_key: d.signer.id }));
-    return mkEntry(d.log, seq, prev, at, "device", devBody(d, { sign_key_sig: sig, ...extra }));
-  };
-  const choose = (chains: [string, Entry[]][], vaults: Vault[] = [], boxes: BoxCert[] = []) => {
-    const s = {
-      chains: { version: () => 0, every: () => chains as [string, unknown[]][] },
-      members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
-    };
-    return personalVaultLock({}, WS, s, held(vaults, boxes));
-  };
+  const mkGenesis = (d: ReturnType<typeof mkDevice>, at: number, extra: Record<string, unknown> = {}) =>
+    mkEntry(d.log, 0, null, at, "genesis", { sub: "alice", device: devBody(d, extra) });
+  const mkSources = (chains: [string, Entry[]][]) => ({
+    chains: { version: () => 0, every: () => chains as [string, unknown[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
+  });
+  const choose = (chains: [string, Entry[]][], vaults: Vault[] = [], boxes: BoxCert[] = []) =>
+    personalVaultLock({}, WS, mkSources(chains), held(vaults, boxes));
 
   const d1 = mkDevice("d1"), d2 = mkDevice("d2"), d3 = mkDevice("d3"), eve = mkDevice("eve");
   const vaultShared: Vault = signed(
@@ -848,35 +841,14 @@ test("personalVaultLock: cryptographic sign_key_sig, fail-closed anti-Eve defens
     TAG.vault, d1.signer,
   );
 
-  // 1. Unverified shared-signer conflict fails closed (`undefined`): Eve cannot copy d1's sign_key onto a rogue chain
-  //    and win via newer timestamps or extra fake devices.
-  const aLegacy = mkEntry(d1.log, 0, null, 1000, "genesis", { sub: "alice", device: devBody(d1) });
-  const gALegacy = entryHash(aLegacy);
-  const e0 = mkEntry(eve.log, 0, null, 9000, "genesis", { sub: "alice", device: devBody(eve) });
+  // 1. Unattested multi-root conflict ALWAYS fails closed (`undefined`, omitted from chains, listed in conflicts),
+  //    regardless of chain order, vaults, shared vaults, BoxCerts, or newer timestamps — Eve can never win by heuristics.
+  const a0 = mkGenesis(d1, 1000);
+  const gA = entryHash(a0);
+  const e0 = mkGenesis(eve, 9000);
   const e1 = mkEntry(eve.log, 1, entryHash(e0), 9001, "device", devBody(d1));
   const e2 = mkEntry(eve.log, 2, entryHash(e1), 9002, "device", devBody(d2));
-  const e3 = mkEntry(eve.log, 3, entryHash(e2), 9003, "device", devBody(d3));
   const gE = entryHash(e0);
-  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gALegacy, [aLegacy]]], [vaultShared]).persons.get("alice"), undefined);
-  assert.equal(choose([[gALegacy, [aLegacy]], [gE, [e0, e1, e2, e3]]], [vaultShared]).persons.get("alice"), undefined);
-
-  // 2. Cryptographic `sign_key_sig` proof resolves own-vault conflict deterministically regardless of chain order.
-  const a0 = verifiedGenesis(d1, 1000);
-  const gA = entryHash(a0);
-  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gA, [a0]]], [vaultShared]).persons.get("alice"), gA);
-  assert.equal(choose([[gA, [a0]], [gE, [e0, e1, e2, e3]]], [vaultShared]).persons.get("alice"), gA);
-  // Shared-key BoxCert conflict: A has verified `sign_key_sig` for d1's signer, Eve does not -> A wins; legacy A fails closed.
-  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gA, [a0]]], [], [certOf(d1, 9500)]).persons.get("alice"), gA);
-  assert.equal(choose([[gE, [e0, e1, e2, e3]], [gALegacy, [aLegacy]]], [], [certOf(d1, 9500)]).persons.get("alice"), undefined);
-
-  // 3. Unanchored BoxCert forgery: Eve creates rogue chain with her own `sign_key_sig` + future `BoxCert(eve, at=9999999999)`
-  //    alongside Alice's BoxCert on A -> must fail closed (`undefined`), never pick Eve.
-  const eveOwn = verifiedGenesis(eve, 9100);
-  const gEveOwn = entryHash(eveOwn);
-  assert.equal(choose([[gA, [a0]], [gEveOwn, [eveOwn]]], [], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
-  assert.equal(choose([[gEveOwn, [eveOwn]], [gA, [a0]]], [], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
-
-  // 4. Active shared vault anchor: bob owns a shared workspace vault with alice's cert in `v.keys` -> anchors A over Eve.
   const bob = mkDevice("bob");
   const teamVault: Vault = signed(
     {
@@ -886,52 +858,85 @@ test("personalVaultLock: cryptographic sign_key_sig, fail-closed anti-Eve defens
     },
     TAG.vault, bob.signer,
   );
-  assert.equal(choose([[gEveOwn, [eveOwn]], [gA, [a0]]], [teamVault]).persons.get("alice"), gA);
-  assert.equal(choose([[gA, [a0]], [gEveOwn, [eveOwn]]], [teamVault]).persons.get("alice"), gA);
+  assert.equal(choose([[gE, [e0, e1, e2]], [gA, [a0]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
+  assert.equal(choose([[gA, [a0]], [gE, [e0, e1, e2]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])), ["alice"]);
+  assert.equal(personalVaultChains(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])).alice, undefined);
 
-  // 5. Directed supersession:
-  //    - Forged supersession by Eve (body.key !== sig.key) is ignored.
-  //    - Single surviving device d1 of multi-device root [d1, d2] (when d2 was lost) self-signing `supersedes: [gA2]`
-  //      strictly supersedes A2 despite A2's active vault and newer timestamp.
-  const a2_0 = verifiedGenesis(d1, 2800);
+  // 2. Forged supersession by Eve (signer eve.log is NOT active on A2, and body.key !== sig.key) is ignored -> fails closed.
+  const a2_0 = mkGenesis(d1, 2800);
   const gA2 = entryHash(a2_0);
   const a2_1 = mkEntry(d1.log, 1, gA2, 2900, "device", devBody(d2));
   const a2Chain = [a2_0, a2_1];
-  const vaultOnA2: Vault = signed(
-    {
-      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
-      keys: [wrapKey(d1)], at: 2950,
-    },
-    TAG.vault, d1.signer,
-  );
-  const f0 = mkEntry(eve.log, 0, null, 2500, "genesis", { sub: "alice", device: devBody(eve) });
+  const f0 = mkGenesis(eve, 2500);
   const f1 = mkEntry(eve.log, 1, entryHash(f0), 2501, "device", devBody(d1, { supersedes: [gA2] }));
-  assert.equal(choose([[entryHash(f0), [f0, f1]], [gA2, a2Chain]], [vaultOnA2]).persons.get("alice"), gA2);
+  assert.equal(choose([[entryHash(f0), [f0, f1]], [gA2, a2Chain]]).persons.get("alice"), undefined);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[entryHash(f0), [f0, f1]], [gA2, a2Chain]])), ["alice"]);
 
-  // Surviving device d1 joins new chain P (begun by d3) and self-signs `supersedes: [gA2]` -> P supersedes A2 even if d2 is lost.
-  const p0 = verifiedGenesis(d3, 2600);
+  // 3. Single surviving device d1 of multi-device root [d1, d2] (when d2 was lost) joins new chain P (begun by d3)
+  //    and self-signs `supersedes: [gA2]` -> P strictly supersedes A2 regardless of order, clearing conflicts.
+  const p0 = mkGenesis(d3, 2600);
   const gP = entryHash(p0);
   const p1 = mkEntry(d3.log, 1, gP, 2601, "device", devBody(d1));
-  const p2 = verifiedDevice(d1, 2, entryHash(p1), gP, 2602, { supersedes: [gA2] });
+  const p2 = mkEntry(d1.log, 2, entryHash(p1), 2602, "device", devBody(d1, { supersedes: [gA2] }));
   const pChain = [p0, p1, p2];
-  assert.equal(choose([[gA2, a2Chain], [gP, pChain]], [vaultOnA2]).persons.get("alice"), gP);
-  assert.equal(choose([[gP, pChain], [gA2, a2Chain]], [vaultOnA2]).persons.get("alice"), gP);
+  assert.equal(choose([[gA2, a2Chain], [gP, pChain]]).persons.get("alice"), gP);
+  assert.equal(choose([[gP, pChain], [gA2, a2Chain]]).persons.get("alice"), gP);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA2, a2Chain], [gP, pChain]])), []);
 
-  // 6. restart() key reuse non-reversal and transitivity: oldR -> midR -> newR selects newR.
-  const oldR = [verifiedGenesis(d1, 3000)];
+  // 4. restart() key reuse non-reversal and transitivity: oldR -> midR -> newR selects newR regardless of order.
+  const oldR = [mkGenesis(d1, 3000)];
   const gOldR = entryHash(oldR[0]!);
-  const midR = [verifiedGenesis(d1, 3100, { supersedes: [gOldR] })];
+  const midR = [mkGenesis(d1, 3100, { supersedes: [gOldR] })];
   const gMidR = entryHash(midR[0]!);
-  const newR = [verifiedGenesis(d1, 3200, { supersedes: [gMidR] })];
+  const newR = [mkGenesis(d1, 3200, { supersedes: [gMidR] })];
   const gNewR = entryHash(newR[0]!);
-  assert.equal(choose([[gOldR, oldR], [gMidR, midR], [gNewR, newR]], [vaultOnA2]).persons.get("alice"), gNewR);
+  assert.equal(choose([[gOldR, oldR], [gMidR, midR], [gNewR, newR]]).persons.get("alice"), gNewR);
+  assert.equal(choose([[gNewR, newR], [gOldR, oldR], [gMidR, midR]]).persons.get("alice"), gNewR);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gOldR, oldR], [gMidR, midR], [gNewR, newR]])), []);
 
-  // 7. Mutual cycle (c1 <-> c2): neither is strictly dropped; falls through cleanly to newest timestamp (c2).
-  const c1_0 = verifiedGenesis(d1, 4000);
+  // 5. Mutual cycle (c1 <-> c2): neither is strictly dropped -> fails closed (`undefined`, conflict reported).
+  const c1_0 = mkGenesis(d1, 4000);
   const gC1 = entryHash(c1_0);
-  const c2_0 = verifiedGenesis(d1, 4100, { supersedes: [gC1] });
+  const c2_0 = mkGenesis(d1, 4100, { supersedes: [gC1] });
   const gC2 = entryHash(c2_0);
-  const c1_1 = verifiedDevice(d1, 1, gC1, gC1, 4050, { supersedes: [gC2] });
-  assert.equal(choose([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]]).persons.get("alice"), gC2);
+  const c1_1 = mkEntry(d1.log, 1, gC1, 4050, "device", devBody(d1, { supersedes: [gC2] }));
+  assert.equal(choose([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]]).persons.get("alice"), undefined);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]])), ["alice"]);
+
+  // 6. GET /vault/boxes surfaces `conflicts` when a member has unsuperseded competing roots and omits it once resolved.
+  const db = new DatabaseSync(":memory:");
+  try {
+    const vaults = new VaultStore(db);
+    let currentChains: [string, Entry[]][] = [[gA, [a0]], [gE, [e0, e1, e2]]];
+    const getBoxes = vaultRoutes({
+      vaults,
+      lock: () => choose(currentChains),
+      chains: () => personalVaultChains(WS, mkSources(currentChains)),
+      conflicts: () => personalVaultConflicts(WS, mkSources(currentChains)),
+      boxed: () => {},
+    }).find((r) => r.method === "GET" && r.pattern.test("/vault/boxes"))!;
+    const req = { method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0), viewer: { sub: "bob", workspace: WS, email: "bob@x.com", name: "Bob", role: "member", device: d1.base.hex }, lang: "en" } as never;
+    const conflictedAns = await getBoxes.handle(req, []);
+    assert.equal(conflictedAns.status, 200);
+    const conflicted = JSON.parse(String(conflictedAns.body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: string[];
+    };
+    assert.deepEqual(conflicted.conflicts, ["alice"]);
+    assert.equal(conflicted.chains?.alice, undefined);
+
+    currentChains = [[gA2, a2Chain], [gP, pChain]];
+    const resolvedAns = await getBoxes.handle(req, []);
+    assert.equal(resolvedAns.status, 200);
+    const resolved = JSON.parse(String(resolvedAns.body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: string[];
+    };
+    assert.equal(resolved.conflicts, undefined);
+    assert.equal(entryHash((resolved.chains?.alice as Entry[])[0]!), gP);
+  } finally {
+    db.close();
+  }
 });
 

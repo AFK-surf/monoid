@@ -2028,8 +2028,8 @@ function approvedNow(inner: Inner, y: Trying, by: string | null, approvedIn: rea
       // was typed taken, and only with that device on it, personal-lock.ts `approvers`)
       if (!unverifiedIn(inner, sub, y)) yield* personal.joined(sub, chain);
       else if (by !== null) yield* personal.joined(sub, chain, new Set([by]));
-      // When joining another root leaves a previous root behind, immediately attempt to publish `supersedes` (and
-      // `sign_key_sig`) on the joined chain so stations converge off the old root before reading workspaces/vaults.
+      // When joining another root leaves a previous root behind, immediately attempt to publish `supersedes` on the
+      // joined chain so stations converge off the old root before reading workspaces/vaults.
       // Best-effort: if skipped or offline, `supersedeUnsaid` remains queued for `confirmSigner` / `#restate`.
       if (personal.supersedeUnsaid(sub).length > 0) {
         yield* Effect.ignore(

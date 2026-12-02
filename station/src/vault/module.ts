@@ -146,7 +146,7 @@ export const VaultLive = Layer.effectDiscard(
     }
     void previous.gone.then(came, came);
     parts.routes([
-      ...vaultRoutes({ vaults, lock: (ws, viewer) => lock(ws, viewer), chains: (ws) => cloud.vaultChains(ws, held), events, beforeWrite: () => writes.wait(), boxed: (l, cert) => secrets.boxed(l, cert) }),
+      ...vaultRoutes({ vaults, lock: (ws, viewer) => lock(ws, viewer), chains: (ws) => cloud.vaultChains(ws, held), conflicts: (ws) => cloud.vaultConflicts(ws, held), events, beforeWrite: () => writes.wait(), boxed: (l, cert) => secrets.boxed(l, cert) }),
       ...requestRoutes({ secrets, plain: secrets.plain, lock: (ws, viewer) => lock(ws, viewer), events }),
       ...signInRoutes(signIns),
     ]);

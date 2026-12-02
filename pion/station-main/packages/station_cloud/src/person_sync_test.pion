@@ -392,7 +392,7 @@ test "person_sync: leaving wsA while staying in unlocked wsB still refreshes kep
     _ => assert_true(false)
   }
 
-  // 2. Actively updated older root (non_removal_at=500) beats abandoned newer root (genesis_at=200).
+  // 2. Unsuperseded competing roots fail closed (no timestamp/length heuristic).
   let old_e0 = ps_make_genesis("bob", ps_dev1_seed, 1700000100.0, "o1")
   let old_g = hash_of_entry(old_e0)
   let old_e1 = ps_make_add_device("bob", ps_dev1_seed, 1.0, old_g, 1700000500.0, ps_pub_of(ps_dev2_seed), "o2")
@@ -401,22 +401,23 @@ test "person_sync: leaving wsA while staying in unlocked wsB still refreshes kep
   let members : Map[String, String] = Map::new()
   members.set("bob", "bob@example.com")
   let vl1 = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(old_g, [old_e0, old_e1]), (new_g, [new_e0])], member_emails: members })
-  assert_true(vl1.persons.get("bob") == Some(old_g))
+  assert_true(vl1.persons.get("bob") == None)
+  let conf1 = personal_vault_conflicts("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(old_g, [old_e0, old_e1]), (new_g, [new_e0])], member_emails: members })
+  assert_true(conf1 == ["bob"])
 
-  // 3. Equal timestamps tie-break deterministically by genesis hash regardless of reinsertion order.
+  // 3. Equal-timestamp competing roots also fail closed deterministically regardless of insertion order.
   let eq_a0 = ps_make_genesis("carol", ps_dev1_seed, 1700001000.0, "ca")
   let eq_ag = hash_of_entry(eq_a0)
   let eq_b0 = ps_make_genesis("carol", ps_dev2_seed, 1700001000.0, "cb")
   let eq_bg = hash_of_entry(eq_b0)
-  let expected_eq = if eq_ag > eq_bg { eq_ag } else { eq_bg }
   members.set("carol", "carol@example.com")
   let vl_ab = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(eq_ag, [eq_a0]), (eq_bg, [eq_b0])], member_emails: members })
   let vl_ba = personal_vault_lock("ws_b", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: [(eq_bg, [eq_b0]), (eq_ag, [eq_a0])], member_emails: members })
-  assert_true(vl_ab.persons.get("carol") == Some(expected_eq))
-  assert_true(vl_ba.persons.get("carol") == Some(expected_eq))
+  assert_true(vl_ab.persons.get("carol") == None)
+  assert_true(vl_ba.persons.get("carol") == None)
 }
 
-test "person_sync: later-dated archived revocation on retired root keeps replacement root selected for personal_vault_lock across reload" {
+test "person_sync: later-dated archived revocation on retired root keeps superseding replacement root selected for personal_vault_lock across reload" {
   let mem = MemCloudFs::new()
   let fs = mem.as_fs()
   let _ = write_state("/d", sample_cloud_state("ws_ret"), fs)
@@ -426,7 +427,7 @@ test "person_sync: later-dated archived revocation on retired root keeps replace
   let g0_h = hash_of_entry(g0_e0)
   let dev2_pub = ps_pub_of(ps_dev2_seed)
   let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000050.0, dev2_pub, "old-2")
-  let g1_e0 = ps_make_genesis("alice", ps_dev3_seed, 1700001000.0, "new-1")
+  let g1_e0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700001000.0, "new-1", [g0_h])
   let g1_h = hash_of_entry(g1_e0)
 
   store.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0])])
@@ -499,9 +500,9 @@ test "person_sync: Comma ignores inbound wakeups and replies; multi-ask reconnec
   }
 }
 
-test "person_sync: late device.remove on retired root does not outrank newer root in fallback; wakeup-before-import catches up on save; repeated persist failures back off exponentially; unrelated moved workspace emits no lock SSE" {
+test "person_sync: late device.remove on superseded retired root does not displace replacement; wakeup-before-import catches up on save; repeated persist failures back off exponentially; unrelated moved workspace emits no lock SSE" {
   // 1. Retired root G0 receives a late `device.remove` via presence (at 1700001200 > G1's 1700000200).
-  //    In the no-vault/no-box fallback `(non_removal_at, genesis_at, genesis)`, newer G1 MUST stay selected.
+  //    Superseding G1 stays selected before and after revocation, and even if G0 has an active vault.
   let mem_v = MemCloudFs::new()
   let fs_v = mem_v.as_fs()
   let _ = write_state("/dv", sample_cloud_state("ws_v"), fs_v)
@@ -514,7 +515,9 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let g0_e1 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g0_h, 1700000110.0, dev2_pub, "retired-1")
   let g1_e0 = ps_make_genesis("alice", ps_dev3_seed, 1700000200.0, "current-0")
   let g1_h = hash_of_entry(g1_e0)
-  sv.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0])])
+  let g1_e1 = ps_make_add_device("alice", ps_dev3_seed, 1.0, g1_h, 1700000201.0, dev1_pub, "retired-0")
+  let g1_e2 = ps_make_device_sup("alice", ps_dev1_seed, 2.0, hash_of_entry(g1_e1), 1700000202.0, dev1_pub, "retired-0", [g0_h])
+  sv.set_person_chains([(g0_h, [g0_e0, g0_e1]), (g1_h, [g1_e0, g1_e1, g1_e2])])
   assert_true(sv.save_person_chains() is Ok(_))
 
   let v_members : Map[String, String] = Map::new()
@@ -534,14 +537,14 @@ test "person_sync: late device.remove on retired root does not outrank newer roo
   let vl_post = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members })
   assert_true(vl_post.persons.get("alice") == Some(g1_h))
   assert_true(vl_post.devices.contains(dev3_pub))
-  assert_true(!vl_post.devices.contains(dev1_pub))
+  assert_true(!vl_post.devices.contains(dev2_pub))
 
-  // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
+  // Superseding G1 remains authoritative even when an active vault was signed by G0's device.
   let g0_vaults : Array[VaultRecordSummary] = [
     VaultRecordSummary::{ owner: "alice", deleted: false, sig_key: "ed25519:" + dev1_pub, members: [], keys: [] },
   ]
   let vl_v = personal_vault_lock("ws_v", PersonalLockSources::{ ..PersonalLockSources::empty(), chains: sv.person_chains, member_emails: v_members, vaults: g0_vaults })
-  assert_true(vl_v.persons.get("alice") == Some(g0_h))
+  assert_true(vl_v.persons.get("alice") == Some(g1_h))
 
   // 1b. Wakeup arrives before first local import -> ignored; when local path durably saves the older prefix,
   //     `on_person_chains_saved` + `person_lock_asks_for_new_kept` emits exactly one catch-up ask (after=1).
@@ -778,23 +781,7 @@ fn ps_make_device_sup(
   ])
 }
 
-fn ps_sign_key_sig(seed_hex : String, tag : String, payload : form::Json) -> String {
-  let text = match form::canonical(payload) {
-    Ok(t) => t
-    Err(_) => return ""
-  }
-  let digest = station_rules_bridge::sha256_hex_str(text)
-  let msg = match station_rules_bridge::tagged_bytes(tag, digest) {
-    Some(b) => b
-    None => return ""
-  }
-  match crypto::ed25519_sign(must_hex(seed_hex), msg) {
-    Ok(s) => crypto::bytes_to_hex(s)
-    Err(_) => ""
-  }
-}
-
-fn ps_make_genesis_verified(
+fn ps_make_genesis_sup(
   sub : String,
   seed_hex : String,
   at : Double,
@@ -803,22 +790,11 @@ fn ps_make_genesis_verified(
 ) -> form::Json {
   let pub_hex = ps_pub_of(seed_hex)
   let key_id = "ed25519:" + pub_hex
-  let sig_proof = ps_sign_key_sig(
-    seed_hex,
-    "stillfail.person.sign_key.genesis.v1",
-    form::Json::Obj([
-      ("id", form::Json::Str(pub_hex)),
-      ("key", form::Json::Str(key_id)),
-      ("sign_key", form::Json::Str(key_id)),
-      ("sub", form::Json::Str(sub)),
-    ]),
-  )
   let dev_fields : Array[(String, form::Json)] = [
     ("key", form::Json::Str(key_id)),
     ("id", form::Json::Str(pub_hex)),
     ("label", form::Json::Str(label)),
     ("sign_key", form::Json::Str(key_id)),
-    ("sign_key_sig", form::Json::Str(sig_proof)),
   ]
   if supersedes.length() > 0 {
     let sup_arr : Array[form::Json] = []
@@ -843,7 +819,7 @@ fn ps_make_genesis_verified(
   ])
 }
 
-test "person_sync: personal_vault_lock supersession, verified sign_key_sig, and fail-closed anti-Eve defenses" {
+test "person_sync: personal_vault_lock pure directed supersession, fail-closed conflicts, and anti-Eve defenses" {
   let d1_pub = ps_pub_of(ps_dev1_seed)
   let d2_pub = ps_pub_of(ps_dev2_seed)
   let d3_pub = ps_pub_of(ps_dev3_seed)
@@ -860,11 +836,10 @@ test "person_sync: personal_vault_lock supersession, verified sign_key_sig, and 
     }
   }
 
-  // 1. Unverified shared-signer vault conflict fails closed (`None`); once legitimate root carries valid
-  //    `sign_key_sig`, it wins deterministically regardless of chain order, while Eve forging `sign_key` without
-  //    `sign_key_sig` cannot win.
-  let a0_legacy = ps_make_genesis("alice", ps_dev1_seed, 1700001000.0, "d1")
-  let g_a_legacy = hash_of_entry(a0_legacy)
+  // 1. Unattested multi-root conflict ALWAYS fails closed (`None`, listed in `personal_vault_conflicts`),
+  //    regardless of vaults, box certs, timestamps, or chain order.
+  let a0 = ps_make_genesis("alice", ps_dev1_seed, 1700001000.0, "d1")
+  let g_a = hash_of_entry(a0)
   let e0 = ps_make_genesis("alice", ps_dev3_seed, 1700009000.0, "eve")
   let g_e = hash_of_entry(e0)
   let e1 = ps_make_device_sup("alice", ps_dev3_seed, 1.0, g_e, 1700009001.0, d1_pub, "d1", [])
@@ -875,75 +850,62 @@ test "person_sync: personal_vault_lock supersession, verified sign_key_sig, and 
     members: [],
     keys: [mk_cert(d1_pub, "ed25519:" + d1_pub, 1700001200L)],
   }
-  let vl_legacy_conflict = personal_vault_lock("ws_s", PersonalLockSources::{
-    ..PersonalLockSources::empty(),
-    chains: [(g_e, [e0, e1]), (g_a_legacy, [a0_legacy])],
-    member_emails: members,
-    vaults: [d1_vault],
-    cert_ok: ok_cert,
-  })
-  assert_true(vl_legacy_conflict.persons.get("alice") == None)
-
-  let a0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700001000.0, "d1", [])
-  let g_a = hash_of_entry(a0)
-  let vl_verified_ab = personal_vault_lock("ws_s", PersonalLockSources::{
+  let src_ab = PersonalLockSources::{
     ..PersonalLockSources::empty(),
     chains: [(g_a, [a0]), (g_e, [e0, e1])],
     member_emails: members,
     vaults: [d1_vault],
-    cert_ok: ok_cert,
-  })
-  let vl_verified_ba = personal_vault_lock("ws_s", PersonalLockSources::{
-    ..PersonalLockSources::empty(),
-    chains: [(g_e, [e0, e1]), (g_a, [a0])],
-    member_emails: members,
-    vaults: [d1_vault],
-    cert_ok: ok_cert,
-  })
-  assert_true(vl_verified_ab.persons.get("alice") == Some(g_a))
-  assert_true(vl_verified_ba.persons.get("alice") == Some(g_a))
-
-  // 2. Unanchored box-cert forgery: Eve uploads a self-signed BoxCert with a future `at` on rogue chain E
-  //    alongside Alice's BoxCert on A -> must fail closed (`None`), never pick Eve.
-  let e_own = ps_make_genesis_verified("alice", ps_dev3_seed, 1700009100.0, "eve", [])
-  let g_e_own = hash_of_entry(e_own)
-  let vl_box_attack = personal_vault_lock("ws_s", PersonalLockSources::{
-    ..PersonalLockSources::empty(),
-    chains: [(g_a, [a0]), (g_e_own, [e_own])],
-    member_emails: members,
     boxes: [
       mk_cert(d1_pub, "ed25519:" + d1_pub, 1700001200L),
       mk_cert(d3_pub, "ed25519:" + d3_pub, 9999999999L),
     ],
     cert_ok: ok_cert,
-  })
-  assert_true(vl_box_attack.persons.get("alice") == None)
+  }
+  let src_ba = PersonalLockSources::{ ..src_ab, chains: [(g_e, [e0, e1]), (g_a, [a0])] }
+  assert_true(personal_vault_lock("ws_s", src_ab).persons.get("alice") == None)
+  assert_true(personal_vault_lock("ws_s", src_ba).persons.get("alice") == None)
+  assert_true(personal_vault_conflicts("ws_s", src_ab) == ["alice"])
+  assert_true(personal_vault_chains("ws_s", src_ab).get("alice") == None)
 
-  // 3. Directed supersession: forged (signed by d3, not active on A) is ignored; single surviving device d1
-  //    superseding multi-device root [d1, d2] drops old root even when d2 was lost; transitive old -> mid -> new.
+  // 2. Forged supersession by Eve (signer d3 is not active on A) is ignored -> stays conflicted (`None`).
   let f0 = ps_make_genesis("alice", ps_dev3_seed, 1700002000.0, "eve")
   let g_f = hash_of_entry(f0)
   let f1 = ps_make_device_sup("alice", ps_dev3_seed, 1.0, g_f, 1700002001.0, d1_pub, "d1", [g_a])
-  let vl_forged = personal_vault_lock("ws_s", PersonalLockSources::{
+  let src_forged = PersonalLockSources::{
     ..PersonalLockSources::empty(),
     chains: [(g_f, [f0, f1]), (g_a, [a0])],
     member_emails: members,
-    vaults: [d1_vault],
-    cert_ok: ok_cert,
-  })
-  assert_true(vl_forged.persons.get("alice") == Some(g_a))
+  }
+  assert_true(personal_vault_lock("ws_s", src_forged).persons.get("alice") == None)
+  assert_true(personal_vault_conflicts("ws_s", src_forged) == ["alice"])
 
+  // 3. Single surviving device d1 of multi-device root [d1, d2] supersedes old root; transitive old -> mid -> new.
   let a1_d2 = ps_make_add_device("alice", ps_dev1_seed, 1.0, g_a, 1700001001.0, d2_pub, "d2")
-  let mid0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700003000.0, "d1-mid", [g_a])
+  let mid0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700003000.0, "d1-mid", [g_a])
   let g_mid = hash_of_entry(mid0)
-  let new0 = ps_make_genesis_verified("alice", ps_dev1_seed, 1700003100.0, "d1-new", [g_mid])
+  let new0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700003100.0, "d1-new", [g_mid])
   let g_new = hash_of_entry(new0)
-  let vl_trans = personal_vault_lock("ws_s", PersonalLockSources::{
+  let src_trans = PersonalLockSources::{
     ..PersonalLockSources::empty(),
     chains: [(g_a, [a0, a1_d2]), (g_mid, [mid0]), (g_new, [new0])],
     member_emails: members,
     vaults: [d1_vault],
     cert_ok: ok_cert,
-  })
-  assert_true(vl_trans.persons.get("alice") == Some(g_new))
+  }
+  assert_true(personal_vault_lock("ws_s", src_trans).persons.get("alice") == Some(g_new))
+  assert_true(personal_vault_conflicts("ws_s", src_trans).length() == 0)
+
+  // 4. Mutual cycle (c1 <-> c2): neither is strictly dropped -> fails closed (`None`, conflict reported).
+  let c1_0 = ps_make_genesis("alice", ps_dev1_seed, 1700004000.0, "c1")
+  let g_c1 = hash_of_entry(c1_0)
+  let c2_0 = ps_make_genesis_sup("alice", ps_dev1_seed, 1700004100.0, "c2", [g_c1])
+  let g_c2 = hash_of_entry(c2_0)
+  let c1_1 = ps_make_device_sup("alice", ps_dev1_seed, 1.0, g_c1, 1700004050.0, d1_pub, "c1", [g_c2])
+  let src_cycle = PersonalLockSources::{
+    ..PersonalLockSources::empty(),
+    chains: [(g_c1, [c1_0, c1_1]), (g_c2, [c2_0])],
+    member_emails: members,
+  }
+  assert_true(personal_vault_lock("ws_s", src_cycle).persons.get("alice") == None)
+  assert_true(personal_vault_conflicts("ws_s", src_cycle) == ["alice"])
 }

@@ -6,23 +6,20 @@
 //
 // Who is let in by it is only a person's own devices, each proving its key for this workspace (cloud/lock.ts `admit`);
 // nobody signs a member or a role into it. Where a person keeps more than one log here (begun anew, or one brought by
-// someone holding their credential), the log their vaults are already signed by is theirs, then the one their box
-// certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
-// for them.
-import { createHash } from "node:crypto";
+// someone holding their credential), only a chain that cryptographically supersedes the earlier root(s) via a signature
+// from an active personal-lock key on the old root (`unsupersededPersonChains`) resolves the pair; every other
+// multi-root situation fails closed as an explicit conflict (omitted from the lock and `chains`, and reported in
+// `conflicts` on `GET /vault/boxes`) rather than guessing from vaults, box certificates, or timestamps.
 import {
   PERSON_CHAIN_CANDIDATES_MAX,
   personSupersedes,
-  personVerifiedSignKeys,
   unsupersededPersonChains,
 } from "../../../client/core-ts/src/lock-form.ts";
-import { type Device, type LockState, type Member, personFold, signatureOk } from "../../../shared/lock.ts";
+import { type Device, type LockState, type Member, personFold } from "../../../shared/lock.ts";
 import type { BoxCert, Vault } from "../vault/crypto.ts";
 
-/// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names, and
-/// whose signatures say which of a person's logs is theirs) and its box certificates; `version` moves on as either is
-/// written (vault/store.ts); `certOk` the vault's check of a box certificate against a lock (vault/crypto.ts, given:
-/// the platform imports none of the parts but their types).
+/// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names) and
+/// its box certificates; `version` moves on as either is written (vault/store.ts).
 export type VaultsHeld = { version(): number; vaults(ws: string): Vault[]; boxes(ws: string): BoxCert[]; certOk(lock: LockState, cert: BoxCert): boolean };
 
 /// What the lock is made of besides the vault: the person logs kept and the members known.
@@ -52,38 +49,15 @@ type FoldedDevice = { key: string; id: string; label: string; sign_key?: string;
 type Folded = {
   genesis: string;
   head: string;
-  nonRemovalAt: number;
-  genesisAt: number;
   chain: unknown[];
   devices: FoldedDevice[];
   deviceKeys: string[];
-  verifiedSignKeys: Set<string>;
   supersedes: Map<string, Set<string>>;
 };
-
-function verifySignKeySig(signKey: string, sigHex: string, tag: string, formText: string): boolean {
-  if (!signKey.startsWith("ed25519:") || sigHex.length !== 128 || !/^[0-9a-f]+$/i.test(sigHex)) return false;
-  try {
-    const digest = createHash("sha256").update(formText, "utf8").digest();
-    const message = Buffer.concat([Buffer.from(`${tag}\0`, "utf8"), digest]);
-    return signatureOk(signKey, Buffer.from(sigHex, "hex"), message);
-  } catch {
-    return false;
-  }
-}
 
 function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
   try {
     const p = personFold(chain, sub) as unknown as { head: string; devices: { key: string; id: string; label: string; sign_key?: string; sign_keys?: string[] }[] };
-    const first = chain[0] as { at?: unknown } | undefined;
-    const genesisAt = typeof first?.at === "number" ? first.at : 0;
-    // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
-    // outrank a newer replacement root in the no-vault/no-box fallback.
-    let nonRemovalAt = genesisAt;
-    for (const raw of chain) {
-      const e = raw as { kind?: unknown; at?: unknown } | undefined;
-      if (e?.kind !== "device.remove" && typeof e?.at === "number" && e.at > nonRemovalAt) nonRemovalAt = e.at;
-    }
     const devices = p.devices.map((d) => ({
       key: d.key, id: d.id, label: d.label,
       ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}),
@@ -91,9 +65,8 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     }));
     const deviceKeys = devices.map((d) => d.key);
     return {
-      genesis, head: p.head, nonRemovalAt, genesisAt, chain, devices,
+      genesis, head: p.head, chain, devices,
       deviceKeys,
-      verifiedSignKeys: personVerifiedSignKeys(chain, sub, genesis, new Set(deviceKeys), verifySignKeySig),
       supersedes: personSupersedes(chain, genesis),
     };
   } catch {
@@ -106,20 +79,6 @@ const subOf = (chain: unknown[]): string | null => {
   return typeof ws === "string" && ws.startsWith("person:") ? ws.slice("person:".length) : null;
 };
 
-/// The lock of one person's log alone, as `makeLock` names their devices: what a box certificate is checked by.
-function lockOfOne(ws: string, sub: string, f: Folded): LockState {
-  const devices = new Map<string, Device>();
-  const signKeys = new Map<string, string[]>();
-  for (const d of f.devices) {
-    const had = devices.get(d.id);
-    const prev = signKeys.get(d.id) ?? [];
-    const signKey = d.sign_key ?? had?.sign_key;
-    devices.set(d.id, { id: d.id, sub, kind: "app", label: d.label, ...(signKey !== undefined ? { sign_key: signKey } : {}), own: true });
-    signKeys.set(d.id, prev.length === 0 ? d.sign_keys : [...new Set([...prev, ...d.sign_keys])]);
-  }
-  return bare(ws, new Map([[sub, { sub, email: "", role: "member" }]]), devices, signKeys, new Map([[sub, f.genesis]]));
-}
-
 function bare(ws: string, members: Map<string, Member>, devices: Map<string, Device>, signKeys: Map<string, string[]>, persons: Map<string, string>): LockState {
   return {
     ws, seq: 0, head: "", genesis: "", origins: [], rp_id: "", cloud_keys: null, members, devices, signKeys,
@@ -127,93 +86,13 @@ function bare(ws: string, members: Map<string, Member>, devices: Map<string, Dev
   };
 }
 
-const deviceHasKey = (d: FoldedDevice, key: string) => d.sign_keys.includes(key) || d.sign_key === key;
-const logHasKey = (l: Folded, key: string) => l.devices.some((d) => deviceHasKey(d, key));
-
-/// Picks one personal-lock chain for `sub`, or `null` (fail closed) on unresolved cryptographic conflicts:
-/// 0. Drop chains strictly superseded by another candidate (`unsupersededPersonChains`).
-/// 1. Active own vaults of `sub`: match cryptographically verified `sign_key_sig` first; fall back to unverified
-///    `sign_key` only when unique, failing closed (`null`) on unverified conflicts.
-/// 2. Active shared vaults where `sub` already has a keyed cert in `v.keys`: same `sign_key_sig`-first, fail-closed
-///    semantics.
-/// 3. Box certificates (when no vaults matched): a unique matching root wins; if multiple roots match boxes, accept
-///    only a single `sign_key_sig`-verified root when all matched certs share one `sig.key`, otherwise fail closed.
-/// 4. Fallback when neither vaults nor box certificates anchor any candidate: `(nonRemovalAt, genesisAt, genesis)` desc.
-function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded | null {
-  let pool = unsupersededPersonChains(logs);
-  if (pool.length === 0) return null;
-  if (pool.length === 1) return pool[0]!;
-  const locks = new Map<string, LockState>();
-  const lockFor = (l: Folded): LockState => {
-    let s = locks.get(l.genesis);
-    if (s === undefined) locks.set(l.genesis, (s = lockOfOne(ws, sub, l)));
-    return s;
-  };
-  const activeVaults = (vaults ?? []).filter((v) => !v.deleted);
-
-  // 1a. Active own vaults of `sub`: cryptographic `sign_key_sig` proof first.
-  const ownVaults = activeVaults.filter((v) => v.owner === sub && typeof v.sig?.key === "string" && v.sig.key !== "");
-  let ownVerifiedMatched = false;
-  for (const v of ownVaults) {
-    const verified = pool.filter((l) => l.verifiedSignKeys.has(v.sig.key));
-    if (verified.length === 1) return verified[0]!;
-    if (verified.length > 1) {
-      pool = verified;
-      ownVerifiedMatched = true;
-    }
-  }
-  if (ownVerifiedMatched) return null;
-  // 1b. Legacy own-vault fallback without `sign_key_sig`: unique match wins; unverified conflict fails closed.
-  for (const v of ownVaults) {
-    const byKey = pool.filter((l) => logHasKey(l, v.sig.key));
-    if (byKey.length === 1) return byKey[0]!;
-    if (byKey.length > 1) return null;
-  }
-
-  // 2. Active shared vaults where `sub` already has a keyed cert in `v.keys`.
-  const sharedVaults = activeVaults.filter((v) => v.owner !== sub && v.members.includes(sub) && (v.keys?.length ?? 0) > 0);
-  let sharedVerifiedMatched = false;
-  for (const v of sharedVaults) {
-    const verified = pool.filter((l) => (v.keys ?? []).some((k) => typeof k.cert.sig?.key === "string" && l.verifiedSignKeys.has(k.cert.sig.key) && l.devices.some((d) => d.id === k.cert.device) && certOk(lockFor(l), k.cert)));
-    if (verified.length === 1) return verified[0]!;
-    if (verified.length > 1) {
-      pool = verified;
-      sharedVerifiedMatched = true;
-    }
-  }
-  if (sharedVerifiedMatched) return null;
-  for (const v of sharedVaults) {
-    const byCert = pool.filter((l) => (v.keys ?? []).some((k) => l.devices.some((d) => d.id === k.cert.device) && certOk(lockFor(l), k.cert)));
-    if (byCert.length === 1) return byCert[0]!;
-    if (byCert.length > 1) return null;
-  }
-
-  // 3. Box certificates (no vault anchors matched).
-  const allBoxes = boxes ?? [];
-  const certMatches: Folded[] = [];
-  const matchedSignKeys = new Set<string>();
-  for (const l of pool) {
-    let hit = false;
-    for (const cert of allBoxes) {
-      if (l.devices.some((d) => d.id === cert.device) && certOk(lockFor(l), cert)) {
-        hit = true;
-        if (typeof cert.sig?.key === "string" && cert.sig.key !== "") matchedSignKeys.add(cert.sig.key);
-      }
-    }
-    if (hit) certMatches.push(l);
-  }
-  if (certMatches.length === 1) return certMatches[0]!;
-  if (certMatches.length > 1) {
-    if (matchedSignKeys.size === 1) {
-      const onlyKey = [...matchedSignKeys][0]!;
-      const verified = certMatches.filter((l) => l.verifiedSignKeys.has(onlyKey));
-      if (verified.length === 1) return verified[0]!;
-    }
-    return null;
-  }
-
-  // 4. Fallback when neither vaults nor box certificates anchor any candidate.
-  return [...pool].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
+/// Picks one personal-lock chain for `sub` using pure directed supersession (`unsupersededPersonChains`):
+/// - 1 unsuperseded root -> unambiguous winner.
+/// - >= 2 unsuperseded roots -> explicit conflict (fail closed: `selected: null, conflict: true`).
+function chosen(logs: Folded[]): { selected: Folded | null; conflict: boolean } {
+  const pool = unsupersededPersonChains(logs);
+  if (pool.length === 1) return { selected: pool[0]!, conflict: false };
+  return { selected: null, conflict: pool.length > 1 };
 }
 
 function selectLogs(
@@ -221,7 +100,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; conflicts: Set<string> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -255,16 +134,14 @@ function selectLogs(
       byRoot.set(genesis, f);
     }
   }
-  // (read only where they say something: a person with more than one log)
-  const several = [...logs.values()].some((l) => l.size > 1);
-  const boxes = held === undefined || !several ? null : held.boxes(ws);
   const picked = new Map<string, Folded>();
+  const conflicts = new Set<string>();
   for (const [sub, byRoot] of logs) {
-    const of = [...byRoot.values()];
-    const selected = chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false));
+    const { selected, conflict } = chosen([...byRoot.values()]);
     if (selected !== null) picked.set(sub, selected);
+    else if (conflict) conflicts.add(sub);
   }
-  return { vaults, picked };
+  return { vaults, picked, conflicts };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -273,6 +150,13 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   const out: Record<string, unknown[]> = {};
   for (const [sub, f] of picked) out[sub] = f.chain;
   return out;
+}
+
+/// Members with >= 2 unsuperseded personal-lock roots on this station (for GET /vault/boxes `conflicts` outside
+/// security mode), sorted deterministically.
+export function personalVaultConflicts(ws: string, from: PersonalSources, held?: VaultsHeld): string[] {
+  const { conflicts } = selectLogs(ws, from, held);
+  return [...conflicts].sort();
 }
 
 function makeLock(ws: string, from: PersonalSources, held?: VaultsHeld): LockState {

@@ -117,13 +117,15 @@ test("presence open batches kept personal locks on stillfail; later-dated archiv
   const stopTell = tellLocks(s.state, chains, (event, data) => events.push({ event, data }));
   t.after(async () => stopTell());
 
-  // Alice has two kept roots: G0 (retired, genesis at=1700000000) and G1 (active replacement, genesis at=1700001000).
+  // Alice has two kept roots: G0 (retired, genesis at=1700000000) and G1 (superseding replacement, genesis at=1700001000).
   const g0 = personal("alice", 1700000000);
   const dev0b = { key: ed(), base: ed() };
   g0.add("device", { key: dev0b.key.id, id: dev0b.base.hex, label: "old-laptop" }, g0.first.key, 1700000050);
   const g1 = personal("alice", 1700001000);
   const dev1b = { key: ed(), base: ed() };
   g1.add("device", { key: dev1b.key.id, id: dev1b.base.hex, label: "new-laptop" }, g1.first.key, 1700001050);
+  g1.add("device", { key: g0.first.key.id, id: g0.first.base.hex, label: "first" }, g1.first.key, 1700001051);
+  g1.add("device", { key: g0.first.key.id, id: g0.first.base.hex, label: "first", supersedes: [g0.genesis] }, g0.first.key, 1700001052);
 
   chains.take(g0.genesis, "alice", g0.chain, ws);
   chains.take(g1.genesis, "alice", g1.chain, ws);
@@ -140,11 +142,11 @@ test("presence open batches kept personal locks on stillfail; later-dated archiv
     openGets.sort((a, b) => a.root.localeCompare(b.root)),
     [
       { sub: "alice", root: g0.genesis, genesis: g0.genesis, after: 1 },
-      { sub: "alice", root: g1.genesis, genesis: g1.genesis, after: 1 },
+      { sub: "alice", root: g1.genesis, genesis: g1.genesis, after: 3 },
     ].sort((a, b) => a.root.localeCompare(b.root)),
   );
 
-  // Alice revokes old-laptop on retired root G0 with a LATER timestamp (1700005000 > G1's 1700001050!).
+  // Alice revokes old-laptop on retired root G0 with a LATER timestamp (1700005000 > G1's 1700001052!).
   const rev0 = g0.add("device.remove", { key: dev0b.key.id }, g0.first.key, 1700005000);
   const rev1 = g1.add("device.remove", { key: dev1b.key.id }, g1.first.key, 1700002000);
 
@@ -163,26 +165,26 @@ test("presence open batches kept personal locks on stillfail; later-dated archiv
   s.fake.sockets[0]!.send(JSON.stringify({
     type: "person_lock",
     sub: "alice",
-    head: { seq: 2, hash: entryHash(rev1), genesis: g1.genesis },
+    head: { seq: 4, hash: entryHash(rev1), genesis: g1.genesis },
     entries: g1.chain,
   }));
   await s.barrier(1);
   await chains.durableWritten();
 
   assert.equal(chains.kept(g0.genesis)?.length, 3, "retired root G0 advanced by later-dated revocation delta");
-  assert.equal(chains.kept(g1.genesis)?.length, 3, "active root G1 advanced by full reply");
+  assert.equal(chains.kept(g1.genesis)?.length, 5, "active root G1 advanced by full reply");
   assert.deepEqual(personFold(chains.kept(g0.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
-  assert.deepEqual(personFold(chains.kept(g1.genesis)!, "alice").devices.map((d) => d.label), ["first"]);
+  assert.deepEqual(personFold(chains.kept(g1.genesis)!, "alice").devices.map((d) => d.label), ["first", "first"]);
   assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g1.genesis, "later-dated archived revocation on G0 MUST NOT reselect G0 over G1");
   assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g0.genesis && e.data.length === 3), "SSE person event emitted for G0");
-  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g1.genesis && e.data.length === 3), "SSE person event emitted for G1");
+  assert.ok(events.some((e) => e.event === "person" && e.data.genesis === g1.genesis && e.data.length === 5), "SSE person event emitted for G1");
 
   // Reload from disk verifies persistence AND preserved G1 selection after restart.
   const reloaded = new Cloud(s.data);
   try {
     seenDevicesOf(reloaded).remember(ws, "alice", "alice@example.test", "owner");
     assert.equal(personChainsOf(reloaded).kept(g0.genesis)?.length, 3);
-    assert.equal(personChainsOf(reloaded).kept(g1.genesis)?.length, 3);
+    assert.equal(personChainsOf(reloaded).kept(g1.genesis)?.length, 5);
     assert.equal(reloaded.vaultLock(ws)?.persons.get("alice"), g1.genesis, "G1 stays selected after restart");
   } finally {
     reloaded.close();
@@ -216,13 +218,13 @@ test("Comma provider ignores open catch-up AND inbound person_lock wakeups and r
   assert.equal(chains.kept(g0.genesis)?.length, 1, "Comma applies zero inbound person_lock replies");
 });
 
-test("vault-lock root ranking: actively updated older root beats abandoned newer root; equal timestamps stay stable across archived removal and reload", async (t) => {
+test("vault-lock root conflicts: unsuperseded competing roots fail closed regardless of timestamps, nonRemovalAt, or archived removal + reload", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
   const chains = personChainsOf(s.state);
 
-  // 1. Pre-Wave-1 fork: older root G0 (at=100) actively adds a device at t=500; newer root G1 (at=200) is abandoned.
+  // 1. Two unsuperseded roots (even when one has newer nonRemovalAt=500): must fail closed (`undefined`).
   const g0 = personal("alice", 1700000100);
   const g0d2 = { key: ed(), base: ed() };
   g0.add("device", { key: g0d2.key.id, id: g0d2.base.hex, label: "active-old" }, g0.first.key, 1700000500);
@@ -230,9 +232,9 @@ test("vault-lock root ranking: actively updated older root beats abandoned newer
   chains.take(g0.genesis, "alice", g0.chain, ws);
   chains.take(g1.genesis, "alice", g1.chain, ws);
   await chains.written();
-  assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), g0.genesis, "actively updated older root wins by nonRemovalAt");
+  assert.equal(s.state.vaultLock(ws)?.persons.get("alice"), undefined, "unsuperseded competing roots must fail closed");
 
-  // 2. Equal-timestamp roots: deterministic genesis tie-break survives archived removal + reinsertion + reload.
+  // 2. Equal-timestamp roots: also fail closed across archived removal reinsertion and reload.
   const s2 = await makeStation(t, "stillfail");
   const ws2 = s2.state.home()!;
   seenDevicesOf(s2.state).remember(ws2, "bob", "bob@example.test", "owner");
@@ -246,21 +248,17 @@ test("vault-lock root ranking: actively updated older root beats abandoned newer
   chains2.take(rA.genesis, "bob", rA.chain, ws2);
   chains2.take(rB.genesis, "bob", rB.chain, ws2);
   await chains2.written();
-  const winner = rA.genesis > rB.genesis ? rA : rB;
-  const loser = rA.genesis > rB.genesis ? rB : rA;
-  const loserDev2 = rA.genesis > rB.genesis ? rBDev2 : rADev2;
-  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "deterministic genesis tie-break picks higher hash");
+  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), undefined, "equal-timestamp conflict must fail closed");
 
-  // Archived removal on the loser root reinserts it at the end of the map with a later timestamp — winner MUST NOT flip.
-  const rev = loser.add("device.remove", { key: loserDev2.key.id }, loser.first.key, 1700009000);
+  const rev = rB.add("device.remove", { key: rBDev2.key.id }, rB.first.key, 1700009000);
   await applyPersonLockFrame(s2.state, {
-    type: "person_lock", sub: "bob", head: { seq: 2, hash: entryHash(rev), genesis: loser.genesis }, entries: [rev],
+    type: "person_lock", sub: "bob", head: { seq: 2, hash: entryHash(rev), genesis: rB.genesis }, entries: [rev],
   }, () => {});
-  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "winner survives archived removal reinsertion");
+  assert.equal(s2.state.vaultLock(ws2)?.persons.get("bob"), undefined, "conflict stays fail-closed after archived removal");
   const rel = new Cloud(s2.data);
   try {
     seenDevicesOf(rel).remember(ws2, "bob", "bob@example.test", "owner");
-    assert.equal(rel.vaultLock(ws2)?.persons.get("bob"), winner.genesis, "winner survives reload");
+    assert.equal(rel.vaultLock(ws2)?.persons.get("bob"), undefined, "conflict stays fail-closed after reload");
   } finally {
     rel.close();
   }
@@ -372,46 +370,48 @@ test("moved workspace roster naming another member's unseen root NEVER imports i
   }
 });
 
-test("presence device.remove on a retired root does not outrank a newer replacement root in vault-lock fallback", async (t) => {
+test("presence device.remove on a superseded retired root does not displace the superseding replacement root", async (t) => {
   const s = await makeStation(t, "stillfail");
   const ws = s.state.home()!;
   const chains = personChainsOf(s.state);
   seenDevicesOf(s.state).remember(ws, "alice", "alice@example.test", "owner");
 
-  // Retired root G0 (created at 1700000100, devices added at 1700000110) and newer replacement root G1 (created at 1700000200).
+  // Retired root G0 (created at 1700000100) and superseding replacement root G1 (created at 1700000200).
   const g0 = personal("alice", 1700000100);
   const g0Dev2 = { key: ed(), base: ed() };
   const g0VaultSigner = { key: ed(), base: ed() };
   g0.add("device", { key: g0Dev2.key.id, id: g0Dev2.base.hex, label: "g0-dev2" }, g0.first.key);
   g0.add("device", { key: g0VaultSigner.key.id, id: g0VaultSigner.base.hex, label: "g0-signer", sign_key: g0VaultSigner.key.id }, g0.first.key);
   const g1 = personal("alice", 1700000200);
+  g1.add("device", { key: g0.first.key.id, id: g0.first.base.hex, label: "g0-first" }, g1.first.key, 1700000201);
+  g1.add("device", { key: g0.first.key.id, id: g0.first.base.hex, label: "g0-first", supersedes: [g0.genesis] }, g0.first.key, 1700000202);
 
   chains.take(g0.genesis, "alice", g0.chain, ws);
   chains.take(g1.genesis, "alice", g1.chain, ws);
   await chains.written();
 
   const sources = { chains, members: seenDevicesOf(s.state) };
-  assert.equal(personalVaultLock({}, ws, sources).persons.get("alice"), g1.genesis, "newer G1 selected before revocation");
+  assert.equal(personalVaultLock({}, ws, sources).persons.get("alice"), g1.genesis, "superseding G1 selected before revocation");
 
-  // A late `device.remove` pushed via presence onto retired G0 (at 1700001200 > G1's 1700000200) must NOT make G0 win fallback.
+  // A late `device.remove` pushed via presence onto retired G0 (at 1700001200 > G1's 1700000200) must NOT make G0 win.
   const rev = g0.add("device.remove", { key: g0Dev2.key.id }, g0.first.key, 1700001200);
   assert.equal(await applyPersonLockFrame(s.state, {
     type: "person_lock", sub: "alice", head: { seq: 3, hash: entryHash(rev), genesis: g0.genesis }, entries: [rev],
   }, () => {}), true);
 
   const post = personalVaultLock({}, ws, sources);
-  assert.equal(post.persons.get("alice"), g1.genesis, "late device.remove on retired G0 must not displace newer G1");
+  assert.equal(post.persons.get("alice"), g1.genesis, "late device.remove on retired G0 must not displace superseding G1");
   assert.equal(post.devices.has(g1.first.base.hex), true);
-  assert.equal(post.devices.has(g0.first.base.hex), false);
+  assert.equal(post.devices.has(g0Dev2.base.hex), false);
 
-  // Active vault signed by G0's active device still selects G0 (Step 1 unchanged).
+  // Even when an active vault was signed by G0's device, superseding G1 stays selected (pure directed supersession).
   const held = {
     version: () => 1,
     vaults: () => [{ v: 1 as const, ws, id: "v1", seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0, keys: [], at: 1700000120, sig: { key: g0VaultSigner.key.id, alg: "Ed25519" as const, sig: "00".repeat(64) } }],
     boxes: () => [],
     certOk: () => false,
   };
-  assert.equal(personalVaultLock({}, ws, sources, held).persons.get("alice"), g0.genesis, "active vault signer still selects its root");
+  assert.equal(personalVaultLock({}, ws, sources, held).persons.get("alice"), g1.genesis, "superseding G1 remains authoritative");
 });
 
 test("Node takeDurable never drops a presence revocation under >4 consecutive overlapping writes to unrelated roots", async (t) => {
