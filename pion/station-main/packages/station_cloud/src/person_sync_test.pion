@@ -406,9 +406,9 @@ test "person_sync: leaving wsA while staying in unlocked wsB still refreshes kep
   match conf1 {
     form::Json::Obj(entries) => {
       assert_true(entries.length() == 1)
-      let (sub, val) = entries[0]
+      let (sub, raw_chains) = entries[0]
       assert_true(sub == "bob")
-      match val {
+      match raw_chains {
         form::Json::Arr(chains) => assert_true(chains.length() == 2)
         _ => assert_true(false)
       }
@@ -844,9 +844,9 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
   match personal_vault_conflicts("ws_s", src_ab) {
     form::Json::Obj(entries) => {
       assert_true(entries.length() == 1)
-      let (sub, val) = entries[0]
+      let (sub, raw_chains) = entries[0]
       assert_true(sub == "alice")
-      match val {
+      match raw_chains {
         form::Json::Arr(chains) => assert_true(chains.length() == 2)
         _ => assert_true(false)
       }
@@ -868,9 +868,9 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
   match personal_vault_conflicts("ws_s", src_forged) {
     form::Json::Obj(entries) => {
       assert_true(entries.length() == 1)
-      let (sub, val) = entries[0]
+      let (sub, raw_chains) = entries[0]
       assert_true(sub == "alice")
-      match val {
+      match raw_chains {
         form::Json::Arr(chains) => assert_true(chains.length() == 2)
         _ => assert_true(false)
       }
@@ -912,9 +912,9 @@ test "person_sync: personal_vault_lock pure directed supersession, fail-closed c
   match personal_vault_conflicts("ws_s", src_cycle) {
     form::Json::Obj(entries) => {
       assert_true(entries.length() == 1)
-      let (sub, val) = entries[0]
+      let (sub, raw_chains) = entries[0]
       assert_true(sub == "alice")
-      match val {
+      match raw_chains {
         form::Json::Arr(chains) => assert_true(chains.length() == 2)
         _ => assert_true(false)
       }
