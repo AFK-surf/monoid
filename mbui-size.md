@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [37d8b7936](https://github.com/AFK-surf/monoid/commit/37d8b7936e7d8dcdafd9e562054ab66b257882a2) refactor(i18n): unify effort level labels to Engli | 3.09 | 4.22 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.4 | 118.65 |
 | [611557781](https://github.com/AFK-surf/monoid/commit/611557781987d30d7eba5d97df63eb4ac9a5e3fb) feat(app): show sub-chats as the chat list's rows  | 3.08 | 4.23 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.49 | 122.86 |
 | [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 3.08 | 4.23 | 17.99 | 31.87 |  | 35.8 | 72.64 | 124.49 | 122.86 |
 | [5086983c3](https://github.com/AFK-surf/monoid/commit/5086983c30d238352eb92223561e96dafa9e8799) perf(core): cut cold-start station fan-out and kee | 3.08 | 4.23 | 17.99 | 31.82 |  | 35.8 | 72.64 | 124.03 | 125.21 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [59ef6a918](https://github.com/AFK-surf/monoid/commit/59ef6a9187a72b36a1a4f91d543e82ae0b8b3cda) fix(usage): link legend costs, calls subtitle, and | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.54 | 124.16 | 129.51 |
 | [7bfda1963](https://github.com/AFK-surf/monoid/commit/7bfda196325cb6b0fb4956cc283471aca3d4fa87) feat(station-pion): add CMFT v2 full parity and /v | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 | [7d55b5d07](https://github.com/AFK-surf/monoid/commit/7d55b5d07b01f7b7a22230aa94b3225156a7d497) feat(pion/client-core): port the forms, agent env, | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
-| [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 3.07 | 4.21 | 17.94 | 31.82 |  | 35.71 | 72.52 | 124.14 | 129.41 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [37d8b7936](https://github.com/AFK-surf/monoid/commit/37d8b7936e7d8dcdafd9e562054ab66b257882a2) refactor(i18n): unify effort level labels to Engli | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.03 |
 | [611557781](https://github.com/AFK-surf/monoid/commit/611557781987d30d7eba5d97df63eb4ac9a5e3fb) feat(app): show sub-chats as the chat list's rows  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.16 |
 | [8a37d1e26](https://github.com/AFK-surf/monoid/commit/8a37d1e2638701a6a6b36d692828dec8f75b918b) chore(pion-ui): Wave 8C — pin invar@9af3cd2e52 + p | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.02 |
 | [5086983c3](https://github.com/AFK-surf/monoid/commit/5086983c30d238352eb92223561e96dafa9e8799) perf(core): cut cold-start station fan-out and kee | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.1 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [59ef6a918](https://github.com/AFK-surf/monoid/commit/59ef6a9187a72b36a1a4f91d543e82ae0b8b3cda) fix(usage): link legend costs, calls subtitle, and | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.9 |
 | [7bfda1963](https://github.com/AFK-surf/monoid/commit/7bfda196325cb6b0fb4956cc283471aca3d4fa87) feat(station-pion): add CMFT v2 full parity and /v | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.25 |
 | [7d55b5d07](https://github.com/AFK-surf/monoid/commit/7d55b5d07b01f7b7a22230aa94b3225156a7d497) feat(pion/client-core): port the forms, agent env, | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.89 |
-| [400a19e7f](https://github.com/AFK-surf/monoid/commit/400a19e7f1dd2e4d6deafa3879cb0d339cb6bf25) fix(station): hide Copilot models kept out of the  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.98 |
