@@ -173,6 +173,12 @@ pub fn cloud_raw_k(
       return
     }
     let _ = sh.rt.fork_quiet_named("cloud:" + method + " " + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // (looked at again as the task runs, just before the request goes: it may run after what it was for ended)
+      if !(auth.still_current)() || !may_send() {
+        fk(effect::Exit::Succeeded(()))
+        sk(Err(if (auth.still_current)() { protocol::CoreError::{ code: "cloud_request_dropped", message: "the request was no longer wanted" } } else { stale }))
+        return
+      }
       cloud_op_send_k(sh, origin, token, method, path, body, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
         fk(effect::Exit::Succeeded(()))
         if !(auth.still_current)() {

@@ -635,14 +635,18 @@ fn ClientCore::load_person_lock_json_inner(
   (true, true)
 }
 
-/// Validate and store the viewer's personal lock chain (`personal-lock-<hex(sub)>`) via `lock::person_chain`.
-/// Rejects malformed or cryptographically invalid chains without overwriting existing state.
+/// Validate and store the viewer's personal lock chain (`personal-lock-<hex(sub)>`, as read from the disk) via
+/// `lock::person_chain`. Rejects malformed or cryptographically invalid chains without overwriting existing state.
+/// What this run pinned of the person since and has not written yet (`person_writes`) is the newer word: it is put
+/// back over the disk's (never behind it), and written.
 pub fn ClientCore::load_person_lock_json(
   self : ClientCore,
   raw : base_codec::Json,
   sub : String,
 ) -> Bool {
-  self.load_person_lock_json_inner(raw, sub, true).0
+  let ok = self.load_person_lock_json_inner(raw, sub, true).0
+  self.merge_person_writes(sub)
+  ok
 }
 
 /// Return the validated personal lock chain entries kept for `hello.lock.person`.

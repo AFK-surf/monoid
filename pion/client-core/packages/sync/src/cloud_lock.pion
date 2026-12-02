@@ -105,7 +105,9 @@ fn ClientCore::cloud_lock_req_k(
   })
   let lang = self.lang
   let origin = self.cloud_origin
-  exec(sub, method, path, body, fn() -> Bool { !answered[0] && may() }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
+  // (by the clock too: a request ready to go as its deadline came is past it, whichever ran first)
+  let req_deadline : Int64 = self.rt.now() + wait_ms.to_int64()
+  exec(sub, method, path, body, fn() -> Bool { !answered[0] && self.rt.now() < req_deadline && may() }, fn(r : Result[CloudReply, protocol::CoreError]) -> Unit {
     deadline.interrupt()
     match r {
       Err(e) => finish(CloudLockStep::Refused(e, 0, base_codec::json_null()))
@@ -271,10 +273,7 @@ fn ClientCore::commit_workspace_lock_k(
   // Every answer is taken only while the write's account and workspace access stand (`fence_broken`): one that
   // comes after they changed holds nothing, sends nothing more, and ends the write.
   let stale = fn() -> Option[protocol::CoreError] { self.fence_broken(fence) }
-  let hold = fn(entries : Array[form::Json]) -> Unit {
-    self.hold_cloud_chain(ws, entries)
-    self.fence_rebase(fence)
-  }
+  let hold = fn(entries : Array[form::Json]) -> Unit { self.hold_cloud_chain_for(fence, entries) }
   if adding.length() == 0 || lock_entry_seq(adding[0]) <= 0 {
     k(LockCommit::Failed(protocol::CoreError::{ code: "lock_invalid", message: i18n::tr(self.lang, "core-misc.lock.chainInvalid") }))
     return
@@ -313,7 +312,7 @@ fn ClientCore::commit_workspace_lock_k(
       arr.push(form_to_codec(entries[i]))
     }
     let body = base_codec::json_obj([("entries", base_codec::json_arr(arr)), ("cas", base_codec::json_bool(true))])
-    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { stale().is_none() }, pk)
+    self.cloud_lock_req_k(sub, "POST", path, Some(body), budget, fn() -> Bool { self.rt.now() < deadline && stale().is_none() }, pk)
   }
   let read_cloud = fn(rk : (Option[Array[form::Json]]) -> Unit) -> Unit {
     if stale().is_some() {
@@ -326,7 +325,7 @@ fn ClientCore::commit_workspace_lock_k(
       rk(None)
       return
     }
-    self.cloud_lock_req_k(sub, "GET", path, None, wait, fn() -> Bool { stale().is_none() }, fn(step : CloudLockStep) -> Unit {
+    self.cloud_lock_req_k(sub, "GET", path, None, wait, fn() -> Bool { self.rt.now() < deadline && stale().is_none() }, fn(step : CloudLockStep) -> Unit {
       if stale().is_some() {
         rk(None)
         return

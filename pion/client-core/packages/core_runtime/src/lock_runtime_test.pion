@@ -204,3 +204,37 @@ test "runtime: a token refresh that outlasts the lock write's deadline sends no 
     None => panic("lock gone")
   }
 }
+
+test "runtime: a refresh answered as the write's deadline comes, before its timer runs, sends nothing" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = lr_session(h, sess)
+  sess.core.auth_store.register_account(views::StoredAccount::{
+    sub: "u-a",
+    email: "alice@example.com",
+    name: "Alice",
+    picture: "",
+    access: "acc-a",
+    refresh: "ref-a",
+    access_expires: 1L,
+  })
+  let lock_url = IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/lock"
+  send(h, sess, "{\"id\":45,\"call\":\"lock.disable\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  let refresh = match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(c) => c
+    None => panic("no refresh first")
+  }
+  // the clock reaches the deadline, and the refresh's answer is ready before the deadline's timer runs
+  h.rt.advance(sync::CLOUD_WRITE_MS)
+  h.reply(refresh, 200, "{\"access\":\"acc-e\",\"refresh\":\"ref-e\",\"access_expires\":4102444800}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  lr_must(h.fetches_of(lock_url) == 0, "no POST of the lock at its deadline")
+  lr_must(emitted("\"id\":45,\"error\"") == 1, "told: " + emitted_text())
+  match sess.core.current_lock() {
+    Some(st) => lr_must(!st.disabled, "nothing held")
+    None => panic("lock gone")
+  }
+}

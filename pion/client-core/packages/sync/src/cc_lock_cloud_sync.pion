@@ -123,11 +123,14 @@ fn ClientCore::keep_person_lock_pinned(self : ClientCore, sub : String) -> Unit 
       x
     }
   }
-  let snap : Array[base_codec::Json] = []
-  for i in 0..<self.person_lock_entries.length() {
-    snap.push(self.person_lock_entries[i])
+  // (the latest of the person's pinned: one shorter than what is waiting to be written is never put in its place)
+  if self.person_lock_entries.length() >= w.latest.length() {
+    let snap : Array[base_codec::Json] = []
+    for i in 0..<self.person_lock_entries.length() {
+      snap.push(self.person_lock_entries[i])
+    }
+    w.latest = snap
   }
-  w.latest = snap
   w.kept = false
   if w.writing {
     w.again = true
@@ -153,12 +156,37 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
   })
 }
 
-/// Whether the person's own lock pinned here is not written yet, and no write of it is on its way.
-fn ClientCore::person_lock_unkept(self : ClientCore, sub : String) -> Bool {
+/// What waits to be written of the person's own lock written again, as it is (`w.latest`): never what is pinned now
+/// put in its place.
+fn ClientCore::retry_person_write(self : ClientCore, sub : String) -> Unit {
   match self.lock_writes.person_writes.get(sub) {
-    Some(w) => !w.kept && !w.writing
-    None => false
+    Some(w) => if !w.kept && !w.writing && w.latest.length() > 0 {
+      self.write_person_lock(sub, w)
+    }
+    None => ()
   }
+}
+
+/// The person's own lock read from the disk (`load_person_lock_json`) met with what this run pinned of them and has
+/// not written yet: that one, checked by the same rules, goes on it where it is ahead (never back), and is written;
+/// where the disk is ahead, it is what waits to be written.
+fn ClientCore::merge_person_writes(self : ClientCore, sub : String) -> Unit {
+  let w = match self.lock_writes.person_writes.get(sub) {
+    Some(x) => x
+    None => return
+  }
+  if w.latest.length() == 0 {
+    return
+  }
+  let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, self.person_lock_entries.length() == 0)
+  if self.person_lock_entries.length() > w.latest.length() {
+    let snap : Array[base_codec::Json] = []
+    for i in 0..<self.person_lock_entries.length() {
+      snap.push(self.person_lock_entries[i])
+    }
+    w.latest = snap
+  }
+  self.retry_person_write(sub)
 }
 
 /// The genesis hash of the person's own lock pinned here, "" where none is.
@@ -182,9 +210,7 @@ pub fn ClientCore::personal_lock_notified(self : ClientCore, sub : String, head 
     (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(h)), Some(base_codec::Json::Str(g))) =>
     match json_safe_int(n) {
       Some(at) => if g == root && at < self.person_lock_entries.length() && lock_entry_hash(codec_to_form(self.person_lock_entries[at]), native_lock_crypto()) == h {
-        if self.person_lock_unkept(sub) {
-          self.keep_person_lock_pinned(sub)
-        }
+        self.retry_person_write(sub)
         return
       }
       None => ()
@@ -226,8 +252,10 @@ fn ClientCore::pull_person_lock(self : ClientCore, sub : String) -> Unit {
       raw.push(form_to_codec(entries[i]))
     }
     let (_, changed) = self.load_person_lock_json_inner(base_codec::json_arr(raw), sub, false)
-    if changed || self.person_lock_unkept(sub) {
+    if changed {
       self.keep_person_lock_pinned(sub)
+    } else {
+      self.retry_person_write(sub)
     }
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, still, fn(step : CloudLockStep) -> Unit {
