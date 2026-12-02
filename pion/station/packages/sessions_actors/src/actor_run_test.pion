@@ -784,6 +784,127 @@ test "actor_run: sessionCap pauses into cap_wait_queue and drainCapQueue wakes a
   assert_run_rt_clean(host.rt)
 }
 
+test "actor_run: stop on sessionCap-paused actor aborts recorded session_cap turn and clears queue" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
+  let s = NodeScript::new(mem, actors)
+  let mut stop_waits = 0
+  let mut marked_delivered = 0
+  let mut stopped_notices = 0
+  let mut cap_recorded = false
+
+  let responder = fn(f : String, args : Array[base_codec::Json]) -> Option[Result[base_codec::Json, base_codec::Json]] {
+    if f == "deps.held" || f == "store.getSession" || f == "agent.holding" || f == "agent.busy" {
+      return Some(Ok(sessions_core::jbool(false)))
+    }
+    if f == "store.hasPending" {
+      return Some(Ok(sessions_core::jbool(!cap_recorded)))
+    }
+    if f == "store.endTurn" {
+      if args.length() >= 3 && opt_str_is(sessions_core::str_of(Some(args[2])), "other: session_cap") {
+        cap_recorded = true
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "store.lastTurn" {
+      if cap_recorded {
+        return Some(
+          Ok(
+            base_codec::json_obj([
+              ("id", sessions_core::jstr("turn-cap")),
+              ("outcome", sessions_core::jstr("failed")),
+              ("detail", sessions_core::jstr("other: session_cap")),
+              ("endedAt", sessions_core::jint(1000)),
+            ]),
+          ),
+        )
+      }
+      return Some(Ok(base_codec::json_null()))
+    }
+    if f == "store.stopWait" {
+      stop_waits = stop_waits + 1
+      cap_recorded = false
+      return Some(Ok(sessions_core::jbool(true)))
+    }
+    if f == "store.markDelivered" {
+      marked_delivered = marked_delivered + 1
+      return Some(Ok(sessions_core::jint(1)))
+    }
+    if f == "node.pendingAndFormat" {
+      return Some(
+        Ok(
+          base_codec::json_obj([
+            ("pending", base_codec::json_arr([base_codec::json_obj([("handed", sessions_core::jstr("m1")), ("surface", sessions_core::jstr("stillfail"))])])),
+            ("text", sessions_core::jstr("go")),
+            ("widgets", base_codec::json_arr([])),
+          ]),
+        ),
+      )
+    }
+    if f == "node.open" {
+      return Some(
+        Err(
+          base_codec::json_obj([
+            ("sessionCap", sessions_core::jbool(true)),
+            ("profile", sessions_core::jstr("prof-1")),
+            ("active", sessions_core::jint(3)),
+            ("cap", sessions_core::jint(3)),
+            ("protection", sessions_core::jbool(false)),
+          ]),
+        ),
+      )
+    }
+    if f == "node.withChoices" {
+      return Some(Ok(base_codec::json_obj([("text", sessions_core::jstr("go")), ("told", base_codec::json_null())])))
+    }
+    if f == "t" {
+      if args.length() >= 1 && opt_str_is(sessions_core::str_of(Some(args[0])), "station.notice.stopped") {
+        stopped_notices = stopped_notices + 1
+      }
+      return Some(Ok(sessions_core::jstr("stopped")))
+    }
+    if f == "node.prompt" || f == "node.words" {
+      return Some(Ok(sessions_core::jstr("msg")))
+    }
+    if f == "node.uuid" {
+      return Some(Ok(sessions_core::jstr("turn-cap")))
+    }
+    Some(Ok(base_codec::json_null()))
+  }
+
+  actors.heard("{\"call\":1,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"kick\",\"args\":[],\"now\":1000}", s.disp)
+  s.drive(responder)
+
+  let a = get_actor(actors, "s1")
+  assert_run(a.paused_cap, "actor must be paused_cap")
+  assert_run(cap_recorded, "session_cap turn must be recorded")
+  assert_run(actors.current.gen.resources.cap_wait_queue.length() == 1, "expected 1 in cap_wait_queue")
+
+  // Stop while paused_cap with pending message: aborts session_cap turn via stopWait, clears pending, posts stopped once
+  actors.heard(
+    "{\"call\":2,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"stop\",\"args\":[[{\"thread\":1,\"n\":1}]],\"now\":1100}",
+    s.disp,
+  )
+  s.drive(responder)
+
+  assert_run(!a.paused_cap, "paused_cap must be cleared after stop")
+  assert_run(actors.current.gen.resources.cap_wait_queue.length() == 0, "cap_wait_queue must be empty after stop")
+  assert_run(stop_waits == 1, "stopWait must be called to abort session_cap turn")
+  assert_run(marked_delivered == 1, "pending message must be marked delivered")
+  assert_run(stopped_notices == 1, "stopped notice must be posted exactly once")
+
+  // Even if paused_cap is false and pending is empty, stopping a recorded session_cap turn still aborts it
+  cap_recorded = true
+  actors.heard("{\"call\":3,\"actor\":\"s1\",\"runtime\":\"claude\",\"method\":\"stop\",\"args\":[],\"now\":1200}", s.disp)
+  s.drive(responder)
+
+  assert_run(stop_waits == 2, "stopWait must abort recorded session_cap turn even with no pending messages")
+  assert_run(stopped_notices == 2, "stopped notice must be posted when aborting recorded session_cap turn")
+  assert_run_rt_clean(host.rt)
+}
+
 test "actor_run: snapshot and adopt preserve turn, notices, timers and Exit::Interrupted propagates on db rotation" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)

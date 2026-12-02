@@ -2351,6 +2351,13 @@ pub fn ActorsGen::adopt(
   self.mirror(a)
 }
 
+fn is_cap_paused_turn(last : base_codec::Json) -> Bool {
+  !is_json_null(last) &&
+  !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
+  opt_str_is(sessions_core::str_of(sessions_core::jget(last, "outcome")), "failed") &&
+  opt_str_is(sessions_core::str_of(sessions_core::jget(last, "detail")), "other: session_cap")
+}
+
 pub fn ActorsGen::stop_waiting_k(
   self : ActorsGen,
   a : Actor,
@@ -2362,6 +2369,10 @@ pub fn ActorsGen::stop_waiting_k(
   let waited = is_some(a.waiting) || refill
   a.waiting = None
   a.refill = None
+  a.paused_cap = false
+  a.cap_wait_notified = false
+  a.force_session_cap = false
+  self.remove_cap_wait(a.key)
   self.cancel_mid_wait(a)
   self.clear_silent_wait(a)
   if a.phase == "waiting" {
@@ -2372,9 +2383,10 @@ pub fn ActorsGen::stop_waiting_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(last) => {
-        let recorded = !is_json_null(last) &&
-        !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
-        opt_str_is(sessions_core::str_of(sessions_core::jget(last, "declared")), "waiting")
+        let recorded = (!is_json_null(last) &&
+          !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
+          opt_str_is(sessions_core::str_of(sessions_core::jget(last, "declared")), "waiting")) ||
+        is_cap_paused_turn(last)
         if !waited && !recorded {
           k(effect::Exit::Succeeded(false))
           return
@@ -2516,6 +2528,10 @@ pub fn ActorsGen::let_go_k(
   a.queued_retry = None
   a.deferred_end = None
   a.warm = false
+  a.paused_cap = false
+  a.cap_wait_notified = false
+  a.force_session_cap = false
+  self.remove_cap_wait(a.key)
   self.cancel_tools_retry(a)
   self.cancel_mid_wait(a)
   self.clear_silent_wait(a)
@@ -2531,9 +2547,10 @@ pub fn ActorsGen::let_go_k(
       effect::Exit::Interrupted => k(effect::Exit::Interrupted)
       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
       effect::Exit::Succeeded(last) => {
-        let recorded = !is_json_null(last) &&
-        !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
-        opt_str_is(sessions_core::str_of(sessions_core::jget(last, "declared")), "waiting")
+        let recorded = (!is_json_null(last) &&
+          !is_opt_null_or_none(sessions_core::jget(last, "endedAt")) &&
+          opt_str_is(sessions_core::str_of(sessions_core::jget(last, "declared")), "waiting")) ||
+        is_cap_paused_turn(last)
         let finish_end_jobs = fn(ex_sw : effect::Exit[Unit]) -> Unit {
           match ex_sw {
             effect::Exit::Interrupted => k(effect::Exit::Interrupted)

@@ -569,6 +569,55 @@ test("spend failover queues when only capped subscription remains and supports m
   }
 });
 
+test("stop on a session paused at the account concurrency cap aborts its session_cap turn and prevents stale queued state", async () => {
+  const time = testClock();
+  const r = new Rig({ clock: time.clock });
+  try {
+    r.edit((raw) => {
+      raw.profiles[0].id = "sub1";
+      raw.profiles[0].name = "Sub 1";
+      raw.profiles[0].access = { kind: "subscription" };
+      raw.profiles[0].models = ["opus"];
+      raw.profiles[0].maxConcurrentSessions = 1;
+    });
+
+    // Session 1 occupies the single slot on sub1.
+    await r.accept(message({ ts: "1.0", threadTs: "8100.1", text: "first" }));
+    await settle();
+    assert.equal(r.claude.sessions.length, 1);
+    const s1 = r.claude.sessions[0]!;
+    const k1 = s1.options.route;
+
+    // Session 2 hits the account concurrency cap and enters the queue.
+    await r.accept(message({ ts: "2.0", threadTs: "8200.1", text: "queued task" }));
+    await settle();
+    const k2 = r.store.listSessions().find((s) => s.key !== k1)!.key;
+    assert.equal(r.claude.sessions.length, 1);
+    assert.equal(r.store.hasPending(k2), true);
+    assert.equal(r.store.lastTurn(k2)?.outcome, "failed");
+    assert.equal(r.store.lastTurn(k2)?.detail, "other: session_cap");
+
+    // User stops Session 2 while it is queued: pending messages are cleared, the session_cap turn becomes aborted,
+    // and only one stopped notice is posted.
+    const beforePosts = r.chat.posts.filter(([t]) => t.threadTs === "8200.1").length;
+    await r.hub.stop(k2);
+    await settle();
+    assert.equal(r.store.hasPending(k2), false);
+    assert.equal(r.store.lastTurn(k2)?.outcome, "aborted");
+    assert.notEqual(r.store.lastTurn(k2)?.detail, "other: session_cap");
+    const afterPosts = r.chat.posts.filter(([t]) => t.threadTs === "8200.1").slice(beforePosts);
+    assert.equal(afterPosts.length, 1);
+
+    // Freeing Session 1's slot must not wake the stopped Session 2.
+    await r.call(k1, "chat_state", { kind: "all_done", done: "completed first task and posted result" });
+    s1.complete();
+    await settle();
+    assert.equal(r.claude.sessions.length, 1, "stopped cap-paused session must not start when a slot opens");
+  } finally {
+    await r.close();
+  }
+});
+
 test("accounts: madeOfLogin defaults maxConcurrentSessions=8, putProfile sets/clears/validates/allows machine, checkConfig & portable() preserve it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cap-acct-"));
   const time = testClock();
