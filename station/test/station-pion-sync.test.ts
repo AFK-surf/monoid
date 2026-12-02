@@ -67,6 +67,7 @@ test("station-pion-sync: pure --builder / worker wrapper modules are precisely e
     "station/src/jobs/process-jobs-builder.ts",
     "station/src/read/pool.ts",
     "station/src/ops/heap.ts",
+    "station/src/ops/cpu-profile.ts",
     "station/src/mesh/front.test.ts",
   ];
   for (const p of offloaded) {

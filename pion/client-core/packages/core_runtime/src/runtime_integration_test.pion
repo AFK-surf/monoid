@@ -60,6 +60,8 @@ struct HeldCall {
   id : Int64
   op : String
   args : base_codec::Json
+  // (what it carried beside its arguments: a bind's key, a store write's value)
+  bytes : Option[Bytes]
   mut taken : Bool
 }
 
@@ -73,6 +75,8 @@ struct Harness {
   ran : Array[String]
   // (databases whose `sql.open` fails, by name)
   fail_open : Array[String]
+  // (each endpoint bound, by the id its bind was answered with: the id of the key it was bound with)
+  endpoints : Map[String, String]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -80,6 +84,16 @@ fn param_text(params : Array[base_codec::Json], i : Int) -> String {
 }
 
 fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::AskResult {
+  if op == "iroh.endpointId" {
+    let id = match base_codec::json_get(args, "id") {
+      Some(j) => base_codec::json_stringify(j)
+      None => ""
+    }
+    return match self.endpoints.get(id) {
+      Some(e) => shell::AskResult::Ok(base_codec::json_str(e))
+      None => shell::AskResult::Err(shell::ShellError::{ message: "no such endpoint" })
+    }
+  }
   if op == "sql.open" {
     match base_codec::json_get(args, "name") {
       Some(base_codec::Json::Str(n)) => if self.fail_open.contains(n) {
@@ -144,13 +158,13 @@ fn Harness::new() -> Harness {
   let held : Array[HeldCall] = []
   let sh = shell::Shell::stood_in(
     rt,
-    fn(id : Int64, op : String, args : base_codec::Json, _b : Option[Bytes]) -> Unit {
-      held.push(HeldCall::{ id: id, op: op, args: args, taken: false })
+    fn(id : Int64, op : String, args : base_codec::Json, b : Option[Bytes]) -> Unit {
+      held.push(HeldCall::{ id: id, op: op, args: args, bytes: b, taken: false })
     },
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [] }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new() }
   holder.push(h)
   h
 }
@@ -344,25 +358,25 @@ fn answer_workspace(h : Harness, ws : String, stations : Array[String]) -> Unit 
 test "runtime: a cold start's /v1/me counts stations only; the workspace read after it links them" {
   let h = Harness::new()
   let sess = signed_in_session(h)
-  debug_assert(reconcile_station_autodial(sess) == 0, "nothing cached: nothing to link at start")
+  runtime_integration_must(reconcile_station_autodial(sess) == 0, "nothing cached: nothing to link at start")
 
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   // `/v1/me` says `"stations":1`: no station to dial of it, so the workspace's own view is read.
-  debug_assert(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) == 1, "GET /v1/workspaces/<ws> asked after /v1/me")
-  debug_assert(sess.autodialed.keys().length() == 0 && sess.mesh_transports.keys().length() == 0, "nothing dialled of a count")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) == 1, "GET /v1/workspaces/<ws> asked after /v1/me")
+  runtime_integration_must(sess.autodialed.keys().length() == 0 && sess.mesh_transports.keys().length() == 0, "nothing dialled of a count")
 
   answer_workspace(h, IT_WS1, [IT_ST1])
   let addr = IT_WS1 + "/" + IT_ST1
-  debug_assert(sess.autodialed.get(addr).is_some(), "the listed station dialled")
-  debug_assert(sess.mesh_transports.get(addr).is_some(), "over the mesh")
-  debug_assert(sess.live_sync_enabled, "live sync started")
+  runtime_integration_must(sess.autodialed.get(addr).is_some(), "the listed station dialled")
+  runtime_integration_must(sess.mesh_transports.get(addr).is_some(), "over the mesh")
+  runtime_integration_must(sess.live_sync_enabled, "live sync started")
 
   // Read again: the same view links nothing more.
   read_me(h, sess)
   answer_me(h, [IT_WS1])
   answer_workspace(h, IT_WS1, [IT_ST1])
-  debug_assert(sess.autodialed.keys().length() == 1, "dialled once")
+  runtime_integration_must(sess.autodialed.keys().length() == 1, "dialled once")
 }
 
 /// One message as the host sends it (`mb_core_send` -> `pion_core_runtime_send`), through `g_session`.
@@ -386,29 +400,29 @@ test "runtime: prefs.set otherWorkspaces and the workspace in view link and let 
   answer_me(h, [IT_WS1, IT_WS2])
   answer_workspace(h, IT_WS1, [IT_ST1])
   answer_workspace(h, IT_WS2, [IT_ST2, IT_ST3])
-  debug_assert(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "every listed station linked")
-  debug_assert(sess.autodialed.keys().length() == 3, "all three by the cloud's lists")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "every listed station linked")
+  runtime_integration_must(sess.autodialed.keys().length() == 3, "all three by the cloud's lists")
 
   // The host connects one itself (`station.connect`): it is the host's from now on.
   send(h, sess, "{\"id\":5,\"call\":\"station.connect\",\"params\":{\"station\":\"" + IT_WS2 + "/" + IT_ST3 + "\",\"workspace\":\"" + IT_WS2 + "\",\"peerId\":\"" + IT_ST3 + "\"}}")
-  debug_assert(sess.desired_mesh_stations.get(IT_WS2 + "/" + IT_ST3).is_some(), "the host's")
-  debug_assert(emitted("\"id\":5,\"ok\"") == 1, "station.connect answered")
+  runtime_integration_must(sess.desired_mesh_stations.get(IT_WS2 + "/" + IT_ST3).is_some(), "the host's")
+  runtime_integration_must(emitted("\"id\":5,\"ok\"") == 1, "station.connect answered")
 
   // Following only the workspace in view: the other's listed station let go at once, the host's kept.
   send(h, sess, "{\"id\":6,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":\"off\",\"workspace\":\"" + IT_WS1 + "\"}}")
-  debug_assert(linked(sess, IT_WS1, IT_ST1), "the workspace in view kept")
-  debug_assert(!linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_none(), "the other's let go")
-  debug_assert(linked(sess, IT_WS2, IT_ST3), "the station.connect one never let go")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1), "the workspace in view kept")
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_none(), "the other's let go")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST3), "the station.connect one never let go")
 
   // Another workspace in view: its station linked again, the first's let go.
   send(h, sess, "{\"id\":7,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
-  debug_assert(linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_some(), "the new one's linked")
-  debug_assert(!linked(sess, IT_WS1, IT_ST1), "the one left let go")
-  debug_assert(linked(sess, IT_WS2, IT_ST3), "the station.connect one as the host made it")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_some(), "the new one's linked")
+  runtime_integration_must(!linked(sess, IT_WS1, IT_ST1), "the one left let go")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST3), "the station.connect one as the host made it")
 
   // Following every workspace again.
   send(h, sess, "{\"id\":8,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
-  debug_assert(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "all linked again")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "all linked again")
 }
 
 /// Answer every held `storage.get` of `key` (the mesh reads the device's key too).
@@ -444,8 +458,8 @@ test "runtime: this device's keys read at start reach the lock and vaults topics
   send(h, sess, "{\"id\":21,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   let lock_frames = emitted("\"id\":20,")
   let vault_frames = emitted("\"id\":21,")
-  debug_assert(lock_frames >= 1 && vault_frames >= 1, "both subscribed: " + emitted_text())
-  debug_assert(emitted(RFC_PUB) == 0, "no device yet")
+  runtime_integration_must(lock_frames >= 1 && vault_frames >= 1, "both subscribed: " + emitted_text())
+  runtime_integration_must(emitted(RFC_PUB) == 0, "no device yet")
 
   // As `start_runtime` starts it: the base key read from host storage, the signing key from `secure.*`
   // (kept sealed, as an app that made one keeps it).
@@ -453,10 +467,10 @@ test "runtime: this device's keys read at start reach the lock and vaults topics
   let gets_before = pion_rt_test_secure_gets()
   start_device_identity(sess)
   let _ = h.rt.run_ready()
-  debug_assert(pion_rt_test_secure_gets() == gets_before + 1, "the sealed signing key asked of secure.*")
+  runtime_integration_must(pion_rt_test_secure_gets() == gets_before + 1, "the sealed signing key asked of secure.*")
   reply_storage(h, DEVICE_BASE_KEY, Some(seed_of_hex(RFC_SEED)))
-  debug_assert(emitted(RFC_PUB) >= 1, "the device's id told: " + emitted_text())
-  debug_assert(emitted("\"id\":20,") > lock_frames, "lock refreshed")
+  runtime_integration_must(emitted(RFC_PUB) >= 1, "the device's id told: " + emitted_text())
+  runtime_integration_must(emitted("\"id\":20,") > lock_frames, "lock refreshed")
 
   // `secure.*` answers on the next turn (`drain_and_emit`, outside any task): a sealed seed, taken once no plain
   // file of an app from before is there; the signing key then reaches both topics.
@@ -467,7 +481,7 @@ test "runtime: this device's keys read at start reach the lock and vaults topics
   reply_storage(h, SIGNER_KEY, None)
   let signer = match sess.identity {
     Some(id) => {
-      debug_assert(id.base_id() == RFC_PUB, "base read")
+      runtime_integration_must(id.base_id() == RFC_PUB, "base read")
       match id.signer_id() {
         Some(s) => s
         None => panic("no signer read")
@@ -475,17 +489,17 @@ test "runtime: this device's keys read at start reach the lock and vaults topics
     }
     None => panic("identity kept on the session")
   }
-  debug_assert(signer.length() > 0 && signer != RFC_PUB, "the signer is the sealed seed's")
+  runtime_integration_must(signer.length() > 0 && signer != RFC_PUB, "the signer is the sealed seed's")
   // (the core has it: telling it the same changes nothing; with no lock read yet neither topic shows a signer, so
   // neither sends a frame for it)
-  debug_assert(!sess.core.set_device_identity(RFC_PUB, Some(signer)), "the core was told the signer")
-  debug_assert(emitted("\"id\":20,") == lock_after && emitted("\"id\":21,") == vaults_after, "no frame for no change")
+  runtime_integration_must(!sess.core.set_device_identity(RFC_PUB, Some(signer)), "the core was told the signer")
+  runtime_integration_must(emitted("\"id\":20,") == lock_after && emitted("\"id\":21,") == vaults_after, "no frame for no change")
 
   // A session stopped: what it read is wiped, and nothing is told after.
   match sess.identity {
     Some(id) => {
       id.forget()
-      debug_assert(id.signer_id().is_none(), "wiped")
+      runtime_integration_must(id.signer_id().is_none(), "wiped")
     }
     None => ()
   }
@@ -500,29 +514,29 @@ test "runtime: a 401 refreshes the account's token once and the cloud reads with
   read_me(h, sess)
   match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(c) => {
-      debug_assert(call_header(c, "authorization") == "Bearer acc-a", "read with the stored token")
+      runtime_integration_must(call_header(c, "authorization") == "Bearer acc-a", "read with the stored token")
       h.reply(c, 401, "{\"error\":\"unauthorized\"}")
     }
     None => panic("no /v1/me")
   }
-  debug_assert(h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 1, "one refresh")
+  runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/auth/refresh") == 1, "one refresh")
   let bearer_before = sess.bearer_gen
   match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
     Some(c) => h.reply(c, 200, "{\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"access_expires\":1796003600}")
     None => panic("no refresh")
   }
-  debug_assert(pion_rt_test_accounts_writes() == writes_before + 1, "rotated tokens written to <dir>/accounts")
-  debug_assert(sess.bearer_gen == bearer_before + 1L, "the live cloud client given the new token")
-  debug_assert(emitted("acc-a2") == 0 && emitted("ref-a2") == 0, "no token in any frame")
+  runtime_integration_must(pion_rt_test_accounts_writes() == writes_before + 1, "rotated tokens written to <dir>/accounts")
+  runtime_integration_must(sess.bearer_gen == bearer_before + 1L, "the live cloud client given the new token")
+  runtime_integration_must(emitted("acc-a2") == 0 && emitted("ref-a2") == 0, "no token in any frame")
   read_me(h, sess)
   match h.take_fetch(IT_ORIGIN + "/v1/me") {
     Some(c) => {
-      debug_assert(call_header(c, "authorization") == "Bearer acc-a2", "read again with the rotated token")
+      runtime_integration_must(call_header(c, "authorization") == "Bearer acc-a2", "read again with the rotated token")
       h.reply(c, 200, me_json("u-a", [IT_WS1]))
     }
     None => panic("no /v1/me after refresh")
   }
-  debug_assert(h.docs.get("me").is_some(), "committed")
+  runtime_integration_must(h.docs.get("me").is_some(), "committed")
 
   // Another 401; the session ends (`session_gen` moves) while its refresh is out: what it brings is taken by no one.
   read_me(h, sess)
@@ -538,17 +552,24 @@ test "runtime: a 401 refreshes the account's token once and the cloud reads with
   let bearer_mid = sess.bearer_gen
   let _ = bump_runtime_session_gen(sess)
   h.reply(refresh, 200, "{\"access\":\"acc-a3\",\"refresh\":\"ref-a3\",\"access_expires\":1796007200}")
-  debug_assert(pion_rt_test_accounts_writes() == writes_mid, "nothing written for an ended session")
-  debug_assert(sess.bearer_gen == bearer_mid, "no token installed")
+  runtime_integration_must(pion_rt_test_accounts_writes() == writes_mid, "nothing written for an ended session")
+  runtime_integration_must(sess.bearer_gen == bearer_mid, "no token installed")
   match sess.cloud {
     Some(cs) => {
       cs.trigger_me_reconcile()
       let _ = h.rt.run_ready()
       match h.take_fetch(IT_ORIGIN + "/v1/me") {
-        Some(c) => debug_assert(call_header(c, "authorization") == "Bearer acc-a2", "still the token before")
+        Some(c) => runtime_integration_must(call_header(c, "authorization") == "Bearer acc-a2", "still the token before")
         None => panic("no /v1/me")
       }
     }
     None => ()
+  }
+}
+
+/// A check kept in `--release` builds too.
+fn runtime_integration_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
   }
 }

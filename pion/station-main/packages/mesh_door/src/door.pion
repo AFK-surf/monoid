@@ -349,6 +349,7 @@ pub enum FrontReply {
   Ok(Int64, base_codec::Json)
   Err(Int64, String)
   MeshScopesEvent(base_codec::Json)
+  StreamNotHandedEvent(Int64, Int64, String)
   Ignored
 }
 

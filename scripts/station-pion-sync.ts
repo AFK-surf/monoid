@@ -22,9 +22,10 @@ import { readFileSync } from "node:fs";
 
 const STATION_SRC_TS = /^station\/src\/.*\.ts$/;
 const STATION_SRC_EXEMPT: readonly RegExp[] = [
-  // Legacy MoonBit/Pion reader shims, V8-only heap monitoring, and tests.
+  // Legacy MoonBit/Pion reader shims, V8-only heap/CPU profiling, and tests.
   /^station\/src\/read\//,
   /^station\/src\/ops\/heap\.ts$/,
+  /^station\/src\/ops\/cpu-profile\.ts$/,
   /\.test\.ts$/,
   // Modules 100% offloaded to pure `--builder` / worker wrappers (`packed`, `footprint`, `builders_*`,
   // `admit`, `locate`) with zero host control-plane or security-boundary logic. Mixed-responsibility

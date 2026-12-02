@@ -29,6 +29,18 @@ fn ClientCore::project_stations(self : ClientCore, ws_scope : String) -> Option[
   Some(out)
 }
 
+/// What a projects topic says where `ws_scope`'s stations may not be read now: `Waiting` while its permissions are
+/// being confirmed again after a downgrade (`PendingAuthConfirm`, as the workspace's other views), the gate's refusal
+/// otherwise.
+fn ClientCore::projects_unread(self : ClientCore, id : Int64, ws_scope : String) -> protocol::CoreEvent {
+  if ws_scope.length() > 0 && !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() &&
+  self.can_read_workspace(ws_scope) {
+    protocol::CoreEvent::Waiting(id)
+  } else {
+    protocol::CoreEvent::Err(id, self.gate_err())
+  }
+}
+
 fn topic_answer(id : Int64, r : sql::SqlResult[base_codec::Json]) -> Option[protocol::CoreEvent] {
   match r {
     sql::SqlResult::Ok(j) => Some(protocol::CoreEvent::Value(id, j, None))
@@ -40,7 +52,7 @@ fn topic_answer(id : Int64, r : sql::SqlResult[base_codec::Json]) -> Option[prot
 fn ClientCore::evaluate_projects_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
-    None => Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    None => Some(self.projects_unread(id, ws_scope))
     Some(stations) =>
     topic_answer(id, views::project_projects(self.db, stations, ws_scope, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q")))
   }
@@ -50,7 +62,7 @@ fn ClientCore::evaluate_projects_topic(self : ClientCore, id : Int64, topic : pr
 fn ClientCore::evaluate_project_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
-    None => Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    None => Some(self.projects_unread(id, ws_scope))
     Some(stations) => topic_answer(id, views::project_detail(self.db, stations, ws_scope, topic_text(topic, "name"), cursor=topic_text(topic, "cursor")))
   }
 }
@@ -59,7 +71,7 @@ fn ClientCore::evaluate_project_topic(self : ClientCore, id : Int64, topic : pro
 fn ClientCore::evaluate_tags_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws_scope = topic_text(topic, "scope")
   match self.project_stations(ws_scope) {
-    None => Some(protocol::CoreEvent::Err(id, self.gate_err()))
+    None => Some(self.projects_unread(id, ws_scope))
     Some(stations) => topic_answer(id, views::project_tags(self.db, stations, self.project_pages, cursor=topic_text(topic, "cursor"), q=topic_text(topic, "q")))
   }
 }

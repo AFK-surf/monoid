@@ -163,6 +163,8 @@ pub(all) enum Route {
   SecurityOpen
   Vault
   Stations
+  /// workspace stations overview (each station's workspaces and workspace owners)
+  StationsOverview
   /// a station's page, by its address (ws/st)
   Station(String)
   /// the profiles, of every station ("") or of one
@@ -699,7 +701,7 @@ pub fn reset() -> Unit {
 /// Whether every frame makes `r`'s page once as nodes of the window's tree (narrow_made, pane_made, tape_made), as a page
 /// of the stack and as a place: its old view gone.
 pub fn made_once(r : Route) -> Bool {
-  r is (About | Changelog | Memories | McpServers | Memory(_) | MemoryDoc(_, _, _) | Archive | Archiving | StationArchiving(_) | Backup | StationBackup(_) | StationMove(_) | AutoDecisions | Progress | Usage | UsagePrices(_) | Shortcuts | Network | Notifications | AutoCompletion | Permissions | AutoPolicy(_) | Appearance | Experimental | Projects | Project(_) | LocalStation | Security | SecurityOpen | Workspace | Vault | VaultItems | VaultItem(_, _) | AdbShare(_) | Plugins | Plugin(_) | KeptFiles | KeptChat(_, _) | Connects(_) | Connect(_, _) | Profile(_, _) | NewProfile(_) | Station(_) | Me | Fonts | BarSettings | Home | Stations | Profiles(_) | ProfilesOverview | ProfilesManage(_) | ProfileAccount(_))
+  r is (About | Changelog | Memories | McpServers | Memory(_) | MemoryDoc(_, _, _) | Archive | Archiving | StationArchiving(_) | Backup | StationBackup(_) | StationMove(_) | AutoDecisions | Progress | Usage | UsagePrices(_) | Shortcuts | Network | Notifications | AutoCompletion | Permissions | AutoPolicy(_) | Appearance | Experimental | Projects | Project(_) | LocalStation | Security | SecurityOpen | Workspace | Vault | VaultItems | VaultItem(_, _) | AdbShare(_) | Plugins | Plugin(_) | KeptFiles | KeptChat(_, _) | Connects(_) | Connect(_, _) | Profile(_, _) | NewProfile(_) | Station(_) | Me | Fonts | BarSettings | Home | Stations | StationsOverview | Profiles(_) | ProfilesOverview | ProfilesManage(_) | ProfileAccount(_))
 }
 
 ///|
@@ -722,6 +724,7 @@ pub fn route_of(name : String) -> Route? {
     "plugins" => Some(Plugins)
     "plugin-bitwarden-connect" | "plugin-bitwarden-connected" => Some(Plugin("bitwarden"))
     "stations" => Some(Stations)
+    "stations-overview" => Some(StationsOverview)
     "profiles" => Some(Profiles(""))
     "profiles-overview" => Some(ProfilesOverview)
     "profiles-manage" => Some(ProfilesManage(""))

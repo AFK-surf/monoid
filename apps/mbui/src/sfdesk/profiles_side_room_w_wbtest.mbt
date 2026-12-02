@@ -748,7 +748,7 @@ test "stations_side_node: reconnecting, incompatible, no-meters fallback, touch 
   td.draw()
   let w = @sfbase.workspace_in_view(src).0.unwrap()
   @settings.local_station_heard("{\"workspace\":{\"station\":\"st3\"}}")
-  td.draw()
+  td.run_for(@ui.move_most_ms)
   assert_eq(td.audit(), [], msg="local_station_heard transition audit failed")
   assert_true(td.find("本机") is Some(_), msg="expected 本机 tag after local_station_heard")
   assert_true(

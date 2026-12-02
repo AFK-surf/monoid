@@ -343,6 +343,38 @@ pub fn get_chat_by_session(db : sql::Sql, station : String, session : String) ->
   }
 }
 
+/// A listed chat named by its session (`client/core-ts/src/db/chat-reads.ts` `session`: its id and title, of
+/// `chat_session`, no record read).
+pub fn sql_chat_named_by_session() -> String {
+  "SELECT station, archived, id, title FROM chat WHERE station = ? AND +archived = 0 AND session = ? ORDER BY ord, id LIMIT 1"
+}
+
+/// The listed chat an agent's session is among the agents of, the first in the list's order (`chat-reads.ts`
+/// `agent`, `chat_agent`).
+pub fn sql_chat_named_by_agent() -> String {
+  "SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a JOIN chat AS c ON c.station = a.station AND c.archived = a.archived AND c.id = a.id WHERE a.station = ? AND a.session = ? AND a.archived = 0 ORDER BY c.ord, c.id LIMIT 1"
+}
+
+/// The listed chat a session is in on `station`: its own chat, else the first it is among the agents of
+/// (`client/core-ts/src/data.ts` `chatNamedOfAgent`); its id and title (`None` where the column holds none).
+pub fn chat_named_of_agent(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[(String, Option[String])]] {
+  let reads = [sql_chat_named_by_session(), sql_chat_named_by_agent()]
+  for i in 0..<reads.length() {
+    match db.all(reads[i], params=[base_codec::json_str(station), base_codec::json_str(session)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) =>
+      if rows.length() > 0 {
+        let title = match rows[0][3] {
+          base_codec::Json::Str(t) => Some(t)
+          _ => None
+        }
+        return sql::SqlResult::Ok(Some((sql::col_text(rows[0], 2), title)))
+      }
+    }
+  }
+  sql::SqlResult::Ok(None)
+}
+
 /// Fetch one chat (active preferred, then archived) by `(station, session)` via `chat_session`.
 pub fn get_chat_by_session_any(db : sql::Sql, station : String, session : String) -> sql::SqlResult[Option[ChatRecord]] {
   match db.all(sql_chat_by_session_any(), params=[base_codec::json_str(station), base_codec::json_str(session)]) {

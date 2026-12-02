@@ -447,8 +447,8 @@ pub fn peek_file_head_node(
 
 ///|
 /// A file's lines, drawn in `parent` itself: each numbered from `start` (34 wide, muted, 8 before the line), the one at
-/// `at` on the accent's pale ground, each one line, cut; in the code face at the caption's size, each in the runs
-/// `colored` says of it where it says some (a language's colours), plain else.
+/// `at` on the accent's pale ground, each one line, scrolled across; in the code face at the caption's size, each in
+/// the runs `colored` says of it where it says some (a language's colours), plain else.
 #callsite(autofill(loc))
 pub fn peek_file_lines_node(
   parent : @view.View,
@@ -459,33 +459,37 @@ pub fn peek_file_lines_node(
   loc~ : SourceLoc,
 ) -> Unit {
   @sf.style_node(parent, fn() { peek_file_lines })
-  parent.each(fn() { Array::makei(words().length(), fn(k) { k }) }, fn(k) { k }, fn(row, k) {
-    let n = fn() { start() + k.get() }
-    @sf.style_node(row, fn() { if at() == Some(n()) { peek_file_line_at } else { peek_file_line } })
-    row.box(fn(no) {
-      @sf.style_node(no, fn() { peek_file_line_no }, in_row=true)
-      peek_mono_node(no, fn() { [@ui.span(n().to_string(), mono=true)] }, peek_file_no, loc~)
-    })
-    |> ignore
-    row.box(fn(r) {
-      @sf.style_node(r, fn() { peek_ref }, in_row=true)
-      peek_mono_node(
-        r,
-        fn() {
-          match colored().get(k.get()) {
-            Some(runs) if runs.length() > 0 => runs
-            _ => {
-              let t = words().get(k.get()).unwrap_or("")
-              [@ui.span(if t != "" { t } else { " " }, mono=true)]
+  parent.scrolls(@view.Scroll::across(), slop=@ui.touch_slop(), bar=@ui.tree_scroll_bar(), fn(held) {
+    held.grow(Is(1.0)).shrink(Is(0.0)).min_width(Is(Some(0.0))) |> ignore
+    held.each(fn() { Array::makei(words().length(), fn(k) { k }) }, fn(k) { k }, fn(row, k) {
+      let n = fn() { start() + k.get() }
+      @sf.style_node(row, fn() { if at() == Some(n()) { peek_file_line_at } else { peek_file_line } })
+      row.box(fn(no) {
+        @sf.style_node(no, fn() { peek_file_line_no }, in_row=true)
+        peek_mono_node(no, fn() { [@ui.span(n().to_string(), mono=true)] }, peek_file_no, loc~)
+      })
+      |> ignore
+      row.box(fn(r) {
+        r.shrink(Is(0.0)) |> ignore
+        peek_mono_node(
+          r,
+          fn() {
+            match colored().get(k.get()) {
+              Some(runs) if runs.length() > 0 => runs
+              _ => {
+                let t = words().get(k.get()).unwrap_or("")
+                [@ui.span(if t != "" { t } else { " " }, mono=true)]
+              }
             }
-          }
-        },
-        peek_file_code,
-        loc~,
-      )
+          },
+          peek_file_line_code,
+          loc~,
+        )
+      })
+      |> ignore
     })
-    |> ignore
   })
+  |> ignore
 }
 
 ///|
@@ -1053,7 +1057,12 @@ let peek_file_no_w : Double = 34.0
 let peek_file_no : @ui.TextStyle = @ui.text_style(size=Caption, color=Muted, wrap=false)
 
 ///|
-/// A line's words, an entry's name: the caption's size, one line, cut.
+/// A line's words in `peek_file_lines_node`: the caption's size, one line, unclipped so it scrolls across.
+// kept across runs: a value (no field of it changes)
+let peek_file_line_code : @ui.TextStyle = @ui.text_style(size=Caption, color=Fg, wrap=false)
+
+///|
+/// An entry's name: the caption's size, one line, cut.
 // kept across runs: a value (no field of it changes)
 let peek_file_code : @ui.TextStyle = @ui.text_style(size=Caption, color=Fg, wrap=false, w=Cut)
 

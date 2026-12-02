@@ -18,11 +18,18 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           _ => ()
         }
       }
-      self.router.handle(req)
+      let ev = self.router.handle(req)
+      self.topic_shown(topic)
+      ev
     }
     protocol::CoreRequest::Unsubscribe(id, _, _) => {
+      let was = self.router.active_sub_topic(id)
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
+      match was {
+        Some(topic) => self.topic_hidden(topic)
+        None => ()
+      }
       ev
     }
     _ => self.router.handle(req)
@@ -110,6 +117,12 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.newer" => self.call_chat_newer(id, params)
     "chat.latest" => self.call_chat_latest(id, params)
     "chat.around" => self.call_chat_around(id, params)
+    "chat.xshare" => self.call_chat_xshare(id, params)
+    "chat.xshareAdd" => self.call_chat_xshare_add(id, params)
+    "chat.outsideRefs" => self.call_chat_outside_refs(id, params)
+    "chat.outsideShare" => self.call_chat_outside_share(id, params)
+    "chat.ref" => self.call_chat_ref(id, params)
+    "chat.refs" => self.call_chat_refs(id, params)
     _ => self.router.handle(req)
   }
 }

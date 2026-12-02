@@ -404,11 +404,16 @@ test("mutators return WorkspaceView matching GET /v1/workspaces/:id without chan
     const directory = await h.object("DIRECTORY", "primary");
     const countCalls = async () => ((await directory.adminLoad()).calls.families.workspaces ?? []).reduce((a: number, b: number) => a + b, 0);
 
+    const withoutMemberships = (v: unknown) => {
+      const { station_memberships: _, ...rest } = v as Record<string, unknown>;
+      return rest;
+    };
     const expectSameView = async (mutated: { status: number; json(): Promise<unknown> }, callDelta: number, before: number) => {
       assert.equal(mutated.status, 200);
-      const returned = await mutated.json();
-      const fetched = await (await alice("GET", `/v1/workspaces/${ws}`)).json();
-      assert.deepEqual(returned, fetched);
+      const returned = (await mutated.json()) as Record<string, unknown>;
+      assert.equal(returned.station_memberships, undefined, "mutation response must omit station_memberships");
+      const fetched = (await (await alice("GET", `/v1/workspaces/${ws}`)).json()) as Record<string, unknown>;
+      assert.deepEqual(returned, withoutMemberships(fetched));
       assert.equal((await countCalls()) - before, callDelta + 1);
     };
 
@@ -425,7 +430,8 @@ test("mutators return WorkspaceView matching GET /v1/workspaces/:id without chan
     const added = await alice("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["pending@example.test"] });
     assert.equal(added.status, 200);
     const addedBody = (await added.json()) as any;
-    assert.deepEqual(addedBody.view, await (await alice("GET", `/v1/workspaces/${ws}`)).json());
+    assert.equal(addedBody.view.station_memberships, undefined, "addMembers response must omit station_memberships");
+    assert.deepEqual(addedBody.view, withoutMemberships(await (await alice("GET", `/v1/workspaces/${ws}`)).json()));
     assert.equal((await countCalls()) - beforeAdd, 2);
 
     const beforeRemoveAdded = await countCalls();

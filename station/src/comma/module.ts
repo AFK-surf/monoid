@@ -262,6 +262,7 @@ export const CommaLive = Layer.effectDiscard(
       onWorkspaceMetaChange: (changed) => cloud.listen(() => changed()),
       ownerActiveAt: (_ws, owner) => activity.get(owner),
       onOwnerActiveChange,
+      modelsVersion: () => agents.hub.config().profiles,
       stationId: () => cloud.state?.station ?? null }), { kind: "comma", shown: (c, raw) => c.shown(raw), entry: commaEntry });
     yield* Effect.acquireRelease(
       Effect.sync(() => agents.hub.setTaskMemory((key) => comma.tasks.memoryBySession(key))),

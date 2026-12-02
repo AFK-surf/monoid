@@ -88,6 +88,7 @@ pub fn build_comma_task_models_from_config(
   preferred_runtime : String = "",
 ) -> Array[(String, Array[String])] {
   let by_rt : Map[String, Array[String]] = Map::new()
+  let seen_by_rt : Map[String, Map[String, Bool]] = Map::new()
   let rt_order : Array[String] = []
   let add_profile = fn(p : base_codec::Json) -> Unit {
     if !station_common::json_bool_field(p, "enabled").unwrap_or(true) || station_common::json_bool_field(p, "withheld").unwrap_or(false) {
@@ -119,21 +120,19 @@ pub fn build_comma_task_models_from_config(
       None => {
         let fresh : Array[String] = []
         by_rt.set(rt, fresh)
+        seen_by_rt.set(rt, Map::new())
         rt_order.push(rt)
         fresh
       }
     }
     let m = station_common::json_str_field(p, "model").unwrap_or("").trim()
     if m.length() > 0 {
-      let mut seen = false
-      for j in 0..<arr.length() {
-        if arr[j] == m {
-          seen = true
-          break
+      match seen_by_rt.get(rt) {
+        Some(seen) => if !seen.contains(m) {
+          seen.set(m, true)
+          arr.push(m)
         }
-      }
-      if !seen {
-        arr.push(m)
+        None => ()
       }
     }
   }

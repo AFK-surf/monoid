@@ -98,7 +98,8 @@ test "profiles overview perf: bounded kind 11/12 instances and layout passes on 
   )
   assert_true(w_k10 <= 170, msg="wide kind 10 too high: \{w_k10}")
   assert_true(w_k11 <= 160, msg="wide kind 11 too high: \{w_k11}")
-  assert_true(w_k12 <= 420, msg="wide kind 12 too high: \{w_k12}")
+  // (420 -> 450: each sidebar profile row says its station, a mark and a name)
+  assert_true(w_k12 <= 450, msg="wide kind 12 too high: \{w_k12}")
   assert_true(w_passes <= 2, msg="wide max layout passes too high: \{w_passes}")
   ov_perf_audit_clean(t_wide, "wide", check_tree_room=false)
 }

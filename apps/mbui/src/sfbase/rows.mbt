@@ -624,10 +624,11 @@ pub fn held_order(key : String, days : Array[ChatDay], hold : Bool) -> Array[Cha
   let out : Array[(ChatDay, Array[ChatItem])] = shown.map(fn(d) {
     let items : Array[ChatItem] = []
     for item in d.items {
-      match fresh.get(row_name(item)) {
+      let rk = row_name(item)
+      match fresh.get(rk) {
         Some(now) => {
           items.push(now)
-          held[row_name(item)] = true
+          held[rk] = true
         }
         None => ()
       }
