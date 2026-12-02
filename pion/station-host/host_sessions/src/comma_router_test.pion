@@ -56,9 +56,9 @@ test "P0-2/P1-2/P1-3/P1-4: safe fd read_file, symlink refusal, said DB, strict e
 
   // 3. P1-3: Node `said` table lookup & remember (both home comma-stats.db and joined sha256_utf16le DB)
   comma_said_remember(root, "ws_1", "ws_1", "cm:node-k1", 42L, 1000000L)
-  debug_assert(comma_said_lookup(root, "ws_1", "ws_1", "cm:node-k1") == Some(42L), "home said lookup")
+  debug_assert(comma_said_lookup(root, "ws_1", "ws_1", "cm:node-k1") == Ok(Some(42L)), "home said lookup")
   comma_said_remember(root, "ws_2", "ws_1", "cm:node-k2", 99L, 1000000L)
-  debug_assert(comma_said_lookup(root, "ws_2", "ws_1", "cm:node-k2") == Some(99L), "joined said lookup")
+  debug_assert(comma_said_lookup(root, "ws_2", "ws_1", "cm:node-k2") == Ok(Some(99L)), "joined said lookup")
 
   // 4. P0-2: Inbound peer `comma.read_file` uses O_NOFOLLOW fd + pread
   let rf_req = base_codec::json_obj([

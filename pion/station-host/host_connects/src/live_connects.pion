@@ -408,6 +408,11 @@ pub fn start_live_connects(
               seen_ver = cur_ver
               let latest = read_connects_config(w, data)
               for c in latest {
+                if c.kind == "comma" && !c.enabled {
+                  // P2-1: disabling a connect clears its 401/403 signature so re-enabling later can retry.
+                  sup_b.clear_auth_failed(c.id)
+                  continue
+                }
                 if c.kind == "comma" && c.enabled && c.comma_server != "" && c.comma_token != "" {
                   let sig = comma_scope_signature(data, c)
                   // P1-1: never spin-respawn a connect whose exact config signature failed with 401/403.

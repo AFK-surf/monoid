@@ -324,13 +324,14 @@ fn find_live_comma_cfg(w : World, data : String, id : String) -> Option[LiveConn
   None
 }
 
-fn check_live_in_scope(w : World, data : String, cfg : LiveConnectConfig) -> Bool {
+fn check_live_in_scope(w : World, data : String, cfg : LiveConnectConfig, expected_ws : String) -> Bool {
+  if expected_ws == "" { return false }
   let now = match find_live_comma_cfg(w, data, cfg.id) {
     Some(c) if c.enabled && c.comma_server == cfg.comma_server && c.comma_token == cfg.comma_token && c.workspace == cfg.workspace => c
     _ => return false
   }
-  let (in_scope, _) = comma_workspace_in_scope(data, now.workspace)
-  in_scope
+  let (in_scope, cur_ws) = comma_workspace_in_scope(data, now.workspace)
+  in_scope && cur_ws == expected_ws
 }
 
 enum TaskWsCheck {
@@ -352,7 +353,7 @@ fn check_record_workspace(
   if rec.workspace != "" {
     return if rec.workspace == eff_ws { TaskWsCheck::Verified } else { TaskWsCheck::NotOwned }
   }
-  match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, cfg.workspace)) {
+  match bridge.call_rpc(cfg.id, CommaRpcKind::VerifyTaskWorkspace(rec.thread_ts, eff_ws)) {
     Err(e) => TaskWsCheck::Failed(e)
     Ok("1") => match comma_tasks_bind_workspace(store_path, cfg.id, rec.task, eff_ws) {
       Ok(_) => TaskWsCheck::Verified
@@ -379,7 +380,7 @@ fn handle_comma_request(
   method : String,
   params : base_codec::Json,
 ) -> Unit {
-  if !check_live_in_scope(w, data, cfg) {
+  if !check_live_in_scope(w, data, cfg, eff_ws) {
     ws_send_error(ws, req_id, "the workspace is handing over; retry")
     return
   }
@@ -414,7 +415,7 @@ fn handle_comma_request(
       }
     }
     let tts = comma_thread_ts_of(task)
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Invite(task, tts, cfg.workspace, requester, title, runtime, model, cfg.bind_runtime, cfg.bind_profile, links_json)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::Invite(task, tts, eff_ws, requester, title, runtime, model, cfg.bind_runtime, cfg.bind_profile, links_json)) {
       Err(e) => { ws_send_error(ws, req_id, e); return }
       Ok(_) => ()
     }
@@ -476,7 +477,7 @@ fn handle_comma_request(
     match rec.start.runtime { Some(v) => sfields.push(("runtime", base_codec::json_str(v))); None => () }
     match rec.start.model { Some(v) => sfields.push(("model", base_codec::json_str(v))); None => () }
     let start_json = base_codec::json_stringify(base_codec::json_obj(sfields))
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Put(task, rec.thread_ts, cfg.workspace, start_json, msgs_json, links_json, cfg.bind_runtime, cfg.bind_profile, eff_answered)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::Put(task, rec.thread_ts, eff_ws, start_json, msgs_json, links_json, cfg.bind_runtime, cfg.bind_profile, eff_answered)) {
       Err(e) => ws_send_error(ws, req_id, e)
       Ok(_) => match comma_tasks_given(store_path, cfg.id, task, param_through, param_answered, links_opt) {
         Err(e) => ws_send_error(ws, req_id, e)
@@ -517,7 +518,7 @@ fn handle_comma_request(
         }
       }
     }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts, cfg.workspace)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::Status(task, rec.thread_ts, eff_ws)) {
       Ok(raw) => match base_codec::json_parse(raw) {
         Ok(j) => ws_send_response(ws, req_id, j)
         Err(e) => ws_send_error(ws, req_id, e)
@@ -543,7 +544,7 @@ fn handle_comma_request(
     if belongs {
       match comma_tasks_mark_left(store_path, cfg.id, task) {
         Err(e) => { ws_send_error(ws, req_id, e); return }
-        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts, cfg.workspace)) {
+        Ok(Some(rec)) => match bridge.call_rpc(cfg.id, CommaRpcKind::Leave(task, rec.thread_ts, eff_ws)) {
           Err(e) => { ws_send_error(ws, req_id, e); return }
           Ok(_) => ()
         }
@@ -588,10 +589,10 @@ fn handle_comma_request(
     let after = json_non_neg_i64(params, "after").unwrap_or(0L)
     let limit_raw = json_non_neg_i64(params, "limit").unwrap_or(100L)
     let limit = if limit_raw <= 0L { 100 } else if limit_raw > 100L { 100 } else { limit_raw.to_int() }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterRead(cfg.workspace, task_ref, after, limit)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterRead(eff_ws, task_ref, after, limit)) {
       Err(e) => ws_send_error(ws, req_id, e)
       Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg) {
+        if !check_live_in_scope(w, data, cfg, eff_ws) {
           ws_send_error(ws, req_id, "the workspace changed while reading")
           return
         }
@@ -617,10 +618,10 @@ fn handle_comma_request(
       Some(Num(d, _)) if d >= 0.0 && d.to_int64().to_double() == d => d.to_int64()
       _ => { ws_send_error(ws, req_id, "offset must be a non-negative integer"); return }
     }
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterReadFile(cfg.workspace, task_ref, seq, file, offset)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterReadFile(eff_ws, task_ref, seq, file, offset)) {
       Err(e) => ws_send_error(ws, req_id, e)
       Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg) {
+        if !check_live_in_scope(w, data, cfg, eff_ws) {
           ws_send_error(ws, req_id, "the workspace changed while reading")
           return
         }
@@ -648,10 +649,10 @@ fn handle_comma_request(
     let task_ref = j_str(params, "task").trim()
     let say_key = j_str(params, "key").trim()
     let close_card = j_bool(params, "close_card", false)
-    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterSay(cfg.workspace, task_ref, said, say_key, who, close_card, expected_card_seq, req_email)) {
+    match bridge.call_rpc(cfg.id, CommaRpcKind::RouterSay(eff_ws, task_ref, said, say_key, who, close_card, expected_card_seq, req_email)) {
       Err(e) => ws_send_error(ws, req_id, e)
       Ok(raw) => {
-        if !check_live_in_scope(w, data, cfg) {
+        if !check_live_in_scope(w, data, cfg, eff_ws) {
           ws_send_error(ws, req_id, "the workspace changed while writing")
           return
         }

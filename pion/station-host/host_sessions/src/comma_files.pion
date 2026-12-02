@@ -17,7 +17,8 @@ import "station_sys"
 
 let COMMA_READ_FILE_PART : Int64 = 262144L
 let COMMA_READ_FILE_MAX_BYTES : Int64 = 52428800L
-let COMMA_SAID_RETENTION_MS : Int64 = 604800000L
+// Aligned 1:1 with `BUILD_DAYS = 31` in `station/src/comma/stats.ts:27`.
+let COMMA_SAID_RETENTION_MS : Int64 = 2678400000L
 
 fn relative_under_dir(target : String, root : String) -> Option[String] {
   if target == "" || root == "" { return None }
@@ -62,28 +63,29 @@ fn comma_said_db_path(data : String, eff_ws : String, home_ws : String) -> Strin
   data + "/comma-indexes/" + bytes_hex_lower(digest) + ".db"
 }
 
-fn comma_said_lookup_path(db_path : String, key : String) -> Option[Int64] {
-  if station_sys::stat_raw(db_path).is_none() { return None }
+fn comma_said_lookup_path(db_path : String, key : String) -> Result[Option[Int64], String] {
+  if station_sys::stat_raw(db_path).is_none() { return Ok(None) }
   let sdb = match sql_db::Db::attach(db_path, wait_ms=2000) {
     Ok(d) => d
-    Err(_) => return None
+    Err(e) => return Err("failed to open comma stats db: " + e.message)
   }
   let res = match sdb.first("SELECT n FROM said WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => Some(d.to_int64()); _ => None }
-    _ => None
+    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => Ok(Some(d.to_int64())); _ => Ok(None) }
+    Ok(None) => Ok(None)
+    Err(e) => if e.message.contains("no such table") { Ok(None) } else { Err("failed to query comma said table: " + e.message) }
   }
   sdb.close()
   res
 }
 
-fn comma_said_lookup(data : String, eff_ws : String, home_ws : String, key : String) -> Option[Int64] {
-  if key == "" { return None }
+fn comma_said_lookup(data : String, eff_ws : String, home_ws : String, key : String) -> Result[Option[Int64], String] {
+  if key == "" { return Ok(None) }
   let primary = comma_said_db_path(data, eff_ws, home_ws)
-  match comma_said_lookup_path(primary, key) {
-    Some(n) => Some(n)
+  match comma_said_lookup_path(primary, key)? {
+    Some(n) => Ok(Some(n))
     None => {
       let legacy = data + "/comma-stats.db"
-      if legacy != primary { comma_said_lookup_path(legacy, key) } else { None }
+      if legacy != primary { comma_said_lookup_path(legacy, key) } else { Ok(None) }
     }
   }
 }
@@ -231,42 +233,46 @@ fn comma_read_file_local(
     Some(v) => v
     None => return Ok("{\"missing\":\"no such file\"}")
   }
-  match station_sys::file_open_ro_under_nofollow(upload_root, rel) {
-    Ok(ro) => {
-      let total = ro.size
-      if total > COMMA_READ_FILE_MAX_BYTES {
-        let _ = ro.close()
-        return Ok("{\"missing\":\"file too large\"}")
-      }
-      if offset > total {
-        let _ = ro.close()
-        return Ok("{\"missing\":\"offset past end\"}")
-      }
-      let rem = total - offset
-      let take = if rem > COMMA_READ_FILE_PART { COMMA_READ_FILE_PART } else { rem }
-      let part = if take > 0L {
-        match ro.pread(offset, take) {
-          Ok(b) => b
-          Err(_) => {
-            let _ = ro.close()
-            return Ok("{\"missing\":\"no longer on its station\"}")
-          }
+  // P1-3: when hot `upload_root` exists, enforce O_NOFOLLOW (never fall back to archive for symlink escapes);
+  // when hot `upload_root` has been packed & removed, fall through to `<room>/workspace.tar.zst`.
+  if station_sys::stat_raw(upload_root).is_some() {
+    match station_sys::file_open_ro_under_nofollow(upload_root, rel) {
+      Ok(ro) => {
+        let total = ro.size
+        if total > COMMA_READ_FILE_MAX_BYTES {
+          let _ = ro.close()
+          return Ok("{\"missing\":\"file too large\"}")
         }
-      } else {
-        Bytes::new(0)
+        if offset > total {
+          let _ = ro.close()
+          return Ok("{\"missing\":\"offset past end\"}")
+        }
+        let rem = total - offset
+        let take = if rem > COMMA_READ_FILE_PART { COMMA_READ_FILE_PART } else { rem }
+        let part = if take > 0L {
+          match ro.pread(offset, take) {
+            Ok(b) => b
+            Err(_) => {
+              let _ = ro.close()
+              return Ok("{\"missing\":\"no longer on its station\"}")
+            }
+          }
+        } else {
+          Bytes::new(0)
+        }
+        let _ = ro.close()
+        return Ok(base_codec::json_stringify(base_codec::json_obj([
+          ("name", base_codec::json_str(file_name)),
+          ("size", base_codec::json_num(total.to_double())),
+          ("offset", base_codec::json_num(offset.to_double())),
+          ("data", base_codec::json_str(base_codec::base64_encode(part))),
+        ])))
       }
-      let _ = ro.close()
-      return Ok(base_codec::json_stringify(base_codec::json_obj([
-        ("name", base_codec::json_str(file_name)),
-        ("size", base_codec::json_num(total.to_double())),
-        ("offset", base_codec::json_num(offset.to_double())),
-        ("data", base_codec::json_str(base_codec::base64_encode(part))),
-      ])))
-    }
-    Err(rc) => {
-      // Symlink / traversal / non-regular refusal (`-5` in station_sys): never fall back to archive.
-      if rc == -5 || rc == -1001 || rc == -40 || rc == -62 {
-        return Ok("{\"missing\":\"no such file\"}")
+      Err(rc) => {
+        // Symlink / traversal / non-regular refusal (`-5` in station_sys): never fall back to archive.
+        if rc == -5 || rc == -1001 || rc == -40 || rc == -62 {
+          return Ok("{\"missing\":\"no such file\"}")
+        }
       }
     }
   }

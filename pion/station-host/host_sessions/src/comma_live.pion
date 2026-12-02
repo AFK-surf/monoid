@@ -38,17 +38,19 @@ fn owner_active_for(owner : TurnOwner, owner_email : String) -> Option[Int64] {
   quantize_owner_active_ms(ts)
 }
 
-fn verify_comma_connect_scope(w : World, data : String, connect_id : String, connect_ws : String) -> Result[Option[String], String] {
+// P0: `dial_eff_ws` is the explicit effective workspace snapped at dial time (never blank for live RPCs).
+fn verify_comma_connect_scope(w : World, data : String, connect_id : String, dial_eff_ws : String) -> Result[Option[String], String] {
   let home_ws = home_workspace(w, data)
   let home_str = home_ws.unwrap_or("")
-  let live = match host_connects::find_connect_cfg(w, data, "comma", connect_id, connect_ws, home_str) {
+  let live = match host_connects::find_connect_cfg(w, data, "comma", connect_id, dial_eff_ws, home_str) {
     Ok(c) => c
     Err(e) => return Err(e)
   }
-  if live.workspace != connect_ws {
+  let cur_eff_ws = if live.workspace != "" { live.workspace } else { home_str }
+  if cur_eff_ws == "" || (dial_eff_ws != "" && cur_eff_ws != dial_eff_ws) {
     return Err("connect workspace changed; retry")
   }
-  let target_ws = if live.workspace != "" { Some(live.workspace) } else { home_ws }
+  let target_ws = Some(cur_eff_ws)
   if !session_member(w, data, target_ws) {
     return Err("station is not a member of the connect workspace")
   }

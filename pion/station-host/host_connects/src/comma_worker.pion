@@ -244,7 +244,7 @@ fn dispatch_outbound_item(
   match item.cmd {
     Disconnect(_) => (next_req_id, true, true, last_meta)
     PushMetadata => {
-      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
+      let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
       let frame = build_metadata_frame(cfg, host, caps)
       let meta_json = base_codec::json_stringify(frame)
       if meta_json == last_meta { return (next_req_id, false, false, last_meta) }
@@ -510,7 +510,7 @@ pub fn run_comma_worker(
       let cur_meta_ver = bridge.meta_ver.load()
       if state is Connected && cur_meta_ver != seen_meta_ver {
         seen_meta_ver = cur_meta_ver
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
+        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
         let frame = build_metadata_frame(cfg, host, caps)
         let meta_json = base_codec::json_stringify(frame)
         if meta_json != last_meta_json {
@@ -592,7 +592,7 @@ pub fn run_comma_worker(
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened("stillfail:" + cfg.id))
         let _ = on_change.send(true)
         seen_meta_ver = bridge.meta_ver.load()
-        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, cfg.workspace, cfg.owner_email)).unwrap_or("{}")
+        let caps = bridge.call_rpc(cfg.id, CommaRpcKind::Capabilities(cfg.id, eff_ws, cfg.owner_email)).unwrap_or("{}")
         let meta_frame = build_metadata_frame(cfg, host, caps)
         last_meta_json = base_codec::json_stringify(meta_frame)
         if !ws_send_json(ws, meta_frame) { break }

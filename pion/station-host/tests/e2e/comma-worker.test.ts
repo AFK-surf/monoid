@@ -1,13 +1,13 @@
 // Black-box E2E parity suite for the pure-Pion Comma real-time WS Worker against
 // the real `stillfail-station-host` ELF, using exact Node `station/src/comma` wire fixtures.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo, Socket } from "node:net";
 import { arch, platform, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
@@ -552,8 +552,9 @@ setTimeout(main, 120);
     });
     assert.notEqual(postResp.result.isError, true, JSON.stringify(postResp));
     assert.equal(fetchedPostedFile, "upload-body-123");
-    const lastPost = fake.posts().at(-1);
-    assert.deepEqual(lastPost.question.choices.map((c: Json) => c.label), ["main", "dev"]);
+    const cardPost = fake.posts().find((p) => p.task === "cnv_1" && p.text === "用哪个分支？" && p.question);
+    assert.ok(cardPost, "expected question card post");
+    assert.deepEqual(cardPost.question.choices.map((c: Json) => c.label), ["main", "dev"]);
 
     forceMissingSeq = true;
     const badSeqResp = await mcpCall(host.mcpPort, sessRow.token, "chat_post", { to: `TASK/${ts1}`, text: "missing seq" });
@@ -630,54 +631,41 @@ setTimeout(main, 120);
     assert.equal(closedCardMsg.card.closed, true);
     assert.equal(closedCardMsg.card.choice, "Skip");
 
-    // P0-2 & P1-6: Router task.read_file serves chunk inside uploads/ and refuses symlink escape
+    // P0-2, P1-3 (archive fallback) & P1-6: task.read_file hot chunk, symlink refusal, and packed workspace.tar.zst fallback
     const rfUploads = join(sessRow.workspace, "uploads");
     mkdirSync(rfUploads, { recursive: true });
-    const rfPath = join(rfUploads, "rf.txt");
-    const symEscape = join(rfUploads, "escape.txt");
-    const outsideSecret = join(dir, "outside-secret.txt");
-    writeFileSync(rfPath, "012345router-file-ok");
-    writeFileSync(outsideSecret, "TOP_SECRET");
-    symlinkSync(outsideSecret, symEscape);
+    const rfPath = join(rfUploads, "rf.txt"), symEscape = join(rfUploads, "escape.txt"), outsideSecret = join(dir, "outside-secret.txt");
+    writeFileSync(rfPath, "012345router-file-ok"); writeFileSync(outsideSecret, "TOP_SECRET"); symlinkSync(outsideSecret, symEscape);
     const rfN = (db.prepare("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?").get(thRow.id) as any).n;
-    db.prepare(
-      "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)",
-    ).run(thRow.id, rfN, key1, JSON.stringify([
-      { id: "rf1", name: "rf.txt", size: 20, path: rfPath },
-      { id: "rf2", name: "escape.txt", size: 10, path: symEscape },
-    ]));
+    db.prepare("INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?,?,'message','agent',?,'attached',?,102)").run(
+      thRow.id, rfN, key1, JSON.stringify([{ id: "rf1", name: "rf.txt", size: 20, path: rfPath }, { id: "rf2", name: "escape.txt", size: 10, path: symEscape }]),
+    );
     const rfRes = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
-    assert.equal(rfRes.type, "response", JSON.stringify(rfRes));
     assert.equal(Buffer.from(rfRes.result.data, "base64").toString("utf8"), "router-file-ok");
     const rfEsc = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "escape.txt", offset: 0 });
     assert.equal(rfEsc.result.missing, "no such file", "P0-2: symlink escape must be refused");
+    execFileSync("tar", ["--zstd", "-C", sessRow.workspace, "-cf", join(dirname(sessRow.workspace), "workspace.tar.zst"), "uploads/rf.txt"]);
+    rmSync(rfUploads, { recursive: true, force: true });
+    const rfArch = await fake.request("task.read_file", { task: String(thRow.id), seq: rfN, file: "rf.txt", offset: 6 });
+    assert.equal(Buffer.from(rfArch.result.data, "base64").toString("utf8"), "router-file-ok", "P1-3: archived workspace.tar.zst fallback");
 
-    // P1-3: Node comma-stats.db `said` table handover returns original seq
+    // P1-1: pre-seed 8-day-old Node comma-stats.db `said` entry (must survive 31-day pruning after normal task.say)
     const statsDb = new DatabaseSync(join(data, "comma-stats.db"));
     statsDb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)");
-    statsDb.prepare("INSERT OR REPLACE INTO said(key,n,at) VALUES('cm:rk-node-said',77,?)").run(Date.now());
+    statsDb.prepare("INSERT OR REPLACE INTO said(key,n,at) VALUES('cm:rk-node-said',77,?)").run(Date.now() - 8 * 86400_000);
     statsDb.close();
-    const nodeSaidRes = await fake.request("task.say", { task: String(thRow.id), text: "Skip", key: "rk-node-said", requester_name: "Router", close_card: true });
-    assert.equal(nodeSaidRes.type, "response");
-    assert.equal(nodeSaidRes.result.seq, 77, "P1-3: Node said table hit must return original seq");
 
     // P1-2 & P1-3: namespaced key, requester_email in comma_task_participants, station/connect scope key
-    const rSay1 = await fake.request("task.say", {
-      task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test",
-    });
+    const rSay1 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test" });
     assert.equal(rSay1.type, "response", JSON.stringify(rSay1));
-    const rSay2 = await fake.request("task.say", {
-      task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test",
-    });
-    assert.equal(rSay2.type, "response");
+    const rSay2 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test" });
     assert.equal(rSay2.result.seq, rSay1.result.seq, "idempotent key must return same seq");
     assert.equal((db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND text='Router hello'").get(thRow.id) as any).n, 1);
-    const onceRow = db.prepare("SELECT key, pending FROM comma_router_once WHERE key='cm:rk-idem-1'").get() as any;
-    assert.equal(onceRow?.pending, 0, "P1-2: key must be connect-namespaced and completed (pending=0)");
-    const rcRow = db.prepare("SELECT connect FROM comma_router_connects WHERE thread=?").get(thRow.id) as any;
-    assert.equal(rcRow?.connect, "st_1/cm", "P1-3: comma_router_connects must use station/connect");
-    const tpRow = db.prepare("SELECT connect FROM comma_task_participants WHERE thread=? AND email='bob@example.test'").get(thRow.id) as any;
-    assert.equal(tpRow?.connect, "st_1/cm", "P1-3: comma_task_participants must use station/connect");
+    assert.equal((db.prepare("SELECT pending FROM comma_router_once WHERE key='cm:rk-idem-1'").get() as any)?.pending, 0);
+    assert.equal((db.prepare("SELECT connect FROM comma_router_connects WHERE thread=?").get(thRow.id) as any)?.connect, "st_1/cm");
+    assert.equal((db.prepare("SELECT connect FROM comma_task_participants WHERE thread=? AND email='bob@example.test'").get(thRow.id) as any)?.connect, "st_1/cm");
+    const nodeSaidRes = await fake.request("task.say", { task: String(thRow.id), text: "Skip", key: "rk-node-said", requester_name: "Router", close_card: true });
+    assert.equal(nodeSaidRes.result.seq, 77, "P1-1: 8-day-old Node said entry must survive 31-day pruning");
 
     // P0-3: multi-member thread with one ws_2 member must be rejected by ws_1 task.say
     const crossTh = db.prepare(

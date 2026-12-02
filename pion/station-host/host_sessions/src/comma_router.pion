@@ -503,8 +503,9 @@ fn comma_router_say_in_db(
           return Ok(prev_n)
         }
         None => match comma_said_lookup(data, eff_ws, home_ws, scoped_key) {
-          Some(prev_n) => return Ok(prev_n)
-          None => ()
+          Ok(Some(prev_n)) => return Ok(prev_n)
+          Ok(None) => ()
+          Err(e) => return Err(reject(e))
         }
       }
     }
@@ -646,7 +647,11 @@ fn comma_router_say_exec(
   if should_deliver {
     deliver_pending(w, s, engine, db, owner)?
     match complete_once_id {
-      Some(oid) => { let _ = db.run("UPDATE comma_router_once SET pending=0 WHERE id=?1", [sql_db::int64_to_json(oid)]) }
+      Some(oid) => match db.run("UPDATE comma_router_once SET pending=0 WHERE id=?1", [sql_db::int64_to_json(oid)]) {
+        Ok(changed) if changed > 0 => ()
+        Ok(_) => return Err("the Router's recorded write changed; retry")
+        Err(e) => return Err(e.message)
+      }
       None => ()
     }
     if scoped_key != "" {
