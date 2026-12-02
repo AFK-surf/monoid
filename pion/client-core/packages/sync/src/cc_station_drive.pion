@@ -1,10 +1,11 @@
 // A folder of a station's drive (`drive { station, root, path }`), 1:1 with `client/core-ts/src/station/sync.ts`
 // `driveShown` / `#drive` and `client/core-ts/src/station/topics.ts` (`case "drive"`): read each time it is shown
 // (`GET /drive/list?root=&path=`), what was read last shown meanwhile. Refused (gone, out of its root: 4xx), that is
-// what is shown, what was held of it let go; not answered, what is held stays, and where nothing is, why is said. The
-// folder's watch (`GET /drive/watch`) is not followed here: it is read again as it is shown again.
+// what is shown, what was held of it let go; not answered, what is held stays, and where nothing is, why is said (a
+// station with no link mounted here: offline, in words, rather than a wait until it is back). The folder's watch (`GET /drive/watch`) is not followed here: it is read again as it is shown again.
 
 import "base_codec"
+import "i18n"
 import "protocol"
 import "views"
 
@@ -115,15 +116,33 @@ fn ClientCore::evaluate_drive_topic(self : ClientCore, id : Int64, topic : proto
   }
   let key = protocol::topic_key(topic)
   // (only what was read in its workspace's current authorization)
-  if self.drive_folders.gens.get(key) != Some(self.station_gen(st)) {
-    return Some(protocol::CoreEvent::Waiting(id))
-  }
-  match self.drive_folders.held.get(key) {
-    Some(raw) => Some(protocol::CoreEvent::Value(id, views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min, lang=self.lang), None))
-    None =>
-    match self.drive_folders.refused.get(key) {
-      Some(e) => Some(protocol::CoreEvent::Err(id, e))
-      None => Some(protocol::CoreEvent::Waiting(id))
+  let current = self.drive_folders.gens.get(key) == Some(self.station_gen(st))
+  if current {
+    match self.drive_folders.held.get(key) {
+      Some(raw) => return Some(protocol::CoreEvent::Value(id, views::project_drive_folder(raw, self.rt.now(), self.utc_offset_min, lang=self.lang), None))
+      None => ()
     }
+  }
+  // (nothing held: a station down says so rather than a wait until it is back, `topics.ts` `case "drive"`)
+  match self.drive_offline(st) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  match self.drive_folders.refused.get(key) {
+    Some(e) => if current { Some(protocol::CoreEvent::Err(id, e)) } else { Some(protocol::CoreEvent::Waiting(id)) }
+    None => Some(protocol::CoreEvent::Waiting(id))
+  }
+}
+
+/// Why a station's folder cannot be read now where it is down (no link to it mounted here): `offline`, in the words
+/// `client/core-ts/src/views/views.ts` `downWords` says for a station offline.
+fn ClientCore::drive_offline(self : ClientCore, st : String) -> Option[protocol::CoreError] {
+  match self.station_transport_of(st) {
+    Some(_) => None
+    None =>
+    Some(protocol::CoreError::{
+      code: "offline",
+      message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_name_of(st, self.own_topic_host()))]),
+    })
   }
 }

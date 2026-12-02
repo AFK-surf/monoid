@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "i18n"
 import "shell"
 import "sql"
 import "store"
@@ -251,8 +252,25 @@ pub fn ClientCore::set_viewer(
 /// `workspace.json` (`list_workspace_stations`) and merging live `station(addr, "overview")`
 /// fields without leaking `self.station` across workspace boundaries.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
-pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String) -> Array[views::StationBrief] {
+/// `is_online`, where the host knows its links to the stations, says which are online: a station's `online`, its
+/// offline words (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an
+/// overview document kept of them.
+pub fn ClientCore::station_briefs_for_scope(
+  self : ClientCore,
+  ws_scope : String,
+  is_online : Option[(String) -> Bool] = None,
+) -> Array[views::StationBrief] {
   let out : Array[views::StationBrief] = []
+  // A brief's link state: as the host's link says where it knows it, else as kept.
+  let link_state = fn(addr : String, name : String, kept_online : Bool, kept_offline : Option[String], kept_reconnecting : Option[String]) -> (Bool, Option[String], Option[String]) {
+    match is_online {
+      Some(f) => {
+        let on = f(addr)
+        (on, if on { None } else { Some(i18n::tr(self.lang, "core-views.station.offline", [("name", name)])) }, None)
+      }
+      None => (kept_online, kept_offline, kept_reconnecting)
+    }
+  }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return out
   }
@@ -322,10 +340,16 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
           Some(s) => s
           None => if cs.name.length() > 0 { cs.name } else { sid }
         }
-        let is_online = match base_codec::json_get(doc, "online") {
-          Some(base_codec::Json::Bool(b)) => b
-          _ => cs.online
-        }
+        let (is_online, offline_text, reconnecting_text) = link_state(
+          addr,
+          sname,
+          match base_codec::json_get(doc, "online") {
+            Some(base_codec::Json::Bool(b)) => b
+            _ => cs.online
+          },
+          j_opt_str(doc, "offlineText"),
+          j_opt_str(doc, "reconnectingText"),
+        )
         let emoji = match j_opt_str(doc, "emoji") {
           Some(v) => Some(v)
           None => cs.emoji
@@ -342,23 +366,24 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
           icon: icon,
           online: is_online,
           updating: j_bool(doc, "updating"),
-          offline_text: j_opt_str(doc, "offlineText"),
-          reconnecting_text: j_opt_str(doc, "reconnectingText"),
+          offline_text: offline_text,
+          reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
         })
       }
       None => {
         let sname = if cs.name.length() > 0 { cs.name } else { cs.id }
+        let (is_online, offline_text, reconnecting_text) = link_state(addr, sname, cs.online, None, None)
         out.push(views::StationBrief::{
           address: addr,
           id: cs.id,
           name: sname,
           emoji: cs.emoji,
           icon: cs.icon,
-          online: cs.online,
+          online: is_online,
           updating: false,
-          offline_text: None,
-          reconnecting_text: None,
+          offline_text: offline_text,
+          reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
         })
       }
@@ -378,18 +403,25 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
       Some(j) => j
       None => base_codec::json_null()
     }
+    // (a station's id is its address within the workspace)
     let sid = match j_opt_str(doc, "id") {
       Some(s) => s
-      None => addr
+      None => if prefix.length() > 0 && addr.starts_with(prefix) { addr.slice(prefix.length(), addr.length()) } else { addr }
     }
     let sname = match j_opt_str(doc, "name") {
       Some(s) => s
       None => sid
     }
-    let is_online = match base_codec::json_get(doc, "online") {
-      Some(base_codec::Json::Bool(b)) => b
-      _ => true
-    }
+    let (is_online, offline_text, reconnecting_text) = link_state(
+      addr,
+      sname,
+      match base_codec::json_get(doc, "online") {
+        Some(base_codec::Json::Bool(b)) => b
+        _ => true
+      },
+      j_opt_str(doc, "offlineText"),
+      j_opt_str(doc, "reconnectingText"),
+    )
     out.push(views::StationBrief::{
       address: addr,
       id: sid,
@@ -398,8 +430,8 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
       icon: j_opt_str(doc, "icon"),
       online: is_online,
       updating: j_bool(doc, "updating"),
-      offline_text: j_opt_str(doc, "offlineText"),
-      reconnecting_text: j_opt_str(doc, "reconnectingText"),
+      offline_text: offline_text,
+      reconnecting_text: reconnecting_text,
       running: if addr == self.station { self.running_session_count() } else { 0 },
     })
   }
@@ -408,16 +440,17 @@ pub fn ClientCore::station_briefs_for_scope(self : ClientCore, ws_scope : String
   if is_own_scope && !has_self && self.can_read_station(self.station) {
     let self_in_scope = !self.station.contains("/") || prefix.length() == 0 || self.station.starts_with(prefix)
     if self_in_scope {
+      let (is_online, offline_text, reconnecting_text) = link_state(self.station, self.station, true, None, None)
       out.push(views::StationBrief::{
         address: self.station,
         id: self.station,
         name: self.station,
         emoji: None,
         icon: None,
-        online: true,
+        online: is_online,
         updating: false,
-        offline_text: None,
-        reconnecting_text: None,
+        offline_text: offline_text,
+        reconnecting_text: reconnecting_text,
         running: self.running_session_count(),
       })
     }

@@ -2692,10 +2692,11 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       let r = c.radius * s
       // (cut along its way alone, open across: Content::clips_way)
       let way = if c.clips_self { c.clips_way } else { 1 }
-      let (cx, cy, cw, ch) = clip_way_box(way, x, y, c.w * s, dmax(0.0, c.h - grown_cut) * s)
+      let cw = c.w * s
+      let ch = dmax(0.0, c.h - grown_cut) * s
       match c.corners {
-        Some((tl, tr, br, bl)) => push_box_clip(cx, cy, cw, ch, tl * s, tr * s, br * s, bl * s)
-        None => push_box_clip(cx, cy, cw, ch, r, r, r, r)
+        Some((tl, tr, br, bl)) => push_clip_way(way, x, y, cw, ch, tl * s, tr * s, br * s, bl * s)
+        None => push_clip_way(way, x, y, cw, ch, r, r, r, r)
       }
       let ce = tree.order_end_at(cur_ord)
       clipping.push((c.id, cur_ord, ce))
@@ -3292,27 +3293,34 @@ fn push_node_clip(
   s : Double,
 ) -> Double {
   let r = c.radius * s
-  let (cx, cy, cw, ch) = clip_way_box(c.clips_way, x, y, c.w * s, h)
-  if ground_drawn.reshaped() && c.clips_way == 0 {
+  let way = c.clips_way
+  let bw = c.w * s
+  if way == 0 && ground_drawn.reshaped() {
     let g = ground_drawn
-    let gw = dmax(0.0, cw + g.dw * s)
-    let gh = dmax(0.0, ch + g.dh * s)
+    let gw = dmax(0.0, bw + g.dw * s)
+    let gh = dmax(0.0, h + g.dh * s)
     match g.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
+      Some((tl, tr, br, bl)) => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
       None =>
         match c.corners {
           Some((tl, tr, br, bl)) =>
-            push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
-          None => push_box_clip(cx + g.dx * s, cy + g.dy * s, gw, gh, r, r, r, r)
+            push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, tl * s, tr * s, br * s, bl * s)
+          None => push_box_clip(x + g.dx * s, y + g.dy * s, gw, gh, r, r, r, r)
         }
     }
-  } else {
-    match c.corners {
-      Some((tl, tr, br, bl)) => push_box_clip(cx, cy, cw, ch, tl * s, tr * s, br * s, bl * s)
-      None => push_box_clip(cx, cy, cw, ch, r, r, r, r)
-    }
+    return h
   }
-  ch
+  match c.corners {
+    Some((tl, tr, br, bl)) => push_clip_way(way, x, y, bw, h, tl * s, tr * s, br * s, bl * s)
+    None => push_clip_way(way, x, y, bw, h, r, r, r, r)
+  }
+  if way == 2 {
+    h + 2.0 * clip_way_open
+  } else if way == 3 {
+    h + clip_way_open
+  } else {
+    h
+  }
 }
 
 ///|
@@ -4617,12 +4625,16 @@ fn Ctx::view_paint_ahead_visible(self : Ctx, tree : @view.Tree) -> Unit {
     // `view_paint` (an empty intersection skips the whole clipped subtree in O(1)).
     let grown_cut = tree.grown_cut_of(c.id)
     if c.clips || c.clips_self || grown_cut > 0.0 {
-      let (way, ch) = if c.clips_self || grown_cut > 0.0 {
-        (if c.clips_self { c.clips_way } else { 1 }, dmax(0.0, c.h - grown_cut) * s)
+      let way = if c.clips_self { c.clips_way } else if grown_cut > 0.0 { 1 } else { c.clips_way }
+      let ch = if c.clips_self || grown_cut > 0.0 {
+        dmax(0.0, c.h - grown_cut) * s
       } else {
-        (c.clips_way, dmax(0.0, c.h + tree.clips_past_of(c.id)) * s)
+        dmax(0.0, c.h + tree.clips_past_of(c.id)) * s
       }
-      let (cbx, cby, cbw, cbh) = clip_way_box(way, x, y, w_drawn, ch)
+      let cbx = if way == 1 || way == 3 { x - clip_way_open } else { x }
+      let cby = if way == 2 || way == 3 { y - clip_way_open } else { y }
+      let cbw = if way == 1 || way == 3 { w_drawn + 2.0 * clip_way_open } else { w_drawn }
+      let cbh = if way == 2 { ch + 2.0 * clip_way_open } else if way == 3 { ch + clip_way_open } else { ch }
       let mut nx0 = dmax(cx0, cbx)
       let ny0 = dmax(cy0, cby)
       let mut nx1 = dmin(cx1, cbx + cbw)
