@@ -24,7 +24,12 @@ fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest,
 /// `chat.send`.
 fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   // (`{ station, session }`: a chat by its session, one asked for here (`new:…`) among them: `chatSendTo`)
-  if base_codec::json_get(params, "session").is_some() && base_codec::json_get(params, "thread").is_none() {
+  // (a `thread` of `null` is none, as `protocol.ts` reads an absent optional param)
+  let no_thread = match base_codec::json_get(params, "thread") {
+    None | Some(base_codec::Json::Null) => true
+    _ => false
+  }
+  if base_codec::json_get(params, "session").is_some() && no_thread {
     return self.call_chat_send_to(id, params)
   }
   let target_st = match proto_str(params, "station") {

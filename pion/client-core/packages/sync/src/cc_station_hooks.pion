@@ -40,6 +40,7 @@ fn ClientCore::wire_station_hooks(
       sync.schedule_lock_refresh(rt)
       local_outbox.flush_station_offline(rt, station)
       self.retry_failed_chat_peeks_for_station(station)
+      self.station_stream_opened(station)
     },
     fn(lock_payload : base_codec::Json) -> Unit {
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
@@ -145,6 +146,9 @@ fn ClientCore::wire_station_hooks(
   })
   events.set_on_workload_changed(fn() -> Unit {
     self.refresh_station_workloads_shown(station)
+  })
+  events.set_on_memory_event(fn(name : String, data : base_codec::Json) -> Unit {
+    self.station_memory_told(station, name, data)
   })
 }
 

@@ -18,11 +18,18 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           _ => ()
         }
       }
-      self.router.handle(req)
+      let ev = self.router.handle(req)
+      self.topic_shown(topic)
+      ev
     }
     protocol::CoreRequest::Unsubscribe(id, _, _) => {
+      let was = self.router.active_sub_topic(id)
       let ev = self.router.handle(req)
       self.close_chat_sub_snapshot(id)
+      match was {
+        Some(topic) => self.topic_hidden(topic)
+        None => ()
+      }
       ev
     }
     _ => self.router.handle(req)
