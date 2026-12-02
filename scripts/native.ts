@@ -165,7 +165,11 @@ const PION_READER_INPUTS = [
   ":(exclude,glob)pion/station/**/*_test.c",
   ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
   ":(exclude,glob)pion/station/**/AGENTS.md",
+  ":(exclude,glob)pion/station/**/CLAUDE.md",
   ":(exclude,glob)pion/station/**/README.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
 ];
 /// Full Pion station (`stillfail-station-pion`): isolated sibling workspace (`pion/station-main`),
 /// shared reader/rule/base packages, and station i18n/brand inputs so edits to `pion/station-main`
@@ -203,12 +207,15 @@ const STATION_PION_INPUTS = [
   ":(exclude,glob)pion/station/**/*_test.pion",
   ":(exclude,glob)pion/station/**/*_test.c",
   ":(exclude,glob)pion/station/**/AGENTS.md",
+  ":(exclude,glob)pion/station/**/CLAUDE.md",
   ":(exclude,glob)pion/station/**/README.md",
   ":(exclude,glob)pion/rules/packages/**/*_test.pion",
   ":(exclude,glob)pion/rules/packages/**/AGENTS.md",
+  ":(exclude,glob)pion/rules/packages/**/CLAUDE.md",
   ":(exclude,glob)pion/rules/packages/**/README.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/*_test.pion",
   ":(exclude,glob)pion/base/packages/base_codec/**/AGENTS.md",
+  ":(exclude,glob)pion/base/packages/base_codec/**/CLAUDE.md",
   ":(exclude,glob)pion/base/packages/base_codec/**/README.md",
 ];
 /// The core tests' stand-in station in Pion (`stillfail-pion-harness`): the full station's packages it drives and its own.
@@ -218,6 +225,9 @@ const PION_HARNESS_INPUTS = [
   "pion/station-test-harness/pion.toml",
   "pion/station-test-harness/pion.lock",
   "pion/station-test-harness/packages/station_core_harness",
+  ":(exclude,glob)pion/station-test-harness/**/AGENTS.md",
+  ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
+  ":(exclude,glob)pion/station-test-harness/**/README.md",
 ];
 type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
