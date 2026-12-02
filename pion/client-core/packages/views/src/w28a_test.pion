@@ -106,6 +106,7 @@ test "w28a: SafeModeView lock_corrupt never degrades to unlocked and leaks no pe
     device_kind: "app",
     device_sign_key: Some("ed25519:deadbeef"),
     personal_standing: "member",
+    personal_unbound: false,
     signer_unsaid: false,
     no_device_answered: false,
     rebound_admins: [],
