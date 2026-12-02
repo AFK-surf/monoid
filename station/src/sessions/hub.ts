@@ -88,6 +88,7 @@ import { carrySubagents, goesAfresh, startsAfresh, toldCleared, toldLongChat, to
 import { serves } from "./pool.ts";
 import { archive } from "./lifecycle.ts";
 import { settled } from "./opened.ts";
+import type { CheckedPeerRequest, PeerSender } from "./others.ts";
 import { untitledChat } from "./titles.ts";
 import { type Facts, shownFactsSoon } from "./image-size.ts";
 import { sandboxIndexEnabled } from "../store/sandbox-index.ts";
@@ -635,7 +636,7 @@ export class Hub {
   /// Repositories cloned from git into the repository cache, for presets to name (clones.ts).
   readonly clones = new Clones({ reposDir: () => this.reposDir(), now: () => this.now(), index: this.repoIndex });
   private closedHook: ((key: string) => void) | null = null;
-  private peersHook: ((station: string, request: Json) => Promise<Json>) | null = null;
+  private peersHook: PeerSender | null = null;
   private outsideHook: ((ws: string | null) => OutsideChat[]) | null = null;
   private slotCoordinator: SlotCoordinator | null = null;
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
@@ -906,11 +907,12 @@ export class Hub {
   }
 
   /// Peer RPC caller scoped to workspace `ws` without requiring a local session key (for `classifyForPeer` & background cache refresh).
-  peersInWorkspace(ws: string | null): ((station: string, request: Json) => Promise<Json>) | null {
+  peersInWorkspace(ws: string | null): PeerSender | null {
     const call = this.peersHook;
     if (!call) return null;
     const effective = ws ?? this.homeWorkspace();
-    return (station, request) => call(station, { ...(effective !== null ? { workspace: effective } : {}), ...request });
+    return <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) =>
+      call(station, { ...(effective !== null ? { workspace: effective } : {}), ...request } as CheckedPeerRequest<R & { workspace?: string }>);
   }
 
   /// Triggers a deduplicated background refresh of peer project names for `wsKey` without blocking the caller.
@@ -2590,11 +2592,11 @@ export class Hub {
   }
 
   /// Hooks session_send up to the other stations of the workspace.
-  onPeer(call: (station: string, request: Json) => Promise<Json>) {
+  onPeer(call: PeerSender) {
     this.peersHook = call;
   }
 
-  peers() {
+  peers(): PeerSender | null {
     return this.peersHook;
   }
 

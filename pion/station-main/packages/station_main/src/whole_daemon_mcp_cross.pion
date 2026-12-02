@@ -453,6 +453,7 @@ fn csm_pump_session_put_chunks(
   let req = base_codec::json_obj([
     ("method", base_codec::json_str("session.put")),
     ("workspace", base_codec::json_str(caller_ws)),
+    ("toWorkspace", base_codec::json_str(caller_ws)),
     ("session", base_codec::json_str(caller_session)),
     ("to", base_codec::json_str(target_session)),
     ("id", base_codec::json_str(file_id)),
@@ -924,6 +925,7 @@ pub fn dispatch_cross_station_deferred_mcp(
                     let msg_fields : Array[(String, base_codec::Json)] = [
                       ("method", base_codec::json_str("session.message")),
                       ("workspace", base_codec::json_str(intent.caller_ws)),
+                      ("toWorkspace", base_codec::json_str(intent.caller_ws)),
                       ("session", base_codec::json_str(intent.session)),
                       ("to", base_codec::json_str(child)),
                       ("text", base_codec::json_str(first_text)),
@@ -1206,6 +1208,7 @@ pub fn dispatch_cross_station_deferred_mcp(
             let msg_fields : Array[(String, base_codec::Json)] = [
               ("method", base_codec::json_str("session.message")),
               ("workspace", base_codec::json_str(intent.caller_ws)),
+              ("toWorkspace", base_codec::json_str(intent.caller_ws)),
               ("session", base_codec::json_str(intent.session)),
               ("to", base_codec::json_str(target)),
               ("text", base_codec::json_str(text)),

@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fromBefore, inTargetWorkspace, linkedSession, linkedStation, linkedWorkspace, named, peersOf, reachable, scopeOf, sessionThreadOf } from "./others.ts";
+import { fromBefore, inTargetWorkspace, linkedStation, named, peersOf, reachable, resolveDeliveryTarget, scopeOf, sessionThreadOf } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -20,6 +20,19 @@ type Json = any;
 
 /// The method another station's message comes as (Remote hands it to `fromPeer`).
 export const METHOD = "session.message";
+
+/// A `session.message` delivery request sent to another station:
+/// `toWorkspace` is required so neither direct nor handover paths can drop the addressed workspace.
+export type PeerMessageRequest = {
+  method: typeof METHOD;
+  session: string;
+  to: string;
+  toWorkspace: string;
+  text: string;
+  from: { title: string; link: string | null };
+  files?: { id: string; name: string }[];
+  opened?: boolean;
+};
 
 /// At most this much text in one message (a peer request is bounded at 1 MiB).
 const MAX_TEXT = 200_000;
@@ -99,23 +112,17 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   const paths: string[] = Array.isArray(args.files) ? args.files.map(jsString) : [];
   const [title, link] = sender(hub, key);
   const here = link !== null ? linkedStation(link) : null;
-  // (a chat handed from here to another station is written to where it is now: replica/handover.ts)
-  const named0 = linkedSession(to)?.[0] ?? to;
-  const handed = (linkedStation(to) === null || linkedStation(to) === here) ? hub.store.handedTo(named0) : null;
-  const there = handed !== null ? handed.station : linkedStation(to);
-  if (there !== null && there !== here) {
-    const target = handed !== null ? named0 : linkedSession(to)?.[0];
-    if (target === undefined) throw new Error(`${to} names no chat`);
-    const toWorkspace = handed !== null ? null : linkedWorkspace(to);
+  const remote = resolveDeliveryTarget(hub, key, to, here);
+  if (remote !== null) {
     const call = peersOf(hub, key);
     if (!call) throw new Error("other stations cannot be reached from this one yet");
     const files = await sendable(hub, key, paths);
-    const request: Json = { method: METHOD, session: key, to: target, text, from: { title, link }, ...(toWorkspace !== null ? { toWorkspace } : {}) };
+    const request: PeerMessageRequest = { method: METHOD, session: key, to: remote.session, toWorkspace: remote.toWorkspace, text, from: { title, link } };
     let answer: Json;
     try {
       // The files first, the message naming them after (peer-files.ts).
-      if (files.length > 0) request.files = await sendAlong(call, there, key, target, files, toWorkspace);
-      answer = await call(there, request);
+      if (files.length > 0) request.files = await sendAlong(call, remote, key, files);
+      answer = await call(remote.station, request);
     } catch (error) {
       // What a station from before session.message answers it with (it took it for a task).
       const old = (error as Error).message;
@@ -127,9 +134,9 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
     }
     const place = typeof answer?.thread === "string" ? answer.thread : "its chat";
     // Named as that station says (one from before says only where).
-    const named_ = typeof answer?.title === "string" && answer.title.trim() !== "" ? answer.title : target;
+    const named_ = typeof answer?.title === "string" && answer.title.trim() !== "" ? answer.title : remote.session;
     keptOut(hub, key, named_, typeof answer?.link === "string" && answer.link !== "" ? answer.link : to, text);
-    return `Sent to ${target} on station ${there} (${place}). Its agent answers with session_send to your chat.`;
+    return `Sent to ${remote.session} on station ${remote.station} (${place}). Its agent answers with session_send to your chat.`;
   }
   const what = named(hub, to, scopeOf(hub, key), true);
   let thread: SessionThread;
@@ -170,10 +177,28 @@ export async function fromPeer(hub: Hub, peer: string, request: Json, ws: string
     throw new Error(`no session ${target} on this station (it may have been deleted)`);
   }
   const wantWs = reqTargetWs ?? targetWs;
-  // (a chat handed from here to another station takes it there, as the sender would have sent it)
+  // (a chat handed from here to another station takes it there, as the sender would have sent it,
+  // preserving its required target workspace)
   const handed = hub.store.handedTo(target);
   if (handed !== null && hub.peers() !== null && handed.station !== peer) {
-    return await hub.peers()!(handed.station, { ...request, ...(ws !== null ? { workspace: ws } : {}), ...(wantWs !== null ? { toWorkspace: wantWs } : {}) });
+    const forwardWs = wantWs ?? handed.ws ?? ws ?? hub.wsOf(null);
+    if (forwardWs === null || forwardWs === "") {
+      throw new Error(`no session ${target} on this station (it may have been deleted)`);
+    }
+    const forwarded: PeerMessageRequest & { workspace?: string; [key: string]: unknown } = {
+      ...request,
+      method: METHOD,
+      session: from,
+      to: target,
+      toWorkspace: forwardWs,
+      text,
+      from: {
+        title: typeof request?.from?.title === "string" ? request.from.title : from,
+        link: typeof request?.from?.link === "string" ? request.from.link : null,
+      },
+      ...(ws !== null ? { workspace: ws } : {}),
+    };
+    return await hub.peers()!(handed.station, forwarded);
   }
   if (hub.store.getSession(target) === null || !inTargetWorkspace(hub, target, wantWs) || !reachable(hub, target, ws, true)) {
     throw new Error(`no session ${target} on this station (it may have been deleted)`);

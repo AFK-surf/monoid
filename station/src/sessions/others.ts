@@ -26,6 +26,25 @@ const LIST_WAIT_MS = 20_000;
 /// What an agent named: a conversation, or a session (maybe one entry of its execution history).
 export type Named = { type: "thread"; thread: ThreadRow } | { type: "session"; key: string; entry: number | null };
 
+/// A remote chat destination resolved from a link or handover record, with its required target workspace.
+/// Keeping `toWorkspace` required from the moment a link or handover is parsed ensures no cross-station
+/// `session.put` or `session.message` path (direct, same-workspace shortcut, or handover) can drop it.
+export type DeliveryTarget = {
+  readonly station: string;
+  readonly session: string;
+  readonly toWorkspace: string;
+};
+
+/// Enforces at compile time that any `session.message` or `session.put` request passed across stations
+/// carries a non-optional `toWorkspace: string`.
+export type CheckedPeerRequest<R> =
+  R extends { method: "session.message" | "session.put" }
+    ? R & { toWorkspace: string }
+    : R;
+
+/// A cross-station RPC caller that rejects `session.message` / `session.put` requests missing `toWorkspace` at compile time.
+export type PeerSender = <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) => Promise<Json>;
+
 /// admin/mod.rs `percent_decode`: %XX a byte, `+` a space, the rest as it is (UTF-8, lossy).
 export { percentDecode };
 
@@ -85,6 +104,42 @@ export function linkedWorkspace(reference: string): string | null {
   return parts.length === 3 && parts[0] !== "" ? parts[0]! : null;
 }
 
+/// Parses a cross-station chat link (`…/o/<workspace>/<station>/<key>` or `…/w/<workspace>/s/<station>/chats/<key>`)
+/// into a `DeliveryTarget`, requiring non-empty workspace, station, and session key together.
+export function linkedTarget(reference: string): DeliveryTarget | null {
+  const session = linkedSession(reference)?.[0];
+  const station = linkedStation(reference);
+  const toWorkspace = linkedWorkspace(reference);
+  if (session === undefined || station === null || toWorkspace === null) return null;
+  return { station, session, toWorkspace };
+}
+
+/// Resolves the remote `DeliveryTarget` for `session_send` from `senderKey` to `to`, preserving the link's
+/// addressed workspace across both direct links and local handover redirects (`handed_over`). Returns null
+/// when `to` stays on this station (`here`).
+export function resolveDeliveryTarget(hub: Hub, senderKey: string, to: string, here: string | null): DeliveryTarget | null {
+  const parsed = linkedTarget(to);
+  const linkWs = parsed?.toWorkspace ?? linkedWorkspace(to);
+  const linkSt = parsed?.station ?? linkedStation(to);
+  const session = parsed?.session ?? linkedSession(to)?.[0] ?? to;
+  // A chat handed from here to another station is written to where it is now (replica/handover.ts),
+  // preserving the workspace the link addressed (never clearing `toWorkspace` on handover).
+  const handed = (linkSt === null || linkSt === here) ? hub.store.handedTo(session) : null;
+  if (handed !== null) {
+    if (handed.station === here) return null;
+    const toWorkspace = linkWs ?? handed.ws ?? scopeOf(hub, senderKey) ?? hub.wsOf(null);
+    if (toWorkspace === null || toWorkspace === "") {
+      throw new Error(`${to} names no target workspace`);
+    }
+    return { station: handed.station, session, toWorkspace };
+  }
+  if (linkSt !== null && linkSt !== here) {
+    if (parsed === null) throw new Error(`${to} names no chat`);
+    return parsed;
+  }
+  return null;
+}
+
 /// The key a thread goes by where it is shared (xshare/index.ts): its own session's, else its first agent's.
 const chatKeyOf = (hub: Hub, t: ThreadRow) => t.home ?? hub.store.threadSessions(t.id)[0]?.session ?? "";
 
@@ -97,8 +152,8 @@ export function inTargetWorkspace(hub: Hub, key: string, targetWs: string | null
   if (targetWs === null) return true;
   const row = hub.store.getSession(key);
   if (row === null) return false;
-  if (row.ws !== null) return row.ws === targetWs;
-  const home = hub.wsOf(null);
+  if (typeof row.ws === "string" && row.ws !== "") return row.ws === targetWs;
+  const home = typeof hub.wsOf === "function" ? hub.wsOf(null) : null;
   return home === null || home === targetWs;
 }
 
@@ -131,11 +186,14 @@ export function scopeOf(hub: Hub, key: string): string | null {
 
 /// The station transport as session `key` asks it: in its chat's workspace, whose stations
 /// alone it reaches (and those sharing chats with that workspace); null while there is none.
-export function peersOf(hub: Hub, key: string): ((station: string, request: Json) => Promise<Json>) | null {
+export function peersOf(hub: Hub, key: string): PeerSender | null {
   const call = hub.peers();
   if (!call) return null;
   const ws = scopeOf(hub, key);
-  return ws === null ? call : (station, request) => call(station, { workspace: ws, ...request });
+  return ws === null
+    ? call
+    : <R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>) =>
+        call(station, { workspace: ws, ...request } as CheckedPeerRequest<R & { workspace: string }>);
 }
 
 /// What another station answers with when it is from before a request (it took it for a task).

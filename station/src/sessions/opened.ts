@@ -17,9 +17,9 @@ import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { type NewChat, newSession } from "./lifecycle.ts";
-import { chatNamed, postFrom, sender } from "./messages.ts";
+import { chatNamed, METHOD, type PeerMessageRequest, postFrom, sender } from "./messages.ts";
 import { Refused } from "../jobs/remote.ts";
-import { fromBefore, linkedStation, peersOf, sessionThreadOf } from "./others.ts";
+import { type DeliveryTarget, fromBefore, linkedStation, linkedWorkspace, type PeerSender, peersOf, scopeOf, sessionThreadOf } from "./others.ts";
 import { sendable, sendAlong } from "./peer-files.ts";
 import { RUNTIME_KINDS, type RuntimeKind } from "../agents/runtime.ts";
 import { USED_WITHIN_MS, askWhich, candidates, choose } from "./model-choice.ts";
@@ -265,7 +265,7 @@ function oneByKey<T>(hub: Hub, id: string, f: () => Promise<T>): Promise<T> {
 }
 
 /// A call to another station over the mesh (`peersOf`).
-type PeerCall = (station: string, request: Json) => Promise<Json>;
+type PeerCall = PeerSender;
 
 /// chat_create from session `key`.
 export async function chatCreate(hub: Hub, key: string, args: Args): Promise<string> {
@@ -328,9 +328,12 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   const sendThere = async (call: PeerCall, made: Json, child: string, link: string | null) => {
     if (made?.said === true) return;
     try {
-      const message: Json = { method: "session.message", session: key, to: child, text, from: { title: from, link: fromLink }, opened: true };
-      if (files.length > 0) message.files = await sendAlong(call, there!, key, child, files);
-      await call(there!, message);
+      const toWorkspace = (link !== null ? linkedWorkspace(link) : null) ?? scopeOf(hub, key) ?? (fromLink !== null ? linkedWorkspace(fromLink) : null) ?? hub.wsOf(null);
+      if (toWorkspace === null || toWorkspace === "") throw new Error("cannot determine target workspace for opened chat");
+      const remote: DeliveryTarget = { station: there!, session: child, toWorkspace };
+      const message: PeerMessageRequest = { method: METHOD, session: key, to: remote.session, toWorkspace: remote.toWorkspace, text, from: { title: from, link: fromLink }, opened: true };
+      if (files.length > 0) message.files = await sendAlong(call, remote, key, files);
+      await call(remote.station, message);
     } catch (error) {
       throw new Error(`opened ${link ?? child} on station ${there}, but its first message was not sent: ${(error as Error).message}. Call chat_create again with the same key: it sends it once, if it has not arrived`);
     }

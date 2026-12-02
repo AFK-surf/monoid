@@ -31,6 +31,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { LAPSED, XSHARE_IDLE_MS } from "../store/rows.ts";
+import type { CheckedPeerRequest } from "../sessions/others.ts";
 import type { ChatShare, Store } from "../store/store.ts";
 
 type Json = any;
@@ -52,7 +53,7 @@ export type Target = { workspace: string; name: string; stations: Station[] };
 export type Borrowed = { workspace: string; workspaceName: string; station: string; chat: string; title: string; link: string; write: boolean; version: number; as?: string };
 /// A chat's share as the pages are told it.
 type Shown = Omit<ChatShare, "to"> & { to: { workspace: string; name: string }[] };
-type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string };
+type Hosted = { version: number; hash: string; told: Record<string, number>; from?: string; staleFrom?: Record<string, string[]> };
 /// `as`: the workspace of this station's whose member said so (absent: the home one, as kept before).
 type Host = { workspace: string; name: string; stationName: string; as?: string };
 type State = {
@@ -250,19 +251,16 @@ export class ChatShares {
     return this.guestOf(station);
   }
 
-  /// The workspace on `station` that `request` targets for this station's workspace `as`: from the request's explicit
-  /// target workspace, link, or approved borrowed chat when `station` is trusted for multiple workspaces, else
-  /// `workspaceOf(station, as)`.
+  /// The workspace on `station` that `request` targets for this station's workspace `as`: for delivery requests
+  /// (`session.message`, `session.put`) requires the explicit `toWorkspace` and never falls back to another workspace;
+  /// for other requests, uses `toWorkspace`, link workspace, or `workspaceOf(station, as)`.
   private targetWorkspaceFor(station: string, as: string | null, request: Json): string | null {
     const toWorkspace = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
     if (toWorkspace !== null) return this.reachesFor(station, as, toWorkspace) ? toWorkspace : null;
+    if (request?.method === "session.message" || request?.method === "session.put") return null;
     const ref = typeof request?.args?.chat === "string" ? request.args.chat : typeof request?.chat === "string" ? request.chat : "";
     const linked = ref !== "" ? linkParts(ref) : null;
     if (linked !== null && linked.station === station && this.reachesFor(station, as, linked.workspace)) return linked.workspace;
-    if (typeof request?.to === "string" && as !== null) {
-      const matches = this.borrowedMatches(station, request.to, as).filter(([, b]) => this.hostOf(station, as, b.workspace) !== null);
-      if (matches.length === 1) return matches[0]![1].workspace;
-    }
     return this.workspaceOf(station, as);
   }
 
@@ -312,14 +310,15 @@ export class ChatShares {
 
   /// A request to another station as it is sent (`send` sends it): to one of another workspace with that workspace.
   /// `request.workspace`, when given, is the one of this station's it is asked for (a session's); a station of another
-  /// goes the shared way only, saying for which (`as`).
-  address(station: string, request: Json): Json {
+  /// goes the shared way only, saying for which (`as`). Delivery requests (`session.message`, `session.put`) must carry
+  /// a required `toWorkspace`.
+  address<R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>): Json {
     return this.addressOf(station, request).addressed;
   }
 
   /// A request to another station as `address` makes it, sent (`send`). A message of a session to another workspace's
   /// lets that station answer it from then; one not taken, no more than before.
-  async send(station: string, request: Json, send: (request: Json) => Promise<Json>): Promise<Json> {
+  async send<R extends Record<string, any>>(station: string, request: CheckedPeerRequest<R>, send: (request: Json) => Promise<Json>): Promise<Json> {
     const { addressed, outside } = this.addressOf(station, request);
     const session = request?.method === "session.message" && outside && typeof request?.session === "string" ? (request.session as string) : null;
     if (session === null) return send(addressed);
@@ -442,6 +441,22 @@ export class ChatShares {
       }
     };
 
+    const flushStaleFrom = async (chat: string, hosted: Hosted) => {
+      if (!hosted.staleFrom) return;
+      for (const [oldFrom, keys] of Object.entries(hosted.staleFrom)) {
+        const staleGone = { method: "xshare.changed", chat, gone: true, from: oldFrom };
+        const left: string[] = [];
+        for (const key of keys) {
+          const [workspace, station] = this.toldTarget(key);
+          if (workspace === null || (await tell(station, workspace, staleGone))) continue;
+          left.push(key);
+        }
+        if (left.length === 0) delete hosted.staleFrom[oldFrom];
+        else hosted.staleFrom[oldFrom] = left;
+      }
+      if (Object.keys(hosted.staleFrom).length === 0) delete hosted.staleFrom;
+    };
+
     // The chats shared from here: each station of the workspaces they are for told of their version, the ones no
     // longer for it that they are not.
     const shares = this.deps.store.chatShares();
@@ -449,17 +464,29 @@ export class ChatShares {
       const link = this.deps.link(chat);
       if (link === null) continue;
       const title = this.deps.title(chat);
-      const hash = hashOf({ to: share.to.map((t) => t.workspace).sort(), write: share.write, title, link });
+      // Of the workspace it is in.
+      const from = this.chatWs(chat) ?? "";
+      const hash = hashOf({ to: share.to.map((t) => t.workspace).sort(), write: share.write, title, link, ...(from !== "" ? { from } : {}) });
       const hosted = (state.hosted[chat] ??= { version: 0, hash: "", told: {} });
       this.expandLegacyTold(hosted);
+      const prevFrom = hosted.from ?? "";
+      if (prevFrom !== "" && from !== "" && prevFrom !== from) {
+        const prevKeys = Object.keys(hosted.told);
+        if (prevKeys.length > 0) {
+          hosted.staleFrom ??= {};
+          const merged = new Set(hosted.staleFrom[prevFrom] ?? []);
+          for (const k of prevKeys) merged.add(k);
+          hosted.staleFrom[prevFrom] = [...merged];
+        }
+        hosted.told = {};
+      }
       if (hosted.hash !== hash) {
         hosted.version += 1;
         hosted.hash = hash;
       }
-      // Of the workspace it is in.
-      const from = this.chatWs(chat) ?? "";
       if (from !== "") hosted.from = from;
       this.writeState();
+      await flushStaleFrom(chat, hosted);
       const audience = this.audience(share);
       for (const [key, [workspace, station]] of audience) {
         if (hosted.told[key] === hosted.version) continue;
@@ -476,13 +503,14 @@ export class ChatShares {
     for (const [chat, hosted] of Object.entries(state.hosted)) {
       if (shares.has(chat)) continue;
       this.expandLegacyTold(hosted);
+      await flushStaleFrom(chat, hosted);
       const from = hosted.from ?? (this.chatWs(chat) ?? "");
       const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
         const [workspace, station] = this.toldTarget(key);
         if (workspace === null || (await tell(station, workspace, gone))) delete hosted.told[key];
       }
-      if (Object.keys(hosted.told).length === 0) delete state.hosted[chat];
+      if (Object.keys(hosted.told).length === 0 && (!hosted.staleFrom || Object.keys(hosted.staleFrom).length === 0)) delete state.hosted[chat];
     }
     // Workspaces nothing is shared with any more, once told so: forgotten (those a share with lapsed are answered why).
     const used = new Set([...shares.values()].flatMap((s) => s.to.map((t) => t.workspace)));
@@ -491,7 +519,7 @@ export class ChatShares {
       if (used.has(workspace)) continue;
       if (
         Object.values(state.hosted).some((h) =>
-          Object.keys(h.told).some((k) => {
+          [...Object.keys(h.told), ...Object.values(h.staleFrom ?? {}).flat()].some((k) => {
             const [ws, st] = this.toldTarget(k);
             return (ws === workspace || (!k.includes("/") && ws === null)) && st in g.stations;
           }),
@@ -845,10 +873,18 @@ export class ChatShares {
     let unavailable = false;
     const answers = await Promise.all(
       peers.map((p: string) =>
-        this.deps.ask(p, req).catch((e) => {
-          if (!(e instanceof Refused)) unavailable = true;
-          return null;
-        }),
+        this.deps.ask(p, req).then(
+          (ans) => {
+            if (typeof ans?.trusted !== "boolean") unavailable = true;
+            return ans;
+          },
+          () => {
+            // Any error (transport outage or mesh-layer Refused such as a stale roster before xshare.trusts ran)
+            // is not an explicit trust refusal; only `{ trusted: false }` from xshare.trusts declines without retry.
+            unavailable = true;
+            return null;
+          },
+        ),
       ),
     );
     const yes = answers.find((a) => a?.trusted === true && isId(a?.workspace) && (from === undefined || a.workspace === from));

@@ -413,3 +413,236 @@ test("real receiving host enforces target workspace on session.message and sessi
     await Promise.all([farRig.close(), nearRig.close()]);
   }
 });
+
+test("handover preserves link target workspace for both session.put and session.message (rejecting stale W3 after move to W1, delivering when still in W3)", async () => {
+  const scenarios = [
+    { name: "handover outside trust order [W1, W3]", stationBInW2: false, order: ["W1", "W3"] as const },
+    { name: "handover outside trust order [W3, W1]", stationBInW2: false, order: ["W3", "W1"] as const },
+    { name: "handover same-workspace-peer shortcut (station B also in W2)", stationBInW2: true, order: ["W1", "W3"] as const },
+  ];
+
+  for (const sc of scenarios) {
+    // Station A (in W2 + W3) handed a W3 chat over to Station B (in W1 + W3, and W2 in the shortcut scenario).
+    const aRig = new Rig({ link: true, place: { workspace: "W2", station: "stationA" }, workspaces: ["W2", "W3"] });
+    const bWorkspaces = sc.stationBInW2 ? ["W1", "W3", "W2"] : ["W1", "W3"];
+    const bRig = new Rig({ link: true, place: { workspace: "W1", station: "stationB" }, workspaces: bWorkspaces });
+    const w2Peers = sc.stationBInW2
+      ? [{ id: "stationA", name: "alpha" }, { id: "stationB", name: "beta" }]
+      : [{ id: "stationA", name: "alpha" }];
+    const w3Peers = [{ id: "stationA", name: "alpha" }, { id: "stationB", name: "beta" }];
+
+    const makeCloud = (station: string, homeWs: string, homeName: string, homePeers: { id: string; name: string }[], joined: { workspace: string; workspace_name: string; peers: { id: string; name: string }[] }[]) =>
+      Object.assign(Object.create(Cloud.prototype), {
+        peersCurrent: true,
+        lock: null,
+        state: {
+          station,
+          workspace: homeWs,
+          workspace_name: homeName,
+          peers: homePeers,
+          revocations: [],
+          joined: joined.map((j) => ({ ...j, revocations: [] })),
+        },
+        listen: () => () => {},
+      });
+
+    const aCloud: any = makeCloud(
+      "stationA",
+      "W2",
+      "Home",
+      w2Peers,
+      [{ workspace: "W3", workspace_name: "Three", peers: w3Peers }],
+    );
+    const bCloud: any = makeCloud(
+      "stationB",
+      "W1",
+      "One",
+      [{ id: "stationB", name: "beta" }],
+      [
+        { workspace: "W3", workspace_name: "Three", peers: w3Peers },
+        ...(sc.stationBInW2 ? [{ workspace: "W2", workspace_name: "Home", peers: w2Peers }] : []),
+      ],
+    );
+
+    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
+      switch (request?.method) {
+        case READ:
+          return forPeer(rig.hub, peer, request, ws);
+        case FILE:
+          return fileForPeer(rig.hub, request, ws);
+        case PUT:
+          return putForPeer(rig.hub, peer, request, ws, targetWs);
+        default:
+          return fromPeer(rig.hub, peer, request, ws, targetWs);
+      }
+    };
+    const aLocal = makeLocal(aRig);
+    const bLocal = makeLocal(bRig);
+
+    let aXshare!: ChatShares;
+    let bXshare!: ChatShares;
+    const observedToWs: { method: string; toWorkspace: unknown }[] = [];
+
+    const dispatch = (fromId: string, fromCloud: any, fromXshare: () => ChatShares, toId: string, toCloud: any, toXshare: () => ChatShares, toLocal: ReturnType<typeof makeLocal>, record: boolean) =>
+      async (target: string, request: any) => {
+        if (target !== toId) throw new Error(`unexpected station ${target}`);
+        if (record && (request?.method === "session.put" || request?.method === "session.message")) {
+          observedToWs.push({ method: request.method, toWorkspace: request.toWorkspace });
+        }
+        const ws: string = typeof request?.workspace === "string" ? request.workspace : fromCloud.home();
+        const own = fromCloud.membership(ws);
+        const sameWsPeer = own !== null && own.peers.some((p: any) => p.id === toId);
+        if (!sameWsPeer) {
+          if (!fromXshare().reaches(toId, ws)) throw new Error("that station is of another workspace that shares no chat with this one");
+          if (toCloud.membership(ws) === null) throw new Error("station is outside this workspace");
+          try {
+            return await toXshare().outside(fromId, request, ws);
+          } catch (e) {
+            throw new Refused((e as Error).message);
+          }
+        }
+        try {
+          if (String(request?.method ?? "").startsWith("xshare.")) return await toXshare().inside(fromId, request, ws);
+          if (typeof request?.as === "string" && request.as !== ws) return await toXshare().outside(fromId, request, ws);
+          return await toLocal(fromId, request, ws);
+        } catch (e) {
+          throw new Refused((e as Error).message);
+        }
+      };
+
+    const aAsk = dispatch("stationA", aCloud, () => aXshare, "stationB", bCloud, () => bXshare, bLocal, true);
+    const bAsk = dispatch("stationB", bCloud, () => bXshare, "stationA", aCloud, () => aXshare, aLocal, false);
+
+    aXshare = new ChatShares({
+      data: aRig.dir,
+      store: aRig.store,
+      cloud: aCloud,
+      ask: aAsk,
+      link: (chat) => aRig.hub.link(chat) ?? null,
+      title: (chat) => sender(aRig.hub, chat)[0],
+      touches: (request) => chatsTouched(aRig.hub, request),
+      inbox: (peer, request, targetWs) => aLocal(peer, request, null, targetWs ?? null),
+      chatWs: (chat) => {
+        const ws = aRig.store.sessionWs(chat);
+        return ws === undefined ? null : (ws ?? aRig.hub.wsOf(null));
+      },
+    });
+    bXshare = new ChatShares({
+      data: bRig.dir,
+      store: bRig.store,
+      cloud: bCloud,
+      ask: bAsk,
+      link: (chat) => bRig.hub.link(chat) ?? null,
+      title: (chat) => sender(bRig.hub, chat)[0],
+      touches: (request) => chatsTouched(bRig.hub, request),
+      inbox: (peer, request, targetWs) => bLocal(peer, request, null, targetWs ?? null),
+      chatWs: (chat) => {
+        const ws = bRig.store.sessionWs(chat);
+        return ws === undefined ? null : (ws ?? bRig.hub.wsOf(null));
+      },
+    });
+
+    aRig.hub.onPeer((to, request) => aXshare.send(to, request, (r) => aAsk(to, r)));
+    bRig.hub.onPeer((to, request) => bXshare.send(to, request, (r) => bAsk(to, r)));
+    aRig.hub.onOutsideChats((ws) => aXshare.borrowed(ws));
+    bRig.hub.onOutsideChats((ws) => bXshare.borrowed(ws));
+
+    // Create chat on stationB (initially in W3, shared writable with W2) and record its handover from stationA -> stationB.
+    const [chatKey] = await newSession(bRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Handed W3 Chat" });
+    const [senderKey] = await newSession(aRig.hub, { runtime: "claude", createdBy: "b@x", ws: "W2", title: "W2 Sender On A" });
+    aRig.store.insertSession({
+      key: chatKey,
+      connect: "stillfail",
+      runtime: "claude",
+      profile: "cc",
+      workspace: join(aRig.dir, "handed-placeholder"),
+      token: "tok-handed",
+      ws: "W3",
+      createdAt: 1,
+      lastActiveAt: 1,
+    });
+    aRig.store.goneTo([chatKey], "stationB", {});
+    aRig.store.shownThere([chatKey], "W2");
+    assert.equal(aRig.store.handedTo(chatKey)?.station, "stationB");
+
+    await bXshare.share(chatKey, [{ workspace: "W2", name: "Home", stations: w2Peers }], true, "a@x");
+    for (const ws of sc.order) await aXshare.trust(ws, ws, "stationB", "beta", "W2");
+    await Promise.all([aXshare.reconcile(), bXshare.reconcile()]);
+    await Promise.all([aXshare.reconcile(), bXshare.reconcile()]);
+
+    const senderRow = aRig.store.getSession(senderKey)!;
+    const chatRow = bRig.store.getSession(chatKey)!;
+    const chatThread = bRig.store.homeChat(chatKey)!;
+    const uploadsDir = join(chatRow.workspace, "uploads");
+    const stagedDir = join(bRig.dir, "remote", "staged");
+
+    writeFileSync(join(senderRow.workspace, "ok-w3.txt"), "handed-w3-ok");
+    writeFileSync(join(senderRow.workspace, "blocked-w3.txt"), "must-not-land-in-w1");
+
+    // Old W3 link pointing at stationA (the station that handed the chat away to stationB).
+    const oldW3LinkOnA = `https://app.still.fail/o/W3/stationA/${encodeURIComponent(chatKey)}`;
+    const newW1LinkOnB = `https://app.still.fail/o/W1/stationB/${encodeURIComponent(chatKey)}`;
+
+    // 1. Matching handover: chat is still in W3 on stationB -> old W3 link on stationA follows handover,
+    //    preserves toWorkspace="W3" for BOTH session.put and session.message, and delivers cleanly.
+    observedToWs.length = 0;
+    await aRig.call(senderKey, "session_send", { to: oldW3LinkOnA, text: "handed w3 ok", files: ["ok-w3.txt"] });
+    assert.deepEqual(
+      observedToWs,
+      [
+        { method: "session.put", toWorkspace: "W3" },
+        { method: "session.message", toWorkspace: "W3" },
+      ],
+      `${sc.name}: handover must preserve toWorkspace="W3" on both session.put and session.message`,
+    );
+    assert.equal(bRig.letters(chatThread.id).length, 1);
+    assert.ok(bRig.letters(chatThread.id)[0]!.text.endsWith("handed w3 ok"));
+    const uploadsAfterW3 = listDirSafe(uploadsDir);
+    assert.equal(uploadsAfterW3.length, 1);
+    assert.equal(readFileSync(join(uploadsDir, uploadsAfterW3[0]!), "utf8"), "handed-w3-ok");
+    assert.deepEqual(listDirSafe(stagedDir), []);
+
+    // 2. Chat on stationB now belongs to W1 (still shared writable with W2).
+    //    W2 sender on stationA uses the old W3 link on stationA -> handover preserves toWorkspace="W3" and
+    //    stationB rejects BOTH attachment and message; W1 conversation, uploads, and staged dir stay untouched!
+    bRig.store.setSessionsWs("W3", "W1");
+    assert.equal(bRig.store.sessionWs(chatKey), "W1");
+    assert.equal(bRig.store.chatShare(chatKey)?.write, true);
+
+    observedToWs.length = 0;
+    await assert.rejects(
+      aRig.call(senderKey, "session_send", { to: oldW3LinkOnA, text: "stale w3 with file", files: ["blocked-w3.txt"] }),
+      /not shared|not in the workspace|no session/,
+      `${sc.name}: old W3 link via handover must reject attachment+message once chat moved to W1`,
+    );
+    assert.deepEqual(
+      observedToWs,
+      [{ method: "session.put", toWorkspace: "W3" }],
+      `${sc.name}: rejected handover upload must carry toWorkspace="W3" and stop before session.message`,
+    );
+    assert.equal(bRig.letters(chatThread.id).length, 1, `${sc.name}: W1 conversation must remain untouched`);
+    assert.deepEqual(listDirSafe(uploadsDir), uploadsAfterW3, `${sc.name}: W1 uploads must remain untouched`);
+    assert.deepEqual(listDirSafe(stagedDir), [], `${sc.name}: stationB staged dir must remain empty`);
+
+    observedToWs.length = 0;
+    await assert.rejects(
+      aRig.call(senderKey, "session_send", { to: oldW3LinkOnA, text: "stale w3 text only" }),
+      /not shared|not in the workspace|no session/,
+      `${sc.name}: old W3 link via handover must reject text-only message once chat moved to W1`,
+    );
+    assert.deepEqual(
+      observedToWs,
+      [{ method: "session.message", toWorkspace: "W3" }],
+      `${sc.name}: rejected handover message must carry toWorkspace="W3"`,
+    );
+    assert.equal(bRig.letters(chatThread.id).length, 1, `${sc.name}: W1 conversation must remain untouched after text-only attempt`);
+
+    // 3. Addressing W1 explicitly on stationB succeeds.
+    await aRig.call(senderKey, "session_send", { to: newW1LinkOnB, text: "hello w1 on B" });
+    assert.equal(bRig.letters(chatThread.id).length, 2);
+    assert.ok(bRig.letters(chatThread.id)[1]!.text.endsWith("hello w1 on B"));
+
+    await Promise.all([aXshare.close(), bXshare.close()]);
+    await Promise.all([aRig.close(), bRig.close()]);
+  }
+});

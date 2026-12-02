@@ -791,11 +791,16 @@ fn xshare_ask_trust_async_with(
             on_done(XshareTrustOutcome::Trusted(host))
             return
           }
-          None => ()
+          None => {
+            let ans = xshare_unwrap_peer_result(raw_env)
+            if live_json_bool_f(ans, "trusted").is_none() {
+              had_unavailable[0] = true
+            }
+          }
         }
-        Err(e) => if !xshare_is_refusal(e) {
-          had_unavailable[0] = true
-        }
+        // Any error (transport outage or mesh-layer refusal such as a stale roster before `xshare.trusts` ran)
+        // is not an explicit trust refusal; only `{ trusted: false }` from `xshare.trusts` declines without retry.
+        Err(_) => had_unavailable[0] = true
       }
       rem[0] = rem[0] - 1
       if rem[0] == 0 && !settled[0] {
@@ -979,47 +984,87 @@ pub fn xshare_reconcile_host_with(
     run_follow_up()
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
     if has_borrowed {
-      match workspace_roster() {
-        Some((stations_j, r_hash)) => {
-          let prev_hash = match base_codec::json_get(next_state, "roster") {
-            Some(r_obj) => live_json_str_f(r_obj, list_key)
-            None => None
+      let _ = xshare_push_roster_if_changed_with(
+        read_state,
+        write_state,
+        workspace_roster,
+        ask_host_rpc,
+        on_retry,
+        own_ws,
+        home_ws,
+        host_station,
+        target_ws,
+      )
+    }
+  })
+}
+
+/// Push `xshare.roster` to `host_station` when `own_ws` trusts `(host_station, target_ws)`,
+/// has borrowed chats from that tuple, and the current `own_ws` roster hash differs from
+/// `state.roster[list_key]` (1:1 with Node `station/src/xshare/index.ts:562-570`).
+/// Returns `true` when an `xshare.roster` RPC was dispatched.
+pub fn xshare_push_roster_if_changed_with(
+  read_state : () -> Result[base_codec::Json, String],
+  write_state : (base_codec::Json) -> Result[Unit, String],
+  workspace_roster : () -> Option[(Array[base_codec::Json], String)],
+  ask_host_rpc : (String, String, base_codec::Json, (Result[base_codec::Json, String]) -> Unit) -> Unit,
+  on_retry : (String, String, String) -> Unit,
+  own_ws : String,
+  home_ws : String,
+  host_station : String,
+  target_ws : String,
+) -> Bool {
+  let cur = match read_state() {
+    Ok(j) => j
+    Err(_) => return false
+  }
+  if !xshare_workspace_trusts(cur, own_ws, home_ws, host_station, target_ws) {
+    return false
+  }
+  if !xshare_workspace_has_borrowed(cur, own_ws, home_ws, host_station, target_ws) {
+    return false
+  }
+  let (stations_j, r_hash) = match workspace_roster() {
+    Some(pair) => pair
+    None => return false
+  }
+  let list_key = own_ws + "/" + host_station + "/" + target_ws
+  let prev_hash = match base_codec::json_get(cur, "roster") {
+    Some(r_obj) => live_json_str_f(r_obj, list_key)
+    None => None
+  }
+  if prev_hash == Some(r_hash) {
+    return false
+  }
+  let roster_req = base_codec::json_obj([
+    ("method", base_codec::json_str("xshare.roster")),
+    ("workspace", base_codec::json_str(target_ws)),
+    ("stations", base_codec::json_arr(stations_j)),
+    ("as", base_codec::json_str(own_ws)),
+  ])
+  ask_host_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
+    match r_res {
+      Err(e) => if !xshare_is_refusal(e) {
+        on_retry(own_ws, host_station, target_ws)
+      }
+      Ok(_) => match read_state() {
+        Ok(cur_st) => {
+          let cur_r = match base_codec::json_get(cur_st, "roster") {
+            Some(base_codec::Json::Obj(fs)) => fs
+            _ => []
           }
-          if prev_hash != Some(r_hash) {
-            let roster_req = base_codec::json_obj([
-              ("method", base_codec::json_str("xshare.roster")),
-              ("workspace", base_codec::json_str(target_ws)),
-              ("stations", base_codec::json_arr(stations_j)),
-              ("as", base_codec::json_str(own_ws)),
-            ])
-            ask_host_rpc(host_station, target_ws, roster_req, fn(r_res : Result[base_codec::Json, String]) -> Unit {
-              match r_res {
-                Err(e) => if !xshare_is_refusal(e) {
-                  on_retry(own_ws, host_station, target_ws)
-                }
-                Ok(_) => match read_state() {
-                  Ok(cur_st) => {
-                    let cur_r = match base_codec::json_get(cur_st, "roster") {
-                      Some(base_codec::Json::Obj(fs)) => fs
-                      _ => []
-                    }
-                    let next_r : Array[(String, base_codec::Json)] = []
-                    for i in 0..<cur_r.length() {
-                      if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
-                    }
-                    next_r.push((list_key, base_codec::json_str(r_hash)))
-                    let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
-                  }
-                  Err(_) => ()
-                }
-              }
-            })
+          let next_r : Array[(String, base_codec::Json)] = []
+          for i in 0..<cur_r.length() {
+            if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
           }
+          next_r.push((list_key, base_codec::json_str(r_hash)))
+          let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
         }
-        None => ()
+        Err(_) => ()
       }
     }
   })
+  true
 }
 
 /// Live xshare reconciliation wired to `DaemonCtx` and `WholeRuntimeState`.
@@ -1705,17 +1750,72 @@ pub fn xshare_reconcile_saved_on_boot(ctx : DaemonCtx, st : WholeRuntimeState) -
   )
 }
 
-/// Reconcile any saved `(as, host, workspace)` tuple not yet listed (e.g. a legacy `borrowed`-only row
-/// that booted before `ctx.cloud.peers_current` became true) once cloud state updates.
-pub fn xshare_reconcile_unlisted_on_cloud_changed(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+/// Injectable cloud/roster-change reconciliation across all saved `(as, host, workspace)` tuples:
+/// - Unlisted tuples not in flight run full host reconciliation (`reconcile_one`).
+/// - Already-listed tuples still check the current roster hash and push `xshare.roster` when the
+///   workspace roster changed (1:1 with Node `station/src/xshare/index.ts:562-570`), so newly added
+///   workspace stations receive shared chats even when only this Pion guest knows the host.
+pub fn xshare_reconcile_on_cloud_changed_with(
+  xshare : XshareState,
+  read_state : () -> Result[base_codec::Json, String],
+  self_station : String,
+  home_ws : String,
+  reconcile_one : (String, String, String) -> Unit,
+  push_roster_one : (String, String, String) -> Unit,
+) -> Unit {
   let _ = xshare_reconcile_saved_with(
-    fn() -> Result[base_codec::Json, String] { xshare_read_state_anchored(ctx.data, ctx.sep) },
-    st.core.config.home_workspace,
+    read_state,
+    home_ws,
     fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
-      let list_key = own_ws + "/" + host_st + "/" + target_ws
-      if !st.updates_restore.xshare.listed.contains(list_key) && !st.updates_restore.xshare.inflight.contains(list_key) {
-        xshare_reconcile_host(ctx, st, own_ws, host_st, target_ws)
+      if host_st == self_station {
+        return
       }
+      let list_key = own_ws + "/" + host_st + "/" + target_ws
+      if xshare.inflight.contains(list_key) {
+        return
+      }
+      if !xshare.listed.contains(list_key) {
+        reconcile_one(own_ws, host_st, target_ws)
+      } else {
+        push_roster_one(own_ws, host_st, target_ws)
+      }
+    },
+  )
+}
+
+/// Reconcile saved `(as, host, workspace)` tuples when cloud state / roster updates:
+/// unlisted tuples run full reconciliation, and already-listed tuples push updated `xshare.roster`
+/// whenever their workspace roster hash changed.
+pub fn xshare_reconcile_on_cloud_changed(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
+  let self_station = match ctx.cloud.state {
+    Some(cs) if cs.station.length() > 0 => cs.station
+    _ => ctx.station_key.id
+  }
+  let home_ws = st.core.config.home_workspace
+  let read_state = fn() -> Result[base_codec::Json, String] { xshare_read_state_anchored(ctx.data, ctx.sep) }
+  let write_state = fn(next_st : base_codec::Json) -> Result[Unit, String] { xshare_write_state_anchored(ctx.data, ctx.sep, next_st) }
+  xshare_reconcile_on_cloud_changed_with(
+    st.updates_restore.xshare,
+    read_state,
+    self_station,
+    home_ws,
+    fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+      xshare_reconcile_host(ctx, st, own_ws, host_st, target_ws)
+    },
+    fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+      let _ = xshare_push_roster_if_changed_with(
+        read_state,
+        write_state,
+        fn() -> Option[(Array[base_codec::Json], String)] { xshare_workspace_roster(ctx, own_ws) },
+        fn(peer : String, target : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+          ctx.ask_peer_rpc(peer, target, req, cb)
+        },
+        fn(w : String, h : String, t : String) -> Unit { xshare_schedule_retry(st, w, h, t) },
+        own_ws,
+        home_ws,
+        host_st,
+        target_ws,
+      )
     },
   )
 }

@@ -1173,3 +1173,194 @@ test "pr9825 round-3 P2-2: boot enumeration reconciles quiet legacy borrowed-onl
     panic("recovered legacy row must refresh borrowed chat after vouch")
   }
 }
+
+test "pr9825 round-4 P2-1: Pion askTrust retries on mesh-layer refusal errors and only declines on explicit trusted=false" {
+  let legacy = base_codec::json_obj([
+    ("hosts", base_codec::json_obj([])),
+    ("borrowed", base_codec::json_obj([
+      ("ws-w2/st-x/c3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("workspaceName", base_codec::json_str("Beta")),
+        ("station", base_codec::json_str("st-x")),
+        ("chat", base_codec::json_str("c3")),
+        ("title", base_codec::json_str("Legacy W3")),
+        ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+        ("write", base_codec::json_bool(false)),
+        ("version", base_codec::json_int(1)),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+  ])
+
+  // Case 1: Approver answers with a mesh-layer refusal (e.g. stale roster / "refused" / "denied")
+  // before xshare.trusts runs -> MUST schedule retry (Unavailable), NOT treat as permanent Refused.
+  let cell1 : Array[base_codec::Json] = [legacy]
+  let xs1 = XshareState::new()
+  let retries1 : Array[(String, String, String)] = []
+  let mut list_calls1 = 0
+  xshare_reconcile_host_with(
+    xs1,
+    fn() -> Result[base_codec::Json, String] { Ok(cell1[0]) },
+    fn(ns : base_codec::Json) -> Result[Unit, String] { cell1[0] = ns; Ok(()) },
+    "st-self",
+    true,
+    true,
+    ["st-w2-approver"],
+    fn() -> Option[(Array[base_codec::Json], String)] { None },
+    fn(_pid : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      cb(Err("refused: workspace peer roster is not current; waiting for the control plane"))
+      1L
+    },
+    fn(_aid : Int64) -> Unit { () },
+    fn(_peer : String, _target : String, _req : base_codec::Json, _cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+      list_calls1 = list_calls1 + 1
+    },
+    fn() -> Unit { () },
+    fn(w : String, h : String, t : String) -> Unit { retries1.push((w, h, t)) },
+    "ws-w2",
+    "ws-w2",
+    "st-x",
+    "ws-w3",
+  )
+  if retries1.length() != 1 || retries1[0] != ("ws-w2", "st-x", "ws-w3") || list_calls1 != 0 {
+    panic("mesh-layer refusal on xshare.trusts must schedule retry without dialing host")
+  }
+
+  // Case 2: Explicit `{ trusted: false }` from xshare.trusts -> does NOT schedule retry.
+  let cell2 : Array[base_codec::Json] = [legacy]
+  let xs2 = XshareState::new()
+  let retries2 : Array[(String, String, String)] = []
+  xshare_reconcile_host_with(
+    xs2,
+    fn() -> Result[base_codec::Json, String] { Ok(cell2[0]) },
+    fn(ns : base_codec::Json) -> Result[Unit, String] { cell2[0] = ns; Ok(()) },
+    "st-self",
+    true,
+    true,
+    ["st-w2-approver"],
+    fn() -> Option[(Array[base_codec::Json], String)] { None },
+    fn(_pid : String, _req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Int64 {
+      cb(Ok(base_codec::json_obj([("result", base_codec::json_obj([("trusted", base_codec::json_bool(false))]))])))
+      1L
+    },
+    fn(_aid : Int64) -> Unit { () },
+    fn(_peer : String, _target : String, _req : base_codec::Json, _cb : (Result[base_codec::Json, String]) -> Unit) -> Unit { () },
+    fn() -> Unit { () },
+    fn(w : String, h : String, t : String) -> Unit { retries2.push((w, h, t)) },
+    "ws-w2",
+    "ws-w2",
+    "st-x",
+    "ws-w3",
+  )
+  if retries2.length() != 0 {
+    panic("explicit trusted=false must not schedule retry")
+  }
+}
+
+test "pr9825 round-4 P2-3: Pion guest pushes updated roster for already-listed tuples on roster change" {
+  let initial = base_codec::json_obj([
+    ("hosts", base_codec::json_obj([
+      ("ws-w2/st-x/ws-w3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("name", base_codec::json_str("Beta")),
+        ("stationName", base_codec::json_str("studio")),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+    ("borrowed", base_codec::json_obj([
+      ("ws-w2/st-x/ws-w3/c3", base_codec::json_obj([
+        ("workspace", base_codec::json_str("ws-w3")),
+        ("workspaceName", base_codec::json_str("Beta")),
+        ("station", base_codec::json_str("st-x")),
+        ("chat", base_codec::json_str("c3")),
+        ("title", base_codec::json_str("Shared W3")),
+        ("link", base_codec::json_str("https://app.still.fail/o/ws-w3/st-x/c3")),
+        ("write", base_codec::json_bool(false)),
+        ("version", base_codec::json_int(1)),
+        ("as", base_codec::json_str("ws-w2")),
+      ])),
+    ])),
+    ("roster", base_codec::json_obj([
+      ("ws-w2/st-x/ws-w3", base_codec::json_str("hash-v1")),
+    ])),
+  ])
+
+  let cell : Array[base_codec::Json] = [initial]
+  let xs = XshareState::new()
+  // Mark (ws-w2, st-x, ws-w3) as already listed in this daemon run.
+  xs.listed.set("ws-w2/st-x/ws-w3", true)
+
+  let mut cur_roster_hash = "hash-v2"
+  let mut cur_stations : Array[base_codec::Json] = [
+    base_codec::json_obj([("id", base_codec::json_str("st-self")), ("name", base_codec::json_str("self"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-new-w2")), ("name", base_codec::json_str("newcomer"))]),
+  ]
+  let mut full_reconcile_calls = 0
+  let roster_pushes : Array[String] = []
+  let read_st = fn() -> Result[base_codec::Json, String] { Ok(cell[0]) }
+  let write_st = fn(ns : base_codec::Json) -> Result[Unit, String] { cell[0] = ns; Ok(()) }
+
+  let trigger_cloud_changed = fn() -> Unit {
+    xshare_reconcile_on_cloud_changed_with(
+      xs,
+      read_st,
+      "st-self",
+      "ws-w2",
+      fn(_w : String, _h : String, _t : String) -> Unit { full_reconcile_calls = full_reconcile_calls + 1 },
+      fn(own_ws : String, host_st : String, target_ws : String) -> Unit {
+        let _ = xshare_push_roster_if_changed_with(
+          read_st,
+          write_st,
+          fn() -> Option[(Array[base_codec::Json], String)] { Some((cur_stations, cur_roster_hash)) },
+          fn(peer : String, target : String, req : base_codec::Json, cb : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+            let m = match live_json_str_f(req, "method") { Some(s) => s, None => "" }
+            if m == "xshare.roster" {
+              roster_pushes.push(peer + "|" + target + "|" + base_codec::json_stringify(req))
+              cb(Ok(base_codec::json_obj([("result", base_codec::json_obj([("ok", base_codec::json_bool(true))]))])))
+            }
+          },
+          fn(_w : String, _h : String, _t : String) -> Unit { () },
+          own_ws,
+          "ws-w2",
+          host_st,
+          target_ws,
+        )
+      },
+    )
+  }
+
+  // New W2 station st-new-w2 joins -> already-listed tuple MUST push xshare.roster without re-listing.
+  trigger_cloud_changed()
+  if full_reconcile_calls != 0 || roster_pushes.length() != 1 {
+    panic(
+      "already-listed tuple must push updated roster without full reconcile: full="
+      + full_reconcile_calls.to_string()
+      + " pushes="
+      + roster_pushes.length().to_string(),
+    )
+  }
+  if !roster_pushes[0].contains("st-x|ws-w3|") || !roster_pushes[0].contains("st-new-w2") || !roster_pushes[0].contains("\"as\":\"ws-w2\"") {
+    panic("roster push payload missing new W2 station or target metadata: " + roster_pushes[0])
+  }
+  if !base_codec::json_stringify(cell[0]).contains("\"ws-w2/st-x/ws-w3\":\"hash-v2\"") {
+    panic("updated roster hash not persisted: " + base_codec::json_stringify(cell[0]))
+  }
+
+  // Another cloud event with unchanged hash-v2 -> must NOT send a duplicate xshare.roster.
+  trigger_cloud_changed()
+  if roster_pushes.length() != 1 {
+    panic("unchanged roster hash must not re-push xshare.roster")
+  }
+
+  // Third station joins (hash-v3) -> pushes again.
+  cur_roster_hash = "hash-v3"
+  cur_stations = [
+    base_codec::json_obj([("id", base_codec::json_str("st-self")), ("name", base_codec::json_str("self"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-new-w2")), ("name", base_codec::json_str("newcomer"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-third-w2")), ("name", base_codec::json_str("third"))]),
+  ]
+  trigger_cloud_changed()
+  if roster_pushes.length() != 2 || !roster_pushes[1].contains("st-third-w2") {
+    panic("subsequent roster change must push again with st-third-w2")
+  }
+}

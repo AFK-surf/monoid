@@ -225,11 +225,11 @@ test("a session that wrote to another workspace may be answered by it, no other"
   await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x");
   await settle(x, p);
   // P's session s1 writes to c1: addressed to W1, and X may answer s1 from now on.
-  const sent = await p.xshare.send(X, { method: "session.message", session: "s1", to: "c1" }, async (r) => r);
-  assert.deepEqual(sent, { method: "session.message", session: "s1", to: "c1", workspace: W1 });
+  const sent = await p.xshare.send(X, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1 }, async (r) => r);
+  assert.deepEqual(sent, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1, workspace: W1 });
   // One not taken lets it answer no other.
-  await assert.rejects(p.xshare.send(X, { method: "session.message", session: "s2", to: "c1" }, async () => Promise.reject(new Error("refused"))), /refused/);
-  assert.equal(x.xshare.address(P, { method: "session.message", session: "c1", to: "s1" }).workspace, W2);
+  await assert.rejects(p.xshare.send(X, { method: "session.message", session: "s2", to: "c1", toWorkspace: W1 }, async () => Promise.reject(new Error("refused"))), /refused/);
+  assert.equal(x.xshare.address(P, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2 }).workspace, W2);
   await outside(x, p, { method: "session.message", session: "c1", to: "s1", text: "answer" });
   assert.equal(p.inbox.length, 1);
   await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s2", text: "unasked" }), /shares no chat/);
@@ -430,8 +430,8 @@ test("a multi-workspace host station shares chats from multiple source workspace
   assert.deepEqual(r.xshare.borrowed("01W4").map((b) => [b.chat, b.workspace]).sort(), [["c1", W1], ["c3", W3]]);
   assert.equal(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W1}/${X}/c1` } }).workspace, W1);
   assert.equal(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W3}/${X}/c3` } }).workspace, W3);
-  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c1" }).workspace, W1);
-  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c3" }).workspace, W3);
+  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1 }).workspace, W1);
+  assert.equal(r.xshare.address(X, { method: "session.message", session: "s1", to: "c3", toWorkspace: W3 }).workspace, W3);
   assert.notEqual(r.xshare.address(X, { method: "session.read", args: { chat: `https://app.still.fail/o/${W9}/${X}/evil` } }).workspace, W9);
 
   // 7. Sharing one chat with two workspaces that share a station delivers and revokes per target workspace.
@@ -955,8 +955,8 @@ test("pre-upgrade hosted entry for deleted W3 session revokes without bogus home
   store.close();
 });
 
-test("askTrust transient peer failure schedules retry and recovers legacy borrowed row once approver is reachable", async () => {
-  const { testClock } = await import("./hub-fakes.ts");
+test("askTrust retries automatically on transport and mesh-layer errors, and never retries explicit trusted=false", async () => {
+  const { settle: settleTicks, testClock } = await import("./hub-fakes.ts");
   const W3 = "01W3";
   const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }, { id: Q, name: "desk" }]);
   const legacyBorrowed = {
@@ -973,7 +973,7 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
     },
   };
 
-  // Case 1: Only W2 approver Q is transiently unreachable at startup -> schedules retry, then recovers when Q returns.
+  // Case 1: Only W2 approver Q is transiently unreachable at startup -> automatic retry timer fires without manual reconcile().
   const time1 = testClock();
   const dir1 = mkdtempSync(join(tmpdir(), "xshare-asktrust-retry-"));
   mkdirSync(join(dir1, "xshare"), { recursive: true });
@@ -982,6 +982,10 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
   let trustCalls = 0;
   let listCalls = 0;
   let rosterCalls = 0;
+  let doneRetry1!: () => void;
+  const retryDone1 = new Promise<void>((resolve) => {
+    doneRetry1 = resolve;
+  });
   const p1 = new ChatShares({
     data: dir1,
     store: new Shares() as any,
@@ -1003,6 +1007,7 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
       }
       if (to === X && req.method === "xshare.roster") {
         rosterCalls += 1;
+        doneRetry1();
         return { ok: true };
       }
       throw new Error(`unexpected ask ${to} ${req.method}`);
@@ -1020,10 +1025,13 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
   assert.equal(p1.reaches(X, W3), false);
   assert.deepEqual(p1.borrowed(W2), []);
 
-  // Approver Q comes back; advancing the clock past RETRY_MS (60s) triggers the scheduled retry automatically.
+  // Verify the automatic retry timer was armed, bring Q online, advance clock past RETRY_MS (60s) with NO manual reconcile().
+  await settleTicks(5);
+  assert.equal(time1.asked(), 1, "transient peer failure must arm automatic retry timer");
   qOnline = true;
   await time1.adjust(60_000);
-  await p1.reconcile();
+  await retryDone1;
+  await settleTicks(10);
   assert.equal(trustCalls, 2);
   assert.equal(listCalls, 1);
   assert.equal(rosterCalls, 1);
@@ -1031,7 +1039,71 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
   assert.deepEqual(p1.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]), [[W3, "c3", "Recovered W3"]]);
   await p1.close();
 
-  // Case 2: Explicit refusal ({ trusted: false }) does NOT schedule an automatic retry.
+  // Case 2: Approver Q is online but answers with a mesh-layer Refused error before xshare.trusts runs
+  // (e.g. stale roster on Q) -> MUST schedule automatic retry and recover once Q's roster catches up.
+  const timeMesh = testClock();
+  const dirMesh = mkdtempSync(join(tmpdir(), "xshare-asktrust-mesh-refused-"));
+  mkdirSync(join(dirMesh, "xshare"), { recursive: true });
+  writeFileSync(join(dirMesh, "xshare", "state.json"), JSON.stringify({ borrowed: legacyBorrowed }));
+  let qRosterCurrent = false;
+  let meshTrustCalls = 0;
+  let meshListCalls = 0;
+  let meshRosterCalls = 0;
+  let doneMeshRetry!: () => void;
+  const meshRetryDone = new Promise<void>((resolve) => {
+    doneMeshRetry = resolve;
+  });
+  const pMesh = new ChatShares({
+    data: dirMesh,
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    clock: timeMesh.clock,
+    ask: async (to, req) => {
+      if (to === Q && req.method === "xshare.trusts") {
+        meshTrustCalls += 1;
+        if (!qRosterCurrent) throw new Refused("workspace peer roster is not current; waiting for the control plane");
+        return { trusted: true, workspace: W3, name: "Beta", stationName: "studio" };
+      }
+      if (to === X && req.method === "xshare.list") {
+        meshListCalls += 1;
+        return {
+          from: W3,
+          fromName: "Beta",
+          chats: [{ chat: "c3", title: "Recovered After Stale Roster", link: `https://app.still.fail/o/${W3}/${X}/c3`, write: true, version: 2 }],
+        };
+      }
+      if (to === X && req.method === "xshare.roster") {
+        meshRosterCalls += 1;
+        doneMeshRetry();
+        return { ok: true };
+      }
+      throw new Error(`unexpected ask ${to} ${req.method}`);
+    },
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+
+  await pMesh.reconcile();
+  assert.equal(meshTrustCalls, 1);
+  assert.equal(meshListCalls, 0);
+  assert.equal(pMesh.reaches(X, W3), false);
+
+  await settleTicks(5);
+  assert.equal(timeMesh.asked(), 1, "mesh-layer Refused error must arm automatic retry timer");
+  qRosterCurrent = true;
+  await timeMesh.adjust(60_000);
+  await meshRetryDone;
+  await settleTicks(10);
+  assert.equal(meshTrustCalls, 2);
+  assert.equal(meshListCalls, 1);
+  assert.equal(meshRosterCalls, 1);
+  assert.equal(pMesh.reaches(X, W3), true);
+  assert.deepEqual(pMesh.borrowed(W2).map((b) => [b.workspace, b.chat, b.title]), [[W3, "c3", "Recovered After Stale Roster"]]);
+  await pMesh.close();
+
+  // Case 3: Explicit refusal ({ trusted: false }) from xshare.trusts does NOT schedule an automatic retry.
   const time2 = testClock();
   const dir2 = mkdtempSync(join(tmpdir(), "xshare-asktrust-refused-"));
   mkdirSync(join(dir2, "xshare"), { recursive: true });
@@ -1057,7 +1129,113 @@ test("askTrust transient peer failure schedules retry and recovers legacy borrow
 
   await p2.reconcile();
   assert.equal(refusedTrustCalls, 1);
+  assert.equal(time2.asked(), 0, "explicit trusted=false must not arm a retry timer");
   await time2.adjust(120_000);
+  await settleTicks(5);
   assert.equal(refusedTrustCalls, 1, "explicit refusal must not trigger retry timer");
   await p2.close();
+});
+
+test("moving a shared chat from W3 to W1 while staying shared with W2 sends W3 removal and leaves W2 with only W1", async () => {
+  const W3 = "01W3";
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const w3 = new Roster(W3, "Beta", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }, { id: Q, name: "desk" }]);
+
+  let chatWsNow = W3;
+  const xShares = new Shares();
+  const pShares = new Shares();
+  const qShares = new Shares();
+  const offline = new Set<string>();
+  const nodes = new Map<string, ChatShares>();
+
+  const ask = async (from: string, to: string, req: any) => {
+    if (offline.has(to)) throw new Error("station offline");
+    const dest = nodes.get(to)!;
+    try {
+      return await dest.outside(from, req, req.workspace);
+    } catch (e) {
+      throw new Refused((e as Error).message);
+    }
+  };
+
+  const multiCloud = (id: string, rosters: Roster[]) => {
+    const [home, ...joined] = rosters;
+    return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() {
+        return {
+          station: id,
+          workspace: home!.workspace,
+          workspace_name: home!.name,
+          peers: home!.stations,
+          revocations: [],
+          joined: joined.map((r) => ({ workspace: r.workspace, workspace_name: r.name, peers: r.stations, revocations: [] })),
+        } as any;
+      },
+      listen: () => () => {},
+    })) as any;
+  };
+  const x = new ChatShares({
+    data: mkdtempSync(join(tmpdir(), "xshare-move-ws-x-")),
+    store: xShares as any,
+    cloud: multiCloud(X, [w1, w3]),
+    chatWs: (c) => (c === "c_move" ? chatWsNow : W1),
+    ask: (to, req) => ask(X, to, req),
+    link: (c) => `https://app.still.fail/o/${c === "c_move" ? chatWsNow : W1}/${X}/${c}`,
+    title: (c) => `title:${c}`,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  const p = new ChatShares({
+    data: mkdtempSync(join(tmpdir(), "xshare-move-ws-p-")),
+    store: pShares as any,
+    cloud: w2.cloudFor(P),
+    ask: (to, req) => ask(P, to, req),
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  const q = new ChatShares({
+    data: mkdtempSync(join(tmpdir(), "xshare-move-ws-q-")),
+    store: qShares as any,
+    cloud: w2.cloudFor(Q),
+    ask: (to, req) => ask(Q, to, req),
+    link: (c) => `https://app.still.fail/o/${W2}/${Q}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  nodes.set(X, x);
+  nodes.set(P, p);
+  nodes.set(Q, q);
+
+  // W2 trusts X for both W3 and W1; c_move starts in W3 shared with W2.
+  for (const st of [p, q]) {
+    await st.trust(W3, "Beta", X, "studio", W2);
+    await st.trust(W1, "Alpha", X, "studio", W2);
+  }
+  await x.share("c_move", [{ workspace: W2, name: "Target", stations: w2.stations }], true, "a@x");
+  await Promise.all([x.reconcile(), p.reconcile(), q.reconcile()]);
+  await Promise.all([x.reconcile(), p.reconcile(), q.reconcile()]);
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_move"]]);
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_move"]]);
+
+  // Move c_move from W3 to W1 while staying shared with W2; Q is temporarily offline during the first reconcile.
+  chatWsNow = W1;
+  offline.add(Q);
+  await x.reconcile();
+  // Online recipient P must remove stale W3 row and keep ONLY W1.
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W1, "c_move"]]);
+  // Offline recipient Q still has W3 until it comes back online.
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_move"]]);
+
+  // Q comes back online: host flushes persisted staleFrom[W3] removal and announces W1.
+  offline.delete(Q);
+  await x.reconcile();
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W1, "c_move"]]);
+
+  await Promise.all([x.close(), p.close(), q.close()]);
 });

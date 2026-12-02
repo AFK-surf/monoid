@@ -17,16 +17,41 @@ import { roomOfSoon } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
-import { fromBefore, inTargetWorkspace, named, reachable } from "./others.ts";
+import { type CheckedPeerRequest, type DeliveryTarget, fromBefore, inTargetWorkspace, named, reachable } from "./others.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 
 type Json = any;
 type Call = (station: string, request: Json) => Promise<Json>;
+export type PutCall = (station: string, request: CheckedPeerRequest<PeerPutRequest>) => Promise<Json>;
 
 /// The method a chat's attachment is read by, a chunk at a time (`fileForPeer`).
 export const FILE = "session.file";
 /// The method a file sent along with a message comes by, a chunk at a time, before the message (`putForPeer`).
 export const PUT = "session.put";
+
+/// A `session.put` file-staging request (whole-stream or chunked) sent to another station:
+/// `toWorkspace` is required so neither direct nor handover paths can omit the addressed workspace.
+export type PeerPutRequest =
+  | {
+      method: typeof PUT;
+      session: string;
+      to: string;
+      toWorkspace: string;
+      id: string;
+      name: string;
+      size: number;
+    }
+  | {
+      method: typeof PUT;
+      session: string;
+      to: string;
+      toWorkspace: string;
+      id: string;
+      name: string;
+      offset: number;
+      data: string;
+      final: boolean;
+    };
 
 /// Attachments up to this size come with a read of their chat by themselves; larger ones when asked for.
 export const FETCHED = 16 * 1024 * 1024;
@@ -208,18 +233,19 @@ export async function sendable(hub: Hub, key: string, given: string[]): Promise<
   return out;
 }
 
-/// Sends `files` ahead of a message from session `key` to session `to` on station `station`, each whole after one
-/// request (to a station from before, in chunks): what the message names them by.
-export async function sendAlong(call: Call, station: string, key: string, to: string, files: { path: string; name: string }[], toWorkspace: string | null = null): Promise<{ id: string; name: string }[]> {
+/// Sends `files` ahead of a message from session `key` to `target` (carrying its required `toWorkspace`), each whole
+/// after one request (to a station from before, in chunks): what the message names them by.
+export async function sendAlong(call: PutCall, target: DeliveryTarget, key: string, files: { path: string; name: string }[]): Promise<{ id: string; name: string }[]> {
+  if (target.toWorkspace === "") throw new Error("target workspace is required");
   const sent: { id: string; name: string }[] = [];
-  const targetWs = toWorkspace !== null && toWorkspace !== "" ? { toWorkspace } : {};
   let after = true;
   for (const file of files) {
     const id = randomUUID();
     if (after) {
       try {
         const size = (await stat(file.path)).size;
-        await call(station, withBytes({ method: PUT, session: key, to, id, name: file.name, size, ...targetWs }, fileBytes(file.path, 0, size)));
+        const req: PeerPutRequest = { method: PUT, session: key, to: target.session, toWorkspace: target.toWorkspace, id, name: file.name, size };
+        await call(target.station, withBytes(req, fileBytes(file.path, 0, size)));
         sent.push({ id, name: file.name });
         continue;
       } catch (error) {
@@ -234,7 +260,8 @@ export async function sendAlong(call: Call, station: string, key: string, to: st
       for (let offset = 0; ; ) {
         const { bytesRead: n } = await fd.read(buffer, 0, CHUNK, offset);
         const final = n === 0 || offset + n >= size;
-        await call(station, { method: PUT, session: key, to, id, name: file.name, offset, data: buffer.subarray(0, n).toString("base64"), final, ...targetWs });
+        const req: PeerPutRequest = { method: PUT, session: key, to: target.session, toWorkspace: target.toWorkspace, id, name: file.name, offset, data: buffer.subarray(0, n).toString("base64"), final };
+        await call(target.station, req);
         offset += n;
         if (final) break;
       }

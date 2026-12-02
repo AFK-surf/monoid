@@ -20,7 +20,8 @@ async function place(t: TestContext) {
   const hub = {
     now: () => 0,
     config: () => ({ dataDir: data }),
-    store: { getSession: (key: string) => key === "from" ? { workspace: source } : key === "to" ? { workspace: destination } : null },
+    wsOf: () => "ws",
+    store: { getSession: (key: string) => key === "from" ? { workspace: source, ws: "ws" } : key === "to" ? { workspace: destination, ws: "ws" } : null },
   } as unknown as Hub;
   const call = (_station: string, request: unknown) => putForPeer(hub, "near", request);
   const paths = ["before/report.txt", "after/report.txt"];
@@ -39,7 +40,7 @@ test("a local post keeps both same-named files and repeated copies of one input"
 
 test("files sent together to another station retain distinct contents despite identical names", async (t) => {
   const { hub, call, paths } = await place(t);
-  const sent = await sendAlong(call, "far", "from", "to", await sendable(hub, "from", paths));
+  const sent = await sendAlong(call, { station: "far", session: "to", toWorkspace: "ws" }, "from", await sendable(hub, "from", paths));
   const kept = await claim(hub, "near", "from", "to", sent);
   assert.deepEqual(kept.map((file) => file.name), ["report.txt", "report.txt"]);
   assert.deepEqual(await contents(kept), ["first contents", "second contents"]);
@@ -61,7 +62,7 @@ test("simultaneous local posts never replace an earlier copy", async (t) => {
 
 test("remote names that sanitize alike stay in uploads and keep separate copies", async (t) => {
   const { hub, call, paths, destination } = await place(t);
-  const sent = await sendAlong(call, "far", "from", "to", await sendable(hub, "from", paths));
+  const sent = await sendAlong(call, { station: "far", session: "to", toWorkspace: "ws" }, "from", await sendable(hub, "from", paths));
   const names = ["../a\\b\u0000.txt", ".._a_b_.txt"];
   const kept = await claim(hub, "near", "from", "to", sent.map((file, i) => ({ ...file, name: names[i] })));
   assert.deepEqual(kept.map((file) => file.name), names);
