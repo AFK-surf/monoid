@@ -154,7 +154,6 @@ pub fn seg_node(
             fn() { if said == "" { words() } else { said + " " + words() } },
             open,
             fn(m) {
-              let (x, y, w, h) = m.rect()
               let all = @signals.untracked(labels)
               let now = @signals.untracked(chosen)
               pick(
@@ -167,12 +166,13 @@ pub fn seg_node(
                     choose(i)
                   }
                 },
-                from=At(x, y, w, h),
+                from=Node(m),
                 search=false,
               )
               opened.set(last_presented())
             },
             fn(m, _) {
+              menu_drag_button(m, count=fn() { labels().length() }) |> ignore
               m
               .row(Is(true))
               .grow(Is(1.0))
@@ -367,7 +367,6 @@ pub fn seg_fill_node(
       fn() { if said == "" { words() } else { said + " " + words() } },
       open,
       fn(m) {
-        let (x, y, w, h) = m.rect()
         let all = @signals.untracked(labels)
         let now = @signals.untracked(chosen)
         pick(
@@ -380,12 +379,13 @@ pub fn seg_fill_node(
               choose(i)
             }
           },
-          from=At(x, y, w, h),
+          from=Node(m),
           search=false,
         )
         opened.set(last_presented())
       },
       fn(m, _) {
+        menu_drag_button(m, count=fn() { labels().length() }) |> ignore
         m
         .row(Is(true))
         .grow(Is(1.0))

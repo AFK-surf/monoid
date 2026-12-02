@@ -1,5 +1,6 @@
 import "base_codec"
 import "connects_proto"
+import "host_runtime"
 import "http"
 
 extern "C" fn hc_http_request(
@@ -9,6 +10,7 @@ extern "C" fn hc_http_request(
   body : Ptr,
   body_len : Int,
   timeout_ms : Int,
+  cancel_fd : Int,
   out_status : Ptr,
   out_len : Ptr,
   out_etag : Ptr,
@@ -31,12 +33,13 @@ extern "C" fn hc_ws_write_frame(handle : Int64, opcode : Int, data : Ptr, len : 
 extern "C" fn hc_ws_read_frame(handle : Int64, cancel_fd : Int, timeout_ms : Int, out_opcode : Ptr, out_len : Ptr) -> Ptr
 extern "C" fn hc_ws_close(handle : Int64) -> Unit
 
-pub fn http_request(
+fn http_request_fd(
   method : String,
   url : String,
   headers : Array[(String, String)],
   body : String,
   timeout_ms : Int,
+  cancel_fd : Int,
 ) -> Result[(Int, String, String), String] {
   let sb = StringBuilder()
   for h in headers {
@@ -60,6 +63,7 @@ pub fn http_request(
     body.as_cstr(),
     body_bytes.length(),
     timeout_ms,
+    cancel_fd,
     st_ptr,
     len_ptr,
     etag_ptr,
@@ -77,6 +81,37 @@ pub fn http_request(
   let text = if rlen > 0 { bytes_from_ptr(raw, rlen).to_string() } else { "" }
   ptr_free(raw)
   Ok((status, text, etag))
+}
+
+pub fn http_request(
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+) -> Result[(Int, String, String), String] {
+  http_request_fd(method, url, headers, body, timeout_ms, -1)
+}
+
+pub fn http_request_cancel(
+  w : World,
+  stop : host_runtime::CancelToken,
+  method : String,
+  url : String,
+  headers : Array[(String, String)],
+  body : String,
+  timeout_ms : Int,
+) -> Result[(Int, String, String), String] {
+  if host_runtime::cancelled(stop) {
+    return Err("HTTP request cancelled")
+  }
+  let cancel_fd = host_runtime::subscribe(stop)
+  if cancel_fd < 0 {
+    return Err("HTTP request cancel subscribe failed")
+  }
+  let res = http_request_fd(method, url, headers, body, timeout_ms, cancel_fd)
+  host_runtime::unsubscribe(w, stop, cancel_fd)
+  res
 }
 
 fn http_multipart_upload(
@@ -335,18 +370,8 @@ pub fn slack_post_message(
   }
 }
 
-pub fn feishu_tenant_token(base : String, app_id : String, app_secret : String) -> Result[String, String] {
-  let payload = base_codec::json_stringify(base_codec::json_obj([
-    ("app_id", base_codec::json_str(app_id)),
-    ("app_secret", base_codec::json_str(app_secret)),
-  ]))
-  let (status, resp, _) = match http_request(
-    "POST",
-    base + "/open-apis/auth/v3/tenant_access_token/internal",
-    [("Content-Type", "application/json; charset=utf-8")],
-    payload,
-    15000,
-  ) {
+fn parse_feishu_tenant_token(res : Result[(Int, String, String), String]) -> Result[String, String] {
+  let (status, resp, _) = match res {
     Ok(r) => r
     Err(_) => return Err("Feishu auth request failed")
   }
@@ -361,6 +386,42 @@ pub fn feishu_tenant_token(base : String, app_id : String, app_secret : String) 
     }
     Err(_) => Err("invalid Feishu auth response")
   }
+}
+
+pub fn feishu_tenant_token(base : String, app_id : String, app_secret : String) -> Result[String, String] {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("app_id", base_codec::json_str(app_id)),
+    ("app_secret", base_codec::json_str(app_secret)),
+  ]))
+  parse_feishu_tenant_token(http_request(
+    "POST",
+    base + "/open-apis/auth/v3/tenant_access_token/internal",
+    [("Content-Type", "application/json; charset=utf-8")],
+    payload,
+    15000,
+  ))
+}
+
+pub fn feishu_tenant_token_cancel(
+  w : World,
+  stop : host_runtime::CancelToken,
+  base : String,
+  app_id : String,
+  app_secret : String,
+) -> Result[String, String] {
+  let payload = base_codec::json_stringify(base_codec::json_obj([
+    ("app_id", base_codec::json_str(app_id)),
+    ("app_secret", base_codec::json_str(app_secret)),
+  ]))
+  parse_feishu_tenant_token(http_request_cancel(
+    w,
+    stop,
+    "POST",
+    base + "/open-apis/auth/v3/tenant_access_token/internal",
+    [("Content-Type", "application/json; charset=utf-8")],
+    payload,
+    15000,
+  ))
 }
 
 pub fn feishu_api_call(

@@ -342,11 +342,12 @@ pub fn panel_row_opens_node(
   parent : @view.View,
   label : () -> String,
   open : (Anchor) -> Unit,
+  made? : (@view.View) -> Unit = fn(_) {  },
   icon? : () -> String = fn() { "" },
   note? : () -> String = fn() { "" },
   loc~ : SourceLoc,
 ) -> Unit {
-  panel_row_by(loc~, parent, label, fn(r) { open(Node(r)) }, icon, note, "chevron-right", false)
+  panel_row_by(loc~, parent, label, fn(r) { open(Node(r)) }, icon, note, "chevron-right", false, made~)
 }
 
 ///|

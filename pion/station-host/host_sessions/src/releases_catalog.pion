@@ -125,12 +125,12 @@ fn verify_and_extract_release_feed(trusted : Map[String, Bytes], doc : base_code
   }
 }
 
-fn fetch_release_feed(w : World, data : String) -> Option[base_codec::Json] {
+fn fetch_release_feed(w : World, data : String, stop : host_runtime::CancelToken) -> Option[base_codec::Json] {
   let origin = cloud_origin(w, data)
   if origin == "" { return None }
   let ch = current_update_channel(w, data)
   let path = if ch == "beta" { "/releases/station-beta.json" } else { "/releases/station.json" }
-  let (st, body, _) = match host_connects::http_request("GET", origin + path, [], "", 10000) {
+  let (st, body, _) = match host_connects::http_request_cancel(w, stop, "GET", origin + path, [], "", 10000) {
     Ok(r) => r
     Err(_) => return None
   }
@@ -341,14 +341,14 @@ fn encode_uri_component(s : String) -> String {
   sb.to_string()
 }
 
-fn fetch_model_catalog_once(w : World, data : String, last_etag : String, want_etag : Option[String] = None) -> String {
+fn fetch_model_catalog_once(w : World, data : String, last_etag : String, stop : host_runtime::CancelToken, want_etag : Option[String] = None) -> String {
   let origin = cloud_origin(w, data)
   if origin == "" { return last_etag }
   let url = match want_etag {
     Some(v) if v != "" => origin + "/v1/models?v=" + encode_uri_component(v)
     _ => origin + "/v1/models"
   }
-  let (st, body, etag) = match host_connects::http_request("GET", url, [], "", 8000) {
+  let (st, body, etag) = match host_connects::http_request_cancel(w, stop, "GET", url, [], "", 8000) {
     Ok(r) => r
     Err(_) => return last_etag
   }
@@ -466,9 +466,12 @@ fn run_catalog_and_feed_watcher(
   plane : Option[host_mesh::PlaneInbox] = None,
   on_rig_yield : Option[host_runtime::CancelToken] = None,
 ) -> Unit {
-  let _ = fetch_release_feed(w, data)
+  if host_runtime::cancelled(stop) { return }
+  let _ = fetch_release_feed(w, data, stop)
+  if host_runtime::cancelled(stop) { return }
   let mut last_channel = current_update_channel(w, data)
-  let mut last_etag = fetch_model_catalog_once(w, data, "")
+  let mut last_etag = fetch_model_catalog_once(w, data, "", stop)
+  if host_runtime::cancelled(stop) { return }
   let mut last_cfg = fs_read(w, data + "/config.json").unwrap_or("")
   let rig_watch = RigWatchState::{
     checked_initial: false,
@@ -486,10 +489,10 @@ fn run_catalog_and_feed_watcher(
     }
     if host_runtime::cancelled(stop) { break }
     if batch.release {
-      let _ = fetch_release_feed(w, data)
+      let _ = fetch_release_feed(w, data, stop)
     }
     match batch.models {
-      Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, want_etag=etag_opt) }
+      Some(etag_opt) => { last_etag = fetch_model_catalog_once(w, data, last_etag, stop, want_etag=etag_opt) }
       None => ()
     }
     let now_ms = clock_monotonic_us() / 1000L
@@ -514,7 +517,8 @@ fn run_catalog_and_feed_watcher(
     let ch = current_update_channel(w, data)
     if ch != last_channel {
       last_channel = ch
-      let _ = fetch_release_feed(w, data)
+      let _ = fetch_release_feed(w, data, stop)
+      if host_runtime::cancelled(stop) { break }
       let _ = on_change.send(true)
     }
     let cfg_now = fs_read(w, data + "/config.json").unwrap_or("")

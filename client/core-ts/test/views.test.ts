@@ -3268,6 +3268,20 @@ test("only the notice of a failed turn still where its agent stands offers 重�
   t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { lastTurn: manualStop }), threads: [chat], turns: [] });
   await t.read(u, 1);
   assert.equal(u.value.messages[2].notice.againSession, undefined);
+  // A turn paused at the account concurrency cap stays queued (pending > 0 or pending = 0) and offers 重试 to jump the
+  // queue, without offering 上报; gone once the session starts running or finishes.
+  const capPaused = { kind: "input", outcome: "failed", declared: null, detail: "other: session_cap", about: failed.about, startedAt: 10, endedAt: 11 };
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { pending: 1, lastTurn: capPaused }), threads: [chat], turns: [] });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[2].notice.againSession, "k");
+  assert.equal(u.value.messages[2].reportable, undefined);
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { pending: 0, lastTurn: capPaused }), threads: [chat], turns: [] });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[2].notice.againSession, "k");
+  assert.equal(u.value.messages[2].reportable, undefined);
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { process: "running", pending: 1, lastTurn: capPaused }), threads: [chat], turns: [] });
+  await t.read(u, 1);
+  assert.equal(u.value.messages[2].notice.againSession, undefined);
 });
 
 test("chats view aggregates online stations' restart-interrupted summaries and omits the field when empty", async () => {
@@ -4640,6 +4654,70 @@ test("still.fail's notice is shown as a line: a failure's mark taken off, no clo
       words: "“jiachen@cue.surf” · using credits (60,822.81 left)",
       short: "Using credits (60,822.81 left)",
       lines: ["Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)"],
+    },
+  );
+  // Account concurrency cap and new-account protection notices (both current concise copy and legacy station copy):
+  // concise pill text on wide screens, shorter variant on narrow screens, full details when expanded.
+  const zhCapFull = "⏳ 排队中：账号「alice@example.com」已达并发上限（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置调整上限";
+  const zhCapExpected = {
+    failed: false,
+    words: "⏳ 排队中 · 「alice@example.com」并发已满（8/8）",
+    short: "⏳ 排队中 · 并发已满（8/8）",
+    lines: [zhCapFull],
+  };
+  assert.deepEqual(noticeOf(zhCapFull, false), zhCapExpected);
+  assert.deepEqual(
+    noticeOf("⏳ 已进入排队：当前可用账号「alice@example.com」已达并发上限（8/8 个运行中会话），有空位后将自动启动。点击「重试」或直接回复即可插队立即启动，也可在账号设置中调整并发上限。", false),
+    zhCapExpected,
+  );
+  const zhProtFull = "⏳ 排队中：账号「alice@example.com」处于新号保护期（8/8），有空位后自动启动。回复或点重试可插队，也可在账号设置关闭保护";
+  const zhProtExpected = {
+    failed: false,
+    words: "⏳ 排队中 · 「alice@example.com」新号保护（8/8）",
+    short: "⏳ 排队中 · 新号保护（8/8）",
+    lines: [zhProtFull],
+  };
+  assert.deepEqual(noticeOf(zhProtFull, false), zhProtExpected);
+  assert.deepEqual(
+    noticeOf("⏳ 已进入排队：当前可用账号「alice@example.com」处于新号保护期（8/8 个运行中会话）。为避免新接入的订阅账号初期高并发触发风控或封号，系统默认限制并发，有空位后将自动启动。点击「重试」或直接回复即可插队立即启动，也可在账号设置页一键关闭新号保护或调整上限。", false),
+    zhProtExpected,
+  );
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"] as const) {
+    const cat = JSON.parse(readFileSync(new URL(`../../i18n/catalog/${lang}/station.json`, import.meta.url), "utf8")) as Record<string, string>;
+    for (const key of ["station.notice.accountCapPaused", "station.notice.accountCapProtectionPaused"]) {
+      const text = cat[key]!.replace("{profile}", "alice@example.com").replace("{active}", "8").replace("{cap}", "8");
+      const parsed = noticeOf(text, false);
+      assert.equal(parsed.failed, false, `${lang} ${key}`);
+      assert.ok(parsed.words.startsWith("⏳ ") && parsed.words.includes("alice@example.com") && parsed.words.includes("8/8"), `${lang} ${key}: ${parsed.words}`);
+      assert.ok(parsed.short && parsed.short.startsWith("⏳ ") && !parsed.short.includes("alice@example.com") && parsed.short.includes("8/8"), `${lang} ${key}: ${parsed.short}`);
+      assert.deepEqual(parsed.lines, [text], `${lang} ${key}`);
+    }
+  }
+  assert.deepEqual(
+    noticeOf("⏳ Queued: available account “alice@example.com” is at its concurrency limit (8/8 running sessions) and will start automatically when a slot opens. Tap Retry or reply to jump the queue and start now, or adjust the limit in account settings.", false),
+    {
+      failed: false,
+      words: "⏳ Queued · “alice@example.com” at cap (8/8)",
+      short: "⏳ Queued · at cap (8/8)",
+      lines: ["⏳ Queued: account “alice@example.com” hit its concurrency limit (8/8); starts when a slot opens. Reply or tap Retry to start now, or adjust the limit in account settings"],
+    },
+  );
+  assert.deepEqual(
+    noticeOf("⏳ 待機中：利用可能なアカウント「alice@example.com」が同時実行数の上限（実行中セッション 8/8）に達しているため、空き次第自動的に開始します。「再試行」をタップするか返信すると優先して今すぐ開始できます。アカウント設定で上限を調整することもできます。", false),
+    {
+      failed: false,
+      words: "⏳ 待機中 · 「alice@example.com」上限到達（8/8）",
+      short: "⏳ 待機中 · 上限到達（8/8）",
+      lines: ["⏳ 待機中：アカウント「alice@example.com」が同時実行上限（8/8）に達しました。空き次第自動で開始します。返信か再試行で今すぐ開始でき、設定で上限を変更できます"],
+    },
+  );
+  assert.deepEqual(
+    noticeOf("⏳ 대기열 등록됨: 사용 가능한 계정 “alice@example.com”이(가) 동시 실행 한도(8/8개 세션 실행 중)에 도달하여 자리가 나면 자동으로 시작됩니다. ‘다시 시도’를 누르거나 답장하면 대기열을 건너뛰고 바로 시작할 수 있으며, 계정 설정에서 동시 실행 한도를 조정할 수도 있습니다.", false),
+    {
+      failed: false,
+      words: "⏳ 대기 중 · “alice@example.com” 한도 도달 (8/8)",
+      short: "⏳ 대기 중 · 한도 도달 (8/8)",
+      lines: ["⏳ 대기 중: 계정 “alice@example.com”이(가) 동시 실행 한도(8/8)에 도달해 자리가 나면 자동 시작됩니다. 답장하거나 다시 시도를 누르면 바로 시작되며, 계정 설정에서 한도를 조정할 수 있습니다"],
     },
   );
   // What failed said, under what it means: apart, shown when opened.
