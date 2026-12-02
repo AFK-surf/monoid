@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [63238546b](https://github.com/AFK-surf/monoid/commit/63238546b9c8fd78ce0208a9a5fac0110d8e1c67) feat(lock): add bounded per-root backoff retry for | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [21a5e89b1](https://github.com/AFK-surf/monoid/commit/21a5e89b1456350bdfdfd58e8d2f9e6520586c75) feat(pion/client-core): shape station reads, add c | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [6d21aa593](https://github.com/AFK-surf/monoid/commit/6d21aa593819347b36fa03d54658d16b5700aeef) feat(pion): opt-in STILLFAIL_UI=pion packaging on  | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
 | [c06f709fb](https://github.com/AFK-surf/monoid/commit/c06f709fbdbe63d6ce45cb8d7132d0af2760114d) feat(pion/client-core): run the core's tests in CI | 3.06 | 4.19 | 17.83 | 40.47 | 63.13 | 35.59 | 72.39 | 123.67 | 143.38 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [54229d93a](https://github.com/AFK-surf/monoid/commit/54229d93a05e0bcf73f7f88193675ac3b07143c1) ci(station): split check-station into 8 shards for | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 | [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
-| [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 3.05 | 4.18 | 17.79 | 40.43 | 63.06 | 35.55 | 72.32 | 123.23 | 142.76 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [63238546b](https://github.com/AFK-surf/monoid/commit/63238546b9c8fd78ce0208a9a5fac0110d8e1c67) feat(lock): add bounded per-root backoff retry for | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.11 |
 | [21a5e89b1](https://github.com/AFK-surf/monoid/commit/21a5e89b1456350bdfdfd58e8d2f9e6520586c75) feat(pion/client-core): shape station reads, add c | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
 | [6d21aa593](https://github.com/AFK-surf/monoid/commit/6d21aa593819347b36fa03d54658d16b5700aeef) feat(pion): opt-in STILLFAIL_UI=pion packaging on  | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 59.03 |
 | [c06f709fb](https://github.com/AFK-surf/monoid/commit/c06f709fbdbe63d6ce45cb8d7132d0af2760114d) feat(pion/client-core): run the core's tests in CI | 0.62 | 0.81 | 3.13 | 4.15 | 7.73 | 2.32 | 6.49 | 58.93 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [f0e3e313d](https://github.com/AFK-surf/monoid/commit/f0e3e313d4e4d99329859ee366c3f4ccf1a89b08) feat(pion): Wave 5B-2 sync invar@6f031dd454 + pion | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.98 |
 | [54229d93a](https://github.com/AFK-surf/monoid/commit/54229d93a05e0bcf73f7f88193675ac3b07143c1) ci(station): split check-station into 8 shards for | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.41 |
 | [ab2a643d8](https://github.com/AFK-surf/monoid/commit/ab2a643d89569c13ece13b44e09c75f7f9116b6e) fix(i18n,station,core,web): structure quota window | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 58.84 |
-| [9015f3575](https://github.com/AFK-surf/monoid/commit/9015f3575322bfd5f7f99dca5de45f047a148f68) fix(mbui): reveal pairing codes after acceptance ( | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.28 |
