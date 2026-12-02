@@ -1174,7 +1174,8 @@ fn ClientCore::pair_conclude_k(
       }
     }
   }
-  let finish = fn(found : Option[base_codec::Json]) -> Unit {
+  // (`kept`: what was found is already pinned here, as `signedAnyway` found it, not pinned again)
+  let finish = fn(found : Option[base_codec::Json], kept : Bool) -> Unit {
     if !self.pair_current(y) {
       k(Err(protocol::CoreError::{ code: "pair_ended", message: pair_ended_text(self.lang, ends) }))
       return
@@ -1235,7 +1236,10 @@ fn ClientCore::pair_conclude_k(
         }
         // (the person's own locks it was put on pinned first; then each workspace it was signed in to read again at
         // once, within one call's wait of the cloud)
-        self.personal_approved_now_k(y, by, inn, base_codec::json_get(a, "chains"), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        let pinned = fn(pk : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+          if kept { pk(Ok(())) } else { self.personal_approved_now_k(y, by, inn, base_codec::json_get(a, "chains"), pk) }
+        }
+        pinned(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           match r {
             Err(e) => settle(Err(e))
             Ok(_) => {
@@ -1303,12 +1307,12 @@ fn ClientCore::pair_conclude_k(
   }
   // (a root's confirmation signs nothing anywhere: no lock to find it signed in by)
   if approved.is_some() || ends.length() == 0 || y.adopt.is_some() {
-    finish(approved)
+    finish(approved, false)
     return
   }
   // Not approved as far as this device heard, a trusted device having ended as the code was proved to it: it may
   // have signed it in all the same, its answer lost on the way back. The locks as they are kept say.
-  self.pair_signed_anyway_k(y, results, finish)
+  self.pair_signed_anyway_k(y, results, fn(found : Option[base_codec::Json]) -> Unit { finish(found, true) })
 }
 
 /// Where this device is signed in though no approval came (`signedAnyway`), as an approval would say it, or None:

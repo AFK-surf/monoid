@@ -405,6 +405,7 @@ test "personal pair: a lock being taken as the wait ends is waited for: approved
     rounds += 1
   }
   pp_must(pt_ok(said), "approved by the lock kept: " + pt_err(said))
+  pp_must(writes.length() == 1, "kept once, never written again as approved: " + writes.length().to_string())
   pp_must(w.fresh.personal_standing() == "member", "on it")
 }
 
