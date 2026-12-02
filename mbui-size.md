@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
 | [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 3.06 | 4.19 | 17.81 | 40.46 | 63.12 | 35.57 | 72.37 | 123.59 | 139.07 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 3.05 | 4.18 | 17.76 | 40.37 | 62.99 | 35.49 | 72.24 | 119.57 | 139.8 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 3.05 | 4.18 | 17.75 | 40.37 | 62.98 | 35.49 | 72.24 | 119.57 | 139.46 |
 | [ac6ef1ac4](https://github.com/AFK-surf/monoid/commit/ac6ef1ac47d82d981d96ce818d5dd166a35c31a7) fix(mbui): show device approval in the receiving a | 3.05 | 4.18 | 17.75 | 40.37 | 62.98 | 35.49 | 72.24 | 119.57 | 139.46 |
-| [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 3.05 | 4.18 | 17.75 | 40.36 | 62.97 | 35.48 | 72.22 | 123.21 | 129.99 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [17f646401](https://github.com/AFK-surf/monoid/commit/17f64640191f2158d2f6c1e0e8eadf9d7e342eda) test(station): eliminate startup sweep_hourly race | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.15 |
 | [57def8ffe](https://github.com/AFK-surf/monoid/commit/57def8ffe361e337dcf82cc4ffda2286fffd36b8) feat(pion): pin invar@a0e686d4ef and pion@865e6352 | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.13 |
 | [267be9c80](https://github.com/AFK-surf/monoid/commit/267be9c80ef836713cad00bf9d05ac37a8325ece) feat(pion/app): build, symbol-check and link still | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59.29 |
 | [3ca6a9640](https://github.com/AFK-surf/monoid/commit/3ca6a96404ae51e5798369ce46cb4af8912f5b5c) feat(pion/app): Wave 5C-1 native host parity (loca | 0.62 | 0.81 | 3.12 | 4.15 | 7.72 | 2.31 | 6.49 | 59 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a01122a06](https://github.com/AFK-surf/monoid/commit/a01122a0637f9855aed5a1a98af10cd051b3f936) station: pool remote task mirrors across linked Gi | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 58.98 |
 | [3c843ab8c](https://github.com/AFK-surf/monoid/commit/3c843ab8c83357f8c9a765daea1b9abf0c359e70) feat(station): run sessions and agent turns in the | 0.61 | 0.8 | 3.11 | 4.14 | 7.69 | 2.3 | 6.47 | 59.1 |
 | [ac6ef1ac4](https://github.com/AFK-surf/monoid/commit/ac6ef1ac47d82d981d96ce818d5dd166a35c31a7) fix(mbui): show device approval in the receiving a | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.16 |
-| [5c0727cd9](https://github.com/AFK-surf/monoid/commit/5c0727cd97cd6f076bdfe7547a0346f841bb758c) refactor(station-host): use native Pion wakeups an | 0.61 | 0.8 | 3.11 | 4.13 | 7.69 | 2.3 | 6.46 | 59.05 |
