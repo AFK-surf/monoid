@@ -40,7 +40,8 @@ fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to : St
       }
       let needs : Array[base_codec::Json] = []
       // (the login it runs on now, here: one it ran on or a chat there runs on is no need of this station's)
-      match sql_db::row_val(r,"profile") { Str(p) if p != "" && station == "" => needs.push(base_codec::json_str(accounts(p))); _ => () }
+      // (and the login of one there: its account an item still, there once its host is too)
+      match sql_db::row_val(r,"profile") { Str(p) if p != "" => { let a = accounts(p); if station == "" { needs.push(base_codec::json_str(a)) } }; _ => () }
       let wanted = chat_needs(db,ws,key)?
       for n in wanted { needs.push(base_codec::json_str(n)) }
       if wanted.length() > 0 && station == "" { fields.push(("cannot",base_codec::json_str(needs_refusal(lang,wanted)))) }
@@ -84,6 +85,37 @@ fn vault_items(db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json],S
   Ok(out)
 }
 
+// The connects module's items of `ws` (connects.ts, `<id>@<origin>`): those that run here, and those the last turn
+// toward `to` moved there (this station keeps nothing else of where a connect it no longer has runs).
+fn connect_items(w : World, data : String, here : String, home : String, ws : String, to : String, last : base_codec::Json) -> Result[Array[base_codec::Json],String] {
+  let out : Array[base_codec::Json] = []
+  let seen : Array[String] = []
+  for c in connects_in(w,data,home,ws)? {
+    let id = jstr(c,"id")
+    let item = if id.contains("@") { id } else { id + "@" + here }
+    seen.push(item)
+    out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(jstr(c,"name"))),("state",base_codec::json_str("here")),("needs",base_codec::json_arr([]))]))
+  }
+  if jstr(last,"station") == to && jstr(last,"ws") == ws {
+    match jget(last,"done") {
+      Arr(xs) => {
+        for x in xs {
+          match x {
+            Str(d) if d.starts_with("connects ") && !seen.contains(d.slice(9,d.length())) => {
+              let item = d.slice(9,d.length())
+              seen.push(item)
+              out.push(base_codec::json_obj([("id",base_codec::json_str(item)),("label",base_codec::json_str(item)),("state",base_codec::json_str("there")),("needs",base_codec::json_arr([]))]))
+            }
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  Ok(out)
+}
+
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.
 // `here`: this station's id; `name`: a station's name by its id.
 pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here : String, home : String, read : MoveRead, ws : String, moving : base_codec::Json, last : base_codec::Json, name : (String) -> String) -> Result[upkeep_move_page::MovePage,String] {
@@ -99,7 +131,11 @@ pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here :
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
   let chats = chat_items(db,lang,home,ws,read.to,moving_key,failed_here,accounts)?
-  let logins = account_items(lang,here,profiles,used,lent_load(w,data)?,name)
-  let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"accounts",needs:[],items:logins},MoveModule::{id:"chats",needs:["accounts","vault"],items:chats},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)?}],moving:moving,stopped:[],last:last}
+  // (the logins the move takes as it takes them: those its chats run on, its connects are bound to, its service
+  // accounts; one plan with the move and the retire preview, `whole_accounts`)
+  for p in whole_accounts(w,data,here,home,ws,read.to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }
+  let logins = account_items(lang,here,read.to,profiles,used,lent_load(w,data)?,name)
+  let connects = connect_items(w,data,here,home,ws,read.to,last)?
+  let plan = MoveSnapshot::{to:read.to,modules:[MoveModule::{id:"accounts",needs:[],items:logins},MoveModule::{id:"chats",needs:["accounts","connects","vault"],items:chats},MoveModule::{id:"connects",needs:["chats"],items:connects},MoveModule::{id:"vault",needs:[],items:vault_items(db,ws)?}],moving:moving,stopped:[],last:last}
   Ok(move_view(ws,read,plan))
 }

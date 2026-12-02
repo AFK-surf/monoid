@@ -492,13 +492,15 @@ CREATE TABLE IF NOT EXISTS opened_chats (
 );
 CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);
 -- Chats shared with other workspaces (xshare/), by the session key their links name: to whom
--- (to: JSON [{workspace, name}]), whether they may write in it, who changed it last and when.
+-- (to: JSON [{workspace, name}]), whether they may write in it, who changed it last and when, and the one chat
+-- (thread) it gives (null: shared before it was kept, taken where a single chat goes by the key).
 CREATE TABLE IF NOT EXISTS chat_shares (
   session TEXT PRIMARY KEY,
   shared TEXT NOT NULL,
   write INTEGER NOT NULL DEFAULT 0,
   by TEXT NOT NULL,
-  at INTEGER NOT NULL
+  at INTEGER NOT NULL,
+  thread INTEGER
 );
 -- Chats published as snapshots, gone with public sharing.
 DROP TABLE IF EXISTS published;
@@ -939,6 +941,11 @@ export function addLedColumn(db: DatabaseSync): void {
 }
 
 /// The column leaving a thread came with (thread_sessions.left_at, chat_leave): NULL for a session that hears it.
+/// The one chat a share gives (chat_shares.thread), kept from when it is shared so it never moves to another chat.
+export function addShareThreadColumn(db: DatabaseSync): void {
+  if (!has(db, "chat_shares", "thread")) db.exec("ALTER TABLE chat_shares ADD COLUMN thread INTEGER");
+}
+
 export function addLeftColumn(db: DatabaseSync): void {
   if (!has(db, "thread_sessions", "left_at")) db.exec("ALTER TABLE thread_sessions ADD COLUMN left_at INTEGER");
 }

@@ -98,7 +98,8 @@ test("an agent of another workspace finds, reads and (when allowed) writes to a 
   assert.ok(list.includes(`${linkA} (shared from workspace "Team", read only)`), list);
   const read = await near.rig.call(keyN, "chat_read", { chat: linkA });
   assert.ok(read.includes("the release plan"), read);
-  await near.rig.call(keyN, "session_history", { chat: linkA });
+  // Its execution history is not: it spans every chat of the session, where a share gives one.
+  assert.match(await near.rig.refused(keyN, "session_history", { chat: linkA }), /not shared with your workspace/);
   // Another chat of that station is not shared.
   assert.match(await near.rig.refused(keyN, "chat_read", { chat: linkB }), /not shared with your workspace/);
   assert.match(await near.rig.refused(keyN, "session_send", { to: linkA, text: "hello" }), /read only/);
@@ -171,7 +172,8 @@ test("a share lapses once its agents have not read or written for six hours, unt
   await time.adjust(4 * HOUR);
   await far.rig.call(keyA, "session_send", { to: linkN, text: "here it is" });
   await time.adjust(HOUR);
-  await near.rig.call(keyN, "session_history", { chat: linkA });
+  // Its execution history is not: it spans every chat of the session, where a share gives one.
+  assert.match(await near.rig.refused(keyN, "session_history", { chat: linkA }), /not shared with your workspace/);
   assert.ok((await near.rig.call(keyN, "chat_list", {})).includes(`${linkA} (shared from`));
 
   // Six hours without: the chat is no longer shared with W2 (its row says so, its list no longer has it), its agents

@@ -2173,12 +2173,11 @@ pub fn shared_rows(
     if merged_opened.length() > 0 {
       obj_set(row, "opened", base_codec::json_arr(merged_opened))
     }
-    for j in 0..<mkeys.length() {
-      match shares.get(mkeys[j]) {
-        Some(s) => {
-          obj_set(row, "xshare", s)
-          break
-        }
+    // (its own key's share alone, never one of another chat an agent of it takes part in: a page sharing it would
+    // carry that chat's workspaces into a share of its own)
+    if mkeys.length() > 0 {
+      match shares.get(mkeys[0]) {
+        Some(s) => obj_set(row, "xshare", s)
         None => ()
       }
     }

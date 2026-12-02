@@ -237,17 +237,29 @@ for platform in $platforms; do
       have_id=$(printf '%s\n' "$signed" | sed -n 's/^Identifier=//p')
       have_team=$(printf '%s\n' "$signed" | sed -n 's/^TeamIdentifier=//p')
       have_build=$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")
+      have_min_os=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist" 2>/dev/null || echo 12.0)
       [ "$have_id" = "$id" ] && [ "$have_build" = "$build" ] || { echo "release.sh: $app is $have_id $have_build, not $id $build: not released" >&2; exit 1; }
       [ "$have_team" = D9AAN3VJK8 ] || [ -n "${UNSIGNED:-}" ] || { echo "release.sh: $app is signed by ${have_team:-no team}, not still.fail's (D9AAN3VJK8): not released" >&2; exit 1; }
-      echo "$app: $have_id $have_build, signed by team $have_team"
+      echo "$app: $have_id $have_build (min macOS $have_min_os), signed by team $have_team"
       zip="$product${beta:+-beta}-0.1.$build-arm64-mac.zip"
+      rm -f "$app_zip.sig"
+      # Fail closed for signed releases (when UNSIGNED is unset, CI requires RELEASE_SIGNING_KEY).
+      # Also bind the stored-zip raw hash (--raw-archive) and manifest expiry (90d beta, 365d stable) under Ed25519.
+      if [ -z "${UNSIGNED:-}" ] || [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+        mac_ttl=31536000
+        [ -z "$beta" ] || mac_ttl=7776000
+        mac_expires=$(( $(date +%s) + mac_ttl ))
+        node "$root/scripts/release-sign.ts" file "$app_zip" --kind stillfail-desktop-mac --build "$build" \
+          --name "$zip" --min-os "$have_min_os" --expires "$mac_expires" --raw-archive ${RELEASE_DIR:+--unsigned-ok}
+      fi
       put "$app_zip" "desktop/$zip" application/zip
+      [ ! -f "$app_zip.sig" ] || put "$app_zip.sig" "desktop/$zip.sig" application/json
       if [ -z "${RELEASE_DIR:-}" ]; then
         work=${WORK:-"$mbui_cache/tree/apps/mbui"}
         if [ "${MBUI_FRESH:-}" = 1 ]; then work="$root/apps/mbui"; fi
         sh "$root/scripts/release-put.sh" --clean-uploaded "desktop/$zip" "$work/out/mac/$product${beta:+-beta}-$build-arm64-mac.zip"
       fi
-      sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml"
+      sh "$root/scripts/mac-feeds.sh" "$app_zip" "$zip" "$build" "$out/mac-latest.json" "$out/mac.yml" "$app_zip.sig"
       put_feed "$out/mac-latest.json" "mac/${beta:+beta/}latest.json" application/json "desktop/$zip=$app_zip"
       # (electron-updater's, which moves an installed Electron app over: still.fail's alone had one)
       [ "$product" != stillfail ] || put "$out/mac.yml" "desktop/stillfail${beta:+-beta}-mac.yml" "text/yaml; charset=utf-8"

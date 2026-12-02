@@ -42,8 +42,38 @@ pub struct SeenDevices {
   mut dirty : Bool
 }
 
-fn seen_device_key(ws : String, sub : String, device : String) -> String {
-  ws + "\u{0000}" + sub + "\u{0000}" + device
+/// A device's row: by its base key (the same device whatever endpoint it came from), else by its endpoint
+/// (`seen-devices.ts` `key`).
+fn seen_device_key(ws : String, sub : String, device : String, base : Option[String]) -> String {
+  match base {
+    Some(b) if b.length() > 0 => ws + "\u{0000}" + sub + "\u{0000}b:" + b
+    _ => ws + "\u{0000}" + sub + "\u{0000}d:" + device
+  }
+}
+
+fn seen_or(a : Option[String], b : Option[String]) -> Option[String] {
+  match a {
+    Some(_) => a
+    None => b
+  }
+}
+
+/// Two rows of one device as one: what the latest said (its endpoint, email, role, kind and label, each where it said
+/// one), since the first seen (`seen-devices.ts` `together`).
+fn seen_together(a : SeenDevice, b : SeenDevice) -> SeenDevice {
+  let (old, late) = if a.last_seen > b.last_seen { (b, a) } else { (a, b) }
+  SeenDevice::{
+    workspace: late.workspace,
+    sub: late.sub,
+    email: late.email,
+    role: seen_or(late.role, old.role),
+    device: late.device,
+    base: seen_or(late.base, old.base),
+    kind: seen_or(late.kind, old.kind),
+    label: seen_or(late.label, old.label),
+    first_seen: if old.first_seen < late.first_seen { old.first_seen } else { late.first_seen },
+    last_seen: late.last_seen,
+  }
 }
 
 fn seen_slice_label(s : String) -> String {
@@ -163,17 +193,33 @@ pub fn SeenDevices::open(
     write_seq: 0,
     dirty: false,
   }
+  let mut merged = false
   match ops_fs.read_text(path) {
     Ok(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(base_codec::Json::Arr(items)) => {
         for i in 0..<items.length() {
           match seen_device_from_json(items[i]) {
             Some(row) => {
-              let k = seen_device_key(row.workspace, row.sub, row.device)
-              if !sd.rows.contains(k) {
-                sd.order.push(k)
+              // (a file from before kept a row for each endpoint a device came from: one a device now)
+              let k = seen_device_key(row.workspace, row.sub, row.device, row.base)
+              match sd.rows.get(k) {
+                Some(had) => {
+                  merged = true
+                  sd.rows.set(k, seen_together(had, row))
+                  let next_order : Array[String] = []
+                  for j in 0..<sd.order.length() {
+                    if sd.order[j] != k {
+                      next_order.push(sd.order[j])
+                    }
+                  }
+                  next_order.push(k)
+                  sd.order = next_order
+                }
+                None => {
+                  sd.order.push(k)
+                  sd.rows.set(k, row)
+                }
               }
-              sd.rows.set(k, row)
             }
             None => ()
           }
@@ -182,6 +228,9 @@ pub fn SeenDevices::open(
       _ => ()
     }
     Err(_) => ()
+  }
+  if merged {
+    sd.persist()
   }
   sd
 }
@@ -237,8 +286,48 @@ pub fn SeenDevices::saw(
     }
     None => None
   }
-  let k = seen_device_key(ws, sub, device)
-  let was_opt = self.rows.get(k)
+  // One row a device, by its base key; an older client's, saying none, by its endpoint. A device that came once
+  // without its lock proof is the row of its base key where its endpoint was that row's latest.
+  let by_endpoint = seen_device_key(ws, sub, device, None)
+  let has_base = match base_in {
+    Some(b) => b.length() > 0
+    None => false
+  }
+  let mut was_key = if has_base { seen_device_key(ws, sub, device, base_in) } else { by_endpoint }
+  let mut was_opt = self.rows.get(was_key)
+  let mut absorbed = false
+  if has_base {
+    // (what it was before its base key was said: taken into its row)
+    match self.rows.get(by_endpoint) {
+      Some(before) => {
+        self.rows.remove(by_endpoint)
+        absorbed = true
+        was_opt = Some(match was_opt {
+          Some(w) => seen_together(before, w)
+          None => before
+        })
+      }
+      None => ()
+    }
+  } else {
+    match was_opt {
+      None => {
+        for i in 0..<self.order.length() {
+          match self.rows.get(self.order[i]) {
+            Some(r) if r.workspace == ws && r.sub == sub && r.device == device => match r.base {
+              Some(b) if b.length() > 0 => {
+                was_key = self.order[i]
+                was_opt = Some(r)
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      Some(_) => ()
+    }
+  }
   let eff_role : Option[String] = if role_in.length() > 0 {
     Some(role_in)
   } else {
@@ -287,7 +376,9 @@ pub fn SeenDevices::saw(
   match was_opt {
     Some(w) => {
       if !self.dirty
+      && !absorbed
       && at - w.last_seen < SEEN_DEVICES_AGAIN_SECS
+      && w.device == device
       && seen_opt_str_eq(w.base, next.base)
       && seen_opt_str_eq(w.kind, next.kind)
       && seen_opt_str_eq(w.label, next.label)
@@ -301,6 +392,10 @@ pub fn SeenDevices::saw(
   }
   // Move key to tail of `order` (MRU) and evict expired (>31d), per-sub excess (>SEEN_DEVICES_MAX_PER_SUB),
   // and global excess (>SEEN_DEVICES_MAX).
+  let k = seen_device_key(ws, sub, device, next.base)
+  if was_key != k {
+    self.rows.remove(was_key)
+  }
   self.rows.set(k, next)
   let cutoff = at - SEEN_DEVICES_TTL_SECS
   let next_order : Array[String] = []

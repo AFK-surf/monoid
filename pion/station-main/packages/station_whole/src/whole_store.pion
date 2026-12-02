@@ -373,6 +373,7 @@ pub struct WholeStore {
   /// Preserved Node `Held` envelope metadata (`request_json, grant_json, until_opt`) per grant id
   /// for lossless Node↔Pion `{ vault: { keeper: { boxes, held }, unsaved } }` handover roundtrip.
   pub vault_held_meta : Map[String, (base_codec::Json, base_codec::Json, Option[Int64])]
+  pub vault_held_signer : Map[String, (String, String, String)]
   /// Queued outbound Connects posts for Vault approval cards on non-`chat` surfaces.
   pub pending_vault_connect_posts : Array[PendingVaultConnectPost]
   pub mut vault_plain_schema_ready : Bool
@@ -411,6 +412,7 @@ pub fn WholeStore::new_pre_handover_with_sep(data_dir : String, sep : String) ->
     vault_unsaved: Map::new(),
     vault_unsaved_scopes: Map::new(),
     vault_held_meta: Map::new(),
+    vault_held_signer: Map::new(),
     pending_vault_connect_posts: [],
     vault_plain_schema_ready: false,
     vault_uses_backfill_done: false,

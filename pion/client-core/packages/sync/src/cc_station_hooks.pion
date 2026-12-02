@@ -46,6 +46,15 @@ fn ClientCore::wire_station_hooks(
       let _ = self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
     },
   )
+  // (the sync's lock fetch is the workspace's one read of its lock, this station among those it asks)
+  sync.set_lock_reader(fn(k : (LockFetchOutcome) -> Unit) -> Unit {
+    self.read_lock_of_k(target_ws, [mv_station_id(station)], fn(out : LockReadOut) -> Unit {
+      match out.err {
+        Some(e) => k(LockFetchOutcome::TransientFail(effect::EffectError::Custom("lock apply failed: " + e)))
+        None => k(LockFetchOutcome::Done(out.got))
+      }
+    })
+  })
   events.set_lock_apply_hook(fn(lock_payload : base_codec::Json) -> Result[Unit, String] {
     self.handle_lock_event_for_workspace(target_ws, lock_payload, sync_opt=Some(sync), station=station)
   })

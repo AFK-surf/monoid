@@ -88,8 +88,14 @@ fn ClientCore::apply_lock_chain_for_workspace(
   }
   let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
   let next_cloud_only = if from_station { false } else if same_root { was_cloud_only } else { cloud_only }
+  // (`views/lock.ts` `chosen`: a lock turned off, `disable` on its chain, gives way to another root that holds, the
+  // cloud's (held as its alone) or a station's; one the cloud alone kept gives way to a station's own chain only)
+  let cur_disabled = match cur_state {
+    Some(st) => st.disabled
+    None => false
+  }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { from_station && was_cloud_only } else { false }
+    Some(pinned) => if pinned != root_hash { cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
     None => false
   }
   match cur_root {
@@ -517,18 +523,8 @@ fn ClientCore::handle_lock_event_for_workspace(
     _ => []
   }
   if raw_entries.length() == 0 {
-    // (a read of a station that answered with no entry after the head held, `GET /lock?after=`: of a moved chain, which
-    // grows no more, what its state is made of read of it, `givenOf`; never read again for it, which would only come
-    // back the same)
-    match base_codec::json_get(payload, "head") {
-      Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
-        self.moved_station_read(target_ws, station, payload)
-        return Ok(())
-      }
-      _ => ()
-    }
     // Real station SSE `event: lock` notification (`station/src/mesh/lock-events.ts:27`) carries
-    // `{ workspace, head }` without `entries`: trigger coalesced ungated `GET /lock` retry loop.
+    // `{ workspace, head }` without `entries`: the workspace's one read of its lock asked again (`readLockOf`).
     if base_codec::json_get(payload, "head").is_some() {
       let target_sync : Option[SyncScheduler] = match sync_opt {
         Some(sy) => Some(sy)
@@ -652,14 +648,8 @@ fn ClientCore::handle_lock_event_for_workspace(
     return Err("missing lock root")
   }
   // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
-  let r = self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true)
-  // (where the chain held moved, what its state is made of read of that station too, new entries or none: `givenOf`;
-  // never after a chain that did not hold)
-  match r {
-    Ok(_) => {
-      self.moved_station_read(target_ws, station, payload)
-      Ok(())
-    }
+  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
+    Ok(_) => Ok(())
     Err(msg) => Err(msg)
   }
 }

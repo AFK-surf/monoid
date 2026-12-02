@@ -1044,6 +1044,7 @@ fn ClientCore::adb_personal(self : ClientCore) -> Array[base_codec::Json] {
       why: p.why,
       cloud_mirrored: p.cloud_mirrored,
       tries: p.tries,
+      shown_as: p.shown_as,
     }
     rows.push(views::pending_row_json(row, [], "", self.lang))
   }

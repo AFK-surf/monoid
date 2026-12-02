@@ -301,6 +301,11 @@ pub fn session_status(s : base_codec::Json) -> String {
   if opt_str_is_cv(e, "need_help") {
     return "block"
   }
+  // A capacity pause ends the attempt while the station keeps the session in its queue.
+  match (j_get_opt(turn, "outcome"), j_get_opt(turn, "detail")) {
+    (Some(base_codec::Json::Str("failed")), Some(base_codec::Json::Str("other: session_cap"))) => return "queued"
+    _ => ()
+  }
   match j_get_opt(turn, "outcome") {
     Some(base_codec::Json::Str("failed")) => "failed"
     Some(base_codec::Json::Str("aborted")) => "aborted"

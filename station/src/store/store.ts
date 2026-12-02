@@ -29,7 +29,7 @@ import {
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
   LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, LETTER_SQL, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
-import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, renameOwnChats } from "./schema.ts";
+import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
 import { installUsageCompactions, usageCompactionsReady } from "./usage-compactions.ts";
 import { installPeopleSinceIndex } from "./legacy-people-since.ts";
@@ -918,6 +918,7 @@ export class Store {
       addOpenerTitle(db);
       addLedColumn(db);
       addLeftColumn(db);
+      addShareThreadColumn(db);
       addProjectColumns(db);
       addDeferredFileColumns(db);
       addUsageColumns(db);
@@ -2368,15 +2369,37 @@ export class Store {
     return next;
   }
 
+  /// The chats that go by key `session` where a chat is shared (chat_shares): the session's own chat on the pages and
+  /// the conversations of no session's own whose first agent it is, earliest first. Reads every conversation of the
+  /// session, as shares may.
+  shareCandidates(session: string): ThreadRow[] {
+    const keyOf = (t: ThreadRow) => t.home ?? this.threadSessions(t.id)[0]?.session ?? "";
+    const home = this.homeChat(session);
+    const out = home !== null && keyOf(home) === session ? [home] : [];
+    for (const { thread } of this.sessionThreads(session)) {
+      if (thread.home === null && keyOf(thread) === session && !out.some((t) => t.id === thread.id)) out.push(thread);
+    }
+    return out.sort((a, b) => a.id - b.id);
+  }
+
+  /// The one chat a share by key `session` gives: the one kept with it when it was shared (chat_shares.thread), so it
+  /// never moves to another chat as agents come and go. A share kept from before that was kept gives none: which
+  /// chat it was given for cannot be told, so it is shared again from its page (shares lapse within hours unused).
+  shareThread(session: string): ThreadRow | null {
+    const r = this.#one("SELECT thread FROM chat_shares WHERE session = ?", session);
+    return typeof r?.thread === "number" ? this.getThread(r.thread) : null;
+  }
+
   /// Shares a chat with other workspaces (`to`), or (none) no longer, each from now; its chat's views change.
-  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string): void {
+  /// `thread`: the one chat it gives (Store.shareThread), kept with it; null keeps what was kept.
+  setChatShare(session: string, to: { workspace: string; name: string }[], write: boolean, by: string, thread: number | null = null): void {
     this.#with((changes) => {
       if (to.length === 0) this.#run("DELETE FROM chat_shares WHERE session = ?", session);
       else {
         const now = this.now();
         this.#run(
-          "INSERT INTO chat_shares (session, shared, write, by, at) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (session) DO UPDATE SET shared = ?2, write = ?3, by = ?4, at = ?5",
-          session, JSON.stringify(to.map((t) => ({ workspace: t.workspace, name: t.name, used: now }))), write ? 1 : 0, by, now,
+          "INSERT INTO chat_shares (session, shared, write, by, at, thread) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (session) DO UPDATE SET shared = ?2, write = ?3, by = ?4, at = ?5, thread = COALESCE(?6, thread)",
+          session, JSON.stringify(to.map((t) => ({ workspace: t.workspace, name: t.name, used: now }))), write ? 1 : 0, by, now, thread,
         );
       }
       for (const t of this.sessionThreads(session)) changes.push({ type: "thread", id: t.thread.id, entries: [] });
@@ -6043,6 +6066,17 @@ export class Store {
     const authors: string[] = this.#all("SELECT author FROM thread_people WHERE thread = ? ORDER BY first_n", thread).map((r) => r.author);
     if (surface === STILLFAIL_SURFACE) return authors;
     return connect === null ? [] : authors.map((a) => `slack:${connect}:${a}`);
+  }
+
+  /// Whether a file at `path` is attached to an entry or a letter of thread `thread`: what one of another workspace a
+  /// share gives that chat may fetch of it (sessions/peer-files.ts).
+  threadHasAttachment(thread: number, path: string): boolean {
+    // (its `path` field exactly: never a name or another field that reads the same)
+    const field = `"path":${JSON.stringify(path)}`;
+    return this.#one(
+      "SELECT 1 AS x FROM entries WHERE thread = ?1 AND instr(attachments, ?2) > 0 UNION ALL SELECT 1 FROM letters WHERE thread = ?1 AND instr(attachments, ?2) > 0 LIMIT 1",
+      thread, field,
+    ) !== undefined;
   }
 
   /// The first thing a person said in it (up to 300 characters).

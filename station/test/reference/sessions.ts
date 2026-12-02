@@ -247,9 +247,9 @@ function threadView(
     const to = store.ccThreads(s, t.thread.id);
     if (to.length > 0) v.cc = to.map((o) => ({ thread: o.thread.id, surface: o.thread.surface, channel: o.thread.channel, threadTs: o.thread.threadTs, channelName: knownChannel(s, o.connect, o.thread.channel) }));
   }
-  // Which other workspaces it is shared with, by the session key its link names.
+  // Which other workspaces it is shared with, by the session key its link names, on the one chat the share gives alone.
   const shared = shares.get(t.thread.home ?? t.sessions[0]?.session ?? "");
-  v.xshare = shared === undefined ? null : shared;
+  v.xshare = shared === undefined || shared.thread !== t.thread.id ? null : { to: shared.to, write: shared.write, by: shared.by, at: shared.at };
   for (const mk of threadKeys(t)) {
     const op = openers.get(mk);
     if (op !== undefined) {

@@ -403,15 +403,9 @@ fn time_until(ms : Double, now : Int64, lang : String) -> String {
 
 // ── reasoning.ts ──
 
-/// `reasoning.ts` `fallback`: a runtime's usual levels.
+/// `reasoning.ts` `fallback`: a runtime's usual levels (`views::reasoning_fallback`, which the chat's agents say too).
 fn reasoning_fallback(runtime : String) -> Array[String] {
-  match runtime {
-    "codex" => ["minimal", "low", "medium", "high", "xhigh"]
-    "dsh" => ["low", "medium", "high", "max"]
-    "grok" | "pi" => ["low", "medium", "high", "xhigh", "max"]
-    "cursor" | "hermes" | "agy" | "kiro" => []
-    _ => ["low", "medium", "high", "xhigh", "max"]
-  }
+  views::reasoning_fallback(runtime)
 }
 
 /// `reasoning.ts` `reported`: the levels a model's runtime reported (`catalog`: a check's `modelEfforts`), `None`

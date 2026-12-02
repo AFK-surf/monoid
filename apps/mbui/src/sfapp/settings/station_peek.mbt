@@ -430,45 +430,67 @@ fn station_peek_node(v : @view.View, core : Core, address : String, close : () -
   let screens = (core.topic)("screens", { "station": str(address) })
   let net = (core.topic)("stationNet", { "station": str(address) })
   let s = fn() { peek_station_of(stations.get().value, address) }
-  v.box(fn(b) {
-    @sf.style_node(b, fn() { peek_body })
-    b.show(fn() { s() is Some(_) || offline_note() != "" }, fn(w) {
-      // (its words as far in as its rows' words: a dialog's, a small panel's)
-      @sf.style_node(w, fn() { peek_words.then(@sf.panel_words_in_node(w)) })
-      w.show(fn() { text(s(), "summary") != "" }, at_once=true, fn(sm) {
-        @sf.words_node(sm, fn() { text(s(), "summary") }, fn() { peek_said }) |> ignore
-      })
-      // (what its agents' processes are is on its page, a tap away)
-      w.pick(fn() { flag(s(), "online") && offline_note() == "" }, fn(x, online) {
-        if online {
-          peek_figures_node(x, core, s, fn() { station_net_of(net.get().value) })
-        } else {
-          @sf.words_node(x, fn() {
-            let note = offline_note()
-            if note != "" { note } else { peek_down(s()) }
-          }, fn() { peek_said }) |> ignore
-        }
-      })
-    })
-    // where to go on: the panel's rows, their grounds out across its sides, their words on its line (in a dialog, at
-    // its foot: concentric with its foot corners)
-    @sf.dialog_foot_rows_node(b, peek_rows, fn(r) {
-      @sf.submenu_row_node(r, fn() { tr("android-misc.screen.section") }, fn() {
-        let sr = screens.get()
-        peek_screen_items(core, address, sr.value, close, screens_retained=sr.is_retained())
-      })
-      r.show(fn() { field(field(s(), "overview"), "drive") is Some(Object(_)) }, fn(d) {
-        @sf.submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
-          peek_file_items(core, address, field(field(s(), "overview"), "drive"), close)
+  let stations_err = fn() {
+    let r = stations.get()
+    match (r.value, r.error) {
+      (None, Some(e)) => {
+        let msg = error_text(e)
+        Some(if msg != "" { msg } else { peek_down(None) })
+      }
+      _ => None
+    }
+  }
+  // (hold the body until stations has answered or errored, or an offline note sits above its rows: showing
+  // dialog_foot_rows alone directly below the 25pt grabber violates dialog_r=38 concentricity and jumps when stations arrives)
+  v.show(
+    fn() { stations.get().value is Some(_) || stations_err() is Some(_) || offline_note() != "" },
+    at_once=true,
+    fn(b) {
+      @sf.style_node(b, fn() { peek_body })
+      b.show(fn() { s() is Some(_) || stations_err() is Some(_) || offline_note() != "" }, fn(w) {
+        // (its words as far in as its rows' words: a dialog's, a small panel's)
+        @sf.style_node(w, fn() { peek_words.then(@sf.panel_words_in_node(w)) })
+        w.show(fn() { text(s(), "summary") != "" }, at_once=true, fn(sm) {
+          @sf.words_node(sm, fn() { text(s(), "summary") }, fn() { peek_said }) |> ignore
+        })
+        // (what its agents' processes are is on its page, a tap away)
+        w.pick(fn() { flag(s(), "online") && offline_note() == "" }, fn(x, online) {
+          if online {
+            peek_figures_node(x, core, s, fn() { station_net_of(net.get().value) })
+          } else {
+            @sf.words_node(x, fn() {
+              let note = offline_note()
+              if note != "" {
+                note
+              } else {
+                match stations_err() {
+                  Some(e) => e
+                  None => peek_down(s())
+                }
+              }
+            }, fn() { peek_said }) |> ignore
+          }
         })
       })
-      @sf.panel_row_node(r, fn() { tr("android-chat.station.details") }, fn() {
-        close()
-        (core.push)(Station(address))
-      }, end="panel-open", plain=true)
-    })
-  })
-  |> ignore
+      // where to go on: the panel's rows, their grounds out across its sides, their words on its line (in a dialog, at
+      // its foot: concentric with its foot corners)
+      @sf.dialog_foot_rows_node(b, peek_rows, fn(r) {
+        @sf.submenu_row_node(r, fn() { tr("android-misc.screen.section") }, fn() {
+          let sr = screens.get()
+          peek_screen_items(core, address, sr.value, close, screens_retained=sr.is_retained())
+        })
+        r.show(fn() { field(field(s(), "overview"), "drive") is Some(Object(_)) }, fn(d) {
+          @sf.submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
+            peek_file_items(core, address, field(field(s(), "overview"), "drive"), close)
+          })
+        })
+        @sf.panel_row_node(r, fn() { tr("android-chat.station.details") }, fn() {
+          close()
+          (core.push)(Station(address))
+        }, end="panel-open", plain=true)
+      })
+    },
+  )
 }
 
 ///|

@@ -1847,7 +1847,9 @@ export class Sharing {
     let auth = JSON.parse(await readFile(file, "utf8"));
     let expiresAt = jwtExpiry(auth?.tokens?.access_token) ?? 0;
     let over: Error | null = null;
-    if (expiresAt - this.time.now() < CODEX_LEND_MS) {
+    const startedAt = this.time.now();
+    let bounded = false;
+    if (expiresAt - startedAt < CODEX_LEND_MS) {
       // By the Codex running on it, asked to (else it would only when its own token runs out, the station's borrowers
       // refused till then), or here where none runs.
       const renewed = this.renewOnce(p, "Codex", expiresAt, async () => {
@@ -1856,14 +1858,18 @@ export class Sharing {
       // One that still lasts CODEX_MIN_MS waits for its renewal LEND_BOUND_MS at most, then is lent as it is, the renewal
       // going on behind: the station that asked waits 30 s for the answer (mesh/peer.ts ANSWER_MS), as long as the
       // renewal's call may take (Claude's lend, 2026-11-14). One with less waits for it.
-      over = expiresAt - this.time.now() >= CODEX_MIN_MS ? await this.withinBound(p, "Codex", expiresAt, renewed) : await renewed;
+      bounded = expiresAt - startedAt >= CODEX_MIN_MS;
+      over = bounded ? await this.withinBound(p, "Codex", expiresAt, renewed) : await renewed;
       // Read again either way: Codex may have renewed it and then failed a step after (it answers with that error).
       auth = JSON.parse(await readFile(file, "utf8"));
       expiresAt = jwtExpiry(auth?.tokens?.access_token) ?? 0;
     }
+    const now = this.time.now();
     // (its renewal refused for good: the login here is over, LOGIN_OVER; failed for now: refused as before)
-    if (expiresAt - this.time.now() < CODEX_MIN_MS && over !== null) throw over;
-    if (expiresAt - this.time.now() < CODEX_MIN_MS) throw new Error("the Codex login here runs out soon and cannot be renewed now");
+    if (expiresAt - now < CODEX_MIN_MS && over !== null) throw over;
+    // A token that cleared CODEX_MIN_MS before waiting in `withinBound` stays lendable after LEND_BOUND_MS elapses.
+    const refNow = bounded ? startedAt : now;
+    if (expiresAt - refNow < CODEX_MIN_MS || expiresAt <= now) throw new Error("the Codex login here runs out soon and cannot be renewed now");
     const tokens = auth.tokens ?? {};
     return { runtime: "codex", tokens: { id_token: tokens.id_token, access_token: tokens.access_token, account_id: tokens.account_id }, expiresAt };
   }
@@ -1876,17 +1882,23 @@ export class Sharing {
     let text = await readFile(file, "utf8");
     let expiresAt = agyExpiryIn(text);
     let over: Error | null = null;
-    if (expiresAt - this.time.now() < AGY_LEND_MS) {
+    const startedAt = this.time.now();
+    let bounded = false;
+    if (expiresAt - startedAt < AGY_LEND_MS) {
       const renewed = this.renewOnce(p, "Antigravity CLI", expiresAt, () => {
         if (!this.deps.agyRenew) throw new Error("this station renews no Antigravity CLI sign-in");
         return this.deps.agyRenew(this.home(p));
       });
-      over = expiresAt - this.time.now() >= AGY_MIN_MS ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
+      bounded = expiresAt - startedAt >= AGY_MIN_MS;
+      over = bounded ? await this.withinBound(p, "Antigravity CLI", expiresAt, renewed) : await renewed;
       text = await readFile(file, "utf8");
       expiresAt = agyExpiryIn(text);
     }
-    if (expiresAt - this.time.now() < AGY_MIN_MS && over !== null) throw over;
-    if (expiresAt - this.time.now() < AGY_MIN_MS) throw new Error("the Antigravity CLI sign-in here runs out soon and cannot be renewed now");
+    const now = this.time.now();
+    if (expiresAt - now < AGY_MIN_MS && over !== null) throw over;
+    // A token that cleared AGY_MIN_MS before waiting in `withinBound` stays lendable after LEND_BOUND_MS elapses.
+    const refNow = bounded ? startedAt : now;
+    if (expiresAt - refNow < AGY_MIN_MS || expiresAt <= now) throw new Error("the Antigravity CLI sign-in here runs out soon and cannot be renewed now");
     const had = JSON.parse(text);
     const { refresh_token: _, ...token } = had.token ?? {};
     // `stored`: the rest of its file (a company's project, region and tier) for the borrower's (agents/agy.ts

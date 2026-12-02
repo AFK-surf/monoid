@@ -501,6 +501,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
       quotes=base_codec::json_get(m, "quotes"),
       client=base_codec::json_get(m, "client"),
       cc=base_codec::json_get(m, "cc"),
+      extra=inline_upload_fields(m),
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {

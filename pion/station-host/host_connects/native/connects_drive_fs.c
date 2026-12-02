@@ -93,8 +93,9 @@ char *hc_path_read_range(const char *path, int64_t offset, int64_t length, int32
 
 int hc_path_write_at(const char *path, int64_t offset, const char *data, int32_t len, int create_flag, int64_t *out_size) {
   if (!path || offset < 0 || len < 0) return -EINVAL;
-  int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create_flag ? O_CREAT : 0);
-  int fd = open(path, flags, 0644);
+  int flags = O_RDWR | O_NOFOLLOW | O_CLOEXEC | (create_flag == 2 ? (O_CREAT | O_EXCL) : (create_flag ? O_CREAT : 0));
+  mode_t mode = (create_flag == 2) ? 0600 : 0644;
+  int fd = open(path, flags, mode);
   if (fd < 0) return (errno == ELOOP) ? -1001 : -errno;
   struct stat st;
   if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {

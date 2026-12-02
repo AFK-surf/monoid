@@ -270,7 +270,8 @@ pub fn core_schema_ddl() -> String {
   ");" +
   "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);" +
   "CREATE TABLE IF NOT EXISTS chat_shares (" +
-  "  session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at INTEGER NOT NULL" +
+  "  session TEXT PRIMARY KEY, shared TEXT NOT NULL, write INTEGER NOT NULL DEFAULT 0, by TEXT NOT NULL, at INTEGER NOT NULL," +
+  "  thread INTEGER" +
   ");" +
   "CREATE TABLE IF NOT EXISTS relayed_to (" +
   "  connect TEXT NOT NULL, channel TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (connect, channel)" +
@@ -789,6 +790,8 @@ fn add_remaining_columns_and_indexes(db : sql_db::Db) -> Result[Unit, sql_db::Sq
     ("deferred_files", "width", "INTEGER"),
     ("deferred_files", "height", "INTEGER"),
     ("deferred_files", "upload_name", "TEXT"),
+    // the one chat a share gives, kept as the Node station keeps it (station/src/store/schema.ts addShareThreadColumn)
+    ("chat_shares", "thread", "INTEGER"),
   ]
   for i in 0..<misc_cols.length() {
     let (tbl, col, kind) = misc_cols[i]

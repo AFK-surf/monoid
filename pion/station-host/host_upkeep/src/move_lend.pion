@@ -18,7 +18,7 @@ pub fn account_lendable(p : base_codec::Json) -> Bool {
 
 // The accounts module's items of the chats' profiles `used` (ids in `profiles`, config.json's), each where it stands: here, lent (`lentTo`:
 // the station's name by `name`), or this machine's own login, which cannot go.
-fn account_items(lang : Words, here : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, name : (String) -> String) -> Array[base_codec::Json] {
+fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, name : (String) -> String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
   for pid in used {
@@ -26,7 +26,9 @@ fn account_items(lang : Words, here : String, profiles : Array[base_codec::Json]
     let id = account_item_of(p,pid,here)
     if seen.contains(id) { continue }
     seen.push(id)
-    let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("label",base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { pid })),("state",base_codec::json_str("here"))]
+    // (there once the other hosts it: this station borrows it from there, accounts.ts `state`)
+    let there = to != "" && borrowed_profile(p) && jstr(jget(p,"share"),"host") == to
+    let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("label",base_codec::json_str(if jstr(p,"name") != "" { jstr(p,"name") } else { pid })),("state",base_codec::json_str(if there { "there" } else { "here" }))]
     match if id.starts_with("share:") { lent.lent_to(id.slice(6,id.length())) } else { None } {
       Some(to) => fields.push(("lentTo",base_codec::json_str(name(to))))
       None => ()

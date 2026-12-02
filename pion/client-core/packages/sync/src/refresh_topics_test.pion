@@ -26,7 +26,7 @@ test "refresh topics: each cause in its order, each once, nested as they read mo
   rt_must(view.join(",") == "workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag", "view: " + view.join(","))
   let commit = topics_for_refresh(RefreshCause::CloudCommit)
   rt_must(
-    commit.join(",") == "workspaces,workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,chats",
+    commit.join(",") == "workspaces,workspace,stations,newChat,pick,profileFlow,connectFlow,memberships,stationDiag,chats,screens,terminals",
     "commit: " + commit.join(","),
   )
   let me = topics_for_refresh(RefreshCause::MeReread)

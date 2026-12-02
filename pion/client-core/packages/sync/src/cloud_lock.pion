@@ -241,16 +241,20 @@ fn ClientCore::held_lock_of(self : ClientCore, ws : String) -> Option[(String, S
 /// A chain the cloud keeps, held here where it is the lock already held (same genesis) and checked: through the one
 /// way a chain is held (`apply_lock_chain_for_workspace`: root pinned, fork choice, never behind). Nothing is said on
 /// a refusal (`LockRejected`): the cloud's chain is only what a write learns.
-fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[form::Json]) -> Unit {
+fn ClientCore::hold_cloud_chain(self : ClientCore, ws : String, entries : Array[form::Json]) -> Result[Unit, String] {
   let genesis = match verified_workspace_chain(ws, entries, self.rt.now().to_double() / 1000.0) {
     Some(g) => g
-    None => return
+    None => return Ok(())
   }
   match self.held_lock_of(ws) {
-    Some((g, _, _, _)) => if g != genesis { return }
-    None => return
+    Some((g, _, _, _)) => if g != genesis { return Ok(()) }
+    None => return Ok(())
   }
-  let _ = self.apply_lock_chain_for_workspace(ws, entries, genesis, emit_rejected=false)
+  // (what could not be written is the caller's failure; a chain the rules do not take is not)
+  match self.apply_lock_chain_for_workspace(ws, entries, genesis, emit_rejected=false) {
+    Err(msg) => if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") { Err(msg) } else { Ok(()) }
+    Ok(_) => Ok(())
+  }
 }
 
 /// Commit `adding` (the entries after the held chain, in `chain`, `chain` ending with them) of `ws` to the cloud's

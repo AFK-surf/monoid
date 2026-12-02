@@ -67,6 +67,8 @@ test("a change's sidebar items and a chat's view read their own shares and opene
     const share = store.db.prepare("INSERT INTO chat_shares (session, shared, write, by, at) VALUES (?, ?, 0, 'ada@x.com', ?)");
     const open = store.db.prepare("INSERT INTO opened_chats (child_station, child, parent_station, parent, key, created_at) VALUES ('', ?, '', ?, ?, 1)");
     share.run("k", shared, Date.now());
+    // (the chat its share gives, kept with it: its view shows the share)
+    store.db.prepare("UPDATE chat_shares SET thread = ? WHERE session = 'k'").run(chat.id);
     open.run("k", "p", "o");
     for (let i = 0; i < 500; i++) {
       store.insertSession({ key: `s${i}`, connect: "chat", runtime: "claude", profile: "cc", workspace: `/w/${i}`, token: `t${i}`, createdAt: 1, lastActiveAt: 1, createdBy: "ada@x.com" } as any);
