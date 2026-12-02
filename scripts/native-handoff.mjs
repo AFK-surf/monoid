@@ -56,19 +56,23 @@ async function directAddresses(dns, host, ms, signal) {
 /**
  * Build an AbortSignal that aborts after `ms` or when `callerSignal` aborts, using an explicit
  * AbortController + setTimeout instead of `AbortSignal.any([AbortSignal.timeout(ms), callerSignal])`
- * (on Node 20, an unretained temporary AbortSignal.timeout inside AbortSignal.any can be GC'd
- * before firing, leaving stalled fetch() calls waiting on Undici's 300 s default timeout).
+ * so timeout enforcement never relies on composite-signal retention semantics.
  */
 function timeoutSignal(ms, callerSignal, unref = false) {
   const controller = new AbortController();
   let timer = null;
-  const onCallerAbort = () => controller.abort(callerSignal.reason);
+  const onCallerAbort = () => {
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    controller.abort(callerSignal.reason);
+  };
   if (callerSignal) {
     if (callerSignal.aborted) controller.abort(callerSignal.reason);
     else callerSignal.addEventListener("abort", onCallerAbort, { once: true });
   }
   if (!controller.signal.aborted) {
     timer = setTimeout(() => {
+      timer = null;
+      callerSignal?.removeEventListener("abort", onCallerAbort);
       const err = new Error("The operation was aborted due to timeout");
       err.name = "TimeoutError";
       controller.abort(err);
@@ -100,13 +104,13 @@ function raceAbort(promise, signal) {
 
 /** One request to `address` with the URL's own Host and TLS name; any HTTP answer but a redirect is the Response. */
 function directRequest(url, address, init, routeMs, idleMs) {
-  const { signal, cleanup } = timeoutSignal(routeMs, init.signal, true);
   const headers = Object.fromEntries(new Headers(init.headers));
   headers.host = url.host;
   let body = init.body ?? null;
   if (typeof body === "string") body = Buffer.from(body);
   else if (body !== null && !(body instanceof Uint8Array)) throw new TypeError("Unsupported body for a direct request");
   if (body !== null && headers["content-length"] === undefined) headers["content-length"] = String(body.byteLength);
+  const { signal, cleanup } = timeoutSignal(routeMs, init.signal, true);
   return new Promise((ok, fail) => {
     const failClean = (err) => { cleanup(); fail(err); };
     const request = httpsRequest({ hostname: address, port: url.port || 443, servername: url.hostname,
