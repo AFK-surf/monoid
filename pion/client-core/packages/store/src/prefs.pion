@@ -22,7 +22,7 @@ fn is_allowed_pref_field(f : String) -> Bool {
   f == "dropAs" || f == "archiveHint" || f == "screenTouch" || f == "screenQuality" ||
   f == "screenFps" || f == "screenCodec" || f == "screenMouse" || f == "screenKeyMap" || f == "screenKeepCtrl" || f == "driveViews" ||
   f == "filesTabs" || f == "remoteTabs" || f == "driveFavorites" ||
-  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "resume" || f == "invite" || f == "badge" ||
+  f == "driveFavoritesHidden" || f == "hiddenWorkspaces" || f == "workspaceOrder" || f == "resume" || f == "invite" || f == "badge" ||
   f == "badgeKinds" || f == "reader" || f == "lockNotice" || f == "rail" ||
   f == "rails" || f == "bars" || f == "barsBy" || f == "fonts" ||
   f == "previewSizes" || f == "sidebars" || f == "trouble" || f == "jobsSeen" ||
@@ -760,6 +760,18 @@ pub fn apply_prefs_patch(
   match prefs.get("profileProviderGroups") {
     Some(base_codec::Json::Str("off")) => ()
     Some(_) => return Err("invalid:profileProviderGroups")
+    None => ()
+  }
+  match prefs.get("workspaceOrder") {
+    Some(base_codec::Json::Arr(ids)) => {
+      for i in 0..<ids.length() {
+        match ids[i] {
+          base_codec::Json::Str(_) => ()
+          _ => return Err("invalid:workspaceOrder")
+        }
+      }
+    }
+    Some(_) => return Err("invalid:workspaceOrder")
     None => ()
   }
   match prefs.get("cpuDial") {

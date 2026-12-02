@@ -830,6 +830,8 @@ fn rail_workspaces_node(
       body.box(fn(col) {
         @sf.style_node(col, fn() { rail_ws_list })
         col.padding(Is((rail_ground_in + rail_ground_in, rail_ground_in, rail_ground_in, rail_ground_in))) |> ignore
+        let rows : Map[String, @view.View] = Map([])
+        let dragging = @signals.signal("", same=fn(a, b) { a == b })
         // the ＋
         let add = rail_key_node(
           col,
@@ -935,6 +937,7 @@ fn rail_workspaces_node(
                 })
               },
             )
+            workspace_drag(row, key, src, id, rows, cap, list, dragging)
             // A workspace has no place to remove, but the rail's menu still opens beside the workspace asked on.
             key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
           },

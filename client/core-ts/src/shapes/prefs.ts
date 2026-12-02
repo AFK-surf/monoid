@@ -76,6 +76,7 @@ export const PREF_SHAPES: Record<string, Shape> = {
     ["filesTabs", map("String"), { default: true, doc: "The files' page's tabs on this device, by workspace: what each shows (one folder, or two side by side), which\nis in front, kept as `files.tabs` writes it (JSON; the `filesTabs` topic reads it)." }],
     ["remoteTabs", map("String"), { default: true, doc: "The remote workbench's tabs on this device, by workspace (JSON)." }],
     ["driveFavorites", map("String"), { default: true, doc: "Folders this person keeps at hand on the files' page, by workspace, on this device: each a station's folder\n(JSON: [{station, path, name}]), whoever else browses there." }],
+    ["workspaceOrder", opt(vec("String")), { doc: "Workspace IDs in the order chosen on this device. New memberships follow them." }],
     ["driveFavoritesHidden", map("String"), { default: true, doc: "Formerly pinned folders the person removed from their shortcuts on this device, by workspace (JSON places).\nThis leaves the station's existing pinned folders and access rules unchanged." }],
     ["shareLook", opt("String"), { doc: "The look the card shared of the agents at work is drawn in, as last chosen under it on this device: the app's\nkey for it (`night`, `poster`, …; none or one the app does not know: its first)." }],
     ["cpuDial", opt("String"), { doc: "How a machine's CPU dial says it on this device (its page's 资源, the dial pressed to turn it): `busy`, how much\nof it is used; or (none) how much is idle." }],
