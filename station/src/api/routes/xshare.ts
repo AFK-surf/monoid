@@ -49,7 +49,7 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
           }
           if (!Array.isArray(i.to)) throw new Refused(400, "to: [{workspace, name, stations: [{id, name}]}]");
           const to: Target[] = i.to.map((t: any) => ({ workspace: str(t?.workspace), name: str(t?.name), stations: t?.stations }));
-          return { xshare: await x.share(key, to, i.write === true, viewer.email) };
+          return { xshare: await x.share(key, to, i.write === true, viewer.email, home.id) };
         }),
     },
     {

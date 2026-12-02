@@ -168,11 +168,11 @@ test("a conversation whose first agent has a chat of its own is not shared by it
   // `two` (W2) has its own chat and is the first agent of a conversation of no session's own.
   const other = rig.store.homeChat(two)!;
   assert.equal(rig.store.shareThread(two)?.id, other.id);
+  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], false, "b@x", other.id);
   const thread = rig.store.openThread("slack", "C9", "1700.000100", null, "b@x");
   assert.ok(rig.store.joinThread(thread.id, two, "cl"));
-  // The key gives `two`'s own chat, never the conversation, though the conversation goes by `two` too.
+  // The share gives the chat it was given for, never the conversation, though that goes by `two` too.
   assert.equal(rig.store.shareThread(two)?.id, other.id);
-  rig.store.setChatShare(two, [{ workspace: W1, name: "One" }], false, "b@x");
   const read = await rig.call(one, "chat_read", { chat: rig.hub.link(two)! });
   assert.ok(read.startsWith(`Conversation ${other.channel}/${other.threadTs}`) && !read.includes("C9"), read);
   // A thread address of it is refused: W1 is given the link of the chat shared, nothing else.
@@ -184,7 +184,7 @@ test("a share keeps the chat it was given: a later chat of its agent, or where i
   // W1's Slack thread, by its agent `one`, shared with W2 to write in.
   const first = rig.store.homeChat(one) ?? rig.store.sessionThreads(one)[0]!.thread;
   assert.equal(rig.store.shareThread(one)?.id, first.id);
-  rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x");
+  rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x", first.id);
   // Later `one` takes part in another conversation (its latest) and gets a page of its own: neither is the share's.
   const later = rig.store.openThread("slack", "C1", "1900.000100", null, "a@x");
   assert.ok(rig.store.joinThread(later.id, one, "cl"));
@@ -197,6 +197,11 @@ test("a share keeps the chat it was given: a later chat of its agent, or where i
   assert.ok(sent.startsWith("Sent to") && sent.includes(`${first.channel}/${first.threadTs}`) && !sent.includes("1900.000100"), sent);
   assert.ok(rig.letters(first.id).at(-1)!.text.endsWith("for the shared chat"));
   assert.equal(rig.letters(later.id).length, 0);
+  // A share kept with no chat (from a core before it said one) gives none where more than one chat goes by the key.
+  rig.store.setChatShare(one, [], false, "");
+  rig.store.setChatShare(one, [{ workspace: W2, name: "Two" }], true, "a@x");
+  assert.equal(rig.store.shareThread(one), null);
+  assert.match(await rig.refused(two, "chat_read", { chat: rig.hub.link(one)! }), /not shared with your workspace|not on this station/);
 }));
 
 test("station_list lists a station safe mode leaves out, saying why it cannot be called; naming it is refused the same", () => withTwo(async (t) => {

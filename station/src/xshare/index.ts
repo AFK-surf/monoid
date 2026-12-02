@@ -1065,7 +1065,7 @@ export class ChatShares {
   // ── the pages ──
 
   /// Shares chat `chat` (by the session key its link names) with workspaces `to` (none: no longer), as `by`.
-  async share(chat: string, to: Target[], write: boolean, by: string): Promise<Shown | null> {
+  async share(chat: string, to: Target[], write: boolean, by: string, thread: number | null = null): Promise<Shown | null> {
     if (this.home() === null) throw new Error("this station is in no workspace");
     if (to.length > MAX_TO) throw new Error(`at most ${MAX_TO} workspaces`);
     const state = this.readState();
@@ -1076,7 +1076,7 @@ export class ChatShares {
       state.guests[t.workspace] = { name: t.name, stations: Object.fromEntries(stationsOf(t.stations).map((s) => [s.id, s.name])) };
     }
     this.writeState();
-    this.deps.store.setChatShare(chat, to.map((t) => ({ workspace: t.workspace, name: text(t.name, 80) || t.workspace })), write, by);
+    this.deps.store.setChatShare(chat, to.map((t) => ({ workspace: t.workspace, name: text(t.name, 80) || t.workspace })), write, by, thread);
     this.lapseLater();
     void this.reconcile();
     const now = this.deps.store.chatShare(chat);

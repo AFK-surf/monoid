@@ -138,14 +138,14 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
     keptOut(hub, key, named_, typeof answer?.link === "string" && answer.link !== "" ? answer.link : to, text);
     return `Sent to ${remote.session} on station ${remote.station} (${place}). Its agent answers with session_send to your chat.`;
   }
-  const what = named(hub, to, scopeOf(hub, key), true);
+  const scope = scopeOf(hub, key);
+  const what = named(hub, to, scope, true);
   let thread: SessionThread;
   let targets: string[];
   if (what.type === "session") {
     if (what.key === key) throw new Error("that is this session: use chat_post for your own conversations");
     // Said in its chat: every agent there hears it, as they would a person. A session of another workspace is written
     // to in the one chat its share gives (shareThreadOf), which `named` checked is shared to write in.
-    const scope = scopeOf(hub, key);
     const shared = scope !== null && !hub.inWorkspace(what.key, scope) ? shareThreadOf(hub, what.key) : undefined;
     if (shared === null) throw new Error(`${to} is a chat of another workspace: that chat is not shared with your workspace`);
     thread = shared !== undefined ? { thread: shared, connect: hub.store.threadSessions(shared.id)[0]?.connect ?? "" } : sessionThreadOf(hub, what.key);
@@ -163,9 +163,12 @@ export async function sessionSend(hub: Hub, key: string, args: Args): Promise<st
   // Kept in the uploads of the session the chat's files are read from (its first agent's).
   const files = paths.length > 0 ? await attach(hub, key, paths, targets[0] ?? key) : [];
   const place = await postFrom(hub, thread, key, title, link, text, targets, files);
-  const [theirTitle, theirLink] = chatOf(hub, thread.thread.home ?? targets[0]!, to);
+  // A chat of another workspace is kept and said as the one chat its share gives (sharedTitle), and its agents by how
+  // many: an agent's key may name where it began, a chat not shared with this one.
+  const guest = what.type === "session" && scope !== null && !hub.inWorkspace(what.key, scope);
+  const [theirTitle, theirLink] = guest ? [sharedTitle(hub, what.key), hub.link(what.key) ?? null] : chatOf(hub, thread.thread.home ?? targets[0]!, to);
   keptOut(hub, key, theirTitle, theirLink, text);
-  return `Sent to ${place} (agents there: ${targets.join(", ")}). They answer with session_send to your chat.`;
+  return `Sent to ${place} (agents there: ${guest ? targets.length : targets.join(", ")}). They answer with session_send to your chat.`;
 }
 
 /// Runtime-validated wire `session.message` request.
