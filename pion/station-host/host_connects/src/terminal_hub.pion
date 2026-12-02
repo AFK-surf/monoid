@@ -7,7 +7,37 @@ let TERM_VIEW_MAILBOX_CAP : Int = 1024
 let TERM_VIEW_MAX_BYTES : Int = 1048576
 let TERM_VIEW_PENDING_MAX : Int = 512
 pub let MAX_TERM_PENDING_IN_BYTES : Int = 262144
-let TERM_PENDING_IN_LOW_WATER : Int = 131072
+
+fn try_reserve_in_bytes(pending_in : Mutex[Int], n : Int) -> Bool {
+  let cur = pending_in.lock()
+  if cur + n > MAX_TERM_PENDING_IN_BYTES {
+    pending_in.unlock()
+    return false
+  }
+  pending_in.set(cur + n)
+  pending_in.unlock()
+  true
+}
+
+fn release_in_bytes(pending_in : Mutex[Int], n : Int) -> Unit {
+  if n <= 0 { return }
+  let cur = pending_in.lock()
+  let next = if cur > n { cur - n } else { 0 }
+  pending_in.set(next)
+  pending_in.unlock()
+}
+
+fn read_in_bytes(pending_in : Mutex[Int]) -> Int {
+  let cur = pending_in.lock()
+  pending_in.unlock()
+  cur
+}
+
+fn reset_in_bytes(pending_in : Mutex[Int]) -> Unit {
+  let _ = pending_in.lock()
+  pending_in.set(0)
+  pending_in.unlock()
+}
 
 struct TermView {
   id : Int
@@ -27,7 +57,7 @@ struct ManagedTerminal {
   tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
   abort_flag : AtomicInt
-  pending_in_bytes : AtomicInt
+  pending_in : Mutex[Int]
   mut detached : Bool
   mut cols : Int
   mut rows : Int
@@ -44,8 +74,8 @@ struct ManagedTerminal {
 pub enum HubCmd {
   ReserveNew(Channel[Result[String, (Int, String)]])
   CancelReserve(String)
-  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, AtomicInt), (Int, String)]])
-  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, AtomicInt), (Int, String)]])
+  CommitNew(String, String, String, String, String, Option[String], Int, Int, Bool, Bool, Int, Int, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[Int]), (Int, String)]])
+  Attach(String, String, Int, Int, Bool, Bool, Bool, host_runtime::Mailbox[String], AtomicInt, host_runtime::CancelToken, Channel[Result[(Int, String, Mutex[Int]), (Int, String)]])
   Detach(String, Int, Channel[Unit])
   WritePty(String, Int, String, Channel[Bool])
   Resize(String, Int, Int, Int, Channel[Unit])
@@ -214,7 +244,7 @@ fn spawn_runner_io(
   cmds : Channel[HubCmd],
   r_stop : host_runtime::CancelToken,
   abort_flag : AtomicInt,
-  pending_in_bytes : AtomicInt,
+  pending_in : Mutex[Int],
   id : String,
   sock_fd : Int,
   runner_pid : Int,
@@ -222,7 +252,7 @@ fn spawn_runner_io(
 ) -> Unit {
   let r_id = own_str(id)
   spawn(s, fn() -> Unit {
-    run_term_runner_io(w, cmds, r_stop, abort_flag, pending_in_bytes, r_id, sock_fd, runner_pid, tx_box)
+    run_term_runner_io(w, cmds, r_stop, abort_flag, pending_in, r_id, sock_fd, runner_pid, tx_box)
   })
 }
 
@@ -250,7 +280,7 @@ fn run_terminals_hub_pump(
       }
       let r_stop = host_runtime::CancelToken::new()
       let abort_flag = AtomicInt::new(0)
-      let pending_in_bytes = AtomicInt::new(0)
+      let pending_in = Mutex::new(0)
       let t = ManagedTerminal::{
         id: own_str(ar.id),
         workspace: own_str(ar.workspace),
@@ -258,7 +288,7 @@ fn run_terminals_hub_pump(
         tx_box: tx_box,
         reader_stop: r_stop,
         abort_flag: abort_flag,
-        pending_in_bytes: pending_in_bytes,
+        pending_in: pending_in,
         detached: false,
         cols: ar.cols,
         rows: ar.rows,
@@ -278,7 +308,7 @@ fn run_terminals_hub_pump(
       )) {
         let _ = reg_ch.recv_timeout(1000L)
       }
-      spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in_bytes, ar.id, ar.sock_fd, ar.runner_pid, tx_box)
+      spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, ar.id, ar.sock_fd, ar.runner_pid, tx_box)
     }
     let _ = hub_ready.send(())
 
@@ -361,7 +391,7 @@ fn run_terminals_hub_pump(
                     }
                     let r_stop = host_runtime::CancelToken::new()
                     let abort_flag = AtomicInt::new(0)
-                    let pending_in_bytes = AtomicInt::new(0)
+                    let pending_in = Mutex::new(0)
                     let t = ManagedTerminal::{
                       id: own_str(id),
                       workspace: own_str(workspace),
@@ -369,7 +399,7 @@ fn run_terminals_hub_pump(
                       tx_box: tx_box,
                       reader_stop: r_stop,
                       abort_flag: abort_flag,
-                      pending_in_bytes: pending_in_bytes,
+                      pending_in: pending_in,
                       detached: false,
                       cols: cols,
                       rows: rows,
@@ -384,8 +414,8 @@ fn run_terminals_hub_pump(
                     }
                     let init_state = state_frame_for(t, view_id)
                     terms.set(id, t)
-                    let _ = reply.send(Ok((view_id, init_state, pending_in_bytes)))
-                    spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in_bytes, id, sock_fd, runner_pid, tx_box)
+                    let _ = reply.send(Ok((view_id, init_state, pending_in)))
+                    spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, id, sock_fd, runner_pid, tx_box)
                   }
                 }
               }
@@ -393,7 +423,7 @@ fn run_terminals_hub_pump(
           }
           HubCmd::Attach(term_id, workspace, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
             match terms.get(term_id) {
-              Some(t) if t.workspace == workspace => {
+              Some(t) if !t.detached && t.workspace == workspace => {
                 let view_id = next_view
                 next_view += 1
                 let types = !read_only && ask_control && (ask_taken || t.typing_view == 0)
@@ -420,7 +450,7 @@ fn run_terminals_hub_pump(
                   refresh_other_screens(t, view_id)
                 }
                 request_screen_for(t, new_view)
-                let _ = reply.send(Ok((view_id, init_state, t.pending_in_bytes)))
+                let _ = reply.send(Ok((view_id, init_state, t.pending_in)))
               }
               _ => {
                 let _ = reply.send(Err((404, "no such terminal: it ended, or the station was set up anew")))
@@ -450,16 +480,10 @@ fn run_terminals_hub_pump(
             let _ = reply.send(())
           }
           HubCmd::WritePty(term_id, view_id, data, reply) => {
+            // Caller already atomically reserved `data.length()` in `t.pending_in` before sending.
             let ok = match terms.get(term_id) {
               Some(t) if !t.ended && !t.detached && t.typing_view == view_id => {
-                let dlen = data.length()
-                let _ = t.pending_in_bytes.fetch_add(dlen)
-                if send_runner_tx(t, RunnerTx::Write(own_str(data))) {
-                  true
-                } else {
-                  let _ = t.pending_in_bytes.fetch_add(0 - dlen)
-                  false
-                }
+                send_runner_tx(t, RunnerTx::Write(own_str(data)))
               }
               _ => false
             }
@@ -529,7 +553,7 @@ fn run_terminals_hub_pump(
           }
           HubCmd::PendingInBytes(term_id, reply) => {
             let n = match terms.get(term_id) {
-              Some(t) => t.pending_in_bytes.load()
+              Some(t) => read_in_bytes(t.pending_in)
               None => 0
             }
             let _ = reply.send(n)

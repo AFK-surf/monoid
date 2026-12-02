@@ -19,6 +19,17 @@ enum RunnerTx {
   Kill
 }
 
+enum TxItem {
+  Write(String, Int, Bool)
+  RawLine(String)
+}
+
+struct OutRec {
+  wire : String
+  mut off : Int
+  credit_raw : Int
+}
+
 struct AdoptedRunner {
   id : String
   workspace : String
@@ -328,7 +339,7 @@ fn run_term_runner_io(
   cmds : Channel[HubCmd],
   stop : host_runtime::CancelToken,
   abort_flag : AtomicInt,
-  pending_in_bytes : AtomicInt,
+  pending_in : Mutex[Int],
   id : String,
   sock_fd : Int,
   runner_pid : Int,
@@ -338,7 +349,7 @@ fn run_term_runner_io(
   let reactor = match opened {
     Ok(r) => r
     Err(_) => {
-      pending_in_bytes.store(0)
+      reset_in_bytes(pending_in)
       tx_box.stop()
       tx_box.release(w)
       let ack : Channel[Unit] = Channel::new(1)
@@ -355,59 +366,85 @@ fn run_term_runner_io(
   let _ = reactor.add(w, tx_box.fd, 2, net::EV_READ)
   let rlen_p = ptr_alloc(4L)
   let mut line_buf = ""
-  let mut out_q = ""
-  let mut out_off = 0
+  // Single ordered FIFO `tx_q` for all Hub -> runner commands (Write/Resize/Screen),
+  // plus `out_q` of encoded wire records that return `pending_in` credit ONLY after
+  // `hc_sock_write_nb` writes the full record to `sock_fd`.
+  let tx_q : Array[TxItem] = []
+  let mut tx_head = 0
+  let out_q : Array[OutRec] = []
+  let mut out_head = 0
   let mut write_blocked_since = 0L
-  // Single compact raw-input pacing buffer (replaces unbounded `Array[String]`):
-  // slices off consumed prefix every 4 KiB and decrements `pending_in_bytes` per chunk.
-  let mut paced_buf = ""
-  let mut paced_off = 0
   let mut next_pace_us = 0L
-  let deferred_ctrl : Array[String] = []
   let mut sock_want_write = false
   let mut out_at = 0L
   let mut exit_code : Option[Int] = None
   let mut exit_signal : Option[String] = None
   let mut saw_exit = false
-  let mut kill_sent = false
   let mut detached = false
   let mut write_err = false
   let mut eof = false
 
   while !host_runtime::cancelled(stop) && !saw_exit && !eof && !write_err && !detached {
-    // Release at most one 256 B paced chunk per 3 ms interval (1/4 of macOS XNU's 1024 B TTYHOG)
-    // once the prior outbound buffer has drained, preventing BSD PENDIN re-echo amplification.
-    if paced_off < paced_buf.length() && out_off >= out_q.length() && clock_monotonic_us() >= next_pace_us {
-      let rem_in = paced_buf.length() - paced_off
-      let take = if rem_in > 256 { 256 } else { rem_in }
-      out_q = out_q + runner_write_chunk_line(paced_buf.slice(paced_off, paced_off + take))
-      paced_off += take
-      let _ = pending_in_bytes.fetch_add(0 - take)
-      if paced_off >= paced_buf.length() {
-        paced_buf = ""
-        paced_off = 0
-        next_pace_us = 0L
-        for line in deferred_ctrl { out_q = out_q + line }
-        deferred_ctrl.clear()
-      } else {
-        if paced_off >= 4096 {
-          paced_buf = paced_buf.slice(paced_off, paced_buf.length())
-          paced_off = 0
+    // Advance strictly from `tx_q[tx_head]` once `out_q` has drained; paced writes emit at most
+    // one 256 B chunk per 3 ms (1/4 of macOS XNU's 1024 B TTYHOG) without ever reordering
+    // subsequent Resize/Screen/Write commands behind it.
+    while out_head >= out_q.length() && tx_head < tx_q.length() {
+      match tx_q[tx_head] {
+        TxItem::RawLine(line) => {
+          out_q.push(OutRec::{ wire: line, off: 0, credit_raw: 0 })
+          tx_head += 1
         }
-        next_pace_us = clock_monotonic_us() + 3000L
+        TxItem::Write(data, off, pace) => {
+          if !pace {
+            out_q.push(OutRec::{ wire: runner_write_chunk_line(data), off: 0, credit_raw: data.length() })
+            tx_head += 1
+          } else {
+            if clock_monotonic_us() < next_pace_us { break }
+            let rem_in = data.length() - off
+            let take = if rem_in > 256 { 256 } else { rem_in }
+            out_q.push(OutRec::{
+              wire: runner_write_chunk_line(data.slice(off, off + take)),
+              off: 0,
+              credit_raw: take,
+            })
+            let new_off = off + take
+            if new_off >= data.length() {
+              tx_head += 1
+            } else if new_off >= 4096 {
+              tx_q[tx_head] = TxItem::Write(data.slice(new_off, data.length()), 0, true)
+            } else {
+              tx_q[tx_head] = TxItem::Write(data, new_off, true)
+            }
+            next_pace_us = clock_monotonic_us() + 3000L
+            break
+          }
+        }
       }
     }
-    // Drain outbound JSON lines non-blockingly; fail-fast on any write error or 2s write stall.
-    while out_off < out_q.length() {
-      let rem = out_q.length() - out_off
-      let slice = if out_off == 0 { out_q } else { out_q.slice(out_off, out_q.length()) }
+    if tx_head >= tx_q.length() {
+      tx_q.clear()
+      tx_head = 0
+    } else if tx_head >= 32 {
+      let rest_tx : Array[TxItem] = []
+      for i in tx_head..<tx_q.length() { rest_tx.push(tx_q[i]) }
+      tx_q.clear()
+      for item in rest_tx { tx_q.push(item) }
+      tx_head = 0
+    }
+
+    // Drain outbound wire records non-blockingly; return `credit_raw` ONLY after a record is
+    // completely written to `sock_fd`, and fail-fast on any write error or 2s write stall.
+    while out_head < out_q.length() {
+      let rec = out_q[out_head]
+      let rem = rec.wire.length() - rec.off
+      let slice = if rec.off == 0 { rec.wire } else { rec.wire.slice(rec.off, rec.wire.length()) }
       let wn = hc_sock_write_nb(sock_fd, slice.as_cstr(), rem)
       if wn > 0 {
-        out_off += wn
+        rec.off += wn
         write_blocked_since = 0L
-        if out_off >= out_q.length() {
-          out_q = ""
-          out_off = 0
+        if rec.off >= rec.wire.length() {
+          release_in_bytes(pending_in, rec.credit_raw)
+          out_head += 1
         }
       } else if wn == -11 {
         let now = clock_monotonic_us()
@@ -422,15 +459,25 @@ fn run_term_runner_io(
         break
       }
     }
+    if out_head >= out_q.length() {
+      out_q.clear()
+      out_head = 0
+    } else if out_head >= 32 {
+      let rest_out : Array[OutRec] = []
+      for i in out_head..<out_q.length() { rest_out.push(out_q[i]) }
+      out_q.clear()
+      for item in rest_out { out_q.push(item) }
+      out_head = 0
+    }
     if write_err { break }
 
-    let need_write = out_off < out_q.length()
+    let need_write = out_head < out_q.length()
     if need_write != sock_want_write {
       let _ = reactor.interest(w, sock_fd, true, need_write)
       sock_want_write = need_write
     }
 
-    let wait_ms = if paced_off < paced_buf.length() {
+    let wait_ms = if tx_head < tx_q.length() && !need_write {
       let rem_us = next_pace_us - clock_monotonic_us()
       if rem_us <= 1000L { 1 } else if rem_us >= 3000L { 3 } else { (rem_us / 1000L).to_int() }
     } else if write_blocked_since != 0L {
@@ -455,38 +502,26 @@ fn run_term_runner_io(
             drained += 1
             match tx_box.try_recv() {
               Ok(Some(RunnerTx::Write(data))) => {
-                let dlen = data.length()
-                if dlen <= 256 && paced_off >= paced_buf.length() {
-                  out_q = out_q + runner_write_chunk_line(data)
-                  let _ = pending_in_bytes.fetch_add(0 - dlen)
-                } else {
-                  let was_empty = paced_off >= paced_buf.length()
-                  if was_empty {
-                    paced_buf = data
-                    paced_off = 0
-                    next_pace_us = clock_monotonic_us()
-                  } else {
-                    paced_buf = paced_buf + data
-                  }
-                }
+                tx_q.push(TxItem::Write(data, 0, data.length() > 256))
               }
               Ok(Some(RunnerTx::Resize(cols, rows))) => {
-                let line = runner_resize_line(cols, rows)
-                if paced_off < paced_buf.length() { deferred_ctrl.push(line) } else { out_q = out_q + line }
+                tx_q.push(TxItem::RawLine(runner_resize_line(cols, rows)))
               }
               Ok(Some(RunnerTx::Screen)) => {
-                let line = runner_screen_line()
-                if paced_off < paced_buf.length() { deferred_ctrl.push(line) } else { out_q = out_q + line }
+                tx_q.push(TxItem::RawLine(runner_screen_line()))
               }
               Ok(Some(RunnerTx::Kill)) => {
-                let rem_in = paced_buf.length() - paced_off
-                if rem_in > 0 { let _ = pending_in_bytes.fetch_add(0 - rem_in) }
-                paced_buf = ""
-                paced_off = 0
+                // Drop queued un-written input behind Kill and release its reserved bytes.
+                for i in tx_head..<tx_q.length() {
+                  match tx_q[i] {
+                    TxItem::Write(data, off, _) => release_in_bytes(pending_in, data.length() - off)
+                    _ => ()
+                  }
+                }
+                tx_q.clear()
+                tx_head = 0
                 next_pace_us = 0L
-                deferred_ctrl.clear()
-                kill_sent = true
-                out_q = out_q + runner_kill_lines()
+                out_q.push(OutRec::{ wire: runner_kill_lines(), off: 0, credit_raw: 0 })
               }
               Ok(None) => {
                 if abort_flag.load() != 0 || !host_runtime::cancelled(stop) { write_err = true } else { detached = true }
@@ -522,7 +557,7 @@ fn run_term_runner_io(
                             Some(b) => {
                               let end_at = at + b.length().to_int64()
                               if end_at > out_at { out_at = end_at }
-                              out_q = out_q + runner_ack_line(out_at)
+                              out_q.push(OutRec::{ wire: runner_ack_line(out_at), off: 0, credit_raw: 0 })
                               let _ = cmds.send(HubCmd::RunnerOut(own_str(id), at, own_str(b.to_string())))
                             }
                             None => ()
@@ -583,19 +618,19 @@ fn run_term_runner_io(
     let done_line = runner_done_line()
     let _ = hc_sock_write_nb(sock_fd, done_line.as_cstr(), done_line.length())
   }
-  pending_in_bytes.store(0)
+  reset_in_bytes(pending_in)
   tx_box.stop()
   tx_box.release(w)
-  // Distinguish confirmed runner/shell exit (`saw_exit`, explicit `Kill`, or `ESRCH` via
-  // `hc_pid_gone`) from a control-socket disconnect while the runner is still alive:
-  // only confirmed exit sends `PtyEnded` (allowing metadata removal); a live runner sends
-  // `RunnerDetached` so `<data>/run/terminals/<id>.json` is preserved for re-adoption.
+  // Distinguish confirmed runner/shell exit (`saw_exit` or `hc_pid_gone(runner_pid) == 1`)
+  // from a control-socket disconnect while the runner is still alive: only confirmed exit
+  // sends `PtyEnded` (allowing metadata removal); a live runner sends `RunnerDetached` so
+  // `<data>/run/terminals/<id>.json` is preserved for re-adoption.
   let mut pid_gone = hc_pid_gone(runner_pid) == 1
-  if !detached && !saw_exit && !kill_sent && !pid_gone {
+  if !detached && !saw_exit && !pid_gone {
     hc_sleep_ms(20)
     pid_gone = hc_pid_gone(runner_pid) == 1
   }
-  let confirmed_exit = !detached && (saw_exit || kill_sent || pid_gone)
+  let confirmed_exit = !detached && (saw_exit || pid_gone)
   let ack : Channel[Unit] = Channel::new(1)
   if confirmed_exit {
     if cmds.send(HubCmd::PtyEnded(own_str(id), exit_code, exit_signal, ack)) { let _ = ack.recv() }

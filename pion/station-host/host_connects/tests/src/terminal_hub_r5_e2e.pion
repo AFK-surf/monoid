@@ -169,35 +169,42 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("P1-2: Terminal A 64KiB paste did not finish")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
-      // ── (2a) R7 P1-3: Sustained 320 KiB burst enforces pending_in_bytes <= 256 KiB + 64 KiB & resumes cleanly ──
+      // ── (2a) R8 P1-2 & P1-1: Strict pending_in_bytes <= 256 KiB (0 overshoot) + FIFO order
+      // of 64 KiB paste -> RESIZE(101,31) -> trailing stty size input ──
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "cat >/dev/null <<'R7_EOF'\n"))
       let _ = hub_read_until(w, fd_a, "R7_EOF", 10)
       let frame64 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, paste64)
-      let tail_r7 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R7_EOF\nprintf '%s%s\\n' R7_PASTE_ OK\n")
+      let resize_101 = host_connects::encode_terminal_frame(
+        host_connects::TERM_KIND_RESIZE,
+        terminals_proto::TerminalSize::{ cols: 101, rows: 31 }.to_json(),
+      )
+      let tail_r7 = host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "R7_EOF\n") +
+      resize_101 +
+      host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf 'R7_PASTE_OK:%s\\n' \"$(stty size)\"\n")
       let mut peak_pending = 0
-      let limit_pending = host_connects::MAX_TERM_PENDING_IN_BYTES + 65536
+      let limit_pending = host_connects::MAX_TERM_PENDING_IN_BYTES
       for _ in 0..<5 {
         if !r5_write_all_nb(w, fd_a, frame64, 5000) {
-          err_msg = Some("R7 P1-3: failed writing 64KiB frame under backpressure")
+          err_msg = Some("R8 P1-2: failed writing 64KiB frame under backpressure")
           tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
         }
         let cur = h.terminal_pending_in_bytes(live_term_id)
         if cur > peak_pending { peak_pending = cur }
         if cur > limit_pending {
-          err_msg = Some("R7 P1-3: pending_in_bytes exceeded bound: " + cur.to_string() + " > " + limit_pending.to_string())
+          err_msg = Some("R8 P1-2: pending_in_bytes exceeded strict 256KiB bound: " + cur.to_string() + " > " + limit_pending.to_string())
           tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
         }
       }
       if !r5_write_all_nb(w, fd_a, tail_r7, 5000) {
-        err_msg = Some("R7 P1-3: failed writing R7_EOF tail under backpressure")
+        err_msg = Some("R8 P1-1/P1-2: failed writing R7_EOF + RESIZE(101,31) + tail under backpressure")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
-      if !r4_read_until_fast(w, fd_a, "R7_PASTE_OK", 15000) {
-        err_msg = Some("R7 P1-3: 320KiB backpressured paste did not resume and finish")
+      if !r4_read_until_fast(w, fd_a, "R7_PASTE_OK:31 101", 15000) {
+        err_msg = Some("R8 P1-1/P1-2: 320KiB backpressured paste + RESIZE(101,31) -> stty size order failed")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       if h.terminal_pending_in_bytes(live_term_id) != 0 {
-        err_msg = Some("R7 P1-3: pending_in_bytes did not drain to 0 after paste")
+        err_msg = Some("R8 P1-2: pending_in_bytes did not drain to 0 after paste")
         tcp_close(w, fd_a); tcp_close(w, fd_b); host_runtime::cancel(http_tok); return
       }
       // Exit Terminal B cleanly so after restart its ID returns 404.

@@ -770,7 +770,7 @@ int hc_pid_gone(int pid) {
   char p[64];
   snprintf(p, sizeof(p), "/proc/%d/stat", pid);
   FILE *f = fopen(p, "r");
-  if (!f) return 1;
+  if (!f) return errno == ENOENT ? 1 : 0;
   char buf[512];
   size_t n = fread(buf, 1, sizeof(buf) - 1, f);
   fclose(f);

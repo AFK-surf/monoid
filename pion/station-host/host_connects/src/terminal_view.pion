@@ -172,7 +172,7 @@ pub fn ConnectsHandle::serve_terminal_view(
   let ws_owned = own_str(viewer.workspace)
   let mut view_id = 0
   let mut init_state = ""
-  let mut in_pending = AtomicInt::new(0)
+  let mut in_pending = Mutex::new(0)
   let mut open_err : Option[(Int, String)] = None
 
   if is_new {
@@ -195,7 +195,7 @@ pub fn ConnectsHandle::serve_terminal_view(
               open_err = Some((503, e))
             }
             Ok((sock_fd, runner_pid)) => {
-              let commit_ch : Channel[Result[(Int, String, AtomicInt), (Int, String)]] = Channel::new(1)
+              let commit_ch : Channel[Result[(Int, String, Mutex[Int]), (Int, String)]] = Channel::new(1)
               let ok_send = self.hub_cmds.send(HubCmd::CommitNew(
                 own_str(new_id),
                 own_str(ws_owned),
@@ -246,7 +246,7 @@ pub fn ConnectsHandle::serve_terminal_view(
       }
     }
   } else {
-    let ch : Channel[Result[(Int, String, AtomicInt), (Int, String)]] = Channel::new(1)
+    let ch : Channel[Result[(Int, String, Mutex[Int]), (Int, String)]] = Channel::new(1)
     if !self.hub_cmds.send(HubCmd::Attach(own_str(active_id), ws_owned, cols, rows, ask_control, ask_taken, viewer.read_only, out_box, queued_bytes, evict_tok, ch)) {
       open_err = Some((503, "terminals hub stopped"))
     } else {
@@ -283,32 +283,46 @@ pub fn ConnectsHandle::serve_terminal_view(
   let resp_head = "{\"status\":200,\"headers\":{\"content-type\":\"" + TERMINAL_CONTENT_TYPE + "\"}}\n"
   let mut client_overflow = resp_head + init_state
   let mut in_buf = carry
+  let mut parked_in : Option[String] = None
   let mut pty_ended = false
-  let mut in_paused = false
   let mut running = true
 
   while running && !host_runtime::cancelled(token) && !host_runtime::cancelled(evict_tok) {
-    let cur_pending = in_pending.load()
-    if !in_paused && cur_pending >= MAX_TERM_PENDING_IN_BYTES {
-      in_paused = true
-    } else if in_paused && cur_pending < TERM_PENDING_IN_LOW_WATER {
-      in_paused = false
+    // Retry any parked INPUT frame BEFORE decoding newer frames so frame order is preserved
+    // and `in_pending` never exceeds `MAX_TERM_PENDING_IN_BYTES` even by 1 byte.
+    match parked_in {
+      Some(p) if !pty_ended => {
+        if try_reserve_in_bytes(in_pending, p.length()) {
+          parked_in = None
+          let wch : Channel[Bool] = Channel::new(1)
+          let sent = if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(p), wch)) {
+            wch.recv().unwrap_or(false)
+          } else {
+            false
+          }
+          if !sent { release_in_bytes(in_pending, p.length()) }
+        }
+      }
+      _ => ()
     }
     // Strictly preserve arrival order of INPUT, RESIZE, and CONTROL frames
-    // (1:1 with station/src/terminals/terminals.ts:301-343), pausing client intake
-    // when runner pending input reaches `MAX_TERM_PENDING_IN_BYTES`.
-    while running && !pty_ended && !in_paused {
+    // (1:1 with station/src/terminals/terminals.ts:301-343).
+    while running && !pty_ended && parked_in.is_none() {
       match decode_terminal_frame(in_buf) {
         Ok(Some((kind, payload, rest))) => {
           in_buf = rest
           if kind == TERM_KIND_INPUT && !viewer.read_only && payload.length() > 0 {
+            if !try_reserve_in_bytes(in_pending, payload.length()) {
+              parked_in = Some(payload)
+              break
+            }
             let wch : Channel[Bool] = Channel::new(1)
-            if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
-              let _ = wch.recv()
+            let sent = if self.hub_cmds.send(HubCmd::WritePty(own_str(active_id), view_id, own_str(payload), wch)) {
+              wch.recv().unwrap_or(false)
+            } else {
+              false
             }
-            if in_pending.load() >= MAX_TERM_PENDING_IN_BYTES {
-              in_paused = true
-            }
+            if !sent { release_in_bytes(in_pending, payload.length()) }
           } else if kind == TERM_KIND_RESIZE && !viewer.read_only {
             match terminals_proto::TerminalSize::from_json(payload) {
               Ok(sz) if valid_terminal_size(sz.cols, sz.rows) => {
@@ -356,11 +370,12 @@ pub fn ConnectsHandle::serve_terminal_view(
     if pty_ended && client.pending() == 0 && client_overflow.length() == 0 {
       break
     }
+    let in_paused = parked_in.is_some()
     let want_write = client.pending() > 0 || client_overflow.length() > 0
     let want_read = !pty_ended && !in_paused && in_buf.length() < TERM_MAX_FRAME_WIRE
     let _ = reactor.interest(w, client.fd, want_read, want_write)
     let _ = reactor.interest(w, out_box.fd, client_overflow.length() < TERM_MAX_PTY_TX && !pty_ended, false)
-    let wait_ms = if in_paused { 5 } else { 200 }
+    let wait_ms = if in_paused { 3 } else { 200 }
     let batch = match reactor.wait(w, wait_ms) {
       Ok(xs) => xs
       Err(_) => break
