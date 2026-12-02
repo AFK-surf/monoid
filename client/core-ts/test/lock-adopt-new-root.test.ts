@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Effect } from "effect";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { STORAGE_KEY } from "../src/accounts.ts";
 import { Core } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
 import { hooks } from "../src/core/execute.ts";
@@ -17,6 +18,7 @@ import { HostWire } from "../src/station/wire.ts";
 import { hex } from "../src/util.ts";
 import { held, inForceOf, movedHere, movedRootHeads, read, refusedAgain, safeNow } from "../src/views/lock.ts";
 import { dialer, serveTrusted } from "../src/views/pair.ts";
+import { account, nowS } from "./helpers.ts";
 import { ME, PHONE, genesis as wsGenesis, grant, pipe, rig } from "./lock-rig.ts";
 
 const S1 = "11".repeat(32);
@@ -246,6 +248,7 @@ async function setupTwoCoreCluster(opts: {
   newIncludesB?: boolean;
   extraMembers?: { sub: string; email: string; lock: string; role: string }[];
   alsoA?: Record<string, unknown>;
+  approverAccount?: { sub: string; email: string; deviceId: string; signer: { id: string; signBytes(b: Uint8Array): string }; p0: Entry; pRoot: string };
 } = {}): Promise<SharedCluster> {
   const stationIds = opts.stationIds ?? [S1, S2];
   const listedIds = opts.listedIds ?? stationIds;
@@ -302,6 +305,9 @@ async function setupTwoCoreCluster(opts: {
       return { ws: gNew };
     },
     (host) => {
+      if (opts.approverAccount) {
+        host.store(STORAGE_KEY, [account(opts.approverAccount.sub, opts.approverAccount.email, "Approver", "tok", "r0", nowS(host) + 3600)]);
+      }
       host.secureAsk = (reason: string) =>
         Effect.suspend(() => {
           asksA.push(reason);
@@ -315,20 +321,25 @@ async function setupTwoCoreCluster(opts: {
     [],
     opts.alsoA ?? {},
   );
-  rA.core.inner.mesh = () => meshWithSign(DEV_A);
+  const approverDevId = opts.approverAccount?.deviceId ?? DEV_A;
+  rA.core.inner.mesh = () => meshWithSign(approverDevId);
   rA.cloud.chains.set("ws", [...newChain]);
 
-  // If moved, pin Device A onto `newPersonalChain` so `inForceOf` and `adoptRootAsked` see Device A as an active personal signer.
+  // If moved, pin Device A onto its active personal chain so `inForceOf` and `adoptRootAsked` see Device A as an active personal signer.
   if (opts.moved) {
     const realPersonalA = rA.core.inner.adb.personal();
+    const ap = opts.approverAccount;
+    const apChain = ap ? [ap.p0] : [];
+    const apDeviceMap = ap ? { devices: new Map([[ap.signer.id, { id: ap.deviceId }]]) } : null;
+    const s1DeviceMap = { devices: new Map([[newRootSigner.id, { id: DEV_A }]]) };
     const overA: Record<string, unknown> = {
-      root: (sub: string) => (sub === "s1" ? newPersonalRoot : realPersonalA.root(sub)),
-      standing: (sub: string) => (sub === "s1" ? "member" : realPersonalA.standing(sub)),
-      keyId: (sub: string) => (sub === "s1" ? newRootSigner.id : realPersonalA.keyId(sub)),
-      chain: (sub: string) => (sub === "s1" ? { devices: new Map([[newRootSigner.id, { id: DEV_A }]]) } : realPersonalA.chain(sub)),
-      entries: (sub: string) => (sub === "s1" ? newPersonalChain : realPersonalA.entries(sub)),
-      entriesWithPending: (sub: string) => (sub === "s1" ? newPersonalChain : realPersonalA.entriesWithPending(sub)),
-      pinnedOf: (sub: string) => (sub === "s1" ? newPersonalChain : realPersonalA.pinnedOf(sub)),
+      root: (sub: string) => (ap && sub === ap.sub ? ap.pRoot : sub === "s1" ? newPersonalRoot : realPersonalA.root(sub)),
+      standing: (sub: string) => (ap && sub === ap.sub ? "member" : sub === "s1" ? "member" : realPersonalA.standing(sub)),
+      keyId: (sub: string) => (ap && sub === ap.sub ? ap.signer.id : sub === "s1" ? newRootSigner.id : realPersonalA.keyId(sub)),
+      chain: (sub: string) => (ap && sub === ap.sub ? apDeviceMap : sub === "s1" ? s1DeviceMap : realPersonalA.chain(sub)),
+      entries: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.entries(sub)),
+      entriesWithPending: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.entriesWithPending(sub)),
+      pinnedOf: (sub: string) => (ap && sub === ap.sub ? apChain : sub === "s1" ? newPersonalChain : realPersonalA.pinnedOf(sub)),
     };
     const proxyA = new Proxy(realPersonalA, {
       get: (t, p) => (p in overA ? overA[p as string] : typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p]),
@@ -336,11 +347,14 @@ async function setupTwoCoreCluster(opts: {
     rA.core.inner.adb.personal = () => proxyA as never;
   }
 
+  const logsForA = opts.moved && opts.approverAccount
+    ? [...(newMovedLogs ?? []), { genesis: opts.approverAccount.pRoot, entries: [opts.approverAccount.p0] }]
+    : newMovedLogs;
   const stationsA = new Map<string, FakeStationMode>(
     listedIds.map((id) => [
       id,
       stationIds.includes(id)
-        ? { kind: "admit", chain: [...newChain], ...(opts.moved ? { logs: newMovedLogs, bodies: newMovedBodies } : {}) }
+        ? { kind: "admit", chain: [...newChain], ...(opts.moved ? { logs: logsForA, bodies: newMovedBodies } : {}) }
         : { kind: "empty" },
     ]),
   );
@@ -605,7 +619,8 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     assert.equal(ok.error, undefined, ok.error?.message);
     const later = c.laterCaptured.get(DEV_A)!;
     assert.ok(later !== undefined, "m.later sent after PAKE confirmation");
-    assert.deepEqual(Object.keys(later), ["label"], "pure root confirmation sends ONLY label in m.later");
+    assert.deepEqual(Object.keys(later).sort(), ["label", "sub"], "pure root confirmation sends ONLY { label, sub } in m.later");
+    assert.equal(later.sub, "s1");
     assert.equal(c.rA.cloud.posted.length, postedBefore, "pure root confirmation performs ZERO Cloud writes");
 
     // Shared Cloud chain stays untouched (`seq: 0`); Device A did NOT admit Device B!
@@ -1360,11 +1375,32 @@ test("moved workspace (unadmitted, admitting === 0): wipes stale logs/bodies, re
     assert.equal(held(reopened.inner, "ws")?.head?.genesis, c.newGenesis);
     assert.equal(inForceOf(reopened.inner, "ws").said, "waiting");
 
-    // Once Device B is admitted and an honest Pion station serves the current needed logs + bodies (even after `s2`
-    // is removed), Device B immediately transitions cleanly to `"on"` with zero deadlock.
+    // Once `s2` is removed (`member.remove`) and Device B is admitted onto `newPersonalRoot` (step 2), an honest Pion
+    // station serves the updated logs + bodies -> `s2` is gone and Device B is live in `inForceOf.f.devices`!
+    const prevBody = c.newMovedBodies![c.newMovedBodies!.length - 1]!;
+    const removeS2Body = {
+      ws: "ws",
+      kind: "member.remove",
+      sub: "s2",
+      cancels: [bodyHash(prevBody)!],
+      prev: bodyHash(prevBody)!,
+      salt: "de".repeat(16),
+    };
+    const baseEntries = c.newMovedLogs![0]!.entries;
+    const removeS2Entry = signEntry(c.newRootSigner, next("person:s1", headOf(baseEntries), 1030, "ws", {
+      t: wsTag("ws", c.newPersonalRoot),
+      h: bodyHash(removeS2Body)!,
+    }));
+    const admitBEntry = signEntry(c.newRootSigner, next("person:s1", headOf([...baseEntries, removeS2Entry]), 1035, "device", {
+      key: makeSigner(0x66).id,
+      id: ME,
+      label: "Recovered Laptop",
+    }));
+    const updatedLogs = [{ genesis: c.newPersonalRoot, entries: [...baseEntries, removeS2Entry, admitBEntry] }];
+    const updatedBodies = [...c.newMovedBodies!, removeS2Body];
     const stationsR = new Map<string, FakeStationMode>();
     installStationInterceptor({ core: reopened } as any, stationsR);
-    stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    stationsR.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: updatedLogs, bodies: updatedBodies });
     let done = false;
     let failed: unknown;
     reopened.inner.runner.fork(Effect.match(read(reopened.inner, "ws"), { onSuccess: () => { done = true; }, onFailure: (e) => { failed = e; done = true; } }));
@@ -1373,7 +1409,8 @@ test("moved workspace (unadmitted, admitting === 0): wipes stale logs/bodies, re
     if (failed !== undefined) throw failed;
     const effAfter = inForceOf(reopened.inner, "ws");
     assert.equal(effAfter.said, "on");
-    assert.equal(effAfter.f.members.get("s2")?.role, "admin");
+    assert.equal(effAfter.f.members.has("s2"), false, "removed member s2 is absent after step-2 recovery");
+    assert.equal(effAfter.f.devices.get(ME)?.sub, "s1", "recovered device B is admitted on newGenesis");
     reopened.inner.runner.shutdown();
   } finally {
     c.cleanup();
@@ -1418,6 +1455,177 @@ test("reliability (Astra R4 P1 #3): departed member's stale cached log on approv
     assert.equal(ok.error, undefined, ok.error?.message);
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
     assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra R7 P1 #1): unadmitted moved adoptRoot denies cross-member regular member and accepts cross-member admin", async () => {
+  for (const role of ["member", "admin"] as const) {
+    const approverSigner = makeSigner(role === "member" ? 0x71 : 0x72);
+    const approverDev = role === "member" ? "aa".repeat(32) : "bb".repeat(32);
+    const pApprover0 = signEntry(approverSigner, next("person:s2", null, 1000, "genesis", {
+      sub: "s2",
+      device: { key: approverSigner.id, id: approverDev, label: `S2 ${role}` },
+    }));
+    const pApproverRoot = entryHash(pApprover0);
+    const c = await setupTwoCoreCluster({
+      stationIds: [S1],
+      listedIds: [S1],
+      moved: true,
+      newIncludesB: false,
+      extraMembers: [{ sub: "s2", email: "b@example.com", lock: pApproverRoot, role }],
+      approverAccount: { sub: "s2", email: "b@example.com", deviceId: approverDev, signer: approverSigner, p0: pApprover0, pRoot: pApproverRoot },
+    });
+    try {
+      assert.equal(c.rA.core.inner.workspaces.owner("ws"), "s2");
+      assert.equal(inForceOf(c.rA.core.inner, "ws").said, "on");
+
+      // All stations refuse Device B (`admitting.length === 0`), naming `approverDev` in `left.approvers`.
+      c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain), left: { approvers: [approverDev], apps: true, first: false, v: 2 } });
+      c.setPeerOverride((id, there) => {
+        if (id === approverDev) c.rA.core.inner.runner.fork(serveTrusted(c.rA.core.inner, ME, approverDev, there));
+        else c.rB.core.inner.runner.fork(Effect.ignore(Effect.andThen(there.next(), there.send({ t: "no", error: "not_here", adoptRoot: true }))));
+      });
+
+      const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+      assert.equal(started.error, undefined, started.error?.message);
+      let code = "";
+      for (let i = 0; i < 40; i++) {
+        const pairing = (await c.promptsA()).pairing;
+        if (pairing.length === 1) { code = pairing[0].code; break; }
+        await c.rA.host.time.pass(25);
+        await c.rB.host.time.pass(25);
+      }
+      assert.match(code, /^[0-9]{6}$/);
+
+      const res = await askB(c, "lock.pairCode", { workspace: "ws", code });
+      if (role === "member") {
+        assert.notEqual(res.error, undefined, "non-admin other member MUST be denied even on unadmitted moved adoptRoot");
+        assert.equal(c.asksA.length, 0, "denied regular member must fail before prompting biometrics");
+        assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched when regular member denied");
+      } else {
+        assert.equal(res.error, undefined, res.error?.message);
+        assert.equal(c.asksA.length, 1, "workspace admin prompts biometrics once to confirm root");
+        assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis, "workspace admin succeeds on unadmitted moved adoptRoot");
+      }
+    } finally {
+      c.cleanup();
+    }
+  }
+});
+
+test("security (Astra R7 P1 #2): delayed old-genesis Pion read finishing after commitAdoptedRoot never writes stale old logs/bodies over newGenesis", async () => {
+  const c = await setupTwoCoreCluster({ stationIds: [S1], listedIds: [S1], moved: true, newIncludesB: true });
+  try {
+    // Capture Device B's old moved log/body before switching stations, and make `GET /lock/given` for the in-flight
+    // old-root Pion read pause on a manual gate until AFTER `commitAdoptedRoot` finishes!
+    const oldLogRec = c.rB.core.inner.data.record("lockLogs", "ws") as { logs: { genesis: string; entries: Entry[] }[] };
+    const oldBodiesRec = c.rB.core.inner.data.record("lockBodies", "ws") as { bodies: unknown[] };
+    const oldLogGenesis = oldLogRec.logs[0]!.genesis;
+    // Clear `lockLogs` briefly so the old Pion read actually fetches `/lock/given`, while still pinned on `oldGenesis`.
+    c.rB.core.inner.data.put("lockLogs", "ws", undefined);
+    c.rB.core.inner.data.put("lockBodies", "ws", undefined);
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.oldChain], pion: true, logs: oldLogRec.logs, bodies: oldBodiesRec.bodies });
+
+    let releaseDelayedGiven!: () => void;
+    let delayedEntered = false;
+    const delayedGate = new Promise<void>((resolve) => { releaseDelayedGiven = resolve; });
+    const origCallB = c.rB.core.inner.stations.requests.call.bind(c.rB.core.inner.stations.requests);
+    let interceptOnce = true;
+    c.rB.core.inner.stations.requests.call = ((addr: any, method: string, path: string, body: unknown, ...rest: unknown[]) => {
+      if (interceptOnce && method === "POST" && path === "/lock/given") {
+        interceptOnce = false;
+        delayedEntered = true;
+        return Effect.andThen(Effect.promise(() => delayedGate), (origCallB as any)(addr, method, path, body, ...rest));
+      }
+      return (origCallB as any)(addr, method, path, body, ...rest);
+    }) as typeof c.rB.core.inner.stations.requests.call;
+
+    // 1. Start the old-genesis Pion read and pause it right inside `/lock/given`.
+    let oldReadDone = false;
+    c.rB.core.inner.runner.fork(Effect.ensuring(Effect.ignore(read(c.rB.core.inner, "ws")), Effect.sync(() => { oldReadDone = true; })));
+    await pumpBoth(c, () => delayedEntered);
+    assert.equal(delayedEntered, true, "old-genesis Pion read paused inside /lock/given");
+
+    // 2. While the old Pion read is paused, switch S1 to `newGenesis` and complete `lock.adoptNewRoot` + `lock.pairCode`!
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
+
+    // 3. Now let the stale old-genesis Pion `/lock/given` response complete!
+    releaseDelayedGiven();
+    await pumpBoth(c, () => oldReadDone);
+    assert.equal(oldReadDone, true);
+
+    // `newGenesis`'s `lockLogs` & `lockBodies` MUST remain clean — ZERO stale `oldLogGenesis` written back!
+    const keptLogs = (c.rB.core.inner.data.record("lockLogs", "ws") as { logs?: { genesis: string }[] } | undefined)?.logs ?? [];
+    assert.deepEqual(keptLogs.map((l) => l.genesis), [c.newPersonalRoot], "delayed old Pion read MUST NOT write stale old logs onto newGenesis");
+    const keptBodies = (c.rB.core.inner.data.record("lockBodies", "ws") as { bodies?: unknown[] } | undefined)?.bodies ?? [];
+    assert.deepEqual(
+      keptBodies.map((b) => bodyHash(b)!).sort(),
+      c.newMovedBodies!.map((b) => bodyHash(b)!).sort(),
+      "delayed old Pion read MUST NOT write stale old bodies onto newGenesis",
+    );
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra R7 P1 #3): Pion-only moved workspace receiving signed off after prior left refusal clears left and sets safeNow false", async () => {
+  const c = await setupTwoCoreCluster({ stationIds: [S1], listedIds: [S1], moved: true, newIncludesB: true });
+  try {
+    // Move Device B onto `newGenesis` via normal adopt first so S1 is Pion-only on `newGenesis`.
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+
+    // 1. Pion station refuses Device B with `left` -> leaves a stale `p.left` entry.
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain), left: { approvers: [DEV_A], apps: true, first: false, v: 2 } });
+    await c.runReadB();
+    assert.equal(safeNow(c.rB.core.inner, "ws"), true);
+
+    // 2. Owner turns safe mode OFF on `newPersonalRoot`; Pion station now admits and serves the signed `off` statement!
+    const prevBody = c.newMovedBodies![c.newMovedBodies!.length - 1]!;
+    const offBody = { ws: "ws", kind: "off", prev: bodyHash(prevBody)!, salt: "fe".repeat(16) };
+    const baseEntries = c.newMovedLogs![0]!.entries;
+    const offEntry = signEntry(c.newRootSigner, next("person:s1", headOf(baseEntries), 1050, "ws", {
+      t: wsTag("ws", c.newPersonalRoot),
+      h: bodyHash(offBody)!,
+    }));
+    c.stationsB.set(S1, {
+      kind: "admit",
+      chain: [...c.newChain],
+      pion: true,
+      logs: [{ genesis: c.newPersonalRoot, entries: [...baseEntries, offEntry] }],
+      bodies: [...c.newMovedBodies!, offBody],
+    });
+    refusedAgain(c.rB.core.inner, "ws");
+    await c.runReadB();
+
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "off", "Pion-only read applied signed off statement");
+    assert.equal(safeNow(c.rB.core.inner, "ws"), false, "newlyOff on Pion-only read MUST clear stale left and report safeNow false");
   } finally {
     c.cleanup();
   }
