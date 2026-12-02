@@ -1547,17 +1547,31 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
-          clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
-          "$RUNNER_TEMP/win_pthread_test.exe"
-          # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
-          # a delete), run against this runner's own DPAPI.
-          clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
-            pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
-            -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
-          "$RUNNER_TEMP/core_secure_win_test.exe"
+          # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
+          # fail-fast subshell whose exit code is checked after it.
+          (
+            set -euo pipefail
+            # The POSIX threads shim the shell and core bridges use on MSVC builds, run on threads.
+            clang -O2 -Wall -Wextra -Werror pion/base/packages/shell/native/win_pthread_test.c -o "$RUNNER_TEMP/win_pthread_test.exe"
+            "$RUNNER_TEMP/win_pthread_test.exe"
+            # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
+            # a delete), run against this runner's own DPAPI.
+            clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
+              pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
+              -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
+            "$RUNNER_TEMP/core_secure_win_test.exe"
+          ) > "$RUNNER_TEMP/win_native_tests.log" 2>&1 &
+          PID_NATIVE_TESTS=$!
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
-          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows"
+          RC_HOST=0
+          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
+          RC_NATIVE_TESTS=0
+          wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          cat "$RUNNER_TEMP/win_native_tests.log"
+          if [ "$RC_HOST" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
+            echo "::error::Windows host gate failed (check-native-host=$RC_HOST, native C tests=$RC_NATIVE_TESTS)"
+            exit 1
+          fi
           echo "Phase Windows x64 gate: $(( $(date +%s) - T0 ))s"
 
       - name: Save host-build CAS (main / workflow_dispatch)
