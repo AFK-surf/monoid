@@ -5,7 +5,7 @@ import { newSession, say } from "../src/sessions/lifecycle.ts";
 import { regenerateTitle, TitleError } from "../src/sessions/regenerate-title.ts";
 import { completeTitle, titleCompletion } from "../src/sessions/title-completion.ts";
 import { newMessage } from "../src/store/store.ts";
-import { Rig, settle } from "./hub-fakes.ts";
+import { FakeDriver, Rig, settle } from "./hub-fakes.ts";
 
 test("a generated title replaces a manual name without changing the agent's state", async () => {
   const r = new Rig();
@@ -130,4 +130,29 @@ test("a keyed chat-completions provider receives a text-only title request", asy
       assert.equal(r.store.getThread(thread.id)?.autoTitle, "登录修复");
     } finally { await r.close(); }
   } finally { await new Promise<void>((resolve, reject) => server.close((e) => e ? reject(e) : resolve())); }
+});
+
+test("an Antigravity chat regenerates its title through a text-only agy session", async () => {
+  const r = new Rig();
+  try {
+    const agy = new FakeDriver("agy");
+    r.hub.drivers.set("agy", agy);
+    r.edit((raw) => raw.profiles.push({
+      id: "ag", runtime: "agy", home: "homes/ag", access: { kind: "subscription" }, models: ["gemini-4-neon"],
+    }));
+    const [key, thread] = await newSession(r.hub, { runtime: "agy", profile: "ag", createdBy: "a@x" });
+    r.store.insertMessage(newMessage(thread.id, "1.1", "person", "a@x", "帮我查一下标题生成报错"));
+    const result = regenerateTitle(r.hub, thread.id, [r.session(key)]);
+    await settle();
+    const helper = agy.last();
+    assert.equal(helper.options.textOnly, true);
+    assert.notEqual(helper.options.key, key);
+    assert.equal(helper.options.mcpUrl, "");
+    assert.ok(helper.prompts[0]?.includes("帮我查一下标题生成报错"));
+    helper.says("“标题生成排查”\n");
+    helper.complete();
+    assert.equal(await result, "标题生成排查");
+    assert.equal(r.store.getThread(thread.id)?.autoTitle, "标题生成排查");
+    assert.equal(helper.disposed, true);
+  } finally { await r.close(); }
 });

@@ -27,8 +27,8 @@ export async function regenerateTitle(hub: Hub, thread: number, members: Session
     if (!profile || !hub.accounts.allows(row.key, profile) || allModelsDisabled(profile)) return null;
     // A keyed provider can run more than one runtime. Use the same account and model through a text-only runtime.
     const completion = titleCompletion(profile, row.model, row.key);
-    const runtime = row.runtime === "codex" || row.runtime === "claude" ? row.runtime
-      : completion ? "api" : profile.runtimes.includes("codex") ? "codex" : profile.runtimes.includes("claude") ? "claude" : null;
+    const runtime = row.runtime === "codex" || row.runtime === "claude" || row.runtime === "agy" ? row.runtime
+      : completion ? "api" : profile.runtimes.includes("codex") ? "codex" : profile.runtimes.includes("claude") ? "claude" : profile.runtimes.includes("agy") ? "agy" : null;
     if (runtime === null) return null;
     if (runtime !== "api" && row.model && refusesModel(profile, row.model) && profile.models.length === 0) return null;
     return { row, profile, runtime, completion };
@@ -83,7 +83,7 @@ export async function regenerateTitle(hub: Hub, thread: number, members: Session
           } else if (event.type === "closed") failed(new TitleError("failed"));
         };
         const opened = await driver!.open({
-          // Codex shares the original sandbox's host, while Claude needs a distinct process runner.
+          // Codex shares the original sandbox's host, while Claude and Antigravity need a distinct process runner.
           key: runtime === "codex" ? row.key : `${row.key}-title-${id}`,
           profile, cwd: row.cwd ?? row.workspace, model, effort: row.effort ?? undefined,
           instructions, mcpToken: "", mcpUrl: "", route: row.key, textOnly: true,
