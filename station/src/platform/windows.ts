@@ -507,7 +507,11 @@ export function defaultWindowsTask(data: string): string {
 /// starts with the user's own environment, so what this side gives it is in run/update.ps1 (windowsUpdateScript).
 async function startInstaller(script: string, runDir: string, env: Record<string, string>, app: string): Promise<boolean> {
   const ps1 = join(runDir, "update.ps1");
-  const hidden = join(runDir, "stillfail-update-w.exe");
+  // Avoid "update", "install", "setup", and "patch" in the copy's filename:
+  // stillfail-station-w.exe has no embedded asInvoker manifest, so Windows UAC
+  // installer detection rejects an executable named *update*.exe with
+  // ERROR_ELEVATION_REQUIRED (0x800702E4) when started from a non-elevated task.
+  const hidden = join(runDir, "stillfail-run-w.exe");
   // The station's task as install.ps1 named it (windows.json: a station apart's), and " update".
   let task = defaultWindowsTask(dirname(runDir));
   // The station runs elevated (install.ps1 -Admin): its update task runs so too, so the installer it starts can
