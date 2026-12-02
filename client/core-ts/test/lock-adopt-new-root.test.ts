@@ -13,7 +13,7 @@ import { hooks } from "../src/core/execute.ts";
 import { type Entry, type Head, Signer, entryHash, next, signedBytes } from "../src/lock.ts";
 import { bodyHash, wsTag } from "../src/lock-moved.ts";
 import { hex } from "../src/util.ts";
-import { held, movedHere, read, refusedAgain, safeNow } from "../src/views/lock.ts";
+import { held, inForceOf, movedHere, read, refusedAgain, safeNow } from "../src/views/lock.ts";
 import { dialer, serveTrusted } from "../src/views/pair.ts";
 import { ME, PHONE, genesis as wsGenesis, grant, pipe, rig } from "./lock-rig.ts";
 
@@ -75,6 +75,7 @@ interface SharedCluster {
   lockTopicB: () => Promise<any>;
   promptsA: () => Promise<any>;
   helloCaptured: Map<string, Record<string, unknown>>;
+  laterCaptured: Map<string, Record<string, unknown>>;
   setPeerOverride: (fn: ((id: string, there: Awaited<ReturnType<typeof pipe>>[1]) => void) | null) => void;
   cleanup: () => void;
 }
@@ -102,7 +103,7 @@ function installStationInterceptor(
           return Effect.fail(err);
         }
         const serves = (mode.kind === "admit" || mode.kind === "empty") && mode.pion
-          ? ["person", "devices", "forks", "bodies", "builds"]
+          ? ["person", "device-keys", "devices", "forks", "bodies", "heads", "builds"]
           : ["person", "devices", "told", "bodies", "logs", "builds"];
         if (method === "POST" && path === "/lock") {
           const payload = (body ?? {}) as Record<string, unknown>;
@@ -125,6 +126,23 @@ function installStationInterceptor(
         if (method === "GET" && path === "/lock/devices") return Effect.succeed({ devices: [] });
         if (method === "GET" && path === "/lock/bodies") return Effect.succeed({ bodies: mode.kind === "admit" ? (mode.bodies ?? []) : [], lacking: [] });
         if (method === "GET" && path === "/lock/logs") return Effect.succeed({ chains: mode.kind === "admit" ? (mode.logs ?? []) : [] });
+        if (method === "GET" && path === "/lock/heads") {
+          const logs = mode.kind === "admit" ? (mode.logs ?? []) : [];
+          const bodies = mode.kind === "admit" ? (mode.bodies ?? []) : [];
+          return Effect.succeed({
+            logs: logs.map((l) => [l.genesis, entryHash(l.entries[l.entries.length - 1]!)]),
+            bodies: bodies.map((b) => bodyHash(b)).filter((h): h is string => h !== null),
+            lacking: [],
+          });
+        }
+        if (method === "POST" && path === "/lock/given") {
+          const want = (body ?? {}) as { logs?: string[]; bodies?: string[] };
+          const wantLogs = new Set(Array.isArray(want.logs) ? want.logs : []);
+          const wantBodies = new Set(Array.isArray(want.bodies) ? want.bodies : []);
+          const logs = mode.kind === "admit" ? (mode.logs ?? []).filter((l) => wantLogs.has(l.genesis)) : [];
+          const bodies = mode.kind === "admit" ? (mode.bodies ?? []).filter((b) => { const h = bodyHash(b); return h !== null && wantBodies.has(h); }) : [];
+          return Effect.succeed({ chains: logs, bodies });
+        }
         if (method === "GET" && path === "/lock/person") return Effect.succeed({ chains: [] });
         return Effect.fail(new CoreError("http_404", "no route", 404));
       });
@@ -211,6 +229,7 @@ async function setupTwoCoreCluster(opts: {
   listedIds?: string[];
   moved?: boolean;
   newIncludesB?: boolean;
+  alsoA?: Record<string, unknown>;
 } = {}): Promise<SharedCluster> {
   const stationIds = opts.stationIds ?? [S1, S2];
   const listedIds = opts.listedIds ?? stationIds;
@@ -274,6 +293,10 @@ async function setupTwoCoreCluster(opts: {
         });
     },
     listedIds,
+    [],
+    undefined,
+    [],
+    opts.alsoA ?? {},
   );
   rA.core.inner.mesh = () => meshWithSign(DEV_A);
   rA.cloud.chains.set("ws", [...newChain]);
@@ -410,8 +433,9 @@ async function setupTwoCoreCluster(opts: {
   useSharedCloudForB = true;
   const lockTopicB = await rB.watch({ topic: "lock", workspace: "ws" });
 
-  // Wire `dialer.open` between Device B and Device A, capturing the raw `hello` frame before forwarding to `serveTrusted`.
+  // Wire `dialer.open` between Device B and Device A, capturing the raw `hello` and `confirm.later` frames.
   const helloCaptured = new Map<string, Record<string, unknown>>();
+  const laterCaptured = new Map<string, Record<string, unknown>>();
   let peerOverride: ((id: string, there: Awaited<ReturnType<typeof pipe>>[1]) => void) | null = null;
   const origOpen = dialer.open;
   dialer.open = (_inner, id) =>
@@ -428,9 +452,14 @@ async function setupTwoCoreCluster(opts: {
             next: () =>
               Effect.tap(there.next(), (msg) =>
                 Effect.sync(() => {
-                  if (firstMsg && msg !== null && typeof msg === "object") {
-                    firstMsg = false;
-                    helloCaptured.set(id, msg as Record<string, unknown>);
+                  if (msg !== null && typeof msg === "object") {
+                    const m = msg as Record<string, unknown>;
+                    if (firstMsg) {
+                      firstMsg = false;
+                      helloCaptured.set(id, m);
+                    } else if (m.t === "confirm" && m.later !== undefined && typeof m.later === "object" && m.later !== null) {
+                      laterCaptured.set(id, m.later as Record<string, unknown>);
+                    }
                   }
                 }),
               ),
@@ -466,6 +495,7 @@ async function setupTwoCoreCluster(opts: {
     lockTopicB,
     promptsA,
     helloCaptured,
+    laterCaptured,
     setPeerOverride: (fn) => { peerOverride = fn; },
     cleanup: () => { dialer.open = origOpen; },
   };
@@ -526,14 +556,17 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     const code = pairingA[0].code as string;
     assert.match(code, /^[0-9]{6}$/);
 
-    // 3. Zero-disclosure wire check: `hello` sent BEFORE PAKE confirmation leaks zero credentials/keys/labels/logs.
+    // 3. Zero-disclosure wire check: `hello` sent BEFORE PAKE confirmation leaks zero credentials/keys/labels/logs,
+    //    and carries only `{ ws, genesis, sub }` so the approver renders honest requester identity & `willSign`.
     const rawHello = c.helloCaptured.get(DEV_A)!;
     assert.deepEqual(rawHello.workspaces, [], "zero credentials in hello");
-    assert.deepEqual(rawHello.adoptRoot, { ws: "ws", genesis: c.newGenesis });
+    assert.deepEqual(rawHello.adoptRoot, { ws: "ws", genesis: c.newGenesis, sub: "s1" });
     assert.equal(rawHello.label, "", "zero device label before PAKE");
     assert.equal(rawHello.sign_key, null, "zero sign_key before PAKE");
     assert.equal(rawHello.boxCerts, undefined, "zero boxCerts before PAKE");
     assert.equal(rawHello.log, undefined, "zero personal log before PAKE");
+    assert.equal(pairingA[0].ownRequest, true);
+    assert.equal(pairingA[0].willSign, true);
 
     // 4. Device B's `lock` topic exposes `me.pair` in state `"code"`.
     const viewDuring = await c.lockTopicB();
@@ -546,9 +579,13 @@ test("unmoved offline device (unadmitted): real two-Core PAKE E2E adopts new roo
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "wrong code MUST NOT swap pin");
 
     // 6. Typing the REAL 6-digit code authenticates PAKE, Device A signs Device B onto `newGenesis` via Cloud CAS,
-    //    and Device B atomically swaps pin to `newGenesis`!
+    //    and Device B atomically swaps pin to `newGenesis` (minimal disclosure: unmoved `later` omits personal log!).
     const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
     assert.equal(ok.error, undefined, ok.error?.message);
+    const later = c.laterCaptured.get(DEV_A)!;
+    assert.ok(later !== undefined, "m.later sent after PAKE confirmation");
+    assert.equal(later.log, undefined, "unmoved adoptRoot MUST NOT disclose personal log in m.later");
+    assert.equal(later.personal, undefined, "unmoved adoptRoot MUST NOT disclose personal key in m.later");
 
     // Device A appended `device` for ME on shared Cloud (`seq: 1`).
     const sharedChain = c.rA.cloud.chains.get("ws")!;
@@ -609,6 +646,7 @@ test("moved workspace lock (already-admitted): real two-Core PAKE E2E prompts as
     const cancelled = await askB(c, "lock.pairCode", { workspace: "ws", code });
     assert.equal(cancelled.error?.code, "pair_wrong", "cancelled biometric on Device A returns retryable error");
     assert.equal(c.asksA.length, 1, "Device A prompted askPerson once");
+    assert.match(c.asksA[0]!, /批准|Approve/, "Device A prompt says approving another device, not self-switching");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancel MUST NOT swap pin");
 
     // 2. User confirms biometric on Device A -> commits without redundant lock writes & wipes stale logs/bodies!
@@ -697,6 +735,8 @@ test("security: any station holding oldGenesis blocks both adoptNewRoot and comm
     assert.equal((await c.lockTopicB()).replacedGenesis, undefined);
     const blocked = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
     assert.equal(blocked.error?.code, "lock_old_root_alive");
+    assert.match(blocked.error?.message ?? "", /studio 2/, "error names the station still holding old root");
+    assert.match(blocked.error?.message ?? "", /stillfail lock reset/, "error tells user how to recover");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
 
     // Case B: S1 & S2 start on newGenesis, PAKE code shown, THEN S2 reverts to oldGenesis before pairCode commits!
@@ -837,6 +877,242 @@ test("security: malformed/forged/disabled Cloud entries, split genesis, rogue pe
     const rogueCommit = await askB(c, "lock.pairCode", { workspace: "ws", code: fixedCode });
     assert.equal(rogueCommit.error?.code, "lock_refused", "mismatched wsRoots MUST fail closed");
     assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched after rogue peer");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("Pion-only moved workspace (Astra P1 #3): recovers via /lock/heads + /lock/given without 'told' and immediately lands inForce 'on' (never waiting)", async () => {
+  const c = await setupTwoCoreCluster({ stationIds: [S1], listedIds: [S1], moved: true, newIncludesB: true });
+  try {
+    // Only station S1 is a Pion station omitting `"told"`, serving `heads` + `bodies` via `/lock/heads` + `/lock/given`.
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], pion: true, logs: c.newMovedLogs, bodies: c.newMovedBodies });
+
+    await c.runReadB();
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
+    assert.equal((await c.lockTopicB()).replacedGenesis, c.newGenesis);
+
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+
+    const ok = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(ok.error, undefined, ok.error?.message);
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.newGenesis);
+    // Immediately after commit (even before any subsequent read), `inForceOf` MUST be `"on"`, NEVER `"waiting"`!
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on", "Pion-only moved recovery must immediately compute inForce 'on'");
+    const keptRec = c.rB.core.inner.data.record("lockLogs", "ws") as { logs?: { genesis: string }[] } | undefined;
+    assert.deepEqual(keptRec?.logs?.map((l) => l.genesis), [c.newMovedLogs![0]!.genesis]);
+
+    // Subsequent normal read against the Pion-only station keeps `inForceOf === "on"`.
+    await c.runReadB();
+    assert.equal(inForceOf(c.rB.core.inner, "ws").said, "on");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra P1 #2): moved workspace revocation rollback where station omits PAKE movedRoots head rejects with zero pin change", async () => {
+  const c = await setupTwoCoreCluster({ moved: true, newIncludesB: true });
+  try {
+    // Stations serve a TRUNCATED personal log (only seq 0..1, missing the newer head committed by Device A's `movedRoots`!).
+    const fullLog = c.newMovedLogs![0]!;
+    const truncatedLogs = [{ genesis: fullLog.genesis, entries: fullLog.entries.slice(0, 2) }];
+    c.stationsB.set(S1, { kind: "admit", chain: [...c.newChain], logs: truncatedLogs, bodies: c.newMovedBodies });
+    c.stationsB.set(S2, { kind: "admit", chain: [...c.newChain], logs: truncatedLogs, bodies: c.newMovedBodies });
+
+    const started = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(started.error, undefined, started.error?.message);
+
+    let code = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code, /^[0-9]{6}$/);
+
+    const rolledBack = await askB(c, "lock.pairCode", { workspace: "ws", code });
+    assert.equal(rolledBack.error?.code, "lock_refused", "rolled-back moved personal log MUST reject");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "old pin untouched on moved rollback");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra P1 #4 & P1 #5): failed adoptRoot never mutates personal lock, and mid-commit pairCancel aborts with zero pin change", async () => {
+  const c = await setupTwoCoreCluster({ moved: false, newIncludesB: false });
+  try {
+    c.stationsB.set(S1, { kind: "refuse", head: headOf(c.newChain) });
+    c.stationsB.set(S2, { kind: "refuse", head: headOf(c.newChain) });
+
+    // Spy on `personal.joined` to prove a failed adoptRoot NEVER mutates the personal lock!
+    const realPersonalB = c.rB.core.inner.adb.personal();
+    let joinedCalls = 0;
+    const proxyB = new Proxy(realPersonalB, {
+      get: (t, p) => {
+        if (p === "joined") {
+          return (...args: unknown[]) => {
+            joinedCalls++;
+            return (t as any).joined(...args);
+          };
+        }
+        return typeof (t as any)[p] === "function" ? (t as any)[p].bind(t) : (t as any)[p];
+      },
+    });
+    c.rB.core.inner.adb.personal = () => proxyB as never;
+
+    // 1. Rogue peer sends `workspaces: ["ws", "person:s1"]` + a valid personal chain + mismatched `wsRoots` -> MUST reject
+    //    AND NEVER call `personal.joined`!
+    const { pairSession, pakeKeys, pakeStart } = await import("../src/pair.ts");
+    const foreignSigner = makeSigner(0x88);
+    const p0 = signEntry(foreignSigner, next("person:s1", null, 1000, "genesis", {
+      sub: "s1",
+      device: { key: foreignSigner.id, id: DEV_A, label: "A" },
+    }));
+    const p1 = signEntry(foreignSigner, next("person:s1", headOf([p0]), 1001, "device", {
+      key: makeSigner(0x89).id,
+      id: ME,
+      label: "B",
+    }));
+    const fixedCode = "135790";
+    c.setPeerOverride((id, there) => {
+      c.rB.core.inner.runner.fork(Effect.gen(function* () {
+        const hello = yield* there.next();
+        if (!hello) return;
+        yield* there.send({ t: "code", workspaces: ["ws"], adoptRoot: true });
+        const pk = yield* there.next();
+        if (!pk || (pk as any).t !== "pake") return;
+        const session = pairSession(ME, id, ["ws"]);
+        const st = pakeStart(fixedCode, session, (b) => { for (let i = 0; i < b.length; i++) b[i] = i + 2; });
+        const keys = pakeKeys(st, Uint8Array.from(String((pk as any).y).match(/../g)!.map((x) => parseInt(x, 16))), "trusted")!;
+        yield* there.send({ t: "pake", y: hex(st.share), mac: hex(keys.mine) });
+        const conf = yield* there.next();
+        if (!conf || (conf as any).t !== "confirm") return;
+        yield* there.send({
+          t: "approved",
+          workspaces: ["ws", "person:s1"],
+          failed: [],
+          chains: { s1: [p0, p1] },
+          wsRoots: { ws: { seq: 0, hash: "00".repeat(32), genesis: c.newGenesis } },
+        });
+      }));
+    });
+    const s1 = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(s1.error, undefined, s1.error?.message);
+    await pumpBoth(c, () => false, 200);
+    const r1 = await askB(c, "lock.pairCode", { workspace: "ws", code: fixedCode });
+    assert.equal(r1.error?.code, "lock_refused");
+    assert.equal(joinedCalls, 0, "failed adoptRoot MUST NOT call personal.joined");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis);
+
+    // 2. Mid-commit `lock.pairCancel` while awaiting Cloud GET in `commitAdoptedRoot` aborts with zero pin change!
+    c.setPeerOverride(null);
+    const s2 = await askB(c, "lock.adoptNewRoot", { workspace: "ws", expectedGenesis: c.newGenesis });
+    assert.equal(s2.error, undefined, s2.error?.message);
+    let code2 = "";
+    for (let i = 0; i < 40; i++) {
+      const pairing = (await c.promptsA()).pairing;
+      if (pairing.length === 1) { code2 = pairing[0].code; break; }
+      await c.rA.host.time.pass(25);
+      await c.rB.host.time.pass(25);
+    }
+    assert.match(code2, /^[0-9]{6}$/);
+
+    // Cancel pairing right when `commitAdoptedRoot` hits Cloud GET!
+    let cancelTriggered = false;
+    c.setCloudOverrideB(() => {
+      if (!cancelTriggered) {
+        cancelTriggered = true;
+        c.rB.core.inner.runner.fork(Effect.ignore(Effect.tryPromise(() => c.rB.ask("lock.pairCancel", { workspace: "ws" }))));
+      }
+      const cur = c.rA.cloud.chains.get("ws") ?? [];
+      return { head: c.rA.cloud.head("ws"), entries: [...cur] };
+    });
+    const r2 = await askB(c, "lock.pairCode", { workspace: "ws", code: code2 });
+    assert.equal(cancelTriggered, true);
+    assert.equal(r2.error?.code, "pair_ended", "cancelled pairing aborts commit cleanly");
+    assert.equal(held(c.rB.core.inner, "ws")?.head?.genesis, c.oldGenesis, "cancelled commit MUST NOT swap pin");
+  } finally {
+    c.cleanup();
+  }
+});
+
+test("security (Astra P1 #1): cross-member adoptRoot displays real member identity (ownRequest=false) before PAKE and rejects post-PAKE sub swap", async () => {
+  const c = await setupTwoCoreCluster({
+    moved: false,
+    newIncludesB: false,
+    alsoA: {
+      members: [
+        { sub: "s1", email: "a@x.com", name: "Owner A", role: "owner" },
+        { sub: "s2", email: "b@x.com", name: "Member B", role: "member" },
+      ],
+    },
+  });
+  try {
+    const [trusted, remote] = await pipe();
+    c.rA.core.inner.runner.fork(serveTrusted(c.rA.core.inner, PHONE, DEV_A, trusted));
+
+    // Send hello claiming `sub: "s2"` (another member, NOT Device A's own `s1`).
+    await Effect.runPromise(remote.send({
+      t: "hello",
+      v: 1,
+      workspaces: [],
+      adoptRoot: { ws: "ws", genesis: c.newGenesis, sub: "s2" },
+      kind: "app",
+      build: "0.1.0",
+      label: "",
+      sign_key: null,
+    }));
+    let ans: any = null;
+    c.rA.core.inner.runner.fork(Effect.map(remote.next(), (m) => { ans = m; }));
+    await pumpBoth(c, () => ans !== null);
+    assert.deepEqual(ans, { t: "code", workspaces: ["ws"], adoptRoot: true });
+
+    // Device A's prompt MUST show `ownRequest: false` and `s2`'s real email & name BEFORE PAKE!
+    const pairing = (await c.promptsA()).pairing;
+    assert.equal(pairing.length, 1);
+    assert.equal(pairing[0].ownRequest, false, "cross-member adoptRoot MUST show ownRequest=false");
+    assert.equal(pairing[0].email, "b@x.com");
+    assert.equal(pairing[0].name, "Member B");
+
+    // Attempt a post-PAKE credential swap (`c.sub === "s1"` instead of `"s2"` shown on prompt) -> MUST deny!
+    const { pairSession, pakeKeys, pakeStart } = await import("../src/pair.ts");
+    const session = pairSession(PHONE, DEV_A, ["ws"]);
+    const st = pakeStart(pairing[0].code, session, (b) => { for (let i = 0; i < b.length; i++) b[i] = i + 3; });
+    await Effect.runPromise(remote.send({ t: "pake", y: hex(st.share) }));
+    let pReply: any = null;
+    c.rA.core.inner.runner.fork(Effect.map(remote.next(), (m) => { pReply = m; }));
+    await pumpBoth(c, () => pReply !== null);
+    const keys = pakeKeys(st, Uint8Array.from(String(pReply.y).match(/../g)!.map((x) => parseInt(x, 16))), "new")!;
+    await Effect.runPromise(remote.send({
+      t: "confirm",
+      mac: hex(keys.mine),
+      waitAsk: true,
+      later: {
+        label: "Spoofed",
+        sign_key: "ed25519:" + "11".repeat(32),
+        build: "0.1.0",
+        credentials: { ws: c.g.credential("ws", PHONE, "s1") }, // Wrong sub ("s1" != "s2")!
+      },
+    }));
+    let finalMsg: any = null;
+    c.rA.core.inner.runner.fork(Effect.gen(function* () {
+      let m = yield* remote.next();
+      while (m && (m as any).t === "asking") m = yield* remote.next();
+      finalMsg = m;
+    }));
+    await pumpBoth(c, () => finalMsg !== null);
+    assert.deepEqual(finalMsg, { t: "no", error: "denied" }, "post-PAKE sub mismatch MUST be denied");
   } finally {
     c.cleanup();
   }

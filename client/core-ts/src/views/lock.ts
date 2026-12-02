@@ -1124,6 +1124,26 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             const observedHead = classified.kind === "empty" ? null : classified.head;
             if (!p.heads.has(id) || !sameHead(p.heads.get(id)!, observedHead)) headsMoved = true;
             p.heads.set(id, observedHead);
+            // Pion stations omit `"told"` while serving `/lock/heads` + `/lock/given` (`heads`, `bodies`). When this
+            // device is already station-confirmed on the same moved genesis, refresh moved logs/bodies without relaxing
+            // the `"told"` / reset-receipt gate on workspace chain entries.
+            if (
+              classified.kind === "head"
+              && was?.head != null
+              && !off
+              && classified.head.genesis === was.head.genesis
+              && movedRoot(was.entries) !== null
+            ) {
+              const serves = arr(get(r.success, "serves"));
+              if (serves.includes("heads") || (serves.includes("bodies") && serves.includes("logs"))) {
+                const { bodies, logs } = yield* givenOf(inner, ws, id, { heads: serves.includes("heads"), bodies: serves.includes("bodies"), logs: serves.includes("logs"), always: true });
+                if (keepLogs(inner, ws, logs) || keepBodies(inner, ws, bodies)) {
+                  headsMoved = true;
+                  keepSafe(inner, ws);
+                  moved(inner, ws);
+                }
+              }
+            }
             if (verifiedReset === null) return null;
             return { id, head: null, entries: [], parts: false, known: [], seen: [], bodies: [], lacking: [], logs: [], reset: verifiedReset, receiptOnly: true };
           }
@@ -1422,7 +1442,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
 /// their heads first (GET /lock/heads) and only what this device holds none of asked (POST /lock/given, `lackedOf`):
 /// nothing changed, nothing asked. Else each whole (GET /lock/bodies, GET /lock/logs), as a station from before gives
 /// them. Taken by the caller as any given are (`keepLogs`, then `keepBodies`). `answered`: its first read was.
-function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodies: boolean; logs: boolean; always: boolean }): Effect.Effect<{ bodies: J[]; lacking: string[]; logs: J[]; answered: boolean }> {
+function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodies: boolean; logs: boolean; always: boolean; fresh?: boolean }): Effect.Effect<{ bodies: J[]; lacking: string[]; logs: J[]; answered: boolean }> {
   return Effect.gen(function* () {
     const at = new StationAddr(ws, id);
     const ask = (method: "GET" | "POST", path: string, body: unknown = null) => Effect.result(inner.stations.requests.call(at, method, path, body, { quiet: true }));
@@ -1434,7 +1454,9 @@ function givenOf(inner: Inner, ws: string, id: string, o: { heads: boolean; bodi
       const hashes = strings(get(h.success, "bodies"));
       lacking = strings(get(h.success, "lacking"));
       const heads = arr(get(h.success, "logs")).flatMap((x): [string, string][] => (Array.isArray(x) && typeof x[0] === "string" && typeof x[1] === "string" ? [[x[0], x[1]]] : []));
-      const want = lackedOf(inner, ws, o.always || hashes.length > 0 || lacking.length > 0 ? heads : [], o.bodies ? hashes : []);
+      const want = o.fresh === true
+        ? { logs: heads.map(([g]) => g), bodies: o.bodies ? hashes : [] }
+        : lackedOf(inner, ws, o.always || hashes.length > 0 || lacking.length > 0 ? heads : [], o.bodies ? hashes : []);
       if (want.logs.length === 0 && want.bodies.length === 0) return { bodies, lacking, logs, answered: true };
       const g = yield* ask("POST", "/lock/given", want);
       if (g._tag === "Success") {
@@ -3752,7 +3774,7 @@ export const pairs: {
   run(inner: Inner, name: string, ws: string, params: Record<string, unknown>, firstOnly?: boolean): Effect.Effect<unknown, CoreError>;
   personalBegin(inner: Inner, subs: string[]): Effect.Effect<unknown, CoreError>;
   /// Starts a PAKE-anchored recovery try for a replacement workspace lock genesis (`lock.adoptNewRoot`).
-  beginAdoptRoot(inner: Inner, ws: string, expectedGenesis: string, oldGenesis: string, oldHash: string, approvers: string[]): Effect.Effect<unknown, CoreError>;
+  beginAdoptRoot(inner: Inner, ws: string, expectedGenesis: string, oldGenesis: string, oldHash: string, approvers: string[], isMoved: boolean): Effect.Effect<unknown, CoreError>;
   /// Whether a `lock.adoptNewRoot` PAKE try is currently active for workspace `ws`.
   adoptingRoot(inner: Inner, ws: string): boolean;
   /// Whether this device waits in a workspace that a code shown on a trusted device approves it in by that workspace's
@@ -4485,35 +4507,30 @@ function endConfirmedLock(inner: Inner, ws: string, genesis: string, headHash: s
 
 /// Pure O(stations) fast-path detection for `LockView.replacedGenesis`: returns the replacement 64-hex genesis when
 /// this device holds an active station-confirmed workspace lock (`was.cloudOnly !== true`, `!disabled`), at least one
-/// known station has reported a valid foreign genesis this run (via `GET /lock` or `hello` refusal), and ZERO stations
-/// report `oldGenesis` or a conflicting third genesis. Advisory only — automatic reads stay strictly fail-closed, and
-/// `lock.adoptNewRoot` requires a face-to-face PAKE proof from a trusted device on the new root before changing pins.
+/// currently relevant known station (`lockStations ∪ pinnedHeld`) has reported a valid foreign genesis this run (via
+/// `GET /lock` or `hello` refusal), and ZERO relevant reachable stations report `oldGenesis` or a conflicting third
+/// genesis. Advisory only — automatic reads stay strictly fail-closed, and `lock.adoptNewRoot` requires a face-to-face
+/// PAKE proof from a trusted device on the new root before changing pins.
 function replacedWorkspaceLock(inner: Inner, ws: string): string | null {
   const was = held(inner, ws);
   if (!was?.head || was.cloudOnly === true || !HEX64.test(was.head.genesis) || !HEX64.test(was.head.hash)) return null;
   const p = inner.workspaces.get(ws)?.own.get("lock") as Part | undefined;
   if (!p || p.heads.size === 0) return null;
   const oldGenesis = was.head.genesis;
-  // Fast scan before calling `fold`: return null immediately when no live station has reported a foreign genesis.
+  // Scan ONLY currently relevant stations (`lockStations ∪ pinnedHeld`) before calling `fold`.
+  const known = new Set([...lockStations(inner, ws), ...pinnedHeld(inner, ws, oldGenesis)]);
   let candidate: string | null = null;
-  for (const [id, h] of p.heads) {
-    if (p.unreachable.has(id) || h === null) continue;
+  for (const id of known) {
+    if (p.unreachable.has(id)) continue;
+    const h = p.heads.get(id);
+    if (h === undefined || h === null) continue;
     if (h.genesis === oldGenesis) return null;
     if (!HEX64.test(h.genesis)) continue;
     if (candidate === null) candidate = h.genesis;
     else if (candidate !== h.genesis) return null;
   }
   if (candidate === null || fold(was.entries).disabled) return null;
-  const known = new Set([...lockStations(inner, ws), ...pinnedHeld(inner, ws, oldGenesis)]);
-  let foreignSeen = false;
-  for (const id of known) {
-    if (p.unreachable.has(id)) continue;
-    const h = p.heads.get(id);
-    if (h === undefined || h === null) continue;
-    if (h.genesis === oldGenesis || h.genesis !== candidate) return null;
-    foreignSeen = true;
-  }
-  return foreignSeen ? candidate : null;
+  return candidate;
 }
 
 /// Validates structure & signatures BEFORE hashing any entry (`verifiedWorkspaceChain` first), ensuring `es` is a
@@ -4524,15 +4541,33 @@ function validWorkspaceEntriesForRoot(ws: string, expectedGenesis: string, h: He
   return entryHash(es[0]!) === expectedGenesis && entryHash(es[es.length - 1]!) === h.hash;
 }
 
+/// Returns the current `{ [logGenesis]: headHash }` map for every personal log used by moved workspace `ws`, embedded
+/// in PAKE `wsRoots[ws].movedRoots` so the recovering device rejects revoked/rolled-back moved state.
+export function movedRootHeads(inner: Inner, ws: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [genesis, entries] of logsOf(inner, ws, false)) {
+    if (entries.length === 0 || !HEX64.test(genesis)) continue;
+    out[genesis] = hashOf(entries[entries.length - 1]!);
+  }
+  return out;
+}
+
 type AdoptProbe =
-  | { id: string; kind: "head"; head: Head; entries: Entry[] | null }
+  | { id: string; kind: "head"; head: Head; entries: Entry[] | null; serves: string[] }
   | { id: string; kind: "empty" }
   | { id: string; kind: "unreachable" };
 
+function stationNamesOf(inner: Inner, ws: string, ids: readonly string[]): string {
+  const listed = arr(get(view(inner, ws), "stations"));
+  return ids
+    .map((id) => str(listed.find((s) => s.id === id)?.name) || id.slice(0, 8))
+    .join(t("core-misc.lock.listSep"));
+}
+
 /// Freshly live-probes all known workspace stations (`lockStations ∪ pinnedHeld`), clearing cached `p.refused` so even
 /// refusing stations perform a live round-trip and reading each refusal's head directly from its own `CoreError.data`.
-/// Fails closed if any station holds `oldGenesis` (`lock_old_root_alive`), if any station reports a conflicting third
-/// genesis (`lock_refused`), or if zero stations report `expectedGenesis` (`lock_station_offline`).
+/// Fails closed if any station holds `oldGenesis` (`lock_old_root_alive`, naming the station(s) to reset), if any
+/// station reports a conflicting third genesis (`lock_refused`), or if zero stations report `expectedGenesis`.
 function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, expectedGenesis: string): Effect.Effect<AdoptProbe[], CoreError> {
   return Effect.gen(function* () {
     const p = part(inner, ws);
@@ -4563,7 +4598,8 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
             if (classified.kind === "head") {
               p.unreachable.delete(id);
               p.heads.set(id, classified.head);
-              return { id, kind: "head" as const, head: classified.head, entries: arr(get(res.value.success, "entries")) as Entry[] };
+              const serves = arr(get(res.value.success, "serves")).filter((x): x is string => typeof x === "string");
+              return { id, kind: "head" as const, head: classified.head, entries: arr(get(res.value.success, "entries")) as Entry[], serves };
             }
             p.unreachable.add(id);
             return { id, kind: "unreachable" as const };
@@ -4571,7 +4607,7 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
           const saidHead = readHead(get(res.value.failure.data, "head"));
           if (saidHead !== null && HEX64.test(saidHead.genesis) && HEX64.test(saidHead.hash) && saidHead.seq >= 0) {
             p.unreachable.delete(id);
-            return { id, kind: "head" as const, head: saidHead, entries: null };
+            return { id, kind: "head" as const, head: saidHead, entries: null, serves: [] };
           }
           p.unreachable.add(id);
           return { id, kind: "unreachable" as const };
@@ -4579,8 +4615,9 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
       { concurrency: "unbounded" },
     );
     touch(inner, ws);
-    if (probed.some((r) => r.kind === "head" && r.head.genesis === oldGenesis)) {
-      return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive"), 409));
+    const oldHolding = probed.filter((r) => r.kind === "head" && r.head.genesis === oldGenesis).map((r) => r.id);
+    if (oldHolding.length > 0) {
+      return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive", { names: stationNamesOf(inner, ws, oldHolding) }), 409));
     }
     if (probed.some((r) => r.kind === "head" && r.head.genesis !== expectedGenesis)) {
       return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
@@ -4598,8 +4635,8 @@ function probeStationsForAdopt(inner: Inner, ws: string, oldGenesis: string, exp
 /// - Live-probes stations to confirm zero stations still hold `oldGenesis` and at least one station holds `expectedGenesis`.
 /// - Reads Cloud `GET /v1/workspaces/:ws/lock` strictly as an untrusted hint to discover candidate approving app devices
 ///   (verifying structure, signatures, and non-disabled state first).
-/// - Starts a PAKE pairing try (`pairs.beginAdoptRoot`) with a zero-disclosure `later` hello; only after the user types
-///   the 6-digit PAKE code from a trusted device on `expectedGenesis` does `commitAdoptedRoot` atomically swap the pin.
+/// - Starts a PAKE pairing try (`pairs.beginAdoptRoot`) with a minimal `later` hello; only after the user types the
+///   6-digit PAKE code from a trusted device on `expectedGenesis` does `commitAdoptedRoot` atomically swap the pin.
 function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: string): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     if (inner.provider.kind !== "stillfail") return yield* Effect.fail(CoreError.invalid("workspace locks are not available for this provider"));
@@ -4629,35 +4666,42 @@ function adoptNewRoot(inner: Inner, sub: string, ws: string, expectedGenesis: st
     if (!validWorkspaceEntriesForRoot(ws, expectedGenesis, cloudClassified.head, cloudEntries, now(inner)) || fold(cloudEntries).disabled) {
       return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
     }
+    const isMoved = movedRoot(cloudEntries) !== null;
     const p = part(inner, ws);
     const base = p.base ?? bases.get(inner) ?? (yield* Effect.orElseSucceed(Effect.map(inner.mesh(), (m) => m.deviceId()), () => null));
     const leftHints = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis && r.entries === null ? (p.left.get(r.id) ?? []) : []));
     const chainHints = [...fold(cloudEntries).devices.values()]
       .filter((d) => d.kind === "app" && typeof d.sign_key === "string")
       .map((d) => d.id);
-    const personalHints = movedRoot(cloudEntries) !== null
+    const personalHints = isMoved
       ? inner.adb.personal().approvers(sub).map((d) => d.id)
       : [];
     const approvers = [...new Set([...leftHints, ...personalHints, ...chainHints])].filter((id) => id !== base && HEX64.test(id));
     if (approvers.length === 0) {
       return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
     }
-    yield* pairs.beginAdoptRoot(inner, ws, expectedGenesis, oldGenesis, oldHash, approvers);
+    yield* pairs.beginAdoptRoot(inner, ws, expectedGenesis, oldGenesis, oldHash, approvers, isMoved);
     return { started: true, genesis: expectedGenesis, approvers };
   });
 }
 
-/// Atomically commits a PAKE-verified replacement workspace lock root (`views/pair.ts` `approvedNow`), ONLY after a
-/// trusted device `approvedBy` proved possession of the 6-digit PAKE code and committed `targetHead` (`wsRoots[ws]`):
+export type AdoptTargetHead = Head & { movedRoots?: Record<string, string> };
+
+/// Atomically commits a PAKE-verified replacement workspace lock root (`client/core-ts/src/views/pair.ts` `approvedNow`),
+/// ONLY after a trusted device `approvedBy` proved possession of the 6-digit PAKE code and committed `targetHead`:
 /// - Live-probes stations under `p.turn` (failing closed if any station holds `oldGenesis`, conflicts, or none holds
 ///   `expectedGenesis`).
 /// - Fetches Cloud `GET /v1/workspaces/:ws/lock` (extending linearly from admitted station entries if longer, rejecting
 ///   any verified `disable`) and locally verifies signatures (`validWorkspaceEntriesForRoot`).
 /// - Cryptographically binds `targetHead` (from PAKE `approvedBy`) AND every live station head on `expectedGenesis` to
-///   lie on `bestEntries` (zero Cloud truncation / revocation rollback), and on unmoved locks verifies that BOTH
-///   `approvedBy` (active authorized signing app) and this device (`base`) appear on `bestEntries`.
-/// - Re-checks `held(ws)` synchronously with zero `yield`s before writing (single dedicated root-swap exception to
-///   `hold()`, documented beside `endConfirmedLock` in `client/core-ts/src/views/AGENTS.md`).
+///   lie on `bestEntries` (zero Cloud truncation / revocation rollback).
+/// - On unmoved locks, verifies BOTH `approvedBy` (active authorized signing app) and `base` (`sub === localSub`).
+/// - On moved locks, fetches & cryptographically verifies logs + bodies from admitting Node or Pion (`heads`+`bodies`)
+///   stations, binds every `(logGenesis, headHash)` in `targetHead.movedRoots` (blocking personal-log revocation
+///   rollback), computes `inForce`, and requires `said === "on"`, active `approvedBy`, and active `base` (`sub === localSub`),
+///   then persists the verified logs & bodies atomically beside the new pin (so Pion-only workspaces never stall in `waiting`).
+/// - Re-checks `isStillActive()`, `held(ws)`, station targets, and live `p.heads` synchronously with ZERO `yield`s
+///   before writing (single dedicated root-swap exception to `hold()`, documented beside `endConfirmedLock` in AGENTS.md).
 export function commitAdoptedRoot(
   inner: Inner,
   sub: string,
@@ -4666,7 +4710,8 @@ export function commitAdoptedRoot(
   oldGenesis: string,
   oldHash: string,
   approvedBy: string,
-  targetHead: Head,
+  targetHead: AdoptTargetHead,
+  opts?: { isStillActive?: () => boolean; joinedPersonal?: readonly Entry[] | null },
 ): Effect.Effect<void, CoreError> {
   const p = part(inner, ws);
   return p.turn.withPermits(1)(Effect.gen(function* () {
@@ -4720,6 +4765,12 @@ export function commitAdoptedRoot(
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
       }
     }
+    const base = p.base ?? bases.get(inner) ?? inner.meshNow()?.deviceId() ?? null;
+    if (base === null) {
+      return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+    }
+    let verifiedMovedLogs: { genesis: string; entries: Entry[]; aside?: Entry[] }[] | null = null;
+    let verifiedMovedBodies: unknown[] | null = null;
     if (movedRoot(bestEntries) === null) {
       const f = fold(bestEntries);
       const byDev = live(f.devices.get(approvedBy), atNow);
@@ -4727,12 +4778,123 @@ export function commitAdoptedRoot(
       if (!byDev || byDev.kind !== "app" || typeof byDev.sign_key !== "string" || (byDev.sub !== sub && byRole !== "owner" && byRole !== "admin")) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
       }
-      const base = p.base ?? bases.get(inner) ?? inner.meshNow()?.deviceId() ?? null;
-      if (base === null || live(f.devices.get(base), atNow) === undefined) {
+      const baseDev = live(f.devices.get(base), atNow);
+      if (baseDev === undefined || baseDev.sub !== sub) {
         return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
       }
+    } else {
+      // Moved workspace: require PAKE `movedRoots` commitment, fetch & cryptographically verify logs + bodies from
+      // admitting Node or Pion (`heads`+`bodies`) stations, bind every committed log head against rollback, and verify
+      // `inForce.said === "on"` with both `approvedBy` and `base` (`sub === localSub`) live BEFORE touching any pin!
+      const movedRoots = targetHead.movedRoots;
+      if (!isObject(movedRoots) || Object.keys(movedRoots).length === 0) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+      }
+      const admitting = probed.filter(
+        (r): r is Extract<AdoptProbe, { kind: "head" }> =>
+          r.kind === "head"
+          && r.head.genesis === expectedGenesis
+          && r.entries !== null
+          && (r.serves.includes("heads") || (r.serves.includes("bodies") && r.serves.includes("logs"))),
+      );
+      const fetched = yield* Effect.forEach(
+        admitting,
+        (r) =>
+          Effect.timeoutOption(
+            givenOf(inner, ws, r.id, {
+              heads: r.serves.includes("heads"),
+              bodies: r.serves.includes("bodies"),
+              logs: r.serves.includes("logs"),
+              always: true,
+              fresh: true,
+            }),
+            ASKED_MS,
+          ),
+        { concurrency: "unbounded" },
+      );
+      const mergedLogs = new Map<string, { entries: Entry[]; aside: Entry[] }>();
+      const mergeCandidateLog = (entries: readonly Entry[]) => {
+        if (entries.length === 0 || entries.length > CHAIN_MOST) return;
+        const first = entries[0]!;
+        const who = get(first.body, "sub");
+        if (first.kind !== "genesis" || typeof who !== "string") return;
+        let genesis: string;
+        try {
+          genesis = hashOf(first);
+        } catch {
+          return;
+        }
+        if (!HEX64.test(genesis)) return;
+        const wasLog = mergedLogs.get(genesis) ?? { entries: [], aside: [] };
+        try {
+          const kept = keep(wasLog, entries as Entry[], personRules(who, genesis));
+          mergedLogs.set(genesis, { entries: kept.kept.entries, aside: kept.kept.aside });
+        } catch {}
+      };
+      for (const item of fetched) {
+        if (item._tag !== "Some") continue;
+        for (const c of item.value.logs) {
+          mergeCandidateLog(arr(get(c, "entries")) as Entry[]);
+        }
+      }
+      if (opts?.joinedPersonal && opts.joinedPersonal.length > 0) mergeCandidateLog(opts.joinedPersonal);
+      const ownPinned = inner.adb.personal().pinnedOf(sub);
+      if (ownPinned.length > 0) mergeCandidateLog(ownPinned);
+      // Verify every log head committed by PAKE `approvedBy` appears on (at or before the head of) our verified logs.
+      const chainsForForce = new Map<string, readonly Entry[]>();
+      const storedChains = new Map<string, readonly Entry[]>();
+      for (const [g, l] of mergedLogs) {
+        chainsForForce.set(g, l.entries);
+        storedChains.set(g, [...l.entries, ...l.aside]);
+      }
+      for (const [g, minHead] of Object.entries(movedRoots)) {
+        if (!HEX64.test(g) || typeof minHead !== "string" || !HEX64.test(minHead)) {
+          return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+        }
+        const entries = chainsForForce.get(g);
+        if (!entries || !entries.some((e) => hashOf(e) === minHead)) {
+          return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptCloudMismatch"), 409));
+        }
+      }
+      // Keep only valid bodies committed by verified `ws { t, h }` log entries.
+      const seenBodies = new Set<string>();
+      const bodiesForForce: unknown[] = [];
+      for (const item of fetched) {
+        if (item._tag !== "Some") continue;
+        for (const b of item.value.bodies) {
+          const bh = bodyHash(b);
+          if (bh === null || seenBodies.has(bh)) continue;
+          if (bodyRefused(ws, b, storedChains, hashOf) !== null) continue;
+          seenBodies.add(bh);
+          bodiesForForce.push(b);
+        }
+      }
+      const eff = inForce(ws, bestEntries, chainsForForce, bodiesForForce, inner.host.nowMs());
+      if (eff.said !== "on") {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+      }
+      const byDev = live(eff.f.devices.get(approvedBy), atNow);
+      const byRole = byDev ? eff.f.members.get(byDev.sub)?.role : undefined;
+      if (!byDev || byDev.kind !== "app" || (byDev.sub !== sub && byRole !== "owner" && byRole !== "admin")) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+      }
+      const baseDev = live(eff.f.devices.get(base), atNow);
+      if (baseDev === undefined || baseDev.sub !== sub) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+      }
+      const ownRoot = opts?.joinedPersonal && opts.joinedPersonal.length > 0
+        ? hashOf(opts.joinedPersonal[0]!)
+        : inner.adb.personal().root(sub);
+      verifiedMovedLogs = [...mergedLogs.entries()]
+        .filter(([g]) => g !== ownRoot)
+        .map(([genesis, l]) => ({ genesis, entries: l.entries, ...(l.aside.length > 0 ? { aside: l.aside } : {}) }));
+      verifiedMovedBodies = bodiesForForce;
     }
-    // Zero-TOCTOU atomic commit: re-check `held(ws)` synchronously with zero `yield`s before writing.
+    // Zero-TOCTOU atomic commit: re-check pairing liveness, `held(ws)`, live station target set, and fresh `p.heads`
+    // synchronously with ZERO `yield`s before mutating any persisted record.
+    if (opts?.isStillActive && !opts.isStillActive()) {
+      return yield* Effect.fail(new CoreError("pair_ended", t("core-misc.lock.pairGone")));
+    }
     const cur = held(inner, ws);
     if (
       cur?.head?.genesis !== oldGenesis
@@ -4742,12 +4904,31 @@ export function commitAdoptedRoot(
     ) {
       return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), 409));
     }
+    const probedIds = new Set(probed.map((r) => r.id));
+    const currentTargets = [...new Set([...lockStations(inner, ws), ...pinnedHeld(inner, ws, oldGenesis)])];
+    const newlyOld: string[] = [];
+    for (const id of currentTargets) {
+      if (!probedIds.has(id)) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.changedMeanwhile", { what: t("core-misc.lock.reason.adoptNewRoot") }), 409));
+      }
+      if (p.unreachable.has(id)) continue;
+      const liveH = p.heads.get(id);
+      if (liveH === undefined || liveH === null) continue;
+      if (liveH.genesis === oldGenesis) {
+        newlyOld.push(id);
+      } else if (liveH.genesis !== expectedGenesis || liveH.seq >= bestEntries.length || entryHash(bestEntries[liveH.seq]!) !== liveH.hash) {
+        return yield* Effect.fail(new CoreError("lock_refused", t("core-misc.lock.adoptConflict"), 409));
+      }
+    }
+    if (newlyOld.length > 0) {
+      return yield* Effect.fail(new CoreError("lock_old_root_alive", t("core-misc.lock.adoptOldRootAlive", { names: stationNamesOf(inner, ws, newlyOld) }), 409));
+    }
     const agreedStations = probed.flatMap((r) => (r.kind === "head" && r.head.genesis === expectedGenesis ? [r.id] : []));
     letPinnedGo(inner, ws);
     clearResetGenesis(inner, ws);
     clearUncertainOpen(inner, ws, oldGenesis);
-    inner.data.put("lockLogs", ws, undefined);
-    inner.data.put("lockBodies", ws, undefined);
+    inner.data.put("lockLogs", ws, verifiedMovedLogs !== null && verifiedMovedLogs.length > 0 ? { logs: verifiedMovedLogs } : undefined);
+    inner.data.put("lockBodies", ws, verifiedMovedBodies !== null && verifiedMovedBodies.length > 0 ? { bodies: verifiedMovedBodies } : undefined);
     inner.data.put("lockPending", ws, undefined);
     p.force = null;
     p.plan = null;
