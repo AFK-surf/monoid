@@ -2559,22 +2559,18 @@ pub fn read_words_node(
 }
 
 ///|
-/// A round key in a bar (nav_button's) as a node: `side` across, round, its icon `icon_size` in the
-/// ink (or `ink`) in its middle, no disc behind it (a ground while pressed: its ripple), read out a button named
-/// `label`; `press` done as it is pressed.
-#callsite(autofill(loc))
-pub fn round_key_node(
+fn round_key_node_by(
   parent : @view.View,
   icon : String,
   label : () -> String,
-  press : () -> Unit,
-  side? : Double = 34.0,
-  icon_size? : Double = 22.0,
-  ink? : () -> Int64 = fn() { theme().p.text },
-  opener? : Opener,
-  icon_now? : () -> String,
-  loc~ : SourceLoc,
-) -> Unit {
+  press : (@view.View) -> Unit,
+  side : Double,
+  icon_size : Double,
+  ink : () -> Int64,
+  opener : Opener?,
+  icon_now : (() -> String)?,
+  loc : SourceLoc,
+) -> @view.View {
   let look = fn(k : @view.View, go : () -> Unit) {
     k
     .width(Is(Some(side)))
@@ -2595,16 +2591,52 @@ pub fn round_key_node(
   }
   match opener {
     Some(o) =>
-      @headless.disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(_) { @view.transition(press) }, fn(k, d) {
+      @headless.disclosure(made_for=loc, parent, label, fn() { o.open() }, fn(k) { @view.transition(fn() { press(k) }) }, fn(k, d) {
         look(k, fn() { d.press() })
       })
-      |> ignore
     None =>
-      @headless.button(made_for=loc, parent, label, fn(_) { press() }, fn(k, b) {
+      @headless.button(made_for=loc, parent, label, press, fn(k, b) {
         look(k, fn() { b.press() })
       })
-      |> ignore
   }
+}
+
+///|
+/// A round key in a bar (nav_button's) as a node: `side` across, round, its icon `icon_size` in the
+/// ink (or `ink`) in its middle, no disc behind it (a ground while pressed: its ripple), read out a button named
+/// `label`; `press` done as it is pressed.
+#callsite(autofill(loc))
+pub fn round_key_node(
+  parent : @view.View,
+  icon : String,
+  label : () -> String,
+  press : () -> Unit,
+  side? : Double = 34.0,
+  icon_size? : Double = 22.0,
+  ink? : () -> Int64 = fn() { theme().p.text },
+  opener? : Opener,
+  icon_now? : () -> String,
+  loc~ : SourceLoc,
+) -> Unit {
+  round_key_node_by(parent, icon, label, fn(_) { press() }, side, icon_size, ink, opener, icon_now, loc) |> ignore
+}
+
+///|
+/// `round_key_node` whose press handler receives the button node itself and returns that button view, so anchored menus
+/// and `menu_drag_button` attach directly to the button without an extra interactive wrapper that would clamp hit room.
+#callsite(autofill(loc))
+pub fn round_key_opens_node(
+  parent : @view.View,
+  icon : String,
+  label : () -> String,
+  open : (@view.View) -> Unit,
+  side? : Double = 34.0,
+  icon_size? : Double = 22.0,
+  ink? : () -> Int64 = fn() { theme().p.text },
+  opener? : Opener,
+  loc~ : SourceLoc,
+) -> @view.View {
+  round_key_node_by(parent, icon, label, open, side, icon_size, ink, opener, None, loc)
 }
 
 ///|

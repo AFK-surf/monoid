@@ -500,3 +500,41 @@ test "the workspaces, nine: on each screen, narrow, in large words and in Englis
   ws_kept(ws_many_over(390.0, 844.0, platform=2, scale=1.3), "words at 1.3")
   ws_kept(ws_many_over(390.0, 844.0, platform=2, lang="en"), "English")
 }
+
+///|
+test "home workspace pull-down emits TextHandleMove haptic once per crossed workspace row on Android" {
+  new_run()
+  let src = fixture("home")
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2)
+  t.draw()
+  let ticks = fn() { t.haptics().filter(fn(h) { h == @ui.Haptic::TextHandleMove }).length() }
+  let (wx, wy) = t.find("星火工作室").unwrap()
+  let before = ticks()
+  t.touch(0, wx, wy)
+  t.touch(1, wx, wy + 24.0)
+  t.draw()
+  guard ws_panel(t) is Some(p) else { fail("expected workspace popover after pull-down") }
+  let (sx, sy, sw, sh) = p.rect
+  let in_panel = fn(name : String) -> (Double, Double) {
+    let w = t
+      .words()
+      .iter()
+      .find_first(fn(w) { w.0 == name && w.1 >= sx && w.1 <= sx + sw && w.2 > wy + 16.0 && w.2 <= sy + sh })
+      .unwrap()
+    (w.1 + w.3 / 2.0, w.2 + w.4 / 2.0)
+  }
+  let (ax, ay) = in_panel("星火工作室")
+  let (bx, by) = in_panel("个人")
+  t.touch(1, ax, ay)
+  assert_eq(ticks() - before, 1, msg="entering first workspace row emits 1 TextHandleMove haptic")
+  t.touch(1, ax + 4.0, ay)
+  assert_eq(ticks() - before, 1, msg="staying on same row must not duplicate haptic")
+  t.touch(1, bx, by)
+  assert_eq(ticks() - before, 2, msg="crossing to second workspace row emits 2nd haptic")
+  // Release outside to dismiss without switching
+  t.touch(1, 10.0, 800.0)
+  t.touch(2, 10.0, 800.0)
+  t.draw()
+  assert_false(@sf.presenting())
+  assert_eq(ticks() - before, 2, msg="leaving and releasing outside must not emit extra haptic")
+}

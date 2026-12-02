@@ -282,6 +282,9 @@ fn cd_menu_node(a : @view.View, core : Core, here : () -> Here, station : String
   @sf.icon_action_opens_node(a, "more", fn() { @sf.t("common.more") }, fn(m) {
     @sf.menu(cd_menu_items(core, @signals.untracked(here), station, @signals.untracked(cv)), from=Node(m), along=End)
   })
+  |> @sf.menu_drag_button(count=fn() {
+    cd_menu_items(core, @signals.untracked(here), station, @signals.untracked(cv)).iter().filter(fn(x) { x is Some(_) }).count()
+  })
   |> ignore
 }
 

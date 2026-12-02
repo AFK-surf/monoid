@@ -2477,6 +2477,9 @@ pub fn room_of(Double) -> @ui.Space
 #callsite(autofill(loc))
 pub fn round_key_node(@view.View, String, () -> String, () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, loc~ : SourceLoc) -> Unit
 
+#callsite(autofill(loc))
+pub fn round_key_opens_node(@view.View, String, () -> String, (@view.View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : SourceLoc) -> @view.View
+
 pub let rove_lent : @view.Lent[RovingHover]
 
 #callsite(autofill(loc))

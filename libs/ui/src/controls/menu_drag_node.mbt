@@ -10,6 +10,18 @@ priv struct MenuDrag {
 let menu_drag_lent : @view.Lent[MenuDrag] = @view.Lent::new()
 
 ///|
+/// Update the highlighted item during a touch menu drag/scrub and emit one `TextHandleMove` haptic
+/// whenever the finger enters a different enabled item.
+fn menu_drag_set_over(over : @signals.Signal[@view.NodeId?], next : @view.NodeId?) -> Unit {
+  if over.untracked() != next {
+    over.set(next)
+    if next is Some(_) {
+      @ui.haptic(TextHandleMove)
+    }
+  }
+}
+
+///|
 /// Install on a button that opens a menu. Each menu takes input only from its opener.
 pub fn menu_drag_button(
   button : @view.View,
@@ -19,7 +31,6 @@ pub fn menu_drag_button(
   can? : () -> Bool = fn() { true },
   side? : @ui.Side = Bottom,
 ) -> @view.View {
-  guard @ui.platform() == 1 else { return button }
   let drag : MenuDrag = { tracking: false, layer: None, cancel: fn() {  }, over: @signals.signal(None) }
   button.lends(menu_drag_lent, drag)
   .claims(fn(dx, dy) {
@@ -34,7 +45,7 @@ pub fn menu_drag_button(
         drag.tracking = true
         button.press() |> ignore
       }
-      Moved => drag.over.set(drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
+      Moved => menu_drag_set_over(drag.over, drag.item_at(d.wx, d.wy).map(fn(v) { v.id() }))
       Up | Off => {
         let target = if d.kind == Up { drag.item_at(d.wx, d.wy) } else { None }
         let cancel = match drag.layer {
