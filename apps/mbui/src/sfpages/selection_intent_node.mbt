@@ -413,7 +413,14 @@ fn intent_notes_node(
     guard p.lent(intent_note_margin) is Some(margin) else { return }
     o.each(notes, fn(n) { n.id }, fn(cell, n) {
       let anchor = n.untracked().anchor
-      cell.in_margin(margin, gap=@ui.Space::S2.px(), fn() { intent_note_piece(p, anchor) }) |> ignore
+      cell.in_margin(
+        margin,
+        gap=@ui.Space::S2.px(),
+        top_clear=top,
+        bottom_clear=fn() { @ui.Space::S4.px() },
+        fn() { intent_note_piece(p, anchor) },
+      )
+      |> ignore
       intent_note_card(cell, src, here, origin, fn() { n.get() })
     })
   })

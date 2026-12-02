@@ -471,3 +471,57 @@ test "Poke cards from adjacent Markdown blocks keep a gap and follow the first l
     assert_true(heads[i] > ends[i - 1] + 8.0, msg="the next card's head must clear the preceding card's last line")
   }
 }
+
+///|
+test "大屏, stacking 戳一下 cards near the bottom shifts them up so the last card stays inside the window" {
+  new_run()
+  @sf.presenters_reset()
+  let base = fixture("chat")
+  let src : Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      let snap = base.topic(name, params).get().snapshot()
+      guard name == "chat" && snap.value is Some(v) else { return snap }
+      let text = "First alpha.\n\nSecond beta.\n\nThird gamma."
+      let md : Json = [["p", [[0, 12]]], ["p", [[14, 26]]], ["p", [[28, 40]]]]
+      let messages = items(Some(v), "messages").filter(fn(m) {
+        let seq = number(Some(m), "seq")
+        seq == 7.0 || seq == 8.0
+      })
+      let thread = with_fields(v, [("messages", Json::array(messages))])
+      { ..snap, value: Some(with_chat_message(thread, 8.0, [("text", Json::string(text)), ("md", md)])) }
+    },
+    call: fn(name, params, cb) {
+      if name == "chat.selectionIntent" {
+        cb(Ok({ "reply": "## 步骤\n\n1. 改版本号\n2. 写更新说明\n3. 打包并上传" }))
+      } else {
+        (base.call)(name, params, cb)
+      }
+    },
+  }
+  open_chat({ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.check_looks(false)
+  t.run_for(@ui.move_most_ms)
+  exp_set(t, src, ["selectionIntent"], true)
+  let poke = fn(words : String) raise {
+    let (x, y, w, h) = quote_nodes_words(t, words)
+    t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+    t.run_for(@ui.move_most_ms)
+    t.click(Button, label="戳一下")
+    t.run_for(@ui.move_most_ms)
+  }
+  poke("First alpha.")
+  poke("Second beta.")
+  poke("Third gamma.")
+  let heads = t.words().filter(fn(w) { w.0 == "戳一下" }).map(fn(w) { w.2 })
+  let ends = t.words().filter(fn(w) { w.0.contains("打包并上传") }).map(fn(w) { w.2 + w.4 })
+  heads.sort()
+  ends.sort()
+  assert_eq(heads.length(), 3)
+  assert_eq(ends.length(), 3)
+  for i in 1..<heads.length() {
+    assert_true(heads[i] > ends[i - 1] + 8.0, msg="cards keep gap: \{heads[i]} > \{ends[i - 1]}")
+  }
+  assert_true(ends[2] <= 800.0 - @ui.Space::S4.px() + 1.0, msg="last card stays inside window bottom: \{ends[2]}")
+}

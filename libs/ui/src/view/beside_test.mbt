@@ -824,3 +824,63 @@ test "a fading margin item releases its space before it leaves the tree" {
   assert_true(tree.leaving(ids[0]))
   assert_eq(tree.drawn_of(ids[1]).unwrap().y, 20.0)
 }
+
+///|
+test "margin items near the bottom shift up to stay within margin bounds" {
+  let ids : Array[@view.NodeId] = []
+  let tree = @view.Tree::new(fn(root) {
+    let item = fn(top : Double, h : Double) {
+      root.box(fn(cell) {
+        ids.push(cell.id())
+        cell.over(Is(true)).width(Is(Some(80.0))).height(Is(Some(h)))
+        .in_margin(
+          root,
+          gap=8.0,
+          top_clear=fn() { 40.0 },
+          bottom_clear=fn() { 16.0 },
+          fn() { Some((root, fn(_, _) { Some((0.0, top, 1.0, 1.0)) })) },
+        )
+        |> ignore
+      })
+      |> ignore
+    }
+    item(150.0, 60.0)
+    item(220.0, 60.0)
+    item(230.0, 60.0)
+  }, time=fn() { 0.0 })
+  tree.frame(400.0, 300.0) |> ignore
+  let d0 = tree.drawn_of(ids[0]).unwrap()
+  let d1 = tree.drawn_of(ids[1]).unwrap()
+  let d2 = tree.drawn_of(ids[2]).unwrap()
+  // Max bottom = 300 - 16 = 284; 3 items of height 60 with 8px gap stack into [88, 284].
+  assert_eq(d2.y, 224.0)
+  assert_eq(d1.y, 156.0)
+  assert_eq(d0.y, 88.0)
+}
+
+///|
+test "margin items anchored below the viewport are not pulled into view" {
+  let ids : Array[@view.NodeId] = []
+  let tree = @view.Tree::new(fn(root) {
+    let item = fn(top : Double, h : Double) {
+      root.box(fn(cell) {
+        ids.push(cell.id())
+        cell.over(Is(true)).width(Is(Some(80.0))).height(Is(Some(h)))
+        .in_margin(
+          root,
+          gap=8.0,
+          top_clear=fn() { 40.0 },
+          bottom_clear=fn() { 16.0 },
+          fn() { Some((root, fn(_, _) { Some((0.0, top, 1.0, 1.0)) })) },
+        )
+        |> ignore
+      })
+      |> ignore
+    }
+    item(100.0, 60.0)
+    item(350.0, 60.0)
+  }, time=fn() { 0.0 })
+  tree.frame(400.0, 300.0) |> ignore
+  assert_eq(tree.drawn_of(ids[0]).unwrap().y, 100.0)
+  assert_eq(tree.drawn_of(ids[1]).unwrap().y, 350.0)
+}
