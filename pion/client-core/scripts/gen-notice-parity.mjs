@@ -38,9 +38,9 @@ for (const m of src.matchAll(/^\s+"([^"\n]+)",$/gm)) {
 }
 const extra = [
   "⚠️ 运行失败：额度用完了。", "已切换模型", "⚠️ 登录 Work 失败：令牌过期。 ", "登录失败",
-  "账号「jiachen@cue.surf」已开始使用积分，当前剩余 60,822.81 积分", "账号「a」已开始使用积分（不限额）",
+  "账号「lin@example.com」已开始使用积分，当前剩余 60,822.81 积分", "账号「a」已开始使用积分（不限额）",
   "帳號「a」已開始使用點數，目前剩餘 12 點", "帳號「a」已開始使用點數（不限額）",
-  "Account “jiachen@cue.surf” is now using credits (60,822.81 credits remaining)", "Account “a” is now using credits (unlimited)",
+  "Account “lin@example.com” is now using credits (60,822.81 credits remaining)", "Account “a” is now using credits (unlimited)",
   "アカウント「a」でクレジットの使用を開始しました（残り 5 クレジット）", "アカウント「a」でクレジットの使用を開始しました（無制限）",
   "계정 \"a\"에서 크레딧 사용을 시작했습니다 (잔액 5 크레딧)", "계정 \"a\"에서 크레딧 사용을 시작했습니다 (무제한)",
   "⏳ 已进入排队：当前可用账号「alice@example.com」已达并发上限（8/8 个运行中会话），有空位后将自动启动。点击「重试」或直接回复即可插队立即启动，也可在账号设置中调整并发上限。",
