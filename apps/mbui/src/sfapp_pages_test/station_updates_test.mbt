@@ -172,11 +172,14 @@ test "全部更新 updates every updatable station at once, skips those already 
 }
 
 ///|
-test "combined app and station dialog updates stations first and only triggers app update after all station calls settle" {
+test "combined app and station dialog updates stations first, preserves barrier across reopen and partial failure, and disables client row" {
   new_run()
   let base = fixture("station-updates-app")
   let calls : Array[Made] = []
   let in_flight : @signals.Signal[Array[Json]] = @signals.signal([])
+  let remove_in_flight = fn(station : String) {
+    in_flight.set(in_flight.get().filter(fn(d) { text(field(Some(d), "params"), "station") != station }))
+  }
   let src : @sfbase.Source = {
     ..base,
     topic_read: fn(name, params) {
@@ -188,7 +191,13 @@ test "combined app and station dialog updates stations first and only triggers a
       }
     },
     call: fn(name, params, done) {
-      calls.push({ name, params, bytes: None, done })
+      let wrapped = fn(r) {
+        if name == "software.update" {
+          remove_in_flight(text(Some(params), "station"))
+        }
+        done(r)
+      }
+      calls.push({ name, params, bytes: None, done: wrapped })
       if name == "software.update" {
         let next = in_flight.get().copy()
         next.push({ "call": Json::string(name), "params": params, "stage": Json::string("running") })
@@ -210,15 +219,91 @@ test "combined app and station dialog updates stations first and only triggers a
   t.frame()
   let asked = calls.filter(fn(c) { c.name == "software.update" })
   assert_eq(asked.length(), 2)
-  // (app restart must not run while station update calls are still in flight, and the button disables)
+  // (app restart must not run while station update calls are still in flight; both footer and client row disable)
   assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
   assert_true(t.query(Button, label="全部更新").unwrap().disabled)
-  // (first station settles: still waiting for the second)
+  assert_true(t.query(Button, label="重启更新").unwrap().disabled)
+  // (P1 #2: S2 fails and leaves in_flight while S1 is still in flight — button must stay disabled)
+  (asked[1].done)(Err("timeout"))
+  t.frame()
+  assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
+  assert_true(t.query(Button, label="全部更新").unwrap().disabled)
+  assert_true(t.query(Button, label="重启更新").unwrap().disabled)
+  // (P1 #1: close and reopen dialog while S1 is still in flight — barrier must survive)
+  let close_btn = t.query(Button, label="关闭")
+  assert_true(close_btn is Some(_), msg="close: " + t.semantics_dump())
+  t.click(Button, label="关闭")
+  t.run_for(@ui.move_most_ms)
+  let reopen = t.query(Button, label="重启更新")
+  assert_true(reopen is Some(_), msg="reopen: " + t.semantics_dump())
+  let (rx, ry, rw, rh) = reopen.unwrap().rect
+  t.tap(rx + rw / 2.0, ry + rh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.query(Button, label="全部更新") is Some(_), msg="reopened: " + t.semantics_dump())
+  assert_true(t.query(Button, label="全部更新").unwrap().disabled)
+  assert_true(t.query(Button, label="重启更新").unwrap().disabled)
+  // (S1 settles — all station updates are now done, so app update fires once)
+  (asked[0].done)(Ok(Json::object({})))
+  t.frame()
+  assert_true(t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
+}
+
+///|
+test "全部更新 waits for station updates already started from individual row buttons before updating the client" {
+  new_run()
+  let base = fixture("station-updates-app")
+  let calls : Array[Made] = []
+  let in_flight : @signals.Signal[Array[Json]] = @signals.signal([])
+  let remove_in_flight = fn(station : String) {
+    in_flight.set(in_flight.get().filter(fn(d) { text(field(Some(d), "params"), "station") != station }))
+  }
+  let src : @sfbase.Source = {
+    ..base,
+    topic_read: fn(name, params) {
+      if name == "doing" {
+        let cur = in_flight.get()
+        { value: Some({ "doing": Json::array(cur) }), error: None, version: cur.length() }
+      } else {
+        (base.topic_read)(name, params)
+      }
+    },
+    call: fn(name, params, done) {
+      let wrapped = fn(r) {
+        if name == "software.update" {
+          remove_in_flight(text(Some(params), "station"))
+        }
+        done(r)
+      }
+      calls.push({ name, params, bytes: None, done: wrapped })
+      if name == "software.update" {
+        let next = in_flight.get().copy()
+        next.push({ "call": Json::string(name), "params": params, "stage": Json::string("running") })
+        in_flight.set(next)
+      } else {
+        (base.call)(name, params, done)
+      }
+    },
+  }
+  open_fixture_over("station-updates-app", src)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0)
+  t.frame()
+  t.tells_update("{\"phase\":\"ready\",\"percent\":-1,\"error\":\"\",\"file\":\"stillfail-beta-0.1.5640.apk\",\"away\":false}")
+  t.run_for(@ui.move_most_ms)
+  // Start both updatable stations via their own row buttons first (更新 + 重试)
+  t.click(Button, label="更新")
+  t.click(Button, label="重试")
+  t.frame()
+  let asked = calls.filter(fn(c) { c.name == "software.update" })
+  assert_eq(asked.length(), 2)
+  // Now updatable() is empty, only the client row is actionable — pressing 全部更新 must still wait for both stations
+  t.click(Button, label="全部更新")
+  t.frame()
+  assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
+  assert_true(t.query(Button, label="全部更新").unwrap().disabled)
   (asked[0].done)(Ok(Json::object({})))
   t.frame()
   assert_true(!t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
-  // (second station settles — even with an error — so app update now fires)
-  (asked[1].done)(Err("timeout"))
+  (asked[1].done)(Ok(Json::object({})))
   t.frame()
   assert_true(t.update_asked().contains("apply"), msg="\{Repr(t.update_asked())}")
 }

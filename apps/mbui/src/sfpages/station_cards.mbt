@@ -95,6 +95,7 @@ let software_failed : @sf.LiveMap[String, String] = @sf.LiveMap::new()
 ///|
 fn station_cards_reset() -> Unit {
   software_failed.clear()
+  station_updates_reset()
 }
 
 ///|
