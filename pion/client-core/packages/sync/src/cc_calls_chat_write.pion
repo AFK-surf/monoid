@@ -47,6 +47,27 @@ fn ClientCore::pending_key_made(self : ClientCore) -> String {
   key
 }
 
+/// A message's key (`outgoing`'s `idem`: 16 random bytes in hex), its tail counted on where the draw is in use already
+/// here (as `pending_key_made` does for a chat's).
+fn ClientCore::message_key_made(self : ClientCore) -> String {
+  let drawn = base_codec::hex_encode(self.db.shell.random(16))
+  let mut key = drawn
+  let mut n = 0
+  while self.local_outbox.message_key_used(key) {
+    n += 1
+    let hex = "0123456789abcdef"
+    let sb = StringBuilder::new()
+    let mut shift = 12
+    while shift >= 0 {
+      let d = n / (1 << shift) % 16
+      sb.write_string(hex.slice(d, d + 1))
+      shift -= 4
+    }
+    key = drawn.slice(0, 28) + sb.to_string()
+  }
+  key
+}
+
 /// `chat.create` (`core/calls.ts`: `station`, `runtime`, optional `model`, `effort`, `profile`, `profiles`): a chat
 /// asked for of its station, shown at once from what is known here; answers `{ key }`, its `new:` key.
 fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
@@ -96,6 +117,105 @@ fn ClientCore::call_chat_create(self : ClientCore, id : Int64, params : base_cod
   }
 }
 
+/// `chat.send` by session (`core/calls.ts` `chatSendTo`: `station`, `session`, `text`, `attachments`, `quotes`,
+/// `client`), as `views/calls.ts` `chatSendTo`: to a chat asked for here and made, its thread's outbox; one not made
+/// yet, kept with it (`pendingQueue`) and sent, in order, once its station makes it, the chat asked for again where its
+/// asking had failed; a listed chat, its thread's outbox. Answers `{ id }` (and the thread's send's fields).
+fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let station = match proto_str(params, "station") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "station")))
+  }
+  let session = match proto_str(params, "session") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, chat_param_missing(self.lang, "session")))
+  }
+  match self.write_refused(station) {
+    Some(e) => return Some(protocol::CoreEvent::Err(id, e))
+    None => ()
+  }
+  let text = match proto_str(params, "text") {
+    Some(t) => t
+    None => ""
+  }
+  let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
+  // (its key drawn here, `outgoing`'s `idem`: what the station knows the message by)
+  let idem = self.message_key_made()
+  let attachments = match base_codec::json_get(params, "attachments") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let quotes = match base_codec::json_get(params, "quotes") {
+    Some(v) => v
+    None => base_codec::json_arr([])
+  }
+  let client = base_codec::json_get(params, "client")
+  let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
+  let thread = match self.local_outbox.pending_thread(station, session) {
+    Some(Some(th)) => th
+    Some(None) => {
+      let fields : Array[(String, base_codec::Json)] = [
+        ("text", base_codec::json_str(text)),
+        ("attachments", attachments),
+        ("quotes", quotes),
+        ("queued", base_codec::json_bool(true)),
+        ("idem", base_codec::json_str(idem)),
+        ("clientKey", base_codec::json_str(idem)),
+        ("author", base_codec::json_str(author)),
+      ]
+      match client {
+        Some(c) => fields.push(("client", c))
+        None => ()
+      }
+      let failed = match self.local_outbox.pending_of(session) {
+        Some(op) => op.failed.is_some()
+        None => false
+      }
+      match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now()) {
+        Some(qid) => {
+          if failed {
+            let _ = self.local_outbox.make_pending_again(self.rt, session)
+          }
+          return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
+        }
+        None => return no_chat
+      }
+    }
+    None => {
+      if session.starts_with(PENDING_PREFIX) {
+        return no_chat
+      }
+      match self.lookup_thread_for_session(station, session) {
+        Some(th) => th
+        None => return no_chat
+      }
+    }
+  }
+  match self.local_outbox.send_message(
+    self.rt,
+    thread,
+    idem,
+    author,
+    text,
+    self.rt.now(),
+    station=Some(station),
+    attachments=Some(attachments),
+    quotes=Some(quotes),
+    client=client,
+  ) {
+    sql::SqlResult::Ok(_) =>
+    Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+      ("id", base_codec::json_str(idem)),
+      ("station", base_codec::json_str(station)),
+      ("thread", base_codec::json_int(thread)),
+      ("queued", base_codec::json_bool(true)),
+      ("clientKey", base_codec::json_str(idem)),
+      ("idem", base_codec::json_str(idem)),
+    ]), None))
+    sql::SqlResult::Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
 /// The outbox's refusal of a retry or a discard in the person's words (`core-misc.call.*`).
 fn outbox_refusal(lang : String, code : String) -> protocol::CoreError {
   let key = match code {
@@ -133,9 +253,12 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
     match self.local_outbox.pending_thread(station, session) {
       Some(Some(th)) => th
       Some(None) => {
-        // (a chat asked for here and not made: asked for again; what waited for it is this device's alone)
+        // (a chat asked for here and not made: asked for again; what waited for it is this device's alone, dropped
+        // from it, the chat given up once nothing waits for it after it failed: `pendingDiscard`)
         if retry {
           let _ = self.local_outbox.make_pending_again(self.rt, session)
+        } else {
+          let _ = self.local_outbox.pending_discard(session, entry)
         }
         return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       }

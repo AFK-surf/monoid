@@ -61,6 +61,8 @@ pub struct ClientCore {
   pub auth : AuthGenTracker
   pub membership : MembershipAuthority
   pub doing : DoingTracker
+  // The orders the `projects` and `tags` topics' first pages were made in (`views/projects.ts` `pageSnapshots`).
+  pub project_pages : views::ProjectPages
   pub composers : ComposerManager
   extra_events : Map[String, StationEvents]
   extra_sync : Map[String, SyncScheduler]
@@ -205,6 +207,7 @@ pub fn ClientCore::new(
     auth: auth,
     membership: membership,
     doing: DoingTracker::new(),
+    project_pages: views::ProjectPages::new(),
     composers: ComposerManager::new(db),
     extra_events: Map::new(),
     extra_sync: Map::new(),

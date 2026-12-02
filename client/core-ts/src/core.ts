@@ -75,7 +75,7 @@ import { Rigs } from "./rigs.ts";
 import { Devices } from "./devices.ts";
 import { Signer } from "./lock.ts";
 import { EarlyReads, PersonalLock } from "./personal-lock.ts";
-import { answersOf, asked, bindPerson, enrolled, inForceOf, keepToPerson, lockSeen, movedBySelf, movedHere, ownLockEnv, ownLockFor, personStations, personalStations, pinHash, refusedAgain, safeNow, signerKnown, signerOf, signsAs, takeOffBound, tellStations, tookOrRefused, withBound } from "./views/lock.ts";
+import { answersOf, asked, bindPerson, enrolled, inForceOf, keepToPerson, lockSeen, movedBySelf, movedHere, ownLockEnv, ownLockFor, personStations, personalStations, pinHash, refusedAgain, safeNow, signerKnown, signerLoading, signerOf, signsAs, takeOffBound, tellStations, tookOrRefused, withBound } from "./views/lock.ts";
 import { personalBegin, personalCancel, personalDialled, personalPairState, personalProve, personalUnverified } from "./views/pair.ts";
 import { envOf, Views } from "./views/views.ts";
 import * as xshare from "./views/xshare.ts";
@@ -564,6 +564,7 @@ export class Core {
           signBase: (bytes) => Effect.flatMap(inner.mesh(), (m) => (typeof m.sign === "function" ? Effect.succeed(hex(m.sign(bytes).signature)) : Effect.fail(new CoreError("personal_no_key", "mesh signer unavailable")))),
           label: () => prefs.deviceName(inner.data) ?? "",
           signKey: () => signerOf(inner),
+          signerReady: () => inner.host.appKeys === true && signerLoading(inner) === null,
           makeSignKey: () => (inner.host.appKeys ? Effect.map(Effect.orElseSucceed(Signer.make(inner.host), () => null), (signer) => {
             if (signer) signerKnown(inner, signer.id);
             return signer?.id ?? null;
