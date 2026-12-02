@@ -378,8 +378,9 @@ fn ClientCore::confirmed_station_briefs(
   self : ClientCore,
   ws_scope : String,
   key_prefix : String = "chats:",
+  is_online : Option[(String) -> Bool] = None,
 ) -> Array[views::StationBrief] {
-  let raw_briefs = self.station_briefs_for_scope(ws_scope)
+  let raw_briefs = self.station_briefs_for_scope(ws_scope, is_online=is_online)
   let out : Array[views::StationBrief] = []
   for i in 0..<raw_briefs.length() {
     let addr = if raw_briefs[i].address.length() > 0 { raw_briefs[i].address } else { raw_briefs[i].id }

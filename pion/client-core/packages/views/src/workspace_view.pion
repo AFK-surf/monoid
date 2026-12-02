@@ -232,11 +232,14 @@ fn project_overview_row(ov : base_codec::Json) -> base_codec::Json {
 /// Project `stations` list topic (`Array[StationRow]`, strictly conforming to `shapes/station.ts`).
 /// Strips detail-only heavy fields (`runtimes`, `models`, `apiProviders`, `profiles`, `connects`,
 /// `slackUsers`, `slackTeams`, `logins`, `updates`, `agentEnv`).
+/// `online`, where the host knows its links to the stations, says which are online: their state is then the link's
+/// (`reconnecting` false, `stateText` and `summary` the link's words), never what a document kept of it says.
 pub fn project_stations(
   db : sql::Sql,
   workspace_id : String,
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
+  online : Option[(String) -> Bool] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -262,23 +265,31 @@ pub fn project_stations(
       Some(s) => s
       None => id
     }
-    let online = j_bool(j, "online")
-    let reconnecting = j_bool(j, "reconnecting")
-    let state_busy = j_bool(j, "stateBusy")
-    let state_text = match j_opt_str(j, "stateText") {
-      Some(s) => s
-      None => if online { i18n::tr(lang, "core-logic.looks.station.online") } else { i18n::tr(lang, "core-logic.looks.station.offline") }
+    let linked = match online {
+      Some(f) => Some(f(r.address))
+      None => None
     }
-    let summary = match j_opt_str(j, "summary") {
-      Some(s) => s
-      None => state_text
+    let is_online = match linked {
+      Some(b) => b
+      None => j_bool(j, "online")
+    }
+    let reconnecting = linked.is_none() && j_bool(j, "reconnecting")
+    let state_busy = j_bool(j, "stateBusy")
+    let link_text = if is_online { i18n::tr(lang, "core-logic.looks.station.online") } else { i18n::tr(lang, "core-logic.looks.station.offline") }
+    let state_text = match (linked, j_opt_str(j, "stateText")) {
+      (None, Some(s)) => s
+      _ => link_text
+    }
+    let summary = match (linked, j_opt_str(j, "summary")) {
+      (None, Some(s)) => s
+      _ => state_text
     }
     let sf : Array[(String, base_codec::Json)] = [
       ("station", base_codec::json_str(r.address)),
       ("id", base_codec::json_str(id)),
       ("name", base_codec::json_str(name)),
       ("summary", base_codec::json_str(summary)),
-      ("online", base_codec::json_bool(online)),
+      ("online", base_codec::json_bool(is_online)),
       ("reconnecting", base_codec::json_bool(reconnecting)),
       ("stateText", base_codec::json_str(state_text)),
       ("stateBusy", base_codec::json_bool(state_busy)),
