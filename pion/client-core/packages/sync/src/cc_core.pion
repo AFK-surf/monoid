@@ -1,0 +1,354 @@
+// `ClientCore`: its state and its construction.
+
+import "base_codec"
+import "effect"
+import "form"
+import "i18n"
+import "lock"
+import "outbox"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+struct MarksWanted {
+  mut in_flight : Bool
+  mut whole : Bool
+  sessions : Array[String]
+  threads : Array[Int]
+}
+
+struct PendingWireEvent {
+  json : String
+  bytes : Option[Bytes]
+  is_handshake : Bool
+}
+
+struct WorkspaceLockSlot {
+  mut lock_state : Option[lock::LockState]
+  mut lock_root : Option[String]
+  mut lock_kept_entries : Array[form::Json]
+  mut lock_kept_aside : Array[form::Json]
+  mut lock_seen : Option[base_codec::Json]
+  mut lock_corrupt : Bool
+  mut lock_effective : Option[views::EffectiveLockState]
+}
+
+fn empty_lock_slot() -> WorkspaceLockSlot {
+  WorkspaceLockSlot::{
+    lock_state: None,
+    lock_root: None,
+    lock_kept_entries: [],
+    lock_kept_aside: [],
+    lock_seen: None,
+    lock_corrupt: false,
+    lock_effective: None,
+  }
+}
+
+let PENDING_WIRE_MAX : Int = 256
+
+pub struct ClientCore {
+  pub mut workspace : String
+  pub mut station : String
+  pub rt : effect::Runtime
+  pub mut db : sql::Sql
+  pub md_store : store::MdStore
+  pub outbox : outbox::FrameOutbox[CoreEvent]
+  pub mut events : StationEvents
+  pub local_outbox : LocalOutbox
+  pub mut sync : SyncScheduler
+  pub auth : AuthGenTracker
+  pub membership : MembershipAuthority
+  pub doing : DoingTracker
+  pub composers : ComposerManager
+  extra_events : Map[String, StationEvents]
+  extra_sync : Map[String, SyncScheduler]
+  extra_locks : Map[String, WorkspaceLockSlot]
+  station_admitted_epochs : Map[String, Int64]
+  inflight_confirm_refresh : Map[String, Bool]
+  chat_peeks : ChatPeekStore
+  marks_wanted : Map[String, MarksWanted]
+  mut live : Bool
+  pub router : protocol::Slice1Router
+  pub mut rows_memo : views::RowsMemo
+  pub mut viewer_marks : views::ViewerMarks
+  pending_dirty_rows : Array[(String, String)]
+  mut wire_sink : Option[(String, Option[Bytes]) -> Unit]
+  pending_wire_events : Array[PendingWireEvent]
+  lock_digest_by_ws : Map[String, String]
+  lock_sec_digest_by_ws : Map[String, String]
+  mut on_runtime_boundary : Option[(AuthBoundaryEvent) -> Unit]
+  mut on_auth_key_confirmed : Option[(String, String) -> Unit]
+  mut extra_subs_provider : Option[() -> Array[protocol::Topic]]
+  mut on_credential_refresh : Option[(String) -> Unit]
+  mut on_workspace_refresh : Option[(String) -> Unit]
+  mut on_station_admission_needed : Option[(String) -> Unit]
+  mut on_workspace_lock_changed : Option[(String) -> Unit]
+  mut on_workspace_dropped : Option[(String, Array[String]) -> Unit]
+  mut on_accounts_persisted : Option[(base_codec::Json) -> Result[Unit, String]]
+  mut on_session_invalidated : Option[(String) -> Unit]
+  pub lock_pending : views::LockPendingQueue
+  pub auth_store : views::AccountStore
+  pub account_sessions : Map[String, String]
+  pub login_flow : views::LoginFlowMachine
+  pub vault_approvals : views::VaultApprovalQueue
+  pub file_reads : views::SharedFileReads
+  pub mut cloud_origin : String
+  pub presets_held : Array[views::PresetRecord]
+  pub other_presets_held : Array[views::PresetRecord]
+  pub stars_held : Array[views::StarEntry]
+  pub board_drafts_held : Array[views::BoardDraftRecord]
+  pub downloads_held : Array[views::DownloadEntry]
+  pub status_waits : Array[views::StatusWaitEntry]
+  pub status_downs : Array[views::StatusDownSocket]
+  pub status_db_notes : Array[views::StatusDbNote]
+  pub notices_held : Array[views::NoticeItemInput]
+  pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
+  pub vault_key_asks : Array[views::VaultKeyAskInput]
+  pub mut notify_on : Bool
+  pub mut notify_asked : Bool
+  pub mut notify_push : Bool
+  pub mut notify_preview : Bool
+  pub mut notify_permission : String
+  pub mut notify_in_front : Bool
+  pub notify_muted : Array[String]
+  pub mut notify_kinds : views::NotifyKindsInput
+  pub mut lang : String
+  pub mut device_app : String
+  pub mut device_locale : String
+  pub mut device_build : String
+  pub mut device_phone : Bool
+  pub mut utc_offset_min : Int
+  pub mut db_account_sub : Option[String]
+  pub mut account_epoch : Int64
+  chat_windows : Map[String, Int]
+  chat_places : Map[String, Option[(Int, Option[Double])]]
+  chat_place_order : Array[String]
+  chat_sub_snapshots : Map[Int64, ChatSubSnapshot]
+  chat_row_dest_ws : Map[Int64, String]
+  station_workloads : Map[String, base_codec::Json]
+  station_workload_keys : Array[String]
+  station_workloads_inflight : Map[String, Int]
+  station_workloads_pending : Map[String, Bool]
+  station_workloads_seq : Map[String, Int]
+  mut on_prefs_saved : Option[(base_codec::Json) -> Result[Unit, String]]
+  mut auth_seq : Int
+  mut lock_state : Option[lock::LockState]
+  mut lock_root : Option[String]
+  mut lock_kept_entries : Array[form::Json]
+  mut lock_kept_aside : Array[form::Json]
+  mut person_lock_entries : Array[base_codec::Json]
+  mut person_lock_aside : Array[base_codec::Json]
+  mut lock_seen : Option[base_codec::Json]
+  mut lock_corrupt : Bool
+  mut lock_read_pending : Bool
+  mut lock_effective : Option[views::EffectiveLockState]
+  mut viewer_sub : String
+  mut viewer_role : String
+  mut device_id : String
+  mut device_kind : String
+  mut device_sign_key : Option[String]
+  mut lock_available : Bool
+  mut vaults_set_up : Bool
+}
+
+fn default_notify_kinds() -> views::NotifyKindsInput {
+  views::NotifyKindsInput::{
+    wait: true,
+    failed: true,
+    done: "away",
+    message: true,
+    billed: false,
+  }
+}
+
+pub fn ClientCore::new(
+  workspace : String,
+  station : String,
+  rt : effect::Runtime,
+  db : sql::Sql,
+  transport : StationTransport,
+  on_frame_wake : () -> Unit,
+  conn_seq : Option[Int64] = None,
+) -> ClientCore {
+  let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
+  let md_store = store::MdStore::new(db, station)
+  let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
+  let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
+  let sync = SyncScheduler::new(workspace, station, events, transport)
+  let auth = match conn_seq {
+    Some(c) => AuthGenTracker::new(conn_seq=c)
+    None => AuthGenTracker::open_with_db(db)
+  }
+  auth.ensure_workspace(workspace)
+  let membership = MembershipAuthority::new()
+  membership.load_from_db(db)
+  if workspace.length() > 0 && workspace != "ws-default" && station.length() > 0 {
+    let _ = membership.bind_station(workspace, station)
+  }
+  let router = protocol::Slice1Router::new(db, md_store, workspace=workspace)
+  let core = ClientCore::{
+    workspace: workspace,
+    station: station,
+    rt: rt,
+    db: db,
+    md_store: md_store,
+    outbox: frame_outbox,
+    events: events,
+    local_outbox: local_outbox,
+    sync: sync,
+    auth: auth,
+    membership: membership,
+    doing: DoingTracker::new(),
+    composers: ComposerManager::new(db),
+    extra_events: Map::new(),
+    extra_sync: Map::new(),
+    extra_locks: Map::new(),
+    station_admitted_epochs: Map::new(),
+    inflight_confirm_refresh: Map::new(),
+    chat_peeks: ChatPeekStore::new(),
+    marks_wanted: Map::new(),
+    live: false,
+    router: router,
+    rows_memo: views::RowsMemo::new(),
+    viewer_marks: views::ViewerMarks::new(""),
+    pending_dirty_rows: [],
+    wire_sink: None,
+    pending_wire_events: [],
+    lock_digest_by_ws: Map::new(),
+    lock_sec_digest_by_ws: Map::new(),
+    on_runtime_boundary: None,
+    on_auth_key_confirmed: None,
+    extra_subs_provider: None,
+    on_credential_refresh: None,
+    on_workspace_refresh: None,
+    on_station_admission_needed: None,
+    on_workspace_lock_changed: None,
+    on_workspace_dropped: None,
+    on_accounts_persisted: None,
+    on_session_invalidated: None,
+    lock_pending: views::LockPendingQueue::new(),
+    auth_store: views::AccountStore::new(),
+    account_sessions: Map::new(),
+    login_flow: views::LoginFlowMachine::new(),
+    vault_approvals: views::VaultApprovalQueue::new(),
+    file_reads: views::SharedFileReads::new(),
+    cloud_origin: "https://app.still.fail",
+    presets_held: [],
+    other_presets_held: [],
+    stars_held: [],
+    board_drafts_held: [],
+    downloads_held: [],
+    status_waits: [],
+    status_downs: [],
+    status_db_notes: [],
+    notices_held: [],
+    lock_pairing_prompts: [],
+    vault_key_asks: [],
+    notify_on: true,
+    notify_asked: false,
+    notify_push: true,
+    notify_preview: true,
+    notify_permission: "unknown",
+    notify_in_front: false,
+    notify_muted: [],
+    notify_kinds: default_notify_kinds(),
+    lang: "zh",
+    device_app: "desktop",
+    device_locale: "",
+    device_build: "",
+    device_phone: false,
+    utc_offset_min: 0,
+    db_account_sub: None,
+    account_epoch: 1L,
+    chat_windows: Map::new(),
+    chat_places: Map::new(),
+    chat_place_order: [],
+    chat_sub_snapshots: Map::new(),
+    chat_row_dest_ws: Map::new(),
+    station_workloads: Map::new(),
+    station_workload_keys: [],
+    station_workloads_inflight: Map::new(),
+    station_workloads_pending: Map::new(),
+    station_workloads_seq: Map::new(),
+    on_prefs_saved: None,
+    auth_seq: 0,
+    lock_state: None,
+    lock_root: None,
+    lock_kept_entries: [],
+    lock_kept_aside: [],
+    person_lock_entries: [],
+    person_lock_aside: [],
+    lock_seen: None,
+    lock_corrupt: false,
+    lock_read_pending: false,
+    lock_effective: None,
+    viewer_sub: "",
+    viewer_role: "member",
+    device_id: "",
+    device_kind: "app",
+    device_sign_key: None,
+    lock_available: true,
+    vaults_set_up: false,
+  }
+  // The language its person's prefs say (`prefs.ts` `withLang`), any of the five, from the first view on.
+  match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(p) =>
+    match base_codec::json_get(p, "lang") {
+      Some(base_codec::Json::Str(l)) => if l.length() > 0 { core.lang = i18n::normalize_lang(l) }
+      _ => ()
+    }
+    sql::SqlResult::Err(_) => ()
+  }
+  router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    core.evaluate_view_topic(id, topic)
+  })
+  auth.set_station_ws_resolver(fn(st : String) -> String {
+    core.membership.station_workspace(st, fallback_ws=core.workspace)
+  })
+  auth.set_default_workspace_resolver(fn() -> String {
+    core.workspace
+  })
+  let _ = auth.on_boundary(fn(ev : AuthBoundaryEvent) -> Unit {
+    core.handle_auth_boundary(ev)
+  })
+  core.outbox.set_meta_fn(fn(ev : CoreEvent) -> outbox::OutboxMeta {
+    let (exp_ws, st) = core_event_scope(ev)
+    let ws = if exp_ws.length() > 0 {
+      exp_ws
+    } else if st.length() > 0 {
+      core.membership.station_workspace(st, fallback_ws=core.workspace)
+    } else {
+      ""
+    }
+    let pgen = if ws.length() > 0 { core.membership.workspace_purge_gen_of(ws) } else { 0L }
+    outbox::OutboxMeta::{ ws: ws, station: st, purge_gen: pgen }
+  })
+  core.wire_station_hooks(station, events, sync)
+  core.restore_lock_state()
+  core.restore_notify_state()
+  core
+}
+
+fn core_offline_transport() -> StationTransport {
+  StationTransport::{
+    request_k: fn(
+      _m : String,
+      _p : String,
+      _h : Array[(String, String)],
+      _b : Bytes,
+      k : (effect::Exit[HttpReply]) -> Unit,
+    ) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(
+      _p : String,
+      _h : Array[(String, String)],
+      _on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}

@@ -28,7 +28,7 @@ import * as present from "../src/present.ts";
 import { PUSH_KEY } from "../src/attention.ts";
 import { dbName, SOON_MS } from "../src/data.ts";
 import { PENDING_PREFIX } from "../src/views/local.ts";
-import { t } from "../src/i18n.ts";
+import { setCurrent, t } from "../src/i18n.ts";
 import { encode } from "../src/ops.ts";
 import { EXPORT_MS } from "../src/trace.ts";
 import { takeAll } from "./adb-personal-stub.ts";
@@ -3821,6 +3821,36 @@ test("an_agent_provided_close_option_never_posts_a_chat_message", async () => {
   await host.settle();
   const closed = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/threads/7/closed-card")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
   assert.deepEqual(closed, [{ n: 4, option: "不需要部署" }]);
+  assert.ok(!host.requests.some((r) => r.method === "POST" && r.url.endsWith("/threads/7/messages")));
+  core.close();
+});
+
+test("a_station_approval_option_closes_its_card_by_its_own_label_and_id_whatever_language_it_was_shown_in", async () => {
+  const { host, core } = await started({ ...base(), "PUT /threads/7/closed-card": {} });
+  const ui = core.connect();
+  // (posted by a station speaking Chinese; the viewer's core speaks English: they pick the words they were shown)
+  const card = {
+    seq: 4,
+    card: {
+      type: "options",
+      options: [
+        { id: "confirm", label: "批准并应用", action: "close", recommended: true },
+        { id: "decline", label: "拒绝", action: "close" },
+      ],
+      mcpServer: { ask: "mcp_1", action: "upsert", name: "docs" },
+    },
+    message: { seq: 4, ts: "9.000004", text: "批准这个 MCP 变更吗？", authorName: "Claude" },
+  };
+  core.inner.data.set({ topic: "chatRows", station: "ws/st" }, [{ id: "k1", session: "k1", thread: 7, card }]);
+  setCurrent("en");
+  try {
+    call(core, ui, 72, "decision.answer", { station: "ws/st", thread: 7, seq: 4, option: "Approve and apply" });
+    await host.settle();
+  } finally {
+    setCurrent("zh");
+  }
+  const closed = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/threads/7/closed-card")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(closed, [{ n: 4, option: "批准并应用", optionId: "confirm" }]);
   assert.ok(!host.requests.some((r) => r.method === "POST" && r.url.endsWith("/threads/7/messages")));
   core.close();
 });

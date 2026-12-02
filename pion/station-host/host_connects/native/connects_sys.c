@@ -6,6 +6,7 @@
 #ifdef __APPLE__
 #include <pthread.h>
 #include <sys/event.h>
+#include <sys/resource.h>
 #include <util.h>
 #else
 #include <pty.h>
@@ -519,15 +520,20 @@ int hc_watch_drain(int ifd) {
 #ifdef __APPLE__
 extern int __getdirentries64(int fd, void *buf, size_t nbytes, off_t *basep);
 
-// Async-signal-safe FD closing after fork(): closes all fds >= 3 so descriptors opened
-// concurrently before fcntl(FD_CLOEXEC) cannot leak into the PTY shell child.
+// Async-signal-safe fail-closed FD closing after fork(): closes all fds >= 3 so descriptors
+// opened concurrently before fcntl(FD_CLOEXEC) cannot leak into the PTY shell child.
+// Refuses to exec (_exit(127)) if /dev/fd enumeration fails or cannot confirm full cleanup.
 static void hc_close_fds_from_3(void) {
   for (int pass = 0; pass < 64; ++pass) {
     int dirfd = open("/dev/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dirfd < 0) {
-      long max_fd = sysconf(_SC_OPEN_MAX);
-      if (max_fd < 0 || max_fd > 65536) max_fd = 65536;
-      for (int fd = 3; fd < (int)max_fd; ++fd) close(fd);
+      struct rlimit rl;
+      if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > 65536) {
+        _exit(127);
+      }
+      for (int fd = 3; fd < (int)rl.rlim_cur; ++fd) {
+        if (close(fd) < 0 && errno != EBADF && errno != EINTR) _exit(127);
+      }
       return;
     }
     int to_close[256];
@@ -536,11 +542,19 @@ static void hc_close_fds_from_3(void) {
     off_t base = 0;
     for (;;) {
       int n = __getdirentries64(dirfd, buf, sizeof(buf), &base);
-      if (n <= 0) break;
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        close(dirfd);
+        _exit(127);
+      }
+      if (n == 0) break;
       int off = 0;
       while (off < n) {
         struct dirent *de = (struct dirent *)(buf + off);
-        if (de->d_reclen == 0) break;
+        if (de->d_reclen == 0 || off + de->d_reclen > n) {
+          close(dirfd);
+          _exit(127);
+        }
         off += de->d_reclen;
         const char *s = de->d_name;
         if (s[0] < '0' || s[0] > '9') continue;
@@ -558,8 +572,11 @@ static void hc_close_fds_from_3(void) {
     }
     close(dirfd);
     if (count == 0) return;
-    for (int i = 0; i < count; ++i) close(to_close[i]);
+    for (int i = 0; i < count; ++i) {
+      if (close(to_close[i]) < 0 && errno != EBADF && errno != EINTR) _exit(127);
+    }
   }
+  _exit(127);
 }
 #endif
 

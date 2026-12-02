@@ -188,8 +188,7 @@ int mesh_symlink_test(const char *target, const char *linkpath) {
 int mesh_open_fds(void) {
 #ifdef __APPLE__
   int cap = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
-  if (cap < 0) return -1;
-  if (cap == 0) return 0;
+  if (cap <= 0) return -1;
   for (int attempt = 0; attempt < 4; ++attempt) {
     if (cap > 64 * 1024 * 1024) return -1;
     int alloc = cap + 16 * (int)sizeof(struct proc_fdinfo);
@@ -197,7 +196,7 @@ int mesh_open_fds(void) {
     if (!buf) return -1;
     int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buf, alloc);
     free(buf);
-    if (got < 0) return -1;
+    if (got <= 0) return -1;
     if (got < alloc) return got / (int)sizeof(struct proc_fdinfo);
     cap = alloc * 2;
   }

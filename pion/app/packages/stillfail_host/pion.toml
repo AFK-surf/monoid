@@ -5,6 +5,7 @@ version = "0.1.0"
 [dependencies]
 core_runtime = { workspace = true }
 host = { workspace = true }
+hostapi = { workspace = true }
 mbt_compat = { workspace = true }
 sf_assets_native = { workspace = true }
 sfapp_assets_native = { path = "../sfapp_assets_native" }
@@ -17,20 +18,26 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
 cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
+  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
+  "-I../../../../apps/mbui/src/sfcore",
+  "-I../../../../libs/ui/src/host",
   "-I../core/native",
 ]
 frameworks = [
   "Foundation",
   "AppKit",
   "AuthenticationServices",
+  "MetricKit",
   "SystemConfiguration",
   "Security",
+  "LocalAuthentication",
   "CoreFoundation",
 ]
 libs = ["iconv", "resolv", "pthread"]
@@ -42,19 +49,25 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_apple.m",
 ]
 cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DPION_CORE_IN_PION_APP",
+  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
+  "-I../../../../apps/mbui/src/sfcore",
+  "-I../../../../libs/ui/src/host",
   "-I../core/native",
 ]
 frameworks = [
   "Foundation",
   "UIKit",
   "AuthenticationServices",
+  "MetricKit",
   "Security",
+  "LocalAuthentication",
   "CoreFoundation",
 ]
 libs = ["iconv", "resolv", "pthread"]
@@ -62,32 +75,57 @@ libs = ["iconv", "resolv", "pthread"]
 [link.linux]
 c_sources = [
   "native/stillfail_host_glue.c",
+  "native/stillfail_host_station_linux.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
+  "-I../../../../libs/ui/src/host",
   "-I../core/native",
+  "-I/usr/include/gtk-4.0",
+  "-I/usr/include/pango-1.0",
+  "-I/usr/include/glib-2.0",
+  "-I/usr/lib/x86_64-linux-gnu/glib-2.0/include",
+  "-I/usr/lib/aarch64-linux-gnu/glib-2.0/include",
+  "-I/usr/include/harfbuzz",
+  "-I/usr/include/freetype2",
+  "-I/usr/include/libpng16",
+  "-I/usr/include/fribidi",
+  "-I/usr/include/cairo",
+  "-I/usr/include/pixman-1",
+  "-I/usr/include/gdk-pixbuf-2.0",
+  "-I/usr/include/graphene-1.0",
+  "-I/usr/lib/x86_64-linux-gnu/graphene-1.0/include",
+  "-I/usr/lib/aarch64-linux-gnu/graphene-1.0/include",
+  "-pthread",
 ]
 libs = ["pthread", "dl", "m"]
 
 [link.windows]
 c_sources = [
   "native/stillfail_host_glue.c",
+  "native/stillfail_host_station_win.c",
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_win.c",
 ]
 cc_flags = [
   "-O2",
   "-DPION_CORE_IN_PION_APP",
+  "-Inative/compat",
   "-I../../../../apps/mbui/src/host",
+  "-I../../../../libs/ui/src/host",
   "-I../core/native",
+  "-I../../../base/packages/shell/native",
 ]
-libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll"]
+libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32"]
 
 [link.android]
 c_sources = [
@@ -95,6 +133,7 @@ c_sources = [
   "../../../base/packages/shell/native/shell_pion.c",
   "../../../client-core/packages/core_abi/native/core_pion.c",
   "../../../client-core/packages/core_runtime/native/core_runtime_bridge.c",
+  "../../../client-core/packages/core_runtime/native/core_secure_posix.c",
 ]
 cc_flags = [
   "-O2",

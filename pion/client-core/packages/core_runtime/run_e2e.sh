@@ -54,6 +54,20 @@ cc -O2 -Wall -Wextra -Werror \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_bridge.c" \
   -o "$OUT_DIR/core_runtime_bridge.o"
 
+# secure.* (native/core_secure.h): the Keychain on macOS, files elsewhere
+SECURE_LIBS=""
+if [ "$(uname -s)" = "Darwin" ]; then
+  cc -O2 -Wall -Wextra -Werror -fobjc-arc \
+    -I"$ROOT/apps/mbui/src/host" \
+    -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_apple.m" \
+    -o "$OUT_DIR/core_secure.o"
+  SECURE_LIBS="-framework Foundation -framework Security -framework LocalAuthentication"
+else
+  cc -O2 -Wall -Wextra -Werror \
+    -c "$ROOT/pion/client-core/packages/core_runtime/native/core_secure_posix.c" \
+    -o "$OUT_DIR/core_secure.o"
+fi
+
 cc -O2 -Wall -Wextra -Werror \
   -I"$ROOT/apps/mbui/src/host" \
   -c "$ROOT/pion/client-core/packages/core_runtime/native/core_runtime_e2e.c" \
@@ -68,12 +82,13 @@ cc -O2 -Wall -Wextra -Werror \
 cc -O2 \
   "$OUT_DIR/core_runtime_e2e.o" \
   "$OUT_DIR/core_runtime_bridge.o" \
+  "$OUT_DIR/core_secure.o" \
   "$OUT_DIR/core_pion.o" \
   "$OUT_DIR/shell_pion.o" \
   "$OUT_DIR/libpion_core_runtime.a" \
   "$OUT_DIR/pion_rt.o" \
   "$SHELL_LIB" \
-  $EXTRA_LIBS \
+  $EXTRA_LIBS $SECURE_LIBS \
   -lpthread -lm -ldl \
   -o "$OUT_DIR/core_runtime_e2e"
 
@@ -81,12 +96,13 @@ cc -O2 \
 cc -O2 \
   "$OUT_DIR/core_runtime_live_net_e2e.o" \
   "$OUT_DIR/core_runtime_bridge.o" \
+  "$OUT_DIR/core_secure.o" \
   "$OUT_DIR/core_pion.o" \
   "$OUT_DIR/shell_pion.o" \
   "$OUT_DIR/libpion_core_runtime.a" \
   "$OUT_DIR/pion_rt.o" \
   "$SHELL_LIB" \
-  $EXTRA_LIBS \
+  $EXTRA_LIBS $SECURE_LIBS \
   -lpthread -lm -ldl \
   -o "$OUT_DIR/core_runtime_live_net_e2e"
 

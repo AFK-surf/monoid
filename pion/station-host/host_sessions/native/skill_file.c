@@ -28,16 +28,10 @@ static int open_beneath_nofollow(int parent, const char *relative) {
         p = slash + 1;
         if (*p == '\0') return -1;
     }
-    int flags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
-#ifdef O_NOFOLLOW_ANY
-    flags |= O_NOFOLLOW_ANY;
-#else
-    flags |= O_NOFOLLOW;
+#if !defined(O_NOFOLLOW_ANY) || !defined(O_RESOLVE_BENEATH)
+#error "macOS build requires O_NOFOLLOW_ANY and O_RESOLVE_BENEATH for fail-closed skill_file lookup"
 #endif
-#ifdef O_RESOLVE_BENEATH
-    flags |= O_RESOLVE_BENEATH;
-#endif
-    int fd = openat(parent, relative, flags);
+    int fd = openat(parent, relative, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW_ANY | O_RESOLVE_BENEATH);
     if (fd < 0) return -1;
     char root_path[PATH_MAX];
     char file_path[PATH_MAX];

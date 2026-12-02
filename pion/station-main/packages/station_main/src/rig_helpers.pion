@@ -691,6 +691,9 @@ pub struct RigDispatchHooks {
   pub pread_ro_hook : Option[(station_sys::ReadOnlyFile, Int64, Int64) -> Result[Bytes, Int]]
   pub close_ro_hook : Option[(station_sys::ReadOnlyFile) -> Unit]
   pub unlink_under_hook : Option[(String, String) -> Bool]
+  pub clone_file_hook : Option[(String, String, Bool) -> Result[Bool, Int]]
+  pub clone_verified_hook : Option[(String, String, Int64, String, String, String) -> Result[Int, Int]]
+  pub find_donors_hook : Option[(String) -> Option[String]]
 }
 
 fn safe_read_under(
@@ -1196,14 +1199,19 @@ pub fn dispatch_rig_peer_rpc_ext(
       }
       remote.put_sync_entries_cache(sync_dir, sid, "actual", actual_entries)
       remote.put_sync_entries_cache(sync_dir, sid, "base", base_entries)
-      return Ok(reply_json(base_codec::json_obj([
+      let begin_fields : Array[(String, base_codec::Json)] = [
         ("key", base_codec::json_str(rec.key)),
         ("id", base_codec::json_str(sid)),
         ("dir", base_codec::json_str(mname)),
         ("version", base_codec::json_int(prev_version)),
         ("safe", base_codec::json_int(1)),
         ("handoff", base_codec::json_bool(handoff)),
-      ])))
+        ("blobReuse", base_codec::json_int(1)),
+      ]
+      if rig_room_has_other_mirror(remote.fs, room_dir, mname) {
+        begin_fields.push(("blobReuseDonors", base_codec::json_bool(true)))
+      }
+      return Ok(reply_json(base_codec::json_obj(begin_fields)))
     }
     let req_sid = json_str_field(env.request, "id")
     let st_obj = match (remote.fs.read_file)(state_path) {
@@ -1273,6 +1281,10 @@ pub fn dispatch_rig_peer_rpc_ext(
         ("entries", base_codec::json_arr(page)),
         ("next", next_j),
       ])))
+    }
+    if method == "sync.have" {
+      let res = rig_handle_sync_have(remote, hooks, room_dir, mname, sync_dir, blobs_dir, state_path, active_sid, active_key, rec, now_ms, env.request, renew_sync_lease)?
+      return Ok(reply_json(res))
     }
     if method == "sync.put" {
       let pieces_arr = match base_codec::json_get(env.request, "pieces") {
@@ -1617,7 +1629,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               Ok(got_h) => if got_h != hash { return Err("staged blob hash mismatch for " + rel) }
               Err(e) => return Err(e)
             }
-            match stream_copy_file(remote.fs, hooks, blobs_dir, hash, stage_dir, stage_name, bst.size, 384) {
+            match cow_or_stream_copy_file(remote.fs, hooks, blobs_dir, hash, stage_dir, stage_name, bst.size, 384) {
               Ok(_) => bst.size
               Err(e) => return Err(e)
             }
@@ -1629,7 +1641,7 @@ pub fn dispatch_rig_peer_rpc_ext(
                   Ok(got_h) => if got_h != hash { return Err("reused blob hash mismatch for " + rel) }
                   Err(e) => return Err(e)
                 }
-                match stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
+                match cow_or_stream_copy_file(remote.fs, hooks, mirror_dir, src_rel, stage_dir, stage_name, existing_sz, 384) {
                   Ok(_) => existing_sz
                   Err(e) => return Err(e)
                 }
@@ -1674,7 +1686,7 @@ pub fn dispatch_rig_peer_rpc_ext(
               0L
             }
             let bak_name = "bak_" + backup_items.length().to_string()
-            match stream_copy_file(remote.fs, hooks, mirror_dir, rel, stage_dir, bak_name, orig_sz, 384) {
+            match cow_or_stream_copy_file(remote.fs, hooks, mirror_dir, rel, stage_dir, bak_name, orig_sz, 384) {
               Ok(_) => {
                 backed_up.set(rel, true)
                 backup_items.push((rel, bak_name, orig_sz, orig_mode))
@@ -1783,7 +1795,7 @@ pub fn dispatch_rig_peer_rpc_ext(
         for bi in 0..<backup_items.length() {
           let (rel, bak_name, orig_sz, orig_mode) = backup_items[bi]
           if touched_existing.contains(rel) {
-            let _ = stream_copy_file(remote.fs, hooks, stage_dir, bak_name, mirror_dir, rel, orig_sz, orig_mode)
+            let _ = cow_or_stream_copy_file(remote.fs, hooks, stage_dir, bak_name, mirror_dir, rel, orig_sz, orig_mode)
             if is_posix {
               match station_jobs::safe_transfer_path(remote.fs, mirror_dir, rel, false) {
                 Ok(p) => { let _ = (remote.fs.chmod)(p, orig_mode) }
@@ -1845,7 +1857,7 @@ pub fn dispatch_rig_peer_rpc_ext(
           created_new.push(rel)
           record_new_parents(rel)
         }
-        match stream_copy_file(remote.fs, hooks, stage_dir, stage_name, mirror_dir, rel, src_sz, fmode) {
+        match cow_or_stream_copy_file(remote.fs, hooks, stage_dir, stage_name, mirror_dir, rel, src_sz, fmode) {
           Ok(_) => {
             if is_posix {
               match station_jobs::safe_transfer_path(remote.fs, mirror_dir, rel, false) {

@@ -768,6 +768,20 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
     assert.equal(notices.length, 3);
     assert.ok(notices[2]!.text.includes("declined"));
 
+    // 8. the card's options carry ids, and an id decides over whatever label came with it
+    assert.deepEqual((posted[2]!.card.options as { id: string; label: string }[]).map((o) => [o.id, o.label]), [["confirm", "批准并应用"], ["decline", "拒绝"]]);
+    await tool!.run!("sess-1", { action: "remove", args: { name: "docs", reason: "declined by id" } });
+    const at3 = { thread: posted[3]!.thread, n: 4, ts: posted[3]!.ts };
+    asks.chosen({ email: "o@example.com" }, posted[3]!.card, "批准并应用", at3, "decline");
+    assert.ok((config.raw().mcpServers as Record<string, unknown> | undefined)?.docs !== undefined);
+    assert.ok(notices[3]!.text.includes("declined"));
+    await tool!.run!("sess-1", { action: "remove", args: { name: "docs", reason: "approved by id in English" } });
+    const at4 = { thread: posted[4]!.thread, n: 5, ts: posted[4]!.ts };
+    asks.chosen({ email: "o@example.com" }, posted[4]!.card, "Approve and apply", at4, " confirm ");
+    await told(5);
+    assert.equal((config.raw().mcpServers as Record<string, unknown> | undefined)?.docs, undefined);
+    assert.ok(notices[4]!.text.includes("approved"));
+
     await mgr.close();
   } finally {
     rmSync(dir, { recursive: true, force: true });

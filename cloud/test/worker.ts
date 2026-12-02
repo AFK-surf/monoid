@@ -537,6 +537,14 @@ export class Account extends ProductionAccount {
     this.#losing.call();
     return super.signedIn(claims);
   }
+  #personLockLosing = new Losing();
+  losePersonLock(times: number, overloaded = false) {
+    this.#personLockLosing.lose(times, overloaded);
+  }
+  override personalLockState(root?: string, genesis?: string, after?: number) {
+    this.#personLockLosing.call();
+    return super.personalLockState(root, genesis, after);
+  }
   #authLosing = new Losing();
   #authLate = false;
   /** The next calls of `refresh` and `logout` fail: before they do anything, or (`late`) once they did it, as an answer lost. */

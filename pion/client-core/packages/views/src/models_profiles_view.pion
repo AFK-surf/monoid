@@ -9,6 +9,7 @@
 // - Computes `profilesOverview` pool capacity, readiness, burn pace, and trajectory.
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -112,30 +113,23 @@ fn group_rank_mpv(g : String) -> Int {
   99
 }
 
-fn group_title_mpv(g : String) -> String {
-  if g == "claude" {
-    "Claude 订阅"
-  } else if g == "chatgpt" {
-    "ChatGPT 订阅"
-  } else if g == "grok" {
-    "SuperGrok"
-  } else if g == "kimi" {
-    "Kimi Code"
-  } else if g == "opencode" {
-    "OpenCode Go"
-  } else if g == "cursor" {
-    "Cursor"
-  } else if g == "devin" {
-    "Devin"
-  } else if g == "kiro" {
-    "Kiro"
-  } else if g == "agy" {
-    "Google / Antigravity"
-  } else if g == "service" {
-    "服务账号"
-  } else {
-    "API Key"
+fn group_title_mpv(g : String, lang : String) -> String {
+  let key = match g {
+    "claude" => "core-views.profiles.group.claude"
+    "chatgpt" => "core-views.profiles.group.chatgpt"
+    "grok" => "core-views.profiles.group.grok"
+    "kimi" => "core-views.profiles.group.kimi"
+    "opencode" => "core-views.profiles.group.opencode"
+    "cursor" => "core-views.profiles.group.cursor"
+    "devin" => "core-views.profiles.group.devin"
+    "kiro" => "core-views.profiles.group.kiro"
+    "copilot" => "core-views.profiles.group.copilot"
+    "agy" => "core-views.profiles.group.agy"
+    "colab" => "core-views.profiles.group.colab"
+    "service" => "core-views.profiles.group.service"
+    _ => "core-views.profiles.group.key"
   }
+  i18n::tr(lang, key)
 }
 
 /// Strictly sanitize `access` object to match `shapes/profiles.ts ListedAccess` (`kind`, `service?`),
@@ -544,6 +538,7 @@ pub fn project_profiles(
   db : sql::Sql,
   ws_scope : String,
   allow_station : Option[(String) -> Bool] = None,
+  lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -785,7 +780,7 @@ pub fn project_profiles(
     items_out.push(base_codec::json_obj([
       ("key", base_codec::json_str(b.key)),
       ("group", base_codec::json_str(b.group)),
-      ("groupTitle", base_codec::json_str(group_title_mpv(b.group))),
+      ("groupTitle", base_codec::json_str(group_title_mpv(b.group, lang))),
       ("station", base_codec::json_str(b.station)),
       ("profile", b.profile),
       ("title", base_codec::json_str(b.title)),
@@ -862,8 +857,9 @@ pub fn project_profiles_overview(
   ws_scope : String,
   now_ms : Int64,
   allow_station : Option[(String) -> Bool] = None,
+  lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
-  let prof_res = match project_profiles(db, ws_scope, allow_station=allow_station) {
+  let prof_res = match project_profiles(db, ws_scope, allow_station=allow_station, lang=lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => v
   }

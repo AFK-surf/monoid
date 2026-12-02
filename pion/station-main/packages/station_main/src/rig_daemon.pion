@@ -795,6 +795,9 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             Err(_) => false
           }
         }),
+        clone_file_hook: Some(fn(src, dst, cow_only) { station_sys::clone_file(src, dst, cow_only) }),
+        clone_verified_hook: Some(fn(dr, dl, sz, h, bd, tn) { station_sys::clone_verified(dr, dl, sz, h, bd, tn) }),
+        find_donors_hook: Some(fn(req) { station_sys::find_room_donors_json(req) }),
       }
 
       let awake = station_ops::AwakeState::new(fn(_why : String) -> Option[() -> Unit] { None })

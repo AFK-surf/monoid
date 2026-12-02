@@ -209,8 +209,7 @@ int host_is_loop_listener(int fd) {
 int host_open_fds(void) {
 #ifdef __APPLE__
   int cap = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
-  if (cap < 0) return -1;
-  if (cap == 0) return 0;
+  if (cap <= 0) return -1;
   for (int attempt = 0; attempt < 4; ++attempt) {
     if (cap > 64 * 1024 * 1024) return -1;
     int alloc = cap + 16 * (int)sizeof(struct proc_fdinfo);
@@ -218,7 +217,7 @@ int host_open_fds(void) {
     if (!buf) return -1;
     int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, buf, alloc);
     free(buf);
-    if (got < 0) return -1;
+    if (got <= 0) return -1;
     if (got < alloc) return got / (int)sizeof(struct proc_fdinfo);
     cap = alloc * 2;
   }
@@ -329,4 +328,17 @@ int host_move_admin_history(const char *old, const char *dest) {
   close(fd);
   if (n < 0) return -1;
   return n == 1 && first == '[' ? rename(old, dest) : 0;
+}
+
+int host_exec_builder(const char *bin, const char *nul_args, int count) {
+  if (!bin || !nul_args || count <= 0 || count > 128) return -1;
+  char *argv[129];
+  const char *p = nul_args;
+  for (int i = 0; i < count; ++i) {
+    argv[i] = (char *)p;
+    p += strlen(p) + 1;
+  }
+  argv[count] = NULL;
+  execv(bin, argv);
+  return -1;
 }

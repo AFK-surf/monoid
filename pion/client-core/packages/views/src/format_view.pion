@@ -4,6 +4,7 @@
 // - Model maker & display label (`maker_of_model`, `lab_maker`, `model_display_name`, `format_agent_label`, `present_listed_agent`)
 
 import "base_codec"
+import "i18n"
 import "markdown"
 import "regex"
 
@@ -56,38 +57,22 @@ fn pad2(n : Int) -> String {
 }
 
 pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
-  if lang == "en" {
-    let abbr = if month == 1 {
-      "Jan"
-    } else if month == 2 {
-      "Feb"
-    } else if month == 3 {
-      "Mar"
-    } else if month == 4 {
-      "Apr"
-    } else if month == 5 {
-      "May"
-    } else if month == 6 {
-      "Jun"
-    } else if month == 7 {
-      "Jul"
-    } else if month == 8 {
-      "Aug"
-    } else if month == 9 {
-      "Sep"
-    } else if month == 10 {
-      "Oct"
-    } else if month == 11 {
-      "Nov"
-    } else {
-      "Dec"
-    }
-    abbr + " " + day.to_string()
-  } else if lang == "ko" {
-    month.to_string() + "월 " + day.to_string() + "일"
-  } else {
-    month.to_string() + "月" + day.to_string() + "日"
+  let key = match month {
+    1 => "core-logic.format.date.1"
+    2 => "core-logic.format.date.2"
+    3 => "core-logic.format.date.3"
+    4 => "core-logic.format.date.4"
+    5 => "core-logic.format.date.5"
+    6 => "core-logic.format.date.6"
+    7 => "core-logic.format.date.7"
+    8 => "core-logic.format.date.8"
+    9 => "core-logic.format.date.9"
+    10 => "core-logic.format.date.10"
+    11 => "core-logic.format.date.11"
+    12 => "core-logic.format.date.12"
+    _ => "core-logic.format.date.12"
   }
+  i18n::tr(lang, key, args=[("day", day.to_string())])
 }
 
 /// Exact port of `client/core-ts/src/format.ts` `dayLabelIn(lang, ms, now, offsetMin)`.
@@ -96,52 +81,23 @@ pub fn format_day_label(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang :
   let d_ms = local_day(ms, utc_offset_min)
   let diff = d_now - d_ms
   if diff == 0L {
-    if lang == "en" {
-      return "Today"
-    }
-    return "今天"
+    return i18n::tr(lang, "core-logic.format.day.today")
   }
   if diff == 1L {
-    if lang == "en" {
-      return "Yesterday"
-    }
-    return "昨天"
+    return i18n::tr(lang, "core-logic.format.day.yesterday")
   }
   let (_, month, day, weekday, _, _) = local_parts(ms, utc_offset_min)
   if diff < 7L {
-    if lang == "en" {
-      if weekday == 0 {
-        return "Sunday"
-      } else if weekday == 1 {
-        return "Monday"
-      } else if weekday == 2 {
-        return "Tuesday"
-      } else if weekday == 3 {
-        return "Wednesday"
-      } else if weekday == 4 {
-        return "Thursday"
-      } else if weekday == 5 {
-        return "Friday"
-      } else {
-        return "Saturday"
-      }
-    } else {
-      if weekday == 0 {
-        return "星期日"
-      } else if weekday == 1 {
-        return "星期一"
-      } else if weekday == 2 {
-        return "星期二"
-      } else if weekday == 3 {
-        return "星期三"
-      } else if weekday == 4 {
-        return "星期四"
-      } else if weekday == 5 {
-        return "星期五"
-      } else {
-        return "星期六"
-      }
+    let key = match weekday {
+      0 => "core-logic.format.weekday.0"
+      1 => "core-logic.format.weekday.1"
+      2 => "core-logic.format.weekday.2"
+      3 => "core-logic.format.weekday.3"
+      4 => "core-logic.format.weekday.4"
+      5 => "core-logic.format.weekday.5"
+      _ => "core-logic.format.weekday.6"
     }
+    return i18n::tr(lang, key)
   }
   format_month_day(month, day, lang)
 }
@@ -169,22 +125,22 @@ fn round_half_away(v : Double) -> Int64 {
 pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> String {
   let seconds = round_half_away((now_ms - ms).to_double() / 1000.0)
   if seconds < 45.to_int64() {
-    return if lang == "en" { "Just now" } else { "刚刚" }
+    return i18n::tr(lang, "core-logic.format.ago.now")
   }
   let minutes = round_half_away(seconds.to_double() / 60.0)
   if minutes < 60.to_int64() {
-    return if lang == "en" { minutes.to_string() + "m ago" } else { minutes.to_string() + " 分钟前" }
+    return i18n::tr(lang, "core-logic.format.ago.minutes", args=[("n", minutes.to_string())])
   }
   let hours = round_half_away(minutes.to_double() / 60.0)
   if hours < 24.to_int64() {
-    return if lang == "en" { hours.to_string() + "h ago" } else { hours.to_string() + " 小时前" }
+    return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
   }
   let (_, month, day, _, _, _) = local_parts(ms, utc_offset_min)
   let time_s = format_clock(ms, utc_offset_min)
   if local_day(now_ms, utc_offset_min) - local_day(ms, utc_offset_min) == 1.to_int64() {
-    return if lang == "en" { "Yesterday " + time_s } else { "昨天 " + time_s }
+    return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
   }
-  format_month_day(month, day, lang) + " " + time_s
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", time_s)])
 }
 
 // ---------------------------------------------------------------------------
@@ -425,9 +381,9 @@ fn fv_strip_inline_marks(part : String, w_link : String, w_image : String, w_fil
 /// Convert raw message Markdown text into single-line plain preview text
 /// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`).
 pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
-  let w_link = if lang == "en" { "[link]" } else { "[链接]" }
-  let w_image = if lang == "en" { "[image]" } else { "[图片]" }
-  let w_file = if lang == "en" { "[file]" } else { "[文件]" }
+  let w_link = i18n::tr(lang, "core-views.plain.link")
+  let w_image = i18n::tr(lang, "core-views.plain.image")
+  let w_file = i18n::tr(lang, "core-views.plain.file")
 
   // Split by lines, drop fence lines & table separator lines, strip line prefixes.
   let cleaned_lines = StringBuilder::new()
@@ -1214,7 +1170,6 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
 // ---------------------------------------------------------------------------
 
 pub fn maker_name(id : String, lang : String = "zh") -> Option[String] {
-  let en = lang == "en"
   if id == "anthropic" {
     Some("Anthropic")
   } else if id == "openai" {
@@ -1224,7 +1179,7 @@ pub fn maker_name(id : String, lang : String = "zh") -> Option[String] {
   } else if id == "qwen" {
     Some("Qwen")
   } else if id == "zhipu" {
-    Some(if en { "Zhipu" } else { "智谱" })
+    Some(i18n::tr(lang, "core-logic.format.maker.zhipu"))
   } else if id == "gemini" {
     Some("Google")
   } else if id == "kimi" {
@@ -1240,15 +1195,15 @@ pub fn maker_name(id : String, lang : String = "zh") -> Option[String] {
   } else if id == "ant-ling" {
     Some("Ant Ling")
   } else if id == "xiaomi" {
-    Some(if en { "Xiaomi" } else { "小米" })
+    Some(i18n::tr(lang, "core-logic.format.maker.xiaomi"))
   } else if id == "meta" {
     Some("Meta")
   } else if id == "stepfun" {
-    Some(if en { "StepFun" } else { "阶跃星辰" })
+    Some(i18n::tr(lang, "core-logic.format.maker.stepfun"))
   } else if id == "tencent" {
-    Some(if en { "Tencent" } else { "腾讯" })
+    Some(i18n::tr(lang, "core-logic.format.maker.tencent"))
   } else if id == "meituan" {
-    Some(if en { "Meituan" } else { "美团" })
+    Some(i18n::tr(lang, "core-logic.format.maker.meituan"))
   } else {
     None
   }
@@ -1507,9 +1462,9 @@ pub fn format_agent_label(model_id : Option[String], effort : Option[String], la
   let m = match model_id {
     Some(id) => {
       let d = model_display_name(id)
-      if d.length() > 0 { d } else if lang == "en" { "Default model" } else { "默认模型" }
+      if d.length() > 0 { d } else { i18n::tr(lang, "core-logic.format.default_model") }
     }
-    None => if lang == "en" { "Default model" } else { "默认模型" }
+    None => i18n::tr(lang, "core-logic.format.default_model")
   }
   match effort {
     Some(e) => if e.length() > 0 { m + " · " + e } else { m }

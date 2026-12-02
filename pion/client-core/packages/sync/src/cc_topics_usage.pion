@@ -1,0 +1,228 @@
+// Usage, fleet and job view topics.
+
+import "base_codec"
+import "protocol"
+import "sql"
+import "views"
+
+/// The `fleet` topic.
+fn ClientCore::evaluate_fleet_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let briefs = self.confirmed_station_briefs(ws_scope)
+  let running = if scope_ok && self.can_read_station_key(self.station, "chats:" + self.station) { self.running_session_count() } else { 0 }
+  match views::project_fleet(
+    self.db,
+    ws_scope,
+    briefs,
+    self.rt.now(),
+    running_chats=running,
+    open_jobs=self.open_jobs_json_list_for_scope(ws_scope),
+    include_workspace_doc=scope_ok,
+    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    lang=self.lang,
+    utc_offset_min=self.utc_offset_min,
+  ) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `usage` topic.
+fn ClientCore::evaluate_usage_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let days = match topic.param("days") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 7
+  }
+  let split = match topic.param("split") {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let ws_doc_ok = ws_scope.length() > 0 && self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope)
+  let briefs = self.confirmed_station_briefs(ws_scope)
+  match views::project_usage(
+    self.db,
+    ws_scope,
+    briefs,
+    self.rt.now(),
+    days_asked=days,
+    split=split,
+    include_workspace_doc=ws_doc_ok,
+    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+    lang=self.lang,
+  ) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `usageWorkload` topic.
+fn ClientCore::evaluate_usage_workload_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let days = match topic.param("days") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 7
+  }
+  let day_opt = match topic.param("day") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+  let st_opt = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => None
+  }
+  let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
+  let briefs = self.confirmed_station_briefs(ws_scope)
+  let now_ms = self.rt.now()
+  let win = views::workload_window(days, day_opt, now_ms, self.utc_offset_min)
+  if self.live && scope_ok {
+    for i in 0..<briefs.length() {
+      let b = briefs[i]
+      if b.online && self.can_read_station_key(b.address, "chats:" + b.address) {
+        if self.get_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms).is_none() {
+          self.fetch_station_workload(b.address, win.from_ms, win.to_ms, win.step_ms, false)
+        }
+      }
+    }
+  }
+  match views::project_usage_workload(
+    self.db,
+    ws_scope,
+    briefs,
+    now_ms,
+    utc_offset_min=self.utc_offset_min,
+    lang=self.lang,
+    days_asked=days,
+    day_opt=day_opt,
+    station_opt=st_opt,
+    mem_lookup=Some(fn(st : String, f_ms : Int64, t_ms : Int64, s_ms : Int) -> Option[base_codec::Json] {
+      self.get_station_workload(st, f_ms, t_ms, s_ms)
+    }),
+    allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
+  ) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `agentRates` topic.
+fn ClientCore::evaluate_agent_rates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let briefs = self.confirmed_station_briefs(ws_scope)
+  match views::project_agent_rates(self.db, ws_scope, briefs, lang=self.lang) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `chatJobs` topic.
+fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let st = match topic.param("station") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
+    _ => self.station
+  }
+  let th_opt : Option[Int] = match topic.param("thread") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
+    _ => None
+  }
+  let sess_opt : Option[String] = match topic.param("session") {
+    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+    _ => match topic.param("key") {
+      Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
+      _ => None
+    }
+  }
+  if th_opt.is_none() && sess_opt.is_none() {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let (final_st, final_th_opt, final_sess_opt) = match self.resolve_consistent_chat_target(st, th_opt, sess_opt) {
+    Ok(t) => t
+    Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "chat_selector_mismatch", message: msg }))
+  }
+  if !self.can_read_station(st) || !self.can_read_station(final_st) {
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let eff_th = match final_th_opt {
+    Some(t) => t
+    None => match final_sess_opt {
+      Some(sk) => match self.lookup_thread_for_session(final_st, sk) {
+        Some(t) => t
+        None => {
+          self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
+          return Some(protocol::CoreEvent::Waiting(id))
+        }
+      }
+      None => return Some(protocol::CoreEvent::Waiting(id))
+    }
+  }
+  // `chatJobs` reads chat metadata AND station jobs: during `PendingAuthConfirm` require BOTH
+  // `chats:<st>` AND independent `chatJobs:<st>/<th>` confirmation (triggering on-demand deduped refresh)!
+  let chats_ok = self.can_read_station_key(final_st, "chats:" + final_st)
+  let jobs_key = "chatJobs:" + final_st + "/" + eff_th.to_string()
+  let jobs_ok = self.can_read_station_key(final_st, jobs_key)
+  if !chats_ok || !jobs_ok {
+    if !chats_ok {
+      self.ensure_confirmed_station_refresh(final_st, "chats:" + final_st)
+    }
+    if !jobs_ok {
+      self.ensure_confirmed_station_refresh(final_st, jobs_key, thread=Some(eff_th))
+    }
+    return Some(protocol::CoreEvent::Waiting(id))
+  }
+  let summary = match topic.param("summary") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  let resolved_sess = match final_sess_opt {
+    Some(s) => if s.length() > 0 { Some(s) } else { self.lookup_session_for_thread(final_st, eff_th) }
+    None => self.lookup_session_for_thread(final_st, eff_th)
+  }
+  let (st_jobs, is_auth_jobs) = self.jobs_for_station(final_st)
+  match views::project_chat_jobs(
+    self.db,
+    final_st,
+    eff_th,
+    st_jobs,
+    self.rt.now(),
+    summary=summary,
+    session=resolved_sess,
+    authoritative_jobs=is_auth_jobs,
+    lang=self.lang,
+  ) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// The `longJobs` topic.
+fn ClientCore::evaluate_long_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+  let ws_scope = match topic.param("scope") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => self.workspace
+  }
+  let briefs = self.confirmed_station_briefs(ws_scope, key_prefix="jobs:")
+  if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
+    self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="jobs:")
+    if briefs.length() == 0 {
+      return Some(protocol::CoreEvent::Waiting(id))
+    }
+  }
+  match views::project_long_jobs(self.db, ws_scope, briefs, self.open_jobs_json_list_for_scope(ws_scope), self.rt.now(), lang=self.lang) {
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}

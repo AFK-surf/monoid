@@ -35,6 +35,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let grants = WaitPool::new(8,8)
   let runs = match vault { Some(door) => Some(VaultRuns::{door:door,plane:plane,rooms:rooms,away:Mutex::new(Map::new()),sent:Mutex::new(Map::new()),stopped:AtomicInt::new(0)}); None => None }
   remoting.vault = match runs { Some(r) => Some((r,grants)); None => None }
+  let awake = AwakeHolder::new()
+  let mut last_auto = 0L
   scope(w,fn(s : Scope) -> Unit {
     waits.start(w,s,runs)
     grants.start(w,s,runs)
@@ -48,9 +50,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         remoting.notified = false
         match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
       }
+      let now_tick = clock_now_ms(w)
+      awake.sync(w, data, jobs, owner)
+      let auto_iv = autoarchive_interval_ms(w, data)
+      if auto_iv > 0L && now_tick - last_auto >= auto_iv {
+        last_auto = now_tick
+        autoarchive_pass(w, db, jobs, owner, data, now_tick)
+      }
       let warm = trim_warm(w,owner)
       let due = remoting.delay(remote_now())
-      match engine.wait(schedule.delay(jobs,clock_now_ms(w),if due>=0L && (warm<0L || due<warm) { due } else { warm })) {
+      let mut wait_ms = schedule.delay(jobs,now_tick,if due>=0L && (warm<0L || due<warm) { due } else { warm })
+      if auto_iv > 0L && (wait_ms < 0L || auto_iv < wait_ms) { wait_ms = auto_iv }
+      match engine.wait(wait_ms) {
         None => ()
         Some(Sys(id, _)) if id == MESH_WAKE => {
           remoting.drain(w)
@@ -69,8 +80,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         Some(Sys(_, _)) => match box.receive() {
           Some(Lease(key,at,archived,ch)) => { let _ = ch.send(lease_room(db,jobs,owner,key,at,archived)) }
+          Some(LeasePath(room_path,ch)) => { let _ = ch.send(lease_orphan_path(jobs,owner,room_path)) }
+          Some(Release(key)) => {
+            owner.rooms.end(key)
+            match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+          }
           Some(Serving) => {
             remoting.start()
+            expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
           Some(Http(command,done)) => {
@@ -80,6 +97,90 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               JobUpkeep => {
                 let result = jobs.upkeep(clock_now_ms(w))
                 reply(200,base_codec::json_stringify(base_codec::json_obj([("capped",base_codec::json_int(result.capped))])))
+              }
+              StopJob(id) => {
+                if id == "" { reply(400,"{\"error\":\"missing job id\"}") } else {
+                  match jobs.stop(id,clock_now_ms(w),true) {
+                    Ok(j) => {
+                      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+                      let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(clock_now_ms(w)), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+                      reply(200,"{\"ok\":true}")
+                    }
+                    Err(e) => reply(400,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
+                  }
+                }
+              }
+              StartJobRaw(sess, name, cmd, cwd, port, watch) => {
+                if owner.rooms.held(sess) || owner.rooms.held_path(cwd) {
+                  reply(409, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("workspace maintenance in progress"))])))
+                } else {
+                  let now = clock_now_ms(w)
+                  let req = station_jobs::JobStartRequest::{session:sess,name:name,command:cmd,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+                  match jobs.start(req, now) {
+                    Ok(j) => match station_store::insert_job(db, saved_job(j)) {
+                      Ok(_) => reply(200, base_codec::json_stringify(job_view(w, db, jobs.data_dir, j)))
+                      Err(e) => { let _ = jobs.stop(j.id, now, true); reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e.message))]))) }
+                    }
+                    Err(e) => reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
+                  }
+                }
+              }
+              ListSessionJobs(sess) => {
+                let arr : Array[base_codec::Json] = []
+                for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
+                reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
+              }
+              UpJobsIn(joined) => {
+                let arr : Array[base_codec::Json] = []
+                if joined != "" {
+                  for k in joined.split("\n") {
+                    for j in jobs.list(Some(k)) {
+                      if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+                        arr.push(job_view(w, db, jobs.data_dir, j))
+                      }
+                    }
+                  }
+                }
+                reply(200, base_codec::json_stringify(base_codec::json_arr(arr)))
+              }
+              StopSessionJobs(sess) => {
+                let now = clock_now_ms(w)
+                for j in jobs.list(Some(sess)) {
+                  if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+                    if jobs.stop(j.id, now, true).is_ok() {
+                      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+                      let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+                    }
+                  }
+                }
+                reply(200, "{\"ok\":true}")
+              }
+              StopAllJobs(why) => {
+                let now = clock_now_ms(w)
+                let ids : Array[base_codec::Json] = []
+                let note = "\n[still.fail] stopped: " + (if why == "" { "station stopped" } else { why }) + "\n"
+                for j in jobs.list() {
+                  if station_jobs::job_state_is_up(j.state) || j.next_restart_at.is_some() {
+                    if jobs.stop(j.id, now, true).is_ok() {
+                      let exit_i64 = match j.exit_code { Some(c) => Some(c.to_int64()); None => None }
+                      let _ = station_store::update_job_state(db, j.id, "stopped", None, exit_i64, Some(now), j.ran_at, Some(j.restarts.to_int64()), Some(j.token))
+                      let _ = station_sys::write_file_mode(j.log_path, note.to_bytes(), 384, true)
+                      ids.push(base_codec::json_str(j.id))
+                    }
+                  }
+                }
+                reply(200, base_codec::json_stringify(base_codec::json_arr(ids)))
+              }
+              ListJobs => admin_list_jobs(w,db,jobs)
+              GetJob(id) => admin_get_job(w,db,jobs,id)
+              JobLog(id,lines) => admin_job_log(jobs,id,lines)
+              ListChats => admin_list_chats(w,db,jobs)
+              PutArchiving(body) => admin_put_archiving(w,data,body)
+              PutDecisionPolicy(ws, body) => admin_put_decision_policy(w,db,data,ws,body)
+              GetOverview(ws) => admin_get_overview(w,db,data,ws)
+              DeleteSession(key) => match delete_session(w,db,jobs,owner,key) {
+                Ok(outcome) => reply(200,base_codec::json_stringify(base_codec::json_obj([("ok",base_codec::json_bool(true)),("workspace",base_codec::json_str(outcome))])))
+                Err(e) => reply(if e.starts_with("unknown session") { 404 } else { 409 },base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(e))])))
               }
               JobNotify(auth,text) => job_notice(w,db,jobs,auth,text)
               Compact(key) => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(err) => reply(409,err) }
@@ -157,6 +258,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     host_runtime::cancel(stop)
     counter.wake.close()
     counter.done.close()
+    awake.release(w)
     jobs.detach_all_for_handover()
     for id in schedule.stop_waiters.keys() {
       for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
@@ -164,7 +266,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     schedule.stop_waiters.clear()
     for profile in owner.accounts.keys() { let a = owner.accounts[profile]; host_runtime::cancel(a.stop); a.box.stop() }
     box.stop()
-    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
+    while true { match box.receive() { Some(Lease(_,_,_,ch)) => { let _ = ch.send(false) }; Some(LeasePath(_,ch)) => { let _ = ch.send(false) }; Some(Http(_,done)) => { let _ = done.send(reply(503,"station stopping")) }; Some(Declared(_,_,ch)) => { let _ = ch.send(true) }; Some(_) => (); None => break } }
     for key in owner.active.keys() {
       match owner.active.get(key) {
         Some(run) => { host_runtime::cancel(run.stop); let _ = finish(w,engine,db,key,run.turn,Some("station stopped")) }

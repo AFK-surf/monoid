@@ -52,3 +52,12 @@ fn local_skill(w : World,data : String,assets : String,home : Option[String],wor
   }
   Err("No skill " + skill_quote(name) + " in this workspace on this station")
 }
+
+pub fn read_local_skill(w : World, data : String, assets : String, workspace : Option[String], name : String, file : String) -> Result[String, String] {
+  let home = home_workspace(w, data)
+  let args = base_codec::json_obj([
+    ("name", base_codec::json_str(name)),
+    ("file", base_codec::json_str(if file == "" { "SKILL.md" } else { file })),
+  ])
+  local_skill(w, data, assets, home, workspace, args)
+}

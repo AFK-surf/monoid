@@ -4,6 +4,7 @@ import "host_mesh"
 import "host_shim"
 import "host_vault"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 // secret_list and secret_run (vault/tool.ts), run by the grants' pool; and the commands with a grant this station
@@ -64,6 +65,8 @@ enum GrantJob {
   Incoming(String,String,String,String)
   // secret_use: the caller, home workspace, arguments.
   Ask(host_vault::Caller,String,String,String,host_http::Pending)
+  // secret_cancel persisted via host_vault.
+  Cancel(host_vault::Caller,String,String,String,host_http::Pending)
   // A member's request of the vault's routes (`rest` after `/vault`, its query).
   Member(host_mesh::MemberAsk,String,String)
 }
@@ -73,6 +76,7 @@ fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
     List(_,_,_,rid,done) => answer(rid,Err(why),done)
     Run(_,rid,done) => answer(rid,Err(why),done)
     Ask(_,_,_,rid,done) => answer(rid,Err(why),done)
+    Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
     Member(ask,_,_) => ask.answer(503,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))])))
     Incoming(_,_,_,_) => ()
   }
@@ -92,6 +96,7 @@ fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
     }
     Incoming(peer,ws,request,work) => self.incoming(w,peer,ws,request,work)
     Ask(caller,home,args,rid,done) => answer(rid,self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }),done)
+    Cancel(caller,home,request_id,rid,done) => answer(rid, self.door.cancel_request(caller, home, request_id), done)
     Member(ask,rest,query) => {
       let v = ask.viewer
       let m = host_vault::Member::{sub:v.sub,email:v.email,workspace:v.workspace,role:v.role,device:v.device,lock_base:v.lock_base,lock_proof:v.lock_proof}
@@ -308,13 +313,54 @@ fn valid_command_id(id : String) -> Bool {
   true
 }
 
-// secret_list, secret_use, secret_run (vault/tool.ts): checked here; the short ones run by the waits' pool, a
-// command (which may run an hour) by the grants'.
+fn post_system_card(w : World, db : sql_db::Db, session : String, text : String, card_json : String) -> Result[String, String] {
+  let now = clock_now_ms(w)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let th = match t.first(
+      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+      [base_codec::json_str(session)],
+    )? {
+      Some(r) => r
+      None => return Err(reject("unknown chat"))
+    }
+    let tid = row_id(th, "id")?
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: None,
+      author_kind: "agent",
+      author: session,
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: Some(card_json),
+      options: None,
+      proposal: None,
+      at: now,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    Ok(station_store::format_message_ts(now, n))
+  })
+  match res { Ok(ts) => Ok(ts); Err(e) => Err(e.message) }
+}
+
+// secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
+// checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
 fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
   let rid = base_codec::json_stringify(id)
   let caller = host_vault::Caller::{token:token,workspace:ws}
+  if name == "secret_cancel" {
+    let req_id = field(args, "request").trim()
+    if req_id == "" { return Err("request is required") }
+    if !waits.submit(Grant(Cancel(caller,home,req_id,rid,done))) {
+      return Err("the station is busy with grant commands; ask again shortly")
+    }
+    return Ok(())
+  }
   if name == "secret_use" {
     if !waits.submit(Grant(Ask(caller,home,base_codec::json_stringify(args),rid,done))) { return Err("the station is busy with grant commands; ask again shortly") }
     return Ok(())

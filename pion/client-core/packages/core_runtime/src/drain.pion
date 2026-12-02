@@ -1,0 +1,187 @@
+// One turn of the core thread: drain the shell's and `secure.*`'s answers, forward the frame's
+// `CoreEvent`s to the host and refresh the runtime topics they touch.
+
+import "base_codec"
+import "sql"
+import "store"
+import "sync"
+
+fn emit_core_event(ev : sync::CoreEvent) -> Unit {
+  match ev {
+    sync::CoreEvent::ConnectionChanged(st, state) => {
+      let state_str = match state {
+        sync::ConnectionState::Disconnected(_) => "disconnected"
+        sync::ConnectionState::Connecting => "connecting"
+        sync::ConnectionState::Connected => "connected"
+        sync::ConnectionState::Reconnecting(_) => "reconnecting"
+      }
+      emit_wire(base_codec::json_stringify(base_codec::json_obj([
+        ("event", base_codec::json_str("connection")),
+        ("station", base_codec::json_str(st)),
+        ("state", base_codec::json_str(state_str)),
+      ])))
+    }
+    sync::CoreEvent::OutboxResolved(st, th, ck, server_n) => {
+      emit_wire(base_codec::json_stringify(base_codec::json_obj([
+        ("event", base_codec::json_str("outbox.resolved")),
+        ("station", base_codec::json_str(st)),
+        ("thread", base_codec::json_int(th)),
+        ("clientKey", base_codec::json_str(ck)),
+        ("n", base_codec::json_int(server_n)),
+      ])))
+    }
+    sync::CoreEvent::EntryAdded(st, th, entry, ck) => {
+      let ck_j = match ck {
+        Some(k) => base_codec::json_str(k)
+        None => base_codec::json_null()
+      }
+      emit_wire(base_codec::json_stringify(base_codec::json_obj([
+        ("event", base_codec::json_str("entry")),
+        ("station", base_codec::json_str(st)),
+        ("thread", base_codec::json_int(th)),
+        ("n", base_codec::json_int(entry.n)),
+        ("text", base_codec::json_str(entry.text)),
+        ("clientKey", ck_j),
+      ])))
+    }
+    sync::CoreEvent::ChatsChanged(st, ids) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<ids.length() {
+        arr.push(base_codec::json_str(ids[i]))
+      }
+      emit_wire(base_codec::json_stringify(base_codec::json_obj([
+        ("event", base_codec::json_str("chats.changed")),
+        ("station", base_codec::json_str(st)),
+        ("chats", base_codec::json_arr(arr)),
+      ])))
+    }
+    sync::CoreEvent::OverlayRolledBack(st, target, kind, code, recovery) => {
+      emit_wire(base_codec::json_stringify(base_codec::json_obj([
+        ("event", base_codec::json_str("overlay.rolledBack")),
+        ("station", base_codec::json_str(st)),
+        ("target", base_codec::json_str(target)),
+        ("kind", base_codec::json_str(kind)),
+        ("code", base_codec::json_str(code)),
+        ("recovery", base_codec::json_str(recovery)),
+      ])))
+    }
+    _ => ()
+  }
+}
+
+fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
+  let captured_epoch = sess.core.account_epoch
+  // the shell's answers and `secure.*`'s (src/secure.pion), each taken as it comes
+  let next_due = sess.sh.turn_taking(fn() -> Bool {
+    let shell_took = sess.sh.pump(0L)
+    let secure_took = secure_drain()
+    shell_took || secure_took
+  })
+  if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
+    sess.core.outbox.clear()
+    return next_due
+  }
+  if sess.live_sync_enabled {
+    let evs = sess.core.drain_frame()
+    let mut refresh_chat = false
+    let mut refresh_chats = false
+    let mut refresh_stations = false
+    let mut refresh_marks = false
+    let mut refresh_lock = false
+    let mut refresh_jobs = false
+    let changed_chat_keys : Array[(String, String)] = []
+    let mut all_chats_dirty = false
+    for i in 0..<evs.length() {
+      if sess.core.account_epoch != captured_epoch || sess.core.membership.is_unauthenticated() || sess.core.membership.is_session_invalidated() {
+        break
+      }
+      let (ev_ws, ev_st) = sync::core_event_scope(evs[i])
+      if ev_ws.length() > 0 && !sess.core.can_read_workspace(ev_ws) {
+        continue
+      }
+      if ev_st.length() > 0 && !sess.core.can_read_station(ev_st) {
+        continue
+      }
+      match evs[i] {
+        sync::CoreEvent::ConnectionChanged(st, state) => {
+          let connected = match state {
+            sync::ConnectionState::Connected => true
+            _ => false
+          }
+          sess.station_online.set(st, connected)
+          all_chats_dirty = true
+          refresh_chats = true
+          refresh_chat = true
+          refresh_stations = true
+          refresh_marks = true
+        }
+        sync::CoreEvent::EntryAdded(st, th, _, _) | sync::CoreEvent::OutboxResolved(st, th, _, _) => {
+          refresh_chat = true
+          refresh_chats = true
+          refresh_marks = true
+          match store::get_chat_by_thread(sess.db, st, th) {
+            sql::SqlResult::Ok(Some(rec)) => changed_chat_keys.push((st, rec.id))
+            _ => { all_chats_dirty = true }
+          }
+        }
+        sync::CoreEvent::ChatsChanged(st, ids) => {
+          refresh_chats = true
+          refresh_marks = true
+          if ids.length() == 0 {
+            all_chats_dirty = true
+          } else {
+            for k in 0..<ids.length() {
+              changed_chat_keys.push((st, ids[k]))
+            }
+          }
+        }
+        sync::CoreEvent::ThreadReadChanged(st, th, _, _) => {
+          refresh_chats = true
+          refresh_marks = true
+          match store::get_chat_by_thread(sess.db, st, th) {
+            sql::SqlResult::Ok(Some(rec)) => changed_chat_keys.push((st, rec.id))
+            _ => { all_chats_dirty = true }
+          }
+        }
+        sync::CoreEvent::JobChanged(_, _, _) => {
+          refresh_jobs = true
+        }
+        sync::CoreEvent::LockUpdated(_, _, _, _) => {
+          refresh_lock = true
+        }
+        _ => ()
+      }
+      emit_core_event(evs[i])
+    }
+    if refresh_chat {
+      emit_topic_refresh(sess, "chat")
+      emit_topic_refresh(sess, "chatOutline")
+    }
+    if refresh_chats {
+      let ck_opt : Option[Array[(String, String)]] = if all_chats_dirty || changed_chat_keys.length() == 0 {
+        None
+      } else {
+        Some(changed_chat_keys)
+      }
+      emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
+    }
+    if refresh_stations {
+      emit_topic_refresh(sess, "stations")
+      emit_topic_refresh(sess, "settings")
+    }
+    if refresh_marks {
+      emit_topic_refresh(sess, "workspaceMarks")
+    }
+    if refresh_lock {
+      emit_topic_refresh(sess, "lock")
+      emit_topic_refresh(sess, "vaults")
+    }
+    if refresh_jobs {
+      emit_topic_refresh(sess, "chatJobs")
+      emit_topic_refresh(sess, "longJobs")
+      emit_topic_refresh(sess, "fleet")
+    }
+    flush_session_md_stores(sess)
+  }
+  next_due
+}

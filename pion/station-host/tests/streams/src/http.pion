@@ -92,11 +92,14 @@ fn body_contract(w : World) -> Unit {
   let inbox = match created { Ok(b) => b; Err(e) => { debug_assert(false,e); return } }
   let closed = AtomicInt::new(0)
   let later_req : Channel[(String, host_http::Pending)] = Channel::new(2)
+  let later_arrived : Channel[Unit] = Channel::new(1)
+  let later_release : Channel[Unit] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     spawn(s,fn() -> Unit {
       match later_req.recv() {
         Some((payload, pending)) => {
-          sleep_ms(w, 50)
+          let _ = later_arrived.send(())
+          let _ = later_release.recv()
           let _ = pending.send(host_http::Reply::{status: 200, body: "later:" + payload})
         }
         None => ()
@@ -151,7 +154,15 @@ fn body_contract(w : World) -> Unit {
     let later_body = "{\"ok\":123}"
     let later = open_request(w,port,"POST","/later","Content-Length: " + later_body.length().to_string() + "\r\n")
     debug_assert(tcp_write(w,later,later_body) == later_body.length(),"later body written")
+    debug_assert(later_arrived.recv().is_some(),"later handler armed")
     debug_assert(contract_fin(later) == 0,"later client half-close")
+    // Complete an independent request on the same single-threaded HTTP actor so it processes
+    // `later`'s FIN event before the async reply is released (no fixed sleep).
+    let sync = open_request(w,port,"POST",path,"Content-Length: 2\r\n")
+    debug_assert(tcp_write(w,sync,"{}") == 2,"sync probe written")
+    debug_assert(read_until(w,sync,"{}").ends_with("{}"),"sync probe answered")
+    tcp_close(w,sync)
+    debug_assert(later_release.send(()),"release later reply")
     let later_resp = StringBuilder()
     while true {
       let chunk = tcp_read(w,later,4096)
@@ -167,6 +178,8 @@ fn body_contract(w : World) -> Unit {
     debug_assert(tcp_read(w,trunc,4096) == "", "truncated body dropped on EOF")
     tcp_close(w,trunc)
     later_req.close()
+    later_arrived.close()
+    later_release.close()
     host_runtime::cancel(token)
   })
   debug_assert(closed.load() == 1,"stream cleanup")

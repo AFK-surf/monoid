@@ -257,3 +257,109 @@ int host_agy_changed(int fd) {
     while (read(fd, events, sizeof events) > 0) changed = 1;
     return changed;
 }
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#ifdef __APPLE__
+#include <spawn.h>
+extern char **environ;
+#else
+static void close_inherited_fds_from_3(void) {
+    DIR *d = opendir("/proc/self/fd");
+    if (d != NULL) {
+        int dfd = dirfd(d);
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] < '0' || ent->d_name[0] > '9') continue;
+            char *end = NULL;
+            long fd = strtol(ent->d_name, &end, 10);
+            if (end && *end == '\0' && fd >= 3 && fd != dfd && fd <= 2147483647L) {
+                close((int)fd);
+            }
+        }
+        closedir(d);
+        return;
+    }
+    long maxfd = sysconf(_SC_OPEN_MAX);
+    if (maxfd < 0) maxfd = 4096;
+    if (maxfd > 65536) maxfd = 65536;
+    for (int fd = 3; fd < (int)maxfd; fd++) close(fd);
+}
+#endif
+
+int host_awake_spawn(int use_systemd) {
+#ifdef __APPLE__
+    posix_spawn_file_actions_t fa;
+    posix_spawnattr_t attr;
+    if (posix_spawn_file_actions_init(&fa) != 0) return -1;
+    if (posix_spawnattr_init(&attr) != 0) {
+        posix_spawn_file_actions_destroy(&fa);
+        return -1;
+    }
+    sigset_t empty;
+    sigemptyset(&empty);
+    int rc = posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDWR, 0) ||
+             posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_RDWR, 0) ||
+             posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_RDWR, 0) ||
+             posix_spawnattr_setsigmask(&attr, &empty) ||
+             posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSID | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_CLOEXEC_DEFAULT);
+    pid_t pid = -1;
+    if (rc == 0) {
+        if (use_systemd) {
+            char *argv[] = { "systemd-inhibit", "--what=idle", "--who=still.fail", "--why=agents", "--mode=block", "sleep", "86400", NULL };
+            rc = posix_spawnp(&pid, "systemd-inhibit", &fa, &attr, argv, environ);
+        } else {
+            char *argv[] = { "caffeinate", "-i", NULL };
+            rc = posix_spawnp(&pid, "caffeinate", &fa, &attr, argv, environ);
+        }
+    }
+    posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    return rc == 0 ? (int)pid : -1;
+#else
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        setsid();
+        sigset_t empty;
+        sigemptyset(&empty);
+        sigprocmask(SIG_SETMASK, &empty, NULL);
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            if (devnull > 2) close(devnull);
+        }
+        close_inherited_fds_from_3();
+        if (use_systemd) {
+            char *argv[] = { "systemd-inhibit", "--what=idle", "--who=still.fail", "--why=agents", "--mode=block", "sleep", "86400", NULL };
+            execvp("systemd-inhibit", argv);
+        } else {
+            char *argv[] = { "caffeinate", "-i", NULL };
+            execvp("caffeinate", argv);
+        }
+        _exit(127);
+    }
+    return (int)pid;
+#endif
+}
+
+void host_awake_release(int pid) {
+    if (pid <= 0) return;
+    kill(-pid, SIGTERM);
+    kill(pid, SIGTERM);
+    for (int i = 0; i < 40; i++) {
+        int st = 0;
+        pid_t r = waitpid(pid, &st, WNOHANG);
+        if (r == pid || r < 0) return;
+        usleep(25000);
+    }
+    kill(-pid, SIGKILL);
+    kill(pid, SIGKILL);
+    int st = 0;
+    waitpid(pid, &st, 0);
+}

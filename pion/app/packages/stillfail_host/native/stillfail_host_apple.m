@@ -1,6 +1,8 @@
-// Apple (macOS + iOS) environment, data-directory, and iOS ASWebAuthenticationSession
-// hooks for pure-Pion `stillfail_host` (mirrors `apps/mbui/src/sfcore/apple_engine.m`
-// + `apps/mbui/src/host/apple_auth.m`, zero Hermes / zero MoonBit).
+// Apple (macOS + iOS) environment, data-directory, local-station (`mac_station.m`),
+// crash/hang/preference reporting (`apple_reports.m`), iOS `MBUIEnvironment` / App Store
+// receipt detection, and iOS `ASWebAuthenticationSession` hooks for pure-Pion `stillfail_host`
+// (mirrors `apps/mbui/src/sfcore/apple_engine.m` + `apps/mbui/src/stillfail/core_engine.m`,
+// zero Hermes / zero MoonBit).
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
@@ -16,6 +18,8 @@
 #import <SystemConfiguration/SystemConfiguration.h>
 #endif
 
+#import "apple.h"
+#include "apple_product.h"
 #include "pion_core_bridge.h"
 
 const char *stillfail_host_apple_data_dir(void) {
@@ -53,6 +57,7 @@ void stillfail_host_apple_init_env(void) {
       setenv("MBUI_LOCALE", lang.UTF8String, 0);
     }
 #if TARGET_OS_IPHONE
+    sf_product_environment(NSBundle.mainBundle.infoDictionary[@"MBUIEnvironment"]);
     const char *sim = getenv("SIMULATOR_MODEL_IDENTIFIER");
     struct utsname u;
     if (sim != NULL) {
@@ -60,6 +65,15 @@ void stillfail_host_apple_init_env(void) {
     } else if (uname(&u) == 0) {
       setenv("MBUI_DEVICE_MODEL", u.machine, 0);
     }
+#if !TARGET_OS_SIMULATOR
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    NSURL *receipt = NSBundle.mainBundle.appStoreReceiptURL;
+#pragma clang diagnostic pop
+    if (receipt && ![receipt.lastPathComponent isEqualToString:@"sandboxReceipt"]) {
+      setenv("MBUI_STORE", "appstore", 0);
+    }
+#endif
 #else
     CFStringRef name = SCDynamicStoreCopyComputerName(NULL, NULL);
     if (name != NULL) {
@@ -160,3 +174,42 @@ void stillfail_host_apple_web_auth(
   });
 }
 #endif
+
+// Upstream macOS local-station native call (`local_station`, `local_station_act`).
+#if !TARGET_OS_IPHONE
+#include "mac_station.m"
+#include "station_calls.h"
+#endif
+
+// Upstream Apple crash/hang/MetricKit/preference reporting (`mb_stillfail_tell`).
+#include "apple_reports.m"
+
+int64_t stillfail_host_apple_tell(
+    const void *what,
+    int64_t what_len,
+    const void *a,
+    int64_t a_len,
+    const void *b,
+    int64_t b_len,
+    int64_t n,
+    int64_t m) {
+  @autoreleasepool {
+    moonbit_string_t mw = pion_mb_str_from_utf8((const char *)what, what_len);
+    moonbit_string_t ma = pion_mb_str_from_utf8((const char *)a, a_len);
+    moonbit_string_t mb = pion_mb_str_from_utf8((const char *)b, b_len);
+    int64_t res = 0;
+    if (mw && ma && mb) {
+      res = (int64_t)mb_stillfail_tell(mw, ma, mb, (int32_t)n, (int32_t)m);
+    }
+    if (mw) moonbit_decref(mw);
+    if (ma) moonbit_decref(ma);
+    if (mb) moonbit_decref(mb);
+    return res;
+  }
+}
+
+void stillfail_host_apple_attach(void) {
+#if !TARGET_OS_IPHONE
+  sf_app_calls_use();
+#endif
+}

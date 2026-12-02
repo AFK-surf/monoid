@@ -355,8 +355,8 @@ pub fn serve_terminal_duplex(
   on_open(term_id, cwd, cols, rows)
   let pty = host_runtime::Stream::new(pty_fd)
   if !reactor.add(w, pty.fd, TermSide::Pty, net::EV_READ) {
-    let _ = hc_pty_kill_reap(pid)
     let _ = hc_fs_close_root(pty_fd)
+    let _ = hc_pty_kill_reap(pid)
     on_close(term_id)
     reactor.close(w)
     return Err("cannot watch PTY fd")

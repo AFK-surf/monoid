@@ -1992,9 +1992,10 @@ pub fn dispatch_extra_call_op(
       }
       _ => return Some(Err(api_bad("n must be a positive integer")))
     }
-    let option = match station_common::json_str_field(body, "option") {
-      Some(s) if s.trim().length() > 0 => s.trim()
-      _ => return Some(Err(api_bad("option is required")))
+    let option = station_common::json_str_field(body, "option").unwrap_or("").trim()
+    let option_id = station_common::json_str_field(body, "optionId").unwrap_or("").trim()
+    if option.length() == 0 && option_id.length() == 0 {
+      return Some(Err(api_bad("option is required")))
     }
     let (entry_ts, card_opt) = match (port.get_entry_card)(tid, entry_n) {
       Ok(Some(pair)) => pair
@@ -2014,39 +2015,27 @@ pub fn dispatch_extra_call_op(
       }
       None => return None
     }
+    // Who may choose comes first (1:1 with Node `marks.ts:174-185`), so an invalid option never tells a
+    // non-admin more than a refusal does. `may_decide` runs BEFORE `close_card_atomic`, so rejected
+    // (unauthorized, cross-workspace, stale-after-restart, or replayed) clicks NEVER close the card in DB!
+    if !req.viewer.manages_station() {
+      return Some(Err(api_forbid("Only workspace owners or admins can approve MCP server changes.")))
+    }
+    match agents.mcp_asks.may_decide(req.viewer.role, Some(req.viewer.workspace), ask_id, tid.to_int(), entry_ts) {
+      Some(why) => return Some(Err(api_forbid(why)))
+      None => ()
+    }
     // Strict options-card validation (1:1 with Node `store.ts` `closeCard`):
     // `card.type === "options"` and `option` must match an option with `action === "close"`.
     match base_codec::json_get(card_json, "type") {
       Some(base_codec::Json::Str(ct)) if ct == "options" => ()
       _ => return Some(Err(api_bad("card is not an options card")))
     }
-    let mut opt_valid = false
-    match base_codec::json_get(card_json, "options") {
-      Some(base_codec::Json::Arr(opts)) => {
-        for oi in 0..<opts.length() {
-          let lbl = jstr_trim(opts[oi], "label")
-          let act = station_common::json_str_field(opts[oi], "action").unwrap_or("")
-          if lbl == option && act == "close" {
-            opt_valid = true
-            break
-          }
-        }
-      }
-      _ => ()
+    let (canonical_option, matched_id) = match match_close_card_option(card_json, option, option_id) {
+      Some(pair) => pair
+      None => return Some(Err(api_bad("invalid option for this card")))
     }
-    if !opt_valid {
-      return Some(Err(api_bad("invalid option for this card")))
-    }
-    if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("Only workspace owners or admins can approve MCP server changes.")))
-    }
-    // 1:1 with Node `marks.ts:174-179`: check `may_decide` BEFORE `close_card_atomic` so rejected
-    // (unauthorized, cross-workspace, stale-after-restart, or replayed) clicks NEVER close the card in DB!
-    match agents.mcp_asks.may_decide(req.viewer.role, Some(req.viewer.workspace), ask_id, tid.to_int(), entry_ts) {
-      Some(why) => return Some(Err(api_forbid(why)))
-      None => ()
-    }
-    let changed_sess_opt = match (port.close_card_atomic)(tid, entry_n, req.viewer.email, option, now_ms) {
+    let changed_sess_opt = match (port.close_card_atomic)(tid, entry_n, req.viewer.email, canonical_option, now_ms) {
       Ok((false, _)) => return Some(Err(station_api::ApiError::new(409, "wait changed")))
       Ok((true, cs)) => cs
       Err(e) => return Some(Err(e))
@@ -2061,7 +2050,7 @@ pub fn dispatch_extra_call_op(
       }
     }
     let cur_cfg = parse_managed_mcp_entries(read_config_raw(cfg_opt))
-    match agents.mcp_asks.choose(req.viewer.email, ask_id, option, tid.to_int(), entry_ts, cur_cfg) {
+    match agents.mcp_asks.choose(req.viewer.email, ask_id, canonical_option, tid.to_int(), entry_ts, cur_cfg, option_id=matched_id) {
       station_tools::McpChoiceOutcome::Ignored => ()
       station_tools::McpChoiceOutcome::Declined(sess, notice) => deliver_notice(sess, notice)
       station_tools::McpChoiceOutcome::ApplyFailed(sess, notice) => deliver_notice(sess, notice)

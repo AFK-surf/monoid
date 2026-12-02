@@ -359,6 +359,7 @@ fn DaemonLoop::answer_daemon_heap(self : DaemonLoop) -> Unit {
     clone_file: None,
     clone_tree: None,
     is_executable: None,
+    warm_os: None,
   }
   let _ = station_cli::answer_heap_request(data, heap_ports)
 }

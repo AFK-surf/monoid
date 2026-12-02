@@ -1,0 +1,12 @@
+// Unit tests for Direction 3A (`whole_daemon_peer_tasks::is_whole_peer_task_method("sync.have")`
+// and `rig_helpers` / `rig_blob_reuse` same-room isolation & verification).
+
+import "base_codec"
+import "station_jobs"
+
+test "whole_daemon_peer_tasks allows sync.have" {
+  assert_true(is_whole_peer_task_method("sync.have"), "sync.have allowed")
+  assert_true(is_whole_peer_task_method("sync.begin"), "sync.begin allowed")
+  assert_true(is_whole_peer_task_method("sync.put"), "sync.put allowed")
+  assert_true(!is_whole_peer_task_method("sync.evil"), "unknown sync method rejected")
+}

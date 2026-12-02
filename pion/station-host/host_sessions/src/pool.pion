@@ -12,6 +12,7 @@ struct Wait {
   pending : Channel[Result[String,String]]
   // The JSON-RPC id the answer carries.
   id : String
+  query : String
   done : host_http::Pending
 }
 
@@ -27,6 +28,36 @@ struct StationTool {
   id : String
   args : String
   done : host_http::Pending
+}
+
+fn format_search_mcp(query : String, raw : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string("Search for \"" + query + "\":\n")
+  match base_codec::json_parse(raw) {
+    Ok(j) => match base_codec::json_get(j, "groups") {
+      Some(Arr(groups)) => {
+        if groups.length() == 0 {
+          sb.write_string("No results.")
+        } else {
+          for g in groups {
+            let kind = field(g, "kind")
+            sb.write_string("\n[" + kind + "]\n")
+            match base_codec::json_get(g, "hits") {
+              Some(Arr(hits)) => {
+                for h in hits {
+                  sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => sb.write_string(raw)
+    }
+    _ => sb.write_string(raw)
+  }
+  sb.to_string()
 }
 
 enum Job {
@@ -55,7 +86,11 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           None => break
           Some(Waited(job)) => {
             let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
-            answer(job.id,found,job.done)
+            let formatted = match found {
+              Ok(v) => Ok(if job.query != "" { format_search_mcp(job.query, v) } else { v })
+              Err(e) => Err(e)
+            }
+            answer(job.id,formatted,job.done)
           }
           Some(Tool(call)) => answer(call.id,call.run(w),call.done)
           Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
@@ -86,9 +121,22 @@ fn answer(rid : String, value : Result[String,String], done : host_http::Pending
 fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
   let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
   let home = home_workspace(w,self.data)
-  let station = workspace_station(self.plane,self.workspace,field(params,"station"))?
+  let raw_station = field(params,"station").trim()
   if self.name == "skill_read" {
-    return if station == "" { local_skill(w,self.data,self.assets,home,self.workspace,params) } else { Err("remote skill reader unavailable") }
+    if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
+    return match workspace_station(self.plane,self.workspace,raw_station) {
+      Ok("") => local_skill(w,self.data,self.assets,home,self.workspace,params)
+      Ok(_) => Err("remote skill reader unavailable")
+      Err(_) => Err("No such station in this workspace")
+    }
+  }
+  let station = if raw_station == "" {
+    ""
+  } else {
+    match workspace_station(self.plane,self.workspace,raw_station) {
+      Ok(s) => s
+      Err(_) => raw_station
+    }
   }
   match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
 }

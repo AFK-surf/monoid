@@ -84,10 +84,14 @@ char *upkeep_command(const char *packed, int len, int argc, int cancel,
     if (posix_spawn_file_actions_init(&fa)) goto pipes_done;
     if (posix_spawnattr_init(&attr)) goto fa_done;
     pid_t pid;
+    short spawn_flags = POSIX_SPAWN_SETPGROUP;
+#ifdef __APPLE__
+    spawn_flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#endif
     if (posix_spawn_file_actions_adddup2(&fa, pipes[1], 1) ||
         posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0) ||
         posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0) ||
-        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP) ||
+        posix_spawnattr_setflags(&attr, spawn_flags) ||
         posix_spawnattr_setpgroup(&attr, 0) ||
         posix_spawnp(&pid, argv[0], &fa, &attr, argv, environ)) goto attr_done;
     close(pipes[1]); pipes[1] = -1;

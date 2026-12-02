@@ -1486,9 +1486,10 @@ test("carried unbound member first-device admission: enforces roster email match
   assert.deepEqual(race.stated(), [], "nothing signed");
   assert.equal(inForceOf(race.inner, "ws").f.persons.get("s2"), gOf(otherLock), "existing binding preserved");
 
-  // 5) Pending first-approval counter-case: first approval is signed while station is silent (pending, not pinned),
-  // so `stateOf` still shows s2 unbound; a second concurrent request for another root MUST be refused by the guard on
-  // `after` (never removing the pending admission), and a third arriving while pending receives no code.
+  // 5) Concurrent first-approval counter-case: the first approval commits through the cloud's CAS and pins at once,
+  // even while the station is silent (its fast-path forward never answers). A second concurrent request for another
+  // root MUST then be refused by the guard on `after` (never removing the first admission, never prompting), and a
+  // third arriving afterwards receives no code.
   const pend = await setUp({ view: s2View, keepCarriedS2: true });
   const devA = key(6210).hex;
   const devB = key(6211).hex;
@@ -1500,21 +1501,19 @@ test("carried unbound member first-device admission: enforces roster email match
   const rB = await pend.helloApp("s2", devB, logB.chain, [], { email: "b@x.com" });
   assert.deepEqual(rA.answer, { t: "code", workspaces: ["ws"] });
   assert.deepEqual(rB.answer, { t: "code", workspaces: ["ws"] });
-  // Station silent -> first approval lands in personal lock pending tail (not pinned on station!).
   pend.st.silent = true;
   const doneA = await pend.proveApp(rA.phone, devA);
   assert.equal(doneA.error, undefined, doneA.error?.message);
-  assert.equal(inForceOf(pend.inner, "ws").f.persons.has("s2"), false, "pinned stateOf still sees s2 unbound while first approval is pending");
-  assert.ok(pend.inner.adb.personal().entriesWithPending("s1").length > pend.inner.adb.personal().entries("s1").length, "first approval is in pending tail");
-  const pendingCountBefore = pend.inner.adb.personal().entriesWithPending("s1").length;
+  assert.equal(inForceOf(pend.inner, "ws").f.persons.has("s2"), true, "the first approval is in force once the cloud's CAS takes it");
+  const entriesBefore = pend.inner.adb.personal().entriesWithPending("s1").length;
   const askedBeforeB = pend.asked();
   // Confirming B (which already had a code) MUST fail on `after` without prompting biometrics or signing member.remove.
   const doneB = await pend.proveApp(rB.phone, devB);
-  assert.equal(doneB.error?.code, "pair_unsigned", "second request refused while first approval is pending");
+  assert.equal(doneB.error?.code, "pair_unsigned", "second request refused once the first approval is in force");
   assert.ok(doneB.error?.message.includes("b@x.com"), `conflict message names member: ${doneB.error?.message}`);
   assert.equal(pend.asked(), askedBeforeB, "no biometrics prompt for second request");
-  assert.equal(pend.inner.adb.personal().entriesWithPending("s1").length, pendingCountBefore, "pending tail unchanged (first admission not removed)");
-  // A third request arriving while first is still pending gets no code at all.
+  assert.equal(pend.inner.adb.personal().entriesWithPending("s1").length, entriesBefore, "nothing more signed (first admission not removed)");
+  // A third request arriving afterwards gets no code at all.
   assert.deepEqual((await pend.helloApp("s2", devC, logC.chain, [], { email: "b@x.com" })).answer, { t: "no", error: "not_here" });
 
   // 6) Minimal fallbackWorkspaces hello (`{ws, sub}`, NO JWT in hello) on serveTrusted: advertises admitCheck: true,

@@ -190,7 +190,7 @@ export const MovesLive = Layer.effectDiscard(
       },
       (viewer) => `${viewer.workspace ?? ""}:${managesStation(viewer) ? 1 : 0}`,
     );
-    parts.cardChoice("move", { may: (viewer, card, at) => asks.may(viewer, card, at), chosen: (viewer, card, option, at) => asks.chosen(viewer, card, option, at) });
+    parts.cardChoice("move", { may: (viewer, card, at) => asks.may(viewer, card, at), chosen: (viewer, card, option, at, optionId) => asks.chosen(viewer, card, option, at, optionId) });
     // (station_move is an agent's only where moving is on here)
     parts.tools(moveTools(asks), () => moves.on());
     bus.whenAttached(() => void moves.start().catch((e) => log.warn("move", "the migrations did not go on", { error: (e as Error).message })));

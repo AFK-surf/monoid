@@ -3,6 +3,7 @@ import "base_codec"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 import "readops_core"
 
 fn i64_opt(n : Option[Int]) -> Option[Int64] { match n { Some(v) => Some(v.to_int64()); None => None } }
@@ -33,7 +34,7 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
     }
     let _=jobs.tick_stops(now)
     let _=jobs.tick_restarts(now)
-    let interval = if self.stop_waiters.length() > 0 { 50L } else { 1000L }
+    let interval = if self.stop_waiters.length() > 0 { 50L } else { 250L }
     self.next_check=now+interval
     if now>=self.through { self.through = -1L }
   }
@@ -42,13 +43,16 @@ fn JobSchedule::delay(self : JobSchedule, jobs : station_jobs::JobManager, now :
   if warm<0L || left<warm { left } else { warm }
 }
 
-fn flush_stop_waiters(w : World, db : sql_db::Db, data : String, schedule : JobSchedule, j : station_jobs::JobRecord) -> Unit {
+fn flush_stop_waiters(schedule : JobSchedule, j : station_jobs::JobRecord, persist_err : Option[String]) -> Unit {
   match j.state { Stopping => return; _ => () }
   match schedule.stop_waiters.get(j.id) {
     None => ()
     Some(waiters) => {
       let _ = schedule.stop_waiters.remove(j.id)
-      let body = text_result(base_codec::json_stringify(job_view(w,db,data,j)),false)
+      let body = match persist_err {
+        None => text_result(job_named(j) + " is stopped.", false)
+        Some(msg) => text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true)
+      }
       for pair in waiters {
         let (rid, done) = pair
         let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
@@ -56,6 +60,17 @@ fn flush_stop_waiters(w : World, db : sql_db::Db, data : String, schedule : JobS
       }
     }
   }
+}
+
+fn persist_job_state(db : sql_db::Db, schedule : JobSchedule, j : station_jobs::JobRecord) -> Option[String] {
+  let saved = saved_job(j)
+  let err = match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) {
+    Ok(true) => None
+    Ok(false) => Some("job row missing in store")
+    Err(e) => Some(e.message)
+  }
+  flush_stop_waiters(schedule, j, err)
+  err
 }
 
 fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : JobSchedule) -> station_jobs::JobManager {
@@ -67,9 +82,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     for deadline in [stop_due,restart_due,group_due] {
       if deadline>schedule.through { schedule.through=deadline }
     }
-    let saved = saved_job(j)
-    match station_store::update_job_state(db,j.id,saved.state,saved.pgid,saved.exit_code,saved.ended_at,saved.ran_at,Some(saved.restarts),Some(saved.token)) { Err(e) => io_eprintln(w,e.message); _ => () }
-    flush_stop_waiters(w,db,data,schedule,j)
+    match persist_job_state(db, schedule, j) { Some(e) => io_eprintln(w, e); None => () }
   }
   let report = jobs.relaunch(clock_now_ms(w),Some(fn(id : String) -> Result[Option[(String,Option[Int],Option[Int64])],String] { station_store::lookup_job_status(db,id) }))
   for id in report.adopted { schedule.adopted.set(id,true) }
@@ -77,47 +90,98 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
   jobs
 }
 
+fn probe_port_ready(w : World, port : Int) -> Bool {
+  let fd = tcp_connect(w, "127.0.0.1", port)
+  if fd >= 0 {
+    tcp_close(w, fd)
+    true
+  } else {
+    false
+  }
+}
+
+fn job_named(job : station_jobs::JobRecord) -> String {
+  match job.port {
+    Some(p) => "Service \"" + job.name + "\" (" + job.id + ", port " + p.to_string() + ")"
+    None => "Job \"" + job.name + "\" (" + job.id + ")"
+  }
+}
+
 fn job_view(w : World, db : sql_db::Db, data : String, job : station_jobs::JobRecord) -> base_codec::Json {
   let json = job.to_json()
-  if job.port.is_none() { return json }
+  let port = match job.port { Some(p) => p; None => return json }
   let fields = match json { Obj(items) => items; _ => return json }
-  let cloud = match disk_json(w,data+"/mesh/cloud.json") { Ok(c) => c; _ => return json }
-  let station = field(cloud,"station")
-  let origin = match field(cloud,"origin") {
-    "https://app.youdid.wtf" => "https://app.still.fail"
-    "https://app.monoid.zone" => "https://app.monoid.build"
-    other => other
+  let ready = station_jobs::job_state_is_up(job.state) && probe_port_ready(w, port)
+  base_codec::json_obj_set(fields, "ready", base_codec::json_bool(ready))
+  match disk_json(w,data+"/mesh/cloud.json") {
+    Ok(cloud) => {
+      let station = field(cloud,"station")
+      let origin = match field(cloud,"origin") {
+        "https://app.youdid.wtf" => "https://app.still.fail"
+        "https://app.monoid.zone" => "https://app.monoid.build"
+        other => other
+      }
+      let workspace = match db.first("SELECT ws FROM sessions WHERE key=?",[base_codec::json_str(job.session)]) {
+        Ok(Some(row)) => optional(text_column(row,"ws")).unwrap_or(field(cloud,"workspace"))
+        _ => ""
+      }
+      let link = if station!="" && workspace!="" && origin!="" && matches_null(prop(cloud,"removed_at")) {
+        base_codec::json_str(origin+"/o/"+readops_core::encode_uri_component(workspace)+"/"+readops_core::encode_uri_component(station)+"/"+readops_core::encode_uri_component(job.session)+"?service="+readops_core::encode_uri_component(job.id))
+      } else { base_codec::json_null() }
+      base_codec::json_obj_set(fields,"link",link)
+    }
+    Err(_) => ()
   }
-  let workspace = match db.first("SELECT ws FROM sessions WHERE key=?",[base_codec::json_str(job.session)]) {
-    Ok(Some(row)) => optional(text_column(row,"ws")).unwrap_or(field(cloud,"workspace"))
-    _ => ""
-  }
-  let link = if station!="" && workspace!="" && origin!="" && matches_null(prop(cloud,"removed_at")) {
-    base_codec::json_str(origin+"/o/"+readops_core::encode_uri_component(workspace)+"/"+readops_core::encode_uri_component(station)+"/"+readops_core::encode_uri_component(job.session)+"?service="+readops_core::encode_uri_component(job.id))
-  } else { base_codec::json_null() }
-  base_codec::json_obj_set(fields,"link",link)
   base_codec::json_obj(fields)
 }
 
-fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
+fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedule : JobSchedule, rooms : RoomUses, session : String, tool : String, args : base_codec::Json, rpc_id : base_codec::Json, done : host_http::Pending) -> Option[base_codec::Json] {
   let now = clock_now_ms(w)
   if tool == "job_list" {
+    let items = jobs.list(Some(session))
+    if items.length() == 0 { return Some(text_result("No jobs.", false)) }
     let list : Array[base_codec::Json] = []
-    for j in jobs.list(Some(session)) { list.push(job_view(w,db,jobs.data_dir,j)) }
+    for j in items { list.push(job_view(w,db,jobs.data_dir,j)) }
     return Some(text_result(base_codec::json_stringify(base_codec::json_arr(list)),false))
   }
   if tool == "job_start" {
     let start = match JobStart::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
     let command = start.command
-    if command.trim() == "" { return Some(text_result("job needs a command",true)) }
+    if command.trim() == "" { return Some(text_result("command is empty",true)) }
     let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
       Ok(Some(r)) => r
       _ => return Some(text_result("unknown session",true))
     }
     let port = start.port
-    match port { Some(n) if n<1 || n>65535 => return Some(text_result("invalid preview port",true)); _ => () }
     let watch = start.watch.unwrap_or(false)
-    let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:text_column(row,"workspace"),port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
+    if watch && port.is_some() { return Some(text_result("a watch is a job, not a web service: give it no port", true)) }
+    match port {
+      Some(n) if n < 1024 || n > 65535 => return Some(text_result("a service's port is 1024 or above", true))
+      Some(n) => {
+        for existing in jobs.list() {
+          if existing.port == Some(n) && (station_jobs::job_state_is_up(existing.state) || existing.next_restart_at.is_some()) {
+            return Some(text_result("port " + n.to_string() + " is " + job_named(existing) + "'s already", true))
+          }
+        }
+      }
+      None => ()
+    }
+    let ws = text_column(row, "workspace")
+    let raw_cwd = field(args, "cwd").trim()
+    let cwd = if raw_cwd == "" {
+      ws
+    } else if raw_cwd.starts_with("/") {
+      raw_cwd
+    } else {
+      ws + "/" + raw_cwd
+    }
+    if !station_sys::stat_raw(cwd).unwrap_or("").starts_with("dir|") {
+      return Some(text_result("no such directory: " + cwd, true))
+    }
+    if rooms.held_path(cwd) {
+      return Some(text_result("workspace maintenance in progress", true))
+    }
+    let req = station_jobs::JobStartRequest::{session:session,name:start.name.unwrap_or(""),command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
     let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return Some(text_result(e,true)) }
     match station_store::insert_job(db,saved_job(job)) {
       Err(e) => { let _ = jobs.stop(job.id,now,true); return Some(text_result(e.message,true)) }
@@ -126,7 +190,11 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
-  let job = match jobs.get(id) { Some(j) if j.session == session => j; _ => return Some(text_result("unknown job",true)) }
+  let job = match jobs.get(id) {
+    Some(j) if j.session == session => j
+    Some(_) => return Some(text_result("job " + id + " is another session's", true))
+    None => return Some(text_result("unknown job",true))
+  }
   if tool == "job_log" {
     let lines = query.lines.unwrap_or(50)
     if lines<1 || lines>1000 { return Some(text_result("invalid log length",true)) }
@@ -143,7 +211,10 @@ fn job_tool(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, schedul
           if schedule.next_check > now + 50L { schedule.next_check = now + 50L }
           None
         }
-        _ => Some(text_result(base_codec::json_stringify(job_view(w,db,jobs.data_dir,j)),false))
+        _ => match persist_job_state(db, schedule, j) {
+          None => Some(text_result(job_named(j) + " is stopped.", false))
+          Some(msg) => Some(text_result("failed to persist stopped state for " + job_named(j) + ": " + msg, true))
+        }
       }
       Err(e) => Some(text_result(e,true))
     }
@@ -156,14 +227,19 @@ fn job_notice(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, auth 
   if answer.status != 200 { return reply(answer.status,base_codec::json_stringify(answer.body)) }
   let token = auth.slice(7,auth.length())
   let result = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
+    let row = match t.first("SELECT j.id,j.watch,j.session_key,th.id AS thread FROM jobs j JOIN sessions s ON s.key=j.session_key LEFT JOIN threads th ON th.home=s.key WHERE j.token=? AND s.archived_at IS NULL ORDER BY th.id DESC LIMIT 1",[base_codec::json_str(token)])? { Some(r) => r; None => return Err(reject("job no longer active")) }
     let _ = t.run("INSERT INTO job_notices(job_id,at,text) VALUES(?,?,?)",[sql_db::row_val(row,"id"),sql_db::int64_to_json(now),base_codec::json_str(text)])?
     let _ = t.run("DELETE FROM job_notices WHERE job_id=?1 AND rowid NOT IN (SELECT rowid FROM job_notices WHERE job_id=?1 ORDER BY at DESC,rowid DESC LIMIT ?2)",[sql_db::row_val(row,"id"),base_codec::json_int(station_store::JOB_NOTICES_KEEP)])?
     let watch = match sql_db::row_val(row,"watch") { Num(v,_) => v != 0.0; _ => false }
     if watch {
-      let thread = match sql_db::row_val(row,"thread") { Num(n,_) => n.to_int64(); _ => return Err(reject("missing job thread")) }
-      let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
-      let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[text_column(row,"session_key")])?
+      match sql_db::row_val(row,"thread") {
+        Num(n,_) => {
+          let thread = n.to_int64()
+          let msg = station_store::NewMessage::{thread:thread,ts:None,author_kind:"station",author:"station",agent_identity:None,text:Some(text),attachments:None,quotes:None,declared:None,client:None,card:None,options:None,proposal:None,at:now}
+          let _ = station_store::insert_message_in_tx(t,msg,deliver_to=[text_column(row,"session_key")])?
+        }
+        _ => ()
+      }
     }
     Ok(())
   })

@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { log } from "../ops/log.ts";
 import { nowSecs } from "../ops/files.ts";
 import { version } from "../ops/version.ts";
-import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
+import { type Cloud as CloudState, type RigSelf, MODE_PENDING_S, isRevocation, joinedOf, joinedPendingPath, pendingLockPath, personChainsOf, rigGrantsPath, rigsOf, waysSaidOf } from "./state.ts";
 import { type Entry, asEntry, entryHash, fold } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { StationKey } from "./key.ts";
@@ -20,6 +20,7 @@ import { type ProviderSpec, signedHeaders } from "./provider.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ways, waysOf } from "../mesh/ways.ts";
 import { globalRelaysOf } from "../mesh/global-relays.ts";
+import { type PersonSyncOptions, applyPersonLockFrame, personLockAsksAll, sendPersonLockAsks } from "./person-sync.ts";
 
 /// The cloud expects a "ping" this often and drops a station silent for three of them.
 const PING_MS = 30_000;
@@ -213,6 +214,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
     let ping: (() => void) | undefined;
     let unlisten = () => {};
     let unlistenWays = () => {};
+    let unlistenPerson = () => {};
     try {
       const state = s.state!;
       const connectedOrigin = state.origin;
@@ -230,6 +232,12 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       const { tell, askPending } = planeTeller(s, send, open);
       // The workspaces' ways, to still.fail's cloud alone (Comma's plane keeps none: provider.ts).
       const tellWays = plane.provider === "stillfail" ? waysTeller(s, waysOf(s), send, open) : () => {};
+      const personOpts: PersonSyncOptions = {
+        onPersistError: () => {
+          // Close the presence socket so the outer exponential-backoff loop reconnects and re-fetches from the durable cursor.
+          if (socket.readyState === WebSocket.OPEN) socket.close(1011, "person-chains-persist-failed");
+        },
+      };
       tell();
       unlisten = s.listen(() => {
         if (s.state?.origin !== connectedOrigin) {
@@ -260,6 +268,44 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         writePresence(true, replaced.conflict ? CONFLICT_ERROR : null, replaced.conflict);
         log.info("presence", `online at ${plane.name}`);
         tellWays();
+        if (plane.provider === "stillfail") {
+          const chains = personChainsOf(s);
+          const syncedRoots = new Set<string>();
+          let reconciling = false;
+          let again = false;
+          const asks = personLockAsksAll(s);
+          for (const a of asks) syncedRoots.add(a.root);
+          sendPersonLockAsks(asks, (frame) => open() && send(frame));
+          // Whenever a local/mesh whole-store save succeeds on disk while this socket is already open, reconcile
+          // ALL kept roots not yet asked on this socket so a transient write error on root A still catches up once
+          // a subsequent save for root B persists the full store (matching Pion's save callback).
+          const reconcile = () => {
+            if (!open()) return;
+            if (reconciling) {
+              again = true;
+              return;
+            }
+            reconciling = true;
+            void chains.written().then(
+              () => {
+                reconciling = false;
+                if (!open()) return;
+                const fresh = personLockAsksAll(s).filter((a) => !syncedRoots.has(a.root));
+                for (const a of fresh) syncedRoots.add(a.root);
+                sendPersonLockAsks(fresh, (frame) => open() && send(frame));
+                if (again) {
+                  again = false;
+                  reconcile();
+                }
+              },
+              () => {
+                reconciling = false;
+                again = false;
+              },
+            );
+          };
+          unlistenPerson = chains.watch(() => reconcile());
+        }
         // The cloud's answering is in the machine's time.
         ping = every(PING_MS, () => { // timer: a heartbeat that keeps the connection
           // No pong since the last ping: gone even if the socket has not noticed.
@@ -294,12 +340,13 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         }
         if (cloudSaid(body, said)) return;
         if (body?.type === "tool") tool(s, plane, socket, body);
-        else applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)));
+        else applyFrame(s, body, (frame) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify(frame)), personOpts);
       });
       socket.on("close", (code, reason) => {
         ping?.();
         unlisten();
         unlistenWays();
+        unlistenPerson();
         if (originChanged) {
           resume(Effect.succeed({ why: "cloud origin changed", code: null, held: true, reconnectNow: true }));
           return;
@@ -313,6 +360,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
         ping?.();
         unlisten();
         unlistenWays();
+        unlistenPerson();
         if (regional) socket.terminate();
         else socket.close();
       });
@@ -321,6 +369,7 @@ const connect = (s: CloudState, key: StationKey, plane: ProviderSpec, said: ((ev
       ping?.();
       unlisten();
       unlistenWays();
+      unlistenPerson();
       if (created) {
         created.removeAllListeners();
         created.on("error", () => {});
@@ -458,7 +507,7 @@ export function applyState(s: CloudState, text: string, send: (frame: unknown) =
   applyFrame(s, body, send);
 }
 
-function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown) {
+function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown, personOpts?: PersonSyncOptions) {
   if (body?.type === "state") {
     const meshRelays = globalRelaysOf(body.mesh_relays);
     // A workspace it joined taking over from a home it was taken out of: its lock goes along (cloud/state.ts `succeed`).
@@ -653,6 +702,8 @@ function applyFrame(s: CloudState, body: any, send: (frame: unknown) => unknown)
     });
   } else if (body?.type === "lock" && Array.isArray(body.entries)) {
     takeFromPlane(s, body.entries, typeof body.workspace === "string" && body.workspace !== s.state?.workspace ? body.workspace : null, send);
+  } else if (body?.type === "person_lock" && s.provider() === "stillfail") {
+    void applyPersonLockFrame(s, body, send, personOpts);
   }
 }
 

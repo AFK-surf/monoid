@@ -1847,7 +1847,7 @@ pub fn run_worktree_cow_detailed(
   } else {
     None
   }
-  wt_cleanup_cow_dir(ports, cow_dir, keep_key)
+  wt_after_reset_hooks(ports, cow_dir, keep_key, pre.common_git_dir, fp.abs_path)
 
   WorktreeCowOutcome::{
     result: CliResult::{
@@ -1866,5 +1866,5 @@ pub fn run_worktree_command(
   env : Map[String, String],
   ports : CliPorts,
 ) -> CliResult {
-  run_worktree_cow_detailed(argv, env, ports).result
+  wt_dispatch_worktree_command(argv, env, ports)
 }

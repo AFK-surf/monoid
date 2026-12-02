@@ -1,0 +1,295 @@
+// Chat calls (focus, send, answer, read) and lock/session/job reads.
+
+import "base_codec"
+import "i18n"
+import "protocol"
+import "sql"
+import "store"
+import "views"
+
+/// `client.focus`.
+fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  match proto_int(params, "thread") {
+    Some(th) => {
+      self.focus_chat(th)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
+    }
+    None => {
+      self.sync.focus_thread(None)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_bool(true), None))
+    }
+  }
+}
+
+/// `chat.send`.
+fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let target_st = match proto_str(params, "station") {
+    Some(s) => if s.length() > 0 { s } else { self.station }
+    None => self.station
+  }
+  if !self.can_read_station(target_st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let ck = match proto_str(params, "idem") {
+    Some(s) => s
+    None =>
+    match proto_str(params, "clientKey") {
+      Some(s) => s
+      None => "idem-" + id.to_string() + "-" + self.rt.now().to_string()
+    }
+  }
+  let author = match proto_str(params, "author") {
+    Some(s) => s
+    None => if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
+  }
+  let text = match proto_str(params, "text") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing text" }))
+  }
+  let attachments = base_codec::json_get(params, "attachments")
+  let quotes = base_codec::json_get(params, "quotes")
+  let client_opt = base_codec::json_get(params, "client")
+  let cc_opt = base_codec::json_get(params, "cc")
+  match self.local_outbox.send_message(
+    self.rt,
+    th,
+    ck,
+    author,
+    text,
+    self.rt.now(),
+    station=Some(target_st),
+    attachments=attachments,
+    quotes=quotes,
+    client=client_opt,
+    cc=cc_opt,
+  ) {
+    sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(target_st)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// `decision.answer`.
+fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let target_st = match proto_str(params, "station") {
+    Some(s) => if s.length() > 0 { s } else { self.station }
+    None => self.station
+  }
+  if !self.can_read_station(target_st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let seq = match proto_int(params, "seq") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing seq" }))
+  }
+  let option = match proto_str(params, "option") {
+    Some(o) => o
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing option" }))
+  }
+  let action = match proto_str(params, "action") {
+    Some(a) => a
+    None => "reply"
+  }
+  let entry = match store::get_entry_json(self.db, target_st, th, seq) {
+    sql::SqlResult::Ok(Some(raw_e)) =>
+    match base_codec::json_parse(raw_e) {
+      base_codec::JsonParseResult::Ok(ej) => Some(ej)
+      base_codec::JsonParseResult::Err(_) => None
+    }
+    _ => None
+  }
+  // The option as its card has it, the card being here (`calls.ts` `decision.answer`, `decisions.ts`
+  // `resolveOption`): named by the words shown (in the viewer's language on a station approval card), its own
+  // label or its id. Closing, the station is sent its own label and id; replying, the words shown. An option the
+  // card here does not have (or a card of another type) is refused, never sent as given. Only with no card here
+  // is what was given sent.
+  let card = match entry {
+    Some(ej) => views::entry_card(ej)
+    None => None
+  }
+  let (option, option_id, closes) = match card {
+    Some(c) =>
+    match views::resolve_card_option(c, option, lang=self.lang) {
+      // (what the card says decides: an `action` given never sends a reply option down `closed-card`)
+      Some(p) => (if p.closes { p.label } else { p.shown_label }, p.id, p.closes)
+      None =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }))
+    }
+    None => (option, proto_str(params, "optionId"), action == "close")
+  }
+  if closes {
+    let close_fields = [
+      ("station", base_codec::json_str(target_st)),
+      ("thread", base_codec::json_int(th)),
+      ("seq", base_codec::json_int(seq)),
+      ("option", base_codec::json_str(option)),
+    ]
+    match option_id {
+      Some(oid) => if oid.length() > 0 { close_fields.push(("optionId", base_codec::json_str(oid))) }
+      None => ()
+    }
+    let close_params = base_codec::json_obj(close_fields)
+    match self.perform_op("decision.close", close_params, chat_id="thread:" + th.to_string()) {
+      Ok(op_id) =>
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+        ("station", base_codec::json_str(target_st)),
+        ("opId", base_codec::json_int(op_id)),
+        ("thread", base_codec::json_int(th)),
+        ("seq", base_codec::json_int(seq)),
+        ("option", base_codec::json_str(option)),
+        ("action", base_codec::json_str("close")),
+      ]), None))
+      Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "op_error", message: msg }))
+    }
+  }
+  // Station `hub.ts:758-776` recognizes a card answer ONLY via `quotes: [{ ts }]`!
+  let card_ts = match proto_str(params, "ts") {
+    Some(s) => if s.length() > 0 { Some(s) } else { None }
+    None =>
+    match entry {
+      Some(ej) => proto_str(ej, "ts")
+      None => None
+    }
+  }
+  let quotes_opt = match card_ts {
+    Some(ts_s) => Some(base_codec::json_arr([base_codec::json_obj([("ts", base_codec::json_str(ts_s))])]))
+    None => base_codec::json_get(params, "quotes")
+  }
+  let ck = match proto_str(params, "idem") {
+    Some(s) => s
+    None => "card-" + th.to_string() + "-" + seq.to_string() + "-" + id.to_string()
+  }
+  let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
+  match self.local_outbox.send_message(
+    self.rt,
+    th,
+    ck,
+    author,
+    option,
+    self.rt.now(),
+    station=Some(target_st),
+    quotes=quotes_opt,
+  ) {
+    sql::SqlResult::Ok(_) =>
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+      ("station", base_codec::json_str(target_st)),
+      ("queued", base_codec::json_bool(true)),
+      ("thread", base_codec::json_int(th)),
+      ("seq", base_codec::json_int(seq)),
+      ("option", base_codec::json_str(option)),
+      ("action", base_codec::json_str("reply")),
+    ]), None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// `chat.read`.
+fn ClientCore::call_chat_read(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let target_st = match proto_str(params, "station") {
+    Some(s) => if s.length() > 0 { s } else { self.station }
+    None => self.station
+  }
+  if !self.can_read_station(target_st) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let th = match proto_int(params, "thread") {
+    Some(t) => t
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing thread" }))
+  }
+  let read_seq = match proto_int(params, "seq") {
+    Some(s) => s
+    None =>
+    match proto_int(params, "n") {
+      Some(n) => n
+      None =>
+      match proto_int(params, "read") {
+        Some(r) => r
+        None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing seq" }))
+      }
+    }
+  }
+  let unread = match proto_int(params, "unread") {
+    Some(u) => u
+    None => 0
+  }
+  match self.mark_chat_read(th, read_seq, unread_count=unread, station=Some(target_st)) {
+    sql::SqlResult::Ok(_) =>
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([
+      ("station", base_codec::json_str(target_st)),
+      ("thread", base_codec::json_int(th)),
+      ("read", base_codec::json_int(read_seq)),
+      ("unread", base_codec::json_int(unread)),
+    ]), None))
+    sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// `lock.status`.
+fn ClientCore::call_lock_status(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let req_ws = match proto_str(params, "workspace") {
+    Some(s) => Some(s)
+    None => proto_str(params, "scope")
+  }
+  let eff_ws = match req_ws {
+    Some(w) => if w.length() > 0 { w } else { self.workspace }
+    None => self.workspace
+  }
+  if !self.can_read_workspace(eff_ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  return Some(protocol::CoreEvent::Ok(id, self.lock_status_json(workspace=req_ws), None))
+  self.router.handle(req)
+}
+
+/// `sessions.list`.
+fn ClientCore::call_sessions_list(self : ClientCore, req : protocol::CoreRequest, id : Int64) -> Option[protocol::CoreEvent] {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || !self.can_read_station(self.station) {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("sessions", base_codec::json_arr([]))]), None))
+  }
+  let all = self.events.all_sessions()
+  let items : Array[base_codec::Json] = []
+  for i in 0..<all.length() {
+    let s = all[i]
+    items.push(base_codec::json_obj([
+      ("key", base_codec::json_str(s.key)),
+      ("running", base_codec::json_bool(s.running)),
+      ("listed", base_codec::json_bool(s.listed)),
+    ]))
+  }
+  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("sessions", base_codec::json_arr(items))]), None))
+  self.router.handle(req)
+}
+
+/// `jobs.open`.
+fn ClientCore::call_jobs_open(self : ClientCore, req : protocol::CoreRequest, id : Int64) -> Option[protocol::CoreEvent] {
+  if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("jobs", base_codec::json_arr([]))]), None))
+  }
+  if !self.can_read_station_key(self.station, "jobs:" + self.station) {
+    self.ensure_confirmed_station_refresh(self.station, "jobs:" + self.station)
+    return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("jobs", base_codec::json_arr([]))]), None))
+  }
+  let open_list = self.events.open_jobs()
+  let items : Array[base_codec::Json] = []
+  for i in 0..<open_list.length() {
+    let j = open_list[i]
+    let chat_j = match j.chat {
+      Some(c) => base_codec::json_str(c)
+      None => base_codec::json_null()
+    }
+    items.push(base_codec::json_obj([
+      ("id", base_codec::json_str(j.id)),
+      ("open", base_codec::json_bool(j.open)),
+      ("chat", chat_j),
+    ]))
+  }
+  return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("jobs", base_codec::json_arr(items))]), None))
+  self.router.handle(req)
+}
