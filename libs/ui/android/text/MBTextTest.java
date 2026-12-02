@@ -59,7 +59,7 @@ public final class MBTextTest extends Instrumentation {
             "Apple 的性能测试 foo 中 bar 字 baz 中文测试字 end",
             "pure ASCII line without any Han or tabs 0123456789 AV To fi fl",
             "pure ASCII\twith\ttabs\tand\nnewlines",
-            "中! 中,中.中:中;中?中-中(中)中abc! 中,abc 中.abc 中:abc 中->abc 中==abc 中，! \n! \t! \n, \t,",
+            "中(中)中abc! 中abc, 中abc. 中abc: 中==abc T. V. W. Y. Ä? café. \n! \t! \n, \t,",
             "if (a != b && c <= d || e >= f && g == h) return a -> b => c; // PR #9330 0.1.12150",
             "\"Hello\" 'World' (foo) [bar] {baz} a--b a---b a...b T A V W Y f i l \u3000end",
             "中\u0301a \u0301 end 中文\uFE0Fa \u200D字",
@@ -184,7 +184,86 @@ public final class MBTextTest extends Instrumentation {
         MBText.keysSweep();
         MBTextBefore.keysSweep();
         for (String text : samples) sameShape(text, 400, 0, 1f);
+        stickyPunctAfterFallback();
         System.out.println("Shape: exact clusters, keys and advances at two densities, cold, warm and after sweep");
+    }
+
+    /**
+     * Regression test for Minikin sticky punctuation continuation after fallback fonts (e.g. "着打球.md" in
+     * monospace): punctuation immediately following CJK/fallback scripts must measure in the primary font
+     * (matching standalone MBText.draw) both cold and warm, without breaking Latin kerning or monospace ligatures.
+     */
+    static void stickyPunctAfterFallback() {
+        MBText.keysStale = true;
+        MBText.keysSweep();
+        MBText.setScale(2.625f);
+        String[] cases = {
+            "着打球.md", "球,md", "球-md", "球!md", "球:md", "球;md", "球?md",
+            "球...a", "球->a", "球!=a", "球::a",
+            "あ.md", "ア.md", "한.md", "。!m", "，.m", "中\u0301.md",
+            "球\u00A0m", "球\u2010m", "℃.md", "مرحبا.العربية", "ع.md"
+        };
+        int[] styles = {0, 2, 4};
+        double[] out = new double[128];
+        double[] soloOut = new double[16];
+        for (int style : styles) {
+            for (String s : cases) {
+                // Reset cache before each sample so the first shape(s) truly exercises the cold miss path.
+                MBText.keysStale = true;
+                MBText.keysSweep();
+                int n = MBText.shape(s, 16.0, 400, style, out);
+                check(n > 0, "empty shape for " + s);
+                for (int i = 1; i < s.length(); i++) {
+                    if (!MBText.isStickyBreakAt(s.toCharArray(), 0, i)) continue;
+                    char ch = s.charAt(i);
+                    float coldAdv = MBText.adv[i];
+                    String suffix = s.substring(i);
+                    double[] sufOut = new double[suffix.length() * 4];
+                    MBText.shape(suffix, 16.0, 400, style, sufOut);
+                    float expectedAdv = MBText.adv[0];
+                    check(Float.floatToRawIntBits(coldAdv) == Float.floatToRawIntBits(expectedAdv),
+                            "cold sticky char '" + ch + "' in \"" + s + "\" style=" + style
+                            + ": got=" + coldAdv + " expected=" + expectedAdv);
+                    // Re-measure full string with warm piece cache and confirm bit-exact parity.
+                    MBText.shape(s, 16.0, 400, style, out);
+                    float warmAdv = MBText.adv[i];
+                    check(Float.floatToRawIntBits(warmAdv) == Float.floatToRawIntBits(expectedAdv),
+                            "warm sticky char '" + ch + "' in \"" + s + "\" style=" + style
+                            + ": got=" + warmAdv + " expected=" + expectedAdv);
+                    if (style == 2 && ch >= 0x20 && ch <= 0x7E) {
+                        MBText.shape("m", 16.0, 400, style, soloOut);
+                        float monoAdv = MBText.adv[0];
+                        check(Float.floatToRawIntBits(coldAdv) == Float.floatToRawIntBits(monoAdv),
+                                "mono grid broken for '" + ch + "' in \"" + s + "\": got=" + coldAdv
+                                + " mono=" + monoAdv);
+                    }
+                    break;
+                }
+            }
+        }
+        // Verify rasterized '.' in "着打球.md" (style=2) stays strictly left of following 'm' ink.
+        MBText.keysStale = true;
+        MBText.keysSweep();
+        float sc = 2.5f;
+        MBText.setScale(sc);
+        String fn = "着打球.md";
+        int cn = MBText.shape(fn, 16.0, 400, 2, out);
+        check(cn == 6, "expected 6 clusters for 着打球.md, got " + cn);
+        double dotAdv = out[3 * 4 + 2];
+        int dotKey = (int) out[3 * 4 + 3];
+        int mKey = (int) out[4 * 4 + 3];
+        double[] gDot = new double[7];
+        double[] gM = new double[7];
+        MBText.glyph(dotKey, gDot);
+        MBText.glyph(mKey, gM);
+        double pad = 1.0 / sc;
+        double dotInkRight = gDot[4] + gDot[2] - pad;
+        double mInkLeft = dotAdv + gM[4] + pad;
+        check(dotInkRight < mInkLeft,
+                "dot glyph overlaps following 'm': dotInkRight=" + dotInkRight + " mInkLeft=" + mInkLeft + " dotAdv=" + dotAdv);
+        MBText.setScale(1f);
+        MBText.keysStale = true;
+        MBText.keysSweep();
     }
 
     static byte[] pixels(Bitmap bmp, int width, int height) {

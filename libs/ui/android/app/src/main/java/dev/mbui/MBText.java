@@ -691,7 +691,7 @@ final class MBText {
             Bidi b = new Bidi(chars, 0, null, 0, n, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT);
             for (int r = 0; r < b.getRunCount(); r++) {
                 int rs = b.getRunStart(r), rl = b.getRunLimit(r) - rs;
-                p.getTextRunAdvances(chars, rs, rl, rs, rl, (b.getRunLevel(r) & 1) != 0, adv, rs);
+                measureRunNoSticky(p, chars, rs, rs + rl, (b.getRunLevel(r) & 1) != 0);
             }
         } else {
             measurePieces(p, font, chars, n, d, units);
@@ -813,32 +813,92 @@ final class MBText {
     }
 
     /**
+     * Characters that Android Minikin's {@code FontCollection::itemize} keeps in the preceding fallback font instead
+     * of returning to the primary font: measuring them in the same {@code getTextRunAdvances} run as a preceding
+     * fallback character returns the fallback font's advance (e.g. Noto Sans CJK's proportional dot) while
+     * {@link #draw} rasterizes standalone clusters in the primary font (e.g. JetBrains Mono's centered monospace dot).
+     */
+    static boolean isMinikinSticky(char c) {
+        return c == '.' || c == ',' || c == '-' || c == ':' || c == ';' || c == '!' || c == '?'
+                || c == 0x00A0 || c == 0x2010 || c == 0x2011;
+    }
+
+    /**
+     * Whether {@code c} lies outside Latin/Greek/Cyrillic/General-Punctuation (which may kern with ASCII punctuation
+     * in a primary font) and may come from a fallback font that would hijack a following {@link #isMinikinSticky} char.
+     */
+    static boolean mayFallbackBeforeSticky(char c) {
+        if (c < 0x0530) return false;
+        if (c >= 0x1E00 && c <= 0x1EFF) return false;
+        if (c >= 0x2000 && c <= 0x206F) return false;
+        return true;
+    }
+
+    /**
+     * Whether {@code text[i]} is a Minikin-sticky character after a potential fallback-font base character (skipping
+     * intervening combining/extending non-unit marks, e.g. {@code 中\u0301.}).
+     */
+    static boolean isStickyBreakAt(char[] text, int start, int i) {
+        if (i <= start || !isMinikinSticky(text[i])) return false;
+        int prev = i - 1;
+        while (prev > start && !isUnitChar(text[prev]) && !mayFallbackBeforeSticky(text[prev])) {
+            prev--;
+        }
+        return mayFallbackBeforeSticky(text[prev]);
+    }
+
+    /**
      * Boundaries at or coarser than AOSP Minikin's {@code LayoutUtils.cpp} piece boundaries (spaces and Han
-     * ideographs): never splits inside a Minikin piece, so cached piece advances stay bit-exact across all fonts.
+     * ideographs) plus {@link #isStickyBreakAt}, so cached pieces match {@link #measureRunNoSticky} bit-for-bit.
      */
     static boolean isPieceBreakBefore(char c) {
         return c == ' ' || c == 0x3000 || isHan(c);
     }
 
+    static boolean isPieceBreakAt(char[] text, int pieceStart, int i) {
+        return isPieceBreakBefore(text[i]) || isStickyBreakAt(text, pieceStart, i);
+    }
+
     /**
-     * End index of the Minikin layout piece starting at {@code i} within {@code text[0..limit)}.
-     * When {@code !units}, never splits immediately before a non-unit char (combining mark, variation selector,
-     * surrogate, ZWJ, etc.), keeping any attached sequence intact inside the uncached miss span.
+     * End index of the layout piece starting at {@code i} within {@code text[0..limit)}.
+     * When {@code !units}, never splits immediately before a non-unit combining/extending char (combining mark,
+     * variation selector, surrogate, ZWJ, etc.), while still breaking before standalone {@link #isMinikinSticky}
+     * non-unit chars ({@code U+00A0}, {@code U+2010}, {@code U+2011}) after a fallback character.
      */
     static int nextPieceEnd(char[] text, int i, int limit, boolean units) {
+        int start = i;
         if (isSpaceBreak(text[i])) {
             i++;
         } else {
             i++;
-            while (i < limit && !isPieceBreakBefore(text[i])) i++;
+            while (i < limit && !isPieceBreakAt(text, start, i)) i++;
         }
         if (!units) {
-            while (i < limit && !isUnitChar(text[i])) {
+            while (i < limit && !isUnitChar(text[i]) && !isMinikinSticky(text[i])) {
                 i++;
-                while (i < limit && !isPieceBreakBefore(text[i])) i++;
+                while (i < limit && !isPieceBreakAt(text, start, i)) i++;
             }
         }
         return i;
+    }
+
+    /**
+     * Measure {@code chars[start..end)} with {@code Paint.getTextRunAdvances}, splitting before any
+     * {@link #isStickyBreakAt} boundary so Minikin resets to the primary font and advances match {@link #draw}.
+     */
+    static void measureRunNoSticky(Paint p, char[] chars, int start, int end, boolean isRtl) {
+        int segStart = start;
+        for (int i = start + 1; i < end; i++) {
+            if (isStickyBreakAt(chars, segStart, i)) {
+                int len = i - segStart;
+                p.getTextRunAdvances(chars, segStart, len, segStart, len, isRtl, adv, segStart);
+                segStart = i;
+            }
+        }
+        int len = end - segStart;
+        if (len > 0) {
+            p.getTextRunAdvances(chars, segStart, len, segStart, len, isRtl, adv, segStart);
+        }
     }
 
     static int pieceHash(char[] text, int start, int len) {
@@ -975,7 +1035,7 @@ final class MBText {
     static void flushMissSpan(Paint p, Clusters font, char[] text, int start, int end, boolean units) {
         int count = end - start;
         if (count == 0) return;
-        p.getTextRunAdvances(text, start, count, start, count, false, adv, start);
+        measureRunNoSticky(p, text, start, end, false);
         int i = start;
         while (i < end) {
             int pStart = i;
