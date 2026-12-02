@@ -109,6 +109,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
             _ => false
           }
           sess.station_online.set(st, connected)
+          sess.core.note_station_link(st, state)
           all_chats_dirty = true
           refresh_chats = true
           refresh_chat = true
