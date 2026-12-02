@@ -450,6 +450,12 @@ fn relay_url(url: &str) -> Result<RelayUrl, String> {
     url.parse().map_err(err)
 }
 
+/// Mobile clients (Android and iOS) do not benefit from gateway UPnP/PCP/NAT-PMP port mapping; disabling portmapper
+/// avoids repeated local-gateway probes on wake and network transitions.
+fn should_disable_portmapper(target_os: &str) -> bool {
+    matches!(target_os, "android" | "ios")
+}
+
 fn build_relay_allowlist(
     explicit: Option<Vec<RelayUrl>>,
     lookup: bool,
@@ -681,10 +687,7 @@ impl Inner {
                 // station's mesh addon: PATH_KEEP_ALIVE, PATH_IDLE).
                 .home_on_every_relay()
                 .transport_config(transport(congestion)?);
-            // Mobile clients do not benefit from gateway UPnP/PCP/NAT-PMP port mapping; disabling portmapper avoids
-            // repeated local-gateway TCP probes on Android networks.
-            #[cfg(target_os = "android")]
-            {
+            if should_disable_portmapper(std::env::consts::OS) {
                 builder = builder.portmapper_config(iroh::endpoint::PortmapperConfig::Disabled);
             }
             if !lookup_active {
@@ -1518,5 +1521,22 @@ mod tests {
         assert!(!strict_addrs.contains(&iroh::TransportAddr::Relay(relay)));
         assert!(!strict_addrs.contains(&iroh::TransportAddr::Ip(fake_v4)));
         assert!(!strict_addrs.contains(&iroh::TransportAddr::Ip(fake_v6)));
+    }
+
+    #[tokio::test]
+    async fn mobile_targets_disable_portmapper_and_bind_cleanly() {
+        assert!(should_disable_portmapper("android"));
+        assert!(should_disable_portmapper("ios"));
+        assert!(!should_disable_portmapper("macos"));
+        assert!(!should_disable_portmapper("linux"));
+        assert!(!should_disable_portmapper("windows"));
+
+        let ep = Endpoint::builder(Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        ep.close().await;
     }
 }
