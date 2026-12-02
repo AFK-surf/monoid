@@ -1090,6 +1090,20 @@ export class ChatShares {
     return now === null ? null : { to: now.to.map(({ workspace, name }) => ({ workspace, name })), write: now.write, by: now.by, at: now.at };
   }
 
+  /// Shares chat `chat` (its chat `thread`) with workspace `target` too, as it is shared otherwise: with whom and whether
+  /// to write as its share kept with that very chat says, never as a page guessed it (a share kept with another chat of
+  /// the key, or none live, gives it nothing to go on: the chat is then shared with `target` alone, to read).
+  async add(chat: string, target: Target, by: string, thread: number): Promise<Shown | null> {
+    const now = this.deps.store.chatShare(chat);
+    const same = now !== null && now.thread === thread;
+    const guests = this.readState().guests;
+    const to: Target[] = same
+      ? now.to.map((t) => ({ workspace: t.workspace, name: t.name, stations: Object.entries(guests[t.workspace]?.stations ?? {}).map(([id, name]) => ({ id, name })) }))
+      : [];
+    if (!to.some((t) => t.workspace === target.workspace)) to.push(target);
+    return this.share(chat, to, same ? now.write : false, by, thread);
+  }
+
   /// A member of workspace `as` of this station's (absent: the home one) says it takes chats from `station`, of
   /// workspace `workspace`; it is asked what it shares.
   async trust(workspace: string, name: string, station: string, stationName: string, as?: string): Promise<void> {

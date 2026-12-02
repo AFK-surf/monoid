@@ -495,6 +495,8 @@ struct XshareAskingOf {
   write : Bool
   before : Option[(Array[(String, String)], Bool)]
   prefer : Option[String]
+  // one workspace more, the rest as its station keeps them (`chat.xshareAdd`)
+  add : Option[String]
 }
 
 /// A workspace to share with: its id, name and stations (`targets`).
@@ -630,7 +632,7 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
     Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
     None => base_codec::json_obj([("to", base_codec::json_arr(target_json)), ("write", base_codec::json_bool(a.write))])
   }
-  self.xshare_request_k(station, "PUT", "/sessions/" + encode_uri_component(a.session) + "/xshare", body, fn(r : XshareAnswer) -> Unit {
+  let on_answer = fn(r : XshareAnswer) -> Unit {
     let answer = match r {
       XshareAnswer::Answered(j) => j
       XshareAnswer::Refused(404, _) => {
@@ -678,7 +680,36 @@ fn ClientCore::xshare_share(self : ClientCore, a : XshareAskingOf, k : (Result[b
         None => done(Ok(answer))
       }
     })
-  })
+  }
+  let path = "/sessions/" + encode_uri_component(a.session) + "/xshare"
+  // One more (`add`): the rest as the station keeps them, never as a row said (it may be of another chat of the same
+  // key); a station from before (it asks for `to`, 400) is given the whole list.
+  let mut added : Option[base_codec::Json] = None
+  match a.add {
+    Some(ws) => {
+      for i in 0..<targets.length() {
+        if targets[i].workspace == ws {
+          added = Some(target_json[i])
+        }
+      }
+    }
+    None => ()
+  }
+  match added {
+    Some(t) => {
+      let add_body = match thread {
+        Some(th) => base_codec::json_obj([("thread", base_codec::json_num(th.to_double())), ("add", t)])
+        None => base_codec::json_obj([("add", t)])
+      }
+      self.xshare_request_k(station, "PUT", path, add_body, fn(r : XshareAnswer) -> Unit {
+        match r {
+          XshareAnswer::Refused(400, _) => self.xshare_request_k(station, "PUT", path, body, on_answer)
+          _ => on_answer(r)
+        }
+      })
+    }
+    None => self.xshare_request_k(station, "PUT", path, body, on_answer)
+  }
 }
 
 /// Each workspace of `targets` from `i` on told to trust the chat's station (`PUT /xshare/hosts`) through the first
@@ -902,6 +933,7 @@ fn ClientCore::call_chat_xshare(self : ClientCore, id : Int64, params : base_cod
     write: param_bool(p, "write"),
     before: None,
     prefer: None,
+    add: None,
   }, self.xshare_reply(id))
   None
 }
@@ -949,7 +981,7 @@ fn ClientCore::xshare_add(self : ClientCore, station : String, chat : String, wo
     to.push(was_to[i])
   }
   to.push(workspace)
-  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, before: Some((before, was_write)), prefer }, k)
+  self.xshare_share(XshareAskingOf::{ station, session, thread, to, write: was_write, before: Some((before, was_write)), prefer, add: Some(workspace) }, k)
 }
 
 /// `chat.xshareAdd {station, id, workspace, prefer?}`.

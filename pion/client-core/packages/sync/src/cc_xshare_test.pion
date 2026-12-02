@@ -319,7 +319,8 @@ test "chat.ref, chat.outsideRefs and chat.outsideShare: a chat of another worksp
   let _ = xs_call(core, 5, "chat.outsideShare", text)
   let _ = rt.run_ready()
   match sb1.body_of("PUT", "/sessions/s-b/xshare") {
-    Some(b) => xs_must(b == "{\"to\":[{\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}],\"write\":false}", "body: " + b)
+    // (one workspace more: the rest as its station keeps them, never as the row said)
+    Some(b) => xs_must(b == "{\"thread\":3,\"add\":{\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"}]}}", "body: " + b)
     None => xs_must(false, "B's station asked")
   }
   sb1.answer("PUT", "/sessions/s-b/xshare", 200, "{\"xshare\":{\"to\":[{\"workspace\":\"" + OPS_WS + "\",\"name\":\"Core\"}],\"write\":false}}")

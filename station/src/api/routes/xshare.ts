@@ -56,6 +56,12 @@ export const routes = ({ xshare, store }: { xshare?: ChatShares; store?: Store }
           if (home.createdBy !== viewer.email && viewer.role !== "owner" && viewer.role !== "admin") {
             throw new Refused(403, "only the chat's starter or a workspace owner or admin may share it");
           }
+          // One workspace more (`add`, as a referred chat is shared with the workspace written in): with whom else and
+          // whether to write as the station keeps this chat's share, never as the page saw it.
+          if (i.add !== null && typeof i.add === "object" && !Array.isArray(i.add)) {
+            const t = i.add as any;
+            return { xshare: await x.add(key, { workspace: str(t.workspace), name: str(t.name), stations: t.stations }, viewer.email, home.id) };
+          }
           if (!Array.isArray(i.to)) throw new Refused(400, "to: [{workspace, name, stations: [{id, name}]}]");
           const to: Target[] = i.to.map((t: any) => ({ workspace: str(t?.workspace), name: str(t?.name), stations: t?.stations }));
           return { xshare: await x.share(key, to, i.write === true, viewer.email, home.id) };

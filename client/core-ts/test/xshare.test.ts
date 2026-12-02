@@ -84,8 +84,9 @@ function shareAnswers(host: FakeHost, answer?: (body: J) => unknown, trusted: J[
     const body = json(req.body);
     bodies.push(body);
     if (answer) return answer(body);
-    const to = body.to.map((w: J) => ({ workspace: w.workspace, name: w.name }));
-    return { xshare: to.length === 0 ? null : { to, write: body.write, by: "a@x.com", at: 5 } };
+    // (one more, `add`: as a station keeps it, here shared with none before)
+    const to = (body.add ? [body.add] : body.to).map((w: J) => ({ workspace: w.workspace, name: w.name }));
+    return { xshare: to.length === 0 ? null : { to, write: body.write === true, by: "a@x.com", at: 5 } };
   });
   return bodies;
 }
@@ -272,7 +273,8 @@ test("a_chat_of_another_workspace_referred_to_is_found_by_the_menu_and_shared_wi
   const added = answerOf(host, values, 5);
   assert.ok("ok" in added, JSON.stringify(added));
   assert.equal(bodies.length, 1);
-  assert.deepEqual([bodies[0].to.map((w: J) => w.workspace), bodies[0].write], [["ws"], false]);
+  // (one workspace more: the rest and whether to write as its station keeps them, never as the row said)
+  assert.deepEqual([bodies[0].add?.workspace, bodies[0].to, bodies[0].write], ["ws", undefined, undefined]);
   assert.deepEqual(trusted.map((t) => [t.workspace, t.name, t.station]), [["wc", "丙", "c1"]]);
   core.close();
 });
@@ -329,7 +331,7 @@ test("what_a_message_refers_to_is_shared_by_the_core_those_the_viewer_may_and_no
     const done = answerOf(host, values, 3);
     assert.deepEqual(done.ok, { shared }, JSON.stringify(done));
     assert.equal(bodies.length, shared);
-    if (shared) assert.deepEqual(bodies[0].to.map((w: J) => w.workspace), ["ws"]);
+    if (shared) assert.deepEqual(bodies[0].add?.workspace, "ws");
     // Words with no mark: nothing to share.
     call(core, ui, 4, "chat.outsideShare", { station: "ws/st", text: "没有引用" });
     await host.settle();

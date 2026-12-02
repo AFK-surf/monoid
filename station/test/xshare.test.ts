@@ -136,6 +136,24 @@ const settle = async (...stations: Station[]) => {
 /// unless the request names one.
 const outside = (from: Station, to: Station, request: any) => to.xshare.outside(from.id, "as" in request ? request : { ...request, as: from.roster.workspace });
 
+test("one workspace more is added to the share kept with that very chat, never to what a page took from another chat", async () => {
+  all.clear();
+  down.clear();
+  const w1 = new Roster(W1, "Team", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Home", [{ id: P, name: "laptop" }]);
+  const w3 = new Roster("01W3", "Third", [{ id: Q, name: "desk" }]);
+  const x = station(X, w1);
+  // Chat A (thread 2) of key c1 is shared with W2 to write in.
+  await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x", 2);
+  // W3 added for another chat of the same key (thread 9): it gets W3 alone, to read; W2 and its writing stay A's.
+  const other = await x.xshare.add("c1", { workspace: "01W3", name: "Third", stations: w3.stations }, "a@x", 9);
+  assert.deepEqual([other?.to.map((t) => t.workspace), other?.write], [["01W3"], false]);
+  // Added for A itself: W2 and its writing kept, W3 with them.
+  await x.xshare.share("c1", [{ workspace: W2, name: "Home", stations: w2.stations }], true, "a@x", 2);
+  const same = await x.xshare.add("c1", { workspace: "01W3", name: "Third", stations: w3.stations }, "a@x", 2);
+  assert.deepEqual([same?.to.map((t) => t.workspace), same?.write], [[W2, "01W3"], true]);
+});
+
 test("a chat shared with another workspace reaches its stations once a member said to take it, and is read-only unless written to", async () => {
   all.clear();
   down.clear();
