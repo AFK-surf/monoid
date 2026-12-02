@@ -604,7 +604,7 @@ export function parseCall(name: string, params: unknown, bytes?: Uint8Array): Ca
     // a page the app shows, by its kind alone (use-counts.ts)
     case "client.shown":
       return { kind: "clientShown", page: read(params, [["page", S, "req"]]).page as string };
-    // whether the device's default network is cellular (station/sync.ts `spare`)
+    // whether the device's default network is cellular (taken and let be: no transcript is read but those shown on any)
     case "client.network":
       return { kind: "clientNetwork", cellular: read(params, [["cellular", "bool", "req"]]).cellular as boolean };
     case "client.syncAuth":

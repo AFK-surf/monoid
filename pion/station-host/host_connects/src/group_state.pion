@@ -65,6 +65,7 @@ struct GroupAsked {
 struct GroupWorkerState {
   connect_id : String
   server : String
+  key_hex : String
   eff_ws : String
   bind_runtime : String
   bind_profile : String
@@ -91,10 +92,11 @@ struct GroupWorkerState {
   closed_ids : Array[String]
 }
 
-fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String, seed : Bytes, device_id : String) -> GroupWorkerState {
+fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String, seed : Bytes, device_id : String, threads_lock : Mutex[Int]) -> GroupWorkerState {
   GroupWorkerState::{
     connect_id: cfg.id,
     server: cfg.group_server,
+    key_hex: cfg.group_key,
     eff_ws: eff_ws,
     bind_runtime: cfg.bind_runtime,
     bind_profile: cfg.bind_profile,
@@ -104,7 +106,7 @@ fn GroupWorkerState::new(data : String, cfg : LiveConnectConfig, eff_ws : String
     bot_name: if cfg.group_name != "" { cfg.group_name } else { cfg.group_bot_name },
     joined: cfg.group_code == "" && (cfg.group_member_id != "" || cfg.group_bound != ""),
     hlc: GroupHlc::new(),
-    threads: GroupThreadsStore::load(data + "/group-threads.json"),
+    threads: GroupThreadsStore::load(data + "/group-threads.json", lock=Some(threads_lock)),
     space_rows: Map::new(),
     topics: Map::new(),
     cursors: Map::new(),
@@ -340,12 +342,19 @@ fn inbound_files_json(space : String, body : base_codec::Json) -> String {
         if sha.length() != 64 { continue }
         let name = j_str(f, "name")
         let sz = whole_i64(f, "size")
-        out.push(base_codec::json_obj([
+        let w = whole_i64(f, "width")
+        let h = whole_i64(f, "height")
+        let ffields : Array[(String, base_codec::Json)] = [
           ("id", base_codec::json_str(sha)),
           ("name", base_codec::json_str(if name != "" { name } else { sha })),
           ("size", base_codec::json_int64(sz)),
           ("url", base_codec::json_str(space + "/" + sha)),
-        ]))
+        ]
+        if w > 0L && h > 0L {
+          ffields.push(("width", base_codec::json_int64(w)))
+          ffields.push(("height", base_codec::json_int64(h)))
+        }
+        out.push(base_codec::json_obj(ffields))
       }
     }
     _ => ()
@@ -353,8 +362,8 @@ fn inbound_files_json(space : String, body : base_codec::Json) -> String {
   if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(out)) }
 }
 
-fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : group_proto::GroupEventFrame, aseq : Int64) -> Unit {
-  if e.author == self.bot_user_id { return }
+fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : group_proto::GroupEventFrame, aseq : Int64) -> Result[Unit, String] {
+  if e.author == self.bot_user_id { return Ok(()) }
   let stream = group_stream_key(e.space, e.topic)
   let ts = aseq.to_string()
   if e.kind == "msg.post" || e.kind == "decision.ask" {
@@ -390,6 +399,7 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
       GroupRpcKind::InboundMessage(
         self.eff_ws,
         self.server,
+        self.key_hex,
         e.space,
         e.topic,
         ts,
@@ -401,8 +411,8 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
         self.bind_runtime,
         self.bind_profile,
       ),
-    )
-    return
+    )?
+    return Ok(())
   }
   if e.kind == "msg.edit" {
     let target = j_str(e.body, "target")
@@ -410,20 +420,20 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
       Some(m) if m.author == e.author && !m.deleted => {
         let _ = bridge.call_rpc(
           self.connect_id,
-          GroupRpcKind::InboundEdited(self.eff_ws, self.server, e.space, e.topic, m.aseq.to_string(), j_str(e.body, "text")),
-        )
+          GroupRpcKind::InboundEdited(self.eff_ws, self.server, self.key_hex, e.space, e.topic, m.aseq.to_string(), j_str(e.body, "text")),
+        )?
       }
       _ => ()
     }
-    return
+    return Ok(())
   }
   if e.kind == "decision.resolve" {
     let target = j_str(e.body, "target")
     let asked_opt = self.asks.get(target)
     let known_opt = self.by_id.get(target)
-    if self.is_closed_decision(target) { return }
+    if self.is_closed_decision(target) { return Ok(()) }
     match (asked_opt, known_opt) {
-      (None, Some(k)) if k.author != self.bot_user_id => return
+      (None, Some(k)) if k.author != self.bot_user_id => return Ok(())
       _ => ()
     }
     let _ = self.asks.remove(target)
@@ -438,6 +448,7 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
       GroupRpcKind::InboundMessage(
         self.eff_ws,
         self.server,
+        self.key_hex,
         e.space,
         e.topic,
         ts,
@@ -449,8 +460,9 @@ fn GroupWorkerState::to_hub(self : GroupWorkerState, bridge : GroupBridge, e : g
         self.bind_runtime,
         self.bind_profile,
       ),
-    )
+    )?
   }
+  Ok(())
 }
 
 fn GroupWorkerState::heard(self : GroupWorkerState, link : GroupLink, bridge : GroupBridge, j : base_codec::Json, streamed : Bool) -> Result[Unit, String] {
@@ -462,7 +474,7 @@ fn GroupWorkerState::heard(self : GroupWorkerState, link : GroupLink, bridge : G
     match self.floors.get(space) {
       Some(fl) if streamed && self.provisional.get(space).is_some() && aseq <= fl => {
         match parse_stamped(j) {
-          Some((_, e, a)) => self.to_hub(bridge, e, a)
+          Some((_, e, a)) => self.to_hub(bridge, e, a)?
           None => ()
         }
       }
@@ -474,10 +486,10 @@ fn GroupWorkerState::heard(self : GroupWorkerState, link : GroupLink, bridge : G
     if streamed { self.sync(link, bridge, false)? }
     return Ok(())
   }
-  self.cursors.set(space, aseq)
   let (ev_id, e, a) = match parse_stamped(j) {
     Some(v) => v
     None => {
+      self.cursors.set(space, aseq)
       self.threads.took(self.connect_id, space, aseq)
       return Ok(())
     }
@@ -485,7 +497,9 @@ fn GroupWorkerState::heard(self : GroupWorkerState, link : GroupLink, bridge : G
   if e.hlc.length() >= 2 { self.hlc.saw(e.hlc[0], e.hlc[1]) }
   let is_msg = self.fold(ev_id, e, a)
   let floor = self.floors.get(space).unwrap_or(0L)
-  if a > floor { self.to_hub(bridge, e, a) }
+  // P1-8: only advance cursor and persisted aseq after inbound delivery succeeds or is explicitly ignored.
+  if a > floor { self.to_hub(bridge, e, a)? }
+  self.cursors.set(space, aseq)
   self.threads.took(self.connect_id, space, a, stream=if is_msg { Some(group_stream_key(space, e.topic)) } else { None })
   Ok(())
 }
@@ -577,7 +591,7 @@ fn GroupWorkerState::take_sse(self : GroupWorkerState, link : GroupLink, bridge 
     let raw_topic = j_str(told, "topic")
     let topic = if raw_topic != "" { raw_topic } else { GROUP_LOBBY }
     let mts = j_str(told, "message_ts")
-    let _ = bridge.call_rpc(self.connect_id, GroupRpcKind::InboundStop(self.eff_ws, self.server, sp, topic, mts))
+    let _ = bridge.call_rpc(self.connect_id, GroupRpcKind::InboundStop(self.eff_ws, self.server, self.key_hex, sp, topic, mts))
   }
   Ok(())
 }

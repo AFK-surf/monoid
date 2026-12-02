@@ -24,8 +24,24 @@ test "group protocol helpers: code hash, mentions, thread keys, decision body, c
   debug_assert(labels.length() == 2 && labels[0] == "Yes" && labels[1] == "No", "deduped options")
   debug_assert(j_str(dbody, "input") == "options" && j_str(dbody, "text") == "Proceed?", "decision body fields")
 
-  let (words, wlabels) = group_card_words("Proceed?", card)
-  debug_assert(wlabels.length() == 3 && words.contains("1. Yes") && words.contains("3. No"), "card words fallback")
+  let (words, wlabels) = group_card_words("Proceed?", card, lang="en")
+  debug_assert(wlabels.length() == 3 && words.contains("1. Yes") && words.contains("3. No"), "card words fallback en")
+  let (words_zh, _) = group_card_words("继续吗？", card, lang="zh")
+  debug_assert(words_zh.contains("直接回复选项序号即可"), "card words localized zh")
+
+  // Safe upload names include file ID prefix so two same-name files never collide.
+  let u1 = group_safe_upload_name("abcdef1234567890", "report.pdf")
+  let u2 = group_safe_upload_name("9999999999999999", "report.pdf")
+  debug_assert(u1 != u2 && u1.ends_with("report.pdf") && u2.ends_with("report.pdf"), "distinct safe upload names")
+
+  // PNG dimension sniffing (24x16).
+  let png = Bytes::new(24)
+  let sig : Array[Int] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 24, 0, 0, 0, 16]
+  for i in 0..<24 { png[i] = sig[i] as Byte }
+  match group_image_size(png) {
+    Some((w, h)) => debug_assert(w == 24 && h == 16, "png dimensions")
+    None => debug_assert(false, "expected png dimensions")
+  }
 }
 
 test "group SSE parser handles chunked blocks, comments, and default event" {
@@ -38,48 +54,78 @@ test "group SSE parser handles chunked blocks, comments, and default event" {
   debug_assert(e2[1].0 == "message" && e2[1].1 == "hello", "default message event")
 }
 
-test "group threads store persists v2 state and ignores v1 legacy" {
+test "group threads store persists v2 state, ignores v1, and merges multi-connect writes" {
   let dir = make_temp_dir("group_threads")
   let path = dir + "/group-threads.json"
+  let lock = Mutex::new(0)
   let legacy = "{\"g1\":{\"since\":10}}"
   let _ = hc_write_raw(path.as_cstr(), legacy.as_cstr(), legacy.length())
-  let st0 = GroupThreadsStore::load(path)
+  let st0 = GroupThreadsStore::load(path, Some(lock))
   debug_assert(st0.spaces_keys("g1").length() == 0, "v1 ignored")
 
   st0.took("g1", "s_0001", 5L, stream=Some("s_0001"))
   st0.said("g1", "s_0001", 2L, "evhash2")
-  let st1 = GroupThreadsStore::load(path)
+  // Second independent store (simulating connect g2) updates g2 without clobbering g1.
+  let st_g2 = GroupThreadsStore::load(path, Some(lock))
+  st_g2.took("g2", "s_0009", 11L, stream=Some("s_0009"))
+  // First store writes again without reloading g2; merge-on-write must keep BOTH g1 and g2.
+  st0.took("g1", "s_0001", 7L, stream=Some("s_0001"))
+
+  let st1 = GroupThreadsStore::load(path, Some(lock))
   match st1.space("g1", "s_0001") {
-    Some(sp) => debug_assert(sp.aseq == 5L && sp.dseq == 2L && sp.prev == "evhash2", "v2 persisted")
-    None => debug_assert(false, "expected space persisted")
+    Some(sp) => debug_assert(sp.aseq == 7L && sp.dseq == 2L && sp.prev == "evhash2", "g1 v2 persisted")
+    None => debug_assert(false, "expected g1 space persisted")
+  }
+  match st1.space("g2", "s_0009") {
+    Some(sp) => debug_assert(sp.aseq == 11L, "g2 preserved across g1 write")
+    None => debug_assert(false, "expected g2 space preserved")
   }
   st1.forget("g1", "s_0001")
-  let st2 = GroupThreadsStore::load(path)
+  let st2 = GroupThreadsStore::load(path, Some(lock))
   debug_assert(st2.space("g1", "s_0001").is_none(), "forget persisted")
+  debug_assert(st2.space("g2", "s_0009").is_some(), "forget g1 keeps g2")
 
   st2.took("g1", "s_0002", 3L)
   st2.drop("g1")
-  let st3 = GroupThreadsStore::load(path)
-  debug_assert(st3.spaces_keys("g1").length() == 0, "drop persisted")
+  let st3 = GroupThreadsStore::load(path, Some(lock))
+  debug_assert(st3.spaces_keys("g1").length() == 0 && st3.spaces_keys("g2").length() == 1, "drop g1 keeps g2")
 }
 
-test "group config patch, joined writeback guard, and delete" {
+test "group config patch whitelist, joined writeback code guard, and delete" {
   let srv_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   let srv_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
   let key_a = "1111111111111111111111111111111111111111111111111111111111111111"
-  let raw = "{\"connects\":[{\"id\":\"grp\",\"kind\":\"group\",\"enabled\":true,\"group\":{\"server\":\"" + srv_a + "\",\"relays\":[\"https://r.example\"],\"key\":\"" + key_a + "\",\"code\":\"AAAA-BBBB-CCCC-DDDD\"}}]}"
+  let code_a = "AAAA-BBBB-CCCC-DDDD"
+  let hash_a = group_code_hash(code_a)
+  let raw = "{\"connects\":[{\"id\":\"grp\",\"kind\":\"group\",\"enabled\":true,\"group\":{\"server\":\"" + srv_a + "\",\"relays\":[\"https://r.example\"],\"key\":\"" + key_a + "\",\"code\":\"" + code_a + "\"}}]}"
   let fields = match base_codec::json_parse(raw) { Ok(Obj(fs)) => fs; _ => [] }
 
+  // External override of group.key is rejected.
+  let bad_key = match base_codec::json_parse("{\"group\":{\"key\":\"" + srv_b + "\"}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", bad_key).is_err(), "reject external group.key")
+  // Invalid server hex is rejected.
+  let bad_srv = match base_codec::json_parse("{\"group\":{\"server\":\"not-hex\"}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", bad_srv).is_err(), "reject invalid server")
+  // Invalid relay URL is rejected.
+  let bad_relay = match base_codec::json_parse("{\"group\":{\"relays\":[\"ftp://bad\"]}}") { Ok(j) => j; _ => base_codec::json_null() }
+  debug_assert(apply_connect_config_patch(fields, "grp", bad_relay).is_err(), "reject non-http relay")
+
   // Joined writeback with wrong server is ignored (guard against stale dial).
-  debug_assert(!apply_group_joined_fields(fields, "grp", srv_b, key_a, "m_1", "Bot", "h1"), "ignore mismatched server")
-  // Joined writeback with matching server/key updates memberId/name/bound and removes code.
-  debug_assert(apply_group_joined_fields(fields, "grp", srv_a, key_a, "m_1", "Bot", "h1"), "apply joined writeback")
+  debug_assert(!apply_group_joined_fields(fields, "grp", srv_b, key_a, "m_1", "Bot", hash_a), "ignore mismatched server")
+  // Joined writeback with stale code hash is refused and does NOT clear a newly saved code.
+  debug_assert(!apply_group_joined_fields(fields, "grp", srv_a, key_a, "m_1", "Bot", "stale_hash"), "stale code refused")
+  let c_stale = match base_codec::json_get(base_codec::json_obj(fields), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
+  let g_stale = base_codec::json_get(c_stale, "group").unwrap_or(base_codec::json_null())
+  debug_assert(j_str(g_stale, "code") == code_a, "stale hash did not erase code")
+
+  // Joined writeback with matching server/key/code_hash updates memberId/name/bound and removes code.
+  debug_assert(apply_group_joined_fields(fields, "grp", srv_a, key_a, "m_1", "Bot", hash_a), "apply joined writeback")
   let c0 = match base_codec::json_get(base_codec::json_obj(fields), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   let g0 = base_codec::json_get(c0, "group").unwrap_or(base_codec::json_null())
-  debug_assert(j_str(g0, "memberId") == "m_1" && j_str(g0, "bound") == "h1" && j_str(g0, "code") == "", "code replaced by bound")
+  debug_assert(j_str(g0, "memberId") == "m_1" && j_str(g0, "bound") == hash_a && j_str(g0, "code") == "", "code replaced by bound")
 
-  // Changing server via patch clears memberId/name/bound.
-  let patch = match base_codec::json_parse("{\"group\":{\"server\":\"" + srv_b + "\",\"code\":\"EEEE-FFFF-2222-3333\"}}") { Ok(j) => j; _ => base_codec::json_null() }
+  // Changing server via patch clears memberId/name/bound and normalizes code.
+  let patch = match base_codec::json_parse("{\"group\":{\"server\":\"" + srv_b + "\",\"code\":\"eeeeffff22223333\"}}") { Ok(j) => j; _ => base_codec::json_null() }
   debug_assert(apply_connect_config_patch(fields, "grp", patch).is_ok(), "patch server ok")
   let c1 = match base_codec::json_get(base_codec::json_obj(fields), "connects") { Some(Arr(xs)) => xs[0]; _ => base_codec::json_null() }
   let g1 = base_codec::json_get(c1, "group").unwrap_or(base_codec::json_null())
@@ -91,16 +137,23 @@ test "group config patch, joined writeback guard, and delete" {
   debug_assert(rem == 0, "connect removed")
 }
 
-test "group upload_file_nofollow rejects symlinks and traversal paths" {
-  let dir = make_temp_dir("group_nofollow")
-  let real_f = dir + "/real.txt"
-  let link_f = dir + "/link.txt"
+test "group upload_file_nofollow rejects leaf symlinks, parent-dir symlinks, and traversal" {
+  let root = make_temp_dir("group_nofollow_root")
+  let outside = make_temp_dir("group_nofollow_out")
+  let real_f = root + "/real.txt"
+  let link_f = root + "/link.txt"
+  let out_f = outside + "/secret.txt"
+  let sym_dir = root + "/symdir"
   let content = "secret"
   let _ = hc_write_raw(real_f.as_cstr(), content.as_cstr(), content.length())
-  debug_assert(hc_symlink(real_f.as_cstr(), link_f.as_cstr()) == 0, "create symlink")
+  let _ = hc_write_raw(out_f.as_cstr(), content.as_cstr(), content.length())
+  debug_assert(hc_symlink(real_f.as_cstr(), link_f.as_cstr()) == 0, "create leaf symlink")
+  debug_assert(hc_symlink(outside.as_cstr(), sym_dir.as_cstr()) == 0, "create parent dir symlink")
   let link = GroupLink::new(GroupShellTransport::new(), Bytes::new(32), "a", [], [])
-  let res_link = upload_file_nofollow(link, "s_1", GroupOutFile::{ name: "link.txt", path: link_f })
-  debug_assert(res_link.is_err(), "symlink rejected by O_NOFOLLOW")
-  let res_trav = upload_file_nofollow(link, "s_1", GroupOutFile::{ name: "evil.txt", path: dir + "/../real.txt" })
+  let res_link = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "link.txt", name: "link.txt" })
+  debug_assert(res_link.is_err(), "leaf symlink rejected by O_NOFOLLOW")
+  let res_parent = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "symdir/secret.txt", name: "secret.txt" })
+  debug_assert(res_parent.is_err(), "parent directory symlink rejected by segment-by-segment O_NOFOLLOW")
+  let res_trav = upload_file_nofollow(link, "s_1", GroupOutFile::{ root_dir: root, rel_path: "../secret.txt", name: "evil.txt" })
   debug_assert(res_trav.is_err(), "path traversal rejected")
 }

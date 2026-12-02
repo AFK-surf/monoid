@@ -3,150 +3,8 @@ import "connects_proto"
 import "crypto"
 import "host_runtime"
 
-extern "C" fn hc_mkdir_p(path : Ptr) -> Int
-
-// ── O_NOFOLLOW File Upload & Download (runs off the SSE loop) ──
-
-fn split_parent_leaf(abs_path : String) -> Option[(String, String)] {
-  if !abs_path.starts_with("/") || abs_path.length() < 2 { return None }
-  let parts = abs_path.split("/")
-  if parts.length() < 2 { return None }
-  let leaf = parts[parts.length() - 1]
-  if leaf == "" || leaf == "." || leaf == ".." { return None }
-  for p in parts {
-    if p == ".." { return None }
-  }
-  let parent = abs_path.slice(0, abs_path.length() - leaf.length() - 1)
-  Some((if parent == "" { "/" } else { parent }, leaf))
-}
-
-fn read_file_nofollow_range(root_fd : Int, rel : String, offset : Int64, length : Int) -> Result[(Bytes, Int64), String] {
-  let out_len = ptr_alloc(4L)
-  let out_total = ptr_alloc(8L)
-  ptr_write_i32(out_len, 0L, 0)
-  ptr_write_i64(out_total, 0L, 0L)
-  let raw = hc_fs_read_at(root_fd, rel.as_cstr(), offset, length, out_len, out_total)
-  let n = ptr_read_i32(out_len, 0L)
-  let total = ptr_read_i64(out_total, 0L)
-  ptr_free(out_len)
-  ptr_free(out_total)
-  if ptr_is_null(raw) {
-    if n == 0 && offset >= total { return Ok((Bytes::new(0), total)) }
-    return Err("refused or unreadable file (symlink or IO error)")
-  }
-  let b = if n > 0 { bytes_from_ptr(raw, n) } else { Bytes::new(0) }
-  ptr_free(raw)
-  Ok((b, total))
-}
-
-fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -> Result[base_codec::Json, String] {
-  let (parent, leaf) = match split_parent_leaf(file.path) {
-    Some(v) => v
-    None => return Err("invalid file path: " + file.path)
-  }
-  let root_fd = hc_fs_open_root(parent.as_cstr())
-  if root_fd < 0 { return Err("cannot open parent directory for " + file.name) }
-  let sz_ptr = ptr_alloc(8L)
-  let mt_ptr = ptr_alloc(8L)
-  let st_rc = hc_fs_stat(root_fd, leaf.as_cstr(), sz_ptr, mt_ptr)
-  let size = ptr_read_i64(sz_ptr, 0L)
-  ptr_free(sz_ptr)
-  ptr_free(mt_ptr)
-  if st_rc != 1 {
-    let _ = hc_fs_close_root(root_fd)
-    return Err("file refused (must be a regular non-symlink file): " + file.name)
-  }
-  if size > GROUP_FILE_MOST {
-    let _ = hc_fs_close_root(root_fd)
-    return Err(file.name + " exceeds 512 MiB limit")
-  }
-  let files_url = "/spaces/" + group_url_encode(space) + "/files?name=" + group_url_encode(file.name) + "&mime=" + group_url_encode(group_mime_of(file.name))
-  if size <= GROUP_PIECE.to_int64() {
-    let res = read_file_nofollow_range(root_fd, leaf, 0L, size.to_int())
-    let _ = hc_fs_close_root(root_fd)
-    let (bytes, _) = res?
-    let ans = link.ask_bytes("POST", files_url, Some(bytes), "application/octet-stream")?
-    if ans.status != 200 && ans.status != 201 {
-      return Err("anchor rejected file " + file.name + " (" + ans.status.to_string() + ")")
-    }
-    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
-    return match base_codec::json_get(parsed, "file") {
-      Some(f) => Ok(f)
-      None => Err("anchor returned no file metadata")
-    }
-  }
-  // Multi-piece upload (> 1 MiB): compute SHA-256 over whole file, then chunked POST.
-  let mut whole = Bytes::new(0)
-  let mut off = 0L
-  while off < size {
-    let want = if size - off > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - off).to_int() }
-    let (chunk, _) = match read_file_nofollow_range(root_fd, leaf, off, want) {
-      Ok(v) => v
-      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
-    }
-    if chunk.length() == 0 { let _ = hc_fs_close_root(root_fd); return Err("file changed while reading") }
-    whole = concat_bytes(whole, chunk)
-    off = off + chunk.length().to_int64()
-  }
-  let _ = hc_fs_close_root(root_fd)
-  let sha = crypto::sha256_hex(whole)
-  let asked = link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/uploads/" + sha, None, "")?
-  if asked.status != 200 {
-    if size > GROUP_WHOLE_MOST { return Err(file.name + " exceeds 32 MiB whole-upload limit") }
-    let ans = link.ask_bytes("POST", files_url, Some(whole), "application/octet-stream")?
-    if ans.status != 200 && ans.status != 201 { return Err("anchor rejected file (" + ans.status.to_string() + ")") }
-    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
-    return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
-  }
-  let mut have = match base_codec::json_parse(asked.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
-  let mut stalled = 0
-  while true {
-    let at = if have < size { have } else { size }
-    let end = if at + GROUP_PIECE.to_int64() < size { at + GROUP_PIECE.to_int64() } else { size }
-    let piece = bytes_slice(whole, at.to_int(), end.to_int())
-    let url = files_url + "&sha256=" + sha + "&size=" + size.to_string() + "&from=" + at.to_string()
-    let ans = link.ask_bytes("POST", url, Some(piece), "application/octet-stream")?
-    if ans.status != 202 && ans.status != 409 {
-      if ans.status != 200 && ans.status != 201 { return Err("anchor rejected piece (" + ans.status.to_string() + ")") }
-      let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
-      return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
-    }
-    let now_have = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
-    stalled = if now_have == have { stalled + 1 } else { 0 }
-    if stalled > 3 { return Err("upload stalled for " + file.name) }
-    have = now_have
-  }
-  Err("upload ended unexpectedly")
-}
-
-fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, dest_dir : String, file_name : String) -> Result[String, String] {
-  if sha256.length() != 64 { return Err("invalid file sha256") }
-  let ans = link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/files/" + group_url_encode(sha256), None, "")?
-  if ans.status != 200 { return Err("anchor answered " + ans.status.to_string() + " for file") }
-  if ans.body.length().to_int64() > GROUP_FILE_MOST { return Err("downloaded file exceeds size limit") }
-  let _ = hc_mkdir_p(dest_dir.as_cstr())
-  let root_fd = hc_fs_open_root(dest_dir.as_cstr())
-  if root_fd < 0 { return Err("cannot open upload destination directory") }
-  let safe_name = sanitize_group_filename(if file_name != "" { file_name } else { sha256 })
-  let buf = ptr_alloc(if ans.body.length() > 0 { ans.body.length().to_int64() } else { 1L })
-  for i in 0..<ans.body.length() { ptr_write_u8(buf, i.to_int64(), ans.body[i].to_int()) }
-  let rc = hc_fs_write_at(root_fd, safe_name.as_cstr(), 0L, buf, ans.body.length(), 1, 1)
-  ptr_free(buf)
-  let _ = hc_fs_close_root(root_fd)
-  if rc < 0L { return Err("failed to write downloaded file safely (symlink or IO error)") }
-  Ok(dest_dir + "/" + safe_name)
-}
-
-fn sanitize_group_filename(name : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<name.length() {
-    let c = name.code_unit_at(i)
-    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
-    sb.write_byte((if ok { c } else { 95 }) as Byte)
-  }
-  let out = sb.to_string()
-  if out == "" || out == "." || out == ".." { "file" } else { out }
-}
+// Group worker: trusted-root O_NOFOLLOW streaming file upload/download, independent
+// heartbeat watchdog, non-blocking SSE/ping/outbound threads, live status, and reconnect loop.
 
 // ── Async Worker Channels & Supervisor Loop ──
 
@@ -160,12 +18,13 @@ enum GroupPingMsg {
   Dead(String)
 }
 
-enum GroupFileTask {
+enum GroupAuxTask {
   UploadAndPost(String, String, String, String, Option[String], ImmArray[GroupOutFile], Channel[Result[String, String]])
   Download(String, String, String, String, Channel[Result[String, String]])
+  Live(String, String, String, Option[String])
 }
 
-enum GroupFileDone {
+enum GroupAuxDone {
   Uploaded(String, String, String, Option[String], String, Channel[Result[String, String]])
 }
 
@@ -183,6 +42,16 @@ fn group_stale_ms(w : World) -> Int64 {
   }
 }
 
+fn read_station_lang(data : String) -> String {
+  match read_file_bytes(data + "/config.json") {
+    Ok(b) => match base_codec::json_parse(b.to_string()) {
+      Ok(j) => { let l = j_str(j, "lang").trim(); if l != "" { l } else { "en" } }
+      Err(_) => "en"
+    }
+    Err(_) => "en"
+  }
+}
+
 fn find_live_group_cfg(data : String, id : String) -> Option[LiveConnectConfig] {
   for c in read_connects_config_path(data) {
     if c.id == id && c.kind == "group" { return Some(c) }
@@ -195,7 +64,7 @@ fn fail_group_cmd(cmd : GroupOutboundCmd, reason : String) -> Unit {
     Post(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     Edit(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DownloadFile(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    CardEnded(_, _, _, _) | Disconnect(_) => ()
+    CardEnded(_, _, _, _) | Live(_, _, _, _, _) | Disconnect(_) => ()
   }
 }
 
@@ -208,8 +77,25 @@ fn drain_fail_group_out(ch : Channel[GroupOutboundCmd], reason : String) -> Unit
   }
 }
 
+fn post_group_live(link : GroupLink, space : String, topic : String, status : String, message_ts : Option[String]) -> Unit {
+  let state_s = if status == "" { "done" } else { "working" }
+  let text_s = if status.length() > 200 { status.slice(0, 200) } else { status }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("topic", base_codec::json_str(topic)),
+    ("state", base_codec::json_str(state_s)),
+    ("text", base_codec::json_str(text_s)),
+    ("stoppable", base_codec::json_bool(status != "")),
+  ]
+  match message_ts {
+    Some(mts) if mts != "" => fields.push(("message_ts", base_codec::json_str(mts)))
+    _ => ()
+  }
+  let _ = link.ask_json("POST", "/spaces/" + group_url_encode(space) + "/live", Some(base_codec::json_obj(fields)))
+}
+
 fn execute_post_with_refs(
   w : World,
+  data : String,
   st : GroupWorkerState,
   link : GroupLink,
   bridge : GroupBridge,
@@ -236,6 +122,7 @@ fn execute_post_with_refs(
   let parts = if text == "" { [""] } else { group_split_text(text, GROUP_CHARS_MOST) }
   let mut extra = GROUP_FILES_MOST
   while extra < refs.length() { parts.push(""); extra = extra + GROUP_FILES_MOST }
+  let lang = read_station_lang(data)
   let mut first_ts = ""
   for i in 0..<parts.length() {
     let carried : Array[base_codec::Json] = []
@@ -256,7 +143,7 @@ fn execute_post_with_refs(
               continue
             }
             Refused(_) => {
-              let (words, wlabels) = group_card_words(parts[i], card)
+              let (words, wlabels) = group_card_words(parts[i], card, lang=lang)
               let wbody = base_codec::json_obj([("text", base_codec::json_str(words)), ("files", base_codec::json_arr(carried))])
               match st.say(w, link, bridge, space, topic, "msg.post", wbody)? {
                 Taken(ev_id, aseq) => {
@@ -329,7 +216,7 @@ pub fn run_group_worker(
     }
     let device_id = match group_device_of_key(cfg.group_key) { Some(d) => d; None => break }
     let link = GroupLink::new(transport.clone(), seed, cfg.group_server, cfg.group_relays, cfg.group_ips)
-    let st = GroupWorkerState::new(data, cfg, eff_ws, seed, device_id)
+    let st = GroupWorkerState::new(data, cfg, eff_ws, seed, device_id, bridge.threads_lock)
     let use_code = !st.joined && cfg.group_code != ""
     let cred = if use_code { cfg.group_code } else { "" }
     let want_name = if use_code && cfg.group_bot_name != "" { Some(cfg.group_bot_name) } else { None }
@@ -353,6 +240,10 @@ pub fn run_group_worker(
         continue
       }
     }
+    // P1-2: if rebound as a different member than before, drop old cursors (station/src/group/index.ts:99).
+    if cfg.group_member_id != "" && cfg.group_member_id != me.member {
+      st.threads.drop(cfg.id)
+    }
     st.joined = true
     st.bot_user_id = me.member
     st.bot_name = me.name
@@ -365,70 +256,91 @@ pub fn run_group_worker(
     }
     let used_hash = if cfg.group_code != "" { group_code_hash(cfg.group_code) } else { "" }
     let _ = bridge.call_rpc(cfg.id, GroupRpcKind::PersistJoined(cfg.group_server, cfg.group_key, st.bot_user_id, st.bot_name, used_hash))
-    let (ev_status, ev_stream, ev_carry) = match link.open_request("GET", "/events", None, "") {
-      Ok(v) => v
-      Err(e) => {
-        link.close()
-        let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(e))
-        let _ = on_change.send(true)
-        sleep_cancellable(w, stop, backoff)
-        backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
-        continue
-      }
-    }
-    if ev_status != 200 {
-      link.reset_stream(ev_stream)
-      link.close()
-      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("events stream status " + ev_status.to_string()))
-      let _ = on_change.send(true)
-      sleep_cancellable(w, stop, backoff)
-      backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
-      continue
-    }
-    match link.ask_json("GET", "/members", None) {
-      Ok(ans) if ans.status == 200 => match base_codec::json_parse(ans.body.to_string()) {
-        Ok(j) => match base_codec::json_get(j, "members") {
-          Some(Arr(ms)) => { for m in ms { st.heard_member(m) } }
-          _ => ()
-        }
-        Err(_) => ()
-      }
-      _ => ()
-    }
-    st.provisional.clear()
-    if st.sync(link, bridge, true).is_err() {
-      link.reset_stream(ev_stream)
-      link.close()
-      let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError("initial sync failed"))
-      let _ = on_change.send(true)
-      sleep_cancellable(w, stop, backoff)
-      backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
-      continue
-    }
-    backoff = INITIAL_BACKOFF_MS
-    let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
-    let _ = on_change.send(true)
 
     let conn_stop = host_runtime::CancelToken::new()
     let sse_ch : Channel[GroupSseMsg] = Channel::new(128)
     let ping_ch : Channel[GroupPingMsg] = Channel::new(8)
-    let file_in : Channel[GroupFileTask] = Channel::new(16)
-    let file_out : Channel[GroupFileDone] = Channel::new(16)
+    let aux_in : Channel[GroupAuxTask] = Channel::new(32)
+    let aux_out : Channel[GroupAuxDone] = Channel::new(32)
     let sse_tr = transport.clone()
     let ping_tr = transport.clone()
-    let file_tr = transport.clone()
+    let watch_tr = transport.clone()
+    let aux_tr = transport.clone()
     let conn_id_val = link.conn_id
     let ctrl_id_val = link.control_stream
     let server_val = cfg.group_server
-    let init_carry_str = ev_carry.to_string()
+    // Shared watchdog deadline: 0 = idle, >0 = monotonic_ms when current ping or initial sync started (P1-6).
+    let inflight_since : Mutex[Array[Int64]] = Mutex::new([clock_monotonic_us() / 1000L])
     let mut auth_refused = false
     let mut permanent_stop = false
+    let mut opened_ev_stream = -1L
+
     scope(w, fn(cs : Scope) -> Unit {
+      // Independent watchdog thread (P1-6): actively closes `conn_id_val` on stale deadline to abort hung reads/pings/sync!
+      spawn(cs, fn() -> Unit {
+        while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
+          sleep_cancellable(w, conn_stop, 50L)
+          if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { break }
+          let now_ms = clock_monotonic_us() / 1000L
+          let arr = inflight_since.lock()
+          let since = arr[0]
+          inflight_since.unlock()
+          if since > 0L && now_ms - since >= stale_iv {
+            let _ = ping_ch.send(GroupPingMsg::Dead("heartbeat stale timeout"))
+            host_runtime::cancel(conn_stop)
+            let _ = watch_tr.call("conn.close", base_codec::json_obj([
+              ("id", base_codec::json_int64(conn_id_val)),
+              ("code", base_codec::json_int(0)),
+              ("reason", base_codec::json_str("stale timeout")),
+            ]), None)
+            break
+          }
+        }
+      })
+
+      // Initial /events open + /members + /sync now run under the watchdog deadline!
+      let (ev_status, ev_stream, ev_carry) = match link.open_request("GET", "/events", None, "") {
+        Ok(v) => v
+        Err(_) => (-1, -1L, Bytes::new(0))
+      }
+      opened_ev_stream = ev_stream
+      let mut init_ok = ev_status == 200 && !host_runtime::cancelled(conn_stop)
+      if init_ok {
+        match link.ask_json("GET", "/members", None) {
+          Ok(ans) if ans.status == 200 => match base_codec::json_parse(ans.body.to_string()) {
+            Ok(j) => match base_codec::json_get(j, "members") {
+              Some(Arr(ms)) => { for m in ms { st.heard_member(m) } }
+              _ => ()
+            }
+            Err(_) => ()
+          }
+          _ => ()
+        }
+        st.provisional.clear()
+        if st.sync(link, bridge, true).is_err() { init_ok = false }
+      }
+      // Clear initial sync deadline once setup succeeds.
+      let arr0 = inflight_since.lock()
+      arr0[0] = 0L
+      inflight_since.unlock()
+
+      if !init_ok {
+        host_runtime::cancel(conn_stop)
+        link.reset_stream(ev_stream)
+        link.drop("initial setup failed")
+        return
+      }
+
+      backoff = INITIAL_BACKOFF_MS
+      let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
+      let _ = on_change.send(true)
+
+      let init_carry_str = ev_carry.to_string()
       spawn(cs, fn() -> Unit {
         let parser = GroupSseParser::new()
         if init_carry_str != "" {
           for pair in parser.feed(init_carry_str) {
-            let _ = sse_ch.send(GroupSseMsg::Event(pair.0, pair.1))
+            if !sse_ch.send(GroupSseMsg::Event(pair.0, pair.1)) { return }
           }
         }
         while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
@@ -438,7 +350,7 @@ pub fn run_group_worker(
               match chunk_opt {
                 Some(ch) if ch.length() > 0 => {
                   for pair in parser.feed(ch.to_string()) {
-                    let _ = sse_ch.send(GroupSseMsg::Event(pair.0, pair.1))
+                    if !sse_ch.send(GroupSseMsg::Event(pair.0, pair.1)) { return }
                   }
                 }
                 _ => ()
@@ -449,6 +361,7 @@ pub fn run_group_worker(
           }
         }
       })
+
       spawn(cs, fn() -> Unit {
         let plink = GroupLink::{
           transport: ping_tr,
@@ -465,15 +378,15 @@ pub fn run_group_worker(
         while !host_runtime::cancelled(conn_stop) && !host_runtime::cancelled(stop) {
           sleep_cancellable(w, conn_stop, ping_iv)
           if host_runtime::cancelled(conn_stop) || host_runtime::cancelled(stop) { break }
-          let started_us = clock_monotonic_us()
-          match plink.ping() {
-            Admitted(_) => {
-              let elapsed_ms = (clock_monotonic_us() - started_us) / 1000L
-              if elapsed_ms > stale_iv {
-                let _ = ping_ch.send(GroupPingMsg::Dead("ping exceeded stale timeout"))
-                break
-              }
-            }
+          let a1 = inflight_since.lock()
+          a1[0] = clock_monotonic_us() / 1000L
+          inflight_since.unlock()
+          let res = plink.ping()
+          let a2 = inflight_since.lock()
+          a2[0] = 0L
+          inflight_since.unlock()
+          match res {
+            Admitted(_) => ()
             Refused(why, err_msg) => {
               let _ = ping_ch.send(GroupPingMsg::Refused(why, err_msg))
               break
@@ -485,9 +398,10 @@ pub fn run_group_worker(
           }
         }
       })
+
       spawn(cs, fn() -> Unit {
         let flink = GroupLink::{
-          transport: file_tr,
+          transport: aux_tr,
           secret_key: Bytes::new(0),
           server: server_val,
           relays: [],
@@ -499,7 +413,7 @@ pub fn run_group_worker(
           closed: false,
         }
         while true {
-          match file_in.recv() {
+          match aux_in.recv() {
             None => break
             Some(UploadAndPost(_, space, topic, text, card_raw, files, reply)) => {
               let refs : Array[base_codec::Json] = []
@@ -514,12 +428,15 @@ pub fn run_group_worker(
                 Some(e) => { let _ = reply.send(Err(e)) }
                 None => {
                   let refs_json = base_codec::json_stringify(base_codec::json_arr(refs))
-                  let _ = file_out.send(GroupFileDone::Uploaded(space, topic, text, card_raw, refs_json, reply))
+                  let _ = aux_out.send(GroupAuxDone::Uploaded(space, topic, text, card_raw, refs_json, reply))
                 }
               }
             }
-            Some(Download(space, sha256, dest_dir, fname, reply)) => {
-              let _ = reply.send(download_file_nofollow(flink, space, sha256, dest_dir, fname))
+            Some(Download(space, sha256, root_dir, upload_name, reply)) => {
+              let _ = reply.send(download_file_nofollow(flink, space, sha256, root_dir, upload_name))
+            }
+            Some(Live(space, topic, status_text, mts)) => {
+              post_group_live(flink, space, topic, status_text, mts)
             }
           }
         }
@@ -562,11 +479,11 @@ pub fn run_group_worker(
           _ => ()
         }
         while true {
-          match file_out.try_recv() {
-            Ok(Some(GroupFileDone::Uploaded(space, topic, text, card_raw, refs_json, reply))) => {
+          match aux_out.try_recv() {
+            Ok(Some(GroupAuxDone::Uploaded(space, topic, text, card_raw, refs_json, reply))) => {
               did_work = true
               let refs = match base_codec::json_parse(refs_json) { Ok(Arr(xs)) => xs; _ => [] }
-              let _ = reply.send(execute_post_with_refs(w, st, link, bridge, space, topic, text, card_raw, refs))
+              let _ = reply.send(execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, refs))
             }
             _ => break
           }
@@ -585,11 +502,11 @@ pub fn run_group_worker(
                   if ws != "" && eff_ws != "" && ws != eff_ws {
                     let _ = reply.send(Err("group connect workspace mismatch"))
                   } else if files.length() > 0 {
-                    if !file_in.send(GroupFileTask::UploadAndPost(ws, space, topic, text, card_raw, files, reply)) {
+                    if !aux_in.send(GroupAuxTask::UploadAndPost(ws, space, topic, text, card_raw, files, reply)) {
                       let _ = reply.send(Err("group upload queue busy"))
                     }
                   } else {
-                    let _ = reply.send(execute_post_with_refs(w, st, link, bridge, space, topic, text, card_raw, []))
+                    let _ = reply.send(execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, []))
                   }
                 }
                 Edit(ws, space, topic, target_ts_or_id, text, reply) => {
@@ -618,10 +535,15 @@ pub fn run_group_worker(
                     _ => ()
                   }
                 }
-                DownloadFile(ws, space, sha256, dest_dir, fname, reply) => {
+                Live(ws, space, topic, status_text, mts) => {
+                  if ws == "" || eff_ws == "" || ws == eff_ws {
+                    let _ = aux_in.send(GroupAuxTask::Live(space, topic, status_text, mts))
+                  }
+                }
+                DownloadFile(ws, space, sha256, root_dir, upload_name, reply) => {
                   if ws != "" && eff_ws != "" && ws != eff_ws {
                     let _ = reply.send(Err("group connect workspace mismatch"))
-                  } else if !file_in.send(GroupFileTask::Download(space, sha256, dest_dir, fname, reply)) {
+                  } else if !aux_in.send(GroupAuxTask::Download(space, sha256, root_dir, upload_name, reply)) {
                     let _ = reply.send(Err("group download queue busy"))
                   }
                 }
@@ -648,8 +570,11 @@ pub fn run_group_worker(
         if !did_work { sleep_cancellable(w, stop, 20L) }
       }
       host_runtime::cancel(conn_stop)
-      file_in.close()
-      link.reset_stream(ev_stream)
+      // P1-6: close bounded queues before closing connection so SSE/aux readers never deadlock on exit.
+      sse_ch.close()
+      aux_in.close()
+      aux_out.close()
+      link.reset_stream(opened_ev_stream)
       link.drop("connection ended")
     })
     link.close()

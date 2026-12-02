@@ -70,6 +70,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,a,true)?
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case.starts_with("connect-") { return connect_case(w,a,b,case) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"mc\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"mx\",\"runtime\":\"codex\",\"machine\":true}]}")?

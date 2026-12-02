@@ -89,8 +89,9 @@ pub fn GroupShellTransport::call(
 // ── Bridge Types (Workers <-> Sessions Actor) ──
 
 pub struct GroupOutFile {
+  pub root_dir : String
+  pub rel_path : String
   pub name : String
-  pub path : String
 }
 
 pub enum GroupOutboundCmd {
@@ -100,18 +101,20 @@ pub enum GroupOutboundCmd {
   Edit(String, String, String, String, String, Channel[Result[Unit, String]])
   // (workspace, space, topic, ts)
   CardEnded(String, String, String, String)
-  // (workspace, space, sha256, dest_dir, file_name, reply -> local_path)
+  // (workspace, space, topic, status_text, message_ts_opt)
+  Live(String, String, String, String, Option[String])
+  // (workspace, space, sha256, root_dir, upload_name, reply -> local_path)
   DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
   Disconnect(String)
 }
 
 pub enum GroupRpcKind {
-  // (workspace, server, space, topic, ts, author, text, addressed, files_json, quoted_ts, bind_runtime, bind_profile)
-  InboundMessage(String, String, String, String, String, String, String, Bool, String, String, String, String)
-  // (workspace, server, space, topic, ts, text)
-  InboundEdited(String, String, String, String, String, String)
-  // (workspace, server, space, topic, ts)
-  InboundStop(String, String, String, String, String)
+  // (workspace, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, bind_runtime, bind_profile)
+  InboundMessage(String, String, String, String, String, String, String, String, Bool, String, String, String, String)
+  // (workspace, server, key, space, topic, ts, text)
+  InboundEdited(String, String, String, String, String, String, String)
+  // (workspace, server, key, space, topic, ts)
+  InboundStop(String, String, String, String, String, String)
   // (server, key, member_id, bot_name, used_code_hash)
   PersistJoined(String, String, String, String, String)
 }
@@ -125,6 +128,7 @@ pub struct GroupInboundRpc {
 pub struct GroupBridge {
   pub rpc_in : Channel[GroupInboundRpc]
   pub reconcile_ver : AtomicInt
+  pub threads_lock : Mutex[Int]
   workers : Mutex[Map[String, Channel[GroupOutboundCmd]]]
   auth_failed : Mutex[Map[String, String]]
 }
@@ -133,6 +137,7 @@ pub fn GroupBridge::new() -> GroupBridge {
   GroupBridge::{
     rpc_in: Channel::new(128),
     reconcile_ver: AtomicInt::new(0),
+    threads_lock: Mutex::new(0),
     workers: Mutex::new(Map::new()),
     auth_failed: Mutex::new(Map::new()),
   }
@@ -142,6 +147,7 @@ pub fn GroupBridge::clone(self : GroupBridge) -> GroupBridge {
   GroupBridge::{
     rpc_in: self.rpc_in,
     reconcile_ver: self.reconcile_ver,
+    threads_lock: self.threads_lock,
     workers: self.workers,
     auth_failed: self.auth_failed,
   }
@@ -334,7 +340,7 @@ pub fn group_decision_body(text : String, card : base_codec::Json, files : Array
 }
 
 // Fallback numbered card words when anchor refuses `decision.ask` (surface.ts:108-117).
-pub fn group_card_words(text : String, card : base_codec::Json) -> (String, Array[String]) {
+pub fn group_card_words(text : String, card : base_codec::Json, lang : String = "en") -> (String, Array[String]) {
   let labels : Array[String] = []
   let ctype = j_str(card, "type")
   if ctype == "options" {
@@ -348,6 +354,7 @@ pub fn group_card_words(text : String, card : base_codec::Json) -> (String, Arra
       _ => ()
     }
   }
+  let is_zh = lang.starts_with("zh")
   let sb = StringBuilder()
   sb.write_string(text.trim())
   if labels.length() > 0 {
@@ -355,9 +362,9 @@ pub fn group_card_words(text : String, card : base_codec::Json) -> (String, Arra
     for i in 0..<labels.length() {
       sb.write_string("\n" + (i + 1).to_string() + ". " + labels[i])
     }
-    sb.write_string("\n\nReply with the option number.")
+    sb.write_string(if is_zh { "\n\n直接回复选项序号即可。" } else { "\n\nReply with the option number." })
   } else if ctype == "text" {
-    sb.write_string("\n\nReply with your answer.")
+    sb.write_string(if is_zh { "\n\n直接回复你的答案即可。" } else { "\n\nReply with your answer." })
   }
   (sb.to_string().trim(), labels)
 }
@@ -376,8 +383,105 @@ pub fn group_mime_of(name : String) -> String {
   else if lo.ends_with(".csv") { "text/csv" }
   else if lo.ends_with(".html") { "text/html" }
   else if lo.ends_with(".mp4") { "video/mp4" }
+  else if lo.ends_with(".mov") { "video/quicktime" }
+  else if lo.ends_with(".webm") { "video/webm" }
+  else if lo.ends_with(".mp3") { "audio/mpeg" }
   else if lo.ends_with(".zip") { "application/zip" }
   else { "application/octet-stream" }
+}
+
+pub fn group_safe_upload_name(file_id : String, name : String) -> String {
+  let sb = StringBuilder()
+  let prefix_len = if file_id.length() > 12 { 12 } else { file_id.length() }
+  for i in 0..<prefix_len {
+    let c = file_id.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95
+    sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  let base_sb = StringBuilder()
+  let raw_name = if name != "" { name } else { "file" }
+  for i in 0..<raw_name.length() {
+    let c = raw_name.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    base_sb.write_byte((if ok { c } else { 95 }) as Byte)
+  }
+  let clean = base_sb.to_string()
+  let final_base = if clean == "" || clean == "." || clean == ".." { "file" } else { clean }
+  let id_part = sb.to_string()
+  if id_part != "" { id_part + "-" + final_base } else { final_base }
+}
+
+fn u16_be(b : Bytes, at : Int) -> Int { (b[at].to_int() << 8) | b[at + 1].to_int() }
+fn u16_le(b : Bytes, at : Int) -> Int { b[at].to_int() | (b[at + 1].to_int() << 8) }
+fn u32_be(b : Bytes, at : Int) -> Int {
+  (b[at].to_int() << 24) | (b[at + 1].to_int() << 16) | (b[at + 2].to_int() << 8) | b[at + 3].to_int()
+}
+
+// Matches `imageSize` in `station/src/group/surface.ts:1109-1148` (PNG, GIF, JPEG, WebP).
+pub fn group_image_size(b : Bytes) -> Option[(Int, Int)] {
+  let n = b.length()
+  if n >= 24 && b[0].to_int() == 0x89 && b[1].to_int() == 80 && b[2].to_int() == 78 && b[3].to_int() == 71 &&
+  b[12].to_int() == 73 && b[13].to_int() == 72 && b[14].to_int() == 68 && b[15].to_int() == 82 {
+    let w = u32_be(b, 16)
+    let h = u32_be(b, 20)
+    if w > 0 && h > 0 { return Some((w, h)) }
+    return None
+  }
+  if n >= 10 && b[0].to_int() == 71 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 56 &&
+  (b[4].to_int() == 55 || b[4].to_int() == 57) && b[5].to_int() == 97 {
+    let w = u16_le(b, 6)
+    let h = u16_le(b, 8)
+    if w > 0 && h > 0 { return Some((w, h)) }
+    return None
+  }
+  if n >= 4 && b[0].to_int() == 0xff && b[1].to_int() == 0xd8 {
+    let mut i = 2
+    while i + 4 <= n {
+      if b[i].to_int() != 0xff { return None }
+      let m = b[i + 1].to_int()
+      if m == 0xff { i = i + 1; continue }
+      if m == 0x01 || (m >= 0xd0 && m <= 0xd8) { i = i + 2; continue }
+      if m == 0xd9 || m == 0xda { return None }
+      let len = u16_be(b, i + 2)
+      if m >= 0xc0 && m <= 0xcf && m != 0xc4 && m != 0xc8 && m != 0xcc {
+        if i + 9 <= n {
+          let h = u16_be(b, i + 5)
+          let w = u16_be(b, i + 7)
+          if w > 0 && h > 0 { return Some((w, h)) }
+        }
+        return None
+      }
+      if len < 2 { return None }
+      i = i + 2 + len
+    }
+    return None
+  }
+  if n >= 30 && b[0].to_int() == 82 && b[1].to_int() == 73 && b[2].to_int() == 70 && b[3].to_int() == 70 &&
+  b[8].to_int() == 87 && b[9].to_int() == 69 && b[10].to_int() == 66 && b[11].to_int() == 80 {
+    let c0 = b[12].to_int()
+    let c1 = b[13].to_int()
+    let c2 = b[14].to_int()
+    let c3 = b[15].to_int()
+    if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 32 && b[23].to_int() == 0x9d && b[24].to_int() == 0x01 && b[25].to_int() == 0x2a {
+      let w = u16_le(b, 26) & 0x3fff
+      let h = u16_le(b, 28) & 0x3fff
+      if w > 0 && h > 0 { return Some((w, h)) }
+    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 76 && b[20].to_int() == 0x2f {
+      let b0 = b[21].to_int()
+      let b1 = b[22].to_int()
+      let b2 = b[23].to_int()
+      let b3 = b[24].to_int()
+      let bits = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+      let w = (bits & 0x3fff) + 1
+      let h = ((bits >> 14) & 0x3fff) + 1
+      if w > 0 && h > 0 { return Some((w, h)) }
+    } else if c0 == 86 && c1 == 80 && c2 == 56 && c3 == 88 {
+      let w = (b[24].to_int() | (b[25].to_int() << 8) | (b[26].to_int() << 16)) + 1
+      let h = (b[27].to_int() | (b[28].to_int() << 8) | (b[29].to_int() << 16)) + 1
+      if w > 0 && h > 0 { return Some((w, h)) }
+    }
+  }
+  None
 }
 
 pub fn group_url_encode(s : String) -> String {
@@ -466,6 +570,7 @@ pub struct GroupConnectKept {
 
 pub struct GroupThreadsStore {
   pub path : String
+  lock : Mutex[Int]
   kept : Map[String, GroupConnectKept]
 }
 
@@ -476,7 +581,7 @@ fn whole_i64(j : base_codec::Json, key : String) -> Int64 {
   }
 }
 
-pub fn GroupThreadsStore::load(path : String) -> GroupThreadsStore {
+fn parse_threads_map(path : String) -> Map[String, GroupConnectKept] {
   let kept : Map[String, GroupConnectKept] = Map::new()
   match read_file_bytes(path) {
     Ok(b) => match base_codec::json_parse(b.to_string()) {
@@ -515,7 +620,41 @@ pub fn GroupThreadsStore::load(path : String) -> GroupThreadsStore {
     }
     Err(_) => ()
   }
-  GroupThreadsStore::{ path: path, kept: kept }
+  kept
+}
+
+fn serialize_threads_map(kept : Map[String, GroupConnectKept]) -> String {
+  let top : Array[(String, base_codec::Json)] = []
+  for cid in kept.keys() {
+    let of = kept[cid]
+    let sp_arr : Array[(String, base_codec::Json)] = []
+    for sid in of.spaces.keys() {
+      let s = of.spaces[sid]
+      sp_arr.push((sid, base_codec::json_obj([
+        ("aseq", base_codec::json_int64(s.aseq)),
+        ("dseq", base_codec::json_int64(s.dseq)),
+        ("prev", base_codec::json_str(s.prev)),
+      ])))
+    }
+    let last_arr : Array[(String, base_codec::Json)] = []
+    for lk in of.last.keys() {
+      last_arr.push((lk, base_codec::json_int64(of.last[lk])))
+    }
+    top.push((cid, base_codec::json_obj([
+      ("v", base_codec::json_int(2)),
+      ("spaces", base_codec::json_obj(sp_arr)),
+      ("last", base_codec::json_obj(last_arr)),
+    ])))
+  }
+  base_codec::json_stringify(base_codec::json_obj(top))
+}
+
+pub fn GroupThreadsStore::load(path : String, lock : Option[Mutex[Int]] = None) -> GroupThreadsStore {
+  let lk = match lock { Some(m) => m; None => Mutex::new(0) }
+  let _ = lk.lock()
+  let kept = parse_threads_map(path)
+  lk.unlock()
+  GroupThreadsStore::{ path: path, lock: lk, kept: kept }
 }
 
 fn GroupThreadsStore::of(self : GroupThreadsStore, connect : String) -> GroupConnectKept {
@@ -543,6 +682,19 @@ pub fn GroupThreadsStore::space(self : GroupThreadsStore, connect : String, spac
   }
 }
 
+// Serialized per-connect read-modify-write so concurrent Group connects never overwrite each other's cursors (P1-2).
+fn GroupThreadsStore::commit_connect(self : GroupThreadsStore, connect : String) -> Unit {
+  let _ = self.lock.lock()
+  let disk = parse_threads_map(self.path)
+  match self.kept.get(connect) {
+    Some(entry) => disk.set(connect, entry)
+    None => { let _ = disk.remove(connect) }
+  }
+  let raw = serialize_threads_map(disk)
+  let _ = hc_path_write_atomic(self.path.as_cstr(), raw.as_cstr(), raw.length())
+  self.lock.unlock()
+}
+
 pub fn GroupThreadsStore::took(self : GroupThreadsStore, connect : String, space : String, aseq : Int64, stream : Option[String] = None) -> Unit {
   let of = self.of(connect)
   let s = match of.spaces.get(space) {
@@ -559,7 +711,7 @@ pub fn GroupThreadsStore::took(self : GroupThreadsStore, connect : String, space
     Some(st) if of.last.get(st).unwrap_or(0L) < aseq => { of.last.set(st, aseq); changed = true }
     _ => ()
   }
-  if changed { self.save() }
+  if changed { self.commit_connect(connect) }
 }
 
 pub fn GroupThreadsStore::said(self : GroupThreadsStore, connect : String, space : String, dseq : Int64, prev : String) -> Unit {
@@ -575,7 +727,7 @@ pub fn GroupThreadsStore::said(self : GroupThreadsStore, connect : String, space
   if dseq < s.dseq || (dseq == s.dseq && (prev == "" || prev == s.prev)) { return }
   if prev != "" || dseq > s.dseq { s.prev = prev }
   s.dseq = dseq
-  self.save()
+  self.commit_connect(connect)
 }
 
 pub fn GroupThreadsStore::forget(self : GroupThreadsStore, connect : String, space : String) -> Unit {
@@ -586,43 +738,15 @@ pub fn GroupThreadsStore::forget(self : GroupThreadsStore, connect : String, spa
   for k in of.last.keys() {
     if k == space || k.starts_with(prefix) { let _ = of.last.remove(k) }
   }
-  self.save()
+  self.commit_connect(connect)
 }
 
 pub fn GroupThreadsStore::drop(self : GroupThreadsStore, connect : String) -> Unit {
-  if self.kept.get(connect).is_none() { return }
   let _ = self.kept.remove(connect)
-  self.save()
+  self.commit_connect(connect)
 }
 
-pub fn GroupThreadsStore::save(self : GroupThreadsStore) -> Unit {
-  let top : Array[(String, base_codec::Json)] = []
-  for cid in self.kept.keys() {
-    let of = self.kept[cid]
-    let sp_arr : Array[(String, base_codec::Json)] = []
-    for sid in of.spaces.keys() {
-      let s = of.spaces[sid]
-      sp_arr.push((sid, base_codec::json_obj([
-        ("aseq", base_codec::json_int64(s.aseq)),
-        ("dseq", base_codec::json_int64(s.dseq)),
-        ("prev", base_codec::json_str(s.prev)),
-      ])))
-    }
-    let last_arr : Array[(String, base_codec::Json)] = []
-    for lk in of.last.keys() {
-      last_arr.push((lk, base_codec::json_int64(of.last[lk])))
-    }
-    top.push((cid, base_codec::json_obj([
-      ("v", base_codec::json_int(2)),
-      ("spaces", base_codec::json_obj(sp_arr)),
-      ("last", base_codec::json_obj(last_arr)),
-    ])))
-  }
-  let raw = base_codec::json_stringify(base_codec::json_obj(top))
-  let _ = hc_path_write_atomic(self.path.as_cstr(), raw.as_cstr(), raw.length())
-}
-
-pub fn drop_group_threads_for(data : String, connect_id : String) -> Unit {
-  let store = GroupThreadsStore::load(data + "/group-threads.json")
+pub fn drop_group_threads_for(bridge : GroupBridge, data : String, connect_id : String) -> Unit {
+  let store = GroupThreadsStore::load(data + "/group-threads.json", lock=Some(bridge.threads_lock))
   store.drop(connect_id)
 }

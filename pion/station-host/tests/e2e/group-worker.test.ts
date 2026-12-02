@@ -244,32 +244,57 @@ setTimeout(main, 120);
     // Verify cross-workspace `grp-other-ws` never dialled the server.
     assert.equal(server.hellos.filter((h) => h.name === "ForeignBot").length, 0, "foreign workspace connect must not dial");
 
+    // Reject external group.key override via PUT /admin-api/connects/grp (P1-7).
+    const badKeyPut = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ group: { key: randomBytes(32).toString("hex") } }),
+    });
+    assert.equal(badKeyPut.status, 400, "external group.key override must be rejected");
+
     // Recover `grp-auth` by updating its code via PUT /admin-api/connects/grp-auth.
+    // Unchanged `grp` must NOT be reset to `connecting` (P2-1).
     const putAuth = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp-auth`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ group: { code: recoverCode } }),
     });
     assert.equal(putAuth.status, 200);
-    await waitFor("grp-auth reconnected after code update", async () => {
+    const putAuthBody = await putAuth.json();
+    assert.equal(
+      putAuthBody.connects?.find((c: Json) => c.id === "grp")?.connection?.state,
+      "connected",
+      "updating grp-auth must not reset unchanged grp to connecting",
+    );
+    const authMemberId = await waitFor("grp-auth reconnected + memberId persisted", async () => {
+      const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
+      const g = cfg.connects.find((c: Json) => c.id === "grp-auth")?.group;
+      if (!g?.memberId) return null;
       const res = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/overview`);
       const ov = await res.json();
-      return ov.connects?.find((c: Json) => c.id === "grp-auth")?.connection?.state === "connected";
+      return ov.connects?.find((c: Json) => c.id === "grp-auth")?.connection?.state === "connected"
+        ? (g.memberId as string)
+        : null;
     });
 
-    // 2. Group space: non-mention ignored; @Claude mention creates session; follow-up without mention continues same thread.
+    // 2. Group space: non-mention ignored; @Claude mention creates session with surface `group:grp` (P1-1);
+    // concurrent second active connect `grp-auth` writes cursors without clobbering `grp` (P1-2).
     const spaceId = server.group("Eng", ada, [ada, botMemberId]);
+    const spaceAuthId = server.group("Ops", ada, [ada, authMemberId]);
     server.say(spaceId, ada, "just chatting without mention");
+    server.say(spaceAuthId, ada, "hello @AuthBot ping");
     await new Promise((r) => setTimeout(r, 250));
     const dbCheck0 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
     const preRows = dbCheck0.prepare("SELECT key FROM sessions WHERE connect='grp'").all();
     dbCheck0.close();
     assert.equal(preRows.length, 0, "non-mention before session must not open a session");
 
-    // Upload an inbound file from Ada and mention @Claude.
-    const inboundBytes = Buffer.from("hello-from-group-file", "utf8");
-    const inboundFile = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes);
-    server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256] });
+    // Upload TWO inbound files both named `brief.txt` with different contents (P1-4 distinct ID-prefixed names).
+    const inboundBytes1 = Buffer.from("hello-from-group-file-1", "utf8");
+    const inboundBytes2 = Buffer.from("hello-from-group-file-2", "utf8");
+    const inboundFile = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes1);
+    const inboundFile2 = server.upload(spaceId, ada, "brief.txt", "text/plain", inboundBytes2);
+    server.say(spaceId, ada, "Hey @Claude please review this", { files: [inboundFile.sha256, inboundFile2.sha256] });
 
     const sessInfo = await waitFor("grp session created from @Claude mention", () => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
@@ -280,6 +305,30 @@ setTimeout(main, 120);
       return row ?? null;
     });
     assert.equal(sessInfo.ws, "ws_home");
+
+    // Verify P1-1 (`surface = 'group:grp'`) and P1-4 (`deferred_files` populated with distinct upload_name).
+    const dbCheck1 = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const threadRow = dbCheck1
+      .prepare("SELECT id, surface FROM threads WHERE channel=? AND thread_ts=? LIMIT 1")
+      .get(spaceId, spaceId) as { id: number; surface: string } | undefined;
+    assert.equal(threadRow?.surface, "group:grp", "thread surface must be group:<connectId>");
+    const defRows = dbCheck1
+      .prepare("SELECT file_id, name, upload_name, resolved_at FROM deferred_files WHERE thread=? ORDER BY ord ASC")
+      .all(threadRow!.id) as { file_id: string; name: string; upload_name: string; resolved_at: number | null }[];
+    dbCheck1.close();
+    assert.equal(defRows.length, 2, "both inbound files recorded in deferred_files");
+    assert.notEqual(defRows[0].upload_name, defRows[1].upload_name, "same-name files get distinct upload_name");
+    assert.equal(defRows[0].resolved_at, null);
+
+    // Verify P1-2: both `grp` and `grp-auth` cursors coexist in group-threads.json.
+    await waitFor("group-threads.json retains both grp and grp-auth cursors", () => {
+      if (!existsSync(join(data, "group-threads.json"))) return false;
+      const gt = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
+      return (gt.grp?.spaces?.[spaceId]?.aseq ?? 0) > 0 && (gt["grp-auth"]?.spaces?.[spaceAuthId]?.aseq ?? 0) > 0;
+    });
+
+    // Verify P1-9: live working/done status posted to real ImServer when turn ran.
+    await waitFor("live status posted to ImServer", () => server.lives.length >= 1);
 
     // Follow-up in same thread without @mention routes to the same session.
     server.say(spaceId, ada, "follow-up detail without mention");
@@ -304,7 +353,7 @@ setTimeout(main, 120);
       server.messages(spaceId).find((m) => m.author === botMemberId && m.text === "Initial reply from Pion"),
     );
 
-    // Edit the bot's message via chat_post(edit=ts).
+    // Edit the bot's message via chat_post(edit=ts) and verify append-only kind='edit' row (P1-8).
     const editRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
       to: toThread,
       edit: String(postedMsg.aseq),
@@ -314,6 +363,12 @@ setTimeout(main, 120);
     await waitFor("edited text on ImServer", () =>
       server.messages(spaceId).find((m) => m.id === postedMsg.id && m.text === "Edited reply from Pion"),
     );
+    const dbEdit = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const editRows = dbEdit
+      .prepare("SELECT kind, text, target FROM entries WHERE thread=? AND kind='edit'")
+      .all(threadRow!.id) as { kind: string; text: string; target: number }[];
+    dbEdit.close();
+    assert.ok(editRows.some((r) => r.text === "Edited reply from Pion" && r.target > 0), "append-only kind='edit' entry recorded");
 
     // Post a native options card (decision.ask) and resolve it from Ada.
     const cardRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
@@ -360,17 +415,44 @@ setTimeout(main, 120);
       text: "Should be refused",
       files: [symFile],
     });
-    assert.equal(symRes.result?.isError, true, "symlink upload must be refused by O_NOFOLLOW");
+    assert.equal(symRes.result?.isError, true, "leaf symlink upload must be refused by O_NOFOLLOW");
 
-    // Inbound file download via chat_history(fetch=[sha256]).
+    // Parent-directory symlink escape must also be refused (P1-3).
+    const outsideDir = join(dir, "outside-dir");
+    mkdirSync(outsideDir, { recursive: true });
+    writeFileSync(join(outsideDir, "secret.txt"), "OUTSIDE_DIR_SECRET");
+    const symDir = join(sessInfo.workspace, "symdir");
+    symlinkSync(outsideDir, symDir);
+    const symDirRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_post", {
+      to: toThread,
+      text: "Should be refused parent symlink",
+      files: [join(symDir, "secret.txt")],
+    });
+    assert.equal(symDirRes.result?.isError, true, "parent-dir symlink upload must be refused by segment O_NOFOLLOW");
+
+    // Inbound file download via chat_history(fetch=[...]) checks deferred_files ownership and distinct ID-prefixed names (P1-4).
+    const unknownFetch = await mcpCall(host.mcpPort, sessInfo.token, "chat_history", {
+      to: toThread,
+      fetch: ["0000000000000000000000000000000000000000000000000000000000000000"],
+    });
+    assert.equal(unknownFetch.result?.isError, true, "unknown file_id must be rejected");
+
     const fetchRes = await mcpCall(host.mcpPort, sessInfo.token, "chat_history", {
       to: toThread,
-      fetch: [inboundFile.sha256],
+      fetch: [inboundFile.sha256, inboundFile2.sha256],
     });
     assert.notEqual(fetchRes.result?.isError, true, `chat_history fetch failed: ${JSON.stringify(fetchRes)}`);
-    const fetchedPath = join(sessInfo.workspace, "uploads", "brief.txt");
-    assert.ok(existsSync(fetchedPath), "downloaded inbound file exists in uploads/");
-    assert.equal(readFileSync(fetchedPath, "utf8"), "hello-from-group-file");
+    const fetchedPath1 = join(sessInfo.workspace, "uploads", defRows[0].upload_name);
+    const fetchedPath2 = join(sessInfo.workspace, "uploads", defRows[1].upload_name);
+    assert.ok(existsSync(fetchedPath1) && existsSync(fetchedPath2), "both distinct ID-prefixed files exist in uploads/");
+    assert.equal(readFileSync(fetchedPath1, "utf8"), "hello-from-group-file-1");
+    assert.equal(readFileSync(fetchedPath2, "utf8"), "hello-from-group-file-2");
+    const dbResolved = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const resolvedCount = dbResolved
+      .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND resolved_at IS NOT NULL")
+      .get(threadRow!.id) as { c: number };
+    dbResolved.close();
+    assert.equal(resolvedCount.c, 2, "deferred_files marked resolved_at");
 
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
@@ -391,6 +473,7 @@ setTimeout(main, 120);
     assert.equal(afterDelCfg.connects.some((c: Json) => c.id === "grp"), false, "grp removed from config.json");
     const afterDelThreads = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
     assert.equal("grp" in afterDelThreads, false, "grp cleaned from group-threads.json");
+    assert.equal("grp-auth" in afterDelThreads, true, "deleting grp must preserve grp-auth in group-threads.json");
   } finally {
     await stopHost(host.child);
     await server.close();

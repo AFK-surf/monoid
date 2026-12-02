@@ -93,8 +93,10 @@ const OVER_READ: Record<string, number> = {
   // (+disabledRuntimes on station overviews crossed 144.0 KB, 2026-11-26)
   pick: 152,
   settings: 40,
-  "chatJobs compact": 40,
-  "chatJobs summary": 40,
+  // (+the chat's agent in the Slack thread it posts to, a second thread in its session's detail, real-size.ts `detailOf`:
+  // what makes its chat read what it said there from its history; crossed 40.0 KB, 2026-12-03)
+  "chatJobs compact": 48,
+  "chatJobs summary": 48,
   agentCard: 48,
   usage: 304,
   fleet: 320,

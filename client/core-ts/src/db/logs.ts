@@ -266,12 +266,6 @@ export class LogsStore {
     });
   }
 
-  /// When a log was last opened here (`opened`), null when it never was.
-  lastOpened(kind: LogTable, station: string, id: string): number | null {
-    const v = this.#env.sql.all("SELECT opened FROM log_use WHERE kind = ? AND station = ? AND id = ?", [kind, station, id])[0]?.[0];
-    return typeof v === "number" ? v : null;
-  }
-
   /// The agents' transcripts held, least recently used first: by when their history was last opened here or their agent
   /// last active, whichever is later. (A chat's messages are never let go: they are the chat, and small.)
   transcriptsByUse(limit: number): { station: string; id: string }[] {

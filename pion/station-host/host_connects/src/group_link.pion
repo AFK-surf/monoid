@@ -94,9 +94,9 @@ fn GroupLink::ensure_bound(self : GroupLink) -> Result[Int64, String] {
   if self.endpoint_id >= 0L { return Ok(self.endpoint_id) }
   let relay_arr : Array[base_codec::Json] = []
   for r in self.relays { relay_arr.push(base_codec::json_str(r)) }
-  let alpn_hex = crypto::bytes_to_hex(GROUP_SECRET_ALPN.to_bytes())
+  // Do not advertise unimplemented `im-secret/1` ALPN (architect scope decision P2-3).
   let args = base_codec::json_obj([
-    ("alpns", base_codec::json_arr([base_codec::json_str(alpn_hex)])),
+    ("alpns", base_codec::json_arr([])),
     ("relayUrls", base_codec::json_arr(relay_arr)),
     ("discovery", base_codec::json_bool(false)),
     ("dht", base_codec::json_bool(false)),
@@ -292,6 +292,13 @@ pub fn GroupLink::open_request(
   }
 }
 
+pub fn GroupLink::read_stream_chunk(self : GroupLink, stream_id : Int64) -> Result[(Bytes, Bool), String] {
+  let (j_opt, chunk_opt) = self.transport.call("istream.read", base_codec::json_obj([("id", base_codec::json_int64(stream_id))]), None)?
+  let ended = match j_opt { Some(j) => j_bool(j, "end", false); None => false }
+  let chunk = match chunk_opt { Some(ch) => ch; None => Bytes::new(0) }
+  Ok((chunk, ended))
+}
+
 pub fn GroupLink::ask_bytes(
   self : GroupLink,
   method : String,
@@ -300,15 +307,35 @@ pub fn GroupLink::ask_bytes(
   content_type : String,
 ) -> Result[GroupAnswer, String] {
   let (status, sid, carry) = self.open_request(method, path, body, content_type)?
-  let mut out = carry
+  let parts : Array[Bytes] = []
+  let mut total = 0
+  if carry.length() > 0 { parts.push(carry); total = carry.length() }
   while true {
-    let (j_opt, chunk_opt) = self.transport.call("istream.read", base_codec::json_obj([("id", base_codec::json_int64(sid))]), None)?
-    let ended = match j_opt { Some(j) => j_bool(j, "end", false); None => false }
-    match chunk_opt {
-      Some(ch) if ch.length() > 0 => { out = concat_bytes(out, ch) }
-      _ => ()
+    let (chunk, ended) = self.read_stream_chunk(sid)?
+    if chunk.length() > 0 {
+      total = total + chunk.length()
+      if total.to_int64() > GROUP_WHOLE_MOST {
+        self.reset_stream(sid)
+        return Err("response body exceeded whole-answer limit")
+      }
+      parts.push(chunk)
     }
     if ended { break }
+  }
+  let out = if parts.length() == 0 {
+    Bytes::new(0)
+  } else if parts.length() == 1 {
+    parts[0]
+  } else {
+    let p = ptr_alloc(total.to_int64())
+    let mut off = 0L
+    for part in parts {
+      for i in 0..<part.length() { ptr_write_u8(p, off + i.to_int64(), part[i].to_int()) }
+      off = off + part.length().to_int64()
+    }
+    let joined = bytes_from_ptr(p, total)
+    ptr_free(p)
+    joined
   }
   Ok(GroupAnswer::{ status: status, body: out })
 }
@@ -351,4 +378,226 @@ pub fn GroupLink::close(self : GroupLink) -> Unit {
       ("forget", base_codec::json_bool(true)),
     ]), None)
   }
+}
+
+// ── O_NOFOLLOW Streaming File Upload & Download (runs off the SSE loop) ──
+
+fn read_file_nofollow_range(root_fd : Int, rel : String, offset : Int64, length : Int) -> Result[(Bytes, Int64), String] {
+  let out_len = ptr_alloc(4L)
+  let out_total = ptr_alloc(8L)
+  ptr_write_i32(out_len, 0L, 0)
+  ptr_write_i64(out_total, 0L, 0L)
+  let raw = hc_fs_read_at(root_fd, rel.as_cstr(), offset, length, out_len, out_total)
+  let n = ptr_read_i32(out_len, 0L)
+  let total = ptr_read_i64(out_total, 0L)
+  ptr_free(out_len)
+  ptr_free(out_total)
+  if ptr_is_null(raw) {
+    if n == 0 && offset >= total { return Ok((Bytes::new(0), total)) }
+    return Err("refused or unreadable file (symlink or IO error)")
+  }
+  let b = if n > 0 { bytes_from_ptr(raw, n) } else { Bytes::new(0) }
+  ptr_free(raw)
+  Ok((b, total))
+}
+
+fn write_nofollow_chunk(root_fd : Int, rel : String, offset : Int64, chunk : Bytes, create_trunc : Bool) -> Result[Unit, String] {
+  let len = chunk.length()
+  let buf = ptr_alloc(if len > 0 { len.to_int64() } else { 1L })
+  for i in 0..<len { ptr_write_u8(buf, i.to_int64(), chunk[i].to_int()) }
+  let cf = if create_trunc { 1 } else { 0 }
+  let tf = if create_trunc { 1 } else { 0 }
+  let rc = hc_fs_write_at(root_fd, rel.as_cstr(), offset, buf, len, cf, tf)
+  ptr_free(buf)
+  if rc < 0L { Err("failed to write file safely (symlink or IO error)") } else { Ok(()) }
+}
+
+// Opens trusted `file.root_dir`, walks `file.rel_path` segment-by-segment with O_NOFOLLOW,
+// computes SHA-256 incrementally in 1 MiB pieces (O(1 MiB) memory), and uploads chunked or whole.
+fn upload_file_nofollow(link : GroupLink, space : String, file : GroupOutFile) -> Result[base_codec::Json, String] {
+  if file.root_dir == "" || !file.root_dir.starts_with("/") || file.rel_path == "" || file.rel_path.starts_with("/") {
+    return Err("invalid file path for " + file.name)
+  }
+  let root_fd = hc_fs_open_root(file.root_dir.as_cstr())
+  if root_fd < 0 { return Err("cannot open trusted root directory for " + file.name) }
+  let sz_ptr = ptr_alloc(8L)
+  let mt_ptr = ptr_alloc(8L)
+  let st_rc = hc_fs_stat(root_fd, file.rel_path.as_cstr(), sz_ptr, mt_ptr)
+  let size = ptr_read_i64(sz_ptr, 0L)
+  ptr_free(sz_ptr)
+  ptr_free(mt_ptr)
+  if st_rc != 1 {
+    let _ = hc_fs_close_root(root_fd)
+    return Err("file refused (must be a regular non-symlink file): " + file.name)
+  }
+  if size > GROUP_FILE_MOST {
+    let _ = hc_fs_close_root(root_fd)
+    return Err(file.name + " exceeds 512 MiB limit")
+  }
+  let head_len = if size < 262144L { size.to_int() } else { 262144 }
+  let sides = match read_file_nofollow_range(root_fd, file.rel_path, 0L, head_len) {
+    Ok((hb, _)) => match group_image_size(hb) {
+      Some((iw, ih)) => "&width=" + iw.to_string() + "&height=" + ih.to_string()
+      None => ""
+    }
+    Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+  }
+  let files_url = "/spaces/" + group_url_encode(space) + "/files?name=" + group_url_encode(file.name) + "&mime=" + group_url_encode(group_mime_of(file.name)) + sides
+  if size <= GROUP_PIECE.to_int64() {
+    let res = read_file_nofollow_range(root_fd, file.rel_path, 0L, size.to_int())
+    let _ = hc_fs_close_root(root_fd)
+    let (bytes, _) = res?
+    let ans = link.ask_bytes("POST", files_url, Some(bytes), "application/octet-stream")?
+    if ans.status != 200 && ans.status != 201 {
+      return Err("anchor rejected file " + file.name + " (" + ans.status.to_string() + ")")
+    }
+    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+    return match base_codec::json_get(parsed, "file") {
+      Some(f) => Ok(f)
+      None => Err("anchor returned no file metadata")
+    }
+  }
+  // Multi-piece upload (> 1 MiB): incremental streaming SHA-256 without holding whole file in RAM (P1-5).
+  let hasher = crypto::Sha256::new()
+  let mut off = 0L
+  while off < size {
+    let want = if size - off > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - off).to_int() }
+    let (chunk, _) = match read_file_nofollow_range(root_fd, file.rel_path, off, want) {
+      Ok(v) => v
+      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+    if chunk.length() == 0 { let _ = hc_fs_close_root(root_fd); return Err("file changed while reading") }
+    hasher.update(chunk)
+    off = off + chunk.length().to_int64()
+  }
+  let sha = hasher.finalize_hex()
+  let asked = match link.ask_bytes("GET", "/spaces/" + group_url_encode(space) + "/uploads/" + sha, None, "") {
+    Ok(a) => a
+    Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+  }
+  if asked.status != 200 {
+    // Legacy anchor fallback: whole upload capped at 32 MiB (surface.ts:846).
+    if size > GROUP_WHOLE_MOST {
+      let _ = hc_fs_close_root(root_fd)
+      return Err(file.name + " exceeds 32 MiB whole-upload limit for this anchor")
+    }
+    let whole_res = read_file_nofollow_range(root_fd, file.rel_path, 0L, size.to_int())
+    let _ = hc_fs_close_root(root_fd)
+    let (whole, _) = whole_res?
+    let ans = link.ask_bytes("POST", files_url, Some(whole), "application/octet-stream")?
+    if ans.status != 200 && ans.status != 201 { return Err("anchor rejected file (" + ans.status.to_string() + ")") }
+    let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+    return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
+  }
+  let mut have = match base_codec::json_parse(asked.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
+  let mut stalled = 0
+  while true {
+    let at = if have < size { have } else { size }
+    let want = if size - at > GROUP_PIECE.to_int64() { GROUP_PIECE } else { (size - at).to_int() }
+    let (piece, _) = match read_file_nofollow_range(root_fd, file.rel_path, at, want) {
+      Ok(v) => v
+      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+    let url = files_url + "&sha256=" + sha + "&size=" + size.to_string() + "&from=" + at.to_string()
+    let ans = match link.ask_bytes("POST", url, Some(piece), "application/octet-stream") {
+      Ok(a) => a
+      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+    if ans.status != 202 && ans.status != 409 {
+      let _ = hc_fs_close_root(root_fd)
+      if ans.status != 200 && ans.status != 201 { return Err("anchor rejected piece (" + ans.status.to_string() + ")") }
+      let parsed = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => j; Err(e) => return Err(e) }
+      return match base_codec::json_get(parsed, "file") { Some(f) => Ok(f); None => Err("anchor returned no file metadata") }
+    }
+    let now_have = match base_codec::json_parse(ans.body.to_string()) { Ok(j) => whole_i64(j, "have"); Err(_) => 0L }
+    stalled = if now_have == have { stalled + 1 } else { 0 }
+    if stalled > 3 {
+      let _ = hc_fs_close_root(root_fd)
+      return Err("upload stalled for " + file.name)
+    }
+    have = now_have
+  }
+  let _ = hc_fs_close_root(root_fd)
+  Err("upload ended unexpectedly")
+}
+
+// Streaming download directly to `<root_dir>/uploads/<upload_name>` with trusted-root O_NOFOLLOW
+// and real-time 512 MiB cap enforcement on every chunk (P1-3, P1-4, P1-5).
+fn download_file_nofollow(link : GroupLink, space : String, sha256 : String, root_dir : String, upload_name : String) -> Result[String, String] {
+  if sha256.length() != 64 { return Err("invalid file sha256") }
+  if root_dir == "" || !root_dir.starts_with("/") || upload_name == "" || upload_name.contains("/") || upload_name == "." || upload_name == ".." {
+    return Err("invalid download destination")
+  }
+  let (status, sid, carry) = link.open_request("GET", "/spaces/" + group_url_encode(space) + "/files/" + group_url_encode(sha256), None, "")?
+  if status != 200 {
+    link.reset_stream(sid)
+    return Err("anchor answered " + status.to_string() + " for file")
+  }
+  let root_fd = hc_fs_open_root(root_dir.as_cstr())
+  if root_fd < 0 {
+    link.reset_stream(sid)
+    return Err("cannot open trusted workspace root directory")
+  }
+  let mk_rc = hc_fs_mkdir(root_fd, "uploads".as_cstr())
+  if mk_rc < 0 && mk_rc != -17 {
+    // Allow EEXIST (-17) only if `uploads` is a real directory (not a symlink).
+    let st_u = hc_fs_stat(root_fd, "uploads".as_cstr(), ptr_null(), ptr_null())
+    if st_u != 2 {
+      let _ = hc_fs_close_root(root_fd)
+      link.reset_stream(sid)
+      return Err("uploads path is not a safe directory (symlink refused)")
+    }
+  }
+  let rel_dest = "uploads/" + upload_name
+  let mut total = 0L
+  let mut first = true
+  if carry.length() > 0 {
+    total = carry.length().to_int64()
+    if total > GROUP_FILE_MOST {
+      link.reset_stream(sid)
+      let _ = hc_fs_close_root(root_fd)
+      return Err("downloaded file exceeds 512 MiB limit")
+    }
+    match write_nofollow_chunk(root_fd, rel_dest, 0L, carry, true) {
+      Ok(_) => { first = false }
+      Err(e) => { link.reset_stream(sid); let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+  }
+  while true {
+    let (chunk, ended) = match link.read_stream_chunk(sid) {
+      Ok(v) => v
+      Err(e) => {
+        if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+        let _ = hc_fs_close_root(root_fd)
+        return Err(e)
+      }
+    }
+    if chunk.length() > 0 {
+      let next_total = total + chunk.length().to_int64()
+      if next_total > GROUP_FILE_MOST {
+        link.reset_stream(sid)
+        if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+        let _ = hc_fs_close_root(root_fd)
+        return Err("downloaded file exceeds 512 MiB limit")
+      }
+      match write_nofollow_chunk(root_fd, rel_dest, total, chunk, first) {
+        Ok(_) => { total = next_total; first = false }
+        Err(e) => {
+          link.reset_stream(sid)
+          if !first { let _ = hc_fs_unlink(root_fd, rel_dest.as_cstr(), 0) }
+          let _ = hc_fs_close_root(root_fd)
+          return Err(e)
+        }
+      }
+    }
+    if ended { break }
+  }
+  if first {
+    match write_nofollow_chunk(root_fd, rel_dest, 0L, Bytes::new(0), true) {
+      Ok(_) => ()
+      Err(e) => { let _ = hc_fs_close_root(root_fd); return Err(e) }
+    }
+  }
+  let _ = hc_fs_close_root(root_fd)
+  Ok(root_dir + "/" + rel_dest)
 }

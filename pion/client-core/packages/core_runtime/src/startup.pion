@@ -121,6 +121,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
+  wire_cap_revs(core, sh)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }

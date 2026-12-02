@@ -22,8 +22,12 @@ import * as presentTs from "../../../client/core-ts/src/present.ts";
 import { badgeOf, Counts, failureOf } from "../../../client/core-ts/src/views/marks.ts";
 import { parse as parseMdTs } from "../../../client/core-ts/src/markdown.ts";
 import { conform } from "../../../client/core-ts/src/conform.ts";
+import { sessionSpeedMarkText } from "../../../client/core-ts/src/choose.ts";
+import { AGY_FILE_INPUT_NAME, isThreadCommand, makeAgyFileInputName } from "../../../client/core-ts/src/agy-file-input.ts";
+import { cleanReceivedMessageText } from "../../../client/core-ts/src/history.ts";
+import { newerWorkspaceSettings, workspaceSettingsOf } from "../../../client/core-ts/src/workspace-settings.ts";
 import { SHAPES, TOPIC_SHAPES } from "../../../client/core-ts/src/shapes/schema.ts";
-import { holdLanguage } from "../../../client/core-ts/src/i18n.ts";
+import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../../..");
@@ -551,6 +555,62 @@ fn handle(world : World, req : base_codec::Json) -> String {
     }
     return base_codec::json_stringify(base_codec::json_obj([("ok", chat_v)]))
   }
+  if op == "agy_pure" {
+    // \`agy-file-input.ts\`, \`history.ts\` \`cleanReceivedMessageText\` and \`workspace-settings.ts\`, each vector as \`kind\` says
+    let kind = jstr(args, "kind")
+    let parse = fn(k : String) -> base_codec::Json {
+      match base_codec::json_parse(jstr(args, k)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(x) => panic(x)
+      }
+    }
+    let out = if kind == "clean" {
+      let texts = parse("texts")
+      base_codec::json_str(views::clean_received_message_text(jstr(args, "raw"), fn(path : String) -> Option[String] {
+        match base_codec::json_get(texts, path) {
+          Some(base_codec::Json::Str(t)) => Some(t)
+          _ => None
+        }
+      }, lang=jstr(args, "lang")))
+    } else if kind == "name" {
+      base_codec::json_str(views::make_agy_file_input_name(base_codec::hex_decode(jstr(args, "hex")).unwrap_or(Bytes::new(0))))
+    } else if kind == "command" {
+      base_codec::json_bool(views::is_thread_command(jstr(args, "text")))
+    } else if kind == "named" {
+      base_codec::json_bool(views::is_agy_file_input_name(jstr(args, "text")))
+    } else if kind == "settings" {
+      match views::workspace_settings_of(parse("raw")) {
+        Ok(s) => base_codec::json_obj([("ok", views::workspace_settings_json(s))])
+        Err(e) => base_codec::json_obj([("err", base_codec::json_str(e))])
+      }
+    } else if kind == "newer" {
+      match (views::workspace_settings_of(parse("a")), views::workspace_settings_of(parse("b"))) {
+        (Ok(a), Ok(b)) => views::workspace_settings_json(views::newer_workspace_settings(a, b))
+        _ => base_codec::json_null()
+      }
+    } else {
+      base_codec::json_null()
+    }
+    return base_codec::json_stringify(base_codec::json_obj([("ok", out)]))
+  }
+  if op == "chat_agents" {
+    // a chat's agents as its page reads them (\`ChatAgent\`): the row's agents and \`connect\` given whole as \`meta\`,
+    // the station's overview as \`overview\` (its profiles, which the speed mark reads)
+    let st = "ws-demo/st-tokyo"
+    let entries = [(st, 7, 1, "{\\"kind\\":\\"message\\",\\"authorKind\\":\\"person\\",\\"author\\":\\"alice@still.fail\\",\\"ts\\":\\"t1\\",\\"text\\":\\"go\\",\\"at\\":1000}")]
+    let db = make_mem_db([], [], [], entries, [], [])
+    let parse = fn(k : String) -> base_codec::Json {
+      match base_codec::json_parse(jstr(args, k)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(x) => panic(x)
+      }
+    }
+    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang=jstr(args, "lang"), chat_meta=Some(parse("meta")), reads=sync::chat_agent_reads(parse("overview"), jstr(args, "lang"))) {
+      sql::SqlResult::Ok(v) => v
+      sql::SqlResult::Err(x) => panic(x.message)
+    }
+    return base_codec::json_stringify(base_codec::json_obj([("ok", chat_v)]))
+  }
   base_codec::json_stringify(base_codec::json_obj([("err", base_codec::json_str("unknown op: " + op))]))
 }
 
@@ -814,9 +874,9 @@ test("Real SQLite 3,000-row EXPLAIN QUERY PLAN: marks_view hits chat_marks parti
 
 test("Real Pion project_chat with still.fail's notices conforms strictly to TOPIC_SHAPES.chat, nothing stripped", () => {
   const [resp] = callDriver([{ op: "notice_chat", args: {} }]);
-  // (its agents as its row lists them, which the notices read: `build_chat_agent` says a session in fewer fields than
-  // \`Session\` asks, apart from the notices, so they are left out of this check)
-  const chat = { ...resp.ok, agents: [] };
+  // (its agents as its row lists them, which the notices read, said whole as `ChatAgent`: nothing stripped either)
+  const chat = resp.ok;
+  assert.equal(chat.agents.length, 1, "its row's agent is on its page");
   const res = conform(TOPIC_SHAPES.chat, chat);
   assert.ok("ok" in res, `notices' ChatView failed conform: ${res.error}`);
   assert.deepEqual(res.ok, chat, "conform stripped or changed nothing of the notices");
@@ -832,6 +892,133 @@ test("Real Pion project_chat with still.fail's notices conforms strictly to TOPI
   assert.equal(ms.find((m) => m.notice?.profileAction !== undefined).notice.words, "「Work」认证失败");
   assert.equal(ms.find((m) => m.notice?.software !== undefined).notice.software.kind, "repair");
   assert.equal(ms.at(-1).reportable, true);
+});
+
+test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `views.ts` `agent(…, forChat)` of its row's agents and conform to ChatAgent whole, nothing stripped", () => {
+  const creator = { id: "alice@still.fail", name: "Alice", email: "alice@still.fail", via: "cloud", shown: { name: "Alice", display: "你", mine: true }, extra: 1 };
+  const agents = [
+    // a Codex agent at rest, its turn done, kept to one account that runs fast
+    { key: "s-codex", runtime: "codex", model: "gpt-6.1-sol", effort: "high", process: "warm", pending: 0, speed: "fast", profile: "p1", profilePinned: true, profiles: ["p1"], creator, createdAt: 1795450000000, lastActiveAt: 1795459000000, title: "Ship it", workspace: "/srv/w", context: 200000, lastTurn: { id: "t1", kind: "input", ending: "all_done", need: " shipped ", startedAt: 1, endedAt: 2, outcome: "done" }, time: { createdAt: { at: 1795450000000, ago: "1 小时前", full: "12-01 10:00", until: "", past: true } }, unknownField: "dropped" },
+    // a Claude agent at work: its turn not ended, its context actions not offered while it runs
+    { key: "s-claude", runtime: "claude", model: "claude-opus-5-5", process: "running", pending: 1, runtimeSessionId: "r1", contextActions: ["compact", "clear"], lastTurn: { kind: "input", startedAt: 1795459990000, endedAt: null, outcome: null } },
+    // an Antigravity agent keeping watch: its turn ended waiting on CI
+    { key: "s-agy", runtime: "agy", model: "gemini-4-neon", process: "cold", pending: 0, watch: { names: ["CI"], since: 1, at: 2 }, lastTurn: { kind: "input", ending: "waiting", waitFor: "CI", waitSeconds: 600, startedAt: 5, endedAt: 100, outcome: "done" } },
+    // the same waiting without a watch: its wait said
+    { key: "s-wait", runtime: "claude", process: "cold", pending: 0, lastTurn: { kind: "input", ending: "waiting", waitFor: "CI", waitSeconds: 60, startedAt: 5, endedAt: 100, outcome: "done" } },
+    // a DeepSeek agent whose turn failed on a model's own limit
+    { key: "s-dsh", runtime: "dsh", model: "deepseek-v4.1-flash", process: "cold", pending: 0, lastTurn: { kind: "input", startedAt: 1, endedAt: 3, outcome: "failed", detail: "rate_limit: You've reached your Fable limit." } },
+    // one that could not start, titled by its first words
+    { key: "s-start", runtime: "claude", process: "cold", pending: 2, startFailed: true, title: "", firstText: "<@U12AB> hello   world\nnext" },
+    // one that needs a person, between turns with a context
+    { key: "s-block", runtime: "grok", process: "cold", pending: 0, runtimeSessionId: "r2", contextActions: ["compact"], lastTurn: { kind: "input", ending: "need_help", need: "approve the deploy", startedAt: 1, endedAt: 2, outcome: "done", about: { thread: 7, seq: 1, ts: "t1" } } },
+    // a Codex agent on an Ultrafast model with no account kept: no mark known
+    { key: "s-ultra", runtime: "codex", model: "gpt-6-astra", process: "cold", pending: 0, speed: "ultrafast" },
+  ];
+  const meta = { agents, connect: "slack-1" };
+  const overview = { profiles: [{ id: "p1", runtime: "codex", fast: false, model: "gpt-6.1-sol", access: { kind: "subscription" } }] };
+  for (const lang of ["zh", "en"]) {
+    const [resp] = callDriver([{ op: "chat_agents", args: { meta: JSON.stringify(meta), overview: JSON.stringify(overview), lang } }]);
+    const chat = resp.ok;
+    const res = conform(TOPIC_SHAPES.chat, chat);
+    assert.ok("ok" in res, `ChatView with agents failed conform: ${res.error}`);
+    assert.deepEqual(res.ok, chat, `conform stripped or changed nothing of the chat's agents (${lang})`);
+    setCurrent(lang);
+    const want = agents.map((raw) => {
+      // (`views.ts` `agent(station, key, true)` of `#rowAgent`: the row's agent with the row's connect, no overview read)
+      const session = presentTs.session({ ...structuredClone(raw), connect: meta.connect });
+      const lastTurn = raw.lastTurn;
+      const since = lastTurn && typeof lastTurn === "object" && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
+      const fastText = sessionSpeedMarkText(session, null, (id) => overview.profiles.find((p) => p.id === id));
+      const agent = {
+        status: presentTs.shownStatus(session),
+        badge: presentTs.markOf(session),
+        session,
+        ...(fastText !== null ? { fastText } : {}),
+        connect: null,
+        profile: null,
+        account: null,
+        attention: [],
+        since,
+        wait: presentTs.watching(session) ? null : presentTs.waiting(session),
+        jobs: [],
+      };
+      const shaped = conform("ChatAgent", agent);
+      assert.ok("ok" in shaped, `TS ChatAgent failed conform: ${shaped.error}`);
+      return shaped.ok;
+    });
+    setCurrent("zh");
+    assert.deepEqual(chat.agents, want, `Pion's chat agents are TS's, field for field (${lang})`);
+  }
+});
+
+test("TS agy-file-input.ts, history.ts cleanReceivedMessageText and workspace-settings.ts vs compiled Pion (0 diffs)", () => {
+  const agy = "/srv/w/.stillfail/uploads/pasted-text-a9f10000-0000-4000-8000-000000000000.txt";
+  const texts = { [agy]: "the words\nin two lines" };
+  const cleans = [
+    "plain words",
+    `Attached files:\n- ${agy} (pasted-text-a9f10000-0000-4000-8000-000000000000.txt, 22 bytes)`,
+    `The user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n- ${agy}\n\nAttached files:\n- ${agy} (pasted-text-a9f10000-0000-4000-8000-000000000000.txt, 22 bytes)`,
+    `hi\n\nThe user pasted text into the composer; its full contents are in these text attachments. Read them as part of the user's message:\n- /x/pasted-text-1.txt\n\nAttached files:\n- /x/pasted-text-1.txt (pasted-text-1.txt, 5 bytes)\n- C:\\w\\a b.png (a b.png, 12 bytes)`,
+    `Attached files:\n- /srv/w/.stillfail/uploads/pasted-text-a9f10000-1111-4000-8000-000000000000.txt (pasted-text-a9f10000-1111-4000-8000-000000000000.txt, 3 bytes)\n- relative/dir/file.txt`,
+    `[Quote] From Ann:\n> first line that is quoted\n> second\nTheir comment on it: agreed  \n\nmine`,
+    `before\n\n[Quote] From Bob:\n> ${"长".repeat(120)}\n\n\n\nafter`,
+    `[Quote] From Cy:\n>\n> \nTheir comment on it:\nrest`,
+    `a\n\n\n\nb   `,
+    `Attached files:\n- /\n- //\\`,
+  ];
+  const names = ["00".repeat(16), "ff".repeat(16), "0123456789abcdef0123456789abcdef", "deadbeef"];
+  const commands = ["-stop", " -STOP ", "<@U1> -compact", "<@U1><@U2>   -clear", "<@> -stop", "<@U-1> -stop", "-stopnow", "please -stop", "<@U1 -stop", "-Clear\n"];
+  const named = ["pasted-text-a9f10000-0000-4000-8000-000000000000.txt", "pasted-text-a9f10000-0000-5000-8000-000000000000.txt", "pasted-text-a9f10001-0000-4000-8000-000000000000.txt", "pasted-text-a9f10000-0000-4000-c000-000000000000.txt", "x/pasted-text-a9f10000-0000-4000-8000-000000000000.txt"];
+  const settings = [
+    { agyFileInput: true, rev: 1, at: 0 },
+    { agyFileInput: false, rev: 9007199254740991, at: 5 },
+    { agyFileInput: true, rev: 0, at: 0 },
+    { agyFileInput: true, rev: 1.5, at: 0 },
+    { agyFileInput: true, rev: 1, at: -1 },
+    { agyFileInput: "true", rev: 1, at: 0 },
+    { agyFileInput: true, rev: 9007199254740992, at: 0 },
+    [],
+    null,
+  ];
+  const pairs = [
+    [{ agyFileInput: true, rev: 2, at: 1 }, { agyFileInput: false, rev: 1, at: 9 }],
+    [{ agyFileInput: true, rev: 2, at: 1 }, { agyFileInput: false, rev: 2, at: 9 }],
+    [{ agyFileInput: true, rev: 2, at: 9 }, { agyFileInput: false, rev: 2, at: 9 }],
+    [{ agyFileInput: false, rev: 2, at: 9 }, { agyFileInput: true, rev: 2, at: 9 }],
+  ];
+  const reqs = [];
+  for (const lang of ["zh", "en"]) for (const raw of cleans) reqs.push({ op: "agy_pure", args: { kind: "clean", raw, texts: JSON.stringify(texts), lang } });
+  for (const hex of names) reqs.push({ op: "agy_pure", args: { kind: "name", hex } });
+  for (const text of commands) reqs.push({ op: "agy_pure", args: { kind: "command", text } });
+  for (const text of named) reqs.push({ op: "agy_pure", args: { kind: "named", text } });
+  for (const raw of settings) reqs.push({ op: "agy_pure", args: { kind: "settings", raw: JSON.stringify(raw) } });
+  for (const [a, b] of pairs) reqs.push({ op: "agy_pure", args: { kind: "newer", a: JSON.stringify(a), b: JSON.stringify(b) } });
+  const replies = callDriver(reqs);
+  let i = 0;
+  for (const lang of ["zh", "en"]) {
+    setCurrent(lang);
+    for (const raw of cleans) assert.equal(replies[i++].ok, cleanReceivedMessageText(raw, (p) => texts[p]), `cleanReceivedMessageText [${lang}] ${JSON.stringify(raw)}`);
+  }
+  setCurrent("zh");
+  for (const hex of names) {
+    const bytes = new Uint8Array(16);
+    bytes.set(Buffer.from(hex, "hex").subarray(0, 16));
+    const want = makeAgyFileInputName(bytes);
+    assert.equal(replies[i++].ok, want, `makeAgyFileInputName ${hex}`);
+    assert.ok(AGY_FILE_INPUT_NAME.test(want), "a name of its own kind");
+  }
+  for (const text of commands) assert.equal(replies[i++].ok, isThreadCommand(text), `isThreadCommand ${JSON.stringify(text)}`);
+  for (const text of named) assert.equal(replies[i++].ok, AGY_FILE_INPUT_NAME.test(text), `AGY_FILE_INPUT_NAME ${text}`);
+  for (const raw of settings) {
+    let want;
+    try {
+      want = { ok: workspaceSettingsOf(raw) };
+    } catch (e) {
+      want = { err: e.message };
+    }
+    assert.deepEqual(replies[i++].ok, want, `workspaceSettingsOf ${JSON.stringify(raw)}`);
+  }
+  for (const [a, b] of pairs) assert.deepEqual(replies[i++].ok, newerWorkspaceSettings(a, b), `newerWorkspaceSettings ${JSON.stringify([a, b])}`);
 });
 
 test("TS markdown.ts parse() vs compiled Pion parse_md_ast (16 structural vectors, 0 diffs)", () => {

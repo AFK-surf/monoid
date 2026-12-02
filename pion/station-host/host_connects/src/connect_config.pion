@@ -243,20 +243,31 @@ pub fn apply_connect_config_patch(
         let applied : Array[(String, base_codec::Json)] = []
         let mut clear_bot_name = false
         for pair in gpatch {
-          if pair.0 == "server" {
-            let ns = match pair.1 { Str(s) => http::ascii_lower(s.trim()); _ => "" }
-            if ns != "" {
-              if ns != prev_server { server_changed = true }
-              applied.push(("server", base_codec::json_str(ns)))
-            }
+          if pair.0 == "key" {
+            return Err("group.key is managed internally and cannot be set via admin API")
+          } else if pair.0 == "server" {
+            let ns = match pair.1 { Str(s) => http::ascii_lower(s.trim()); _ => return Err("group.server must be 64 hex characters") }
+            if !is_lower_hex_64(ns) { return Err("group.server must be 64 hex characters") }
+            if ns != prev_server { server_changed = true }
+            applied.push(("server", base_codec::json_str(ns)))
           } else if pair.0 == "relays" {
             match pair.1 {
               Arr(xs) => {
                 let norm : Array[base_codec::Json] = []
-                for x in xs { match x { Str(s) if s.trim() != "" => norm.push(base_codec::json_str(s.trim())); _ => () } }
+                for x in xs {
+                  match x {
+                    Str(s) => {
+                      let r = s.trim()
+                      if r == "" { continue }
+                      if !is_valid_group_relay_url(r) { return Err("invalid group relay url: " + r) }
+                      norm.push(base_codec::json_str(r))
+                    }
+                    _ => return Err("group.relays entries must be strings")
+                  }
+                }
                 applied.push(("relays", base_codec::json_arr(norm)))
               }
-              _ => ()
+              _ => return Err("group.relays must be an array")
             }
           } else if pair.0 == "ips" {
             match pair.1 {
@@ -268,17 +279,23 @@ pub fn apply_connect_config_patch(
               _ => ()
             }
           } else if pair.0 == "code" {
-            let nc = match pair.1 { Str(s) => s.trim(); _ => "" }
-            if nc != "" { applied.push(("code", base_codec::json_str(nc))) }
+            let raw_c = match pair.1 { Str(s) => s.trim(); _ => return Err("group.code must be a string") }
+            if raw_c != "" {
+              match normalize_group_code(raw_c) {
+                Some(norm_c) => applied.push(("code", base_codec::json_str(norm_c)))
+                None => return Err("invalid group invitation code")
+              }
+            }
           } else if pair.0 == "botName" {
             match pair.1 {
-              Str(s) if s.trim() != "" => applied.push(("botName", base_codec::json_str(s.trim())))
+              Str(s) if s.trim() != "" => {
+                let bn = s.trim()
+                if bn.length() > 40 { return Err("group.botName exceeds 40 characters") }
+                applied.push(("botName", base_codec::json_str(bn)))
+              }
               Str(_) | Null => { clear_bot_name = true }
-              _ => ()
+              _ => return Err("group.botName must be a string or null")
             }
-          } else if pair.0 == "key" {
-            let nk = match pair.1 { Str(s) => s.trim(); _ => "" }
-            if nk != "" { applied.push(("key", base_codec::json_str(nk))) }
           }
         }
         let next_g : Array[(String, base_codec::Json)] = []
@@ -567,6 +584,8 @@ pub fn delete_connect_config_fields(
 }
 
 // Pure JSON transform for `host_upkeep::update_config` after Group `letIn` (station/src/group/index.ts:96-109).
+// Guards against stale dial writeback by matching `(server, key)` AND verifying `cur_code` matches `used_code_hash`
+// before deleting `code` (so a newly saved code is never erased by a late handshake).
 pub fn apply_group_joined_fields(
   cfg_fields : Array[(String, base_codec::Json)],
   connect_id : String,
@@ -598,21 +617,27 @@ pub fn apply_group_joined_fields(
     let cur_member = j_str(gobj, "memberId").trim()
     let cur_name = j_str(gobj, "name").trim()
     let cur_code = j_str(gobj, "code").trim()
-    if cur_member == member_id && cur_name == bot_name && cur_code == "" {
+    let cur_code_matches = cur_code != "" && used_code_hash != "" && group_code_hash(cur_code) == used_code_hash
+    if cur_code != "" && !cur_code_matches {
+      // A new code was saved after this dial started: do not overwrite it or bind stale membership.
+      next_connects.push(item)
+      continue
+    }
+    if cur_member == member_id && cur_name == bot_name && !cur_code_matches {
       next_connects.push(item)
       continue
     }
     changed = true
     let filtered : Array[(String, base_codec::Json)] = []
     for pair in gfields {
-      if pair.0 == "code" || pair.0 == "memberId" || pair.0 == "name" || (pair.0 == "bound" && used_code_hash != "") {
+      if (pair.0 == "code" && cur_code_matches) || pair.0 == "memberId" || pair.0 == "name" || (pair.0 == "bound" && cur_code_matches) {
         continue
       }
       filtered.push(pair)
     }
     filtered.push(("memberId", base_codec::json_str(member_id)))
     filtered.push(("name", base_codec::json_str(bot_name)))
-    if used_code_hash != "" {
+    if cur_code_matches {
       filtered.push(("bound", base_codec::json_str(used_code_hash)))
     }
     base_codec::json_obj_set(fs, "group", base_codec::json_obj(filtered))
@@ -621,4 +646,36 @@ pub fn apply_group_joined_fields(
   if !changed { return false }
   base_codec::json_obj_set(cfg_fields, "connects", base_codec::json_arr(next_connects))
   true
+}
+
+fn is_lower_hex_64(s : String) -> Bool {
+  if s.length() != 64 { return false }
+  for i in 0..<64 {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 97 && c <= 102)
+    if !ok { return false }
+  }
+  true
+}
+
+fn is_valid_group_relay_url(r : String) -> Bool {
+  match parse_and_normalize_url(r) {
+    Ok(_) => true
+    Err(_) => false
+  }
+}
+
+pub fn normalize_group_code(raw : String) -> Option[String] {
+  let sb = StringBuilder()
+  for i in 0..<raw.length() {
+    let c = raw.code_unit_at(i)
+    if c == 32 || c == 9 || c == 10 || c == 13 || c == 45 { continue }
+    let up = if c >= 97 && c <= 122 { c - 32 } else { c }
+    let valid = (up >= 50 && up <= 57) || (up >= 65 && up <= 72) || (up >= 74 && up <= 78) || (up >= 80 && up <= 90)
+    if !valid { return None }
+    sb.write_byte(up as Byte)
+  }
+  let letters = sb.to_string()
+  if letters.length() != 16 { return None }
+  Some(letters.slice(0, 4) + "-" + letters.slice(4, 8) + "-" + letters.slice(8, 12) + "-" + letters.slice(12, 16))
 }

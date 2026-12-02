@@ -188,8 +188,8 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
       case "clientShown":
         inner.useCounts.shown(call.page);
         return Effect.succeed({});
+      // (on a cellular network as on any: no transcript is read but those shown, sync.ts `#transcriptSpared`)
       case "clientNetwork":
-        inner.stations.spare(call.cellular);
         return Effect.succeed({});
       case "clientSyncAuth":
         return Effect.succeed(null);
@@ -296,7 +296,6 @@ export function execute(inner: Inner, call: Call, progress: Progress, at: [Clien
         return Effect.try({
           try: () => {
             prefs.device(inner.data, call.facts);
-            inner.stations.refreshSparing();
             const app = isObject(call.facts) ? call.facts.app : undefined;
             if (typeof app === "string") inner.deviceApp = app;
             inner.adb.deviceTold();

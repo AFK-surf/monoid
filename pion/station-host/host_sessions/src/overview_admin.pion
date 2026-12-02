@@ -232,7 +232,16 @@ fn admin_put_connect(
   || base_codec::json_get(patch, "workspace").is_some()
   if clear_auth { owner.comma_bridge.clear_auth_failed(connect_id) }
   let clear_group_auth = match base_codec::json_get(patch, "enabled") { Some(Bool(false)) => true; _ => false }
-  || base_codec::json_get(patch, "group").is_some()
+  || match base_codec::json_get(patch, "group") {
+    Some(Obj(gfs)) => {
+      let go = base_codec::json_obj(gfs)
+      base_codec::json_get(go, "server").is_some()
+      || base_codec::json_get(go, "code").is_some()
+      || base_codec::json_get(go, "relays").is_some()
+      || base_codec::json_get(go, "ips").is_some()
+    }
+    _ => false
+  }
   || base_codec::json_get(patch, "workspace").is_some()
   if clear_group_auth { owner.group_bridge.clear_auth_failed(connect_id) }
   publish_overview(w, db, data, connects, owner, admin, events)
@@ -258,7 +267,7 @@ fn admin_delete_connect(
   owner.comma_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.clear_auth_failed(connect_id)
   owner.group_bridge.disconnect_worker(connect_id, "connect deleted")
-  host_connects::drop_group_threads_for(data, connect_id)
+  host_connects::drop_group_threads_for(owner.group_bridge, data, connect_id)
   match connects { Some(h) => h.unregister_channel(connect_id); None => () }
   publish_overview(w, db, data, connects, owner, admin, events)
   admin_get_overview_full(w, db, data, None, connects, owner)

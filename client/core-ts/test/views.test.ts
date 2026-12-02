@@ -3428,7 +3428,8 @@ test("chat_is_a_thread_its_messages_and_its_agents", async () => {
   const seven = (t.data.thread("ws/a", 7) as J);
   t.data.putThread("ws/a", { ...seven, sessions: [...seven.sessions, member(7, "n", "ember")] });
   await t.read(u, 1);
-  sameTopics(t.started(), [sessionOf("ws/a", "n")]);
+  // (and the history of `k`, started by a Slack connect, since its detail came: what it said there shows here)
+  sameTopics(t.started(), [{ topic: "live", station: "ws/a", key: "k" }, sessionOf("ws/a", "n")]);
   t.set(sessionOf("ws/a", "n"), { session: fullSession("n", { connect: "ember" }), threads: [], turns: [] });
   await t.read(u, 1);
   agents = u.value.agents;
@@ -3901,6 +3902,8 @@ test("what_a_chats_agent_sent_to_slack_shows_after_the_message_it_followed_witho
   const now = t.host.nowMs();
   t.set(sessions("ws/a"), [fullSession("k", { connect: "ember" })]);
   t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  // (it is in a Slack thread: what it said and heard there is read from its history, views.ts `#heardElsewhere`)
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { connect: "ember" }), threads: [{ ...thread(7, ["k"], now), surface: "slack:T1" }], turns: [] });
   const said = (n: number, at: number, text: string) => ({ ...entry(n, text), at });
   t.set(pageOf("ws/a", 7), { first: 1, last: 2, entries: [said(1, 1000, "发到 ops 说一声"), { ...said(2, 3000, "<@U9> 发了"), authorKind: "agent", author: "k" }], thread: null });
   const call = (tool: string, args: J, at: string, callId: string) => ({ at, kind: "tool_call", tool, text: JSON.stringify(args), callId });
@@ -4255,6 +4258,8 @@ test("failures_said_alike_fold_by_what_they_are_bound_to_and_not_across_what_was
   const now = t.host.nowMs();
   t.set(sessions("ws/a"), [fullSession("k", { connect: "ember" })]);
   t.set(threads("ws/a"), [thread(7, ["k"], now)]);
+  // (it is in a Slack thread: what it said and heard there is read from its history, views.ts `#heardElsewhere`)
+  t.set(sessionOf("ws/a", "k"), { session: fullSession("k", { connect: "ember" }), threads: [{ ...thread(7, ["k"], now), surface: "slack:T1" }], turns: [] });
   const lost = (seq: number): J => ({ ...entry(seq, "⚠️ 与模型服务的连接中断，回复即可重试"), authorKind: "ember", author: "ember", at: seq * 1000 });
   t.set(pageOf("ws/a", 7), { first: 1, last: 4, entries: [lost(1), lost(2), lost(3), lost(4)], thread: null });
   const call = (tool: string, args: J, at: string, callId: string) => ({ at, kind: "tool_call", tool, text: JSON.stringify(args), callId });

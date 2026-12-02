@@ -35,27 +35,37 @@ fn guarded_post(w : World, db : sql_db::Db, owner : TurnOwner, session : String,
   post_state(w,db,owner,session,args,true)
 }
 
-fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String) -> host_http::Reply {
-  let id = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => sql_db::int64_to_json(n); _ => return reply(400,"invalid thread") }
+fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer : String, owner : Option[TurnOwner] = None) -> host_http::Reply {
+  let tid_i64 = match sql_db::parse_int64_strict(thread) { Some(n) if n>0L => n; _ => return reply(400,"invalid thread") }
+  let id = sql_db::int64_to_json(tid_i64)
   let args = match ChooseCard::from_json(body) { Ok(j) => j; Err(e) => return reply(400,e) }
   let n = sql_db::int64_to_json(args.n)
   let label = args.option.trim()
   if label == "" { return reply(400,"missing option") }
   let chosen = base_codec::json_str(label)
-  let r = db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+  let r = db.tx(fn(t : sql_db::Db) -> Result[String,sql_db::SqlError] {
     let row = match t.first("SELECT e.author,e.ts FROM entries e WHERE e.thread=?1 AND e.n=?2 AND e.kind='message' AND e.author_kind='agent' AND json_extract(e.card,'$.type')='options' AND EXISTS (SELECT 1 FROM json_each(e.card,'$.options') WHERE json_extract(value,'$.action')='close' AND json_extract(value,'$.label')=?3)",[id,n,chosen])? { Some(row) => row; None => return Err(reject("card does not offer that choice")) }
-    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2",[id,n])?.is_some() { return Ok(()) }
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2",[id,n])?.is_some() { return Ok("") }
     if t.first("SELECT 1 FROM pending_cards WHERE thread=?1 AND n=?2",[id,n])?.is_none() { return Err(reject("the card has changed")) }
     let now = sql_db::int64_to_json(clock_now_ms(w))
     let author = sql_db::row_val(row,"author")
+    let card_ts = text_column(row, "ts")
     let who = base_codec::json_str(viewer)
     let _ = t.run("INSERT INTO closed_cards(thread,n,viewer,at) VALUES(?1,?2,?4,?3)",[id,n,now,who])?
     let _ = t.run("INSERT INTO card_choices(thread,n,session,ts,viewer,option,at) VALUES(?1,?2,?3,?4,?7,?5,?6)",[id,n,author,sql_db::row_val(row,"ts"),chosen,now,who])?
     let _ = t.run("UPDATE turns SET declared=CASE WHEN ended_at IS NULL THEN declared ELSE 'final' END,need=?1,wait_seconds=NULL WHERE id=(SELECT id FROM turns WHERE session_key=?2 ORDER BY started_at DESC LIMIT 1) AND about_thread=?3 AND about_n=?4 AND declared IN ('need_human','block','need_help','need_decision')",[chosen,author,id,n])?
-    Ok(())
+    Ok(card_ts)
   })
   match r {
-    Ok(_) => reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
+    Ok(card_ts) => {
+      if card_ts != "" {
+        match owner {
+          Some(o) => group_notify_card_ended(o.group_bridge, db, home_workspace(w, o.data).unwrap_or(""), tid_i64, card_ts)
+          None => ()
+        }
+      }
+      reply(200,base_codec::json_stringify(base_codec::json_obj([("closedCard",base_codec::json_obj([("thread",id),("n",n)]))])))
+    }
     Err(err) => reply(409,err.message)
   }
 }
