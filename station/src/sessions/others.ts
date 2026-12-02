@@ -6,7 +6,7 @@ import { wall } from "../ops/fibers.ts";
 import { iso, type TimelineEntry } from "../read/transcript.ts";
 import { type ChatListFilter, matchesChatFilter } from "../store/chat-list.ts";
 import { LAPSED } from "../store/rows.ts";
-import { type Attachment, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
+import { type Attachment, type HandedChat, STILLFAIL_SURFACE, type SessionThread, type ThreadRow } from "../store/store.ts";
 import { type Args, jsNumber, jsString } from "./args.ts";
 import { threadHistory } from "./conversations.ts";
 import { threadsToldOf } from "./afresh.ts";
@@ -29,6 +29,9 @@ export type Named = { type: "thread"; thread: ThreadRow } | { type: "session"; k
 
 /// Error returned when a cross-workspace delivery (`session.message` / `session.put`) omits `toWorkspace`.
 export const MISSING_TARGET_WORKSPACE = "cross-workspace delivery requires a target workspace: update this station and try again";
+
+/// Error returned when a cross-workspace delivery hits a chat already handed over to `station`.
+export const chatMovedError = (station: string) => `this chat moved to ${station}; send again`;
 
 /// A remote chat destination resolved from a link or handover record, with its required target workspace.
 /// Keeping `toWorkspace` required from the moment a link or handover is parsed ensures no cross-station
@@ -270,25 +273,54 @@ export function reachable(hub: Hub, key: string, ws: string | null, write = fals
   return shared.length > 0;
 }
 
-/// Resolves and validates the target workspace when forwarding a delivery (`session.message` / `session.put`)
-/// for a handed-over session. Refuses cross-workspace deliveries missing `toWorkspace` with an update-station error.
-export function resolveHandoverTargetWs(
+/// Validates and resolves a delivery (`session.message` / `session.put`) hitting a handed-over session.
+/// Cross-workspace writes are NEVER forwarded across a handover: authorized writable guests are refused with
+/// `"this chat moved to <station>; send again"` so they retry directly against the new owner (which authorizes them
+/// itself), while unauthorized/read-only/wrong-workspace callers are refused without revealing the new station.
+/// Same-workspace deliveries return the target workspace to forward to `handed.station`.
+export function resolveHandoverDelivery(
   hub: Hub,
+  peer: string,
   target: string,
-  handedWs: string | null,
+  handed: HandedChat,
   ws: string | null,
   wantWs: string | null,
   callerAs: string | null,
+  outside = false,
 ): string {
-  const multiWs = typeof hub.workspaces === "function" && hub.workspaces().length > 1;
-  if (wantWs === null) {
-    if (callerAs !== null || ws === null || (handedWs !== null ? handedWs !== ws : multiWs)) {
-      throw new Error(MISSING_TARGET_WORKSPACE);
-    }
+  const handedEffectiveWs = handed.ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
+  const notFound = () => new Error(`no session ${target} on this station (it may have been deleted)`);
+  if (outside) {
+    throw new Error(chatMovedError(handed.station));
   }
-  const forwardWs = wantWs ?? handedWs ?? ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
+  // Cross-workspace write with explicit foreign `as` (defense-in-depth if invoked outside `xshare.outside`).
+  if (callerAs !== null && ((ws !== null && callerAs !== ws) || (handedEffectiveWs !== null && callerAs !== handedEffectiveWs))) {
+    if (!isSharedWith(hub, target, callerAs, true)) throw notFound();
+    if (wantWs === null) throw new Error(MISSING_TARGET_WORKSPACE);
+    if (handedEffectiveWs !== null && wantWs !== handedEffectiveWs) throw notFound();
+    throw new Error(chatMovedError(handed.station));
+  }
+  // Cross-workspace write over the same-workspace-peer shortcut (`ws` is the guest workspace, chat belonged to `handedEffectiveWs`).
+  if (ws !== null && handedEffectiveWs !== null && handedEffectiveWs !== ws) {
+    if (!isSharedWith(hub, target, ws, true)) throw notFound();
+    if (wantWs === null) throw new Error(MISSING_TARGET_WORKSPACE);
+    if (wantWs !== handedEffectiveWs) throw notFound();
+    throw new Error(chatMovedError(handed.station));
+  }
+  // Same-workspace handover forwarding.
+  if (wantWs !== null && handedEffectiveWs !== null && wantWs !== handedEffectiveWs) {
+    throw notFound();
+  }
+  if (hub.peers() === null || handed.station === peer) {
+    throw notFound();
+  }
+  const multiWs = typeof hub.workspaces === "function" && hub.workspaces().length > 1;
+  if (wantWs === null && (callerAs !== null || (ws === null && multiWs))) {
+    throw new Error(MISSING_TARGET_WORKSPACE);
+  }
+  const forwardWs = wantWs ?? handedEffectiveWs ?? ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
   if (forwardWs === null || forwardWs === "") {
-    throw new Error(`no session ${target} on this station (it may have been deleted)`);
+    throw notFound();
   }
   return forwardWs;
 }
@@ -451,7 +483,18 @@ export function chatsTouched(hub: Hub, request: Json): string[] {
       const to = typeof request?.to === "string" ? request.to : "";
       if (hub.store.getSession(to) === null) return [];
       const targetWs = typeof request?.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
-      if (targetWs === null || !inTargetWorkspace(hub, to, targetWs)) return [];
+      if (targetWs === null) return [];
+      const handed = typeof hub.store.handedTo === "function" ? hub.store.handedTo(to) : null;
+      if (handed !== null) {
+        const handedEffectiveWs = handed.ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
+        if (handedEffectiveWs !== null && handedEffectiveWs !== targetWs) return [];
+        try {
+          return [keyOf(sessionThreadOf(hub, to).thread)];
+        } catch {
+          return [to];
+        }
+      }
+      if (!inTargetWorkspace(hub, to, targetWs)) return [];
       return [keyOf(sessionThreadOf(hub, to).thread)];
     }
   }

@@ -31,9 +31,9 @@ function side(workspace: string, station: string, name: string, other: () => Sid
       case FILE:
         return fileForPeer(hub, request);
       case PUT:
-        return putForPeer(hub, peer, request, null, targetWs ?? null);
+        return putForPeer(hub, peer, request, null, targetWs ?? null, true);
       default:
-        return fromPeer(hub, peer, request, null, targetWs ?? null);
+        return fromPeer(hub, peer, request, null, targetWs ?? null, true);
     }
   };
   const cloud: any = Object.assign(Object.create(Cloud.prototype), {
@@ -240,16 +240,16 @@ test("real receiving host enforces target workspace on session.message and sessi
     );
     const nearCloud: any = makeCloud("near", "W2", "Home", w2Peers, []);
 
-    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
+    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null, outside = false) => {
       switch (request?.method) {
         case READ:
           return forPeer(rig.hub, peer, request, ws);
         case FILE:
           return fileForPeer(rig.hub, request, ws);
         case PUT:
-          return putForPeer(rig.hub, peer, request, ws, targetWs);
+          return putForPeer(rig.hub, peer, request, ws, targetWs, outside);
         default:
-          return fromPeer(rig.hub, peer, request, ws, targetWs);
+          return fromPeer(rig.hub, peer, request, ws, targetWs, outside);
       }
     };
     const farLocal = makeLocal(farRig);
@@ -294,7 +294,7 @@ test("real receiving host enforces target workspace on session.message and sessi
       link: (chat) => farRig.hub.link(chat) ?? null,
       title: (chat) => sender(farRig.hub, chat)[0],
       touches: (request) => chatsTouched(farRig.hub, request),
-      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null),
+      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null, true),
       chatWs: (chat) => {
         const ws = farRig.store.sessionWs(chat);
         return ws === undefined ? null : (ws ?? farRig.hub.wsOf(null));
@@ -308,7 +308,7 @@ test("real receiving host enforces target workspace on session.message and sessi
       link: (chat) => nearRig.hub.link(chat) ?? null,
       title: (chat) => sender(nearRig.hub, chat)[0],
       touches: (request) => chatsTouched(nearRig.hub, request),
-      inbox: (peer, request, targetWs) => nearLocal(peer, request, null, targetWs ?? null),
+      inbox: (peer, request, targetWs) => nearLocal(peer, request, null, targetWs ?? null, true),
       chatWs: (chat) => {
         const ws = nearRig.store.sessionWs(chat);
         return ws === undefined ? null : (ws ?? nearRig.hub.wsOf(null));
@@ -466,16 +466,16 @@ test("handover preserves link target workspace for both session.put and session.
       ],
     );
 
-    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null) => {
+    const makeLocal = (rig: Rig) => async (peer: string, request: any, ws: string | null = null, targetWs: string | null = null, outside = false) => {
       switch (request?.method) {
         case READ:
           return forPeer(rig.hub, peer, request, ws);
         case FILE:
           return fileForPeer(rig.hub, request, ws);
         case PUT:
-          return putForPeer(rig.hub, peer, request, ws, targetWs);
+          return putForPeer(rig.hub, peer, request, ws, targetWs, outside);
         default:
-          return fromPeer(rig.hub, peer, request, ws, targetWs);
+          return fromPeer(rig.hub, peer, request, ws, targetWs, outside);
       }
     };
     const aLocal = makeLocal(aRig);
@@ -523,7 +523,7 @@ test("handover preserves link target workspace for both session.put and session.
       link: (chat) => aRig.hub.link(chat) ?? null,
       title: (chat) => sender(aRig.hub, chat)[0],
       touches: (request) => chatsTouched(aRig.hub, request),
-      inbox: (peer, request, targetWs) => aLocal(peer, request, null, targetWs ?? null),
+      inbox: (peer, request, targetWs) => aLocal(peer, request, null, targetWs ?? null, true),
       chatWs: (chat) => {
         const ws = aRig.store.sessionWs(chat);
         return ws === undefined ? null : (ws ?? aRig.hub.wsOf(null));
@@ -537,7 +537,7 @@ test("handover preserves link target workspace for both session.put and session.
       link: (chat) => bRig.hub.link(chat) ?? null,
       title: (chat) => sender(bRig.hub, chat)[0],
       touches: (request) => chatsTouched(bRig.hub, request),
-      inbox: (peer, request, targetWs) => bLocal(peer, request, null, targetWs ?? null),
+      inbox: (peer, request, targetWs) => bLocal(peer, request, null, targetWs ?? null, true),
       chatWs: (chat) => {
         const ws = bRig.store.sessionWs(chat);
         return ws === undefined ? null : (ws ?? bRig.hub.wsOf(null));
@@ -678,10 +678,10 @@ test("round-5 P1-1: missing or empty toWorkspace is refused on both outside and 
       listen: () => () => {},
     });
 
-    const farLocal = async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null) => {
+    const farLocal = async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null, outside = false) => {
       const request = validateWirePeerRequest(rawRequest);
-      if (request.method === PUT) return putForPeer(farRig.hub, peer, request, ws, targetWs);
-      return fromPeer(farRig.hub, peer, request, ws, targetWs);
+      if (request.method === PUT) return putForPeer(farRig.hub, peer, request, ws, targetWs, outside);
+      return fromPeer(farRig.hub, peer, request, ws, targetWs, outside);
     };
 
     const farXshare = new ChatShares({
@@ -692,7 +692,7 @@ test("round-5 P1-1: missing or empty toWorkspace is refused on both outside and 
       link: (chat) => farRig.hub.link(chat) ?? null,
       title: (chat) => sender(farRig.hub, chat)[0],
       touches: (request) => chatsTouched(farRig.hub, request),
-      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null),
+      inbox: (peer, request, targetWs) => farLocal(peer, request, null, targetWs ?? null, true),
       chatWs: (chat) => {
         const ws = farRig.store.sessionWs(chat);
         return ws === undefined ? null : (ws ?? farRig.hub.wsOf(null));
@@ -906,4 +906,346 @@ test("round-5 P2-3: third station uploading to handed-over old owner forwards bo
   assert.deepEqual(listDirSafe(aStaged), []);
 
   await Promise.all([aRig.close(), bRig.close(), cRig.close()]);
+});
+
+test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across a handover, points authorized guests to new owner before and after shownThere, leaks nothing to unauthorized callers, and preserves same-workspace forwarding", async () => {
+  const scenarios = [
+    { name: "outside ingress (oldOwner in W3+W1, guest in W2)", oldInW2: false, guestInW3: false },
+    { name: "dual-workspace guest with as=W2 (oldOwner in W3+W1, guest in W2+W3)", oldInW2: false, guestInW3: true },
+    { name: "same-workspace-peer shortcut (oldOwner in W3+W2+W1, guest in W2)", oldInW2: true, guestInW3: false },
+  ];
+
+  const makeCloud = (
+    station: string,
+    homeWs: string,
+    homeName: string,
+    homePeers: { id: string; name: string }[],
+    joined: { workspace: string; workspace_name: string; peers: { id: string; name: string }[] }[],
+  ) =>
+    Object.assign(Object.create(Cloud.prototype), {
+      peersCurrent: true,
+      lock: null,
+      state: {
+        station,
+        workspace: homeWs,
+        workspace_name: homeName,
+        peers: homePeers,
+        revocations: [],
+        joined: joined.map((j) => ({ ...j, revocations: [] })),
+      },
+      listen: () => () => {},
+    });
+
+  for (const sc of scenarios) {
+    const oldWorkspaces = sc.oldInW2 ? ["W3", "W1", "W2"] : ["W3", "W1"];
+    const guestWorkspaces = sc.guestInW3 ? ["W2", "W3"] : ["W2"];
+    const oldRig = new Rig({ link: true, place: { workspace: "W3", station: "oldOwner" }, workspaces: oldWorkspaces });
+    const newRig = new Rig({ link: true, place: { workspace: "W3", station: "newOwner" }, workspaces: ["W3", "W1"] });
+    const guestRig = new Rig({ link: true, place: { workspace: "W2", station: "guest" }, workspaces: guestWorkspaces });
+    const w3PeerRig = new Rig({ link: true, place: { workspace: "W3", station: "w3Peer" }, workspaces: ["W3"] });
+    const unauthRig = new Rig({ link: true, place: { workspace: "W4", station: "unauth" }, workspaces: ["W4"] });
+    const roRig = new Rig({ link: true, place: { workspace: "W5", station: "roGuest" }, workspaces: ["W5"] });
+
+    const w3Peers = [
+      { id: "oldOwner", name: "old" },
+      { id: "newOwner", name: "new" },
+      { id: "w3Peer", name: "peer3" },
+      ...(sc.guestInW3 ? [{ id: "guest", name: "guest" }] : []),
+    ];
+    const w2Peers = sc.oldInW2
+      ? [{ id: "guest", name: "guest" }, { id: "oldOwner", name: "old" }]
+      : [{ id: "guest", name: "guest" }];
+    const w4Peers = [{ id: "unauth", name: "unauth" }];
+    const w5Peers = [{ id: "roGuest", name: "ro" }];
+
+    const oldCloud: any = makeCloud("oldOwner", "W3", "Three", w3Peers, [
+      { workspace: "W1", workspace_name: "One", peers: [{ id: "oldOwner", name: "old" }] },
+      ...(sc.oldInW2 ? [{ workspace: "W2", workspace_name: "Two", peers: w2Peers }] : []),
+    ]);
+    const newCloud: any = makeCloud("newOwner", "W3", "Three", w3Peers, [
+      { workspace: "W1", workspace_name: "One", peers: [{ id: "newOwner", name: "new" }] },
+    ]);
+    const guestCloud: any = makeCloud("guest", "W2", "Two", w2Peers, [
+      ...(sc.guestInW3 ? [{ workspace: "W3", workspace_name: "Three", peers: w3Peers }] : []),
+    ]);
+    const w3PeerCloud: any = makeCloud("w3Peer", "W3", "Three", w3Peers, []);
+    const unauthCloud: any = makeCloud("unauth", "W4", "Four", w4Peers, []);
+    const roCloud: any = makeCloud("roGuest", "W5", "Five", w5Peers, []);
+
+    type Node = { id: string; rig: Rig; cloud: any; xshare: ChatShares; local: (peer: string, req: any, ws?: string | null, targetWs?: string | null, outside?: boolean) => Promise<any> };
+    const nodes = new Map<string, Node>();
+    let forwardedOldToNew = 0;
+
+    const makeLocal = (rig: Rig) => async (peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null, outside = false) => {
+      const request = validateWirePeerRequest(rawRequest);
+      switch (request.method) {
+        case READ:
+          return forPeer(rig.hub, peer, request, ws);
+        case FILE:
+          return fileForPeer(rig.hub, request, ws);
+        case PUT:
+          return putForPeer(rig.hub, peer, request, ws, targetWs, outside);
+        default:
+          return fromPeer(rig.hub, peer, request, ws, targetWs, outside);
+      }
+    };
+
+    const askFrom = (fromId: string) => async (targetId: string, request: any) => {
+      const src = nodes.get(fromId)!;
+      const dst = nodes.get(targetId);
+      if (!dst) throw new Error(`unknown station ${targetId}`);
+      if (fromId === "oldOwner" && targetId === "newOwner" && (request?.method === "session.message" || request?.method === "session.put")) {
+        forwardedOldToNew += 1;
+      }
+      const ws: string = typeof request?.workspace === "string" ? request.workspace : src.cloud.home();
+      const own = src.cloud.membership(ws);
+      const sameWsPeer = own !== null && own.peers.some((p: any) => p.id === targetId);
+      if (!sameWsPeer) {
+        if (!src.xshare.reaches(targetId, ws)) throw new Error("that station is of another workspace that shares no chat with this one");
+        if (dst.cloud.membership(ws) === null) throw new Error("station is outside this workspace");
+        try {
+          return await dst.xshare.outside(fromId, request, ws);
+        } catch (e) {
+          throw new Refused((e as Error).message);
+        }
+      }
+      try {
+        if (String(request?.method ?? "").startsWith("xshare.")) return await dst.xshare.inside(fromId, request, ws);
+        if (typeof request?.as === "string" && request.as !== "" && request.as !== ws) return await dst.xshare.outside(fromId, request, ws);
+        return await dst.local(fromId, request, ws);
+      } catch (e) {
+        throw new Refused((e as Error).message);
+      }
+    };
+
+    const register = (id: string, rig: Rig, cloud: any) => {
+      const local = makeLocal(rig);
+      const ask = askFrom(id);
+      const xshare = new ChatShares({
+        data: rig.dir,
+        store: rig.store,
+        cloud,
+        ask,
+        link: (chat) => rig.hub.link(chat) ?? null,
+        title: (chat) => sender(rig.hub, chat)[0],
+        touches: (request) => chatsTouched(rig.hub, request),
+        inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null, true),
+        chatWs: (chat) => {
+          const ws = rig.store.sessionWs(chat);
+          return ws === undefined ? null : (ws ?? rig.hub.wsOf(null));
+        },
+      });
+      rig.hub.onPeer((to, request) => xshare.send(to, request, (r) => ask(to, r)));
+      rig.hub.onOutsideChats((ws) => xshare.borrowed(ws));
+      nodes.set(id, { id, rig, cloud, xshare, local });
+    };
+
+    register("oldOwner", oldRig, oldCloud);
+    register("newOwner", newRig, newCloud);
+    register("guest", guestRig, guestCloud);
+    register("w3Peer", w3PeerRig, w3PeerCloud);
+    register("unauth", unauthRig, unauthCloud);
+    register("roGuest", roRig, roCloud);
+
+    const oldX = nodes.get("oldOwner")!.xshare;
+    const newX = nodes.get("newOwner")!.xshare;
+    const guestX = nodes.get("guest")!.xshare;
+    const unauthX = nodes.get("unauth")!.xshare;
+    const roX = nodes.get("roGuest")!.xshare;
+
+    // Create the shared W3 chat on oldOwner and its moved copy on newOwner (same session key via deterministic clientKey).
+    const [chatKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Handed W3 Chat", clientKey: "handed-w3-chat" });
+    const [decoyKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Decoy For W4" });
+    const [roChatKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "RO Handed W3 Chat" });
+    const [newChatKey, newChatThread] = await newSession(newRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Handed W3 Chat", clientKey: "handed-w3-chat" });
+    assert.equal(newChatKey, chatKey);
+    const newChatWsDir = newRig.store.getSession(chatKey)!.workspace;
+
+    const [guestKey] = await newSession(guestRig.hub, { runtime: "claude", createdBy: "g@x", ws: "W2", title: "W2 Guest" });
+    const [w3PeerKey] = await newSession(w3PeerRig.hub, { runtime: "claude", createdBy: "p@x", ws: "W3", title: "W3 Peer" });
+    const [unauthKey] = await newSession(unauthRig.hub, { runtime: "claude", createdBy: "u@x", ws: "W4", title: "W4 Unauth" });
+    const [roKey] = await newSession(roRig.hub, { runtime: "claude", createdBy: "r@x", ws: "W5", title: "W5 RO" });
+
+    // On oldOwner: chatKey is shared WRITABLE with W2; decoyKey is shared with W4 (so W4 is a known guest of oldOwner
+    // for a different chat, testing per-chat authorization); roChatKey is shared READ-ONLY with W5.
+    await oldX.share(chatKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], true, "a@x");
+    await oldX.share(decoyKey, [{ workspace: "W4", name: "Four", stations: w4Peers }], true, "a@x");
+    await oldX.share(roChatKey, [{ workspace: "W5", name: "Five", stations: w5Peers }], false, "a@x");
+    // On newOwner: chatKey is shared READ-ONLY with W2 (downgraded on new owner!).
+    await newX.share(chatKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], false, "a@x");
+
+    await guestX.trust("W3", "Three", "oldOwner", "old", "W2");
+    await guestX.trust("W1", "One", "oldOwner", "old", "W2");
+    await guestX.trust("W3", "Three", "newOwner", "new", "W2");
+    await unauthX.trust("W3", "Three", "oldOwner", "old", "W4");
+    await roX.trust("W3", "Three", "oldOwner", "old", "W5");
+    await Promise.all([oldX.reconcile(), newX.reconcile(), guestX.reconcile(), unauthX.reconcile(), roX.reconcile()]);
+    await Promise.all([oldX.reconcile(), newX.reconcile(), guestX.reconcile(), unauthX.reconcile(), roX.reconcile()]);
+
+    // Mark chatKey and roChatKey as handed over to newOwner (Phase 1: BEFORE shownThere, oldOwner still has ws="W3").
+    oldRig.store.goneTo([chatKey, roChatKey], "newOwner", {});
+    assert.equal(oldRig.store.sessionWs(chatKey), "W3");
+
+    const oldLink = `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(chatKey)}`;
+    const oldWrongWsLink = `https://app.still.fail/o/W1/oldOwner/${encodeURIComponent(chatKey)}`;
+    const oldRoLink = `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(roChatKey)}`;
+    const newLink = `https://app.still.fail/o/W3/newOwner/${encodeURIComponent(chatKey)}`;
+
+    const guestRow = guestRig.store.getSession(guestKey)!;
+    const w3PeerRow = w3PeerRig.store.getSession(w3PeerKey)!;
+    const oldChatThread = oldRig.store.homeChat(chatKey)!;
+    const oldStaged = join(oldRig.dir, "remote", "staged");
+    const newStaged = join(newRig.dir, "remote", "staged");
+    const newUploads = join(newChatWsDir, "uploads");
+    writeFileSync(join(guestRow.workspace, "guest.txt"), "guest-payload");
+    writeFileSync(join(w3PeerRow.workspace, "w3peer.txt"), "w3peer-payload");
+
+    // 1. BEFORE shownThere: W2 guest writing (file + message AND text-only) to oldOwner MUST NOT be forwarded;
+    //    oldOwner refuses with "this chat moved to newOwner; send again" and leaves zero files/letters.
+    forwardedOldToNew = 0;
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: oldLink, text: "via old owner with file", files: ["guest.txt"] }),
+      /this chat moved to newOwner; send again/,
+      `${sc.name}: pre-shownThere cross-workspace upload+message must refuse with moved hint`,
+    );
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: oldLink, text: "via old owner text only" }),
+      /this chat moved to newOwner; send again/,
+      `${sc.name}: pre-shownThere cross-workspace message must refuse with moved hint`,
+    );
+    assert.equal(forwardedOldToNew, 0, `${sc.name}: oldOwner must NEVER forward cross-workspace write across handover`);
+    assert.equal(oldRig.letters(oldChatThread.id).length, 0);
+    assert.equal(newRig.letters(newChatThread.id).length, 0);
+    assert.deepEqual(listDirSafe(oldStaged), []);
+    assert.deepEqual(listDirSafe(newStaged), []);
+    assert.deepEqual(listDirSafe(newUploads), []);
+
+    // 2. Retrying directly against newOwner: newOwner enforces its own current W2 policy (read-only -> refused,
+    //    then revoked -> refused)!
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: newLink, text: "retry read-only", files: ["guest.txt"] }),
+      /read only/,
+      `${sc.name}: newOwner must refuse W2 guest when share was downgraded to read-only`,
+    );
+    await newX.share(chatKey, [], false, "a@x");
+    await Promise.all([newX.reconcile(), guestX.reconcile()]);
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: newLink, text: "retry revoked" }),
+      /not shared|shares no chat/,
+      `${sc.name}: newOwner must refuse W2 guest when share was revoked`,
+    );
+    assert.equal(newRig.letters(newChatThread.id).length, 0);
+    assert.deepEqual(listDirSafe(newUploads), []);
+
+    // 3. Unauthorized (W4, no share on chatKey), read-only (W5 on roChatKey), and wrong-workspace (W2 -> W1)
+    //    callers MUST NOT receive "this chat moved to newOwner" before shownThere.
+    const checkNoLeak = async (phase: string) => {
+      await assert.rejects(
+        unauthRig.call(unauthKey, "session_send", { to: oldLink, text: "probe w4" }),
+        (err: Error) => !err.message.includes("newOwner") && /not shared|no session/.test(err.message),
+        `${sc.name} (${phase}): unshared W4 guest must not learn newOwner`,
+      );
+      await assert.rejects(
+        roRig.call(roKey, "session_send", { to: oldRoLink, text: "probe w5 ro" }),
+        (err: Error) => !err.message.includes("newOwner") && /read only|no session/.test(err.message),
+        `${sc.name} (${phase}): read-only W5 guest must not learn newOwner on write`,
+      );
+      await assert.rejects(
+        guestRig.call(guestKey, "session_send", { to: oldWrongWsLink, text: "probe wrong ws" }),
+        (err: Error) => !err.message.includes("newOwner") && /not shared|no session/.test(err.message),
+        `${sc.name} (${phase}): wrong-workspace W1 link must not learn newOwner`,
+      );
+      // Missing toWorkspace on raw wire delivery must refuse with update-station error, never leaking newOwner.
+      const rawNoTw = { method: "session.message", session: guestKey, to: chatKey, text: "no tw", from: { title: "g", link: null } };
+      const rawCall = sc.oldInW2
+        ? nodes.get("oldOwner")!.local("guest", rawNoTw, "W2")
+        : oldX.outside("guest", rawNoTw, "W3");
+      await assert.rejects(
+        rawCall,
+        (err: Error) => !err.message.includes("newOwner") && /update this station/.test(err.message),
+        `${sc.name} (${phase}): missing toWorkspace must refuse with update hint without leaking newOwner`,
+      );
+    };
+    await checkNoLeak("pre-shownThere");
+
+    // 4. Same-workspace W3 peer forwarding BEFORE shownThere still delivers message + attachment to newOwner.
+    forwardedOldToNew = 0;
+    await w3PeerRig.call(w3PeerKey, "session_send", { to: oldLink, text: "same-ws pre-shown", files: ["w3peer.txt"] });
+    assert.equal(forwardedOldToNew, 2, `${sc.name}: same-workspace W3 put+message must forward`);
+    assert.equal(newRig.letters(newChatThread.id).length, 1);
+    assert.ok(newRig.letters(newChatThread.id)[0]!.text.endsWith("same-ws pre-shown"));
+    assert.equal(listDirSafe(newUploads).length, 1);
+    assert.deepEqual(listDirSafe(oldStaged), []);
+    assert.deepEqual(listDirSafe(newStaged), []);
+
+    // 5. Phase 2: AFTER shownThere hides oldOwner's row (sessions.ws = "handed:W3").
+    oldRig.store.shownThere([chatKey, roChatKey], "W3");
+    assert.equal(oldRig.store.sessionWs(chatKey), "handed:W3");
+
+    // Legitimate writable W2 guest STILL gets "this chat moved to newOwner; send again" for both put and message (P2-1).
+    forwardedOldToNew = 0;
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: oldLink, text: "post-shown with file", files: ["guest.txt"] }),
+      /this chat moved to newOwner; send again/,
+      `${sc.name}: post-shownThere writable guest upload+message must get moved hint`,
+    );
+    await assert.rejects(
+      guestRig.call(guestKey, "session_send", { to: oldLink, text: "post-shown text only" }),
+      /this chat moved to newOwner; send again/,
+      `${sc.name}: post-shownThere writable guest text-only message must get moved hint`,
+    );
+    assert.equal(forwardedOldToNew, 0, `${sc.name}: post-shownThere cross-workspace write must never forward`);
+    assert.deepEqual(listDirSafe(oldStaged), []);
+
+    // Unauthorized / read-only / wrong-workspace / missing-toWorkspace callers STILL get zero leak after shownThere.
+    await checkNoLeak("post-shownThere");
+
+    // Same-workspace W3 peer forwarding AFTER shownThere STILL delivers message + attachment cleanly.
+    forwardedOldToNew = 0;
+    await w3PeerRig.call(w3PeerKey, "session_send", { to: oldLink, text: "same-ws post-shown", files: ["w3peer.txt"] });
+    assert.equal(forwardedOldToNew, 2, `${sc.name}: same-workspace W3 put+message after shownThere must forward`);
+    assert.equal(newRig.letters(newChatThread.id).length, 2);
+    assert.ok(newRig.letters(newChatThread.id)[1]!.text.endsWith("same-ws post-shown"));
+    assert.equal(listDirSafe(newUploads).length, 2);
+
+    // 6. Full recovery: once newOwner shares chatKey WRITABLE with W2, guest retrying directly against newOwner
+    //    delivers both message and attachment cleanly (third-station full path).
+    await newX.share(chatKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], true, "a@x");
+    await Promise.all([newX.reconcile(), guestX.reconcile()]);
+    await guestRig.call(guestKey, "session_send", { to: newLink, text: "direct to new owner", files: ["guest.txt"] });
+    assert.equal(newRig.letters(newChatThread.id).length, 3);
+    assert.ok(newRig.letters(newChatThread.id)[2]!.text.endsWith("direct to new owner"));
+    const finalUploads = listDirSafe(newUploads);
+    assert.equal(finalUploads.length, 3);
+    assert.ok(finalUploads.some((f) => readFileSync(join(newUploads, f), "utf8") === "guest-payload"));
+    assert.deepEqual(listDirSafe(newStaged), []);
+
+    // 7. Reply-back (`answers`) path across handover: even when oldOwner's chat previously wrote to an outside
+    //    station (populating `replies`, which applies when oldOwner and guest share no workspace), an outside reply
+    //    hitting the handed-over chat on oldOwner is NEVER forwarded and refuses with "this chat moved to newOwner; send again".
+    if (!sc.oldInW2 && !sc.guestInW3) {
+      const [replyChatKey] = await newSession(oldRig.hub, { runtime: "claude", createdBy: "a@x", ws: "W3", title: "Reply Handed Chat" });
+      await nodes.get("guest")!.xshare.share(guestKey, [{ workspace: "W3", name: "Three", stations: w3Peers }], true, "g@x");
+      await oldX.trust("W2", "Two", "guest", "guest", "W3");
+      await Promise.all([oldX.reconcile(), guestX.reconcile()]);
+      await oldRig.call(replyChatKey, "session_send", { to: `https://app.still.fail/o/W2/guest/${encodeURIComponent(guestKey)}`, text: "ping guest" });
+      oldRig.store.goneTo([replyChatKey], "newOwner", {});
+      forwardedOldToNew = 0;
+      await assert.rejects(
+        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", text: "reply pre-shown", from: { title: "g", link: null } }, "W3"),
+        /this chat moved to newOwner; send again/,
+        `${sc.name}: reply-back before shownThere must refuse with moved hint and never forward`,
+      );
+      oldRig.store.shownThere([replyChatKey], "W3");
+      await assert.rejects(
+        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", text: "reply post-shown", from: { title: "g", link: null } }, "W3"),
+        /this chat moved to newOwner; send again/,
+        `${sc.name}: reply-back after shownThere must refuse with moved hint and never forward`,
+      );
+      assert.equal(forwardedOldToNew, 0, `${sc.name}: reply-back across handover must never forward`);
+    }
+
+    await Promise.all([...nodes.values()].map((n) => n.xshare.close()));
+    await Promise.all([oldRig.close(), newRig.close(), guestRig.close(), w3PeerRig.close(), unauthRig.close(), roRig.close()]);
+  }
 });

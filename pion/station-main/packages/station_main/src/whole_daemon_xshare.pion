@@ -1062,7 +1062,7 @@ pub fn xshare_push_roster_if_changed_with(
         }
       }
       Ok(_) => {
-        match read_state() {
+        let persisted = match read_state() {
           Ok(cur_st) => {
             let cur_r = match base_codec::json_get(cur_st, "roster") {
               Some(base_codec::Json::Obj(fs)) => fs
@@ -1073,26 +1073,42 @@ pub fn xshare_push_roster_if_changed_with(
               if cur_r[i].0 != list_key { next_r.push(cur_r[i]) }
             }
             next_r.push((list_key, base_codec::json_str(r_hash)))
-            let _ = write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r)))
+            match write_state(xshare_with_field(cur_st, "roster", base_codec::json_obj(next_r))) {
+              Ok(()) => true
+              Err(_) => false
+            }
           }
-          Err(_) => ()
+          Err(_) => false
         }
+        let had_recheck = xshare.roster_recheck.contains(list_key)
         xshare.roster_inflight.remove(list_key)
         xshare.roster_recheck.remove(list_key)
-        // Re-check live roster after ack so any change that happened while this push was in flight
-        // (e.g., join then leave back to the prior hash) immediately sends a correcting push.
-        let _ = xshare_push_roster_if_changed_with(
-          xshare,
-          read_state,
-          write_state,
-          workspace_roster,
-          ask_host_rpc,
-          on_retry,
-          own_ws,
-          home_ws,
-          host_station,
-          target_ws,
-        )
+        if !persisted {
+          // Persistence failed: back off via on_retry instead of looping immediately on the unchanged roster.
+          on_retry(own_ws, host_station, target_ws)
+          return
+        }
+        xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
+        // Re-check live roster after ack only if another change arrived while in flight or the live hash drifted
+        // (e.g., join then leave back to the prior hash), so a correcting push is dispatched without ever looping.
+        let needs_recheck = had_recheck || match workspace_roster() {
+          Some((_, live_hash)) => live_hash != r_hash
+          None => false
+        }
+        if needs_recheck {
+          let _ = xshare_push_roster_if_changed_with(
+            xshare,
+            read_state,
+            write_state,
+            workspace_roster,
+            ask_host_rpc,
+            on_retry,
+            own_ws,
+            home_ws,
+            host_station,
+            target_ws,
+          )
+        }
       }
     }
   })
@@ -1349,7 +1365,7 @@ pub fn xshare_handle_peer_rpc_pure(
     out_fs.push(("guests", base_codec::json_obj(next_guests)))
     return Ok((base_codec::json_obj([("ok", base_codec::json_bool(true))]), Some(base_codec::json_obj(out_fs)), None))
   }
-  Err(method + " is not open to other workspaces: only reading and writing in the chats shared with them")
+  Err(method + " is not open to other workspaces on this station: only shared-chat discovery (describe and xshare.*) is supported")
 }
 
 /// Filter `chat_shares.shared` JSON by Node's 6-hour idle expiry rule (`station/src/store/rows.ts:619-649`):

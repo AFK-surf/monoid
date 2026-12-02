@@ -10,7 +10,7 @@ import { type Args, jsString, slackWithFiles } from "./args.ts";
 import { attach } from "./conversations.ts";
 import type { Hub } from "./hub.ts";
 import { Refused } from "../jobs/remote.ts";
-import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, resolveDeliveryTarget, resolveHandoverTargetWs, scopeOf, sessionThreadOf, validateWirePeerRequest } from "./others.ts";
+import { assertDeliveryTargetAllowed, deliveryOf, fromBefore, linkedStation, named, resolveDeliveryTarget, resolveHandoverDelivery, scopeOf, sessionThreadOf, validateWirePeerRequest } from "./others.ts";
 import { claim, sendable, sendAlong } from "./peer-files.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 
@@ -208,21 +208,18 @@ function decodeWireMessageRequest(raw: unknown): DecodedPeerMessage {
 /// A message another station's session sent here (session_send there), from station `peer`. `ws`: the workspace it was
 /// sent in, whose chats (and those shared with it to write in) it reaches (null: any, as xshare/index.ts checked).
 /// `targetWs`: when given (or present as `request.toWorkspace`), the destination session must actually belong to it.
-export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
+export async function fromPeer(hub: Hub, peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null, outside = false): Promise<Json> {
   const decoded = decodeWireMessageRequest(rawRequest);
   const { text, target, from, toWorkspace: reqTargetWs, as: callerAs } = decoded;
   if (reqTargetWs !== null && targetWs !== null && reqTargetWs !== targetWs) {
     throw new Error(`no session ${target} on this station (it may have been deleted)`);
   }
   const wantWs = reqTargetWs ?? targetWs;
-  // (a chat handed from here to another station takes it there, as the sender would have sent it,
-  // preserving its required target workspace; never fall through to local delivery for a handed-over chat)
+  // Same-workspace deliveries to a handed-over chat forward to the new owner; cross-workspace writes are never
+  // forwarded across a handover (resolveHandoverDelivery refuses authorized guests with a moved hint).
   const handed = hub.store.handedTo(target);
   if (handed !== null) {
-    if (hub.peers() === null || handed.station === peer) {
-      throw new Error(`no session ${target} on this station (it may have been deleted)`);
-    }
-    const forwardWs = resolveHandoverTargetWs(hub, target, handed.ws, ws, wantWs, callerAs);
+    const forwardWs = resolveHandoverDelivery(hub, peer, target, handed, ws, wantWs, callerAs, outside);
     const forwarded: PeerMessageRequest & { workspace?: string } = {
       method: METHOD,
       session: from,

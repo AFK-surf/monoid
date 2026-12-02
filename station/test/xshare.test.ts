@@ -1247,3 +1247,122 @@ test("moving a shared chat from W3 to W1 while staying shared with W2 sends W3 r
 
   await Promise.all([x.close(), p.close(), q.close()]);
 });
+
+test("round-6 P2-2: pre-PR hosted record without `from` still sends W3 removal when chat moves W3 -> W1 on a multi-workspace host", async () => {
+  const W3 = "01W3";
+  const w1 = new Roster(W1, "Alpha", [{ id: X, name: "studio" }]);
+  const w3 = new Roster(W3, "Beta", [{ id: X, name: "studio" }]);
+  const w2 = new Roster(W2, "Target", [{ id: P, name: "laptop" }, { id: Q, name: "desk" }]);
+
+  const multiCloud = (id: string, rosters: Roster[]) => {
+    const [home, ...joined] = rosters;
+    return Object.defineProperties(Object.create(Cloud.prototype), Object.getOwnPropertyDescriptors({
+      peersCurrent: true,
+      lock: null,
+      get state() {
+        return {
+          station: id,
+          workspace: home!.workspace,
+          workspace_name: home!.name,
+          peers: home!.stations,
+          revocations: [],
+          joined: joined.map((r) => ({ workspace: r.workspace, workspace_name: r.name, peers: r.stations, revocations: [] })),
+        } as any;
+      },
+      listen: () => () => {},
+    })) as any;
+  };
+
+  const xDir = mkdtempSync(join(tmpdir(), "xshare-prepr-move-x-"));
+  mkdirSync(join(xDir, "xshare"), { recursive: true });
+  // Pre-PR hosted records (NO `from` field): `c_move` stays shared after moving W3 -> W1; `c_unshared` moved W3 -> W1 and was unshared.
+  writeFileSync(
+    join(xDir, "xshare", "state.json"),
+    JSON.stringify({
+      guests: {
+        [W2]: { name: "Target", stations: { [P]: "laptop", [Q]: "desk" } },
+      },
+      hosted: {
+        c_move: { version: 1, hash: "pre-pr-hash-move", told: { [`${W2}/${P}`]: 1, [`${W2}/${Q}`]: 1 } },
+        c_unshared: { version: 1, hash: "pre-pr-hash-unshared", told: { [`${W2}/${P}`]: 1 } },
+      },
+    }),
+  );
+
+  const xShares = new Shares();
+  xShares.setChatShare("c_move", [{ workspace: W2, name: "Target" }], true, "a@x");
+  const offline = new Set<string>([Q]);
+  const nodes = new Map<string, ChatShares>();
+
+  const ask = async (from: string, to: string, req: any) => {
+    if (offline.has(to)) throw new Error("station offline");
+    const dest = nodes.get(to)!;
+    try {
+      return await dest.outside(from, req, req.workspace);
+    } catch (e) {
+      throw new Refused((e as Error).message);
+    }
+  };
+
+  const x = new ChatShares({
+    data: xDir,
+    store: xShares as any,
+    cloud: multiCloud(X, [w1, w3]),
+    chatWs: () => W1,
+    ask: (to, req) => ask(X, to, req),
+    link: (c) => `https://app.still.fail/o/${W1}/${X}/${c}`,
+    title: (c) => `title:${c}`,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  const p = new ChatShares({
+    data: mkdtempSync(join(tmpdir(), "xshare-prepr-move-p-")),
+    store: new Shares() as any,
+    cloud: w2.cloudFor(P),
+    ask: (to, req) => ask(P, to, req),
+    link: (c) => `https://app.still.fail/o/${W2}/${P}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  const q = new ChatShares({
+    data: mkdtempSync(join(tmpdir(), "xshare-prepr-move-q-")),
+    store: new Shares() as any,
+    cloud: w2.cloudFor(Q),
+    ask: (to, req) => ask(Q, to, req),
+    link: (c) => `https://app.still.fail/o/${W2}/${Q}/${c}`,
+    title: (c) => c,
+    touches: () => [],
+    inbox: async () => ({ ok: true }),
+  });
+  nodes.set(X, x);
+  nodes.set(P, p);
+  nodes.set(Q, q);
+
+  // Seed both P and Q with the pre-upgrade W3 borrowed entries while X is temporarily unreachable
+  // (so trust()'s background reconcile does not fetch X's post-move W1 list before we test host-driven removal).
+  offline.add(X);
+  for (const st of [p, q]) {
+    await st.trust(W3, "Beta", X, "studio", W2);
+    await st.trust(W1, "Alpha", X, "studio", W2);
+    await st.reconcile();
+    await st.outside(X, { method: "xshare.changed", chat: "c_move", from: W3, link: `https://app.still.fail/o/${W3}/${X}/c_move`, version: 1, write: true }, W2);
+  }
+  await p.outside(X, { method: "xshare.changed", chat: "c_unshared", from: W3, link: `https://app.still.fail/o/${W3}/${X}/c_unshared`, version: 1, write: false }, W2);
+  await Promise.all([p.reconcile(), q.reconcile()]);
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]).sort(), [[W3, "c_move"], [W3, "c_unshared"]]);
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_move"]]);
+
+  // First reconcile on X while Q is offline: P removes both stale W3 rows and keeps ONLY W1/c_move.
+  offline.delete(X);
+  await x.reconcile();
+  assert.deepEqual(p.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W1, "c_move"]]);
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W3, "c_move"]]);
+
+  // Q comes back online: persisted staleFrom[W3] removal flushes and Q ends up with ONLY W1/c_move.
+  offline.delete(Q);
+  await x.reconcile();
+  assert.deepEqual(q.borrowed(W2).map((b) => [b.workspace, b.chat]), [[W1, "c_move"]]);
+
+  await Promise.all([x.close(), p.close(), q.close()]);
+});

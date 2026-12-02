@@ -909,9 +909,9 @@ fn sweep_staged_dir(rroot : String, dir : String, sep : String, now_ms : Int64) 
 }
 
 /// Destination- and caller-workspace check for `session.put` and `session.message` writes:
+/// - When explicit `as` is non-empty and `toWorkspace` is missing/empty, refuses with the update-station hint first.
 /// - Until Pion implements outside writes with share checks, refuses any write whose explicit caller
 ///   workspace (`as`) is non-string or non-empty and differs from `session_ws` / `envelope_ws`.
-/// - When explicit `as` is non-empty, requires a non-empty `toWorkspace` matching `session_ws`.
 /// - Requires `session_ws == envelope_ws` and, when `toWorkspace` is present, requires it to be a string
 ///   matching `session_ws` (or empty when `as` is omitted on a same-workspace call).
 pub fn ps_write_ws_check(session_ws : String, envelope_ws : String, req : base_codec::Json) -> Result[Unit, String] {
@@ -920,9 +920,6 @@ pub fn ps_write_ws_check(session_ws : String, envelope_ws : String, req : base_c
     Some(base_codec::Json::Str(s)) => s
     Some(_) => return Err("invalid caller workspace")
   }
-  if caller_as.length() > 0 && (caller_as != session_ws || caller_as != envelope_ws) {
-    return Err("that chat is not open to writes from another workspace")
-  }
   let req_target_ws = match base_codec::json_get(req, "toWorkspace") {
     Some(base_codec::Json::Null) | None => ""
     Some(base_codec::Json::Str(s)) => s
@@ -930,6 +927,9 @@ pub fn ps_write_ws_check(session_ws : String, envelope_ws : String, req : base_c
   }
   if caller_as.length() > 0 && req_target_ws.length() == 0 {
     return Err("cross-workspace delivery requires a target workspace: update this station and try again")
+  }
+  if caller_as.length() > 0 && (caller_as != session_ws || caller_as != envelope_ws) {
+    return Err("that chat is not open to writes from another workspace")
   }
   if session_ws != envelope_ws {
     return Err("destination workspace mismatch")

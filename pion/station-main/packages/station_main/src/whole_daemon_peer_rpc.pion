@@ -27,6 +27,22 @@ pub fn peer_rpc_is_outside(route : station_mesh::PeerRouteTarget, ws : String, r
   }
 }
 
+/// Honest refusal message for outside-workspace peer RPCs not opened by the Pion daemon
+/// (only `describe` and `xshare.*` are handled for outside peers; cross-workspace `session.message`
+/// and `session.put` missing `toWorkspace` still receive the update-station hint first).
+pub fn peer_rpc_outside_refusal(method : String, req : base_codec::Json) -> String {
+  if method == "session.message" || method == "session.put" {
+    match base_codec::json_get(req, "toWorkspace") {
+      Some(base_codec::Json::Str(s)) if s.length() > 0 => ()
+      Some(base_codec::Json::Str(_)) | Some(base_codec::Json::Null) | None => {
+        return "cross-workspace delivery requires a target workspace: update this station and try again"
+      }
+      Some(_) => return "invalid target workspace"
+    }
+  }
+  method + " is not open to other workspaces on this station: only shared-chat discovery (describe and xshare.*) is supported"
+}
+
 fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, line : String, bin_opt : Option[Bytes], auth : PeerAuthInfo, v2_bytes : Bool, is_front : Bool) -> Unit {
   match self.state_opt {
     Some(st) => {
@@ -56,7 +72,7 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
           xshare_handle_peer_rpc_async(ctx, st, auth.remote_id, ws, req, true, reply_xshare_outcome)
         } else {
           let err_b = station_mesh::encode_peer_answer_err(
-            method + " is not open to other workspaces: only reading and writing in the chats shared with them",
+            peer_rpc_outside_refusal(method, req),
             v2_bytes,
           )
           ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)

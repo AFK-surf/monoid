@@ -651,14 +651,32 @@ test "pr9825 round-3 P1 + round-5 P1-2: ps_write_ws_check and ps_target_ws_allow
     Ok(()) => panic("expected refusal for session.put with as=W2")
   }
 
-  // Explicit `as` present with missing or empty `toWorkspace` is refused with an update-this-station error.
+  // Explicit `as` present with missing or empty `toWorkspace` is refused with an update-this-station error FIRST,
+  // even when `as != session_ws` (round-6 P2-4).
   let as_w3_missing_tw = base_codec::json_obj([
     ("method", base_codec::json_str("session.message")),
     ("as", base_codec::json_str("W3")),
   ])
+  let as_w2_missing_tw = base_codec::json_obj([
+    ("method", base_codec::json_str("session.message")),
+    ("as", base_codec::json_str("W2")),
+  ])
+  let as_w2_empty_tw_put = base_codec::json_obj([
+    ("method", base_codec::json_str("session.put")),
+    ("as", base_codec::json_str("W2")),
+    ("toWorkspace", base_codec::json_str("")),
+  ])
   match ps_write_ws_check("W3", "W3", as_w3_missing_tw) {
     Err(msg) => wps_assert(msg.contains("update this station"), "expected update-this-station refusal, got: " + msg)
     Ok(()) => panic("expected refusal when as is set without toWorkspace")
+  }
+  match ps_write_ws_check("W3", "W3", as_w2_missing_tw) {
+    Err(msg) => wps_assert(msg.contains("update this station"), "foreign as missing toWorkspace must return update hint first, got: " + msg)
+    Ok(()) => panic("expected refusal when foreign as is set without toWorkspace")
+  }
+  match ps_write_ws_check("W3", "W3", as_w2_empty_tw_put) {
+    Err(msg) => wps_assert(msg.contains("update this station"), "foreign as with empty toWorkspace must return update hint first, got: " + msg)
+    Ok(()) => panic("expected refusal when foreign as has empty toWorkspace")
   }
 
   // Non-string `as` or `toWorkspace` fails closed.

@@ -31,7 +31,7 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { LAPSED, XSHARE_IDLE_MS } from "../store/rows.ts";
-import { MISSING_TARGET_WORKSPACE, type PeerDeliveryRequest, type PeerRequest, validateWirePeerRequest } from "../sessions/others.ts";
+import { chatMovedError, MISSING_TARGET_WORKSPACE, type PeerDeliveryRequest, type PeerRequest, validateWirePeerRequest } from "../sessions/others.ts";
 import type { ChatShare, Store } from "../store/store.ts";
 
 type Json = any;
@@ -359,14 +359,19 @@ export class ChatShares {
     this.writeState();
   }
 
+  /// Whether `station` may currently answer session `session` here (read-only check without extending TTL).
+  private canAnswer(session: string, station: string): boolean {
+    const state = this.readState();
+    if (!(state.replies[session] ?? []).includes(station)) return false;
+    return this.time.now() - (state.answered[session]?.[station] ?? 0) < XSHARE_IDLE_MS;
+  }
+
   /// Whether `station` may answer session `session` here: it wrote to it, and it or that station spoke within
   /// XSHARE_IDLE_MS (which it does now, from when it goes on).
   private answers(session: string, station: string): boolean {
+    if (!this.canAnswer(session, station)) return false;
     const state = this.readState();
-    if (!(state.replies[session] ?? []).includes(station)) return false;
-    const now = this.time.now();
-    if (now - (state.answered[session]?.[station] ?? 0) >= XSHARE_IDLE_MS) return false;
-    (state.answered[session] ??= {})[station] = now;
+    (state.answered[session] ??= {})[station] = this.time.now();
     this.writeState();
     return true;
   }
@@ -478,6 +483,7 @@ export class ChatShares {
       const hosted = (state.hosted[chat] ??= { version: 0, hash: "", told: {} });
       this.expandLegacyTold(hosted);
       const prevFrom = hosted.from ?? "";
+      let prePrMultiWsUpgrade = false;
       if (prevFrom !== "" && from !== "" && prevFrom !== from) {
         const prevKeys = Object.keys(hosted.told);
         if (prevKeys.length > 0) {
@@ -487,8 +493,24 @@ export class ChatShares {
           hosted.staleFrom[prevFrom] = [...merged];
         }
         hosted.told = {};
+      } else if (prevFrom === "" && from !== "") {
+        // Pre-PR hosted records lacked `from`: on a multi-workspace host, any previously told station may still
+        // hold the chat under another of this station's workspaces (e.g. moved W3 -> W1 before upgrade).
+        const prevKeys = Object.keys(hosted.told);
+        if (prevKeys.length > 0 && typeof this.deps.cloud.memberships === "function") {
+          const others = this.deps.cloud.memberships().map((m) => m.workspace).filter((w) => w !== from);
+          if (others.length > 0) {
+            prePrMultiWsUpgrade = true;
+            hosted.staleFrom ??= {};
+            for (const other of others) {
+              const merged = new Set(hosted.staleFrom[other] ?? []);
+              for (const k of prevKeys) merged.add(k);
+              hosted.staleFrom[other] = [...merged];
+            }
+          }
+        }
       }
-      if (hosted.hash !== hash) {
+      if (hosted.hash !== hash || prePrMultiWsUpgrade) {
         hosted.version += 1;
         hosted.hash = hash;
       }
@@ -511,8 +533,24 @@ export class ChatShares {
     for (const [chat, hosted] of Object.entries(state.hosted)) {
       if (shares.has(chat)) continue;
       this.expandLegacyTold(hosted);
-      await flushStaleFrom(chat, hosted);
       const from = hosted.from ?? (this.chatWs(chat) ?? "");
+      if ((hosted.from ?? "") === "" && from !== "" && typeof this.deps.cloud.memberships === "function") {
+        const prevKeys = Object.keys(hosted.told);
+        if (prevKeys.length > 0) {
+          const others = this.deps.cloud.memberships().map((m) => m.workspace).filter((w) => w !== from);
+          if (others.length > 0) {
+            hosted.staleFrom ??= {};
+            for (const other of others) {
+              const merged = new Set(hosted.staleFrom[other] ?? []);
+              for (const k of prevKeys) merged.add(k);
+              hosted.staleFrom[other] = [...merged];
+            }
+          }
+        }
+        hosted.from = from;
+        this.writeState();
+      }
+      await flushStaleFrom(chat, hosted);
       const gone = from !== "" ? { method: "xshare.changed", chat, gone: true, from } : { method: "xshare.changed", chat, gone: true };
       for (const key of Object.keys(hosted.told)) {
         const [workspace, station] = this.toldTarget(key);
@@ -521,7 +559,8 @@ export class ChatShares {
       if (Object.keys(hosted.told).length === 0 && (!hosted.staleFrom || Object.keys(hosted.staleFrom).length === 0)) delete state.hosted[chat];
     }
     // Workspaces nothing is shared with any more, once told so: forgotten (those a share with lapsed are answered why).
-    const used = new Set([...shares.values()].flatMap((s) => s.to.map((t) => t.workspace)));
+    // Re-read current chatShares() after the async tell loops so a concurrent share() cannot have its new guest pruned.
+    const used = new Set([...this.deps.store.chatShares().values()].flatMap((s) => s.to.map((t) => t.workspace)));
     for (const workspace of this.deps.store.lapsedShareWorkspaces(Object.keys(state.guests))) used.add(workspace);
     for (const [workspace, g] of Object.entries(state.guests)) {
       if (used.has(workspace)) continue;
@@ -739,8 +778,16 @@ export class ChatShares {
     }
     const targetWs = isDelivery ? reqToWs : (reqToWs ?? here);
     const to = typeof request.to === "string" ? request.to : "";
-    if (isDelivery && targetWs !== null && this.chatWs(to) === targetWs && this.answers(to, peer)) {
-      return this.deps.inbox(peer, request, targetWs);
+    const handed = isDelivery && to !== "" && typeof this.deps.store.handedTo === "function" ? this.deps.store.handedTo(to) : null;
+    if (isDelivery && targetWs !== null) {
+      if (handed !== null) {
+        const handedWs = handed.ws ?? this.home();
+        if (handedWs === targetWs && this.canAnswer(to, peer)) {
+          throw new Error(chatMovedError(handed.station));
+        }
+      } else if (this.chatWs(to) === targetWs && this.answers(to, peer)) {
+        return this.deps.inbox(peer, request, targetWs);
+      }
     }
     const guests = this.guestsOf(peer, request.as);
     if (guests.length === 0) throw new Error("this station shares no chat with your workspace");
@@ -756,19 +803,29 @@ export class ChatShares {
         this.check(guests, request, false, targetWs);
         return this.deps.inbox(peer, request, targetWs);
       case "session.put":
-      case "session.message":
-        this.check(guests, request, true, targetWs);
+      case "session.message": {
+        this.check(guests, request, true, targetWs, handed !== null);
+        if (handed !== null) throw new Error(chatMovedError(handed.station));
         return this.deps.inbox(peer, request, targetWs);
+      }
     }
     throw new Error(`${method} is not open to other workspaces: only reading and writing in the chats shared with them`);
   }
 
   /// Whether a request reads (or writes in) a chat of `targetWs` (when given) shared with one of `workspaces`; throws
-  /// why not. Its share goes on from now.
-  private check(workspaces: string[], request: Record<string, unknown>, write: boolean, targetWs: string | null = null) {
+  /// why not. Its share goes on from now (except when `allowHanded` is set to refuse a moved chat without extending TTL).
+  private check(workspaces: string[], request: Record<string, unknown>, write: boolean, targetWs: string | null = null, allowHanded = false) {
     const store = this.deps.store;
     const chats = this.deps.touches(request);
-    const scoped = targetWs === null ? chats : chats.filter((c) => this.chatWs(c) === targetWs);
+    const scoped = targetWs === null
+      ? chats
+      : chats.filter((c) => {
+          if (allowHanded && typeof store.handedTo === "function") {
+            const h = store.handedTo(c);
+            if (h !== null) return (h.ws ?? this.home()) === targetWs;
+          }
+          return this.chatWs(c) === targetWs;
+        });
     const shared = scoped.flatMap((c) => {
       const s = store.chatShare(c);
       return s !== null && s.to.some((t) => workspaces.includes(t.workspace)) ? [{ chat: c, share: s }] : [];
@@ -778,7 +835,9 @@ export class ChatShares {
       throw new Error("that chat is not shared with your workspace");
     }
     if (write && !shared.some((s) => s.share.write)) throw new Error("that chat is shared with your workspace to read only: nothing can be sent to it");
-    for (const { chat } of shared) store.usedChatShare(chat, workspaces);
+    if (!allowHanded) {
+      for (const { chat } of shared) store.usedChatShare(chat, workspaces);
+    }
   }
 
   /// xshare.list: the chats of workspace `here` (null: the home one) shared with the asking station's workspaces; it

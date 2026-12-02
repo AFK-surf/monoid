@@ -17,7 +17,7 @@ import { roomOfSoon } from "./footprint.ts";
 import type { PackedProgram } from "./packed-mb.ts";
 import type { Hub } from "./hub.ts";
 import { shownFactsSoon } from "./image-size.ts";
-import { assertDeliveryTargetAllowed, type DeliverySender, type DeliveryTarget, fromBefore, named, resolveHandoverTargetWs, sessionWorkspace, validateWirePeerRequest } from "./others.ts";
+import { assertDeliveryTargetAllowed, type DeliverySender, type DeliveryTarget, fromBefore, named, resolveHandoverDelivery, sessionWorkspace, validateWirePeerRequest } from "./others.ts";
 import { copyAttachment } from "./attachment-copy.ts";
 
 type Json = any;
@@ -331,21 +331,18 @@ function decodeWirePutRequest(raw: unknown): DecodedPeerPut {
 /// A file another station's session sends along with a message to a session here (`sendAlong` there), in workspace
 /// `ws` (null: any, as xshare/index.ts checked): whole after the request, or (from a station from before) a chunk of it.
 /// `targetWs`: when given (or present as `request.toWorkspace`), the destination session must actually belong to it.
-export async function putForPeer(hub: Hub, peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null): Promise<Json> {
+export async function putForPeer(hub: Hub, peer: string, rawRequest: unknown, ws: string | null = null, targetWs: string | null = null, outside = false): Promise<Json> {
   const decoded = decodeWirePutRequest(rawRequest);
   const { from, to, id, toWorkspace: reqTargetWs, as: callerAs } = decoded;
   if (reqTargetWs !== null && targetWs !== null && reqTargetWs !== targetWs) {
     throw new Error(`no session ${to} on this station (it may have been deleted)`);
   }
   const wantWs = reqTargetWs ?? targetWs;
-  // A chat handed from here to another station forwards its attachment upload there too (matching `fromPeer` in
-  // messages.ts) rather than silently staging locally for a chat no longer owned here.
+  // Same-workspace uploads to a handed-over chat forward to the new owner (matching `fromPeer` in messages.ts);
+  // cross-workspace uploads are never forwarded across a handover and never staged locally.
   const handed = typeof hub.store.handedTo === "function" ? hub.store.handedTo(to) : null;
   if (handed !== null) {
-    if (hub.peers() === null || handed.station === peer) {
-      throw new Error(`no session ${to} on this station (it may have been deleted)`);
-    }
-    const forwardWs = resolveHandoverTargetWs(hub, to, handed.ws, ws, wantWs, callerAs);
+    const forwardWs = resolveHandoverDelivery(hub, peer, to, handed, ws, wantWs, callerAs, outside);
     if (decoded.kind === "stream") {
       const forwarded: PeerPutRequest & { workspace?: string } = {
         method: PUT,
