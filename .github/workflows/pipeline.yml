@@ -1113,8 +1113,10 @@ jobs:
       # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again)
       - if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      # Keep full blobs locally so scripts/undone.sh diffs recent main commits offline without promisor fetches;
+      # workflow-level GIT_HTTP_LOW_SPEED_* bounds stalled checkout transfers.
       - uses: actions/checkout@v5
-      - run: bash scripts/git-history.sh main
+        with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup
       # Use the reader built by natives so this test job does not repeat its cold build.
       - uses: ./.github/actions/natives
