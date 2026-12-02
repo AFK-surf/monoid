@@ -834,9 +834,10 @@ test "a station's card on a phone and wide popover while stations has not answer
   guard t.find("机器详情") is Some((_, details_y1)) else { fail("机器详情 missing after settle") }
   assert_true((details_y1 - details_y0).abs() < 0.5, msg="footer row must not jump: \{details_y0} -> \{details_y1}")
   // (when stations fails with error and no value: error note renders above rows, zero corner fault, rows reachable)
-  phase.set(2)
   @sf.close_presented()
   t.run_for(@ui.move_most_ms)
+  assert_true(!@sf.presenting(), msg="previous card closed before error case")
+  phase.set(2)
   @settings.open_station_peek("ws1/st1", from=Unanchored)
   t.run_for(@ui.move_most_ms)
   assert_eq(t.corner_faults(), [], msg="no corner fault when stations errors")
