@@ -330,8 +330,8 @@ fn ClientCore::cloud_op_bounded_k(
 /// owner), by this device's signature: one with an account under their sub as the answer's view names them, one who
 /// has not signed in yet under `pending:` their email (not for a member: their first device approved makes them one).
 /// Each signed in turn; the first pending one's row (`{pending}`), else null. A failure is the call's. Only the emails
-/// this device asked to add (`asked`) are taken of the cloud's answer, and one the view gives to more than one person
-/// refuses the whole.
+/// this device asked to add (`asked`) are taken of the cloud's answer; one the view gives to more than one person, or
+/// one naming someone the lock has otherwise, refuses the whole; one the lock has already is left as it is.
 fn ClientCore::roster_added_k(
   self : ClientCore,
   fence : LockFence,
@@ -425,6 +425,29 @@ fn ClientCore::roster_added_k(
       }
     }
   }
+  // An invitation never changes who someone on the lock is: one the cloud names under a sub the lock has with another
+  // email, or under an email the lock gives to someone else (one held under their email included), refuses the whole,
+  // nothing signed. Their role is changed only by `workspace.setRole`, never here: one the lock has is left as it is.
+  let others = known.values()
+  for i in 0..<wanted.length() {
+    let (who, email) = wanted[i]
+    let mail = if who.starts_with("pending:") { who.slice(8, who.length()) } else { ascii_lower_trim(email) }
+    let conflict = match known.get(who) {
+      Some(m) => !who.starts_with("pending:") && ascii_lower_trim(m.email) != mail
+      None => false
+    }
+    let mut taken = false
+    for j in 0..<others.length() {
+      let m = others[j]
+      if m.sub != who && mail.length() > 0 && (ascii_lower_trim(m.email) == mail || m.sub == "pending:" + mail) {
+        taken = true
+      }
+    }
+    if conflict || taken {
+      k(Err(lock_err("forbidden", i18n::tr(self.lang, "core-misc.lock.notAllowed"))))
+      return
+    }
+  }
   let first : Array[base_codec::Json] = [base_codec::json_null()]
   let step = fn(i : Int, again : (Int) -> Unit) -> Unit {
     if i >= wanted.length() {
@@ -433,17 +456,22 @@ fn ClientCore::roster_added_k(
     }
     let (who, email) = wanted[i]
     let has = match self.held_lock_state(fence.ws) {
-      Some(st) => match st.members.get(who) {
-        Some(m) => m.role == role
-        None => false
-      }
+      Some(st) => st.members.get(who).is_some()
       None => false
     }
     if has {
       again(i + 1)
       return
     }
-    self.lock_append_k(fence, "member", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(member_body(who, email, role)) }, [], fn(
+    // (looked at again as the turn comes: one on the lock by then is not signed over)
+    let body_of = fn(now_st : lock::LockState) -> Result[form::Json, protocol::CoreError] {
+      if now_st.members.get(who).is_some() {
+        Err(self.lock_changed_err(fence.ws, member_body(who, email, role)))
+      } else {
+        Ok(member_body(who, email, role))
+      }
+    }
+    self.lock_append_k(fence, "member", body_of, [], fn(
       r : Result[base_codec::Json, protocol::CoreError],
     ) -> Unit {
       match r {

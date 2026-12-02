@@ -101,7 +101,9 @@ fn ClientCore::lock_open_refusal(self : ClientCore, ws : String) -> Option[proto
 }
 
 /// Whether what `open` was asked under stands: as `fence_broken`, the workspace's authorization moved only by holding
-/// this very genesis (which enters safe mode, so `fence_broken` alone would refuse it).
+/// this very genesis, which enters safe mode (so `fence_broken` alone would refuse it): the last move holding a lock
+/// made (`note_lock_gen_move`) from what `open` stood on to now, putting this genesis on the chain. Any other move
+/// (the person's role changed, another account's) breaks it.
 fn ClientCore::open_fence_broken(self : ClientCore, f : LockFence, genesis : String) -> Option[protocol::CoreError] {
   match self.held_lock_of(f.ws) {
     Some((g, _, _, _)) => if g == genesis {
@@ -111,7 +113,18 @@ fn ClientCore::open_fence_broken(self : ClientCore, f : LockFence, genesis : Str
       if !self.can_read_workspace(f.ws) || self.membership.role_of(f.ws).is_none() {
         return Some(self.gate_err())
       }
-      return None
+      let cur = self.auth.workspace_auth_gen(f.ws)
+      if cur == f.gen {
+        return None
+      }
+      match self.lock_writes.last_gen_move.get(f.ws) {
+        Some((from, to, _, newly)) => if from == f.gen && to == cur && newly.contains(genesis) {
+          f.gen = cur
+          return None
+        }
+        None => ()
+      }
+      return Some(lock_err("lock_refused", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", f.ws)])))
     }
     None => ()
   }
@@ -474,14 +487,17 @@ fn ClientCore::bring_genesis_k(
       ("members", base_codec::json_int(n_members)),
     ])
   }
-  let hold = fn() -> Result[Unit, protocol::CoreError] {
-    match self.held_lock_of(ws) {
-      Some((g, _, _, _)) => if g == gh { return Ok(()) }
-      None => ()
-    }
-    match self.apply_lock_chain_for_workspace(ws, chain, gh, emit_rejected=false) {
+  // The whole checked chain held through the rules (`apply_lock_chain_for_workspace`), whatever of it a station's word
+  // held already: the head moves on to the last of it. Only where the lock held of this genesis has every entry of it
+  // already (a station's longer word came first) is the rules' refusal to go back no refusal.
+  let hold = fn(cloud_only : Bool) -> Result[Unit, protocol::CoreError] {
+    match self.apply_lock_chain_for_workspace(ws, chain, gh, emit_rejected=false, cloud_only=cloud_only) {
       Ok(_) => Ok(())
-      Err(why) => Err(lock_err("lock_invalid", why))
+      Err(why) =>
+      match self.held_lock_of(ws) {
+        Some((g, _, held, _)) => if g == gh && lock_all_present(held, chain, native_lock_crypto()) { Ok(()) } else { Err(lock_err("lock_invalid", why)) }
+        None => Err(lock_err("lock_invalid", why))
+      }
     }
   }
   let taken = fn(cloud_only : Bool) -> Unit {
@@ -492,13 +508,11 @@ fn ClientCore::bring_genesis_k(
       }
       None => ()
     }
-    match hold() {
+    // (held as the cloud keeps it alone where no station is named, `cloudOnly` written with it, until a station says
+    // it keeps it)
+    match hold(cloud_only) {
       Err(e) => k(Err(e))
       Ok(_) => {
-        // (held as the cloud keeps it alone where no station is named, `cloudOnly`, until a station says it keeps it)
-        if cloud_only {
-          self.set_lock_cloud_only(ws, gh, true)
-        }
         self.lock_draft_of(ws).excluded.clear()
         self.lock_writes.draft_touched = true
         k(Ok(answer()))
@@ -585,7 +599,13 @@ fn ClientCore::bring_genesis_k(
         // genesis and head, so one another device signed after it stays), and the call refused
         self.clear_uncertain_open(ws, gh)
         let path = workspace_lock_path(ws) + "?genesis=" + gh + "&head=" + gh
-        self.cloud_lock_req_k(fence.sub, "DELETE", path, None, LOCK_ASKED_MS, fn() -> Bool { self.account_epoch == fence.epoch }, fn(_ : CloudLockStep) -> Unit {
+        // (sent only while what `open` was asked under stands and no lock is held here: never one confirmed meanwhile)
+        let may = fn() -> Bool { self.fence_broken(fence).is_none() && self.held_lock_of(ws).is_none() }
+        if !may() {
+          k(Err(lock_err("lock_station_refused", "no station accepted the new workspace lock")))
+          return
+        }
+        self.cloud_lock_req_k(fence.sub, "DELETE", path, None, LOCK_ASKED_MS, may, fn(_ : CloudLockStep) -> Unit {
           k(Err(lock_err("lock_station_refused", "no station accepted the new workspace lock")))
         })
         return
@@ -821,8 +841,29 @@ fn ClientCore::lock_serves(self : ClientCore, ws : String) -> Result[base_codec:
 /// could not be read (taken as not known by the caller: nothing deleted).
 fn ClientCore::uncertain_open(self : ClientCore, ws : String, genesis : String) -> Result[Bool, String] {
   match self.lock_serves(ws) {
-    Ok(j) => Ok(json_str_list(j, "uncertainOpens").contains(genesis))
+    Ok(j) => match uncertain_list(j) {
+      Ok(xs) => Ok(xs.contains(genesis))
+      Err(e) => Err(e)
+    }
     Err(e) => Err(e)
+  }
+}
+
+/// `lockServes`' `uncertainOpens`: none where it says none; anything but a list of strings is no list.
+fn uncertain_list(j : base_codec::Json) -> Result[Array[String], String] {
+  match base_codec::json_get(j, "uncertainOpens") {
+    None => Ok([])
+    Some(base_codec::Json::Arr(xs)) => {
+      let out : Array[String] = []
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(s) => out.push(s)
+          _ => return Err("lockServes uncertainOpens invalid")
+        }
+      }
+      Ok(out)
+    }
+    Some(_) => Err("lockServes uncertainOpens invalid")
   }
 }
 
@@ -860,7 +901,10 @@ fn ClientCore::mark_uncertain_open(self : ClientCore, ws : String, genesis : Str
     Ok(x) => x
     Err(e) => return Err(e)
   }
-  let prev = json_str_list(j, "uncertainOpens")
+  let prev = match uncertain_list(j) {
+    Ok(xs) => xs
+    Err(e) => return Err(e)
+  }
   let drop_reset = match base_codec::json_get(j, "resetGenesis") {
     Some(r) => j_str(r, "genesis") == genesis
     None => false
@@ -886,7 +930,10 @@ fn ClientCore::clear_uncertain_open(self : ClientCore, ws : String, genesis : St
     Ok(x) => x
     Err(_) => return
   }
-  let prev = json_str_list(j, "uncertainOpens")
+  let prev = match uncertain_list(j) {
+    Ok(xs) => xs
+    Err(_) => return
+  }
   if !prev.contains(genesis) {
     return
   }

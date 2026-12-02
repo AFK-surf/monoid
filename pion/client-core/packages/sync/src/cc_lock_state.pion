@@ -120,32 +120,48 @@ fn ClientCore::persist_lock_state_for_workspace(
   kept_entries : Array[form::Json],
   kept_aside : Array[form::Json],
   seen : Option[base_codec::Json],
+  cloud_only : Bool = false,
 ) -> Result[Unit, String] {
   let raw0 = match serialize_lock_pref_json(state, root, kept_entries, kept_aside, seen) {
     Some(s) => s
     None => return Ok(())
   }
-  // (a lock the cloud keeps alone so far stays marked so as it moves on, `cloudOnly`, until a station says it keeps it)
-  let raw = match (root, if self.lock_cloud_only_marked(target_ws) { store::get_workspace_pref(self.db, target_ws, "lock") } else { sql::SqlResult::Ok(None) }) {
-    (Some(g), sql::SqlResult::Ok(Some(old))) =>
-    match base_codec::json_parse(old) {
-      base_codec::JsonParseResult::Ok(oj) => {
-        let og = match base_codec::json_get(oj, "head") {
-          Some(h) => match base_codec::json_get(h, "genesis") { Some(base_codec::Json::Str(x)) => x; _ => "" }
-          None => ""
+  // Marked as the cloud's alone (`cloudOnly`) in the same write as the chain: asked so (a lock no station is named in,
+  // held as the cloud took it), or so marked already of this same root as it moves on, until a station says it keeps
+  // it (`set_lock_cloud_only`).
+  let keep_mark = cloud_only || match root {
+    Some(g) =>
+    if self.lock_cloud_only_marked(target_ws) {
+      match store::get_workspace_pref(self.db, target_ws, "lock") {
+        sql::SqlResult::Ok(Some(old)) =>
+        match base_codec::json_parse(old) {
+          base_codec::JsonParseResult::Ok(oj) =>
+          match base_codec::json_get(oj, "head") {
+            Some(h) => j_str(h, "genesis") == g
+            None => false
+          }
+          base_codec::JsonParseResult::Err(_) => false
         }
-        match (base_codec::json_get(oj, "cloudOnly"), base_codec::json_parse(raw0)) {
-          (Some(base_codec::Json::Bool(true)), base_codec::JsonParseResult::Ok(nj)) =>
-          if og == g { base_codec::json_stringify(with_field(nj, "cloudOnly", Some(base_codec::json_bool(true)))) } else { raw0 }
-          _ => raw0
-        }
+        _ => false
       }
-      base_codec::JsonParseResult::Err(_) => raw0
+    } else {
+      false
     }
-    _ => raw0
+    None => false
+  }
+  let raw = if keep_mark {
+    match base_codec::json_parse(raw0) {
+      base_codec::JsonParseResult::Ok(nj) => base_codec::json_stringify(with_field(nj, "cloudOnly", Some(base_codec::json_bool(true))))
+      base_codec::JsonParseResult::Err(_) => return Err("failed to persist lock state: unreadable record")
+    }
+  } else {
+    raw0
   }
   match store::put_workspace_pref(self.db, target_ws, "lock", raw) {
-    sql::SqlResult::Ok(_) => Ok(())
+    sql::SqlResult::Ok(_) => {
+      self.lock_writes.cloud_only.set(target_ws, keep_mark)
+      Ok(())
+    }
     sql::SqlResult::Err(e) => {
       let msg = "failed to persist lock state: " + e.to_string()
       self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))

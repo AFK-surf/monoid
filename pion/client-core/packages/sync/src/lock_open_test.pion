@@ -842,3 +842,148 @@ test "lockDraft R2: nothing shown while the workspace's permissions are confirme
   lw_must(core.lock_writes.drafts.get(LW_WS).is_none(), "the draft let go of")
   LW_NOW.clear()
 }
+
+test "lock open R3: a station's word holding the genesis first, the whole chain read back still moves the head on" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+  let core = lo_core(rt, "lo-r3-race", k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, lo_keys_answer())
+  let g = lo_genesis_of(cloud, 1)
+  let gh = lw_hash(g)
+  let e1 = lw_entry(k.a1_sign, LW_WS, 1, Some(gh), 1.0, "station", form::Json::Obj([("key", lw_s(LW_ST2)), ("name", lw_s("Two"))]))
+  cloud.fail("network")
+  // (a station that pinned it tells of it before the cloud's chain is read back)
+  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))]))
+  lw_must(lw_seq(core) == 0, "the genesis held of the station's word")
+  cloud.reply(200, lw_chain_json([g, e1]))
+  lw_must(lw_seq(core) == 1, "moved on to the chain read back")
+  match base_codec::json_get(lo_frame_ok(core, 1), "head") {
+    Some(h) => lw_must(j_str(h, "hash") == lw_hash(e1), "its head the last of it")
+    None => panic("no head")
+  }
+  LW_NOW.clear()
+}
+
+test "lock open R3: the cleanup never goes once the authorization moved or a lock is held; a move beside the genesis's own breaks the open" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let refusing = fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p == "/lock" {
+      Some((200, "{\"head\":null,\"serves\":[\"devices\"]}"))
+    } else if p == "/lock/devices" {
+      Some((200, "{\"devices\":[]}"))
+    } else if m == "POST" {
+      Some((403, "{\"error\":\"no\",\"code\":\"forbidden\"}"))
+    } else {
+      Some((200, "{\"head\":null}"))
+    }
+  }
+  let core = lo_core(rt, "lo-r3-delete", k, Some(k.a1_sign), LoStation::new(refusing), LO_VIEW_STATIONS)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, lo_keys_answer())
+  let g = lo_genesis_of(cloud, 1)
+  cloud.reply(200, base_codec::json_obj([]))
+  lw_must(cloud.asked.length() == 3 && cloud.asked[2].1 == "DELETE", "the cleanup asked")
+  lw_must(cloud.may[2](), "it may go while all stands")
+  // a lock held meanwhile (a station's word): never deleted
+  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))]))
+  lw_must(!cloud.may[2](), "a lock held here: nothing goes")
+  // the same account's workspace authorization moved: nothing goes
+  let core2 = lo_core(rt, "lo-r3-delete-gen", k, Some(k.a1_sign), LoStation::new(refusing), LO_VIEW_STATIONS)
+  let cloud2 = LwCloud::new(rt)
+  cloud2.wire(core2)
+  lo_open(core2, 2)
+  cloud2.reply(200, lo_keys_answer())
+  cloud2.reply(200, base_codec::json_obj([]))
+  lw_must(cloud2.asked.length() == 3 && cloud2.may[2](), "the cleanup asked")
+  let _ = core2.auth.bump_workspace(LW_WS)
+  lw_must(!cloud2.may[2](), "the authorization moved: nothing goes")
+  // a station pinning it, the genesis held of its word, and the authorization moved besides: the open is refused
+  let late = LoStation::new(fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p == "/lock" { Some((200, "{\"head\":null,\"serves\":[\"devices\"]}")) } else if p == "/lock/devices" { Some((200, "{\"devices\":[]}")) } else { None }
+  })
+  let core3 = lo_core(rt, "lo-r3-fence", k, Some(k.a1_sign), late, LO_VIEW_STATIONS)
+  let cloud3 = LwCloud::new(rt)
+  cloud3.wire(core3)
+  lo_open(core3, 3)
+  cloud3.reply(200, lo_keys_answer())
+  let g3 = lo_genesis_of(cloud3, 1)
+  let h3 = lw_hash(g3)
+  cloud3.reply(200, base_codec::json_obj([]))
+  let _ = core3.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g3]))]))
+  let _ = core3.auth.bump_workspace(LW_WS)
+  late.respond = fn(m : String, p : String, _b : String) -> Option[(Int, String)] {
+    if m == "GET" && p.starts_with("/lock?after=") { Some((200, "{\"head\":{\"seq\":0,\"hash\":\"" + h3 + "\",\"genesis\":\"" + h3 + "\"}}")) } else { None }
+  }
+  rt.advance(LOCK_ASKED_MS)
+  lw_must(lw_err(lw_frame(lw_frames(core3), 3)) == "lock_refused", "refused: the authorization moved besides")
+  LW_NOW.clear()
+}
+
+test "lock open R3: the cloud's alone mark written with the chain; a station's own chain of another root goes in its place, nothing else" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lo_core(rt, "lo-r3-cloud-only", k, Some(k.a1_sign), LoStation::new(lo_station_ok("{\"devices\":[]}")), "[]")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  lo_open(core, 1)
+  cloud.reply(200, base_codec::json_obj([("devices", base_codec::json_arr([]))]))
+  cloud.reply(200, lo_keys_answer())
+  let g = lo_genesis_of(cloud, 2)
+  cloud.reply(200, base_codec::json_obj([]))
+  let _ = lo_frame_ok(core, 1)
+  let raw = fn() -> String {
+    match store::get_workspace_pref(core.db, LW_WS, "lock") {
+      sql::SqlResult::Ok(Some(r)) => r
+      _ => ""
+    }
+  }
+  lw_must(raw().contains("\"cloudOnly\":true") && raw().contains(lw_hash(g)), "marked in the chain's own record")
+  // another root not from a station (a read of the cloud's, a disk's): refused
+  let other = lw_genesis(k, LW_WS)
+  lw_must(core.apply_lock_chain([other], lw_hash(other)).is_err(), "not a station's: refused")
+  lw_must(raw().contains(lw_hash(g)), "still the cloud's alone")
+  // a station's own chain of another root that holds: in its place, the mark gone
+  let _ = core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([other]))]))
+  match core.held_lock_of(LW_WS) {
+    Some((root, _, _, _)) => lw_must(root == lw_hash(other), "the station's root")
+    None => panic("nothing held")
+  }
+  lw_must(!raw().contains("\"cloudOnly\"") && raw().contains(lw_hash(other)), "no longer the cloud's alone")
+  // once a station's, no other root goes in its place
+  lw_must(core.handle_lock_event_for_workspace(LW_WS, base_codec::json_obj([("entries", lw_codec([g]))])).is_err(), "pinned for good")
+  LW_NOW.clear()
+}
+
+test "lock open R3: a lockServes whose uncertainOpens is no list of strings sends nothing" {
+  LW_NOW.clear()
+  let bad : Array[String] = ["{\"uncertainOpens\":\"x\"}", "{\"uncertainOpens\":[1]}", "{\"uncertainOpens\":{}}"]
+  for i in 0..<bad.length() {
+    let rt = effect::Runtime::new()
+    let k = lw_keys()
+    let st = LoStation::new(lo_station_ok("{\"devices\":[]}"))
+    let core = lo_core(rt, "lo-r3-serves-" + i.to_string(), k, Some(k.a1_sign), st, LO_VIEW_STATIONS)
+    let _ = store::put_workspace_pref(core.db, LW_WS, "lockServes", bad[i])
+    let cloud = LwCloud::new(rt)
+    cloud.wire(core)
+    lo_open(core, 1)
+    cloud.reply(200, lo_keys_answer())
+    cloud.reply(200, base_codec::json_obj([]))
+    lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "storage" && st.count("POST /lock") == 0, "nothing sent: " + bad[i])
+    lw_must(core.uncertain_open(LW_WS, "g").is_err(), "no list read")
+    match store::get_workspace_pref(core.db, LW_WS, "lockServes") {
+      sql::SqlResult::Ok(Some(r)) => lw_must(r == bad[i], "left as it was")
+      _ => panic("gone")
+    }
+  }
+  LW_NOW.clear()
+}

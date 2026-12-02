@@ -430,3 +430,48 @@ test "roster: an enrollment's commands get a head only of the lock held, turned 
   lw_must(j_str(out3, "command") == "stillfail join abc --lock " + h, "the view's hash")
   LW_NOW.clear()
 }
+
+test "roster R3: an invitation never changes who someone on the lock is, nor their role" {
+  LW_NOW.clear()
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let core = lr_core(rt, "lr-r3-added", k, LwStation::new(rt))
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  let view = fn(members : String) -> base_codec::Json { lr_parse("{\"id\":\"" + LW_WS + "\",\"members\":[" + members + "]}") }
+  // the email asked for given to bob's sub, whom the lock has under another email: refused, nothing signed
+  let _ = lr_add(core, 1, "[\"carol@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("carol@example.com")])),
+    ("view", view("{\"sub\":\"u-bob\",\"email\":\"carol@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 1)) == "forbidden" && cloud.asked.length() == 0, "bob's sub under carol's email: refused")
+  // the email the lock gives bob, the cloud giving it to someone else: refused
+  let _ = lr_add(core, 2, "[\"bob@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("bob@example.com")])),
+    ("view", view("{\"sub\":\"u-eve\",\"email\":\"bob@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 2)) == "forbidden" && cloud.asked.length() == 0, "bob's email to eve: refused")
+  // held under their email as not signed in, while the lock has them by their sub: refused
+  let _ = lr_add(core, 3, "[\"bob@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([("added", base_codec::json_arr([base_codec::json_str("bob@example.com")])), ("view", view(""))])))
+  lw_must(lw_err(lw_frame(lw_frames(core), 3)) == "forbidden" && cloud.asked.length() == 0, "pending bob beside bob: refused")
+  // bob as the lock has him, asked for as an admin: left as he is (a role is `setRole`'s)
+  let _ = lr_add(core, 4, "[\"bob@example.com\"]", "admin")
+  ops.reply(Ok(base_codec::json_obj([
+    ("joined", base_codec::json_arr([base_codec::json_str("bob@example.com")])),
+    ("view", view("{\"sub\":\"u-bob\",\"email\":\"bob@example.com\",\"role\":\"admin\"}")),
+  ])))
+  lw_must(lw_ok(lw_frame(lw_frames(core), 4)) && cloud.asked.length() == 0, "nothing signed over bob")
+  match core.current_lock() {
+    Some(s) => match s.members.get("u-bob") {
+      Some(m) => lw_must(m.role == "member", "his role as the lock had it")
+      None => panic("bob gone")
+    }
+    None => panic("lock gone")
+  }
+  LW_NOW.clear()
+}
