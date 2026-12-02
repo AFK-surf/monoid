@@ -266,7 +266,13 @@ jobs:
           set -euo pipefail
           export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
           node -e 'const s = require("fs").readFileSync("pion/station-host/pion.lock","utf8"); const m = s.match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/); if (!m) process.exit(1); console.log(m[1]);' > "$PION_TOOLCHAIN_FILE"
-          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          # Apple clang on macos-26 emits libpionrt.a 192 bytes over pion's 64 KB -O2 gate during cold bootstrap;
+          # pass -Os for pion_rt.c only (matching pion's Linux arm64 runtime flags) so bootstrap stays under budget.
+          real_clang="$(xcrun --find clang)"
+          cc_wrap="$RUNNER_TEMP/pion-rt-cc"
+          printf '#!/bin/sh\nfor a in "$@"; do case "$a" in */pion_rt.c) exec %s "$@" -Os ;; esac; done\nexec %s "$@"\n' "$real_clang" "$real_clang" > "$cc_wrap"
+          chmod +x "$cc_wrap"
+          compiler=$(CC="$cc_wrap" sh pion/station/scripts/ensure-pionc.sh --print-path)
           if [ -n "${PION_TOKEN:-}" ]; then
             export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
             GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
