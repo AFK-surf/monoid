@@ -30,8 +30,25 @@ export type Named = { type: "thread"; thread: ThreadRow } | { type: "session"; k
 /// Error returned when a cross-workspace delivery (`session.message` / `session.put`) omits `toWorkspace`.
 export const MISSING_TARGET_WORKSPACE = "cross-workspace delivery requires a target workspace: update this station and try again";
 
-/// Error returned when a cross-workspace delivery hits a chat already handed over to `station`.
-export const chatMovedError = (station: string) => `this chat moved to ${station}; send again`;
+/// Error returned when a request of another workspace's station does not say which of its workspaces it is for (`as`).
+export const MISSING_CALLER_WORKSPACE = "cross-workspace request requires the caller's workspace: update this station and try again";
+
+/// Error returned to an authorized cross-workspace writer whose chat was handed over to `station`: where it is now
+/// (`link`, when this station can name it), and that its shares stayed behind (a handover carries no `chat_shares`).
+export const chatMovedError = (station: string, link: string | null = null) =>
+  `this chat moved to ${station}; send again to ${link ?? "its link on that station"}. Its shares did not move with it: if that is refused as not shared with your workspace, ask someone in the chat's workspace to share it with yours again`;
+
+/// What a request to a station of another workspace always carries: the workspace there it is for (`workspace`) and
+/// the caller's own workspace (`as`), so the receiver checks one workspace's shares and replies, never the union of
+/// every workspace the calling station is in.
+export type OutsideRequest = Record<string, unknown> & { method: string; workspace: string; as: string };
+
+/// The caller's workspace an outside request names (`as`); throws `MISSING_CALLER_WORKSPACE` without it.
+export function callerWorkspace(request: Record<string, unknown>): string {
+  const as = request.as;
+  if (typeof as !== "string" || as === "") throw new Error(MISSING_CALLER_WORKSPACE);
+  return as;
+}
 
 /// A remote chat destination resolved from a link or handover record, with its required target workspace.
 /// Keeping `toWorkspace` required from the moment a link or handover is parsed ensures no cross-station
@@ -290,22 +307,23 @@ export function resolveHandoverDelivery(
 ): string {
   const handedEffectiveWs = handed.ws ?? (typeof hub.wsOf === "function" ? hub.wsOf(null) : null);
   const notFound = () => new Error(`no session ${target} on this station (it may have been deleted)`);
+  const moved = () => new Error(chatMovedError(handed.station, handedEffectiveWs === null ? null : (hub.linkAt(handed.station, handedEffectiveWs, target) ?? null)));
   if (outside) {
-    throw new Error(chatMovedError(handed.station));
+    throw moved();
   }
   // Cross-workspace write with explicit foreign `as` (defense-in-depth if invoked outside `xshare.outside`).
   if (callerAs !== null && ((ws !== null && callerAs !== ws) || (handedEffectiveWs !== null && callerAs !== handedEffectiveWs))) {
     if (!isSharedWith(hub, target, callerAs, true)) throw notFound();
     if (wantWs === null) throw new Error(MISSING_TARGET_WORKSPACE);
     if (handedEffectiveWs !== null && wantWs !== handedEffectiveWs) throw notFound();
-    throw new Error(chatMovedError(handed.station));
+    throw moved();
   }
   // Cross-workspace write over the same-workspace-peer shortcut (`ws` is the guest workspace, chat belonged to `handedEffectiveWs`).
   if (ws !== null && handedEffectiveWs !== null && handedEffectiveWs !== ws) {
     if (!isSharedWith(hub, target, ws, true)) throw notFound();
     if (wantWs === null) throw new Error(MISSING_TARGET_WORKSPACE);
     if (wantWs !== handedEffectiveWs) throw notFound();
-    throw new Error(chatMovedError(handed.station));
+    throw moved();
   }
   // Same-workspace handover forwarding.
   if (wantWs !== null && handedEffectiveWs !== null && wantWs !== handedEffectiveWs) {

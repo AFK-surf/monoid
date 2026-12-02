@@ -712,7 +712,7 @@ test("round-5 P1-1: missing or empty toWorkspace is refused on both outside and 
     writeFileSync(sampleFile, "must-not-stage");
 
     const sendRaw = async (req: Record<string, unknown>) => {
-      if (!sc.hostInW2) return farXshare.outside("near", req, "W1");
+      if (!sc.hostInW2) return farXshare.outside("near", { as: "W2", ...req }, "W1");
       // Same-workspace shortcut over W2 (no `as`, as an older station in W2 sends to a W2+W1+W3 host).
       if (typeof req.as === "string" && req.as !== "" && req.as !== "W2") return farXshare.outside("near", req, "W2");
       return farLocal("near", req, "W2");
@@ -727,6 +727,14 @@ test("round-5 P1-1: missing or empty toWorkspace is refused on both outside and 
       withBytes({ method: "session.put", session: "s-old", to: chatKey, toWorkspace: "", id: "f-stream-2", name: "a.txt", size: 14 }, fileBytes(sampleFile, 0, 14)),
     ];
 
+    // Outside, a delivery that names its destination but not the caller's workspace is refused the same way.
+    if (!sc.hostInW2) {
+      await assert.rejects(
+        farXshare.outside("near", { method: "session.message", session: "s-old", to: chatKey, toWorkspace: "W1", text: "no as", from: { title: "old", link: null } }, "W1"),
+        /caller's workspace: update this station/,
+        `${sc.name}: outside delivery without the caller's workspace must refuse with update-this-station error`,
+      );
+    }
     for (const payload of badPayloads) {
       await assert.rejects(
         sendRaw(payload),
@@ -1027,6 +1035,7 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
         cloud,
         ask,
         link: (chat) => rig.hub.link(chat) ?? null,
+        linkAt: (station, ws, chat) => rig.hub.linkAt(station, ws, chat) ?? null,
         title: (chat) => sender(rig.hub, chat)[0],
         touches: (request) => chatsTouched(rig.hub, request),
         inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null, true),
@@ -1089,7 +1098,6 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     const oldLink = `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(chatKey)}`;
     const oldWrongWsLink = `https://app.still.fail/o/W1/oldOwner/${encodeURIComponent(chatKey)}`;
     const oldRoLink = `https://app.still.fail/o/W3/oldOwner/${encodeURIComponent(roChatKey)}`;
-    const newLink = `https://app.still.fail/o/W3/newOwner/${encodeURIComponent(chatKey)}`;
 
     const guestRow = guestRig.store.getSession(guestKey)!;
     const w3PeerRow = w3PeerRig.store.getSession(w3PeerKey)!;
@@ -1103,11 +1111,17 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     // 1. BEFORE shownThere: W2 guest writing (file + message AND text-only) to oldOwner MUST NOT be forwarded;
     //    oldOwner refuses with "this chat moved to newOwner; send again" and leaves zero files/letters.
     forwardedOldToNew = 0;
+    let movedHint = "";
     await assert.rejects(
       guestRig.call(guestKey, "session_send", { to: oldLink, text: "via old owner with file", files: ["guest.txt"] }),
-      /this chat moved to newOwner; send again/,
+      (e: Error) => ((movedHint = e.message), /this chat moved to newOwner; send again to /.test(e.message)),
       `${sc.name}: pre-shownThere cross-workspace upload+message must refuse with moved hint`,
     );
+    // The hint names the chat's link on the new owner (as that station's pages name it) and that its shares stayed
+    // behind; the guest goes on with that link alone (every retry below uses it).
+    const hintedLink = /send again to (\S+)\./.exec(movedHint)?.[1] ?? "";
+    assert.equal(hintedLink, `https://ember.test/o/W3/newOwner/${chatKey.replaceAll(":", "%3A")}`, `${sc.name}: moved hint must name the new owner's link`);
+    assert.match(movedHint, /shares did not move with it.*share it with yours again/, `${sc.name}: moved hint must say a re-share may be needed`);
     await assert.rejects(
       guestRig.call(guestKey, "session_send", { to: oldLink, text: "via old owner text only" }),
       /this chat moved to newOwner; send again/,
@@ -1123,14 +1137,14 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     // 2. Retrying directly against newOwner: newOwner enforces its own current W2 policy (read-only -> refused,
     //    then revoked -> refused)!
     await assert.rejects(
-      guestRig.call(guestKey, "session_send", { to: newLink, text: "retry read-only", files: ["guest.txt"] }),
+      guestRig.call(guestKey, "session_send", { to: hintedLink, text: "retry read-only", files: ["guest.txt"] }),
       /read only/,
       `${sc.name}: newOwner must refuse W2 guest when share was downgraded to read-only`,
     );
     await newX.share(chatKey, [], false, "a@x");
     await Promise.all([newX.reconcile(), guestX.reconcile()]);
     await assert.rejects(
-      guestRig.call(guestKey, "session_send", { to: newLink, text: "retry revoked" }),
+      guestRig.call(guestKey, "session_send", { to: hintedLink, text: "retry revoked" }),
       /not shared|shares no chat/,
       `${sc.name}: newOwner must refuse W2 guest when share was revoked`,
     );
@@ -1212,7 +1226,7 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
     //    delivers both message and attachment cleanly (third-station full path).
     await newX.share(chatKey, [{ workspace: "W2", name: "Two", stations: w2Peers }], true, "a@x");
     await Promise.all([newX.reconcile(), guestX.reconcile()]);
-    await guestRig.call(guestKey, "session_send", { to: newLink, text: "direct to new owner", files: ["guest.txt"] });
+    await guestRig.call(guestKey, "session_send", { to: hintedLink, text: "direct to new owner", files: ["guest.txt"] });
     assert.equal(newRig.letters(newChatThread.id).length, 3);
     assert.ok(newRig.letters(newChatThread.id)[2]!.text.endsWith("direct to new owner"));
     const finalUploads = listDirSafe(newUploads);
@@ -1232,16 +1246,24 @@ test("round-6 P1 + P2-1: old owner never forwards cross-workspace writes across 
       oldRig.store.goneTo([replyChatKey], "newOwner", {});
       forwardedOldToNew = 0;
       await assert.rejects(
-        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", text: "reply pre-shown", from: { title: "g", link: null } }, "W3"),
+        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", as: "W2", text: "reply pre-shown", from: { title: "g", link: null } }, "W3"),
         /this chat moved to newOwner; send again/,
         `${sc.name}: reply-back before shownThere must refuse with moved hint and never forward`,
       );
       oldRig.store.shownThere([replyChatKey], "W3");
       await assert.rejects(
-        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", text: "reply post-shown", from: { title: "g", link: null } }, "W3"),
+        oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", as: "W2", text: "reply post-shown", from: { title: "g", link: null } }, "W3"),
         /this chat moved to newOwner; send again/,
         `${sc.name}: reply-back after shownThere must refuse with moved hint and never forward`,
       );
+      // The reply grant is W2's (the workspace the chat wrote to on guest): another workspace on guest gets no moved hint.
+      for (const other of ["W4", "W9"]) {
+        await assert.rejects(
+          oldX.outside("guest", { method: "session.message", session: guestKey, to: replyChatKey, toWorkspace: "W3", as: other, text: "reply as other", from: { title: "g", link: null } }, "W3"),
+          (e: Error) => !/moved to/.test(e.message),
+          `${sc.name}: a reply grant for W2 must not give workspace ${other} on the same station the moved hint`,
+        );
+      }
       assert.equal(forwardedOldToNew, 0, `${sc.name}: reply-back across handover must never forward`);
     }
 

@@ -128,8 +128,9 @@ const settle = async (...stations: Station[]) => {
   }
 };
 
-/// Asks `to` as `from` would over the transport (as another workspace's station).
-const outside = (from: Station, to: Station, request: any) => to.xshare.outside(from.id, request);
+/// Asks `to` as `from` would over the transport (as another workspace's station), for `from`'s workspace (`as`)
+/// unless the request names one.
+const outside = (from: Station, to: Station, request: any) => to.xshare.outside(from.id, "as" in request ? request : { ...request, as: from.roster.workspace });
 
 test("a chat shared with another workspace reaches its stations once a member said to take it, and is read-only unless written to", async () => {
   all.clear();
@@ -226,7 +227,7 @@ test("a session that wrote to another workspace may be answered by it, no other"
   await settle(x, p);
   // P's session s1 writes to c1: addressed to W1, and X may answer s1 from now on.
   const sent = await p.xshare.send(X, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1 }, async (r) => r);
-  assert.deepEqual(sent, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1, workspace: W1 });
+  assert.deepEqual(sent, { method: "session.message", session: "s1", to: "c1", toWorkspace: W1, workspace: W1, as: W2 });
   // One not taken lets it answer no other.
   await assert.rejects(p.xshare.send(X, { method: "session.message", session: "s2", to: "c1", toWorkspace: W1 }, async () => Promise.reject(new Error("refused"))), /refused/);
   assert.equal(x.xshare.address(P, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2 }).workspace, W2);
@@ -237,6 +238,11 @@ test("a session that wrote to another workspace may be answered by it, no other"
   await assert.rejects(outside(x, p, { method: "session.put", session: "c1", to: "s1", toWorkspace: "", id: "f1", offset: 0, data: "", final: true }), /update this station/);
   await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: 123, text: "bad tw" }), /invalid target workspace/);
   await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, as: 123, text: "bad as" }), /invalid caller workspace/);
+  assert.equal(p.inbox.length, 0);
+  // Without saying which of its workspaces it answers for: refused, the way an older station is told to update.
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, text: "no as", as: undefined }), /caller's workspace: update this station/);
+  // For another workspace of X's than the one s1 wrote to: not an answer.
+  await assert.rejects(outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, text: "other ws", as: "01W9" }), /shares no chat/);
   assert.equal(p.inbox.length, 0);
   await outside(x, p, { method: "session.message", session: "c1", to: "s1", toWorkspace: W2, text: "answer" });
   assert.equal(p.inbox.length, 1);

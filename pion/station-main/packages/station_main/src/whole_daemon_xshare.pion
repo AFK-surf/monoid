@@ -977,9 +977,17 @@ pub fn xshare_reconcile_host_with(
       }
       return
     }
+    // Listed (and the backoff reset) only once what it answered is on disk: a state file that cannot be written backs
+    // off (`on_retry`) instead of listing again at the base delay.
+    match write_state(next_state) {
+      Err(_) => {
+        on_retry(own_ws, host_station, target_ws)
+        return
+      }
+      Ok(_) => ()
+    }
     xshare.listed.set(list_key, true)
     xshare.retry_backoff_ms = UPD_RESTORE_XSHARE_RETRY_BASE_MS
-    let _ = write_state(next_state)
     on_overview()
     run_follow_up()
     // Push `xshare.roster` so the host knows our workspace stations for `xshare.changed` pushes.
@@ -1231,8 +1239,15 @@ pub fn xshare_handle_peer_rpc_pure(
       Err(msg) => return Err(msg)
     }
   }
-  // Check guest membership for `describe` (outside), `xshare.list`, `xshare.roster`.
-  let ask_as = live_json_str_f(req, "as")
+  if method != "describe" && method != "xshare.list" && method != "xshare.roster" {
+    return Err(method + " is not open to other workspaces on this station: only shared-chat discovery (describe and xshare.*) is supported")
+  }
+  // `describe`, `xshare.list`, `xshare.roster` name the caller's workspace (`as`, 1:1 with Node `callerWorkspace`):
+  // only that workspace's shares are answered, never the union of every workspace the calling station is in.
+  let ask_as = match live_json_str_f(req, "as") {
+    Some(a) if a.length() > 0 => a
+    _ => return Err(XSHARE_MISSING_CALLER_WORKSPACE)
+  }
   let guests_obj = match base_codec::json_get(existing_state, "guests") {
     Some(base_codec::Json::Obj(fs)) => fs
     _ => []
@@ -1240,12 +1255,10 @@ pub fn xshare_handle_peer_rpc_pure(
   let matched_guests : Array[String] = []
   for i in 0..<guests_obj.length() {
     let g_ws = guests_obj[i].0
-    let g_val = guests_obj[i].1
-    match ask_as {
-      Some(a) if a.length() > 0 && a != g_ws => continue
-      _ => ()
+    if g_ws != ask_as {
+      continue
     }
-    match base_codec::json_get(g_val, "stations") {
+    match base_codec::json_get(guests_obj[i].1, "stations") {
       Some(st_obj) if base_codec::json_get(st_obj, peer_id).is_some() => matched_guests.push(g_ws)
       _ => ()
     }
@@ -1367,6 +1380,10 @@ pub fn xshare_handle_peer_rpc_pure(
   }
   Err(method + " is not open to other workspaces on this station: only shared-chat discovery (describe and xshare.*) is supported")
 }
+
+/// What an outside `describe` / `xshare.list` / `xshare.roster` without the caller's workspace (`as`) is refused with
+/// (1:1 with Node `MISSING_CALLER_WORKSPACE`).
+pub let XSHARE_MISSING_CALLER_WORKSPACE : String = "cross-workspace request requires the caller's workspace: update this station and try again"
 
 /// Filter `chat_shares.shared` JSON by Node's 6-hour idle expiry rule (`station/src/store/rows.ts:619-649`):
 /// each entry's effective last-use time is `(used > 0 ? used : at_ms)`; kept iff `now_ms - eff < 6h`.

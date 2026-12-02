@@ -12,15 +12,19 @@
 //   only once a member of its workspace said to (`hosts`, PUT /xshare/hosts on one of its stations; the others ask that
 //   one, `xshare.trusts`).
 // - A session that wrote to a session of another workspace may be answered by it (`replies`): that station may send it
-//   messages.
+//   messages, for the workspace there it wrote to (`<workspace>/<station>`) alone.
 // - Each of these lapses once unused for XSHARE_IDLE_MS (6 hours): a chat's share with a workspace whose agents neither
 //   read it nor wrote to it (store/store.ts `used`; a person shares it again), and an answer to a session that neither
 //   wrote nor was answered (`answered`).
 // - A station in several workspaces: a chat shared from here is its own workspace's (what its
 //   link names); one shared with this station is the workspace's that took it (`as`: the workspace a member of which
-//   said to take chats from its host, which its sessions alone see), the home one for what was kept before. Requests
-//   for a session of one of those say so (`as`), as the host may share this station's other workspaces too. A chat
-//   shared with another workspace of this same station is listed there without being asked of anyone.
+//   said to take chats from its host, which its sessions alone see), the home one for what was kept before.
+// - Every request to a station of another workspace says which of the calling station's workspaces it is for (`as`,
+//   `OutsideRequest`; the home one too): what is shared with that workspace, and what answers that workspace's sessions
+//   may give, are all it reaches. One that does not say is refused (`MISSING_CALLER_WORKSPACE`): a station in several
+//   workspaces would otherwise reach what is shared with any of them. A host's own notices (`xshare.changed`) name the
+//   workspace they are of instead (`from`). A chat shared with another workspace of this same station is listed there
+//   without being asked of anyone.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +35,8 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import { LAPSED, XSHARE_IDLE_MS } from "../store/rows.ts";
-import { chatMovedError, MISSING_TARGET_WORKSPACE, type PeerDeliveryRequest, type PeerRequest, validateWirePeerRequest } from "../sessions/others.ts";
+import { callerWorkspace, chatMovedError, MISSING_TARGET_WORKSPACE, type OutsideRequest, type PeerDeliveryRequest, type PeerRequest, validateWirePeerRequest } from "../sessions/others.ts";
+import type { HandedChat } from "../store/store.ts";
 import type { ChatShare, Store } from "../store/store.ts";
 
 type Json = any;
@@ -44,6 +49,8 @@ const RETRY_MAX_MS = 30 * 60_000;
 const MAX_TO = 16;
 const MAX_STATIONS = 64;
 const MAX_REPLIES = 2000;
+/// What a station of another workspace may ask (besides a host's `xshare.changed`): each names its caller's workspace.
+const OUTSIDE_METHODS = new Set(["describe", "xshare.list", "xshare.roster", "session.read", "session.file", "session.put", "session.message"]);
 
 export type Station = { id: string; name: string };
 /// A workspace a chat is shared with, as the client that shared it names it.
@@ -67,10 +74,11 @@ type State = {
   /// Stations of other workspaces a member said this workspace takes chats from, by `<as>/<station>/<workspace>`
   /// (`<station>` and `<as>/<station>` kept from before).
   hosts: Record<string, Host>;
-  /// Sessions here that wrote to another workspace's, and the stations they wrote to (those may answer).
+  /// Sessions here that wrote to another workspace's, and where they wrote to, `<workspace>/<station>` (that station
+  /// may answer them for that workspace only; a bare `<station>` kept from before is dropped: it said no workspace).
   replies: Record<string, string[]>;
-  /// When each of those last wrote there or was answered from there, by session and station (none kept from before:
-  /// when this station started).
+  /// When each of those last wrote there or was answered from there, by session and `<workspace>/<station>` (none kept
+  /// from before: when this station started).
   answered: Record<string, Record<string, number>>;
   /// The stations of this station's workspace each host was told last, as their hash, by `<as>/<host>/<workspace>`.
   roster: Record<string, string>;
@@ -87,6 +95,8 @@ export type XshareDeps = {
   ask: (station: string, request: Json) => Promise<Json>;
   /// The link and the title a chat goes by (by the session key its link names); a link is null outside a workspace.
   link: (chat: string) => string | null;
+  /// A chat's link on another station of workspace `ws` (where a chat of this one was handed over to).
+  linkAt?: (station: string, ws: string, chat: string) => string | null;
   title: (chat: string) => string;
   /// The chats (by the session keys their links name) a session.* request of another station reads or writes in.
   touches: (request: Record<string, unknown>) => string[];
@@ -172,9 +182,17 @@ export class ChatShares {
       for (const k of Object.keys(empty) as (keyof State)[]) if (isObject(s[k])) (empty as any)[k] = s[k];
     } catch {}
     const now = this.time.now();
-    for (const [session, stations] of Object.entries(empty.replies)) {
-      const at = (empty.answered[session] ??= {});
-      for (const station of Array.isArray(stations) ? stations : []) at[station] ??= now;
+    for (const [session, grants] of Object.entries(empty.replies)) {
+      // A grant kept from before names no workspace: no answer is bound to one, so none is taken from it.
+      const bound = (Array.isArray(grants) ? grants : []).filter((g) => typeof g === "string" && g.includes("/"));
+      if (bound.length === 0) {
+        delete empty.replies[session];
+        delete empty.answered[session];
+        continue;
+      }
+      empty.replies[session] = bound;
+      const at = (empty.answered[session] = Object.fromEntries(Object.entries(empty.answered[session] ?? {}).filter(([g]) => bound.includes(g))));
+      for (const grant of bound) at[grant] ??= now;
     }
     this.state = empty;
     return empty;
@@ -278,12 +296,15 @@ export class ChatShares {
     return null;
   }
 
-  /// The workspaces chats here are shared with that a station asks for: the one it says it asks for (`as`), when it is
-  /// one of its stations; else every one it is a station of.
-  private guestsOf(station: string, as: unknown): string[] {
-    const guests = this.readState().guests;
-    if (typeof as === "string") return station in (guests[as]?.stations ?? {}) ? [as] : [];
-    return Object.entries(guests).flatMap(([workspace, g]) => (station in g.stations ? [workspace] : []));
+  /// The workspace chats here are shared with that a station asks for: the one it says it asks for (`as`), when it is
+  /// one of its stations; none else (never the others the same station is in).
+  private guestsOf(station: string, as: string): string[] {
+    return station in (this.readState().guests[as]?.stations ?? {}) ? [as] : [];
+  }
+
+  /// Every workspace chats here are shared with that `station` is a station of: what it is told of, never what it may ask.
+  private guestWorkspacesOf(station: string): string[] {
+    return Object.entries(this.readState().guests).flatMap(([workspace, g]) => (station in g.stations ? [workspace] : []));
   }
 
   /// Whether this station may ask `target` of workspace `workspace` (not its own) anything: a station approved in
@@ -294,18 +315,21 @@ export class ChatShares {
     return target in (state.guests[workspace]?.stations ?? {});
   }
 
-  private addressOf(station: string, request: Json): { addressed: Json; outside: boolean } {
+  private addressOf(station: string, request: Json): { addressed: Json; outside: false } | { addressed: OutsideRequest; outside: true } {
     const as = typeof request?.workspace === "string" ? request.workspace : this.home();
     const own = as === null ? null : this.deps.cloud.membership(as);
     // Out of it (or a station of it): the transport says. Preserve any explicit `toWorkspace` so the receiving host
     // checks the actual destination workspace even on the same-workspace-peer shortcut.
-    if (own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: request, outside: false };
+    if (as === null || own === null || own.peers.some((p: Json) => p?.id === station)) return { addressed: request, outside: false };
     const workspace = this.targetWorkspaceFor(station, as, request);
     if (workspace === null) return { addressed: request, outside: false };
-    // For which of this station's workspaces, when it is not plain: not the home one, or the host's is one of this
-    // station's too (it would take the request for one of that workspace's).
-    const addressed = as !== this.home() || this.deps.cloud.membership(workspace) !== null ? { ...request, workspace, as } : { ...request, workspace };
-    return { addressed, outside: true };
+    return { addressed: this.outsideRequest(request, workspace, as), outside: true };
+  }
+
+  /// A request to a station of `workspace` (not this one's `as`) as it goes: always saying which of this station's
+  /// workspaces it is for, the home one too (that station checks that workspace's shares and replies alone).
+  private outsideRequest(request: Json, workspace: string, as: string): OutsideRequest {
+    return { ...request, method: String(request?.method ?? ""), workspace, as };
   }
 
   /// A request to another station as it is sent (`send` sends it): to one of another workspace with that workspace.
@@ -327,12 +351,15 @@ export class ChatShares {
   /// A request to another station as `address` makes it, sent (`send`). A message of a session to another workspace's
   /// lets that station answer it from then; one not taken, no more than before.
   async send(station: string, request: PeerRequest, send: (request: Json) => Promise<Json>): Promise<Json> {
-    const { addressed, outside } = this.addressOf(station, request);
-    const session = request?.method === "session.message" && outside && typeof request?.session === "string" ? (request.session as string) : null;
-    if (session === null) return send(addressed);
+    const address = this.addressOf(station, request);
+    if (!address.outside) return send(address.addressed);
+    const { addressed } = address;
+    const session = addressed.method === "session.message" && typeof addressed.session === "string" ? addressed.session : null;
+    const toWorkspace = typeof addressed.toWorkspace === "string" && addressed.toWorkspace !== "" ? addressed.toWorkspace : null;
+    if (session === null || toWorkspace === null) return send(addressed);
     const state = this.readState();
     const before = { replies: state.replies[session], answered: state.answered[session] };
-    this.noteSent(session, station);
+    this.noteSent(session, station, toWorkspace);
     try {
       return await send(addressed);
     } catch (e) {
@@ -346,11 +373,13 @@ export class ChatShares {
     }
   }
 
-  private noteSent(session: string, station: string) {
+  /// Session `session` wrote to workspace `workspace` on `station`: that station may answer it for that workspace.
+  private noteSent(session: string, station: string, workspace: string) {
     const state = this.readState();
+    const grant = `${workspace}/${station}`;
     const had = state.replies[session] ?? [];
-    if (!had.includes(station)) state.replies[session] = [...had, station];
-    state.answered[session] = { ...state.answered[session], [station]: this.time.now() };
+    if (!had.includes(grant)) state.replies[session] = [...had, grant];
+    state.answered[session] = { ...state.answered[session], [grant]: this.time.now() };
     const keys = Object.keys(state.replies);
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_REPLIES))) {
       delete state.replies[k];
@@ -359,21 +388,29 @@ export class ChatShares {
     this.writeState();
   }
 
-  /// Whether `station` may currently answer session `session` here (read-only check without extending TTL).
-  private canAnswer(session: string, station: string): boolean {
+  /// Whether `station` may currently answer session `session` here for its workspace `as` (read-only check without
+  /// extending TTL): the session wrote to that workspace on that station.
+  private canAnswer(session: string, station: string, as: string): boolean {
     const state = this.readState();
-    if (!(state.replies[session] ?? []).includes(station)) return false;
-    return this.time.now() - (state.answered[session]?.[station] ?? 0) < XSHARE_IDLE_MS;
+    const grant = `${as}/${station}`;
+    if (!(state.replies[session] ?? []).includes(grant)) return false;
+    return this.time.now() - (state.answered[session]?.[grant] ?? 0) < XSHARE_IDLE_MS;
   }
 
-  /// Whether `station` may answer session `session` here: it wrote to it, and it or that station spoke within
-  /// XSHARE_IDLE_MS (which it does now, from when it goes on).
-  private answers(session: string, station: string): boolean {
-    if (!this.canAnswer(session, station)) return false;
+  /// Whether `station` may answer session `session` here for its workspace `as`: the session wrote to it there, and
+  /// one of them spoke within XSHARE_IDLE_MS (which it does now, from when it goes on).
+  private answers(session: string, station: string, as: string): boolean {
+    if (!this.canAnswer(session, station, as)) return false;
     const state = this.readState();
-    (state.answered[session] ??= {})[station] = this.time.now();
+    (state.answered[session] ??= {})[`${as}/${station}`] = this.time.now();
     this.writeState();
     return true;
+  }
+
+  /// What a writer allowed in a chat handed over from here is told: where it is now, and that its shares stayed here.
+  private movedError(handed: HandedChat, chat: string): string {
+    const ws = handed.ws ?? this.home();
+    return chatMovedError(handed.station, ws === null ? null : (this.deps.linkAt?.(handed.station, ws, chat) ?? null));
   }
 
   // ── running ──
@@ -515,9 +552,12 @@ export class ChatShares {
         hosted.hash = hash;
       }
       if (from !== "") hosted.from = from;
+      const audience = this.audience(share);
+      // A removal still owed for the workspace the chat is in again is superseded: its stations are told the current
+      // row instead (sent late, it would erase that row).
+      this.dropSuperseded(hosted, from, audience);
       this.writeState();
       await flushStaleFrom(chat, hosted);
-      const audience = this.audience(share);
       for (const [key, [workspace, station]] of audience) {
         if (hosted.told[key] === hosted.version) continue;
         const said = { method: "xshare.changed", chat, version: hosted.version, title, link, write: share.write, from, fromName: this.nameOf(from) };
@@ -615,7 +655,7 @@ export class ChatShares {
       if (!this.listed.has(key)) {
         const mark = this.heard.get(key) ?? 0;
         try {
-          const got = await this.deps.ask(host, { method: "xshare.list", workspace, as });
+          const got = await this.deps.ask(host, this.outsideRequest({ method: "xshare.list" }, workspace, as));
           if ((this.heard.get(key) ?? 0) !== mark) {
             this.again = true;
             continue;
@@ -637,7 +677,7 @@ export class ChatShares {
       const roster = this.roster(as);
       if (roster !== null && Object.values(state.borrowed).some(ofHost) && state.roster[key] !== roster.hash) {
         try {
-          await this.deps.ask(host, { method: "xshare.roster", workspace, stations: roster.stations, as });
+          await this.deps.ask(host, this.outsideRequest({ method: "xshare.roster", stations: roster.stations }, workspace, as));
           state.roster[key] = roster.hash;
         } catch (e) {
           if (!(e instanceof Refused)) pending = true;
@@ -658,12 +698,22 @@ export class ChatShares {
     }
   }
 
+  /// Drops the removals owed for chats of `from` (`hosted.staleFrom[from]`) to stations it is shared with now.
+  private dropSuperseded(hosted: Hosted, from: string, audience: Map<string, [string, string]>) {
+    const owed = from === "" ? undefined : hosted.staleFrom?.[from];
+    if (owed === undefined) return;
+    const left = owed.filter((key) => !audience.has(key));
+    if (left.length > 0) hosted.staleFrom![from] = left;
+    else delete hosted.staleFrom![from];
+    if (Object.keys(hosted.staleFrom!).length === 0) delete hosted.staleFrom;
+  }
+
   /// Expands legacy `<station>` entries in `hosted.told` to `<workspace>/<station>` across every guest workspace
   /// containing that station, so delivering to one workspace never drops a pending removal for another.
   private expandLegacyTold(hosted: Hosted) {
     for (const key of Object.keys(hosted.told)) {
       if (key.includes("/")) continue;
-      for (const ws of this.guestsOf(key, undefined)) hosted.told[`${ws}/${key}`] ??= -1;
+      for (const ws of this.guestWorkspacesOf(key)) hosted.told[`${ws}/${key}`] ??= -1;
       delete hosted.told[key];
     }
   }
@@ -762,12 +812,17 @@ export class ChatShares {
   }
 
   /// A request of a station that is not of this workspace (`workspace`: the one of this station's it names; absent:
-  /// the home one): only what is shared with its workspace, or an answer to a session here that wrote to it.
+  /// the home one): only what is shared with the workspace it says it asks for (`as`), or an answer to a session here
+  /// that wrote to that workspace on it.
   async outside(peer: string, rawRequest: unknown, workspace?: string): Promise<Json> {
     const request = validateWirePeerRequest(rawRequest);
     const method = typeof request.method === "string" ? request.method : "";
     const here = workspace ?? this.home();
+    // A host's notice: the workspace it is of (`from`) is checked against what this workspace approved.
     if (method === "xshare.changed") return this.changed(peer, request, here);
+    if (!OUTSIDE_METHODS.has(method)) throw new Error(`${method} is not open to other workspaces: only reading and writing in the chats shared with them`);
+    // Every other request is for one workspace of the calling station's: that one's shares and replies alone.
+    const as = callerWorkspace(request);
     const isDelivery = method === "session.message" || method === "session.put";
     const reqToWs = typeof request.toWorkspace === "string" && request.toWorkspace !== "" ? request.toWorkspace : null;
     if (isDelivery && reqToWs === null) {
@@ -782,14 +837,14 @@ export class ChatShares {
     if (isDelivery && targetWs !== null) {
       if (handed !== null) {
         const handedWs = handed.ws ?? this.home();
-        if (handedWs === targetWs && this.canAnswer(to, peer)) {
-          throw new Error(chatMovedError(handed.station));
+        if (handedWs === targetWs && this.canAnswer(to, peer, as)) {
+          throw new Error(this.movedError(handed, to));
         }
-      } else if (this.chatWs(to) === targetWs && this.answers(to, peer)) {
+      } else if (this.chatWs(to) === targetWs && this.answers(to, peer, as)) {
         return this.deps.inbox(peer, request, targetWs);
       }
     }
-    const guests = this.guestsOf(peer, request.as);
+    const guests = this.guestsOf(peer, as);
     if (guests.length === 0) throw new Error("this station shares no chat with your workspace");
     switch (method) {
       case "describe":
@@ -797,19 +852,17 @@ export class ChatShares {
       case "xshare.list":
         return this.list(peer, here, guests);
       case "xshare.roster":
-        return this.rosterOf(peer, guests[0]!, request);
+        return this.rosterOf(peer, as, request);
       case "session.read":
       case "session.file":
         this.check(guests, request, false, targetWs);
         return this.deps.inbox(peer, request, targetWs);
-      case "session.put":
-      case "session.message": {
+      default: {
         this.check(guests, request, true, targetWs, handed !== null);
-        if (handed !== null) throw new Error(chatMovedError(handed.station));
+        if (handed !== null) throw new Error(this.movedError(handed, to));
         return this.deps.inbox(peer, request, targetWs);
       }
     }
-    throw new Error(`${method} is not open to other workspaces: only reading and writing in the chats shared with them`);
   }
 
   /// Whether a request reads (or writes in) a chat of `targetWs` (when given) shared with one of `workspaces`; throws

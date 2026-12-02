@@ -218,6 +218,8 @@ export type HubOptions = {
   places?: Places;
   /// A session's page in still.fail (its /o/ link), when the station is in a workspace.
   link?: (key: string) => string | undefined;
+  /// A chat's page on another station of workspace `ws` (where one of this station's chats was handed over to).
+  linkAt?: (station: string, ws: string, key: string) => string | undefined;
   /// The workspaces the station is in now, its home one first; none outside any.
   workspaces?: () => string[];
   /// This station's id in its workspaces (null: none yet, outside any).
@@ -442,6 +444,7 @@ export class Hub {
   readonly internal: InternalChat | null;
   readonly drivers: Map<string, AgentDriver>;
   readonly link: (key: string) => string | undefined;
+  readonly linkAt: (station: string, ws: string, key: string) => string | undefined;
   readonly workspaces: () => string[];
   readonly station: () => string | null;
   readonly cold: ColdStorage;
@@ -659,6 +662,7 @@ export class Hub {
     this.internal = options.internal ?? null;
     this.drivers = new Map(options.drivers.map((d) => [d.runtime(), d]));
     this.link = options.link ?? (() => undefined);
+    this.linkAt = options.linkAt ?? (() => undefined);
     this.workspaces = options.workspaces ?? (() => []);
     this.station = options.station ?? (() => null);
     this.cold = options.cold ?? NOTHING_COLD;

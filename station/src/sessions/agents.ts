@@ -382,6 +382,10 @@ export const AgentsLive = (control: Control) =>
         toolsHeard: (session) => mcp.heard(session),
         internal: new InternalChat(),
         link: pageOf,
+        linkAt: (station, ws, key) => {
+          const s = pages(ws);
+          return s ? sessionPage({ ...s, station }, ws, key) : undefined;
+        },
         workspaces: () => cloud.fullMemberships().map((m) => m.workspace),
         station: () => cloud.state?.station ?? null,
         // (a preset's folder on another station told by that station's name: its own mark's, else the roster's)
@@ -600,6 +604,7 @@ export const AgentsLive = (control: Control) =>
         prepareIndex: () => shareIndex.request(),
         ask: (station, request) => remote.ask(station, request),
         link: (chat) => hub.link(chat) ?? null,
+        linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,
         // As its messages are headed (sender: as the chat list calls it).
         title: (chat) => {
           try {
