@@ -9,6 +9,8 @@ readops_local = { path = "../../station/packages/readops_local" }
 host_vault = { path = "../host_vault" }
 host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
+host_devices = { path = "../host_devices" }
+host_connects = { path = "../host_connects" }
 host_native = { path = "../host_native" }
 crypto = { workspace = true }
 base_codec = { path = "../../base/packages/base_codec" }
@@ -35,7 +37,17 @@ js_json = { path = "../../station/packages/js_json" }
 pieces = { path = "../../station/packages/pieces" }
 station_jobs = { path = "../../station-main/packages/station_jobs" }
 station_sys = { path = "../../station-main/packages/station_sys" }
+station_sessions_host = { path = "../../station-main/packages/station_sessions_host" }
+station_devices = { path = "../../station-main/packages/station_devices" }
+station_common = { path = "../../station-main/packages/station_common" }
+sessions_actors = { path = "../../station/packages/sessions_actors" }
+nodepath = { path = "../../station/packages/nodepath" }
 
 [link.linux]
 c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+libs = ["pthread"]
+
+[link.macos]
+c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread"]

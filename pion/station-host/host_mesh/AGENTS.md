@@ -1,12 +1,12 @@
 # host_mesh
 
-Vertical, self-contained Mesh, PeerAuth, Joined-Lock, Streaming Forward/Proxy,
-`stationFile`, and `xshare.session` actor package for `pion/station-host`.
+The station's mesh for `pion/station-host`: the presence socket and the one iroh endpoint (`Plane`), requests
+between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` and `xshare.session` actor.
 
 ## Architecture
 
 - Single serial OS-thread `MeshActor` (`src/actor.pion`) owning `host_runtime::Mailbox[MeshCmd]`
-  and in-memory authorization/lock/xshare/forward state (zero disk I/O in the actor thread).
+  and in-memory authorization/lock/xshare state (zero disk I/O in the actor thread).
   `MeshHandle::stop()` drains and exits the actor cleanly without requiring `CancelToken`.
 - Cryptographic lock verification (`src/lock_crypto.pion`, `src/lock_state.pion`) delegates to
   `pion/rules/packages/lock` (`lock_chain` + `fold`) over `crypto` (RFC 8032 Ed25519 / SHA-256 /
@@ -17,10 +17,39 @@ Vertical, self-contained Mesh, PeerAuth, Joined-Lock, Streaming Forward/Proxy,
 - `src/enroll.pion` provides atomic `enroll_join(...)` matching `station/src/cli.ts:89-216`
   (clone-and-verify before commit, locked-workspace invariant, `kept another` 409 protection,
   64-hex pin/rig checks, existing rig preservation, and rig-only -> full home promotion).
-- `src/forward.pion` implements `serve_peer_forward`, `proxy_peer_http_conn`, and receiver-side
-  `admit_inbound_peer_port` over `PeerDialer` (never dialing local `127.0.0.1:<target_port>`),
-  `host_runtime::Stream` + `io_copy_duplex` + `CancelToken`, with `Host`/`Origin` authority
-  checks and non-blocking cancellable request head reading.
+- `Plane` (`src/presence.pion`, one OS thread) is the only owner of the endpoint and the only transport between
+  stations. Other actors reach it through `PlaneInbox` messages that are `Send`: closures and `Bytes` never cross
+  threads (a request's or an answer's bytes travel as a `String`, which keeps every byte). Its shell calls use
+  negative ids; the sessions actor, which owns the shell's completion queue, forwards them here.
+- `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while the sessions actor still forwards
+  the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
+  once instead of waiting out QUIC's idle timeout.
+- `src/peer_rpc.pion` carries `stillfail/station/2` (station/src/mesh/peer.ts): `PlaneInbox::ask_to`/`ask` dial one
+  connection per request and answer through a `Reply` (a queue, a token and a system event that wakes the asker;
+  `PeerReply.unreached` sets a transport failure apart from a refusal by type, never by its words);
+  `PlaneInbox::serve` hands admitted requests of the named methods to a queue. A part that serves requests
+  registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
+  every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
+  changed, so it reads them again then instead of on a timer.
+- `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
+  tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
+  the mesh front, so it cannot carry a plain TCP socket.
+- `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
+  place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
+  made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
+- `src/member.pion` is the member door (`stillfail/admin/1`, station/src/mesh/serve.ts): `mesh_door::DoorConn` runs the
+  hello, renewals and one request a stream; `credential_member` checks the credential as credential.ts `verifyMember`
+  does, `lock::admit` the device where the workspace's lock is pinned; an app device of a member the lock binds by a
+  lock of their own goes by that lock (`src/member_person.pion`: the chain the rules choose among the kept one and the
+  hello's `lock.person`, kept once brought). A pending lock file that cannot be read counts as one named. Admitted
+  requests go to the part registered with `PlaneInbox::members` as a `MemberNote::Asked` carrying the `Viewer`; never
+  trust a header or body for who asks. An answer told as it goes (an event stream) is `MemberAsk::stream` then
+  `more` (`src/member_stream.pion`), bounded behind its reader and ended once its door's member is another (a renewal or check changing their workspace, role or person); its end is told back as `MemberNote::Gone`. The plane answers itself what its
+  store holds: `GET/POST /lock` and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, the
+  control plane's redemption fetched through the shell, never blocking the plane).
+- `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
+  request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
+  a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.
 - `src/file_transfer.pion` implements off-actor streaming `FileStore` with authenticated caller
   identity, per-`(workspace, session_id)` root isolation, `O_NOFOLLOW` path walks (zero symlink
   escape), bounded staging quota, and offset `pread`/`pwrite` I/O.

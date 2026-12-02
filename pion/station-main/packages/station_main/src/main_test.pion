@@ -1990,6 +1990,7 @@ fn test_init_pre_handover_with_deps(
     job_notify_ready: [false],
     rig_can_migrate: [true],
     rig_load_failed: [false],
+    remote_disk_gate: station_ops::DiskLowGate::new(fn() -> station_ops::DiskTier { station_ops::DiskTier::Ok }, fn() -> Int64 { 0L }),
     sep: "/",
   }
 }
@@ -2091,6 +2092,9 @@ fn default_rig_dispatch_hooks() -> RigDispatchHooks {
     pread_ro_hook: None,
     close_ro_hook: None,
     unlink_under_hook: None,
+    clone_file_hook: None,
+    clone_verified_hook: None,
+    find_donors_hook: None,
   }
 }
 

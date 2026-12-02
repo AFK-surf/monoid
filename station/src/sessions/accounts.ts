@@ -606,10 +606,13 @@ export class Accounts {
       throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
     }
     // Those whose processes kept missing the station's tools are passed over (FB-66): none other of its runtime's, it goes
-    // on on another runtime's; none there either, on those it has rather than none.
+    // on on another runtime's paid for already, never one billed per use (as `toolsUnreachable`: what kept them from the
+    // tools is seldom the account's, and a key nobody chose for this chat took it, 2026-12-02); none there either, on
+    // those it has rather than none.
     const reachable = row.profilePinned ? pooled : pooled.filter((p) => !this.toolsOutOf(p.id, runtime));
     if (reachable.length === 0 && pooled.length > 0) {
-      const moved = elsewhere(keptProfiles);
+      const own = all.find((p) => p.id === row.profile);
+      const moved = elsewhere(keptProfiles, own !== undefined ? !billedPerUse(own) : pooled.some((p) => !billedPerUse(p)));
       if (moved) return moved;
     }
     const candidates = reachable.length > 0 ? reachable : pooled;
@@ -996,7 +999,7 @@ export class Accounts {
   }
 
   /// Session `key`'s processes of `runtime` on `ranOn` (null: the session's own profile) kept missing the station's tools:
-  /// three in a row, the last after a backoff longer than a station handover (actor_run.mbt `continue_undeclared_end`,
+  /// three in a row, the last after a backoff longer than a station handover (stillfail-pion `continue_undeclared_end`,
   /// FB-66). That profile is passed over for that runtime (`toolsOutOf`) until a turn on it reaches them (`toolsReached`)
   /// or for TOOLS_OUT_FOR_MS, and a session left to the station goes on on another profile of its runtime that can run
   /// its model, else on another runtime's (`takeAcross`), never from one paid for already to one billed per use. The

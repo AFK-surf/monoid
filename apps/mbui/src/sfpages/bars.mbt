@@ -2,7 +2,7 @@
 // show directly on the bottom bar; with more than 4, the first 3 stay pinned to the bottom bar and the rest live in
 // the 4th-slot overflow menu. Dragging any row reorders across the whole list (so a menu item can be dragged straight
 // into the pinned 3 slots and vice versa), saved via @settings.save_bar_places into `BAR_SIZE`-capped sets for wire
-// compatibility. On iPhone Duo (`@sf.native_on()`), up to 4 places are configured in a single card.
+// compatibility.
 
 ///|
 /// The page made once as nodes in node `v`, in the frame it is given, laid out by the `width` its frame gives it.
@@ -15,25 +15,17 @@ pub fn bars_node(
   width? : () -> Double,
 ) -> Unit {
   let flat = fn() { @sfbase.bars_flat((core.bars)().0) }
-  let has_menu = fn() { !@sf.native_on() && !@sfbase.bar_menu_of(flat()).is_empty() }
-  let pick_add = fn(native : Bool, from : @sf.Beside) {
+  let has_menu = fn() { !@sfbase.bar_menu_of(flat()).is_empty() }
+  let pick_add = fn(from : @sf.Beside) {
     let now = @sfbase.bars_flat((core.bars)().0)
     let left = @settings.all_places.filter(fn(p) { !now.contains(p) })
     let choices = left.map(fn(p) { @sf.choice(p, bar_place_name(p), icon=@sfbase.place_icon(p)) })
-    let title = if native { "" } else { @sf.t("android-misc.bar.pick.add") }
-    @sf.pick(title, choices, "", fn(place) {
+    @sf.pick(@sf.t("android-misc.bar.pick.add"), choices, "", fn(place) {
       let cur = @sfbase.bars_flat((core.bars)().0)
-      let limit = if native { @settings.bar_size } else { @settings.all_places.length() }
-      if !cur.contains(place) && cur.length() < limit {
+      if !cur.contains(place) && cur.length() < @settings.all_places.length() {
         @settings.save_bar_places(core, cur + [place])
       }
     }, from~)
-  }
-  let blocks = fn() {
-    if @sf.native_on() {
-      return ["list/native"]
-    }
-    ["list", "foot"]
   }
   @sf.page_node(
     v,
@@ -42,17 +34,16 @@ pub fn bars_node(
     frame~,
     said?,
     width?,
-    lead=fn() { @sf.t(if @sf.native_on() { "android-misc.bar.noteOne" } else { "android-misc.bar.note" }) },
+    lead=fn() { @sf.t("android-misc.bar.note") },
     small=fn() { @sf.t("android-misc.bar.small") },
-    blocks,
+    fn() { ["list", "foot"] },
     fn(b, key) {
       match key {
         "foot" =>
           @sf.page_note_node(b, fn() {
             @sf.t(if has_menu() { "android-misc.bar.foot.many" } else { "android-misc.bar.foot.one" })
           })
-        "list/native" => bar_places_sections_node(b, core, true, flat, fn(from) { pick_add(true, from) })
-        _ => bar_places_sections_node(b, core, false, flat, fn(from) { pick_add(false, from) })
+        _ => bar_places_sections_node(b, core, flat, pick_add)
       }
     },
   )
@@ -79,22 +70,18 @@ priv struct BarHeld {
 }
 
 ///|
-/// Renders the bottom bar's pinned section (or single native card on iPhone Duo) and the 4th-slot menu section under
-/// one shared drag host so rows can be dragged seamlessly between both sections.
+/// Renders the bottom bar's pinned section and the 4th-slot menu section under one shared drag host so rows can be
+/// dragged seamlessly between both sections.
 fn bar_places_sections_node(
   host : @view.View,
   core : Core,
-  native : Bool,
   flat : () -> Array[String],
   pick_add : (@sf.Beside) -> Unit,
 ) -> Unit {
-  let fixed = fn() { if native { flat() } else { @settings.bar_split(flat()).0 } }
-  let menu = fn() { if native { [] } else { @settings.bar_split(flat()).1 } }
-  let has_menu = fn() { !native && !@sfbase.bar_menu_of(flat()).is_empty() }
-  let can_add = fn() {
-    let n = flat().length()
-    if native { n < @settings.bar_size } else { n < @settings.all_places.length() }
-  }
+  let fixed = fn() { @settings.bar_split(flat()).0 }
+  let menu = fn() { @settings.bar_split(flat()).1 }
+  let has_menu = fn() { !@sfbase.bar_menu_of(flat()).is_empty() }
+  let can_add = fn() { flat().length() < @settings.all_places.length() }
   let put_at = fn(j : Int, to : Int) {
     let now = @sfbase.bars_flat((core.bars)().0)
     if to != j && j >= 0 && j < now.length() && to >= 0 && to < now.length() {
@@ -246,18 +233,14 @@ fn bar_places_sections_node(
     })
   }
 
-  if native {
-    make_card(host, fixed, can_add)
-  } else {
-    @sf.section_node(host, fn() { @sf.t("android-misc.bar.section.fixed") }, fn(sec) {
-      make_card(sec, fixed, fn() { !has_menu() && can_add() })
+  @sf.section_node(host, fn() { @sf.t("android-misc.bar.section.fixed") }, fn(sec) {
+    make_card(sec, fixed, fn() { !has_menu() && can_add() })
+  })
+  host.show(has_menu, fn(m) {
+    @sf.section_node(m, fn() { @sf.t("android-misc.bar.section.menu") }, fn(sec) {
+      make_card(sec, menu, can_add)
     })
-    host.show(has_menu, fn(m) {
-      @sf.section_node(m, fn() { @sf.t("android-misc.bar.section.menu") }, fn(sec) {
-        make_card(sec, menu, can_add)
-      })
-    })
-  }
+  })
 
   // The dragged row floating above both sections while held.
   host.show(fn() { held.get() is Some(_) }, fn(o) {

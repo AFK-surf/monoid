@@ -724,7 +724,7 @@ fn ServeRunner::enqueue_relay_piece(self : ServeRunner, req_id : Int, piece : Op
     Some(s) => s
     None => return
   }
-  st.relay_queue.push(piece)
+  st.relay_q_head = enqueue_relay_coalesce(st.relay_queue, st.relay_q_head, piece)
   if st.phase == PHASE_RELAY_STREAMING && !st.relay_busy {
     self.pump_relay(stream_id)
   }

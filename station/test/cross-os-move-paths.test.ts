@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { mbReaderBinary, pionBinary, resetReaderSelectionStateForTest, setPionProbeRunnerForTest } from "../src/read/mb-reader.ts";
+import { pionBinary } from "../src/read/mb-reader.ts";
 import { placeSoon } from "../src/replica/carry.ts";
 import { carriedTo, moved } from "../src/replica/restore.ts";
 import { importHandedUsage, importRows, newCtx } from "../src/store/handover.ts";
@@ -150,18 +150,11 @@ test("importRows and importHandedUsage rewrite Windows source paths to local dat
   }
 });
 
-test("placeSoon places Windows-origin carry files onto local dataDir under available reader engines", async (t) => {
-  const mb = mbReaderBinary();
-  const pion = pionBinary();
-  const engines: Array<"pion" | "mb"> = [...(pion ? ["pion" as const] : []), ...(mb ? ["mb" as const] : [])];
-  if (engines.length === 0) return t.skip("no reader binary built");
-
-  for (const engine of engines) {
-    const prev = process.env.STILLFAIL_READER_ENGINE;
-    process.env.STILLFAIL_READER_ENGINE = engine;
-    resetReaderSelectionStateForTest();
-    setPionProbeRunnerForTest(null);
-    try {
+test("placeSoon places Windows-origin carry files onto local dataDir under the reader", async (t) => {
+  if (pionBinary() === null) return t.skip("the reader (stillfail-pion) is not built here");
+  const engine = "pion";
+  {
+    {
       const base = tempDir(`sf-cross-os-place-${engine}-`);
       const dataDir = join(base, "data");
       const fromDir = join(base, "from");
@@ -214,7 +207,7 @@ test("placeSoon places Windows-origin carry files onto local dataDir under avail
       const wsHere = join(roomHere, "workspace");
       const trHere = join(dataDir, "transcripts", "agy", "conv-win.jsonl");
 
-      const res = await placeSoon(dataDir, indexPath, fromDir, null, null, null, true, undefined, {
+      const res = await placeSoon(dataDir, indexPath, fromDir, null, null, null, true, {
         allowedRooms: { "chat:c-win": roomHere },
         allowedWorkspaces: { "chat:c-win": wsHere },
         allowedTranscripts: [trHere],
@@ -226,10 +219,6 @@ test("placeSoon places Windows-origin carry files onto local dataDir under avail
       assert.equal(readFileSync(join(wsHere, "notes.txt"), "utf8"), wsBody);
       assert.ok(existsSync(trHere), `${engine}: transcript file missing`);
       assert.equal(readFileSync(trHere, "utf8"), trBody);
-    } finally {
-      if (prev === undefined) delete process.env.STILLFAIL_READER_ENGINE;
-      else process.env.STILLFAIL_READER_ENGINE = prev;
-      resetReaderSelectionStateForTest();
     }
   }
 });

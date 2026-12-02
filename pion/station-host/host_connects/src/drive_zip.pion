@@ -1,0 +1,192 @@
+import "base_codec"
+
+// Pure-Pion PK ZIP (Store Method 0 + IEEE CRC32) with symlink & protected-dir confinement.
+
+fn crc32_bytes(b : Bytes) -> UInt {
+  let mut crc : UInt = 0xFFFFFFFFU
+  for i in 0..<b.length() {
+    crc = crc ^ (b[i].to_int() & 0xFF).to_uint()
+    for _ in 0..<8 {
+      if (crc & 1U) != 0U { crc = (crc >> 1) ^ 0xEDB88320U } else { crc = crc >> 1 }
+    }
+  }
+  crc ^ 0xFFFFFFFFU
+}
+
+fn push_u16_le(out : Array[Byte], v : Int) -> Unit {
+  out.push((v & 0xFF) as Byte)
+  out.push(((v >> 8) & 0xFF) as Byte)
+}
+
+fn push_u32_le(out : Array[Byte], v : UInt) -> Unit {
+  out.push((v & 0xFFU).to_int() as Byte)
+  out.push(((v >> 8) & 0xFFU).to_int() as Byte)
+  out.push(((v >> 16) & 0xFFU).to_int() as Byte)
+  out.push(((v >> 24) & 0xFFU).to_int() as Byte)
+}
+
+fn push_bytes(out : Array[Byte], b : Bytes) -> Unit {
+  for i in 0..<b.length() { out.push(b[i]) }
+}
+
+fn collect_zip_files_safe(
+  full : String,
+  prefix : String,
+  root_real : String,
+  prot : Array[String],
+  acc : Array[(String, Bytes)],
+) -> Result[Unit, DriveErr] {
+  let lst = match stat_nofollow(full) {
+    Ok(s) => s
+    Err(_) => return Err(d_err(404, "not_found", "path missing while zipping"))
+  }
+  if lst.is_symlink {
+    return Err(d_err(403, "path_escape", "symlinks are not permitted inside zip archives"))
+  }
+  let real = match path_realpath_opt(full) {
+    Some(p) => p
+    None => return Err(d_err(403, "path_escape", "cannot resolve path while zipping"))
+  }
+  if is_protected_candidate(real, prot) {
+    return Err(d_err(403, "protected", "station data directory is protected"))
+  }
+  if !path_within(real, root_real) {
+    return Err(d_err(403, "path_escape", "path escapes root while zipping"))
+  }
+  if lst.is_dir {
+    let xs = match read_dir_names(full) {
+      Some(entries) => entries
+      None => return Err(d_err(500, "io_error", "cannot read directory while zipping"))
+    }
+    for name in xs {
+      if name.starts_with(".stillfail-up-") { continue }
+      let next_p = if prefix == "" { name } else { prefix + "/" + name }
+      collect_zip_files_safe(full + "/" + name, next_p, root_real, prot, acc)?
+    }
+  } else {
+    match read_file_bytes(full) {
+      Ok(b) => acc.push((prefix, b))
+      Err(_) => return Err(d_err(500, "io_error", "cannot read file while zipping"))
+    }
+  }
+  Ok(())
+}
+
+fn build_zip_bytes(entries : Array[(String, Bytes)]) -> Bytes {
+  let body : Array[Byte] = []
+  let central : Array[Byte] = []
+  for item in entries {
+    let (name, data) = item
+    let nb = name.to_bytes()
+    let off = body.length().to_uint()
+    let crc = crc32_bytes(data)
+    let sz = data.length().to_uint()
+    push_u32_le(body, 0x04034B50U)
+    push_u16_le(body, 20)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u16_le(body, 0)
+    push_u32_le(body, crc)
+    push_u32_le(body, sz)
+    push_u32_le(body, sz)
+    push_u16_le(body, nb.length())
+    push_u16_le(body, 0)
+    push_bytes(body, nb)
+    push_bytes(body, data)
+    push_u32_le(central, 0x02014B50U)
+    push_u16_le(central, 20)
+    push_u16_le(central, 20)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u32_le(central, crc)
+    push_u32_le(central, sz)
+    push_u32_le(central, sz)
+    push_u16_le(central, nb.length())
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u16_le(central, 0)
+    push_u32_le(central, 0U)
+    push_u32_le(central, off)
+    push_bytes(central, nb)
+  }
+  let cd_off = body.length().to_uint()
+  let cd_sz = central.length().to_uint()
+  for b in central { body.push(b) }
+  push_u32_le(body, 0x06054B50U)
+  push_u16_le(body, 0)
+  push_u16_le(body, 0)
+  push_u16_le(body, entries.length())
+  push_u16_le(body, entries.length())
+  push_u32_le(body, cd_sz)
+  push_u32_le(body, cd_off)
+  push_u16_le(body, 0)
+  let out = Bytes::new(body.length())
+  for i in 0..<body.length() { out[i] = body[i] }
+  out
+}
+
+fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (root_real, clean_rel, full) = resolve_drive_target_with_prot(data, prot, viewer, root, rel, anywhere, true)?
+  let name = drive_base_name(full)
+  let zip_name = name + ".zip"
+  let zip_full = drive_parent_dir(full) + "/" + zip_name
+  let zip_rel = if clean_rel.contains("/") {
+    let idx = clean_rel.length() - name.length()
+    clean_rel.slice(0, idx) + zip_name
+  } else { zip_name }
+  let files : Array[(String, Bytes)] = []
+  collect_zip_files_safe(full, name, root_real, prot, files)?
+  let raw = build_zip_bytes(files)
+  if !write_atomic_bytes(zip_full, raw) {
+    return Err(d_err(500, "io_error", "cannot write zip"))
+  }
+  Ok(base_codec::json_obj([
+    ("name", base_codec::json_str(zip_name)),
+    ("path", base_codec::json_str(zip_rel)),
+    ("size", base_codec::json_int(raw.length())),
+  ]))
+}
+
+pub fn drive_op_zip(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  drive_op_zip_with_prot(data, protected_dirs(w, data), viewer, root, rel, anywhere)
+}
+
+pub fn drive_op_stage(w : World, data : String, viewer : DriveViewer, root : String, rel : String, zip : Bool, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {
+  let (root_real, _, full) = resolve_drive_target(w, data, viewer, root, rel, anywhere, true)?
+  let st = match stat_follow(full) {
+    Ok(s) => s
+    Err(-2) => return Err(d_err(404, "not_found", "not found"))
+    Err(_) => return Err(d_err(500, "io_error", "cannot stat"))
+  }
+  if st.is_dir && !zip {
+    return Err(d_err(409, "is_a_directory", "cannot stage a folder without zip"))
+  }
+  let stage_dir = data + "/uploads/staged"
+  if !fs_mkdir_p(w, stage_dir) { return Err(d_err(500, "io_error", "cannot create uploads/staged")) }
+  let base = drive_base_name(full)
+  let out_name = if zip { base + ".zip" } else { base }
+  let nonce = random_hex_str(6)
+  let dest = stage_dir + "/" + nonce + "-" + out_name
+  let raw = if zip {
+    let files : Array[(String, Bytes)] = []
+    collect_zip_files_safe(full, base, root_real, protected_dirs(w, data), files)?
+    build_zip_bytes(files)
+  } else {
+    match read_file_bytes(full) {
+      Ok(b) => b
+      Err(_) => return Err(d_err(500, "io_error", "cannot read file to stage"))
+    }
+  }
+  if !write_atomic_bytes(dest, raw) {
+    return Err(d_err(500, "io_error", "cannot write staged file"))
+  }
+  Ok(base_codec::json_obj([
+    ("name", base_codec::json_str(out_name)),
+    ("path", base_codec::json_str(dest)),
+    ("size", base_codec::json_int(raw.length())),
+  ]))
+}

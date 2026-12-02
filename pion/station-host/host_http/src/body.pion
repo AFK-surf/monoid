@@ -1,5 +1,6 @@
 import "http1"
 import "json"
+import "host_runtime"
 
 pub struct Reply { pub status : Int; pub body : String }
 
@@ -15,9 +16,44 @@ pub struct BodyStream {
 
 pub enum Handler {
   Respond(Reply)
+  Raw(Int, Array[(String, String)], String)
   Text((String) -> Reply)
   Json((json::JsonValue) -> Reply)
   Stream(BodyStream)
+  // The reply given later through `Pending` (by another actor), the HTTP actor serving its other clients meanwhile.
+  Later((json::JsonValue, Pending) -> Unit)
+  // Raw body variant of `Later` (no forced JSON parse — for binary uploads or custom text bodies).
+  LaterText((String, Pending) -> Unit)
+}
+
+// A reply to a request held open: told to the HTTP actor that holds it (its `answers`, waking it), or to a
+// channel its caller waits on. One whose client went away meanwhile is dropped.
+pub struct Pending {
+  answers : Option[host_runtime::Mailbox[Answered]]
+  client : Int
+  serial : Int64
+  wait : Option[Channel[Reply]]
+}
+
+pub struct Answered { client : Int; serial : Int64; reply : Reply; headers : ImmArray[(String, String)] }
+
+pub fn Pending::waiting(ch : Channel[Reply]) -> Pending { Pending::{answers:None,client:-1,serial:0L,wait:Some(ch)} }
+
+pub fn Pending::send(self : Pending, r : Reply) -> Bool {
+  match (self.answers, self.wait) {
+    (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:[]})
+    (None, Some(ch)) => ch.send(r)
+    _ => false
+  }
+}
+
+pub fn Pending::send_raw(self : Pending, status : Int, headers : Array[(String, String)], body : String) -> Bool {
+  let r = Reply::{ status: status, body: body }
+  match (self.answers, self.wait) {
+    (Some(box), _) => box.send(Answered::{client:self.client,serial:self.serial,reply:r,headers:headers.to_imm()})
+    (None, Some(ch)) => ch.send(r)
+    _ => false
+  }
 }
 
 struct Body {
@@ -29,12 +65,21 @@ struct Body {
 }
 
 let json_limit : Int = 1048576
+let raw_text_limit : Int = 8388608
+
+fn handler_body_limit(handler : Handler) -> Int {
+  match handler {
+    LaterText(_) => raw_text_limit
+    _ => json_limit
+  }
+}
 
 fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
   let remaining = head.content_length().unwrap_or(0L)
   match handler {
     Respond(r) => { reply(c,r.status.to_string(),r.body); return }
-    Text(_) | Json(_) => if remaining > json_limit.to_int64() { reply(c,"413 Payload Too Large",""); return }
+    Raw(code, hdrs, body) => { reply_raw(c,code,hdrs,body); return }
+    Text(_) | Json(_) | Later(_) | LaterText(_) => if remaining > handler_body_limit(handler).to_int64() { reply(c,"413 Payload Too Large",""); return }
     Stream(s) => {
       c.response = "HTTP/1.1 " + s.status.to_string() + " \r\nConnection: close\r\n\r\n"
       c.stream_close = Some(s.close)
@@ -47,38 +92,62 @@ fn begin_body(c : Client, head : http1::Request, handler : Handler) -> Unit {
 fn body_chunk(c : Client, b : Body, data : Bytes) -> Bool {
   match b.handler {
     Stream(s) => { c.response = c.response + (s.chunk)(data); true }
-    Text(_) | Json(_) => {
-      if data.length() > json_limit - b.size { reply(c,"413 Payload Too Large",""); return false }
+    Text(_) | Json(_) | Later(_) | LaterText(_) => {
+      if data.length() > handler_body_limit(b.handler) - b.size { reply(c,"413 Payload Too Large",""); return false }
       b.buf.write_string(data.to_string())
       b.size = b.size + data.length()
       true
     }
-    Respond(_) => false
+    Respond(_) | Raw(_, _, _) => false
   }
 }
 
-fn body_done(c : Client, b : Body) -> Unit {
+fn body_done(c : Client, b : Body, answers : host_runtime::Mailbox[Answered], serial : Int64) -> Unit {
   c.body = None
   match b.handler {
+    Later(f) => {
+      let raw = b.buf.to_string()
+      if raw.trim() == "" {
+        c.held = serial
+        f(json::JsonValue::JNull, Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None})
+      } else {
+        match json::parse(raw) {
+          Ok(j) => { c.held = serial; f(j, Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None}) }
+          Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+        }
+      }
+    }
+    LaterText(f) => {
+      c.held = serial
+      f(b.buf.to_string(), Pending::{answers:Some(answers),client:c.out.fd,serial:serial,wait:None})
+    }
     Text(f) => { let r = f(b.buf.to_string()); reply(c,r.status.to_string(),r.body) }
-    Json(f) => match json::parse(b.buf.to_string()) {
-      Ok(j) => { let r = f(j); reply(c,r.status.to_string(),r.body) }
-      Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+    Json(f) => {
+      let raw = b.buf.to_string()
+      if raw.trim() == "" {
+        let r = f(json::JsonValue::JNull)
+        reply(c,r.status.to_string(),r.body)
+      } else {
+        match json::parse(raw) {
+          Ok(j) => { let r = f(j); reply(c,r.status.to_string(),r.body) }
+          Err(_) => reply(c,"400 Bad Request","invalid JSON\n")
+        }
+      }
     }
     Stream(s) => { c.response = c.response + (s.finish)(); c.answered = true }
-    Respond(_) => ()
+    Respond(_) | Raw(_, _, _) => ()
   }
 }
 
 // False closes a stream whose response headers have already been sent.
-fn consume(c : Client, data : Bytes) -> Bool {
+fn consume(c : Client, data : Bytes, answers : host_runtime::Mailbox[Answered], serial : Int64) -> Bool {
   let b = match c.body { Some(b) => b; None => return true }
   match b.decoder {
     None => {
       let n = if b.remaining < data.length().to_int64() { b.remaining.to_int() } else { data.length() }
       if n > 0 && !body_chunk(c,b,data.slice(0,n)) { c.body = None; return true }
       b.remaining = b.remaining - n.to_int64()
-      if b.remaining == 0L { body_done(c,b) }
+      if b.remaining == 0L { body_done(c,b,answers,serial) }
     }
     Some(d) => {
       d.feed(data)
@@ -86,7 +155,7 @@ fn consume(c : Client, data : Bytes) -> Bool {
         match d.next() {
           Ok(Data(bytes)) => if !body_chunk(c,b,bytes) { c.body = None; return true }
           Ok(NeedMore) => break
-          Ok(Done(_)) => { body_done(c,b); break }
+          Ok(Done(_)) => { body_done(c,b,answers,serial); break }
           Err(_) => {
             if c.stream_close.is_some() { return false }
             c.body = None

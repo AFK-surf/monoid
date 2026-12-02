@@ -1090,16 +1090,17 @@ fn tell_set(node : ReactiveNode, loc : SourceLoc) -> Unit {
 fn track(dep : ReactiveNode) -> Unit {
   match run.active_sub {
     Some(sub) => {
-      if sub.deps_tail is Some(p) && physical_equal(p.dep, dep) {
-        return
-      }
       match sub.deps_tail {
-        Some(p) =>
+        Some(p) => {
+          if physical_equal(p.dep, dep) {
+            return
+          }
           if p.next_dep is Some(n) && physical_equal(n.dep, dep) {
             n.version = run.cycle
             sub.deps_tail = p.next_dep
             return
           }
+        }
         None =>
           if sub.deps is Some(n) && physical_equal(n.dep, dep) {
             n.version = run.cycle
@@ -1561,6 +1562,27 @@ pub fn Watch::stop(self : Watch) -> Unit {
 }
 
 ///|
+/// Like `rest`, but returns `None` without allocating when `owner` (and its nested scopes) contains no newly rested
+/// watches (e.g. a scope that only owns cleanups, or watches already resting whose holds were released).
+pub fn rest_opt(owner : ReactiveNode, drop_holds? : Bool = true) -> (() -> Unit)? {
+  match rest_in_opt(owner, None, drop_holds) {
+    None => None
+    Some(rested) =>
+      Some(fn() {
+        for o in rested {
+          if o.resting {
+            o.resting = false
+            if o.stale && !o.gone {
+              o.stale = false
+              o.told()
+            }
+          }
+        }
+      })
+  }
+}
+
+///|
 /// What `owner` owns at rest (a scope's watches, and those of each scope it owns), each reading untracked as it is read
 /// meanwhile and told nothing: one whose read holds something outside (ReactiveNode's `holds`: a core's topic) lets
 /// go of what it read, so that is held for none of them; one that holds nothing keeps following what it read, only
@@ -1569,23 +1591,15 @@ pub fn Watch::stop(self : Watch) -> Unit {
 /// as they were. For what is put by to be made another's (a list's block kept for the next to come: mbui's
 /// View::park).
 pub fn rest(owner : ReactiveNode, drop_holds? : Bool = true) -> () -> Unit {
-  let rested : Array[WatchOwn] = []
-  rest_in(owner, rested, drop_holds)
-  fn() {
-    for o in rested {
-      if o.resting {
-        o.resting = false
-        if o.stale && !o.gone {
-          o.stale = false
-          o.told()
-        }
-      }
-    }
+  match rest_opt(owner, drop_holds~) {
+    Some(wake) => wake
+    None => fn() {  }
   }
 }
 
 ///|
-fn rest_in(e : ReactiveNode, rested : Array[WatchOwn], drop_holds : Bool) -> Unit {
+fn rest_in_opt(e : ReactiveNode, rested : Array[WatchOwn]?, drop_holds : Bool) -> Array[WatchOwn]? {
+  let mut acc = rested
   let mut l = e.deps
   while l is Some(link) {
     let d = link.dep
@@ -1600,7 +1614,10 @@ fn rest_in(e : ReactiveNode, rested : Array[WatchOwn], drop_holds : Bool) -> Uni
                 o.stale = true
               }
               o.resting = true
-              rested.push(o)
+              match acc {
+                Some(arr) => arr.push(o)
+                None => acc = Some([o])
+              }
             } else if drop_holds && d.holds && d.deps is Some(_) {
               // (already resting with holds kept: release holds now as it moves to shelf/kept_left)
               dispose_all_deps_in_reverse(d)
@@ -1608,10 +1625,11 @@ fn rest_in(e : ReactiveNode, rested : Array[WatchOwn], drop_holds : Bool) -> Uni
             }
           _ => ()
         }
-      ScopeNode => rest_in(d, rested, drop_holds)
+      ScopeNode => acc = rest_in_opt(d, acc, drop_holds)
       _ => ()
     }
   }
+  acc
 }
 
 ///|

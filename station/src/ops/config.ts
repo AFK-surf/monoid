@@ -139,7 +139,7 @@ export class ConfigFile {
   }
 
   /// `update` off the main thread: the edit is taken, and told, at once (or refused, nothing changed), and written
-  /// behind it. Resolves once the file holds it, so whatever reads the file next (the MoonBit readers, another process)
+  /// behind it. Resolves once the file holds it, so whatever reads the file next (the readers, another process)
   /// reads it; rejects as its write failed, what is in memory kept until the file is read again.
   async updateSoon(edit: (raw: any) => void): Promise<any> {
     // Taken in the step it is asked in, as `update` takes it: what reads the config next reads it. (Unwatched, a test's

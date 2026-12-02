@@ -114,7 +114,7 @@ const env = (dump: string) => ({
   STILLFAIL_NO_DISCOVERY: "1",
   STILLFAIL_MESH_NATIVE: native("mesh"),
   STILLFAIL_RUNNER: native("runner"),
-  STILLFAIL_MB_READER: native("reader"),
+  STILLFAIL_PION_READER: native("pion-reader"),
   STILLFAIL_ANTHROPIC_API: `http://127.0.0.1:${ANTHROPIC_PORT}`,
   FAKE_DUMP: dump,
   // (what the fake tells a probe of a token login's allowance: 5 hours 3%, the week 12%)

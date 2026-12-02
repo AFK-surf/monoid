@@ -11,6 +11,7 @@
 //   on it — cancelling one reader NEVER interrupts a surviving reader.
 
 import "base_codec"
+import "i18n"
 
 pub fn download_part_bytes() -> Int64 { (4 * 1024 * 1024).to_int64() }
 
@@ -486,8 +487,25 @@ pub struct DownloadEntry {
   pub started_at : Int64
 }
 
+/// `format.ts bytes`: the unit that suits, one decimal below 10.
+fn download_bytes_text(value : Int64) -> String {
+  let units = ["B", "KB", "MB", "GB", "TB"]
+  let mut n = if value < 0L { 0.0 } else { value.to_double() }
+  let mut unit = 0
+  while n >= 1000.0 && unit < units.length() - 1 {
+    n = n / 1024.0
+    unit += 1
+  }
+  if unit == 0 || n >= 10.0 {
+    (n + 0.5).floor().to_int().to_string() + " " + units[unit]
+  } else {
+    let tenths = (n * 10.0 + 0.5).floor().to_int()
+    (tenths / 10).to_string() + "." + (tenths % 10).to_string() + " " + units[unit]
+  }
+}
+
 /// Project `downloads` topic newest first by `started_at`.
-pub fn project_downloads(entries : Array[DownloadEntry]) -> base_codec::Json {
+pub fn project_downloads(entries : Array[DownloadEntry], lang : String = "zh") -> base_codec::Json {
   let sorted : Array[DownloadEntry] = []
   for i in 0..<entries.length() {
     sorted.push(entries[i])
@@ -511,16 +529,24 @@ pub fn project_downloads(entries : Array[DownloadEntry]) -> base_codec::Json {
     } else {
       1.0
     }
-    let status_text = if d.state == "failed" {
-      match d.error { Some(e) => e; None => "下载失败" }
-    } else if d.state == "ready" {
-      "已完成"
-    } else if d.state == "saving" {
-      "正在保存"
-    } else if d.state == "waiting" {
-      "等待中"
+    let percent = if d.size > 0.to_int64() {
+      (d.loaded.to_double() / d.size.to_double() * 100.0).floor().to_int()
+    } else if d.state == "going" || d.state == "waiting" {
+      0
     } else {
-      "下载中"
+      100
+    }
+    let total = download_bytes_text(d.size)
+    let status_text = if d.state == "failed" {
+      i18n::tr(lang, "core-logic.download.failed", [("error", match d.error { Some(e) => e; None => "" })])
+    } else if d.state == "ready" {
+      i18n::tr(lang, "core-logic.download.ready", [("total", total)])
+    } else if d.state == "saving" {
+      i18n::tr(lang, "core-logic.download.saving", [("total", total)])
+    } else if d.state == "waiting" {
+      i18n::tr(lang, "core-logic.download.waiting", [("percent", percent.to_string()), ("total", total)])
+    } else {
+      i18n::tr(lang, "core-logic.download.going", [("percent", percent.to_string()), ("total", total)])
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(d.id)),

@@ -9,8 +9,15 @@ station_rules_bridge = { path = "../../station-main/packages/station_rules_bridg
 host_vault = { path = "../host_vault" }
 host_mesh = { path = "../host_mesh" }
 host_upkeep = { path = "../host_upkeep" }
+host_devices = { path = "../host_devices" }
+host_connects = { path = "../host_connects" }
 station_store = { path = "../../station-main/packages/station_store" }
+station_ops = { path = "../../station-main/packages/station_ops" }
+station_common = { path = "../../station-main/packages/station_common" }
+station_sys = { path = "../../station-main/packages/station_sys" }
 sql_db = { path = "../../station/packages/sql_db" }
+base_codec = { path = "../../base/packages/base_codec" }
+http1 = { workspace = true }
 net = { workspace = true }
 crypto = { workspace = true }
 proc = { workspace = true }
@@ -22,5 +29,9 @@ json = { workspace = true }
 http = { workspace = true }
 
 [link.linux]
+c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
+libs = ["sqlite3", "pthread", "curl", "util"]
+
+[link.macos]
 c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c"]
 libs = ["sqlite3", "pthread", "curl"]

@@ -170,13 +170,8 @@ fn pm_item_same(a : (String, PmTableItem), b : (String, PmTableItem)) -> Bool {
 }
 
 ///|
-/// Groups `base` by `(group, groupTitle)` in first-seen order (matching the sidebar and profile list), sorting rows
-/// within each group when `sort` is active so profile groups stay intact under sorting.
-fn pm_grouped_rows(
-  base : Array[Json],
-  sort : @sf.TableSort?,
-  stations : Array[Json],
-) -> Array[(String, String, Array[Json])] {
+/// Groups rows by provider in first-seen order, matching the sidebar and profile list.
+fn pm_grouped_rows(base : Array[Json]) -> Array[(String, String, Array[Json])] {
   let groups : Array[(String, String, Array[Json])] = []
   for r in base {
     let g = text(Some(r), "group")
@@ -192,20 +187,17 @@ fn pm_grouped_rows(
       None => groups.push((g, text(Some(r), "groupTitle"), [r]))
     }
   }
-  match sort {
-    None => groups
-    Some(ts) => {
-      let sts = if ts.col == "station" { stations } else { [] }
-      groups.map(fn(grp) {
-        let indexed : Array[(Int, Json)] = []
-        for i, r in grp.2 {
-          indexed.push((i, r))
-        }
-        indexed.sort_by(fn(a, b) { pm_compare_rows(a, b, ts.col, ts.dir, sts) })
-        (grp.0, grp.1, indexed.map(fn(x) { x.1 }))
-      })
-    }
+  groups
+}
+
+///|
+fn pm_sorted_rows(base : Array[Json], sort : @sf.TableSort, stations : Array[Json]) -> Array[Json] {
+  let indexed : Array[(Int, Json)] = []
+  for i, row in base {
+    indexed.push((i, row))
   }
+  indexed.sort_by(fn(a, b) { pm_compare_rows(a, b, sort.col, sort.dir, stations) })
+  indexed.map(fn(pair) { pair.1 })
 }
 
 ///|
@@ -748,18 +740,28 @@ pub fn profiles_manage_node(
     }
   }, at_start=false)
   let filtered_rows = fn() { filtered_rows_now.get() }
-  let grouped_rows_now = @signals.computed(fn(_) {
-    let base = filtered_rows()
-    let st = sort_state.get()
-    let sts = match st {
-      Some(ts) if ts.col == "station" => stations_list()
-      _ => []
+  let group_by_provider_now = @signals.computed(
+    fn(_) { @settings.pref(core, "profileProviderGroups") != "off" },
+    same=fn(a, b) { a == b },
+  )
+  let group_by_provider = fn() { group_by_provider_now.get() }
+  let grouped_rows_now = @signals.computed(fn(_) { pm_grouped_rows(filtered_rows()) })
+  let table_groups_now = @signals.computed(fn(_) {
+    match sort_state.get() {
+      None => if group_by_provider() { grouped_rows_now.get() } else { [("", "", filtered_rows())] }
+      Some(sort) => {
+        let sts = if sort.col == "station" { stations_list() } else { [] }
+        if group_by_provider() {
+          grouped_rows_now.get().map(fn(grp) { (grp.0, grp.1, pm_sorted_rows(grp.2, sort, sts)) })
+        } else {
+          [("", "", pm_sorted_rows(filtered_rows(), sort, sts))]
+        }
+      }
     }
-    pm_grouped_rows(base, st, sts)
   })
   let sorted_rows_now = @signals.computed(fn(_) {
     let out : Array[Json] = []
-    for grp in grouped_rows_now.get() {
+    for grp in table_groups_now.get() {
       out.append(grp.2)
     }
     out
@@ -867,10 +869,10 @@ pub fn profiles_manage_node(
     fn(e) { e.0 },
     same=fn(a, b) { a.0 == b.0 && a.1 == b.1 },
   )
-  // Grouped table items: `"g/<group>"` subheaders interleaved with `"r/<key>"` account rows for both wide and narrow views.
+  // Table items shared by the wide and narrow views. Provider headings appear in the default order.
   let table_items : @signals.KeyedList[String, (String, PmTableItem)] = v.keyed_by(
     fn() {
-      let groups = grouped_rows_now.get()
+      let groups = table_groups_now.get()
       let raw : Array[(String, PmTableItem)] = []
       let seen : Map[String, Bool] = Map([])
       let mut grp_idx = 0
@@ -891,7 +893,8 @@ pub fn profiles_manage_node(
           }
           for i, item in grp_rows {
             let first_in_group = i == 0 && (gt != "" || first_group)
-            raw.push((item.0, PmRow(item.1, CardBetween, first_in_group, g)))
+            let provider = text(Some(item.1), "group")
+            raw.push((item.0, PmRow(item.1, CardBetween, first_in_group, provider)))
           }
           grp_idx += 1
         }
@@ -1193,6 +1196,11 @@ pub fn profiles_manage_node(
         |> ignore
       })
       |> ignore
+      let label = fn() { @sf.t("web-pages.profiles.manage.groupByProvider") }
+      @sf.check_chip_node(bar, label, group_by_provider,
+        fn(on) { @settings.set_pref(core, "profileProviderGroups", if on { "" } else { "off" }) },
+        fn(chip) { @sf.words_node(chip, label, fn() { pm_station_words }) |> ignore },
+      ).min_height(By(fn() { Some(@sf.button_height()) })) |> ignore
     })
     |> ignore
   }
@@ -2127,7 +2135,10 @@ fn pm_narrow_row_block(
           @sf.words_node(wbox, why_text, fn() { pm_narrow_why_words }) |> ignore
         })
         // Line 3: group-aligned compact quota micro-capsules flush-left under the provider mark.
-        col.show(at_once=true, show_chips, fn(qbox) {
+        // A station can go offline between quota updates. Keep one chip row per reusable account
+        // block so its next online update reuses the chips with the block's current account.
+        col.pick_kept(show_chips, at_once=true, keeps=true, keeps_max=1, keep_if=fn(on) { on }, fn(qbox, has_quota) {
+          guard has_quota else { return }
           qbox
           .padding(Is((0.0, 5.0, 6.0, 0.0)))
           .width_share(Is(1.0))

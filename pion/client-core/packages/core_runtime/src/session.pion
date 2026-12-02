@@ -1,0 +1,345 @@
+// The runtime session (`RuntimeSession`, the one live `g_session`), its generation counters, small
+// viewer helpers, and the session-wide teardown `stop_runtime_session`.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "shell"
+import "shell_native"
+import "sql"
+import "store"
+import "sync"
+import "views"
+
+struct RuntimeSub {
+  id : Int64
+  topic : protocol::Topic
+  keyed : Bool
+  mut last_val : Option[base_codec::Json]
+}
+
+struct DesiredMeshStation {
+  workspace : String
+  peer_id : String
+  relays : Array[String]
+}
+
+struct RuntimeSession {
+  dir : String
+  owner_lock_handle : Int64
+  sh : shell::Shell
+  mut db : sql::Sql
+  core : sync::ClientCore
+  refresh_coord : sync::AccountRefreshCoordinator
+  accounts : Array[AccountInfo]
+  prefs : Map[String, base_codec::Json]
+  station_online : Map[String, Bool]
+  runtime_subs : Array[RuntimeSub]
+  kept_vals : Map[String, base_codec::Json]
+  kept_topics : Map[String, protocol::Topic]
+  kept_order : Array[String]
+  md_stores : Map[String, store::MdStore]
+  mesh_transports : Map[String, sync::MeshStationTransport]
+  desired_mesh_stations : Map[String, DesiredMeshStation]
+  /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
+  /// with; `station.connect`'s are in `desired_mesh_stations` instead.
+  autodialed : Map[String, String]
+  /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
+  ws_detail_inflight : Map[String, Bool]
+  inflight_ws_confirm : Map[String, Bool]
+  pending_live_ws_replay_seq : Map[String, Int64]
+  ws_confirm_401_rotated_count : Map[String, Int]
+  ws_confirm_401_inflight_gen : Map[String, Int64]
+  ws_confirm_401_transient_count : Map[String, Int]
+  rejected_tuples_in_memory : Map[String, (String, String)]
+  mut cloud : Option[sync::CloudSync]
+  mut origin : String
+  mut session_gen : Int64
+  mut login_gen : Int64
+  mut active_account_gen : Int64
+  mut bearer_gen : Int64
+  mut stopped : Bool
+  mut device_conn_seq : Int64
+  mut live_sync_enabled : Bool
+  mut desired_live_sync : Bool
+  mut reconcile_requeue_pending : Bool
+  mut accounts_dir_sync_needed : Bool
+  mut startup_sync_pending : Bool
+  mut startup_sync_fiber : Option[effect::Fiber[Unit]]
+  mut device_app : String
+  mut device_locale : String
+  // this device's own keys (device_identity.pion), read as the core starts
+  mut identity : Option[DeviceIdentity]
+}
+
+let g_session : Array[Option[RuntimeSession]] = [None]
+let g_last_device_conn_seq : Array[Int64] = [0L]
+let g_last_conn_seq_persist_err : Array[Option[String]] = [None]
+
+fn offline_transport() -> sync::StationTransport {
+  sync::StationTransport::{
+    request_k: fn(
+      _m : String,
+      _p : String,
+      _h : Array[(String, String)],
+      _b : Bytes,
+      k : (effect::Exit[sync::HttpReply]) -> Unit,
+    ) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+    stream_k: fn(
+      _p : String,
+      _h : Array[(String, String)],
+      _on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      k(effect::Exit::Failed(effect::EffectError::Custom("offline")))
+    },
+  }
+}
+
+fn opt_str_param(params : base_codec::Json, key : String) -> Option[String] {
+  match base_codec::json_get(params, key) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
+fn effect_err_msg(e : effect::EffectError) -> String {
+  match e {
+    effect::EffectError::Custom(m) => m
+    _ => "effect error"
+  }
+}
+
+fn is_loopback_http_url(url : String) -> Bool {
+  url.starts_with("http://127.0.0.1:") ||
+  url.starts_with("http://127.0.0.1/") ||
+  url.starts_with("http://localhost:") ||
+  url.starts_with("http://localhost/") ||
+  url.starts_with("http://[::1]:") ||
+  url.starts_with("http://[::1]/")
+}
+
+fn flush_session_md_stores(sess : RuntimeSession) -> Unit {
+  let _ = sess.core.md_store.flush_turn()
+  let ks = sess.md_stores.keys()
+  for i in 0..<ks.length() {
+    match sess.md_stores.get(ks[i]) {
+      Some(ms) => { let _ = ms.flush_turn() }
+      None => ()
+    }
+  }
+}
+
+fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
+  let mkeys = sess.mesh_transports.keys()
+  for i in 0..<mkeys.length() {
+    match sess.mesh_transports.get(mkeys[i]) {
+      Some(ctrl) => ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+      None => ()
+    }
+  }
+  sess.mesh_transports.clear()
+  sess.autodialed.clear()
+  sess.ws_detail_inflight.clear()
+  sess.inflight_ws_confirm.clear()
+  clear_all_ws_confirm_401_state(sess)
+  let mdks = sess.md_stores.keys()
+  for i in 0..<mdks.length() {
+    match sess.md_stores.get(mdks[i]) {
+      Some(ms) => ms.clear()
+      None => ()
+    }
+  }
+  sess.md_stores.clear()
+  sess.station_online.clear()
+  kept_purge_where(sess, fn(_ : protocol::Topic) -> Bool { true })
+  for i in 0..<sess.runtime_subs.length() {
+    sess.runtime_subs[i].last_val = None
+  }
+}
+
+fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
+  sess.session_gen += 1L
+  clear_all_ws_confirm_401_state(sess)
+  match sess.cloud {
+    Some(cs) => { let _ = cs.bump_session_gen() }
+    None => ()
+  }
+  sess.session_gen
+}
+
+fn sess_lang(sess : RuntimeSession) -> String {
+  i18n::normalize_lang(sess.core.lang)
+}
+
+fn sess_viewer_sub(sess : RuntimeSession) -> String {
+  let bound = sess.core.membership.effective_sub()
+  if bound.length() > 0 {
+    return bound
+  }
+  if sess.core.viewer_sub.length() > 0 {
+    return sess.core.viewer_sub
+  }
+  if sess.accounts.length() > 0 {
+    sess.accounts[0].sub
+  } else {
+    ""
+  }
+}
+
+fn sess_viewer_email(sess : RuntimeSession) -> String {
+  let active = sess_viewer_sub(sess)
+  if active.length() > 0 {
+    for i in 0..<sess.accounts.length() {
+      if sess.accounts[i].sub == active && sess.accounts[i].email.length() > 0 {
+        return sess.accounts[i].email
+      }
+    }
+  }
+  if sess.core.viewer_marks.me.length() > 0 {
+    sess.core.viewer_marks.me
+  } else if sess.accounts.length() > 0 && sess.accounts[0].email.length() > 0 {
+    sess.accounts[0].email
+  } else {
+    ""
+  }
+}
+
+fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
+  match sess.station_online.get(addr) {
+    Some(b) => b
+    None => false
+  }
+}
+
+/// Stop the session: cancel the startup retry, close every `MeshStationTransport` and `CloudSync`,
+/// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
+fn stop_runtime_session(sess : RuntimeSession) -> Unit {
+  sess.stopped = true
+  cancel_startup_dir_sync_retry(sess)
+  let _ = bump_runtime_session_gen(sess)
+  sess.live_sync_enabled = false
+  sess.desired_live_sync = false
+  sess.desired_mesh_stations.clear()
+  let mkeys = sess.mesh_transports.keys()
+  for i in 0..<mkeys.length() {
+    let st = mkeys[i]
+    match sess.mesh_transports.get(st) {
+      Some(ctrl) => {
+        sess.core.detach_station_transport(st)
+        ctrl.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+      }
+      None => ()
+    }
+  }
+  sess.mesh_transports.clear()
+  sess.autodialed.clear()
+  sess.ws_detail_inflight.clear()
+  sess.inflight_ws_confirm.clear()
+  clear_all_ws_confirm_401_state(sess)
+  match sess.cloud {
+    Some(cs) => cs.stop()
+    None => ()
+  }
+  sess.core.stop()
+  sess.db.close()
+  match sess.identity {
+    Some(identity) => identity.forget()
+    None => ()
+  }
+  secure_close()
+  shell_native::stop()
+  pion_core_dir_owner_lock_release(sess.owner_lock_handle)
+  g_session[0] = None
+}
+
+/// The session state of a just-started runtime, before its hooks are wired.
+fn new_runtime_session(
+  dir : String,
+  owner_lock : Int64,
+  sh : shell::Shell,
+  db : sql::Sql,
+  core : sync::ClientCore,
+  accounts : Array[AccountInfo],
+  prefs_map : Map[String, base_codec::Json],
+  cloud_opt : Option[sync::CloudSync],
+  origin : String,
+  device_conn_seq : Int64,
+  startup_sync_pending : Bool,
+) -> RuntimeSession {
+  let refresh_coord = sync::AccountRefreshCoordinator::new()
+  RuntimeSession::{
+    dir: dir,
+    owner_lock_handle: owner_lock,
+    sh: sh,
+    db: db,
+    core: core,
+    refresh_coord: refresh_coord,
+    accounts: accounts,
+    prefs: prefs_map,
+    station_online: Map::new(),
+    runtime_subs: [],
+    kept_vals: Map::new(),
+    kept_topics: Map::new(),
+    kept_order: [],
+    md_stores: Map::new(),
+    mesh_transports: Map::new(),
+    desired_mesh_stations: Map::new(),
+    autodialed: Map::new(),
+    ws_detail_inflight: Map::new(),
+    inflight_ws_confirm: Map::new(),
+    pending_live_ws_replay_seq: Map::new(),
+    ws_confirm_401_rotated_count: Map::new(),
+    ws_confirm_401_inflight_gen: Map::new(),
+    ws_confirm_401_transient_count: Map::new(),
+    rejected_tuples_in_memory: Map::new(),
+    cloud: cloud_opt,
+    origin: origin,
+    session_gen: 1L,
+    login_gen: 1L,
+    active_account_gen: 1L,
+    bearer_gen: 1L,
+    stopped: false,
+    device_conn_seq: device_conn_seq,
+    live_sync_enabled: false,
+    desired_live_sync: false,
+    reconcile_requeue_pending: false,
+    accounts_dir_sync_needed: false,
+    startup_sync_pending: startup_sync_pending,
+    startup_sync_fiber: None,
+    device_app: "desktop",
+    device_locale: "",
+    identity: None,
+  }
+}
+
+/// The viewer's role in the active workspace as the membership says, `member` when it says none or an unknown one.
+fn verified_viewer_role(core : sync::ClientCore) -> String {
+  match core.membership.role_of(core.workspace) {
+    Some(r) => if sync::is_valid_workspace_role(r) { r } else { "member" }
+    None => "member"
+  }
+}
+
+/// Mirror the `accounts` topic into the account DB's `account_doc("accounts")`.
+fn persist_accounts_doc(db : sql::Sql, core : sync::ClientCore) -> Unit {
+  let _ = store::put_account_doc(
+    db,
+    "accounts",
+    base_codec::json_stringify(views::project_accounts_topic(core.auth_store)),
+  )
+}
+
+/// Refresh every runtime topic an account mount, switch or sign-out changes.
+fn emit_account_switch_refresh(sess : RuntimeSession) -> Unit {
+  emit_topic_refresh(sess, "accounts")
+  emit_topic_refresh(sess, "workspaces")
+  emit_topic_refresh(sess, "workspace")
+  emit_topic_refresh(sess, "stations")
+  emit_topic_refresh(sess, "chats")
+  emit_topic_refresh(sess, "notify")
+  emit_topic_refresh(sess, "lock")
+}

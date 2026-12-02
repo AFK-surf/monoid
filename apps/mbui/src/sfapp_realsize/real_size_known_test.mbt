@@ -270,7 +270,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone files-tree": (844, 689, 81),
   // (raised once, 2026-11-25: each station's CPU, memory, disk and network shown as icons in fixed places, every row)
   "phone place-stations": (475, 338, 45),
-  "phone place-profiles": (633, 437, 75),
+  "phone place-profiles": (663, 472, 86),
   "phone place-remote": (355, 291, 29),
   "phone place-remote-tabs": (355, 291, 29),
   "phone chat-remote": (1029, 663, 80),
@@ -375,7 +375,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-home": (984, 635, 78),
   "phone settings-appearance": (579, 395, 51),
   "phone settings-experimental": (444, 314, 41),
-  "phone settings-me": (530, 368, 49),
+  // Budget-raise: Account now displays a workspace visibility switch for each membership and explains which notifications still arrive.
+  "phone settings-me": (572, 388, 55),
   "phone settings-me-reading": (554, 385, 53),
   "phone settings-workspace": (673, 445, 68),
   "phone settings-security": (504, 343, 40),
@@ -419,8 +420,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-station-retire-done": (628, 439, 71),
   "phone settings-station-retire-done-left": (628, 439, 71),
   "phone settings-station-taking": (628, 439, 71),
-  // Budget-raise: profile detail header now always displays a station tag with its station mark, and owned non-machine profiles keep the 所在 station row visible even when unmovable.
-  "phone settings-profile-move": (696, 453, 71),
+  "phone settings-profile-move": (653, 425, 64),
   "phone settings-profile-move-key": (402, 280, 31),
   "phone settings-stations-add": (824, 578, 87),
   // Raised once, 2026-11-23: settings-stations-existing now renders the full/tasks mode segmented control below the list and rig row icons.
@@ -444,14 +444,14 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "phone settings-profile-fable": (730, 485, 79),
   "phone settings-profile-own3": (730, 485, 79),
   "phone settings-profile-week-fable": (730, 485, 79),
-  "phone settings-profile-quota": (696, 453, 71),
+  "phone settings-profile-quota": (653, 425, 64),
   "phone settings-profile-quota-kinds": (730, 485, 79),
   "phone settings-profile-lower": (730, 485, 79),
   "phone settings-profile-login": (730, 485, 79),
   // Budget-raise: settings-profile-login-failed now opens profile:ws1/st1#cc (failed sign-in card and token entry) instead of falling back to the settings root
   "phone settings-profile-login-failed": (730, 485, 79),
   "phone settings-profile-quota-failed": (730, 485, 79),
-  "phone settings-profile-unshareable": (696, 453, 71),
+  "phone settings-profile-unshareable": (653, 425, 64),
   "phone settings-profile-blocked": (730, 485, 79),
   "phone settings-profile-signin": (730, 485, 79),
   "phone settings-profile-key": (402, 280, 31),
@@ -800,11 +800,11 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide screen-reconnecting": (1282, 879, 80),
   "wide screen-trackpad": (1286, 884, 80),
   "wide screen-trackpad-command": (1286, 884, 80),
-  "wide settings-home": (591, 460, 68),
+  "wide settings-home": (668, 503, 81),
   "wide settings-appearance": (709, 549, 107),
   "wide settings-experimental": (526, 419, 64),
-  "wide settings-me": (591, 460, 68),
-  "wide settings-me-reading": (616, 477, 74),
+  "wide settings-me": (668, 503, 81),
+  "wide settings-me-reading": (693, 520, 87),
   "wide settings-workspace": (764, 572, 110),
   "wide settings-security": (666, 514, 76),
   "wide settings-vault": (769, 566, 93),
@@ -875,7 +875,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-profile-login-failed": (818, 607, 122),
   "wide settings-profile-quota-failed": (820, 609, 124),
   "phone settings-profile-verify": (730, 485, 79),
-  "wide settings-profile-verify": (842, 620, 126),
+  "wide settings-profile-verify": (765, 587, 124),
   "wide settings-profile-unshareable": (754, 555, 102),
   "wide settings-profile-blocked": (820, 609, 124),
   "wide settings-profile-signin": (820, 609, 124),
@@ -922,8 +922,8 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   // (raised once, 2026-11-17: the device asking's panel put up by a reaction of the shell as the workspace is in view
   // (sfapp's signed_in_prompts), in the frame the screen opens in, not by the old view over the pages a frame after it:
   // its nodes made, laid out and measured in that frame's count, nothing more shown)
-  "wide settings-lock-prompt": (664, 514, 82),
-  "wide settings-lock-prompt-role": (666, 516, 83),
+  "wide settings-lock-prompt": (748, 561, 97),
+  "wide settings-lock-prompt-role": (750, 563, 98),
   "wide settings-add-people": (869, 653, 125),
   "wide settings-workspace-mark": (998, 747, 116),
   // (2026-11-25: V8 font settings opens unified curated+local popover on settings-local-fonts; laid drops 800 -> 704)
@@ -968,7 +968,7 @@ let real_size_known : Map[String, (Int, Int, Int)] = {
   "wide settings-about": (658, 498, 79),
   "wide settings-changelog": (701, 555, 139),
   "wide settings-prices": (636, 531, 166),
-  "wide settings-notify-off": (591, 460, 68),
+  "wide settings-notify-off": (668, 503, 81),
   "wide settings-notify-denied": (645, 506, 97),
   // (the card to share made once as nodes, 2026-11-17: its poster and its looks' strip, what its old view built, now
   // made, laid out and measured by the window's tree; a change of `fleet` bound to what shows it)

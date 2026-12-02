@@ -719,6 +719,7 @@ pub fn failure_of(text : String, extra : FailureWords) -> FailureReason {
     "not available in your region",
     "region is not supported",
     "not authorized in this region",
+    "user location is not supported",
   ]
   let block_page = ["<html", "<!doctype html", "attention required", "just a moment", "cloudflare"]
   let limit_base = [

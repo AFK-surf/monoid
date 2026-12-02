@@ -486,6 +486,8 @@ pub struct BgSyncState {
   pub mut catalog_etag : Option[String]
   pub mut release_inflight : Bool
   pub mut release_channel : String
+  pub mut synced_person_roots : Map[String, Bool]
+  pub person_lock_retries : station_cloud::PersonLockRetries
 }
 
 pub fn BgSyncState::new() -> BgSyncState {
@@ -497,6 +499,8 @@ pub fn BgSyncState::new() -> BgSyncState {
     catalog_etag: None,
     release_inflight: false,
     release_channel: "stable",
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
   }
 }
 
@@ -707,6 +711,25 @@ pub fn BgSyncState::on_release_fetch_done(
 }
 
 fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> Unit {
+  self.bg_sync.synced_person_roots = Map::new()
+  self.bg_sync.person_lock_retries.clear()
+  if station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) {
+    match self.presence.ws_handle {
+      Some(wid) => {
+        for i in 0..<self.cloud.person_chains.length() {
+          self.bg_sync.synced_person_roots.set(self.cloud.person_chains[i].0, true)
+        }
+        let asks = station_cloud::person_lock_asks_all(
+          self.cloud,
+          (host_shim::wall_ms() / 1000L).to_double(),
+        )
+        for i in 0..<asks.length() {
+          let _ = self.ws_client.send_text_async(wid, base_codec::json_stringify(asks[i]))
+        }
+      }
+      None => ()
+    }
+  }
   if !self.bg_sync.initial_started {
     self.bg_sync.initial_started = true
     self.bg_sync.start_release_fetch(
@@ -718,6 +741,27 @@ fn DaemonLoop::on_presence_open_bg_sync(self : DaemonLoop, ctx : DaemonCtx) -> U
       self.sep,
     )
     self.bg_sync.start_catalog_fetch(self.mux_mesh, self.cloud, None)
+  }
+}
+
+/// Send one catch-up `person_lock.get` ask whenever a genesis first becomes durably kept through an
+/// authorized local/mesh path while the presence socket is already open.
+fn DaemonLoop::ask_new_kept_person_locks_now(self : DaemonLoop) -> Unit {
+  if !station_cloud::provider_eq(self.cloud.provider(), station_cloud::Provider::Stillfail) {
+    return
+  }
+  match self.presence.ws_handle {
+    Some(wid) => {
+      let asks = station_cloud::person_lock_asks_for_new_kept(
+        self.cloud,
+        self.bg_sync.synced_person_roots,
+        (host_shim::wall_ms() / 1000L).to_double(),
+      )
+      for i in 0..<asks.length() {
+        let _ = self.ws_client.send_text_async(wid, base_codec::json_stringify(asks[i]))
+      }
+    }
+    None => ()
   }
 }
 
@@ -754,6 +798,32 @@ fn DaemonLoop::on_presence_frame_extra(
       let _ = self.ws_client.send_text_async(owner_id, base_codec::json_stringify(frame))
     }
     None => ()
+  }
+  match res.person_wakeup_sub {
+    Some(sub) => self.bg_sync.person_lock_retries.cancel_sub(sub)
+    None => ()
+  }
+  match res.person_reply_root {
+    Some((sub, root)) => self.bg_sync.person_lock_retries.cancel_root(sub, root)
+    None => ()
+  }
+  match res.person_retry {
+    Some((sub, root)) => {
+      let _ = self.bg_sync.person_lock_retries.schedule(
+        self.cloud,
+        sub,
+        root,
+        host_shim::now_ms(),
+        (host_shim::wall_ms() / 1000L).to_double(),
+      )
+    }
+    None => ()
+  }
+  if res.person_changed.length() > 0 {
+    match ctx.on_person_lock_changed {
+      Some(on_pc) => on_pc(ctx, res.person_changed, res.moved_ws_changed, host_shim::wall_ms())
+      None => ()
+    }
   }
 }
 

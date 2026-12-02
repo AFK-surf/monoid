@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
-import { entryHash, signedBytes, type Entry } from "../../shared/lock.ts";
+import { entryHash, lockResetMessage, signedBytes, type Entry } from "../../shared/lock.ts";
 import type { PersonalEntry } from "../src/personal-lock.ts";
 import { harness } from "./harness.ts";
 import { signer } from "./lock-signer.ts";
@@ -23,8 +23,8 @@ function edKey() {
   return { id: `ed25519:${raw.toString("hex")}`, privateKey };
 }
 
-function pEntry(sub: string, by: ReturnType<typeof edKey>, seq: number, prev: string | null, kind: string, body: unknown): PersonalEntry {
-  const e = { v: 1 as const, ws: `person:${sub}`, seq, prev, at: 1000 + seq, kind, body };
+function pEntry(sub: string, by: ReturnType<typeof edKey>, seq: number, prev: string | null, kind: string, body: unknown, at = 1000 + seq): PersonalEntry {
+  const e = { v: 1 as const, ws: `person:${sub}`, seq, prev, at, kind, body };
   const hash = entryHash(e as unknown as Entry);
   return { ...e, sig: { key: by.id, alg: "Ed25519", sig: sign(null, signedBytes(hash), by.privateKey).toString("hex") } };
 }
@@ -103,6 +103,7 @@ async function enrollAndConnectStation(h: Harness, asMember: ReturnType<Harness[
   };
   await next((f) => f.type === "state");
   return {
+    st,
     id: st.id,
     socket,
     next,
@@ -420,6 +421,315 @@ test("workspace cas: true latches lock_strict, rejects keep: true forks, and per
     const movedExplicit = await alice("DELETE", `/v1/workspaces/${ws1}/lock`);
     assert.equal(movedExplicit.status, 200);
     assert.equal(((await (await alice("GET", `/v1/workspaces/${ws1}/lock`)).json()) as any).head, null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("real Cloud DOs: live wakeup delta (after pushed into Account DO), offline replace + retired-root revocation, and batched person_lock.get reconnect", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const alice = h.as(aliceTok);
+    const sub = aliceTok.subject;
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Live-Sync" })).json()) as any).id as string;
+
+    const st = await enrollAndConnectStation(h, alice, ws1, "LiveStation");
+    const devA = edKey();
+    const devB = edKey();
+    const devB2 = edKey();
+    const g0 = pEntry(sub, devA, 0, null, "genesis", { sub, device: pDevice(devA, "aa".repeat(32)) }, 1700000000);
+    const g0Hash = pHash(g0);
+    const g0AddB = pEntry(sub, devA, 1, g0Hash, "device", pDevice(devB, "bb".repeat(32)), 1700000010);
+    const g0AddB2 = pEntry(sub, devA, 2, pHash(g0AddB), "device", pDevice(devB2, "b2".repeat(32)), 1700000015);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g0, g0AddB, g0AddB2], cas: true })).status, 200);
+    await st.next((f) => f.type === "person_lock" && f.sub === sub && !Array.isArray(f.entries));
+
+    // 1. Connected live wakeup -> station asks `person_lock.get` with after=2 -> Account DO returns ONLY seq 3 delta.
+    const revB = pEntry(sub, devA, 3, pHash(g0AddB2), "device.remove", { key: devB.id }, 1700000020);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [revB], cas: true })).status, 200);
+    const wakeup = await st.next((f) => f.type === "person_lock" && f.sub === sub && !Array.isArray(f.entries));
+    assert.equal(wakeup.sub, sub);
+    st.socket.send(JSON.stringify({ type: "person_lock.get", sub, root: g0Hash, genesis: g0Hash, after: 2 }));
+    const liveReply = await st.next((f) => f.type === "person_lock" && f.sub === sub && Array.isArray(f.entries));
+    assert.equal(liveReply.head.genesis, g0Hash);
+    assert.equal(liveReply.head.seq, 3);
+    assert.equal(liveReply.entries.length, 1, "Account DO returns only delta seq > after");
+    assert.equal(liveReply.entries[0].seq, 3);
+    assert.equal(liveReply.entries[0].kind, "device.remove");
+    st.socket.close();
+
+    // 2. While station is offline: Alice replaces root (G0 -> G1), adds devD on G1, and revokes devB2 on archived G0 (later ts!).
+    const devC = edKey();
+    const g1 = pEntry(sub, devC, 0, null, "genesis", { sub, device: pDevice(devC, "cc".repeat(32)) }, 1700001000);
+    const g1Hash = pHash(g1);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g1], cas: true, replace: g0Hash })).status, 200);
+    const devD = edKey();
+    const g1AddD = pEntry(sub, devC, 1, g1Hash, "device", pDevice(devD, "dd".repeat(32)), 1700001010);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g1AddD], cas: true })).status, 200);
+    const g0Rev2 = pEntry(sub, devA, 4, pHash(revB), "device.remove", { key: devB2.id }, 1700005000);
+    assert.equal((await alice("POST", "/v1/me/personal-lock", { entries: [g0Rev2], cas: true, root: g0Hash })).status, 200);
+
+    // 3. Reconnect a second station in ws1 and send ONE batched `{ type: "person_lock.get", asks: [...] }` covering both roots!
+    const st2 = await enrollAndConnectStation(h, alice, ws1, "ReconnectedStation");
+    st2.socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub, root: g0Hash, genesis: g0Hash, after: 3 },
+        { sub, root: g1Hash, genesis: g1Hash, after: 0 },
+        { sub, root: g1Hash, genesis: g1Hash, after: 0 }, // duplicate in batch deduplicated by Directory
+      ],
+    }));
+    const r1 = await st2.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const r2 = await st2.next((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const byRoot = new Map([[r1.head.genesis, r1], [r2.head.genesis, r2]]);
+    assert.equal(byRoot.get(g0Hash)?.entries.length, 1, "archived G0 returns only seq 4 delta");
+    assert.equal(byRoot.get(g0Hash)?.entries[0].seq, 4);
+    assert.equal(byRoot.get(g1Hash)?.entries.length, 1, "active G1 returns only seq 1 delta");
+    assert.equal(byRoot.get(g1Hash)?.entries[0].seq, 1);
+    st2.socket.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("real Cloud DOs: regaining shared workspace wakes open station socket for personal locks; Station DO fans out batched person_lock.get independently across Account DOs", async () => {
+  const h = await harness();
+  try {
+    const aliceTok = await h.login("alice");
+    const bobTok = await h.login("bob");
+    const carolTok = await h.login("carol");
+    const alice = h.as(aliceTok);
+    const bob = h.as(bobTok);
+    const carol = h.as(carolTok);
+    const ws1 = ((await (await alice("POST", "/v1/workspaces", { name: "WS-Regain-1" })).json()) as any).id as string;
+    const ws2 = ((await (await carol("POST", "/v1/workspaces", { name: "WS-Regain-2" })).json()) as any).id as string;
+
+    // Alice, Bob, and Carol each create a personal lock with 2 devices, then Bob & Carol revoke their 2nd device.
+    const mkRevoked = async (who: ReturnType<Harness["as"]>, sub: string, tag: string) => {
+      const k1 = edKey();
+      const k2 = edKey();
+      const g = pEntry(sub, k1, 0, null, "genesis", { sub, device: pDevice(k1, `${tag}1`.repeat(32).slice(0, 64)) }, 1700000000);
+      const gh = pHash(g);
+      const add = pEntry(sub, k1, 1, gh, "device", pDevice(k2, `${tag}2`.repeat(32).slice(0, 64)), 1700000010);
+      const rev = pEntry(sub, k1, 2, pHash(add), "device.remove", { key: k2.id }, 1700000020);
+      assert.equal((await who("POST", "/v1/me/personal-lock", { entries: [g, add, rev], cas: true })).status, 200);
+      return { gh, rev };
+    };
+    const aLock = await mkRevoked(alice, aliceTok.subject, "a");
+    const bLock = await mkRevoked(bob, bobTok.subject, "b");
+    const cLock = await mkRevoked(carol, carolTok.subject, "c");
+
+    // Station connects while enrolled ONLY in ws1 (shares workspace with alice, NOT bob or carol).
+    const stKey = await stationKey();
+    const enr1 = (await (await alice("POST", `/v1/workspaces/${ws1}/enrollments`, { name: "SharedSt" })).json()) as { token: string };
+    assert.equal(
+      (await h.fetch("/v1/stations/enroll", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token: enr1.token,
+          station: stKey.id,
+          signature: await stKey.sign(`stillfail-station-enroll-v1:${h.origin}:${enr1.token}:${stKey.id}`),
+          version: "0.1.0",
+        }),
+      })).status,
+      200,
+    );
+    const ts = h.now();
+    const connRes = await h.fetch("/v1/stations/connect", {
+      headers: {
+        upgrade: "websocket",
+        "x-stillfail-station": stKey.id,
+        "x-stillfail-ts": String(ts),
+        "x-stillfail-signature": await stKey.sign(`stillfail-station-connect-v1:${h.origin}:${stKey.id}:${ts}`),
+      },
+    });
+    assert.equal(connRes.status, 101);
+    const socket = connRes.webSocket!;
+    const frames: any[] = [];
+    socket.addEventListener("message", (event) => {
+      if (event.data !== "pong") frames.push(JSON.parse(event.data as string));
+    });
+    socket.accept();
+    const drain = async () => {
+      await h.heard(socket);
+      await h.settled();
+      await h.heard(socket);
+      return frames.splice(0);
+    };
+    await drain();
+
+    // Initially, station asking for bob/carol gets nothing (no shared workspace).
+    socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
+      ],
+    }));
+    assert.deepEqual(await drain(), [], "unshared bob and carol ignored before visibility regain");
+
+    // 1. Person (bob) joins ws1 while station stays on the SAME open socket -> Cloud wakes station for bob!
+    const addBobRes = await alice("POST", `/v1/workspaces/${ws1}/members`, { emails: [bobTok.email], role: "member" });
+    assert.equal(addBobRes.status, 200);
+    const afterBobJoin = await drain();
+    assert.equal(
+      afterBobJoin.some((f) => f.type === "person_lock" && f.sub === bobTok.subject && !Array.isArray(f.entries)),
+      true,
+      "adding bob to ws1 sends stateless person_lock wakeup to live station on same open socket",
+    );
+
+    // 2. Station joins ws2 (where carol is already a member) while staying on the SAME open socket -> Cloud wakes station for carol!
+    const enr2 = (await (await carol("POST", `/v1/workspaces/${ws2}/enrollments`, { name: "SharedSt-2" })).json()) as { token: string };
+    assert.equal(
+      (await h.fetch("/v1/stations/join", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          token: enr2.token,
+          station: stKey.id,
+          signature: await stKey.sign(`stillfail-station-enroll-v1:${h.origin}:${enr2.token}:${stKey.id}`),
+          version: "0.1.0",
+        }),
+      })).status,
+      200,
+    );
+    const afterStationJoin = await drain();
+    assert.equal(
+      afterStationJoin.some((f) => f.type === "person_lock" && f.sub === carolTok.subject && !Array.isArray(f.entries)),
+      true,
+      "station joining ws2 sends stateless person_lock wakeup for ws2's existing member carol on same open socket",
+    );
+
+    // 3a. Transient single-Account DO failure (`losePersonLock(1)` on bob): Station DO fans out independently and
+    //     automatically retries bob with bounded backoff -> alice, carol, AND bob all arrive on the SAME open socket
+    //     with zero manual retry and zero socket close!
+    let closedEarly = false;
+    socket.addEventListener("close", () => { closedEarly = true; }, { once: true });
+    await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(1);
+    socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: aliceTok.subject, root: aLock.gh, genesis: aLock.gh, after: 1 },
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 1 },
+      ],
+    }));
+    const batchReplies = (await drain()).filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const replySubs = new Set(batchReplies.map((f) => f.sub));
+    assert.equal(closedEarly, false, "transient single-Account failure must not close the station presence socket");
+    assert.equal(replySubs.has(aliceTok.subject), true, "alice succeeds");
+    assert.equal(replySubs.has(bobTok.subject), true, "bob automatically recovers via bounded per-root retry");
+    assert.equal(replySubs.has(carolTok.subject), true, "carol succeeds");
+    assert.equal(batchReplies.find((f) => f.sub === aliceTok.subject)?.entries[0]?.kind, "device.remove");
+    assert.equal(batchReplies.find((f) => f.sub === bobTok.subject)?.entries[0]?.kind, "device.remove");
+    assert.equal(batchReplies.find((f) => f.sub === carolTok.subject)?.entries[0]?.kind, "device.remove");
+
+    // 3b. Persistent single-Account DO failure (`losePersonLock(10)` on bob): alice and carol STILL succeed, bob emits
+    //     a `person_lock_retry` hint after bounded inline retries so the station can schedule exponential backoff, and
+    //     the presence socket stays OPEN (one broken account never disconnects the station).
+    await (await h.object("ACCOUNTS", bobTok.subject)).losePersonLock(10);
+    socket.send(JSON.stringify({
+      type: "person_lock.get",
+      asks: [
+        { sub: aliceTok.subject, root: aLock.gh, genesis: aLock.gh, after: 2 },
+        { sub: bobTok.subject, root: bLock.gh, genesis: bLock.gh, after: 1 },
+        { sub: carolTok.subject, root: cLock.gh, genesis: cLock.gh, after: 2 },
+      ],
+    }));
+    const persistFrames = await drain();
+    const persistReplies = persistFrames.filter((f) => f.type === "person_lock" && Array.isArray(f.entries));
+    const retryHints = persistFrames.filter((f) => f.type === "person_lock_retry");
+    assert.equal(closedEarly, false, "persistent single-Account failure must NOT close the presence socket");
+    assert.equal(persistReplies.some((f) => f.sub === aliceTok.subject), true, "alice still answered under persistent bob outage");
+    assert.equal(persistReplies.some((f) => f.sub === carolTok.subject), true, "carol still answered under persistent bob outage");
+    assert.equal(persistReplies.some((f) => f.sub === bobTok.subject), false, "persistently failing bob omitted after bounded retries");
+    assert.deepEqual(retryHints, [{ type: "person_lock_retry", sub: bobTok.subject, root: bLock.gh }], "persistently failing bob emits person_lock_retry hint");
+
+    // 3c. A rootless legacy `person_lock.get` (neither `root` nor `genesis`) omits `person_lock_retry` instead of emitting a rootless hint.
+    socket.send(JSON.stringify({ type: "person_lock.get", sub: bobTok.subject }));
+    const rootlessFrames = await drain();
+    assert.deepEqual(rootlessFrames.filter((f) => f.type === "person_lock_retry"), [], "rootless ask emits no person_lock_retry frame");
+    socket.close();
+  } finally {
+    await h.close();
+  }
+});
+
+test("moved workspace lock conditional DELETE verifies signed station reset receipts atomically", async () => {
+  const h = await harness();
+  try {
+    const ownerTok = await h.login("owner");
+    const asOwner = h.as(ownerTok);
+    const created = (await (await asOwner("POST", "/v1/workspaces", { name: "MovedReset" })).json()) as { id: string };
+    const wsId = created.id;
+    const { st: st1, socket: ws1 } = await enrollAndConnectStation(h, asOwner, wsId, "st1");
+    const { st: st2, socket: ws2 } = await enrollAndConnectStation(h, asOwner, wsId, "st2");
+    const stranger = await stationKey();
+
+    const s = await signer(ownerTok.subject);
+    const g0 = await s.genesis(wsId, { stations: [{ key: st1.id, name: "st1" }] });
+    const g0Hash = entryHash(g0 as unknown as Entry);
+    const moved = await s.entry(wsId, g0, "moved", { root: "22".repeat(32) });
+    const movedHash = entryHash(moved as unknown as Entry);
+
+    const postRes = await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g0, moved], cas: true });
+    assert.equal(postRes.status, 200);
+
+    const delUrl = `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${movedHash}`;
+    const makeReceipt = async (st: Awaited<ReturnType<typeof stationKey>>, ws = wsId, genesis = g0Hash, at = 1_800_000_000) => ({
+      ws,
+      station: st.id,
+      genesis,
+      at,
+      sig: await st.sign(lockResetMessage(ws, st.id, genesis, at)),
+    });
+
+    // 1. Conditional DELETE without resets body -> 409 lock_exists, chain preserved.
+    const noBody = await asOwner("DELETE", delUrl);
+    assert.equal(noBody.status, 409);
+
+    // 2. Empty resets array -> 409.
+    const emptyResets = await asOwner("DELETE", delUrl, { resets: [] });
+    assert.equal(emptyResets.status, 409);
+
+    // 3. Forged signature -> 409.
+    const valid1 = await makeReceipt(st1);
+    const forged = { ...valid1, sig: "00".repeat(64) };
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [forged] })).status, 409);
+
+    // 4. Receipt from a stranger (not enrolled & not in pre-move lock) -> 409.
+    const strangerReceipt = await makeReceipt(stranger);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [strangerReceipt] })).status, 409);
+
+    // 5. Wrong workspace or wrong genesis -> 409.
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, "01OTHERWS00000000000000000")] })).status, 409);
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [await makeReceipt(st1, wsId, "33".repeat(32))] })).status, 409);
+
+    // 6. Mixed valid + forged receipt -> 409 (fail closed!).
+    assert.equal((await asOwner("DELETE", delUrl, { resets: [valid1, forged] })).status, 409);
+
+    // 7. Stale head with valid receipt -> 409.
+    assert.equal(
+      (await asOwner("DELETE", `/v1/workspaces/${wsId}/lock?genesis=${g0Hash}&head=${"44".repeat(32)}`, { resets: [valid1] })).status,
+      409,
+    );
+
+    // 8. Valid signed receipt(s) from enrolled workspace station(s) (including st2 added post-move) -> 200 & cleared!
+    const valid2 = await makeReceipt(st2);
+    const okDel = await asOwner("DELETE", delUrl, { resets: [valid2] });
+    assert.equal(okDel.status, 200);
+    const afterGet = (await (await asOwner("GET", `/v1/workspaces/${wsId}/lock`)).json()) as { head: unknown; entries: unknown[] };
+    assert.equal(afterGet.head, null);
+    assert.equal(afterGet.entries.length, 0);
+
+    // 9. New genesis succeeds immediately via CAS after moved lock was cleared with verified receipt.
+    const g1 = await s.genesis(wsId, { stations: [{ key: st2.id, name: "st2" }] });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${wsId}/lock`, { entries: [g1], cas: true })).status, 200);
+
+    ws1.close();
+    ws2.close();
   } finally {
     await h.close();
   }

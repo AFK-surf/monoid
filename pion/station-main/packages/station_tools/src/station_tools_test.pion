@@ -7,6 +7,7 @@
 // - `ToolsHost` domain dispatcher & local door `/peer` helpers
 
 import "base_codec"
+import "station_common"
 
 fn test_new_asks() -> ManagedMcpAsks {
   let mut seq = 0
@@ -1112,4 +1113,70 @@ test "r2: ContentItem::Raw lossless passthrough preserves annotations, _meta, an
   assert_eq_int(trunc.length(), 1, "1 truncated raw item")
   let tj = content_item_to_json(trunc[0])
   assert_true(base_codec::json_get(tj, "annotations").is_some(), "annotations preserved after truncation")
+}
+
+fn post_reload_ask(asks : ManagedMcpAsks, cards : Array[base_codec::Json]) -> String {
+  let res = match asks.tool(
+    "s1",
+    Some("ws1"),
+    base_codec::json_obj([("action", base_codec::json_str("reload"))]),
+    [],
+    [],
+    fn(_s : String, _t : String, c : base_codec::Json) -> Option[(Int, String)] {
+      cards.push(c)
+      Some((9, "ts-9"))
+    },
+  ) {
+    Ok(v) => v
+    Err(e) => panic("reload failed: " + e)
+  }
+  match base_codec::json_get(res, "ask") {
+    Some(base_codec::Json::Str(id)) => id
+    _ => panic("missing ask id")
+  }
+}
+
+test "managed MCP card options carry confirm and decline ids" {
+  let cards : Array[base_codec::Json] = []
+  let _ = post_reload_ask(test_new_asks(), cards)
+  let opts = match base_codec::json_get(cards[0], "options") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => panic("card has no options")
+  }
+  assert_eq_int(opts.length(), 2, "two options")
+  assert_eq_str(station_common::json_str_field(opts[0], "id").unwrap_or(""), "confirm", "confirm id")
+  assert_eq_str(station_common::json_str_field(opts[0], "label").unwrap_or(""), mcp_confirm_label(), "confirm label")
+  assert_eq_str(station_common::json_str_field(opts[1], "id").unwrap_or(""), "decline", "decline id")
+  assert_eq_str(station_common::json_str_field(opts[1], "label").unwrap_or(""), mcp_decline_label(), "decline label")
+}
+
+test "managed MCP choose: option id decides, the label only without an id" {
+  // id confirm wins over a localized, different label
+  let a1 = test_new_asks()
+  let id1 = post_reload_ask(a1, [])
+  match a1.choose("admin@example.com", id1, "確認", 9, "ts-9", [], option_id=Some(" confirm ")) {
+    McpChoiceOutcome::ApprovedReload(_, _, _) => ()
+    _ => panic("confirm id must approve despite a different label")
+  }
+  // id decline wins even when the label equals the confirm label
+  let a2 = test_new_asks()
+  let id2 = post_reload_ask(a2, [])
+  match a2.choose("admin@example.com", id2, mcp_confirm_label(), 9, "ts-9", [], option_id=Some("decline")) {
+    McpChoiceOutcome::Declined(_, _) => ()
+    _ => panic("decline id must decline even with the confirm label")
+  }
+  // blank id falls back to the label
+  let a3 = test_new_asks()
+  let id3 = post_reload_ask(a3, [])
+  match a3.choose("admin@example.com", id3, mcp_confirm_label(), 9, "ts-9", [], option_id=Some("  ")) {
+    McpChoiceOutcome::ApprovedReload(_, _, _) => ()
+    _ => panic("blank id must fall back to the label")
+  }
+  // legacy: no id, wrong label declines
+  let a4 = test_new_asks()
+  let id4 = post_reload_ask(a4, [])
+  match a4.choose("admin@example.com", id4, "other", 9, "ts-9", []) {
+    McpChoiceOutcome::Declined(_, _) => ()
+    _ => panic("unknown label without id must decline")
+  }
 }

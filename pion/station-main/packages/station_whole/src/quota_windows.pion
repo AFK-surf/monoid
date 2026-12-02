@@ -1,0 +1,255 @@
+// The windows of an allowance as the station tells them (`station/src/accounts/quota.ts` `windowLabel`, `windowKind`;
+// `station/src/accounts/profiles.ts` `QuotaWindow`): each its label in Chinese, which cores from before `kind` read,
+// and, where known, what it is (`kind`) and whose (`group`: a model's or a pool's), which a core names in its viewer's
+// language.
+
+import "base_codec"
+import "station_common"
+
+let window_short_max_minutes : Int = 360
+let window_week_min_minutes : Int = 8640
+let window_week_max_minutes : Int = 11520
+let window_month_min_minutes : Int = 38880
+
+/// Window label matching `station/src/accounts/quota.ts` `windowLabel`.
+pub fn accounts_window_label(minutes_opt : Option[Int], fallback : String) -> String {
+  match minutes_opt {
+    Some(minutes) if minutes > 0 => {
+      if minutes <= window_short_max_minutes {
+        acc_round_half_away(minutes.to_double() / 60.0).to_string() + " 小时"
+      } else if minutes >= window_week_min_minutes && minutes <= window_week_max_minutes {
+        "每周"
+      } else if minutes >= window_month_min_minutes {
+        "每月"
+      } else {
+        acc_round_half_away(minutes.to_double() / 1440.0).to_string() + " 天"
+      }
+    }
+    _ => fallback
+  }
+}
+
+/// What a window of `minutes_opt` is, by the same lengths as `accounts_window_label`; `fallback` where none is known
+/// (`station/src/accounts/quota.ts` `windowKind`).
+pub fn accounts_window_kind(minutes_opt : Option[Int], fallback : String) -> String {
+  match minutes_opt {
+    Some(minutes) if minutes > 0 => {
+      if minutes <= window_short_max_minutes {
+        "rolling"
+      } else if minutes >= window_week_min_minutes && minutes <= window_week_max_minutes {
+        "weekly"
+      } else if minutes >= window_month_min_minutes {
+        "monthly"
+      } else {
+        "rolling"
+      }
+    }
+    _ => fallback
+  }
+}
+
+fn agy_skip_ws(s : String, start : Int) -> Int {
+  let mut i = start
+  while i < s.length() && station_common::is_ascii_space(s.code_unit_at(i)) {
+    i = i + 1
+  }
+  i
+}
+
+/// Match `^(?:\d+(?:\.\d+)?\s+)` at `start`, returning the index after its trailing whitespace, else `start`.
+fn agy_skip_ver_and_ws(s : String, start : Int) -> Int {
+  let n = s.length()
+  let mut i = start
+  if i >= n || !station_common::is_ascii_digit(s.code_unit_at(i)) {
+    return start
+  }
+  while i < n && station_common::is_ascii_digit(s.code_unit_at(i)) {
+    i = i + 1
+  }
+  if i < n && s.code_unit_at(i) == 46 {
+    if i + 1 >= n || !station_common::is_ascii_digit(s.code_unit_at(i + 1)) {
+      return start
+    }
+    i = i + 1
+    while i < n && station_common::is_ascii_digit(s.code_unit_at(i)) {
+      i = i + 1
+    }
+  }
+  if i >= n || !station_common::is_ascii_space(s.code_unit_at(i)) {
+    return start
+  }
+  agy_skip_ws(s, i)
+}
+
+fn agy_is_pool_bucket(idl : String, prefix : String) -> Bool {
+  if !idl.starts_with(prefix) {
+    return false
+  }
+  let rest = idl.slice(prefix.length(), idl.length())
+  if rest == "weekly" || rest == "daily" || rest == "monthly" {
+    return true
+  }
+  if rest.length() >= 2 && rest.ends_with("h") {
+    for i in 0..<(rest.length() - 1) {
+      if !station_common::is_ascii_digit(rest.code_unit_at(i)) {
+        return false
+      }
+    }
+    return true
+  }
+  false
+}
+
+fn agy_cap_ascii_first(s : String) -> String {
+  if s.length() == 0 {
+    return ""
+  }
+  let c = s.code_unit_at(0)
+  if c >= 97 && c <= 122 {
+    let out = Bytes::new(1)
+    out[0] = (c - 32).to_byte()
+    return out.to_string() + s.slice(1, s.length())
+  }
+  s
+}
+
+/// Model scope name matching `station/src/accounts/agy-quota.ts` `modelScopeName`.
+fn agy_model_scope_name(group_name : String, bucket_id : String) -> String {
+  let g = group_name.trim()
+  let gl = station_common::ascii_lower(g)
+  if gl.starts_with("gemini") && g.length() > 6 && station_common::is_ascii_space(g.code_unit_at(6)) {
+    let after_ws = agy_skip_ws(g, 6)
+    let after_ver = agy_skip_ver_and_ws(g, after_ws)
+    let rest_at = if after_ver < g.length() { after_ver } else { after_ws }
+    if rest_at < g.length() {
+      let rest = g.slice(rest_at, g.length()).trim()
+      if rest.length() > 0 && station_common::ascii_lower(rest) != "models" {
+        return rest
+      }
+    }
+  }
+  if gl.starts_with("claude") && g.length() > 6 && station_common::is_ascii_space(g.code_unit_at(6)) {
+    let tier_start = agy_skip_ws(g, 6)
+    let mut tier_end = tier_start
+    while tier_end < g.length() && station_common::is_ascii_alnum(g.code_unit_at(tier_end)) && !station_common::is_ascii_digit(g.code_unit_at(tier_end)) {
+      tier_end = tier_end + 1
+    }
+    if tier_end > tier_start {
+      let mut ok_tail = tier_end == g.length()
+      if !ok_tail && station_common::is_ascii_space(g.code_unit_at(tier_end)) {
+        let mut p = agy_skip_ws(g, tier_end)
+        let d0 = p
+        while p < g.length() && station_common::is_ascii_digit(g.code_unit_at(p)) {
+          p = p + 1
+        }
+        if p > d0 {
+          if p == g.length() {
+            ok_tail = true
+          } else if g.code_unit_at(p) == 46 {
+            p = p + 1
+            let d1 = p
+            while p < g.length() && station_common::is_ascii_digit(g.code_unit_at(p)) {
+              p = p + 1
+            }
+            if p > d1 && p == g.length() {
+              ok_tail = true
+            }
+          }
+        }
+      }
+      if ok_tail {
+        return g.slice(tier_start, tier_end)
+      }
+    }
+  }
+  if g.length() > 0 {
+    return g
+  }
+  let idl = station_common::ascii_lower(bucket_id.trim())
+  let prefix_len = if idl.starts_with("gemini-") {
+    7
+  } else if idl.starts_with("3p-") {
+    3
+  } else {
+    0
+  }
+  if prefix_len > 0 {
+    let mut end = prefix_len
+    while end < idl.length() && station_common::is_ascii_alnum(idl.code_unit_at(end)) {
+      end = end + 1
+    }
+    if end > prefix_len && end < idl.length() && idl.code_unit_at(end) == 45 {
+      return agy_cap_ascii_first(idl.slice(prefix_len, end))
+    }
+  }
+  ""
+}
+
+/// Group label, scope and whether a bucket belongs in `scoped`, matching `station/src/accounts/agy-quota.ts` `groupMeta`.
+pub fn agy_group_meta(group_name : String, bucket_id : String) -> (String, Option[String], Bool) {
+  let idl = station_common::ascii_lower(bucket_id.trim())
+  let gl = station_common::ascii_lower(group_name.trim())
+  if agy_is_pool_bucket(idl, "gemini-") || gl == "gemini models" || gl == "gemini" {
+    ("Gemini", Some("gemini"), false)
+  } else if agy_is_pool_bucket(idl, "3p-") || (gl.contains("claude") && gl.contains("gpt")) || gl == "claude / gpt" {
+    ("Claude / GPT", Some("3p"), false)
+  } else {
+    let own = agy_model_scope_name(group_name, bucket_id)
+    if own.length() > 0 {
+      (own, Some(own), true)
+    } else {
+      (group_name.trim(), None, false)
+    }
+  }
+}
+
+/// Whether `kind` is one a window can be (`station/src/accounts/profiles.ts` `QuotaWindowKind`).
+pub fn accounts_window_kind_known(kind : String) -> Bool {
+  kind == "rolling" ||
+  kind == "weekly" ||
+  kind == "monthly" ||
+  kind == "trial" ||
+  kind == "bonus" ||
+  kind == "limit" ||
+  kind == "premium"
+}
+
+/// A window with no `kind` or `group` said (`make_quota_window_json_structured`).
+pub fn make_quota_window_json(
+  label : String,
+  used_percent : Int,
+  resets_at : Option[Int64],
+  minutes : Option[Int],
+  scope_opt : Option[String],
+) -> base_codec::Json {
+  make_quota_window_json_structured(label, None, None, used_percent, resets_at, minutes, scope_opt)
+}
+
+/// A window as the Node station writes it, in its fields' order: `kind`, `group` and `scope` only where said.
+pub fn make_quota_window_json_structured(
+  label : String,
+  kind_opt : Option[String],
+  group_opt : Option[String],
+  used_percent : Int,
+  resets_at : Option[Int64],
+  minutes : Option[Int],
+  scope_opt : Option[String],
+) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("label", base_codec::json_str(label))]
+  match kind_opt {
+    Some(k) if k.length() > 0 => fs.push(("kind", base_codec::json_str(k)))
+    _ => ()
+  }
+  match group_opt {
+    Some(g) if g.length() > 0 => fs.push(("group", base_codec::json_str(g)))
+    _ => ()
+  }
+  fs.push(("usedPercent", base_codec::json_int(used_percent)))
+  fs.push(("resetsAt", match resets_at { Some(t) => base_codec::json_int64(t), None => base_codec::json_null() }))
+  fs.push(("minutes", match minutes { Some(m) => base_codec::json_int(m), None => base_codec::json_null() }))
+  match scope_opt {
+    Some(sc) if sc.length() > 0 => fs.push(("scope", base_codec::json_str(sc)))
+    _ => ()
+  }
+  base_codec::json_obj(fs)
+}

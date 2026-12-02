@@ -58,10 +58,16 @@ test("literalsOf tracks keywords, statement parens, and division accurately", ()
       }
       if (cond) return /返回二/.test(x);
       else /否则/.test(x);
+      const val: number | null = 4;
+      const arr: number[] = [4];
+      const p = val! / 2; const s = "后置断言";
+      const q = arr[0]! / 2; const s2 = "数组断言";
+      if (!/取反/.test(x)) return !!/双取反/.test(x);
+      if (x !== /不等/) return;
       return typeof /类型/ === "object";
     }
   `;
-  assert.deepEqual(literalsOf(src), ["/默认/", "/条件/", "/异步/", "/实例/", "/返回/", "/分支/", "/返回二/", "/否则/", "/类型/"]);
+  assert.deepEqual(literalsOf(src), ["/默认/", "/条件/", "/异步/", "/实例/", "/返回/", "/分支/", "/返回二/", "/否则/", "后置断言", "数组断言", "/取反/", "/双取反/", "/不等/", "/类型/"]);
 });
 
 test("literalsOf catches Unicode escapes, non-BMP CJK, compat, Jamo, Bopomofo, halfwidth Katakana, and CJK symbols", () => {

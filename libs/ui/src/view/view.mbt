@@ -1143,7 +1143,10 @@ pub struct Tree {
   /// was, a run of it moved whole, is that node's, not one made at its index since (Tree::order_from)
   order_gen : Array[Int]
   /// by each node's index, where it was in the run of the order being made again (Tree::order_from), and whether
-  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again)
+  /// something it holds changed in what it holds since (`order_stamp` as of the last change worked out: Tree::order_again).
+  /// Note: `Tree::order_holders` also borrows `order_changed` with a temporary `order_stamp` increment to memoize
+  /// ancestor walks; `Tree::order_again` always increments `order_stamp` again before populating `order_changed` for
+  /// `ordered_keeping`, so do not read `order_changed` between `order_holders` and `order_again`'s next stamp bump.
   priv order_was : Array[Int]
   priv order_changed : Array[Int]
   priv mut order_stamp : Int
@@ -1650,8 +1653,94 @@ let bound_gone : Bound = {
 let run_gone : () -> Unit = fn() {  }
 
 ///|
-/// Placeholders for `Node.props` and `Node.drops` `release_unused`.
+/// Placeholders for `Node.props` and `Node.drops` exact-range slot release.
 let prop_gone : (Int, () -> Unit) = (-1, run_gone)
+
+///|
+/// Clear `arr` after overwriting only its active `[0, len)` slots with `prop_gone`, maintaining the invariant that no
+/// slot past `len` retains a closure while avoiding O(capacity) `release_unused` sweeps on high-water arrays.
+fn clear_props(arr : Array[(Int, () -> Unit)]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, prop_gone)
+  }
+  arr.clear()
+}
+
+///|
+/// Remove index `idx` from `arr`, shifting `[idx + 1, len)` down and overwriting the vacated tail slot with `prop_gone`.
+fn remove_prop(arr : Array[(Int, () -> Unit)], idx : Int) -> Unit {
+  let last = arr.length() - 1
+  for i = idx; i < last; i = i + 1 {
+    arr.unsafe_set(i, arr.unsafe_get(i + 1))
+  }
+  arr.unsafe_set(last, prop_gone)
+  arr.unsafe_pop() |> ignore
+}
+
+///|
+fn clear_runs(arr : Array[() -> Unit]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, run_gone)
+  }
+  arr.clear()
+}
+
+///|
+fn truncate_runs(arr : Array[() -> Unit], to : Int) -> Unit {
+  let n = arr.length()
+  for i = to; i < n; i = i + 1 {
+    arr.unsafe_set(i, run_gone)
+  }
+  arr.truncate(to)
+}
+
+///|
+fn remove_run(arr : Array[() -> Unit], idx : Int) -> () -> Unit {
+  let out = arr.unsafe_get(idx)
+  let last = arr.length() - 1
+  for i = idx; i < last; i = i + 1 {
+    arr.unsafe_set(i, arr.unsafe_get(i + 1))
+  }
+  arr.unsafe_set(last, run_gone)
+  arr.unsafe_pop() |> ignore
+  out
+}
+
+///|
+fn clear_bounds(arr : Array[Bound]) -> Unit {
+  let n = arr.length()
+  for i = 0; i < n; i = i + 1 {
+    arr.unsafe_set(i, bound_gone)
+  }
+  arr.clear()
+}
+
+///|
+/// Compact `arr` in place to entries with `b.live && b.marked`, overwriting only vacated `[w, len)` slots with `bound_gone`.
+fn compact_live_marked_bounds(arr : Array[Bound]) -> Unit {
+  let n = arr.length()
+  if n == 0 {
+    return
+  }
+  let mut w = 0
+  for i = 0; i < n; i = i + 1 {
+    let b = arr.unsafe_get(i)
+    if b.live && b.marked {
+      if w != i {
+        arr.unsafe_set(w, b)
+      }
+      w = w + 1
+    }
+  }
+  if w < n {
+    for i = w; i < n; i = i + 1 {
+      arr.unsafe_set(i, bound_gone)
+    }
+    arr.truncate(w)
+  }
+}
 
 ///|
 /// Shared immutable default values for `Node` / `Look` initialization and reset (avoiding per-node heap allocs).
@@ -1745,7 +1834,7 @@ let let_go_kids_gen : Array[Int] = []
 
 ///|
 /// Scratch stack for draining `Node.props` and `Node.drops` callbacks without per-node array allocation.
-// kept across runs: truncated back to base and cleared with `release_unused(placeholder=run_gone)` on exit
+// kept across runs: truncated back to base with `truncate_runs` (vacated slots cleared to `run_gone`) on exit
 let stop_scratch : Array[() -> Unit] = []
 
 ///|
@@ -3240,25 +3329,27 @@ pub fn Tree::cycle_read(self : Tree) -> Bool {
   }
   let now = self.beat.untracked()
   let settled = self.looks_due.is_empty() && self.places_due.is_empty() && self.bindings_due.is_empty()
-  let gone = []
+  let mut gone : Array[Int]? = None
+  let mut visible = false
   for at, r in readers {
     let (gen, read) = r
     if !self.alive_id(({ at, gen } : NodeId)) || (settled && read != now) {
-      gone.push(at)
+      match gone {
+        Some(g) => g.push(at)
+        None => gone = Some([at])
+      }
+    } else if !visible && self.node_visible(at, allow_self_alpha_zero=true) {
+      visible = true
     }
   }
-  for at in gone {
-    readers.remove(at)
+  match gone {
+    Some(g) =>
+      for at in g {
+        readers.remove(at)
+      }
+    None => ()
   }
-  if readers.is_empty() {
-    return false
-  }
-  for at, _ in readers {
-    if self.node_visible(at, allow_self_alpha_zero=true) {
-      return true
-    }
-  }
-  false
+  visible
 }
 
 ///|
@@ -4084,6 +4175,8 @@ fn Tree::order_again(self : Tree) -> Unit {
     self.tops.push(-2)
     self.order_gen.push(-1)
     self.order_was.push(-1)
+  }
+  while self.order_changed.length() < n {
     self.order_changed.push(-1)
   }
   // (nodes made and let go by themselves, nothing else changed in it: their own runs put in and taken out, the rest as
@@ -4151,7 +4244,14 @@ fn Tree::order_holders(self : Tree) -> Array[Int]? {
   let hs : Array[Int] = []
   let nodes = self.nodes
   let nlen = nodes.length()
+  while self.order_changed.length() < nlen {
+    self.order_changed.push(-1)
+  }
+  self.order_stamp = self.order_stamp + 1
+  let stamp = self.order_stamp
+  let order_changed = self.order_changed
   let order_of = self.order_of
+  let of_len = order_of.length()
   let olen = self.order.length()
   let mut prev_r = -1
   for r in self.order_in {
@@ -4160,20 +4260,36 @@ fn Tree::order_holders(self : Tree) -> Array[Int]? {
     }
     prev_r = r
     // (let go of since: its going said by what held it as it went)
-    guard r >= 0 && r < nlen && nodes.unsafe_get(r).live else { continue }
+    guard r >= 0 && r < nlen else { continue }
+    if order_changed.unsafe_get(r) == stamp || !nodes.unsafe_get(r).live {
+      continue
+    }
     let mut h = r
-    while h > 0 && (nodes.unsafe_get(h).slot || order_of[h] < 0) {
+    let mut already = false
+    while h > 0 && (nodes.unsafe_get(h).slot || h >= of_len || order_of.unsafe_get(h) < 0) {
+      if order_changed.unsafe_get(h) == stamp {
+        already = true
+        break
+      }
+      order_changed.unsafe_set(h, stamp)
       h = nodes.unsafe_get(h).parent
+    }
+    if already {
+      continue
     }
     // (held by nothing: in no order)
     guard h >= 0 else { continue }
-    guard h > 0 && order_of[h] < olen && self.order.unsafe_get(order_of[h]) == h else { return None }
-    if !hs.contains(h) {
-      if hs.length() >= 4 {
-        return None
-      }
-      hs.push(h)
+    if order_changed.unsafe_get(h) == stamp {
+      continue
     }
+    guard h > 0 && h < of_len else { return None }
+    let oh = order_of.unsafe_get(h)
+    guard oh >= 0 && oh < olen && self.order.unsafe_get(oh) == h else { return None }
+    order_changed.unsafe_set(h, stamp)
+    if hs.length() >= 4 {
+      return None
+    }
+    hs.push(h)
   }
   let firsts = hs.filter(fn(h) {
     let i = self.order_of[h]
@@ -4456,8 +4572,7 @@ fn Tree::pull(self : Tree) -> Unit {
   self.bindings_timing += 1
   while self.pulls_marked.length() > 0 {
     let marked = self.pulls_marked.copy()
-    self.pulls_marked.clear()
-    self.pulls_marked.release_unused(placeholder=bound_gone)
+    clear_bounds(self.pulls_marked)
     for b in marked {
       match b.watch {
         Some(w) if b.live && b.marked => {
@@ -7983,8 +8098,7 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  self.bindings_due.release_unused(placeholder=bound_gone)
+  clear_bounds(self.bindings_due)
   self.after_bindings_run()
 }
 
@@ -7992,8 +8106,7 @@ fn Tree::bound_at(self : Tree, ms : Double) -> Unit {
 fn Tree::after_bindings_run(self : Tree) -> Unit {
   while !self.after_bindings.is_empty() {
     let batch = self.after_bindings.copy()
-    self.after_bindings.clear()
-    self.after_bindings.release_unused(placeholder=run_gone)
+    clear_runs(self.after_bindings)
     for f in batch {
       f()
     }
@@ -10532,8 +10645,7 @@ fn View::bump_going(self : View) -> Unit {
 fn Node::prop_stop(self : Node, ord : Int) -> Unit {
   for i, p in self.props {
     if p.0 == ord {
-      self.props.remove(i) |> ignore
-      self.props.release_unused(placeholder=prop_gone)
+      remove_prop(self.props, i)
       (p.1)()
       return
     }
@@ -11133,7 +11245,7 @@ pub fn View::owns_while(self : View, stop : () -> Unit) -> () -> Unit {
     let m = tree.nodes[at]
     if m.gen == gen {
       match m.drops.search_by(fn(d) { d.0 == key }) {
-        Some(i) => m.drops.remove(i) |> ignore
+        Some(i) => remove_prop(m.drops, i)
         None => ()
       }
     }
@@ -11339,51 +11451,45 @@ fn View::let_go(self : View) -> Unit {
   }
   // (each taken out before any is run: one may say another of it again, or let go of one)
   if n.props.length() == 1 {
-    let stop = n.props[0].1
+    let stop = n.props.unsafe_get(0).1
+    n.props.unsafe_set(0, prop_gone)
     n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
     stop()
   } else if !n.props.is_empty() {
     let base = stop_scratch.length()
     for p in n.props {
       stop_scratch.push(p.1)
     }
-    n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
+    clear_props(n.props)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   if n.drops.length() == 1 {
-    let drop = n.drops[0].1
+    let drop = n.drops.unsafe_get(0).1
+    n.drops.unsafe_set(0, prop_gone)
     n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
     drop()
   } else if !n.drops.is_empty() {
     let base = stop_scratch.length()
     for d in n.drops {
       stop_scratch.push(d.1)
     }
-    n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
+    clear_props(n.drops)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   // (a node let go is made another's (Tree's `free`): what these held let go of with it, not kept in their slots)
   if !n.leavings.is_empty() {
-    n.leavings.clear()
-    n.leavings.release_unused(placeholder=run_gone)
+    clear_runs(n.leavings)
   }
   if !n.backs.is_empty() {
-    n.backs.clear()
-    n.backs.release_unused(placeholder=run_gone)
+    clear_runs(n.backs)
   }
   n.leave_told = false
   n.on_press = None
@@ -11595,42 +11701,38 @@ fn View::retire_parked(self : View) -> Unit {
     n.takes_ver = None
   }
   if n.props.length() == 1 {
-    let stop = n.props[0].1
+    let stop = n.props.unsafe_get(0).1
+    n.props.unsafe_set(0, prop_gone)
     n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
     stop()
   } else if !n.props.is_empty() {
     let base = stop_scratch.length()
     for p in n.props {
       stop_scratch.push(p.1)
     }
-    n.props.clear()
-    n.props.release_unused(placeholder=prop_gone)
+    clear_props(n.props)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   if n.drops.length() == 1 {
-    let drop = n.drops[0].1
+    let drop = n.drops.unsafe_get(0).1
+    n.drops.unsafe_set(0, prop_gone)
     n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
     drop()
   } else if !n.drops.is_empty() {
     let base = stop_scratch.length()
     for d in n.drops {
       stop_scratch.push(d.1)
     }
-    n.drops.clear()
-    n.drops.release_unused(placeholder=prop_gone)
+    clear_props(n.drops)
     let end = stop_scratch.length()
     for i = base; i < end; i = i + 1 {
       (stop_scratch.unsafe_get(i))()
     }
-    stop_scratch.truncate(base)
-    stop_scratch.release_unused(placeholder=run_gone)
+    truncate_runs(stop_scratch, base)
   }
   match self.tree.backing {
     Some((b, _)) if b.at == self.at && b.gen == self.gen => self.tree.backing = None
@@ -12207,21 +12309,24 @@ fn Tree::rest_subtree_dfs(
     }
   }
   let has_hook = rest_bit_has(book.hook_bits, at)
-  let mut node_touched = has_hook
+  let mut node_touched = has_hook || rest_bit_has(book.sig_bits, at)
   // 1. Pre-order freeze of reactive bindings on `at` (skipped for visible `covered` panes with `freeze_bindings=false`).
   if freeze_bindings {
     match n.owner {
-      Some(o) => {
-        node_touched = true
-        let w = @signals.rest(o, drop_holds~)
-        match book.signal_wakes.get(at) {
-          Some((g, ws)) if g == node_gen => ws.push(w)
-          _ => {
-            book.signal_wakes[at] = (node_gen, [w])
-            rest_bit_set(book.sig_bits, at)
+      Some(o) =>
+        match @signals.rest_opt(o, drop_holds~) {
+          Some(w) => {
+            node_touched = true
+            match book.signal_wakes.get(at) {
+              Some((g, ws)) if g == node_gen => ws.push(w)
+              _ => {
+                book.signal_wakes[at] = (node_gen, [w])
+                rest_bit_set(book.sig_bits, at)
+              }
+            }
           }
+          None => ()
         }
-      }
       None => ()
     }
   }
@@ -14939,7 +15044,7 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
   self.modals_settled(withins=!more)
   // (what waits for it committed whole, each a change of its own of this moment, in order)
   while self.afters.length() > 0 {
-    let next = self.afters.remove(0)
+    let next = remove_run(self.afters, 0)
     self.committing += 1
     @signals.start_batch()
     @signals.untracked(next)
@@ -14947,7 +15052,6 @@ pub fn Tree::event_said(self : Tree, at : Double, said : () -> Unit, f : () -> U
     self.committing -= 1
     self.modals_settled(withins=!more)
   }
-  self.afters.release_unused(placeholder=run_gone)
   // (what was let go of and made in it with one id paired, as it is committed whole: shared.mbt)
   if was < 0.0 {
     self.pairs_now()
@@ -15029,11 +15133,11 @@ fn Tree::settle_unsettled_layout_now(self : Tree) -> Unit {
   let at = self.unsettled_at
   self.clear_unsettled()
   let saved_bindings = self.bindings_due.copy()
-  self.bindings_due.clear()
+  clear_bounds(self.bindings_due)
   let saved_pulls = self.pulls_marked.copy()
-  self.pulls_marked.clear()
+  clear_bounds(self.pulls_marked)
   let saved_after = self.after_bindings.copy()
-  self.after_bindings.clear()
+  clear_runs(self.after_bindings)
   let cause_was = self.cause_at
   self.cause_at = at
   self.settle_layout_at(at)
@@ -15070,12 +15174,10 @@ fn Tree::drain_parked_garbage(self : Tree) -> Unit {
       continue
     }
     if !n.leavings.is_empty() {
-      n.leavings.clear()
-      n.leavings.release_unused(placeholder=run_gone)
+      clear_runs(n.leavings)
     }
     if !n.backs.is_empty() {
-      n.backs.clear()
-      n.backs.release_unused(placeholder=run_gone)
+      clear_runs(n.backs)
     }
     n.leave_told = false
     n.on_press = None
@@ -15224,12 +15326,8 @@ fn Tree::settle_bindings_at(self : Tree, at : Double) -> Unit {
         i = i + 1
       }
       self.draining -= 1
-      self.bindings_due.clear()
-      self.bindings_due.release_unused(placeholder=bound_gone)
-      let still = self.pulls_marked.filter(fn(b) { b.live && b.marked })
-      self.pulls_marked.clear()
-      self.pulls_marked.append(still)
-      self.pulls_marked.release_unused(placeholder=bound_gone)
+      clear_bounds(self.bindings_due)
+      compact_live_marked_bounds(self.pulls_marked)
       self.after_bindings_run()
       self.bindings_timing -= 1
       self.part_ended("tree bindings", t_bound)
@@ -15928,13 +16026,9 @@ fn Tree::laid_out_inner(self : Tree, upto : Double) -> Unit {
     i = i + 1
   }
   self.draining -= 1
-  self.bindings_due.clear()
-  self.bindings_due.release_unused(placeholder=bound_gone)
+  clear_bounds(self.bindings_due)
   // (those marked that ran so, no longer to be pulled; one marked in a change not ended yet still is)
-  let still = self.pulls_marked.filter(fn(b) { b.live && b.marked })
-  self.pulls_marked.clear()
-  self.pulls_marked.append(still)
-  self.pulls_marked.release_unused(placeholder=bound_gone)
+  compact_live_marked_bounds(self.pulls_marked)
   self.after_bindings_run()
   self.bindings_timing -= 1
   self.part_ended("tree bindings", t_bound)
@@ -17662,7 +17756,7 @@ pub fn Tree::each_drawn_scaled(
   inputs_only? : Bool = false,
 ) -> Unit {
   self.each_drawn_in_order(
-    fn(_, c, x, y, a, s, _, _) {
+    fn(_, _, c, x, y, a, s, _, _) {
       f(c, x, y, a, s)
       false
     },
@@ -17676,7 +17770,7 @@ pub fn Tree::each_drawn_scaled(
 /// it draws is set on the pixels before it is drawn as big as it is, about that place (as an old view's are, painted
 /// where they are laid out, then its looks).
 pub fn Tree::each_drawn_laid(self : Tree, f : (Content, Double, Double, Double, Double, Double, Double) -> Unit) -> Unit {
-  self.each_drawn_in_order(fn(_, c, x, y, a, s, ux, uy) {
+  self.each_drawn_in_order(fn(_, _, c, x, y, a, s, ux, uy) {
     f(c, x, y, a, s, ux, uy)
     false
   })
@@ -17697,7 +17791,7 @@ pub fn Tree::each_drawn_laid_or_past(
   draws_rev? : Int = -1,
 ) -> Unit {
   self.each_drawn_in_order(
-    fn(_, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) },
+    fn(_, _, c, x, y, a, s, ux, uy) { f(c, x, y, a, s, ux, uy) },
     drawing?=draws,
     offsets?,
     drawing_rev=draws_rev,
@@ -17706,14 +17800,15 @@ pub fn Tree::each_drawn_laid_or_past(
 
 ///|
 /// The scene gone through as each_drawn_laid goes through it, `f` given besides each one's place in the order (Tree's
-/// `order`, what holds it there `order_holder`'s).
+/// `order`, what holds it there `order_holder`'s) and optionally its `PAINT_*` bitmask (`want_flags`).
 fn Tree::each_drawn_in_order(
   self : Tree,
-  f : (Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
   drawing? : (Content) -> Bool,
   offsets? : (Content) -> Bool,
   drawing_rev? : Int = -1,
   inputs_only? : Bool = false,
+  want_flags? : Bool = false,
 ) -> Unit {
   // (where each in the order is drawn, how opaque, how big, and where it would be were nothing grown, shrunk or drawn
   // off: kept for the next walk, one for each walk inside another's `f`; each place written
@@ -17767,12 +17862,20 @@ fn Tree::each_drawn_in_order(
   let rg = self.rows_grid
   // (what flies: a container's old copy draws what it holds fainter than itself, Tree::held_a)
   let flying = self.flights.length() > 0
+  let nodes = self.nodes
   let order = self.order
   let order_holder = self.order_holder
   let order_end = self.order_end
   let has_stickies = !self.stickies.is_empty()
   let has_sec_stickies = !self.section_stickies.is_empty()
   let has_reveals = !self.reveals.is_empty()
+  let has_map_checks = has_stickies || has_sec_stickies || has_reveals
+  let paint_bits = if want_flags || has_map_checks {
+    self.paint_map_bits_arr()
+  } else {
+    empty_paint_bits
+  }
+  let paint_bits_len = paint_bits.length()
   let mut rows_at = -1
   let mut i = 0
   while i < len {
@@ -17783,7 +17886,7 @@ fn Tree::each_drawn_in_order(
     // (each read and written unchecked: `i` within the order (above), the order's three arrays as long as it, each
     // node it names one of the tree's, what holds it before it in the order, the walk's room fitted to `len`)
     let at = order.unsafe_get(i)
-    let n = self.nodes.unsafe_get(at)
+    let n = nodes.unsafe_get(at)
     let h = order_holder.unsafe_get(i)
     // (left out: it and all it holds, the order's run of them passed over at once)
     if n.out || (inputs_only && n.inputs_in == 0) {
@@ -17798,13 +17901,18 @@ fn Tree::each_drawn_in_order(
     // as that leaves it)
     // (drawn off where it is laid out, drawn only, by whole pixels where the host says how many a point, or exactly as
     // far as said where it says so: View::drawn_off)
-    let mut ox = n.look.drawn_off.0
-    let mut oy = n.look.drawn_off.1
-    // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
-    // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
-    if (ox != 0.0 || oy != 0.0) && g > 0.0 && !n.look.drawn_exact {
-      ox = (ox * g).round() / g
-      oy = (oy * g).round() / g
+    let look = n.look
+    let mut ox = 0.0
+    let mut oy = 0.0
+    if !physical_equal(look.drawn_off, zero_pair_d) {
+      ox = look.drawn_off.0
+      oy = look.drawn_off.1
+      // (whole pixels of the host's, in its own terms, as an old view's look's dx is before what holds it is drawn
+      // bigger or smaller: draw.mbt's on_pixels(look.dx, scale))
+      if (ox != 0.0 || oy != 0.0) && g > 0.0 && !look.drawn_exact {
+        ox = (ox * g).round() / g
+        oy = (oy * g).round() / g
+      }
     }
     // (numbers each its own, no tuple of them made for each node)
     let mut s = n.ls
@@ -17839,14 +17947,23 @@ fn Tree::each_drawn_in_order(
     }
     if h >= 0 {
       let bs = ws.unsafe_get(h)
-      x = wx.unsafe_get(h) + bs * x
-      y = wy.unsafe_get(h) + bs * y
-      a = wa.unsafe_get(h) * a * (if flying { self.held_a(self.order.unsafe_get(h)) } else { 1.0 })
-      // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
-      if flying && self.apart_hidden(at) {
-        a = 0.0
+      if bs != 1.0 {
+        x = wx.unsafe_get(h) + bs * x
+        y = wy.unsafe_get(h) + bs * y
+        s = bs * s
+      } else {
+        x = wx.unsafe_get(h) + x
+        y = wy.unsafe_get(h) + y
       }
-      s = bs * s
+      if flying {
+        a = wa.unsafe_get(h) * a * self.held_a(order.unsafe_get(h))
+        // (what flies apart from an old copy that holds it drawn nowhere in it: View::flies_apart)
+        if self.apart_hidden(at) {
+          a = 0.0
+        }
+      } else {
+        a = wa.unsafe_get(h) * a
+      }
       lx = ux.unsafe_get(h) + lx
       ly = uy.unsafe_get(h) + ly
       // (a mark over what flies: at its own size by its nearest corner, going as the way goes: Tree::mark_on_flight)
@@ -17879,7 +17996,7 @@ fn Tree::each_drawn_in_order(
         // (never over the top of what cuts it as it is drawn, its row's or one in it: cut there as it opens)
         let (r, cut) = self.grid_row_of(at, rows_at, wy)
         if r >= 0 {
-          y = dmax(y - self.nodes[r].grid_put, dmin(y, cut))
+          y = dmax(y - nodes.unsafe_get(r).grid_put, dmin(y, cut))
         }
       }
     }
@@ -17896,24 +18013,27 @@ fn Tree::each_drawn_in_order(
       }
       None => if n.share_stays && self.stays_hidden(n) { a = 0.0 }
     }
-    // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
-    if has_stickies && self.stickies.contains(at) {
-      let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
-      if dy != 0.0 {
-        y = y + dy
-        ly = ly + dy
+    if has_map_checks {
+      let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
+      // (held at a top as what scrolls it moves: View::sticky / View::sticky_section; none said, nothing looked at)
+      if has_stickies && (map_bits & PAINT_MAP_STICKY) != 0 && self.stickies.contains(at) {
+        let dy = self.sticky_dy_plain_arrays(i, at, n, y, s, wy, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
+      } else if has_sec_stickies && (map_bits & PAINT_MAP_SEC_STICKY) != 0 && self.section_stickies.contains(at) {
+        let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
+        if dy != 0.0 {
+          y = y + dy
+          ly = ly + dy
+        }
       }
-    } else if has_sec_stickies && self.section_stickies.contains(at) {
-      let dy = self.sticky_dy_section_arrays(at, n, y, s, ws)
-      if dy != 0.0 {
-        y = y + dy
-        ly = ly + dy
+      // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
+      // and all it holds, as the paint draws none of it: View::spatial_reveal)
+      if has_reveals && (map_bits & PAINT_MAP_REVEAL) != 0 && self.reveal_waits(at, n.gen) {
+        a = 0.0
       }
-    }
-    // (what reveals what it holds, its reveal not yet begun (a face still on its way to it): none of it seen, it
-    // and all it holds, as the paint draws none of it: View::spatial_reveal)
-    if has_reveals && self.reveal_waits(at, n.gen) {
-      a = 0.0
     }
     wx.unsafe_set(i, x)
     wy.unsafe_set(i, y)
@@ -17922,10 +18042,18 @@ fn Tree::each_drawn_in_order(
     ux.unsafe_set(i, lx)
     uy.unsafe_set(i, ly)
     match n.content {
-      Some(c) => if f(i, c, x, y, a, s, lx, ly) {
-        // (what it holds drawn by `f` as it was: passed over, as one left out is)
-        i = order_end.unsafe_get(i)
-        continue
+      Some(c) => {
+        let pflags = if want_flags && at != 0 {
+          let holder_at = if h >= 0 { order.unsafe_get(h) } else { -1 }
+          self.node_paint_flags_fast(at, holder_at, n, look, paint_bits, paint_bits_len)
+        } else {
+          0
+        }
+        if f(i, pflags, c, x, y, a, s, lx, ly) {
+          // (what it holds drawn by `f` as it was: passed over, as one left out is)
+          i = order_end.unsafe_get(i)
+          continue
+        }
       }
       None => ()
     }
@@ -18204,7 +18332,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double]) -> Array[(Drawn, I
   let out : Array[(Drawn, Int, Bool)] = []
   // (each in the order's place, where it is in what is drawn: -1 where it draws nothing)
   let at_out : Array[Int] = Array::make(self.order.length(), -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, s, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, s, _, _) {
     let mut h = self.order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = self.order_holder[h]
@@ -18237,7 +18365,7 @@ pub fn Tree::drawn_held(self : Tree, scales? : Array[Double]) -> Array[(Drawn, I
 pub fn Tree::laid_held(self : Tree) -> Array[(Drawn, Int, Bool)] {
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(self.order.length(), -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let mut h = self.order_holder[i]
     while h >= 0 && at_out[h] < 0 {
       h = self.order_holder[h]
@@ -18271,7 +18399,7 @@ pub fn Tree::laid_held_toward(self : Tree, wanted : (Content) -> Bool) -> Array[
   }
   let out : Array[(Drawn, Int, Bool)] = []
   let at_out : Array[Int] = Array::make(len, -1)
-  self.each_drawn_in_order(fn(i, c, x, y, a, _, _, _) {
+  self.each_drawn_in_order(fn(i, _, c, x, y, a, _, _, _) {
     let h0 = self.order_holder[i]
     // (one left out that is not kept holds nothing kept: none wanted under it, as what holds one wanted is kept, and none
     // laid out as its holder is, its holder left out; what it holds passed over whole)

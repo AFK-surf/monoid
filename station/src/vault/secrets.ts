@@ -27,7 +27,6 @@ import type { Hub } from "../sessions/hub.ts";
 import { INTERNAL_CONNECT } from "../sessions/internal.ts";
 import { ensureConversationChat } from "../sessions/lifecycle.ts";
 import { PLATFORM_STARTER_UNKNOWN, isPlatformName, starterOf } from "../sessions/starter.ts";
-import type { ReaderSelectConfig } from "../read/reader-select.ts";
 import { hold } from "../updates/holds.ts";
 import { stateOf } from "../browser/signins.ts";
 import { ABOUT_MOST, type BoxCert, type BrowseAnswer, type CrossListing, type Deny, type Grant, type Item, type Kind, type Listing, type Mode, type Request, type Save, type Scope, type Sealed, type Vault, SCOPES, TAG, allows, certOk, listingOk, saveContext, seal, signedOk, signerOf } from "./crypto.ts";
@@ -177,7 +176,7 @@ export type SecretsDeps = {
   /// request whose box is not here yet is not let go.
   coming?(): boolean;
   /// Background use-index work waits for the previous process and gives foreground database writes priority.
-  backfill?: { previousGone?: Promise<void>; priority?: SharedArrayBuffer; readers?: () => ReaderSelectConfig };
+  backfill?: { previousGone?: Promise<void>; priority?: SharedArrayBuffer };
   /// The chats' browsers (browser/browsers.ts), for sign-ins (kind browser); none: no sign-in is kept or given.
   browsers?: SignIns;
 };

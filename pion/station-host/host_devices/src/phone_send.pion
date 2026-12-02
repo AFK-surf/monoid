@@ -8,7 +8,11 @@
 //    (`{"path":"..."}`) receipts off the actor loop with `CancelToken`.
 import "adb_wire_proto"
 import "host_runtime"
+import "net"
 import "sqlite_ffi"
+
+extern "C" fn hd_tcp_connect_nb(host : Ptr, port : Int) -> Int
+extern "C" fn hd_tcp_connect_finish(fd : Int) -> Int
 
 extern "C" fn hd_open_ro(path : Ptr) -> Int
 extern "C" fn hd_open_trunc_wo(path : Ptr) -> Int
@@ -211,6 +215,136 @@ pub fn read_staged_part(staged_path : String, offset : Int64, length : Int) -> R
   Ok(out)
 }
 
+// One-way parent -> child cancel propagation without affecting parent when child cancels.
+fn link_parent_cancel(
+  w : World,
+  s : Scope,
+  caller_stop : Option[host_runtime::CancelToken],
+  send_tok : host_runtime::CancelToken,
+) -> Unit {
+  match caller_stop {
+    Some(parent) => {
+      if host_runtime::cancelled(parent) {
+        host_runtime::cancel(send_tok)
+      } else {
+        spawn(s, fn() -> Unit {
+          let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, parent)
+          match opened {
+            Ok(r) => {
+              let sub_fd = host_runtime::subscribe(send_tok)
+              if sub_fd >= 0 {
+                let _ = r.add(w, sub_fd, 1, net::EV_READ)
+                while !host_runtime::cancelled(send_tok) {
+                  match r.wait(w, 1000) {
+                    Ok(xs) => {
+                      let mut stop_loop = false
+                      for ev in xs {
+                        match ev {
+                          host_runtime::Ready::Cancelled => {
+                            host_runtime::cancel(send_tok)
+                            stop_loop = true
+                          }
+                          host_runtime::Ready::Source(1, _) => { stop_loop = true }
+                          _ => ()
+                        }
+                      }
+                      if stop_loop { break }
+                    }
+                    Err(_) => break
+                  }
+                }
+                let _ = r.remove(w, sub_fd)
+                host_runtime::unsubscribe(w, send_tok, sub_fd)
+              }
+              r.close(w)
+            }
+            Err(_) => {
+              if host_runtime::cancelled(parent) { host_runtime::cancel(send_tok) }
+            }
+          }
+        })
+      }
+    }
+    None => ()
+  }
+}
+
+// Non-blocking TCP connect guarded by Reactor EV_WRITE + CancelToken + deadline + SO_ERROR.
+pub fn connect_cancellable(
+  w : World,
+  host : String,
+  port : Int,
+  token : host_runtime::CancelToken,
+  timeout_ms : Int,
+) -> Result[Int, String] {
+  if host_runtime::cancelled(token) { return Err("cancelled") }
+  let fd = hd_tcp_connect_nb(host.as_cstr(), port)
+  let _ = host.length()
+  if fd < 0 { return Err("the phone did not take the file") }
+  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+  let r = match opened {
+    Ok(v) => v
+    Err(e) => {
+      tcp_close(w, fd)
+      return Err(e)
+    }
+  }
+  if !r.add(w, fd, 1, net::EV_WRITE) {
+    r.close(w)
+    tcp_close(w, fd)
+    return Err("cannot monitor phone connect socket")
+  }
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
+  while true {
+    if host_runtime::cancelled(token) {
+      r.remove(w, fd)
+      r.close(w)
+      tcp_close(w, fd)
+      return Err("cancelled")
+    }
+    let rem_us = deadline - clock_monotonic_us()
+    if rem_us <= 0L {
+      r.remove(w, fd)
+      r.close(w)
+      tcp_close(w, fd)
+      return Err("phone connect timed out")
+    }
+    let step_ms = if rem_us / 1000L > 250L { 250 } else { (rem_us / 1000L).to_int() + 1 }
+    match r.wait(w, step_ms) {
+      Ok(xs) => {
+        for ev in xs {
+          match ev {
+            host_runtime::Ready::Cancelled => {
+              r.remove(w, fd)
+              r.close(w)
+              tcp_close(w, fd)
+              return Err("cancelled")
+            }
+            host_runtime::Ready::Source(1, _) => {
+              r.remove(w, fd)
+              r.close(w)
+              if hd_tcp_connect_finish(fd) == 0 {
+                return Ok(fd)
+              }
+              tcp_close(w, fd)
+              return Err("the phone did not take the file")
+            }
+            host_runtime::Ready::Timeout => ()
+            _ => ()
+          }
+        }
+      }
+      Err(e) => {
+        r.remove(w, fd)
+        r.close(w)
+        tcp_close(w, fd)
+        return Err(e)
+      }
+    }
+  }
+  Err("phone connect timed out")
+}
+
 // Runs `fetchOnPhone` (`station/src/adb/send.ts:41-70`) off the actor thread:
 // opens a bidirectional stream on `PhoneTransport`, writes `{"fetch":{"key","name","size"}}\n`,
 // half-closes (`shutdown(SHUT_WR)`), and reads progress/error/path NDJSON receipts until completion.
@@ -234,10 +368,12 @@ pub fn run_phone_send_worker(
     let _ = done_chan.send(Err("phone has no active transport endpoint"))
     return
   }
-  let phone_fd = tcp_connect(w, transport_host, transport_port)
-  if phone_fd < 0 {
-    let _ = done_chan.send(Err("the phone did not take the file"))
-    return
+  let phone_fd = match connect_cancellable(w, transport_host, transport_port, token, 10000) {
+    Ok(fd) => fd
+    Err(e) => {
+      let _ = done_chan.send(Err(e))
+      return
+    }
   }
   if host_runtime::cancelled(token) {
     tcp_close(w, phone_fd)

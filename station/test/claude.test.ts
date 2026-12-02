@@ -105,7 +105,7 @@ function listen() {
 const ends = (events: RuntimeEvent[]) => events.filter((e) => e.type === "turnEnded");
 const ended = (k: number) => (events: RuntimeEvent[]) => ends(events).length >= k;
 const deltas = (events: RuntimeEvent[]) => events.flatMap((e) => (e.type === "live" && e.event.kind === "delta" ? [e.event.text] : []));
-/// What the deltas said, joined: read by the MoonBit program, those of a step that come together are told as one.
+/// What the deltas said, joined: read by the reader, those of a step that come together are told as one.
 const said = (events: RuntimeEvent[]) => deltas(events).join("");
 const outcome = (events: RuntimeEvent[], k = 0) => (ends(events)[k] as Extract<RuntimeEvent, { type: "turnEnded" }>).outcome;
 const stdin = (dump: string) => readFileSync(`${dump}.stdin`, "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -163,7 +163,7 @@ test("a command a turn waited on and was never told ended does not outlive the t
   assert.deepEqual(turn.tasks, {});
 });
 
-test("its processes are read by the MoonBit program, with nothing read here to fall back to", () => {
+test("its processes are read by the reader, with nothing read here to fall back to", () => {
   assert.ok((driver() as unknown as { agents: unknown }).agents instanceof AgentsHost);
 });
 

@@ -138,6 +138,7 @@ priv struct SettingsFixture {
   /// prompt closed
   mut pairing : Bool
   mut pairing_personal : Bool
+  mut pairing_code : String
   /// asked into one more workspace meanwhile (开源, its mark an emoji): fixture_prompts_now
   mut pairing_more : Bool
   /// pairing prompt with deviceCode, build, willSign, and handoverVaults (settings-pair-prompt)
@@ -312,6 +313,7 @@ let fx : SettingsFixture = {
   copy_enabled: true,
   pairing: false,
   pairing_personal: false,
+  pairing_code: "482915",
   pairing_more: false,
   pairing_clarity: false,
   protecting: false,
@@ -786,6 +788,7 @@ fn fixture_reset() -> Unit {
   fx.vault_discover = ""
   fx.pairing = false
   fx.pairing_personal = false
+  fx.pairing_code = "482915"
   fx.pairing_more = false
   fx.pairing_clarity = false
   fx.protecting = false
@@ -980,6 +983,7 @@ pub fn fixture_key_ask_hidden_at() -> Double {
 pub fn fixture_prompts_now(
   pairing~ : Bool,
   more? : Bool = false,
+  pairing_code? : String = "482915",
   key_ask~ : Bool,
   giving? : Bool = false,
   safe_mode? : Bool = true,
@@ -989,6 +993,7 @@ pub fn fixture_prompts_now(
 ) -> Unit {
   fx.pairing = pairing
   fx.pairing_more = more
+  fx.pairing_code = pairing_code
   fx.key_ask = key_ask
   fx.key_giving = giving
   fx.key_ask_safe_mode = safe_mode
@@ -1557,7 +1562,7 @@ pub fn fixture_page(mode : String) -> String {
       fx_adb.val = "lock-member"
     }
     "settings-lock-prompt" => fx.pairing = true
-    "settings-pair-prompt" => {
+    "settings-pair-prompt" | "settings-pair-prompt-own" => {
       fx.pairing = true
       fx.pairing_clarity = true
     }
@@ -1752,7 +1757,7 @@ pub fn fixture_page(mode : String) -> String {
     "settings-station-devices" => "station:ws1/st1"
     "settings-station-tasks" | "settings-station-tasks-locked" => "station:ws1/aa11"
     "settings-station-tasks-other" => "station:ws1/bb22"
-    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
+    "settings-notify-off" | "settings-lock-prompt" | "settings-lock-prompt-personal" | "settings-lock-prompt-role" | "settings-pair-prompt" | "settings-pair-prompt-own" | "settings-vault-prompt" | "settings-vault-prompt-theirs" =>
       "home"
     // (the notifications' page; the system having refused them: its banner's way to allow them)
     "settings-notify" | "settings-notify-denied" => "notifications"
@@ -1874,6 +1879,7 @@ fn fx_profile(id : String, name : String, kind : String, tone : String, check : 
     "planText": str(if id == "cc" { "Ultra" } else if id == "cx" { "Pro 200" } else { "" }),
     // (the core's words of it: present.ts profile)
     "signInProvider": str(if group == "chatgpt" { "ChatGPT" } else { "Claude" }),
+    "signInKind": str(if group == "chatgpt" { "chatgpt" } else { "claude" }),
     "group": str(group),
     "groupTitle": str(title),
     "makers": obj([]),
@@ -2055,6 +2061,7 @@ fn fx_profiles() -> Array[Json] {
           ("email", str(g.1)),
           ("planText", str(g.2)),
           ("signInProvider", str("Google")),
+          ("signInKind", str("google")),
           ("usesText", str("Antigravity CLI")),
           ("usedBy", []),
           ("directQuota", Json::boolean(g.0 == "gp" && fx_google_direct.val)),
@@ -2079,6 +2086,7 @@ fn fx_profiles() -> Array[Json] {
         ("email", str("lin@gmail.example")),
         ("planText", str("Ultra 5x")),
         ("signInProvider", str("Google")),
+        ("signInKind", str("google")),
         ("usesText", str("Antigravity CLI")),
         ("usedBy", []),
         ("quota", obj([
@@ -2100,6 +2108,7 @@ fn fx_profiles() -> Array[Json] {
         ("providerName", str("Google Colab")),
         ("providerMark", str("colab")),
         ("signInProvider", str("Google Colab")),
+        ("signInKind", str("colab")),
         ("kindText", str("Google Colab")),
         ("usesText", str("Google Colab GPU 算力")),
         ("planText", str("")),
@@ -2260,6 +2269,7 @@ fn fx_summary_profiles() -> Array[Json] {
       ("email", str("zover.v@gmail.com")),
       ("planText", str("AI Ultra")),
       ("signInProvider", str("Google")),
+      ("signInKind", str("google")),
       (
         "quota",
         ok_q([
@@ -2274,6 +2284,7 @@ fn fx_summary_profiles() -> Array[Json] {
       ("email", str("zzj3720@gmail.com")),
       ("planText", str("AI Ultra")),
       ("signInProvider", str("Google")),
+      ("signInKind", str("google")),
       (
         "quota",
         ok_q([
@@ -2348,6 +2359,7 @@ fn fx_many_profiles() -> Array[Json] {
         ("email", str("gemini\{i}@gmail.com")),
         ("planText", str("AI Ultra")),
         ("signInProvider", str("Google")),
+        ("signInKind", str("google")),
         ("quota", ok_q([
           fx_window("5 小时 · Gemini", "Gemini 5H", g5, "2 小时后恢复", "Gemini"),
           fx_window("每周 · Gemini", "Gemini W", gw, "3 天后恢复", "Gemini"),
@@ -4210,6 +4222,45 @@ fn fx_usage_workload(
         fields.push(("memPeak", Json::number(mem_pk_kib)))
       }
     }
+    if !is_single {
+      let b64_chars = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+        "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v",
+        "w", "x", "y", "z", "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L",
+        "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "-", "_",
+      ]
+      let to_b64 = fn(v_in : Int64) -> String {
+        if v_in <= 0L {
+          return "0"
+        }
+        let mut out = ""
+        let mut v = v_in
+        while v > 0L {
+          out = b64_chars[(v % 64L).to_int()] + out
+          v = v / 64L
+        }
+        out
+      }
+      let parts : Array[String] = []
+      for s in station_defs {
+        let (_, _, _, scpus, smem, ssk) = s
+        let (sa, sj, st_t, _, scpu_m, _, smem_k, _) = sample_at(idx, ssk, scpus, smem, true)
+        let sc10 = @cmp.minimum(999, (sa + sj + st_t + 50) / 100).to_int64()
+        let p_code = if has_host {
+          (@cmp.minimum(999, (scpu_m + 50) / 100) + 1).to_int64()
+        } else {
+          0L
+        }
+        let m_code = if !has_host {
+          0L
+        } else {
+          let gib10 = @cmp.minimum(999, @cmp.maximum(10, ((smem_k * 10.0 + 524288.0) / 1048576.0).to_int()))
+          (1026 + gib10 - 10).to_int64()
+        }
+        parts.push(to_b64((sc10 * 1600L + p_code) * 6144L + m_code))
+      }
+      fields.push(("st", str(parts.join(","))))
+    }
     buckets.push(obj(fields))
   }
   let busiest_label = if day_picked {
@@ -4285,29 +4336,37 @@ fn fx_usage_workload(
   }
   let st_rows = station_defs.map(fn(s) {
     let (sid, sname, sonline, scpus, smem, ssk) = s
-    let mut spk = 0
-    let mut scpu_pk_m = 0
-    let mut smem_pk_kib = 0.0
+    let mut sconc_sum = 0.0
+    let mut scpu_sum = 0.0
+    let mut smem_sum_kib = 0.0
+    let mut shost_cnt = 0
     for idx in 0..<bucket_count {
-      let (_, _, _, pk, _, cpu_pk_m, _, mem_pk_kib) = sample_at(idx, ssk, scpus, smem, true)
-      if pk > spk { spk = pk }
-      if cpu_pk_m > scpu_pk_m { scpu_pk_m = cpu_pk_m }
-      if mem_pk_kib > smem_pk_kib { smem_pk_kib = mem_pk_kib }
+      let has_h = !(days > 10 && !day_picked && !is_single && idx < 8)
+      let (sa, sj, st_t, _, cpu_m, _, mem_kib, _) = sample_at(idx, ssk, scpus, smem, true)
+      sconc_sum += (sa + sj + st_t).to_double()
+      if has_h {
+        scpu_sum += cpu_m.to_double()
+        smem_sum_kib += mem_kib
+        shost_cnt += 1
+      }
     }
-    let scpu_pk = scpu_pk_m.to_double() / 1000.0
-    let smem_pk = smem_pk_kib / 1048576.0
-    let cpu_warn = scpu_pk_m.to_double() >= (scpus * 1000).to_double() * 0.9
-    let mem_warn = smem_pk >= smem * 0.9
+    let sconc_avg = sconc_sum / bucket_count.to_double() / 1000.0
+    let scpu_avg_m = if shost_cnt > 0 { scpu_sum / shost_cnt.to_double() } else { 0.0 }
+    let smem_avg_gb = if shost_cnt > 0 { smem_sum_kib / shost_cnt.to_double() / 1048576.0 } else { 0.0 }
+    let cpu_warn = scpu_avg_m >= (scpus * 1000).to_double() * 0.9
+    let mem_warn = smem_avg_gb >= smem * 0.9
     obj([
       ("id", str(sid)),
       ("name", str(sname)),
       ("online", Json::boolean(sonline)),
       ("reported", Json::boolean(true)),
-      ("peakText", str(@sf.t("core-views.usage.workload.peak") + " " + spk.to_string())),
-      ("cpuText", str(fx_wl_one_dec(scpu_pk) + " / " + @sf.t("core-views.usage.workload.cores", args=[("n", scpus.to_string())]))),
+      ("peakText", str(@sf.t("core-views.usage.workload.avg") + " " + fx_wl_one_dec(sconc_avg))),
+      ("cpuText", str(fx_wl_one_dec(scpu_avg_m / 1000.0) + " / " + @sf.t("core-views.usage.workload.cores", args=[("n", scpus.to_string())]))),
       ("cpuWarn", Json::boolean(cpu_warn)),
-      ("memText", str(fx_wl_one_dec(smem_pk) + " GB / " + smem.round().to_int().to_string() + " GB")),
+      ("memText", str(fx_wl_one_dec(smem_avg_gb) + " GB / " + smem.round().to_int().to_string() + " GB")),
       ("memWarn", Json::boolean(mem_warn)),
+      ("cpus", Json::number(scpus.to_double())),
+      ("memTotalKib", Json::number(smem * 1048576.0)),
     ])
   })
   let notes : Array[Json] = [str(@sf.t("core-views.usage.workload.standing", args=[("n", "2")]))]
@@ -4607,11 +4666,11 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
               [
                 obj([
                   ("device", str("d-new")),
-                  ("name", str("林")),
-                  ("email", str("lin@example.com")),
+                  ("name", str(if mode == "settings-pair-prompt" { "梅" } else { "林" })),
+                  ("email", str(if mode == "settings-pair-prompt" { "mei@example.com" } else { "lin@example.com" })),
                   ("kind", str("android")),
                   ("label", str("Pixel 9")),
-                  ("code", str("482915")),
+                  ("code", str(fx.pairing_code)),
                   ("deviceText", str("Pixel 9")),
                   ("created_at", Json::number(0.0)),
                   ("untilText", str("14:05 前有效")),
@@ -4623,6 +4682,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                     ("deviceCode", str("K7M-4PX")),
                     ("build", str("0.1.10587")),
                     ("willSign", Json::boolean(true)),
+                    ("ownRequest", Json::boolean(mode == "settings-pair-prompt-own")),
                     (
                       "handoverVaults",
                       Json::array([
@@ -6692,7 +6752,7 @@ fn fx_profile_flow_plan() -> Json {
     ("hint", str("")),
     ("method", str("plan")),
     ("tile", obj([("id", str("anthropic")), ("name", str("Anthropic")), ("kind", str("subscription")), ("runtime", str("claude")), ("mark", str("anthropic"))])),
-    ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str(""))])),
+    ("signIn", obj([("runtime", str("claude")), ("provider", str("Claude")), ("access", str("")), ("kind", str("claude"))])),
     ("groups", []),
     ("choices", []),
     ("showEndpoint", Json::boolean(false)),
@@ -6795,7 +6855,12 @@ fn fx_profile_flow_google(at : String) -> Json {
   if at == "plan" || at == "enterprise" {
     fields.push((
       "signIn",
-      obj([("runtime", str("agy")), ("provider", str("Google")), ("access", str(if at == "enterprise" { "agy-enterprise" } else { "" }))]),
+      obj([
+        ("runtime", str("agy")),
+        ("provider", str("Google")),
+        ("access", str(if at == "enterprise" { "agy-enterprise" } else { "" })),
+        ("kind", str("google")),
+      ]),
     ))
   }
   obj(fields)
@@ -6957,7 +7022,7 @@ fn fx_profile_flow_colab_login() -> Json {
     ("hint", str("")),
     ("method", str("colab")),
     ("tile", obj([("id", str("google")), ("name", str("Google")), ("kind", str("api-provider")), ("runtime", str("agy")), ("service", str("colab")), ("mark", str("gemini"))])),
-    ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab"))])),
+    ("signIn", obj([("service", str("colab")), ("provider", str("Google Colab")), ("kind", str("colab"))])),
     ("groups", []),
     ("choices", []),
     ("showEndpoint", Json::boolean(false)),

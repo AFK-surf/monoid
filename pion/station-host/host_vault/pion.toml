@@ -25,3 +25,9 @@ net = { git = "https://github.com/AFK-surf/pion.git", rev = "d87ca24b1450ec37ea4
 [link.linux]
 c_sources = ["native/tls.c", "native/run_socket.c"]
 libs = ["sqlite3", "pthread", "ssl", "crypto", "curl"]
+
+[link.macos]
+c_sources = ["native/tls.c", "native/run_socket.c"]
+cc_flags = ["-I/opt/homebrew/opt/openssl@3/include"]
+search_paths = ["/opt/homebrew/opt/openssl@3/lib"]
+libs = ["sqlite3", "pthread", "ssl", "crypto", "curl"]

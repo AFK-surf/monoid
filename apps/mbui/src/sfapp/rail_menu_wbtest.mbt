@@ -153,3 +153,82 @@ fn rail_workspace_shown(t : @ui.Tester, name : String) -> (Double, Double, Doubl
   }
   t.query(Button, label=name).unwrap().rect
 }
+
+///|
+test "dragging a workspace reorders only when dropped on another workspace" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let center = fn(label : String) {
+    let (x, y, w, h) = t.query(Button, label~).unwrap().rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+  let plus = @sf.t("web-main.rail.addWorkspace")
+  let drag = fn(source : String, dest : (Double, Double)) {
+    let (x, y) = center(source)
+    t.move_to(x, y)
+    t.frame()
+    t.touch_at(0, x, y, t.time())
+    t.frame()
+    t.touch_at(1, x, y - 10.0, t.time())
+    t.frame()
+    t.touch_at(1, dest.0, dest.1, t.time())
+    t.frame()
+    t.touch_at(2, dest.0, dest.1, t.time())
+    t.run_for(@ui.move_most_ms)
+  }
+  drag("个人", center("星火工作室"))
+  assert_true(center("个人").1 < center("星火工作室").1)
+  drag("个人", center(plus))
+  assert_true(center("个人").1 < center("星火工作室").1, msg="dropping on add keeps both memberships in place")
+  assert_false(named(calls, "prefs.set").iter().any(fn(c) { field(Some(c.params), "workspace") is Some(_) }))
+}
+
+///|
+test "touch drags over a rail workspace do not reorder and mouse drags stay lit through the start point" {
+  let calls : Array[Made] = []
+  let t = wide_tester(calls)
+  t.host_says_finger(Some(true))
+  t.run_for(@ui.move_most_ms)
+  let center = fn(label : String) {
+    let (x, y, w, h) = t.query(Button, label~).unwrap().rect
+    (x + w / 2.0, y + h / 2.0)
+  }
+  let (tx, ty) = center("个人")
+  let (tdx, tdy) = center("星火工作室")
+  t.touch_at(0, tx, ty, t.time())
+  t.frame()
+  t.touch_at(1, tx, ty - 10.0, t.time())
+  t.frame()
+  t.touch_at(1, tdx, tdy, t.time())
+  t.frame()
+  t.touch_at(2, tdx, tdy, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(center("个人").1 > center("星火工作室").1, msg="touch drag must not reorder workspaces")
+  assert_false(named(calls, "prefs.set").iter().any(fn(c) { field(Some(c.params), "workspaceOrder") is Some(_) }))
+
+  // With a mouse, dragging past slop and passing back over the exact start point keeps the active drag opacity.
+  t.host_says_finger(Some(false))
+  let (x, y, w, h) = t.query(Button, label="个人").unwrap().rect
+  let (sx, sy) = (x + w / 2.0, y + h / 2.0)
+  let (dx, dy) = center("星火工作室")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  t.touch_at(1, sx, sy - 10.0, t.time())
+  t.frame()
+  t.touch_at(1, sx, sy, t.time())
+  t.frame()
+  let dimmed_at_origin = t.drawn_order().iter().any(fn(inst) {
+    let (_, ix, iy, iw, ih, opacity) = inst
+    opacity > 0.1 && opacity < 0.9 && ix + iw > x && ix < x + w && iy + ih > y && iy < y + h
+  })
+  assert_true(dimmed_at_origin, msg="dragged workspace keeps drag opacity when passing back over its start point")
+  t.touch_at(1, dx, dy, t.time())
+  t.frame()
+  t.touch_at(2, dx, dy, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(center("个人").1 < center("星火工作室").1, msg="completing mouse drag after returning to start reorders workspaces")
+}

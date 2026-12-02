@@ -4,6 +4,7 @@
 // (e.g. `apiProviders`, `runtimes`/`models`, `profiles`, `connects`, `slackUsers`, tokens).
 
 import "base_codec"
+import "i18n"
 import "sql"
 import "store"
 
@@ -153,7 +154,7 @@ pub fn project_workspaces(
 }
 
 /// Project one workspace detail topic (`workspace`).
-pub fn project_workspace(db : sql::Sql, workspace_id : String) -> sql::SqlResult[Option[base_codec::Json]] {
+pub fn project_workspace(db : sql::Sql, workspace_id : String, lang : String = "zh") -> sql::SqlResult[Option[base_codec::Json]] {
   let row = match store::get_workspace(db, workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(r)) => r
@@ -182,7 +183,7 @@ pub fn project_workspace(db : sql::Sql, workspace_id : String) -> sql::SqlResult
     push_opt_str(mf, "picture", j_opt_str(m, "picture"))
     members_out.push(base_codec::json_obj(mf))
   }
-  let stations_out = match project_stations(db, workspace_id) {
+  let stations_out = match project_stations(db, workspace_id, lang=lang) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(s) => s
   }
@@ -235,6 +236,7 @@ pub fn project_stations(
   db : sql::Sql,
   workspace_id : String,
   allow_station : Option[(String) -> Bool] = None,
+  lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -265,7 +267,7 @@ pub fn project_stations(
     let state_busy = j_bool(j, "stateBusy")
     let state_text = match j_opt_str(j, "stateText") {
       Some(s) => s
-      None => if online { "在线" } else { "离线" }
+      None => if online { i18n::tr(lang, "core-logic.looks.station.online") } else { i18n::tr(lang, "core-logic.looks.station.offline") }
     }
     let summary = match j_opt_str(j, "summary") {
       Some(s) => s
@@ -359,6 +361,7 @@ pub fn project_vaults(
   safe_mode : SafeModeView,
   available : Bool,
   set_up : Bool,
+  lang : String = "zh",
 ) -> sql::SqlResult[base_codec::Json] {
   let doc_raw = match store::get_account_doc(db, "vaults:" + workspace_id) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -426,11 +429,11 @@ pub fn project_vaults(
 
   let status_bad = requests_out.length() > 0
   let status_text = if status_bad {
-    requests_out.length().to_string() + " 项待审批"
+    i18n::tr(lang, "core-views.vault.waiting", [("n", requests_out.length().to_string())])
   } else if set_up {
-    total_items.to_string() + " 项密钥"
+    i18n::tr(lang, "core-views.vault.count", [("n", total_items.to_string())])
   } else {
-    "未开启"
+    i18n::tr(lang, "core-views.vault.off")
   }
 
   let out : Array[(String, base_codec::Json)] = [

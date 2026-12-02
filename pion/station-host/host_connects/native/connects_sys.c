@@ -3,13 +3,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#ifdef __APPLE__
+#include <pthread.h>
+#include <sys/event.h>
+#include <sys/resource.h>
+#include <util.h>
+#else
 #include <pty.h>
+#include <sys/inotify.h>
+#endif
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -128,7 +135,11 @@ int hc_fs_stat(int root_fd, const char *rel, int64_t *out_size, int64_t *out_mti
   }
   if (S_ISLNK(st.st_mode)) return -ELOOP;
   if (out_size) *out_size = S_ISDIR(st.st_mode) ? 0 : (int64_t)st.st_size;
+#ifdef __APPLE__
+  if (out_mtime_ms) *out_mtime_ms = (int64_t)st.st_mtimespec.tv_sec * 1000LL + (int64_t)(st.st_mtimespec.tv_nsec / 1000000L);
+#else
   if (out_mtime_ms) *out_mtime_ms = (int64_t)st.st_mtim.tv_sec * 1000LL + (int64_t)(st.st_mtim.tv_nsec / 1000000L);
+#endif
   if (S_ISDIR(st.st_mode)) return 2;
   if (S_ISREG(st.st_mode)) return 1;
   return -EACCES;
@@ -333,6 +344,158 @@ int hc_write_raw(const char *path, const char *data, int32_t len) {
   return 0;
 }
 
+#ifdef __APPLE__
+typedef struct hc_watch_node {
+  int rfd;
+  int wfd;
+  int kq;
+  int *fds;
+  int nfds;
+  int cap;
+  pthread_mutex_t mu;
+  struct hc_watch_node *next;
+} hc_watch_node_t;
+
+static pthread_mutex_t g_hc_watch_mu = PTHREAD_MUTEX_INITIALIZER;
+static hc_watch_node_t *g_hc_watches = NULL;
+
+static void *hc_watch_thread(void *arg) {
+  hc_watch_node_t *w = (hc_watch_node_t *)arg;
+  struct kevent evs[16];
+  for (;;) {
+    int n = kevent(w->kq, NULL, 0, evs, 16, NULL);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    int closed = 0, changed = 0;
+    for (int i = 0; i < n; ++i) {
+      if (evs[i].filter == EVFILT_READ && (int)evs[i].ident == w->wfd) {
+        if (evs[i].flags & (EV_EOF | EV_ERROR)) closed = 1;
+      } else if (evs[i].filter == EVFILT_VNODE) {
+        changed = 1;
+      }
+    }
+    if (closed) break;
+    if (changed) {
+      unsigned char b = 1;
+      ssize_t r = send(w->wfd, &b, 1, 0);
+      (void)r;
+    }
+  }
+  pthread_mutex_lock(&g_hc_watch_mu);
+  hc_watch_node_t **pp = &g_hc_watches;
+  while (*pp) {
+    if (*pp == w) { *pp = w->next; break; }
+    pp = &(*pp)->next;
+  }
+  pthread_mutex_unlock(&g_hc_watch_mu);
+  pthread_mutex_lock(&w->mu);
+  for (int i = 0; i < w->nfds; ++i) close(w->fds[i]);
+  free(w->fds);
+  pthread_mutex_unlock(&w->mu);
+  pthread_mutex_destroy(&w->mu);
+  close(w->wfd);
+  close(w->kq);
+  free(w);
+  return NULL;
+}
+
+int hc_watch_open(void) {
+  int sp[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sp) < 0) return -1;
+  int yes = 1;
+  for (int i = 0; i < 2; ++i) {
+    int fl = fcntl(sp[i], F_GETFL, 0);
+    if (fcntl(sp[i], F_SETFD, FD_CLOEXEC) < 0 || fl < 0 || fcntl(sp[i], F_SETFL, fl | O_NONBLOCK) < 0) {
+      close(sp[0]); close(sp[1]);
+      return -1;
+    }
+    (void)setsockopt(sp[i], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+  }
+  int kq = kqueue();
+  if (kq < 0 || fcntl(kq, F_SETFD, FD_CLOEXEC) < 0) {
+    if (kq >= 0) close(kq);
+    close(sp[0]); close(sp[1]);
+    return -1;
+  }
+  struct kevent ev;
+  EV_SET(&ev, (uintptr_t)sp[1], EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, NULL);
+  if (kevent(kq, &ev, 1, NULL, 0, NULL) < 0) {
+    close(kq); close(sp[0]); close(sp[1]);
+    return -1;
+  }
+  hc_watch_node_t *w = (hc_watch_node_t *)calloc(1, sizeof(*w));
+  if (!w) { close(kq); close(sp[0]); close(sp[1]); return -1; }
+  w->rfd = sp[0];
+  w->wfd = sp[1];
+  w->kq = kq;
+  pthread_mutex_init(&w->mu, NULL);
+  pthread_mutex_lock(&g_hc_watch_mu);
+  w->next = g_hc_watches;
+  g_hc_watches = w;
+  pthread_mutex_unlock(&g_hc_watch_mu);
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  pthread_t th;
+  int rc = pthread_create(&th, &attr, hc_watch_thread, w);
+  pthread_attr_destroy(&attr);
+  if (rc != 0) {
+    pthread_mutex_lock(&g_hc_watch_mu);
+    hc_watch_node_t **pp = &g_hc_watches;
+    while (*pp) {
+      if (*pp == w) { *pp = w->next; break; }
+      pp = &(*pp)->next;
+    }
+    pthread_mutex_unlock(&g_hc_watch_mu);
+    pthread_mutex_destroy(&w->mu);
+    close(kq); close(sp[0]); close(sp[1]);
+    free(w);
+    return -1;
+  }
+  return sp[0];
+}
+
+int hc_watch_add(int ifd, const char *path) {
+  int dfd = open(path, O_EVTONLY | O_CLOEXEC);
+  if (dfd < 0) return -1;
+  pthread_mutex_lock(&g_hc_watch_mu);
+  hc_watch_node_t *w = g_hc_watches;
+  while (w && w->rfd != ifd) w = w->next;
+  if (!w) {
+    pthread_mutex_unlock(&g_hc_watch_mu);
+    close(dfd);
+    return -1;
+  }
+  pthread_mutex_lock(&w->mu);
+  if (w->nfds == w->cap) {
+    int ncap = w->cap ? w->cap * 2 : 4;
+    int *nf = (int *)realloc(w->fds, (size_t)ncap * sizeof(int));
+    if (!nf) {
+      pthread_mutex_unlock(&w->mu);
+      pthread_mutex_unlock(&g_hc_watch_mu);
+      close(dfd);
+      return -1;
+    }
+    w->fds = nf;
+    w->cap = ncap;
+  }
+  struct kevent ev;
+  unsigned int fflags = NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK | NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE;
+  EV_SET(&ev, (uintptr_t)dfd, EVFILT_VNODE, EV_ADD | EV_CLEAR, fflags, 0, NULL);
+  if (kevent(w->kq, &ev, 1, NULL, 0, NULL) < 0) {
+    pthread_mutex_unlock(&w->mu);
+    pthread_mutex_unlock(&g_hc_watch_mu);
+    close(dfd);
+    return -1;
+  }
+  w->fds[w->nfds++] = dfd;
+  pthread_mutex_unlock(&w->mu);
+  pthread_mutex_unlock(&g_hc_watch_mu);
+  return dfd;
+}
+#else
 int hc_watch_open(void) {
   return inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
 }
@@ -341,6 +504,7 @@ int hc_watch_add(int ifd, const char *path) {
   uint32_t mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
   return inotify_add_watch(ifd, path, mask);
 }
+#endif
 
 int hc_watch_drain(int ifd) {
   char buf[4096];
@@ -352,6 +516,69 @@ int hc_watch_drain(int ifd) {
   }
   return total;
 }
+
+#ifdef __APPLE__
+extern int __getdirentries64(int fd, void *buf, size_t nbytes, off_t *basep);
+
+// Async-signal-safe fail-closed FD closing after fork(): closes all fds >= 3 so descriptors
+// opened concurrently before fcntl(FD_CLOEXEC) cannot leak into the PTY shell child.
+// Refuses to exec (_exit(127)) if /dev/fd enumeration fails or cannot confirm full cleanup.
+static void hc_close_fds_from_3(void) {
+  for (int pass = 0; pass < 64; ++pass) {
+    int dirfd = open("/dev/fd", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (dirfd < 0) {
+      struct rlimit rl;
+      if (getrlimit(RLIMIT_NOFILE, &rl) != 0 || rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur > 65536) {
+        _exit(127);
+      }
+      for (int fd = 3; fd < (int)rl.rlim_cur; ++fd) {
+        if (close(fd) < 0 && errno != EBADF && errno != EINTR) _exit(127);
+      }
+      return;
+    }
+    int to_close[256];
+    int count = 0;
+    char buf[4096];
+    off_t base = 0;
+    for (;;) {
+      int n = __getdirentries64(dirfd, buf, sizeof(buf), &base);
+      if (n < 0) {
+        if (errno == EINTR) continue;
+        close(dirfd);
+        _exit(127);
+      }
+      if (n == 0) break;
+      int off = 0;
+      while (off < n) {
+        struct dirent *de = (struct dirent *)(buf + off);
+        if (de->d_reclen == 0 || off + de->d_reclen > n) {
+          close(dirfd);
+          _exit(127);
+        }
+        off += de->d_reclen;
+        const char *s = de->d_name;
+        if (s[0] < '0' || s[0] > '9') continue;
+        int fd = 0;
+        int ok = 1;
+        for (; *s; ++s) {
+          if (*s < '0' || *s > '9' || fd > 100000000) { ok = 0; break; }
+          fd = fd * 10 + (*s - '0');
+        }
+        if (ok && fd >= 3 && fd != dirfd && count < 256) {
+          to_close[count++] = fd;
+        }
+      }
+      if (count >= 256) break;
+    }
+    close(dirfd);
+    if (count == 0) return;
+    for (int i = 0; i < count; ++i) {
+      if (close(to_close[i]) < 0 && errno != EBADF && errno != EINTR) _exit(127);
+    }
+  }
+  _exit(127);
+}
+#endif
 
 int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_pid) {
   struct winsize ws;
@@ -378,6 +605,9 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
     dup2(slave, 1);
     dup2(slave, 2);
     if (slave > 2) close(slave);
+#ifdef __APPLE__
+    hc_close_fds_from_3();
+#endif
     if (cwd && cwd[0] != '\0') {
       if (chdir(cwd) != 0) _exit(126);
     }
@@ -422,7 +652,21 @@ int hc_pty_poll_exit(int pid, int *out_code) {
 
 int hc_socketpair(int *out_a, int *out_b) {
   int fds[2];
+#ifdef __APPLE__
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) < 0) return -errno;
+  int yes = 1;
+  for (int i = 0; i < 2; ++i) {
+    int fl = fcntl(fds[i], F_GETFL, 0);
+    if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) < 0 || fl < 0 || fcntl(fds[i], F_SETFL, fl | O_NONBLOCK) < 0) {
+      int e = -errno;
+      close(fds[0]); close(fds[1]);
+      return e;
+    }
+    (void)setsockopt(fds[i], SOL_SOCKET, SO_NOSIGPIPE, &yes, sizeof(yes));
+  }
+#else
   if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, fds) < 0) return -errno;
+#endif
   if (out_a) *out_a = fds[0];
   if (out_b) *out_b = fds[1];
   return 0;
@@ -447,6 +691,21 @@ char *hc_fd_read_nb(int fd, int32_t max_len, int32_t *out_len) {
 
 int32_t hc_fd_write_nb(int fd, const char *data, int32_t len) {
   if (len <= 0) return 0;
+#ifdef __APPLE__
+  // macOS XNU PTYs have a 1024-byte TTYHOG input queue; filling it while an interactive
+  // shell toggles ICANON triggers BSD PENDIN re-echo amplification and input drops.
+  // Keep queued slave input bounded below 256 bytes using FIONREAD on PTY masters.
+  // Return -12 (distinct from EAGAIN -11) so the reactor pauses EV_WRITE instead of spinning.
+  struct winsize ws;
+  if (ioctl(fd, TIOCGWINSZ, &ws) == 0) {
+    int in_q = 0;
+    if (ioctl(fd, FIONREAD, &in_q) == 0) {
+      int room = 256 - in_q;
+      if (room <= 0) return -12;
+      if (len > room) len = room;
+    }
+  }
+#endif
   ssize_t n = write(fd, data, (size_t)len);
   if (n < 0) {
     int e = errno;

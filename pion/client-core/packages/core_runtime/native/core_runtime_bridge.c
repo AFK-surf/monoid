@@ -3,7 +3,11 @@
 // wiring native event-driven wake (`mb_core_register_wake` / `mb_core_wake`),
 // and forwarding screen/media callbacks directly in pure C without touching the Pion heap.
 
+#ifdef _MSC_VER
+#include "win_pthread.h" // pion/base/packages/shell/native: no <pthread.h> or clock_gettime in the MSVC runtime
+#else
 #include <pthread.h>
+#endif
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -628,17 +632,30 @@ int64_t pion_core_wall_now_ms(void) {
 int32_t pion_core_utc_offset_min(int64_t ms) {
     time_t sec = (time_t)(ms / 1000LL);
     struct tm lt;
+#ifdef _WIN32
+    // No `tm_gmtoff`: the local broken-down time read back as UTC is `sec` plus the offset (DST included).
+    if (localtime_s(&lt, &sec) != 0) {
+        return 0;
+    }
+    return (int32_t)((_mkgmtime(&lt) - sec) / 60);
+#else
     if (localtime_r(&sec, &lt) == NULL) {
         return 0;
     }
     return (int32_t)(lt.tm_gmtoff / 60L);
+#endif
 }
 
 // Exported by `packages/core_runtime/src/core_runtime.pion` (`pub extern "C" fn`; Pion `Int` is `int32_t`).
 // When linked into a pure-Pion host executable (`-DPION_CORE_IN_PION_APP`), `pionc`'s generated
 // `main` has already initialized `core_runtime` and all transitive package constants before entry.
+// Otherwise the root package's `init_consts` (which runs every dependency's first) is called once here. `pionc` names
+// it `pion_<prefix>init_consts` (`qbe.pion` `qbe_pkg_prefix_for`): `pkg_<name>_` for a name of letters and digits
+// only, else `pkg_0L<len>_<escaped>_` with each `_` of the name escaped `_u` (`core_runtime` -> `0L13_core_uruntime`),
+// so `pion_pkg_core_runtime_init_consts` is no symbol of it; a link that fails on this name means that naming changed.
 #ifndef PION_CORE_IN_PION_APP
-extern void pion_pkg_core_runtime_init_consts(void);
+#define PION_CORE_RUNTIME_INIT_CONSTS pion_pkg_0L13_core_uruntime_init_consts
+extern void PION_CORE_RUNTIME_INIT_CONSTS(void);
 #endif
 extern int32_t pion_core_runtime_start(
     const char *data_dir,
@@ -675,6 +692,7 @@ extern void bsh_on_wake(void (*woke)(void *), void *ctx);
 extern void bsh_on_say(bsh_say_fn say, void *ctx);
 extern void bsh_on_media(bsh_media_fn media, void *ctx);
 extern int32_t bsh_screen_ack(double call, double ts);
+extern int32_t bsh_screen_ack_wait(double call, double ts, uint32_t wait_us);
 extern int32_t bsh_screen_input(double call, const uint8_t *json, size_t len);
 
 // Driver & native wake ABI from `packages/core_abi/native/core_pion.c`
@@ -682,6 +700,7 @@ typedef void (*mb_core_driver_start_fn)(const char *, const char *, int, void *)
 typedef void (*mb_core_driver_send_fn)(const char *, size_t, const uint8_t *, size_t, void *);
 typedef void (*mb_core_driver_stop_fn)(void *);
 typedef int (*mb_core_driver_screen_ack_fn)(double, double, void *);
+typedef int (*mb_core_driver_screen_ack_wait_fn)(double, double, uint32_t, void *);
 typedef int (*mb_core_driver_screen_input_fn)(double, const uint8_t *, size_t, void *);
 typedef int64_t (*mb_core_driver_wake_fn)(void *user_ctx);
 
@@ -696,6 +715,7 @@ typedef struct mb_core_driver {
 
 extern void mb_core_register_driver(const mb_core_driver_t *driver);
 extern void mb_core_register_wake(mb_core_driver_wake_fn on_wake, void *user_ctx);
+extern void mb_core_register_screen_ack_wait(mb_core_driver_screen_ack_wait_fn on_screen_ack_wait, void *user_ctx);
 extern void mb_core_wake(void);
 extern int mb_core_emit(const char *json, size_t len, const uint8_t *bytes, size_t blen);
 extern int mb_core_deliver_media(
@@ -712,7 +732,7 @@ static _Atomic int g_bridge_active = 0;
 
 static void init_pion_consts_once(void) {
 #ifndef PION_CORE_IN_PION_APP
-    pion_pkg_core_runtime_init_consts();
+    PION_CORE_RUNTIME_INIT_CONSTS();
 #endif
 }
 
@@ -795,6 +815,11 @@ static int bridge_on_screen_ack(double call, double ts, void *user_ctx) {
     return (int)bsh_screen_ack(call, ts);
 }
 
+static int bridge_on_screen_ack_wait(double call, double ts, uint32_t wait_us, void *user_ctx) {
+    (void)user_ctx;
+    return (int)bsh_screen_ack_wait(call, ts, wait_us);
+}
+
 static int bridge_on_screen_input(double call, const uint8_t *json, size_t len, void *user_ctx) {
     (void)user_ctx;
     return (int)bsh_screen_input(call, json, len);
@@ -810,5 +835,6 @@ void mb_core_attach_pion_runtime(void) {
         NULL,
     };
     mb_core_register_driver(&drv);
+    mb_core_register_screen_ack_wait(bridge_on_screen_ack_wait, NULL);
     mb_core_register_wake(bridge_on_wake, NULL);
 }

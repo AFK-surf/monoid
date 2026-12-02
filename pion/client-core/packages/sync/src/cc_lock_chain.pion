@@ -1,0 +1,612 @@
+// Applying workspace lock chains and SSE `event: lock`.
+
+import "base_codec"
+import "form"
+import "lock"
+import "views"
+
+fn ClientCore::apply_lock_chain_for_workspace(
+  self : ClientCore,
+  target_ws : String,
+  entries : Array[form::Json],
+  root_hash : String,
+  now : Option[Double] = None,
+  emit_rejected : Bool = true,
+) -> Result[VerifiedWorkspaceLock, String] {
+  let tell_rejected = fn(msg : String) -> Unit {
+    if emit_rejected {
+      self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+    }
+  }
+  let is_primary = target_ws == self.workspace
+  let extra_slot_opt : Option[WorkspaceLockSlot] = if is_primary {
+    if self.lock_read_pending {
+      self.restore_lock_state()
+      if self.lock_read_pending {
+        let msg = "persisted lock state unreadable; refusing lock update"
+        tell_rejected(msg)
+        return Err(msg)
+      }
+    }
+    None
+  } else {
+    match self.get_or_restore_extra_lock(target_ws) {
+      Ok(sl) => Some(sl)
+      Err(msg) => {
+        tell_rejected(msg)
+        return Err(msg)
+      }
+    }
+  }
+  let cur_corrupt = match extra_slot_opt {
+    Some(sl) => sl.lock_corrupt
+    None => self.lock_corrupt
+  }
+  let cur_root = match extra_slot_opt {
+    Some(sl) => sl.lock_root
+    None => self.lock_root
+  }
+  let cur_state = match extra_slot_opt {
+    Some(sl) => sl.lock_state
+    None => self.lock_state
+  }
+  let cur_kept_entries = match extra_slot_opt {
+    Some(sl) => sl.lock_kept_entries
+    None => self.lock_kept_entries
+  }
+  let cur_kept_aside = match extra_slot_opt {
+    Some(sl) => sl.lock_kept_aside
+    None => self.lock_kept_aside
+  }
+  let cur_seen = match extra_slot_opt {
+    Some(sl) => sl.lock_seen
+    None => self.lock_seen
+  }
+
+  // Law 0: Never degrade to TOFU when persisted lock state is corrupt.
+  if cur_corrupt {
+    let msg = "corrupt persisted lock state; refusing TOFU reset"
+    tell_rejected(msg)
+    return Err(msg)
+  }
+  // Law 1: Genesis root pinning (anti-hijack). Once pinned to `G`, never accept any other root.
+  match cur_root {
+    Some(pinned) => {
+      if pinned != root_hash {
+        let msg = "lock root mismatch: pinned to " + pinned + ", got " + root_hash
+        tell_rejected(msg)
+        return Err(msg)
+      }
+    }
+    None => ()
+  }
+  if entries.length() == 0 {
+    let msg = "empty lock chain"
+    tell_rejected(msg)
+    return Err(msg)
+  }
+
+  let c = native_lock_crypto()
+  let kept_hashes : Map[String, Bool] = Map::new()
+  for i in 0..<cur_kept_entries.length() {
+    let h = lock_entry_hash(cur_kept_entries[i], c)
+    if h.length() > 0 {
+      kept_hashes.set(h, true)
+    }
+  }
+  for i in 0..<cur_kept_aside.length() {
+    let h = lock_entry_hash(cur_kept_aside[i], c)
+    if h.length() > 0 {
+      kept_hashes.set(h, true)
+    }
+  }
+
+  let seen : Map[String, Bool] = Map::new()
+  let fresh : Array[form::Json] = []
+  let mut max_incoming_seq = -1
+  for i in 0..<entries.length() {
+    let s = lock_entry_seq(entries[i])
+    if s > max_incoming_seq {
+      max_incoming_seq = s
+    }
+    let h = lock_entry_hash(entries[i], c)
+    if h.length() == 0 || kept_hashes.get(h).is_some() || seen.get(h).is_some() {
+      continue
+    }
+    seen.set(h, true)
+    fresh.push(entries[i])
+  }
+
+  // Law 2a: Prefix rollback detection when all incoming entries are already known.
+  // Re-delivering the current high-water head (e.g. `[e2]` with `max_incoming_seq == cur_seq`)
+  // is a benign duplicate and returns `Ok` silently without emitting `LockRejected` or `LockUpdated`.
+  if fresh.length() == 0 {
+    match cur_state {
+      Some(cur_st) => {
+        let cur_seq = cur_st.seq.to_int()
+        if max_incoming_seq < cur_seq {
+          let msg = "lock rollback rejected: incoming max seq " + max_incoming_seq.to_string() + " < held seq " + cur_seq.to_string()
+          tell_rejected(msg)
+          return Err(msg)
+        }
+        return verify_workspace_lock(cur_kept_entries, root_hash, votes=lock::Votes::Roles, now=now)
+      }
+      None => {
+        let msg = "no valid lock entries"
+        tell_rejected(msg)
+        return Err(msg)
+      }
+    }
+  }
+
+  // Law 2b: Merge kept entries + kept aside + fresh entries and run `lock::lock_chain` fork choice.
+  let all : Array[form::Json] = []
+  for i in 0..<cur_kept_entries.length() {
+    all.push(cur_kept_entries[i])
+  }
+  for i in 0..<cur_kept_aside.length() {
+    all.push(cur_kept_aside[i])
+  }
+  for i in 0..<fresh.length() {
+    all.push(fresh[i])
+  }
+
+  match verify_workspace_lock(all, root_hash, votes=lock::Votes::Roles, now=now) {
+    Err(why) => {
+      tell_rejected(why)
+      Err(why)
+    }
+    Ok(v) => {
+      if v.state.ws != target_ws {
+        let msg = "lock workspace mismatch: expected " + target_ws + ", got " + v.state.ws
+        tell_rejected(msg)
+        return Err(msg)
+      }
+      if v.state.genesis != root_hash {
+        let msg = "lock genesis mismatch: expected " + root_hash + ", got " + v.state.genesis
+        tell_rejected(msg)
+        return Err(msg)
+      }
+
+      let on_set : Map[String, Bool] = Map::new()
+      for i in 0..<v.chain.hashes.length() {
+        on_set.set(v.chain.hashes[i], true)
+      }
+      let off_by_hash : Map[String, lock::Off] = Map::new()
+      for i in 0..<v.chain.off.length() {
+        let (idx, why) = v.chain.off[i]
+        let h = lock_entry_hash(all[idx], c)
+        if h.length() > 0 {
+          off_by_hash.set(h, why)
+        }
+      }
+      let is_aside = fn(e : form::Json) -> Bool {
+        let h = lock_entry_hash(e, c)
+        match off_by_hash.get(h) {
+          Some(o) => lock_is_aside_off(o)
+          None => false
+        }
+      }
+
+      // Align with `lock-keep.ts:89`: held chain entries may only leave for a rules-beaten branch.
+      for i in 0..<cur_kept_entries.length() {
+        let e = cur_kept_entries[i]
+        let h = lock_entry_hash(e, c)
+        if on_set.get(h).is_none() && !is_aside(e) {
+          let msg = "the chain held does not hold by the rules"
+          tell_rejected(msg)
+          return Err(msg)
+        }
+      }
+
+      // Retain aside entries up to ASIDE_MOST (256), pruning descendants of dropped entries (`lock-keep.ts:91-104`).
+      let old_aside : Array[form::Json] = []
+      for i in 0..<cur_kept_aside.length() {
+        if is_aside(cur_kept_aside[i]) {
+          old_aside.push(cur_kept_aside[i])
+        }
+      }
+      for i in 0..<cur_kept_entries.length() {
+        let e = cur_kept_entries[i]
+        let h = lock_entry_hash(e, c)
+        if on_set.get(h).is_none() && is_aside(e) {
+          old_aside.push(e)
+        }
+      }
+
+      let fresh_sorted : Array[form::Json] = []
+      for i in 0..<fresh.length() {
+        fresh_sorted.push(fresh[i])
+      }
+      lock_sort_by_seq(fresh_sorted)
+
+      let mut room = lock_aside_most() - old_aside.length()
+      let side_raw : Array[form::Json] = []
+      for i in 0..<old_aside.length() {
+        side_raw.push(old_aside[i])
+      }
+      for i in 0..<fresh_sorted.length() {
+        let e = fresh_sorted[i]
+        let h = lock_entry_hash(e, c)
+        if on_set.get(h).is_some() || !is_aside(e) || room <= 0 {
+          continue
+        }
+        side_raw.push(e)
+        room -= 1
+      }
+
+      let side_trimmed : Array[form::Json] = []
+      let start_idx = if side_raw.length() > lock_aside_most() { side_raw.length() - lock_aside_most() } else { 0 }
+      for i in start_idx..<side_raw.length() {
+        side_trimmed.push(side_raw[i])
+      }
+
+      let side_by_seq : Array[form::Json] = []
+      for i in 0..<side_trimmed.length() {
+        side_by_seq.push(side_trimmed[i])
+      }
+      lock_sort_by_seq(side_by_seq)
+      let kept_now : Map[String, Bool] = Map::new()
+      for i in 0..<v.chain.hashes.length() {
+        kept_now.set(v.chain.hashes[i], true)
+      }
+      for i in 0..<side_by_seq.length() {
+        let e = side_by_seq[i]
+        match lock_entry_prev(e) {
+          Some(p) => {
+            if kept_now.get(p).is_some() {
+              let h = lock_entry_hash(e, c)
+              if h.length() > 0 {
+                kept_now.set(h, true)
+              }
+            }
+          }
+          None => ()
+        }
+      }
+      let final_aside : Array[form::Json] = []
+      for i in 0..<side_trimmed.length() {
+        let h = lock_entry_hash(side_trimmed[i], c)
+        if kept_now.get(h).is_some() {
+          final_aside.push(side_trimmed[i])
+        }
+      }
+
+      // If we already hold a lock state and NONE of the fresh incoming entries entered the active
+      // chain or aside (e.g. forged signatures `NotValid` OR spoofed `root: G` carrying a foreign
+      // chain `NoParent`), emit LockRejected and return Err — NEVER emit LockUpdated!
+      let active_same = lock_same_hash_seq(v.chain.entries, cur_kept_entries, c)
+      let aside_same = lock_same_hash_seq(final_aside, cur_kept_aside, c)
+      if cur_state.is_some() && active_same && aside_same {
+        let msg = "incoming lock entries rejected (" + fresh.length().to_string() + " unaccepted, " + v.rejected_count.to_string() + " invalid)"
+        tell_rejected(msg)
+        return Err(msg)
+      }
+
+      let now_secs = match now {
+        Some(t) => t
+        None => self.rt.now().to_double() / 1000.0
+      }
+      let eff_opt : Option[views::EffectiveLockState] = match views::effective_state(target_ws, v.chain.entries, [], [], now_secs, c) {
+        Ok(eff) => Some(eff)
+        Err(_) => None
+      }
+
+      // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
+      // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen) {
+        Ok(_) => ()
+        Err(msg) => return Err(msg)
+      }
+
+      match extra_slot_opt {
+        Some(sl) => {
+          sl.lock_root = Some(v.state.genesis)
+          sl.lock_state = Some(v.state)
+          sl.lock_kept_entries = v.chain.entries
+          sl.lock_kept_aside = final_aside
+          match eff_opt {
+            Some(eff) => { sl.lock_effective = Some(eff) }
+            None => ()
+          }
+        }
+        None => {
+          self.lock_root = Some(v.state.genesis)
+          self.lock_state = Some(v.state)
+          self.lock_kept_entries = v.chain.entries
+          self.lock_kept_aside = final_aside
+          match eff_opt {
+            Some(eff) => { self.lock_effective = Some(eff) }
+            None => ()
+          }
+        }
+      }
+      // Full-set canonical lock digest (disabled + rp_id + origins + sorted members + devices +
+      // sign_keys + passkeys + signed + persons + gateways + cloud_keys + moved + stations,
+      // excluding volatile `head`/`seq`).
+      // Cold-start first verified lock seeds the digest without spuriously bumping `authGen`/`vaultGen`;
+      // NEVER derive `revoked` from `lock.members`.
+      let (new_full, new_sec) = canonical_lock_digest(v.state)
+      let prev_full = self.lock_digest_by_ws.get(target_ws)
+      let prev_sec = self.lock_sec_digest_by_ws.get(target_ws)
+      self.lock_digest_by_ws.set(target_ws, new_full)
+      self.lock_sec_digest_by_ws.set(target_ws, new_sec)
+      let full_changed = match prev_full {
+        Some(pf) => pf != new_full
+        None => false
+      }
+      let sec_changed = match prev_sec {
+        Some(ps) => ps != new_sec
+        None => false
+      }
+      if full_changed {
+        let prev_safe = match cur_state {
+          Some(s) => !s.disabled
+          None => false
+        }
+        let next_safe = !v.state.disabled
+        let prev_trusted = if self.device_id.length() > 0 {
+          match cur_state {
+            Some(s) => s.disabled || s.devices.get(self.device_id).is_some()
+            None => true
+          }
+        } else {
+          true
+        }
+        let next_trusted = if self.device_id.length() > 0 {
+          v.state.disabled || v.state.devices.get(self.device_id).is_some()
+        } else {
+          true
+        }
+        let enter_safe = (!prev_safe && next_safe) || (prev_trusted && !next_trusted)
+        let exit_safe = (prev_safe && !next_safe) || (!prev_trusted && next_trusted)
+        let next_ag = (self.auth.workspace_auth_gen(target_ws) + 1).to_int64()
+        let mut keep_pending_on_exit = false
+        if enter_safe {
+          let req_ep = self.membership.bump_cred_epoch(target_ws)
+          let bseq = self.membership.next_cloud_seq()
+          let _ = self.membership.install_pending_auth_confirm(target_ws, next_ag, req_ep, boundary_seq=bseq)
+        } else if exit_safe {
+          // 1:1 `core.ts:1587-1592`: preserve any unconfirmed Cloud downgrade across lock-only Safe Mode exit!
+          keep_pending_on_exit = self.membership.exit_safe_mode_pending_auth(target_ws, next_ag)
+        } else {
+          // Non-downgrade lock change while `PendingAuthConfirm` is active: re-anchor `gen`
+          // BEFORE bumping `authGen` so all confirmed keys are preserved across the boundary!
+          let _ = self.membership.reanchor_pending_auth_confirm(target_ws, next_ag)
+        }
+        let gen_from = self.auth.workspace_auth_gen(target_ws)
+        if sec_changed {
+          let _ = self.auth.bump_workspace_and_vault(target_ws)
+        } else {
+          let _ = self.auth.bump_workspace(target_ws)
+        }
+        // (the exact move this holding made, and the entries it put on the chain: a write of one of them stands
+        // across it, `fence_broken`; one that took this device out of trust or into safe mode moves no write on)
+        let newly : Array[String] = []
+        for i in 0..<v.chain.hashes.length() {
+          if kept_hashes.get(v.chain.hashes[i]).is_none() {
+            newly.push(v.chain.hashes[i])
+          }
+        }
+        self.note_lock_gen_move(target_ws, gen_from, self.auth.workspace_auth_gen(target_ws), enter_safe, newly)
+        if enter_safe {
+          self.pause_workspace_streams_if_unadmitted(target_ws)
+          match self.on_credential_refresh {
+            Some(cb) => cb(target_ws)
+            None => ()
+          }
+          match self.on_workspace_refresh {
+            Some(cb) => cb(target_ws)
+            None => ()
+          }
+        } else if exit_safe {
+          if keep_pending_on_exit {
+            match self.on_workspace_refresh {
+              Some(cb) => cb(target_ws)
+              None => ()
+            }
+            self.refresh_workspace_stations_if_admitted(target_ws)
+          } else {
+            self.resume_workspace_streams(target_ws)
+          }
+        }
+      }
+      self.outbox.tell(CoreEvent::LockUpdated(
+        target_ws,
+        v.state.head,
+        v.state.seq,
+        v.state.members.length(),
+      ))
+      let prev_head = match cur_state {
+        Some(st) => st.head
+        None => ""
+      }
+      let ws_chain_changed = cur_state.is_none() || prev_head != v.state.head || !active_same
+      if ws_chain_changed {
+        self.wake_paused_stations_on_lock_change(target_ws)
+      }
+      Ok(v)
+    }
+  }
+}
+
+pub fn ClientCore::current_lock(self : ClientCore) -> Option[lock::LockState] {
+  self.lock_state
+}
+
+/// Build the structured `lock.status` JSON payload for `workspace` (defaulting to `self.workspace`).
+/// Law 3 (workspace isolation) + MembershipAuthority read gate: never leaks gated or foreign lock state.
+pub fn ClientCore::lock_status_json(self : ClientCore, workspace : Option[String] = None) -> base_codec::Json {
+  let target_ws = match workspace {
+    Some(ws) => if ws.length() > 0 { ws } else { self.workspace }
+    None => self.workspace
+  }
+  if !self.can_read_workspace(target_ws) {
+    return base_codec::json_obj([
+      ("workspace", base_codec::json_str(target_ws)),
+      ("revoked", base_codec::json_bool(true)),
+      ("gated", base_codec::json_bool(true)),
+    ])
+  }
+  let state_opt = if target_ws == self.workspace {
+    self.lock_state
+  } else {
+    match self.extra_locks.get(target_ws) {
+      Some(sl) => sl.lock_state
+      None => None
+    }
+  }
+  match state_opt {
+    None =>
+    base_codec::json_obj([
+      ("workspace", base_codec::json_str(target_ws)),
+      ("locked", base_codec::json_bool(false)),
+    ])
+    Some(st) => {
+      let moved_j = match st.moved {
+        Some(m) => base_codec::json_str(m)
+        None => base_codec::json_null()
+      }
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str(st.ws)),
+        ("locked", base_codec::json_bool(!st.disabled)),
+        ("disabled", base_codec::json_bool(st.disabled)),
+        ("genesis", base_codec::json_str(st.genesis)),
+        ("head", base_codec::json_str(st.head)),
+        ("seq", base_codec::json_num(st.seq)),
+        ("memberCount", base_codec::json_int(st.members.length())),
+        ("deviceCount", base_codec::json_int(st.devices.length())),
+        ("passkeyCount", base_codec::json_int(st.passkeys.length())),
+        ("stationCount", base_codec::json_int(st.stations.length())),
+        ("moved", moved_j),
+      ])
+    }
+  }
+}
+
+pub fn ClientCore::running_session_count(self : ClientCore) -> Int {
+  self.events.running_session_count()
+}
+
+pub fn ClientCore::open_job_count(self : ClientCore) -> Int {
+  self.events.open_job_count()
+}
+
+fn ClientCore::handle_lock_event(self : ClientCore, payload : base_codec::Json) -> Unit {
+  let _ = self.handle_lock_event_for_workspace(self.workspace, payload, sync_opt=Some(self.sync), station=self.station)
+}
+
+fn ClientCore::handle_lock_event_for_workspace(
+  self : ClientCore,
+  target_ws : String,
+  payload : base_codec::Json,
+  sync_opt : Option[SyncScheduler] = None,
+  station : String = "",
+  emit_rejected : Bool = true,
+) -> Result[Unit, String] {
+  let _ = station
+  match proto_str(payload, "workspace") {
+    Some(ws) => {
+      if ws.length() > 0 && ws != target_ws {
+        return Ok(())
+      }
+    }
+    None => ()
+  }
+  let raw_entries = match base_codec::json_get(payload, "entries") {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => []
+  }
+  if raw_entries.length() == 0 {
+    // Real station SSE `event: lock` notification (`station/src/mesh/lock-events.ts:27`) carries
+    // `{ workspace, head }` without `entries`: trigger coalesced ungated `GET /lock` retry loop.
+    if base_codec::json_get(payload, "head").is_some() {
+      let target_sync : Option[SyncScheduler] = match sync_opt {
+        Some(sy) => Some(sy)
+        None => if target_ws == self.workspace { Some(self.sync) } else { None }
+      }
+      match target_sync {
+        Some(sy) => sy.schedule_lock_refresh(self.rt)
+        None => ()
+      }
+    }
+    return Ok(())
+  }
+  let form_entries : Array[form::Json] = []
+  for i in 0..<raw_entries.length() {
+    form_entries.push(codec_to_form(raw_entries[i]))
+  }
+  match base_codec::json_get(payload, "aside") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        form_entries.push(codec_to_form(xs[i]))
+      }
+    }
+    _ => ()
+  }
+  let head_genesis : Option[String] = match base_codec::json_get(payload, "head") {
+    Some(hj) => proto_str(hj, "genesis")
+    None => match base_codec::json_get(payload, "lock") {
+      Some(lj) => proto_str(lj, "genesis")
+      None => None
+    }
+  }
+  let existing_root = if target_ws == self.workspace {
+    if self.lock_read_pending {
+      self.restore_lock_state()
+      if self.lock_read_pending {
+        let msg = "persisted lock state unreadable; refusing lock event"
+        if emit_rejected {
+          self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+        }
+        return Err(msg)
+      }
+    }
+    self.lock_root
+  } else {
+    match self.get_or_restore_extra_lock(target_ws) {
+      Ok(sl) => sl.lock_root
+      Err(msg) => {
+        if emit_rejected {
+          self.outbox.tell(CoreEvent::LockRejected(target_ws, msg))
+        }
+        return Err(msg)
+      }
+    }
+  }
+  let root = match proto_str(payload, "root") {
+    Some(r) => if r.length() > 0 { r } else { "" }
+    None =>
+    match head_genesis {
+      Some(g) => if g.length() > 0 { g } else { "" }
+      None =>
+      match existing_root {
+        Some(r) => r
+        None => {
+          // Derive genesis root hash from seq=0 genesis entry on initial fetch/event
+          let mut derived = ""
+          let c = native_lock_crypto()
+          for i in 0..<form_entries.length() {
+            if lock_entry_seq(form_entries[i]) == 0 {
+              match lock::entry_hash(form_entries[i], c) {
+                Ok(h) => {
+                  derived = h
+                  break
+                }
+                Err(_) => ()
+              }
+            }
+          }
+          derived
+        }
+      }
+    }
+  }
+  if root.length() == 0 {
+    return Err("missing lock root")
+  }
+  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected) {
+    Ok(_) => Ok(())
+    Err(msg) => Err(msg)
+  }
+}

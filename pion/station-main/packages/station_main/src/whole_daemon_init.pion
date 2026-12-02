@@ -29,6 +29,7 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     cfg,
     thumb_port=thumb_port,
     verify_fn=verify_fn,
+    mono_clock_ms=Some(fn() -> Int64 { host_shim::now_ms() }),
     config_file_override=Some(ctx.config_file),
   )
   core.load_sampler = Some(
@@ -619,12 +620,19 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
     station_jobs::sys_dedicated_cache_ports(),
     now0,
   )
+  let replica_rpc = station_whole::ReplicaRpcState::new(ctx.data, ctx.sep)
+  match station_ops::disk_space(ctx.data) {
+    Some(ds) => {
+      replica_rpc.disk_low_paused = station_ops::next_disk_low_paused(false, station_ops::disk_tier(ds.free, ds.total))
+    }
+    None => ()
+  }
   let st_made = WholeRuntimeState::{
     copilot: copilot_door,
     control_plane: ControlPlaneState::new(ctx.data, ctx.sep, fn(s : String) -> Bool { ctx.send_presence_text(s) }),
     core: core,
     replica: replica,
-    replica_rpc: station_whole::ReplicaRpcState::new(ctx.data, ctx.sep),
+    replica_rpc: replica_rpc,
     replica_runner: ReplicaDaemonRunner::new(),
     devices: devices,
     logins: logins,
@@ -819,6 +827,9 @@ fn WholeDaemonRuntime::on_init(self : WholeDaemonRuntime, ctx : DaemonCtx) -> Re
   })
   upd_restore_follow_started_on_boot(ctx, st_made)
   replica_daemon_wire_hooks(ctx, st_made)
+  ctx.on_person_lock_changed = Some(fn(c : DaemonCtx, changes : Array[(String, String, Int)], moved_ws : Array[String], w_ms : Int64) -> Unit {
+    emit_presence_person_lock_changes(c, st_made, changes, moved_ws, w_ms)
+  })
   self.state_opt = Some(st_made)
   Ok(())
 }

@@ -10,12 +10,12 @@ import { Accounts } from "../src/accounts/index.ts";
 import { learn as learnCatalog } from "../src/accounts/catalog.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { agyAllowance, agyScopeForModel } from "../src/accounts/agy-quota.ts";
-import { paceView, spendScopes, spendWeight } from "../src/accounts/pace.ts";
+import { compactWindow, paceView, sameQuotaHours, spendScopes, spendWeight } from "../src/accounts/pace.ts";
 import { routes } from "../src/api/routes/accounts.ts";
 import type { Request } from "../src/api/request.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { Store } from "../src/store/store.ts";
-import { HOUR_MS, PACE_HOURS, SPEED_QUARTER_HOURS } from "../src/store/profile-hours.ts";
+import { HOUR_MS, hourWindows, PACE_HOURS, type QuotaHour, SPEED_QUARTER_HOURS } from "../src/store/profile-hours.ts";
 import { fingerprint } from "../src/sessions/decision.ts";
 import { temp } from "./accounts-fakes.ts";
 import { testClock } from "./hub-fakes.ts";
@@ -62,6 +62,49 @@ describe("an account's last hours", () => {
     assert.equal(read.quotas.length, PACE_HOURS + 1);
     store.forgetProfileHours("cc");
     assert.equal(store.profileHours(time.now / HOUR_MS).quotas.length, 0);
+    store.close();
+  });
+
+  test("an hour keeps what a window is and whose only where its allowance said them, and pace says them as kept", () => {
+    const start = 500_000 * HOUR_MS;
+    const { store } = storeAt(start);
+    store.setProfileQuota("cc", {
+      state: "ok", checkedAt: start + 60_000, detail: null,
+      windows: [
+        { label: "5 小时", kind: "rolling", usedPercent: 10, resetsAt: null, minutes: 300 },
+        { label: "每周 · Opus", kind: "weekly", group: " Opus ", usedPercent: 20, resetsAt: null, minutes: 10080 },
+        { label: "每周", usedPercent: 30, resetsAt: null, minutes: 10080 },
+      ],
+      scoped: [{ label: "每周 · Fable", kind: "weekly", group: "Fable", usedPercent: 5, resetsAt: null, minutes: 10080, scope: "Fable" }],
+    });
+    const kept = store.profileHours(start / HOUR_MS).quotas[0]!.windows;
+    assert.deepEqual(kept, [
+      { label: "5 小时", kind: "rolling", scope: null, usedPercent: 10, resetsAt: null, minutes: 300 },
+      { label: "每周 · Opus", kind: "weekly", group: "Opus", scope: null, usedPercent: 20, resetsAt: null, minutes: 10080 },
+      // (an allowance that said neither: kept as an hour was before, byte for byte)
+      { label: "每周", scope: null, usedPercent: 30, resetsAt: null, minutes: 10080 },
+      { label: "每周 · Fable", kind: "weekly", group: "Fable", scope: "Fable", usedPercent: 5, resetsAt: null, minutes: 10080 },
+    ]);
+    assert.equal(JSON.stringify(kept[2]), '{"label":"每周","scope":null,"usedPercent":30,"resetsAt":null,"minutes":10080}');
+    // A kind no station says, or a group of nothing: not kept.
+    assert.deepEqual(hourWindows({ windows: [{ label: "x", kind: "hourly", group: "  ", usedPercent: 1, resetsAt: null }] }), [
+      { label: "x", scope: null, usedPercent: 1, resetsAt: null, minutes: null },
+    ]);
+    // GET /profiles/pace?v=2: what it is and whose beside, the label left out where it was before.
+    assert.deepEqual(kept.map(compactWindow), [
+      { kind: "rolling", scope: null, usedPercent: 10, resetsAt: null, minutes: 300 },
+      { label: "每周 · Opus", kind: "weekly", group: "Opus", scope: null, usedPercent: 20, resetsAt: null, minutes: 10080 },
+      { scope: null, usedPercent: 30, resetsAt: null, minutes: 10080 },
+      { kind: "weekly", group: "Fable", scope: "Fable", usedPercent: 5, resetsAt: null, minutes: 10080 },
+    ]);
+    // An hour the same but for what a window is, or whose, is another.
+    const hour = (w: QuotaHour["windows"][number]): QuotaHour[] => [{ profile: "cc", hour: 1, at: 1, windows: [w] }];
+    const w = kept[1]!;
+    assert.equal(sameQuotaHours(hour(w), hour({ ...w })), true);
+    assert.equal(sameQuotaHours(hour(w), hour({ ...w, kind: "monthly" })), false);
+    assert.equal(sameQuotaHours(hour(w), hour({ ...w, group: "Sonnet" })), false);
+    const { kind: _k, group: _g, ...before } = w;
+    assert.equal(sameQuotaHours(hour(w), hour(before)), false);
     store.close();
   });
 

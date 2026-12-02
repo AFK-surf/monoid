@@ -109,7 +109,7 @@ pub fn profile_node(
               let sv = fn() { ss }
               let ov = fn() { so }
               let entry = fn() -> Json? { None }
-              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, stint, tips)
+              profile_head_node(w, quiet, here, "sample", "sample", sv, ps, entry, tips)
               w.each(
                 at_once=true,
                 fn() { profile_keys(quiet, here, ov, ps, entry) },
@@ -177,7 +177,7 @@ fn profile_found_node(
     said?,
     width?,
     tips?,
-    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, stint, tips) },
+    head=fn(h) { profile_head_node(h, core, here, address, id, s, p, entry, tips) },
     actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
     // (every block it may have, in their order, each in a room that opens as profile_keys comes to name it and closes
     // as it stops naming it, on its way, as the old page's `keys` did: none come or gone at once over what is under them)
@@ -360,7 +360,7 @@ fn profile_block_node(
 
 ///|
 /// Its head (AccountView's identity) in node `h`: its provider's mark, its name (renamed here, but for the machine's own
-/// and a copy), what it is, the station it lives on (with its station mark), the runtimes it serves, its last check and
+/// and a copy) and the runtimes it serves, what it is (its station's name where it is on several), its last check and
 /// when, checking again (its allowance read again with it); its ⋯.
 fn profile_head_node(
   h : @view.View,
@@ -371,12 +371,11 @@ fn profile_head_node(
   s : () -> Json?,
   p : () -> Json?,
   entry : () -> Json?,
-  stint : () -> Int,
   tips : @sf.TipLayer?,
 ) -> Unit {
   let on = [("station", address), ("id", id)]
-  // what it is, in a line: its kind, its plan, the address signed in (when not its name)
-  let facts = fn(with_runtimes : Bool) {
+  // what it is, in a line: its kind, its plan, the address signed in (when not its name), where it is
+  let facts = fn() {
     let pv = p()
     let ak = text(field(pv, "access"), "kind")
     let kind_word = if ak == "api-provider" && text(pv, "providerName") != "" {
@@ -387,14 +386,16 @@ fn profile_head_node(
       text(pv, "kindText")
     }
     let email = text(pv, "email")
-    let info = [kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }]
-    if with_runtimes {
-      for rt in strings(pv, "runtimes") { info.push(@settings.runtime_label(rt)) }
-      if strings(pv, "uses").contains("decision") { info.push(@sf.t("common.decision")) }
+    // of an account on several stations, this station's (each's own part is under Station), not all of them
+    let several = items(entry(), "members").filter(fn(m) { text(Some(m), "role") != "user" }).length() > 1
+    let place = if several {
+      @sf.t("web-pages.profiles.onStation", args=[("station", text(s(), "name"))])
+    } else {
+      ""
     }
-    join(info, " · ")
+    join([kind_word, text(pv, "planText"), if email != text(pv, "name") { email } else { "" }, place], " · ")
   }
-  @sf.own_head_box_node(
+  @sf.own_head_node(
     h,
     fn(m, side) {
       let glyph = if side <= 32.0 { pf_mark_wide_glyph } else { pf_mark_glyph }
@@ -403,127 +404,16 @@ fn profile_head_node(
       })
     },
     fn() { text(p(), "name") },
-    fn(head) {
-      head.name_style(@ui.text_style(size=Title, weight=Semibold, color=Fg, w=Full))
-      head.rename(
-        fn() { profile_rename(core, address, @signals.untracked(p)) },
-        renames=fn() { !flag(p(), "machine") && !profile_copy(p()) },
-        label=fn() { @sf.t("web-pages.settings.stations.rename") },
-      )
-      // its new name shows while it is saved
-      head.busy(fn() { is_doing(core, ["profile.put"], on) })
-      head.tags(
-        fn(t) {
-          profile_station_tag_node(t, s, p, entry, stint, narrow=false)
-          runtime_tags_node(t, p)
-        },
-        narrow=fn(t) {
-          profile_station_tag_node(t, s, p, entry, stint, narrow=true)
-        },
-      )
-      head.lines(fn() { [facts(false)] }, narrow=fn() { [facts(true)] })
-      head.state(fn(st) { profile_state_node(st, core, address, id, p, tips) })
-      head.actions(fn(a) { profile_more_node(a, core, here, address, s, p) })
-    },
+    rename=fn() { profile_rename(core, address, @signals.untracked(p)) },
+    renames=fn() { !flag(p(), "machine") && !profile_copy(p()) },
+    rename_label=fn() { @sf.t("web-pages.settings.stations.rename") },
+    // its new name shows while it is saved
+    busy=fn() { is_doing(core, ["profile.put"], on) },
+    tags=fn(t) { runtime_tags_node(t, p) },
+    lines=fn() { [facts()] },
+    state=fn(st) { profile_state_node(st, core, address, id, p, tips) },
+    actions=fn(a) { profile_more_node(a, core, here, address, s, p) },
   )
-}
-
-///|
-/// Display identity of the station shown in a profile's header tag, memoized so unrelated station topic ticks
-/// (quota, sessions, updates) do not re-run header bindings.
-#derive(Eq)
-priv struct ProfileHeadStation {
-  addr : String
-  name : String
-  emoji : String
-  icon : String
-}
-
-///|
-/// The station this profile is attached to, shown in node `t` with its station mark (and, for a borrowed copy,
-/// the host station lending it).
-fn profile_station_tag_node(
-  t : @view.View,
-  s : () -> Json?,
-  p : () -> Json?,
-  entry : () -> Json?,
-  stint : () -> Int,
-  narrow~ : Bool,
-) -> Unit {
-  let st_id_c = @signals.computed(
-    fn(_) -> ProfileHeadStation {
-      let sv = s()
-      {
-        addr: text(sv, "station"),
-        name: text(sv, "name"),
-        emoji: text(sv, "emoji"),
-        icon: text(sv, "icon"),
-      }
-    },
-    same=fn(a, b) { a == b },
-  )
-  let st_off_c = @signals.computed(fn(_) {
-    let sv = s()
-    sv is Some(_) && !flag(sv, "online")
-  })
-  let mark = fn(m : @view.View) {
-    @sfbase.station_mark_at_node(
-      m, fn() { st_id_c.get().addr }, fn() { st_id_c.get().emoji }, fn() { st_id_c.get().icon },
-      Inline, faint=fn() { st_off_c.get() }, stint~,
-    )
-  }
-  let tag = fn(row : @view.View) {
-    let name = fn() { st_id_c.get().name }
-    row.box(fn(item) {
-      @sf.tag_node(item, name, cuts=true, lead=mark)
-    })
-    |> ignore
-  }
-  if narrow {
-    t.show(fn() { st_id_c.get().name != "" }, fn(row) {
-      @sf.style_node(row, fn() { pf_tags })
-      tag(row)
-    })
-    return
-  }
-  let host_name_c = @signals.computed(fn(_) {
-    let pv = p()
-    if !profile_copy(pv) {
-      return ""
-    }
-    let host = text(field(pv, "share"), "host")
-    if host == "" {
-      return ""
-    }
-    for x in items(entry(), "stations") {
-      if text(Some(x), "id") == host {
-        let n = text(Some(x), "name")
-        if n != "" {
-          return n
-        }
-      }
-    }
-    host.clamped_view(end=@cmp.minimum(8, host.length())).to_owned()
-  })
-  t.show(fn() { st_id_c.get().name != "" }, fn(row) {
-    @sf.style_node(row, fn() { pf_tags })
-    row.wraps(Is(Some(pf_tags_line_gap))) |> ignore
-    @sf.words_node(row, fn() { @sf.t("web-pages.profiles.stationLabel") }, fn() { pf_tags_lead }) |> ignore
-    tag(row)
-    row.show(at_once=true, fn() { host_name_c.get() != "" }, fn(from) {
-      @sf.words_node(
-        from,
-        fn() {
-          if text(field(p(), "access"), "kind") == "subscription" {
-            @sf.t("core-views.profiles.borrows", args=[("station", host_name_c.get())])
-          } else {
-            @sf.t("core-views.profiles.copyOf", args=[("station", host_name_c.get())])
-          }
-        },
-        fn() { pf_tags_lead },
-      ).shrink(Is(1.0)).min_width(Is(Some(0.0))).cuts(Is(true)).allow_ellipsis(Is(true)) |> ignore
-    })
-  })
 }
 
 ///|
@@ -1000,6 +890,7 @@ fn profile_sign_in_node(
           },
           open.copied,
           runtime=fn() { text(p(), "runtime") },
+          kind=fn() { text(p(), "signInKind") },
           in_station=(fn() { text(s(), "name") }, fn() { is_doing(core, ["profile.loginBrowser"], on) }, fn(what) {
             @settings.act(core, what, "profile.loginBrowser", params(), then=fn(v) { (core.open_screen)(address, text(Some(v), "screen")) })
           }),
@@ -1147,12 +1038,12 @@ fn login_code_sent(core : Core, name : String, params : Json, sent : () -> Unit,
 ///|
 /// What the person does in the browser for a sign-in under way (LoginSteps), in node `v`, as its `job` says it now: the
 /// link and the code to paste back (Claude, Devin), the code to enter on the page that opens (DeviceCode: Codex, Grok,
-/// OpenCode, Kimi, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked or added, said
-/// so. `send`: a code pasted back sent, then `sent` (its field emptied), or `refused` with why (said under the field, the
-/// code kept in it to be mended, till it is edited); `sending` while it is. Where its job says the
-/// station has a browser of its own (`browser`), the same page there (`in_station`: the station's name, whether it is
-/// being opened, and what opens it given what it is called) is a button beside the page's button; copying the link
-/// stays in the ⋯ after them.
+/// OpenCode, Kimi, Copilot, Kiro, Cursor's page alone: copied as it is opened, `copied` saying so); while it is checked
+/// or added, said so. Its words follow its `kind` (sign_in_kind). `send`: a code pasted back sent, then `sent` (its
+/// field emptied), or `refused` with why (said under the field, the code kept in it to be mended, till it is edited);
+/// `sending` while it is. Where its job says the station has a browser of its own (`browser`), the same page there
+/// (`in_station`: the station's name, whether it is being opened, and what opens it given what it is called) is a button
+/// beside the page's button; copying the link stays in the ⋯ after them.
 pub fn login_steps_node(
   v : @view.View,
   core : Core,
@@ -1162,9 +1053,11 @@ pub fn login_steps_node(
   send : (String, () -> Unit, (String) -> Unit) -> Unit,
   copied : @signals.Signal[Bool],
   runtime? : () -> String = fn() { "" },
+  kind? : () -> String = fn() { "" },
   lead? : () -> String = fn() { "" },
   in_station? : (() -> String, () -> Bool, (String) -> Unit),
 ) -> Unit {
+  let sign_in = fn() { sign_in_kind(kind(), provider(), runtime()) }
   let state = fn() { text(job(), "state") }
   let url = fn() { text(job(), "url") }
   // (1 a code to paste back, 2 a device's code, 6 a Google Cloud project to give (a company's Google account with no
@@ -1199,7 +1092,7 @@ pub fn login_steps_node(
                 if text(j, "screen") != "" { "common.login.backToStation" } else { "common.login.openInStation" },
                 args=[("station", @signals.untracked(name))],
               )
-              let claude = @signals.untracked(provider) == "Claude" && text(j, "screen") == ""
+              let claude = @signals.untracked(sign_in) == "claude" && text(j, "screen") == ""
               @settings.confirm_claude_auth(claude, fn() { go(label) })
             },
             tone=Plain,
@@ -1242,15 +1135,14 @@ pub fn login_steps_node(
         q.box(fn(st) {
           @sf.style_node(st, fn() { pf_step })
           @sf.words_node(st, fn() {
-            if provider() == "Devin" {
-              @sf.t("web-pages.profiles.step1Devin", args=[("name", @sf.product())])
-            } else if provider() == "Google Colab" {
-              @sf.t("web-pages.profiles.step1Colab", args=[("name", @sf.product())])
-            } else if provider() == "Google" {
-              @sf.t("web-pages.profiles.step1Google", args=[("name", @sf.product())])
-            } else {
-              @sf.t("web-pages.profiles.step1", args=[("name", @sf.product())])
+            let key = match sign_in() {
+              "claude" => "web-pages.profiles.step1"
+              "devin" => "web-pages.profiles.step1Devin"
+              "colab" => "web-pages.profiles.step1Colab"
+              "google" => "web-pages.profiles.step1Google"
+              _ => "web-pages.profiles.step1Generic"
             }
+            @sf.t(key, args=[("name", @sf.product())])
           }, fn() { pf_words })
           |> ignore
           st.box(fn(r) {
@@ -1258,7 +1150,7 @@ pub fn login_steps_node(
             r.width_share(Is(1.0)).wraps(Is(Some(pf_step_buttons_gap))) |> ignore
             @sf.button_node(r, fn() { @sf.t("web-pages.profiles.openAuth") }, fn() {
               let link = @signals.untracked(url)
-              @settings.confirm_claude_auth(@signals.untracked(provider) == "Claude", fn() { (core.open_link)(link) })
+              @settings.confirm_claude_auth(@signals.untracked(sign_in) == "claude", fn() { (core.open_link)(link) })
             }, tone=Primary, icon="external")
             |> ignore
             station_browser(r)
@@ -1270,7 +1162,7 @@ pub fn login_steps_node(
         typed_step(
           q,
           fn() {
-            if provider() == "Devin" {
+            if sign_in() == "devin" {
               @sf.t("web-pages.profiles.step2Devin")
             } else {
               @sf.t("web-pages.profiles.step2")
@@ -1283,7 +1175,7 @@ pub fn login_steps_node(
       2 => {
         // no code where the page only asks to confirm (Cursor's); OpenCode's and Kimi's carry it in their address
         let code = fn() { text(job(), "userCode") }
-        let filled = fn() { provider() == "OpenCode" || provider() == "Kimi" || code() == "" }
+        let filled = fn() { sign_in() == "opencode" || sign_in() == "kimi" || code() == "" }
         q.box(fn(d) {
           @sf.style_node(d, fn() { pf_device })
           d.show(at_once=true, fn() { lead() != "" }, fn(l) {
@@ -1317,7 +1209,7 @@ pub fn login_steps_node(
                 let link = @signals.untracked(url)
                 let words = @signals.untracked(code)
                 let filled = @signals.untracked(filled)
-                @settings.confirm_claude_auth(@signals.untracked(provider) == "Claude", fn() {
+                @settings.confirm_claude_auth(@signals.untracked(sign_in) == "claude", fn() {
                   if !filled {
                     @ui.clipboard_set(words)
                     copied.set(true)
@@ -1334,18 +1226,15 @@ pub fn login_steps_node(
           })
           |> ignore
           @sf.words_node(d, fn() {
-            if code() == "" {
-              @sf.t("web-pages.profiles.deviceCodeNoteCursor")
-            } else if runtime() == "kiro" {
-              @sf.t("web-pages.profiles.deviceCodeNoteKiro")
-            } else {
-              match provider() {
-                "OpenCode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
-                "Kimi" => @sf.t("web-pages.profiles.deviceCodeNoteKimi")
-                "Kiro" => @sf.t("web-pages.profiles.deviceCodeNoteKiro")
-                "Grok" => @sf.t("web-pages.profiles.deviceCodeNoteGrok")
-                _ => @sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])
-              }
+            match sign_in() {
+              "chatgpt" => @sf.t("web-pages.profiles.deviceCodeNote", args=[("name", @sf.product())])
+              "cursor" => @sf.t("web-pages.profiles.deviceCodeNoteCursor")
+              "opencode" => @sf.t("web-pages.profiles.deviceCodeNoteOpencode")
+              "kimi" => @sf.t("web-pages.profiles.deviceCodeNoteKimi")
+              "kiro" => @sf.t("web-pages.profiles.deviceCodeNoteKiro")
+              "grok" => @sf.t("web-pages.profiles.deviceCodeNoteGrok")
+              "copilot" => @sf.t("web-pages.profiles.deviceCodeNoteCopilot")
+              _ => @sf.t("web-pages.profiles.deviceCodeNoteGeneric")
             }
           }, fn() { pf_muted })
           |> ignore
@@ -1357,6 +1246,31 @@ pub fn login_steps_node(
       _ => waiting(q, fn() { @sf.t("web-pages.profiles.generatingLink", args=[("provider", provider())]) })
     }
   })
+}
+
+///|
+/// Which steps' words a sign-in takes: its `kind` as the core says it (`signInKind`, `FlowSignIn.kind`), else, from a
+/// core of before it, worked out from whom it goes to (`provider`) and its runtime (Kiro's and Copilot's by runtime:
+/// their accounts sign in with Google or GitHub). Empty: none known, the steps' words naming no one. (A compat shim for
+/// older cores: drop all but `kind` 7 days after the core that sends `signInKind` and `FlowSignIn.kind` ships.)
+fn sign_in_kind(kind : String, provider : String, runtime : String) -> String {
+  if kind != "" {
+    return kind
+  }
+  match (runtime, provider) {
+    ("kiro", _) | (_, "Kiro") => "kiro"
+    ("copilot", _) => "copilot"
+    (_, "Claude") => "claude"
+    (_, "ChatGPT") => "chatgpt"
+    (_, "Grok") => "grok"
+    (_, "Cursor") => "cursor"
+    (_, "Devin") => "devin"
+    (_, "Google") => "google"
+    (_, "Google Colab") => "colab"
+    (_, "OpenCode") => "opencode"
+    (_, "Kimi") => "kimi"
+    _ => ""
+  }
 }
 
 ///|
@@ -1850,18 +1764,14 @@ fn profile_station_rows_node(
   let movable = fn() {
     has_sharing() && !user() && !flag(p(), "machine") && ((shared() && subscription()) || targets().iter().any(fn(x) { flag(Some(x), "online") }))
   }
-  let station_name_c = @signals.computed(fn(_) { text(s(), "name") })
-  let has_station_row_c = @signals.computed(fn(_) { !user() && !flag(p(), "machine") && station_name_c.get() != "" })
-  let movable_c = @signals.computed(fn(_) { movable() })
-  let can_move_c = @signals.computed(fn(_) { movable_c.get() && !moving() && targets().length() > 0 })
-  g.show(at_once=true, fn() { has_station_row_c.get() }, fn(x) {
-    x.pick(at_once=true, fn() { can_move_c.get() }, fn(r, goes) {
+  g.show(at_once=true, movable, fn(x) {
+    x.pick(at_once=true, fn() { !moving() && targets().length() > 0 }, fn(r, goes) {
       @sf.link_row_node(
         r,
         fn() { @sf.t("web-pages.profiles.share.where") },
         fn() { move_dialog(core, @signals.untracked(s), @signals.untracked(p), @signals.untracked(targets)) },
-        note=fn() { if movable_c.get() { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
-        value=fn() { station_name_c.get() },
+        note=fn() { if goes { @sf.t("web-pages.profiles.share.whereNote") } else { "" } },
+        value=fn() { text(s(), "name") },
         value_cut=true,
         goes~,
         tail=fn(t) { doing_mark_node(t, moving, fn() { failed_of(core, ["profile.move"], on) }) },

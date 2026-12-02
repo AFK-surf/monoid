@@ -206,7 +206,7 @@ pub fn enroll_station(
   let now_secs = (ports.now_ms)() / 1000L
   match station_cloud::read_lock(data, ports.cloud_fs, ws=None, sep=ports.sep, verify_fn=ports.verify_fn) {
     Some(_) => {
-      let _ = station_cloud::reset_lock(data, ports.cloud_fs, now_secs, sep=ports.sep)
+      let _ = station_cloud::reset_lock(data, ports.cloud_fs, now_secs, sep=ports.sep, key_fs=Some(ports.key_fs))
     }
     None => ()
   }

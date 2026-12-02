@@ -1,0 +1,177 @@
+import "base_codec"
+
+fn share_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) }
+}
+
+test "a shared profile goes without its files, login, machine proxy or a subscription's key" {
+  let p = share_json("{\"id\":\"plus\",\"home\":\"homes/plus\",\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\",\"key\":\"k\"},\"env\":{\"HTTPS_PROXY\":\"http://p\",\"X\":\"1\"},\"share\":{\"id\":\"sh-1\"},\"models\":[\"m\"]}")
+  let out = base_codec::json_stringify(share_portable(p))
+  debug_assert(out == "{\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"},\"env\":{\"X\":\"1\"},\"models\":[\"m\"]}",out)
+  let keyed = share_json("{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(keyed)) == "{\"runtime\":\"claude\",\"access\":{\"kind\":\"anthropic-api\",\"key\":\"sk\"}}","an API key goes with its profile")
+  // (the profile it came from is left as it was)
+  debug_assert(base_codec::json_stringify(jget(p,"access")) == "{\"kind\":\"subscription\",\"key\":\"k\"}","copied, not changed")
+}
+
+test "logins that cannot be shared say why" {
+  debug_assert(share_refusal(share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")).is_none(),"a Codex subscription is shared")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"cursor\",\"access\":{\"kind\":\"subscription\"}}")) == Some("a Cursor account cannot be shared with other stations yet"),"Cursor")
+  debug_assert(share_refusal(share_json("{\"runtime\":\"codex\",\"share\":{\"borrowed\":true}}")) == Some("this profile is another station's"),"a copy")
+  debug_assert(share_refusal(share_json("{\"access\":{\"kind\":\"service\"}}")).is_some(),"a service")
+}
+
+test "a borrowed copy serves only the workspaces its host named, another profile all but those withheld" {
+  let copy = share_json("{\"share\":{\"borrowed\":true,\"workspaces\":[\"w1\"]}}")
+  debug_assert(share_allowed_in(copy,"w1","w1") && !share_allowed_in(copy,"w2","w1"),"named only")
+  debug_assert(share_allowed_in(copy,"","w1"),"none said: the home one")
+  let own = share_json("{\"withheld\":[\"w2\"]}")
+  debug_assert(share_allowed_in(own,"w1","w1") && !share_allowed_in(own,"w2","w1") && share_allowed_in(own,"w3","w1"),"withheld")
+  debug_assert(share_id_ok("sh-0123456789abcdef0123") && !share_id_ok("sh-../../etc") && !share_id_ok("sh-short") && !share_id_ok("sh-ABCDEFGHIJKL"),"share ids")
+  debug_assert(may_use(base_codec::json_null(),"a") && may_use(share_json("[\"a\"]"),"a") && !may_use(share_json("[\"a\"]"),"b"),"allow")
+}
+
+test "a lent Codex login's time is JavaScript's ISO string and its token's expiry is read from the JWT" {
+  debug_assert(iso_ms(0L) == "1970-01-01T00:00:00.000Z",iso_ms(0L))
+  debug_assert(iso_ms(1796175274102L) == "2026-12-02T01:34:34.102Z",iso_ms(1796175274102L))
+  debug_assert(iso_ms(951782400000L) == "2000-02-29T00:00:00.000Z",iso_ms(951782400000L))
+  let claims = base_codec::base64url_encode("{\"exp\":1800000000}".to_bytes())
+  debug_assert(jwt_expiry_ms("e30." + claims + ".s") == 1800000000000L,"expiry")
+  debug_assert(jwt_expiry_ms("not a token") == 0L,"none")
+}
+
+fn rosters_of(station : String, home : String, peers : Array[(String,Array[String])]) -> Rosters {
+  let of : Map[String,Array[String]] = Map::new()
+  let wss : Array[String] = [home]
+  for kv in peers { let (id,ws) = kv; of.set(id,ws); for x in ws { if !wss.contains(x) { wss.push(x) } } }
+  Rosters::{known:true,station:station,home:home,removed:false,rig:false,of:of,workspaces:wss}
+}
+
+test "a share is lent only in the workspace its request was admitted in, to a station it may reach there" {
+  let p = share_json("{\"id\":\"plus\",\"withheld\":[\"w2\"],\"share\":{\"id\":\"sh-0123456789\",\"allow\":null}}")
+  let r = rosters_of("me","w1",[("b",["w1","w2"]),("c",["w2"])])
+  let none : Map[String,Bool] = Map::new()
+  debug_assert(share_refused(p,r,none,"b","w1").is_none(),"b in the home workspace")
+  debug_assert(share_refused(p,r,none,"b","w2") == Some(NOT_THERE),"not in a workspace it is withheld from, though b is in w1 too")
+  debug_assert(share_refused(p,r,none,"c","w2") == Some(NOT_THERE),"c only where it is withheld")
+  debug_assert(share_refused(p,r,none,"b","") == Some(NOT_THERE),"no workspace said")
+  let unknown = Rosters::{..r,known:false}
+  debug_assert(share_refused(p,unknown,none,"b","w1") == Some(STATIONS_UNKNOWN),"stations not known")
+  let listed = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":[\"me\",\"c\"]}}")
+  debug_assert(share_refused(listed,r,none,"b","w1") == Some(NOT_FOR_IT),"left out by its list")
+}
+
+test "a share following the workspace's whitelist reaches only the stations that said they are on it" {
+  let p = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\",\"allow\":null,\"allowAuto\":true}}")
+  let r = rosters_of("me","w1",[("b",["w1"]),("c",["w1"])])
+  let auto : Map[String,Bool] = Map::new()
+  debug_assert(share_refused(p,r,auto,"b","w1") == Some(AUTO_UNKNOWN),"not heard from: refused for now, never as not its")
+  auto.set("b",true)
+  auto.set("c",false)
+  debug_assert(share_refused(p,r,auto,"b","w1").is_none(),"on the whitelist")
+  debug_assert(share_refused(p,r,auto,"c","w1") == Some(NOT_FOR_IT),"said it is not")
+  debug_assert(base_codec::json_stringify(allow_for(p,"me",auto)) == "[\"me\",\"b\"]","the stations it makes")
+  let lent = share_json("{\"share\":{\"allowAuto\":true,\"allow\":[\"d\"]}}")
+  debug_assert(base_codec::json_stringify(allow_for(lent,"me",auto)) == "[\"me\",\"b\",\"d\"]","and one a move lent it to")
+}
+
+test "a copy is placed only over a copy, never over a profile of this station's own" {
+  let given = share_json("{\"name\":\"Plus\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  let got = share_json("{\"workspaces\":[\"w1\"],\"email\":\"lin@example.com\"}")
+  let own = share_json("{\"id\":\"sh-0123456789\",\"runtime\":\"claude\",\"home\":\"homes/mine\"}")
+  match copy_into([own],"sh-0123456789","host",given,got,["w1"]) { Err(e) => debug_assert(e == "a profile of this station's has that id",e); Ok(_) => panic("an own profile's id") }
+  let hosted = share_json("{\"id\":\"plus\",\"share\":{\"id\":\"sh-0123456789\"}}")
+  debug_assert(copy_into([hosted],"sh-0123456789","host",given,got,["w1"]).is_err(),"an own share's id")
+  match copy_into([],"sh-0123456789","host",given,got,["w1"]) {
+    Ok((list,home)) => {
+      debug_assert(home == "homes/sh-0123456789" && list.length() == 1,"made")
+      debug_assert(base_codec::json_stringify(jget(list[0],"share")) == "{\"id\":\"sh-0123456789\",\"borrowed\":true,\"host\":\"host\",\"email\":\"lin@example.com\",\"workspaces\":[\"w1\"]}",base_codec::json_stringify(jget(list[0],"share")))
+      match copy_into(list,"sh-0123456789","other",given,got,["w1"]) { Ok((again,_)) => debug_assert(again.length() == 1 && jstr(jget(again[0],"share"),"host") == "other","changed in place"); Err(e) => panic(e) }
+    }
+    Err(e) => panic(e)
+  }
+}
+
+test "only a copy's host says anything of it; the station it was handed to once that host said so" {
+  debug_assert(host_word("a","a","") == Ok(false),"its host")
+  debug_assert(host_word("a","b","").is_err(),"another station")
+  debug_assert(host_word("b","b","") == Ok(false),"the new host, once moved")
+  debug_assert(host_word("a","b","a") == Ok(true),"the new host's word before the old one's: a retry")
+}
+
+test "a Copilot profile goes without its GitHub login or provider keys" {
+  let p = share_json("{\"runtime\":\"copilot\",\"disabledModels\":[\"x\"],\"priority\":2,\"env\":{\"GH_TOKEN\":\"t\",\"copilot_provider_api_key\":\"k\",\"KEEP\":\"1\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(p)) == "{\"runtime\":\"copilot\",\"env\":{\"KEEP\":\"1\"},\"disabledModels\":[\"x\"],\"priority\":2}",base_codec::json_stringify(share_portable(p)))
+  let other = share_json("{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}")
+  debug_assert(base_codec::json_stringify(share_portable(other)) == "{\"runtime\":\"claude\",\"env\":{\"GH_TOKEN\":\"t\"}}","others keep theirs")
+}
+
+test "a station's word on itself, or a copy taken away, not written stays as it was and is refused, so that it comes again" {
+  let auto : Map[String,Bool] = Map::new()
+  let failing = fn() -> Result[Unit,String] { Err("disk full") }
+  let fine = fn() -> Result[Unit,String] { Ok(()) }
+  debug_assert(kept_auto_peer(auto,"b",false,failing) == Err("disk full") && !auto.contains("b"),"first word not kept")
+  debug_assert(kept_auto_peer(auto,"b",false,fine) == Ok(true) && auto.get("b") == Some(false),"said again: kept")
+  debug_assert(kept_auto_peer(auto,"b",false,fine) == Ok(false),"the same again: nothing to do")
+  debug_assert(kept_auto_peer(auto,"b",true,failing).is_err() && auto.get("b") == Some(false),"a change not written: as it was")
+  let borrowed : Map[String,Array[(String,base_codec::Json)]] = Map::new()
+  borrowed.set("sh-0123456789",[("host",base_codec::json_str("a"))])
+  debug_assert(forgot(borrowed,"sh-0123456789",failing).is_err() && borrowed.contains("sh-0123456789"),"gone not written: still had, a gone asked again not answered at once")
+  debug_assert(forgot(borrowed,"sh-0123456789",fine) == Ok(true) && !borrowed.contains("sh-0123456789"),"written: forgotten")
+  debug_assert(forgot(borrowed,"sh-0123456789",fine) == Ok(false),"not there")
+}
+
+test "a copy serves only the workspaces its host names that both stations are in" {
+  let given = share_json("{\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}")
+  let got = share_json("{\"workspaces\":[\"w1\",\"w2\",\"w3\"]}")
+  match copy_into([],"sh-0123456789","host",given,got,["w2","w4"]) {
+    Ok((list,_)) => debug_assert(base_codec::json_stringify(jget(jget(list[0],"share"),"workspaces")) == "[\"w2\"]",base_codec::json_stringify(jget(list[0],"share")))
+    Err(e) => panic(e)
+  }
+  match copy_into([],"sh-0123456789","host",given,share_json("{}"),["w2"]) {
+    Ok((list,_)) => debug_assert(base_codec::json_stringify(jget(jget(list[0],"share"),"workspaces")) == "[]","none named: none served")
+    Err(e) => panic(e)
+  }
+}
+
+fn empty_state() -> ShareState {
+  ShareState::{hosted:Map::new(),borrowed:Map::new(),auto_peers:Map::new(),unclean:Map::new(),rest:[]}
+}
+
+test "a copy taken away goes only once its lent login is out of its home: refused till then, done when asked again" {
+  let state = empty_state()
+  state.borrowed.set("sh-0123456789",[("host",base_codec::json_str("a"))])
+  let dropped : Array[Bool] = []
+  let saves : Array[Bool] = []
+  let drop = fn() -> Result[Unit,String] { dropped.push(true); Ok(()) }
+  let save = fn() -> Result[Unit,String] { saves.push(true); Ok(()) }
+  // (first: the file stays; nothing else is done, the copy kept and marked so that nothing lent before is used)
+  match forget(state,"sh-0123456789",["/h"],fn(_ : String) -> Bool { false },drop,save) { Err(_) => (); Ok(_) => panic("acknowledged with the login still there") }
+  debug_assert(dropped.length() == 0 && state.borrowed.contains("sh-0123456789") && state.unclean.contains("sh-0123456789") && saves.length() == 1,"refused, kept, marked and the mark written")
+  // (asked again: the file goes now, then its profile, then the state)
+  match forget(state,"sh-0123456789",["/h"],fn(_ : String) -> Bool { true },drop,save) { Ok(had) => debug_assert(had,"it was had"); Err(e) => panic(e) }
+  debug_assert(dropped.length() == 1 && !state.borrowed.contains("sh-0123456789") && !state.unclean.contains("sh-0123456789"),"forgotten")
+  // (its profile out of config.json but the state not written: kept, refused)
+  state.borrowed.set("sh-0123456789",[("host",base_codec::json_str("a"))])
+  match forget(state,"sh-0123456789",[],fn(_ : String) -> Bool { true },drop,fn() -> Result[Unit,String] { Err("disk full") }) { Err(_) => (); Ok(_) => panic("acknowledged unwritten") }
+  debug_assert(state.borrowed.contains("sh-0123456789"),"kept when not written")
+}
+
+test "a borrower falls back on the login lent before only when the transport says its host was not reached" {
+  let hour = KEEP_LENT_MS
+  let use = fn(r : LendFailed) -> Bool { match r { UseKept => true; _ => false } }
+  // (not admitted here, a lock pending: the plane's own refusal, no transport failure)
+  debug_assert(!use(lend_failed("station has no current admitted peer",false,"codex",false,false,hour)),"not admitted")
+  debug_assert(!use(lend_failed("peer membership changed",false,"codex",false,false,hour)),"membership changed")
+  // (the host's refusal, even worded as a transport failure)
+  debug_assert(!use(lend_failed("peer request timed out",false,"codex",false,false,hour)),"a refusal worded as a timeout")
+  debug_assert(!use(lend_failed(NOT_THERE,false,"codex",false,false,hour)),"not there")
+  match lend_failed(NOT_FOR_IT,false,"codex",false,false,hour) { Withdrawn => (); _ => panic("not for it: withdrawn") }
+  match lend_failed(HOST_DISABLED,false,"codex",false,false,hour) { Withdrawn => (); _ => panic("disabled: withdrawn") }
+  // (the transport's failure: the one lent before, while it lasts, never one left against the host's word)
+  debug_assert(use(lend_failed("the other station could not be reached: connect failed",true,"codex",false,false,hour)),"not reached")
+  debug_assert(!use(lend_failed("x",true,"codex",false,true,hour)),"unclean")
+  debug_assert(!use(lend_failed("x",true,"codex",true,false,hour)),"refused itself")
+  debug_assert(!use(lend_failed("x",true,"codex",false,false,hour - 1L)),"running out")
+  debug_assert(!use(lend_failed("x",true,"claude",false,false,hour)),"a Claude token is never kept")
+}

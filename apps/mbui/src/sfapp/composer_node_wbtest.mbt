@@ -332,7 +332,7 @@ test "made as nodes, keyboard and mouse: right click on composer while a message
 }
 
 ///|
-test "made as nodes, offline chat: pasting a file or image into composer is refused with offline toast and adds no attachment" {
+test "made as nodes, offline chat: pasting an image into composer adds it with no offline toast" {
   new_run()
   let src = fixture("chat-cold-offline")
   let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
@@ -345,8 +345,50 @@ test "made as nodes, offline chat: pasting a file or image into composer is refu
   t.run_for(@ui.move_most_ms)
   t.tap_text("粘贴")
   t.run_for(@ui.move_most_ms)
-  assert_eq(@sfbase.writings.get(draft_key(r)).map(fn(d) { d.files.get().length() }), Some(0))
-  assert_true(t.find(@sf.t("web-main.composer.filesOffline")) is Some(_), msg="offline paste toast shown")
+  let files = @sfbase.writings.get(draft_key(r)).map(fn(d) { d.files.get() }).unwrap_or([])
+  assert_eq(files.length(), 1)
+  assert_true(t.find(@sf.t("web-main.composer.filesOffline")) is None, msg="no offline paste toast shown")
+}
+
+///|
+test "made as nodes, updating chat: pasting an image into composer stages it as waiting with no offline toast" {
+  new_run()
+  let calls : Array[Made] = []
+  let base = fixture("chat")
+  let src : Source = {
+    ..base,
+    call_bytes: fn(name, params, bytes, done) {
+      calls.push({ name, params, bytes: Some(bytes), done })
+      // Hold `composer.add` unanswered to verify the optimistic `waits: true` state before core replies.
+      if name != "composer.add" {
+        (base.call_bytes)(name, params, bytes, done)
+      }
+    },
+    topic_read: fn(name, params) {
+      let tp = base.topic(name, params).get().snapshot()
+      guard name == "chat" && tp.value is Some(Object(m)) else { return tp }
+      let o = m.copy()
+      o["offline"] = Json::boolean(true)
+      o["updating"] = Json::boolean(true)
+      { ..tp, value: Some(Json::object(o)) }
+    },
+  }
+  let r : ChatRef = { station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
+  open_chat(r)
+  let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, pointing=Mouse)
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.find(@sf.t("web-main.composer.placeholderUpdating")) is Some(_), msg="updating placeholder shown")
+  t.clipboard_gives_png(@pixels.png(2, 2, FixedArray::make(16, b'\xff')))
+  let (fx, fy, _, fh) = t.ime_rect()
+  t.right_click(fx + 1.0, fy + fh / 2.0)
+  t.run_for(@ui.move_most_ms)
+  t.tap_text("粘贴")
+  t.run_for(@ui.move_most_ms)
+  let files = @sfbase.writings.get(draft_key(r)).map(fn(d) { d.files.get() }).unwrap_or([])
+  assert_eq(files.length(), 1)
+  assert_eq(flag(Some(files[0]), "waits"), true)
+  assert_eq(named(calls, "composer.add").length(), 1)
+  assert_true(t.find(@sf.t("web-main.composer.filesOffline")) is None, msg="no offline paste toast shown while updating")
 }
 
 ///|

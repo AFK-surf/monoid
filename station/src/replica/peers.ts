@@ -121,11 +121,14 @@ export class PeerPlace implements Place {
 /// bytes go). `heard`: another station said what it once was (`formerly`); `hello`: another station is up and asks
 /// for what it keeps of this one; `chat`: one chat of a copy it keeps, read for a handoff (null: no copy of that station
 /// kept here).
+export const DISK_LOW_REFUSAL = "disk is low; not accepting copies";
+
 export type Serving = {
   place: FolderPlace;
   inWorkspace: (peer: string, ws: string) => boolean;
   hello: (peer: string, ws: string, formerly: string[], acceptCopies: boolean) => string[];
   acceptOthers?: () => boolean;
+  diskLow?: () => boolean;
   guardWrite?: <T>(ws: string, origin: string, fn: () => Promise<T>) => Promise<T>;
   chat?: (ws: string, origin: string, thread: number) => Promise<ChatReading>;
 };
@@ -147,7 +150,8 @@ export function serve(s: Serving) {
             Array.isArray(request.formerly) ? request.formerly.filter((f: unknown) => typeof f === "string" && STATION.test(f)) : [],
             acceptCopies,
           );
-          return { formerly, acceptCopies: s.acceptOthers ? s.acceptOthers() : true };
+          const accepting = (s.acceptOthers ? s.acceptOthers() : true) && !(s.diskLow ? s.diskLow() : false);
+          return { formerly, acceptCopies: accepting };
         }
         case "replica.list": {
           const text = Buffer.from(JSON.stringify(await s.place.origins(ws)));
@@ -181,6 +185,7 @@ export function serve(s: Serving) {
         }
         case "replica.put": {
           if (s.acceptOthers !== undefined && !s.acceptOthers()) throw new Refused("not accepting copies");
+          if (s.diskLow !== undefined && s.diskLow()) throw new Refused(DISK_LOW_REFUSAL);
           if (bytes === null) throw new Refused("nothing sent");
           const name = String(request.name ?? "");
           if (request.kind === "file") {

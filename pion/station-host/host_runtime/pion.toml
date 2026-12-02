@@ -5,3 +5,9 @@ version = "0.1.0"
 [dependencies]
 net = { workspace = true }
 proc = { workspace = true }
+
+[link.linux]
+c_sources = ["native/sock_fin.c"]
+
+[link.macos]
+c_sources = ["native/sock_fin.c"]

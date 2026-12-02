@@ -297,20 +297,24 @@ pub enum RefusalKind {
 pub fn refusal_of_lock(
   kind : RefusalKind,
   extra_fields : Array[(String, base_codec::Json)] = [],
+  checked_first_admission : Bool = false,
 ) -> mesh_door::Refusal {
   match kind {
     RefusalKind::LockRefusal(msg) => {
-      if msg == NOT_GIVEN_WAITING || msg == NOT_GIVEN {
+      let first = base_codec::json_obj_get(extra_fields, "left") is Some(left) && base_codec::json_get(left, "first") is Some(base_codec::Json::Bool(true))
+      let needs_update = first && !checked_first_admission
+      if needs_update || msg == NOT_GIVEN_WAITING || msg == NOT_GIVEN {
+        let reason = if needs_update { "Update the app on this device to request approval for its first trusted app." } else { msg }
         let line = base_codec::json_obj([
-          ("error", base_codec::json_str(msg)),
+          ("error", base_codec::json_str(reason)),
           ("code", base_codec::json_str("lock_station")),
-          ("why", base_codec::json_str("waiting")),
+          ("why", base_codec::json_str(if needs_update { "update" } else { "waiting" })),
         ])
         return mesh_door::Refusal::{
           line: line,
           code: 1,
           reason: "lock_station",
-          error: msg,
+          error: reason,
         }
       }
       let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(msg))]
@@ -385,6 +389,9 @@ pub fn admit_member_with_waiting_recovery(
   on_seen_device(sess)
   match in_lock_bringing(sess, hello) {
     Ok(res) => Ok(res)
-    Err((kind, extras)) => Err(refusal_of_lock(kind, extra_fields=extras))
+    Err((kind, extras)) => {
+      let checked = base_codec::json_get(hello, "admitCheck") is Some(base_codec::Json::Bool(true))
+      Err(refusal_of_lock(kind, extra_fields=extras, checked_first_admission=checked))
+    }
   }
 }

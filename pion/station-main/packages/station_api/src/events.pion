@@ -492,36 +492,19 @@ pub fn overview_changed_keys(previous : String, next : String) -> Array[String] 
       let amap : Map[String, String] = Map::new()
       let bmap : Map[String, String] = Map::new()
       let all_keys : Array[String] = []
-      let mut i = 0
-      while i < af.length() {
-        let (k, v) = af[i]
-        amap.set(k, base_codec::json_stringify(v))
-        if !station_common::str_array_contains(all_keys, k) {
-          all_keys.push(k)
-        }
-        i = i + 1
+      for pair in af {
+        amap.set(pair.0, base_codec::json_stringify(pair.1))
+        push_unique_str(all_keys, pair.0)
       }
-      let mut j = 0
-      while j < bf.length() {
-        let (k, v) = bf[j]
-        bmap.set(k, base_codec::json_stringify(v))
-        if !station_common::str_array_contains(all_keys, k) {
-          all_keys.push(k)
-        }
-        j = j + 1
+      for pair in bf {
+        bmap.set(pair.0, base_codec::json_stringify(pair.1))
+        push_unique_str(all_keys, pair.0)
       }
       let changed : Array[String] = []
-      let mut ki = 0
-      while ki < all_keys.length() {
-        let k = all_keys[ki]
-        let same = match (amap.get(k), bmap.get(k)) {
-          (Some(va), Some(vb)) => va == vb
-          _ => false
-        }
-        if !same {
+      for k in all_keys {
+        if amap.get(k) != bmap.get(k) {
           changed.push(k)
         }
-        ki = ki + 1
       }
       sort_strings_asc(changed)
     }
@@ -541,12 +524,10 @@ pub fn build_overview_key_memo(
       let order : Array[String] = []
       let mut told : Option[DiskBucket] = None
       let mut has_machine = false
-      let mut i = 0
-      while i < fields.length() {
-        let (k, v) = fields[i]
+      for pair in fields {
+        let (k, v) = pair
         if k == "machine" {
           has_machine = true
-          i = i + 1
           continue
         }
         let norm_v = if k == "disk" {
@@ -560,30 +541,14 @@ pub fn build_overview_key_memo(
         } else {
           v
         }
-        let serialized = base_codec::json_stringify(norm_v)
         if !kv.contains(k) {
           order.push(k)
         }
-        kv.set(k, serialized)
-        i = i + 1
+        kv.set(k, base_codec::json_stringify(norm_v))
       }
-      OverviewKeyMemo::{
-        key_values: Some(kv),
-        order: order,
-        whole: None,
-        disk: told,
-        has_machine: has_machine,
-        at: at,
-      }
+      OverviewKeyMemo::{ key_values: Some(kv), order: order, whole: None, disk: told, has_machine: has_machine, at: at }
     }
-    _ => OverviewKeyMemo::{
-      key_values: None,
-      order: [],
-      whole: Some(base_codec::json_stringify(value)),
-      disk: None,
-      has_machine: false,
-      at: at,
-    }
+    _ => OverviewKeyMemo::{ key_values: None, order: [], whole: Some(base_codec::json_stringify(value)), disk: None, has_machine: false, at: at }
   }
 }
 
@@ -591,24 +556,11 @@ pub fn memo_to_text(memo : OverviewKeyMemo) -> String {
   match memo.key_values {
     None => memo.whole.unwrap_or("null")
     Some(kv) => {
-      let sb = StringBuilder::new()
-      sb.write_string("{")
-      let mut i = 0
-      while i < memo.order.length() {
-        if i > 0 {
-          sb.write_string(",")
-        }
-        let key = memo.order[i]
-        sb.write_string(base_codec::json_stringify(base_codec::json_str(key)))
-        sb.write_string(":")
-        match kv.get(key) {
-          Some(v) => sb.write_string(v)
-          None => sb.write_string("null")
-        }
-        i = i + 1
+      let parts : Array[String] = []
+      for key in memo.order {
+        parts.push(base_codec::json_stringify(base_codec::json_str(key)) + ":" + kv.get(key).unwrap_or("null"))
       }
-      sb.write_string("}")
-      sb.to_string()
+      "{" + station_common::join_strings(parts, ",") + "}"
     }
   }
 }
@@ -619,17 +571,11 @@ pub fn memos_equal(a : OverviewKeyMemo, b : OverviewKeyMemo) -> Bool {
       if a.order.length() != b.order.length() {
         return false
       }
-      let mut i = 0
-      while i < a.order.length() {
+      for i in 0..<a.order.length() {
         let key = a.order[i]
-        if key != b.order[i] {
+        if key != b.order[i] || akv.get(key) != bkv.get(key) {
           return false
         }
-        match (akv.get(key), bkv.get(key)) {
-          (Some(av), Some(bv)) => if av != bv { return false }
-          _ => return false
-        }
-        i = i + 1
       }
       true
     }
@@ -641,25 +587,15 @@ pub fn changed_keys_from_key_memos(prev : OverviewKeyMemo, next : OverviewKeyMem
   match (prev.key_values, next.key_values) {
     (Some(pkv), Some(nkv)) => {
       let changed : Array[String] = []
-      let mut i = 0
-      while i < prev.order.length() {
-        let key = prev.order[i]
-        let same = match (pkv.get(key), nkv.get(key)) {
-          (Some(pv), Some(nv)) => pv == nv
-          _ => false
-        }
-        if !same {
+      for key in prev.order {
+        if pkv.get(key) != nkv.get(key) {
           changed.push(key)
         }
-        i = i + 1
       }
-      let mut j = 0
-      while j < next.order.length() {
-        let key = next.order[j]
+      for key in next.order {
         if !pkv.contains(key) {
           changed.push(key)
         }
-        j = j + 1
       }
       sort_strings_asc(changed)
     }
@@ -675,32 +611,20 @@ pub fn serialize_raw_overview(value : base_codec::Json, memo : Option[OverviewKe
         Some(m) => m.key_values
         None => None
       }
-      let sb = StringBuilder::new()
-      sb.write_string("{")
-      let mut i = 0
-      while i < fields.length() {
-        if i > 0 {
-          sb.write_string(",")
-        }
-        let (k, v) = fields[i]
-        let serialized = if k != "machine" && k != "disk" && k != "processes" && k != "copies" {
+      let parts : Array[String] = []
+      for pair in fields {
+        let (k, v) = pair
+        let serialized = if !is_overview_refresh_key(k) {
           match kv_opt {
-            Some(kv) => match kv.get(k) {
-              Some(s) => s
-              None => base_codec::json_stringify(v)
-            }
+            Some(kv) => match kv.get(k) { Some(s) => s, None => base_codec::json_stringify(v) }
             None => base_codec::json_stringify(v)
           }
         } else {
           base_codec::json_stringify(v)
         }
-        sb.write_string(base_codec::json_stringify(base_codec::json_str(k)))
-        sb.write_string(":")
-        sb.write_string(serialized)
-        i = i + 1
+        parts.push(base_codec::json_stringify(base_codec::json_str(k)) + ":" + serialized)
       }
-      sb.write_string("}")
-      sb.to_string()
+      "{" + station_common::join_strings(parts, ",") + "}"
     }
     _ => base_codec::json_stringify(value)
   }
@@ -722,56 +646,36 @@ pub fn serialize_overview_patch(
     base_codec::Json::Obj(f) => f
     _ => return None
   }
-  let (pkv, nkv) = match (prev_memo.key_values, next_memo.key_values) {
-    (Some(p), Some(n)) => (p, n)
+  let nkv = match (prev_memo.key_values, next_memo.key_values) {
+    (Some(_), Some(n)) => n
     _ => return None
   }
   let src_map : Map[String, base_codec::Json] = Map::new()
-  let mut fi = 0
-  while fi < fields.length() {
-    let (k, v) = fields[fi]
-    src_map.set(k, v)
-    fi = fi + 1
+  for pair in fields {
+    src_map.set(pair.0, pair.1)
   }
-
   let del_keys : Array[String] = []
-  let mut pi = 0
-  while pi < prev_memo.order.length() {
-    let k = prev_memo.order[pi]
+  for k in prev_memo.order {
     if !nkv.contains(k) {
       del_keys.push(k)
     }
-    pi = pi + 1
   }
   if prev_memo.has_machine && !next_memo.has_machine {
     del_keys.push("machine")
   }
-  let sorted_del = sort_strings_asc(del_keys)
-
   let set_keys : Array[String] = []
-  let mut ci = 0
-  while ci < changed_keys.length() {
-    let k = changed_keys[ci]
+  for k in changed_keys {
     if nkv.contains(k) && !station_common::str_array_contains(set_keys, k) {
       set_keys.push(k)
     }
-    ci = ci + 1
   }
-  let refresh_keys = ["machine", "disk", "processes", "copies"]
-  let mut ri = 0
-  while ri < refresh_keys.length() {
-    let rk = refresh_keys[ri]
+  for rk in ["machine", "disk", "processes", "copies"] {
     if src_map.contains(rk) && !station_common::str_array_contains(set_keys, rk) {
       set_keys.push(rk)
     }
-    ri = ri + 1
   }
-  let sorted_set = sort_strings_asc(set_keys)
-
   let set_parts : Array[String] = []
-  let mut si = 0
-  while si < sorted_set.length() {
-    let k = sorted_set[si]
+  for k in sort_strings_asc(set_keys) {
     let serialized = if is_overview_refresh_key(k) {
       match src_map.get(k) {
         Some(v) => Some(base_codec::json_stringify(v))
@@ -784,43 +688,8 @@ pub fn serialize_overview_patch(
       Some(s) => set_parts.push(base_codec::json_stringify(base_codec::json_str(k)) + ":" + s)
       None => ()
     }
-    si = si + 1
   }
-
-  if set_parts.length() == 0 && sorted_del.length() == 0 {
-    return None
-  }
-  let sb = StringBuilder::new()
-  sb.write_string("{")
-  let mut wrote = false
-  if set_parts.length() > 0 {
-    sb.write_string("\"set\":{")
-    let mut j = 0
-    while j < set_parts.length() {
-      if j > 0 {
-        sb.write_string(",")
-      }
-      sb.write_string(set_parts[j])
-      j = j + 1
-    }
-    sb.write_string("}")
-    wrote = true
-  }
-  if sorted_del.length() > 0 {
-    if wrote {
-      sb.write_string(",")
-    }
-    let del_json : Array[base_codec::Json] = []
-    let mut dj = 0
-    while dj < sorted_del.length() {
-      del_json.push(base_codec::json_str(sorted_del[dj]))
-      dj = dj + 1
-    }
-    sb.write_string("\"del\":")
-    sb.write_string(base_codec::json_stringify(base_codec::json_arr(del_json)))
-  }
-  sb.write_string("}")
-  Some(sb.to_string())
+  format_overview_patch_json(set_parts, sort_strings_asc(del_keys))
 }
 
 // ---------------------------------------------------------------------------
@@ -841,26 +710,22 @@ pub struct SseClient {
   pub held_waits_keys : Array[String]
   pub held_waits_msgs : Array[Array[base_codec::Json]]
   pub outbox : Array[String]
+  mut outbox_head : Int
+  outbox_kind : Array[Int] // 0 = other, 1 = patch, 2 = full
+  mut pending_patch_json : Option[String]
+  mut pending_full : Int
   pub mut closed : Bool
 }
 
 pub fn SseClient::push_raw(self : SseClient, frame : String) -> Unit {
-  if !self.closed { self.outbox.push(project_sse_frame_opt(frame, self.compat)) }
+  if !self.closed {
+    self.outbox.push(project_sse_frame_opt(frame, self.compat))
+    self.outbox_kind.push(0)
+  }
 }
 
 pub fn SseClient::push_event(self : SseClient, event : String, data : base_codec::Json) -> Unit {
   self.push_raw("event: " + event + "\ndata: " + base_codec::json_stringify(data) + "\n\n")
-}
-
-pub fn SseClient::drain_outbox(self : SseClient) -> Array[String] {
-  let out : Array[String] = []
-  let mut i = 0
-  while i < self.outbox.length() {
-    out.push(self.outbox[i])
-    i = i + 1
-  }
-  self.outbox.clear()
-  out
 }
 
 /// Options parsed from `GET /events?...` query parameters.
@@ -955,22 +820,7 @@ pub fn EventsHub::flush_workload(self : EventsHub, now : Int64, force : Bool = f
   }
   self.workload_dirty = false
   self.workload_told_at = now
-  let all_target = EventTarget::{
-    lang: None,
-    viewer: None,
-    device: None,
-    email: None,
-    workspace: None,
-    subs: None,
-    read_only: None,
-    managers: None,
-    vault: None,
-    sees_ws: None,
-    sees_session: None,
-    sees_thread: None,
-    sees_job: None,
-  }
-  let _ = self.emit("workload", base_codec::json_obj([]), all_target, now, Some("workload"))
+  let _ = self.emit("workload", base_codec::json_obj([]), EventTarget::everyone(), now, Some("workload"))
   true
 }
 
@@ -1007,7 +857,7 @@ pub fn EventsHub::update_client_viewer(self : EventsHub, id : Int, next_viewer :
       let new_key = overview_key(next_viewer, c.lang)
       if old_key != new_key || c.viewer.manages_station() != next_viewer.manages_station() || c.viewer.is_read_only() != next_viewer.is_read_only() {
         c.viewer = next_viewer
-        c.outbox.clear()
+        c.clear_outbox()
         self.overview_told_seq.remove(old_key)
         self.overview_told_seq.remove(new_key)
         match self.overview_missed.get(old_key) {
@@ -1045,8 +895,7 @@ pub fn EventsHub::update_client_viewer(self : EventsHub, id : Int, next_viewer :
 }
 
 fn EventsHub::delete_overview_told(self : EventsHub, ok : String) -> Unit {
-  let mut i = 0
-  while i < self.overview_keys.length() {
+  for i in 0..<self.overview_keys.length() {
     if self.overview_keys[i] == ok {
       let last = self.overview_keys.length() - 1
       if i < last {
@@ -1057,17 +906,14 @@ fn EventsHub::delete_overview_told(self : EventsHub, ok : String) -> Unit {
       let _ = self.overview_vals.pop()
       return ()
     }
-    i = i + 1
   }
 }
 
 pub fn EventsHub::get_overview_told(self : EventsHub, ok : String) -> Option[String] {
-  let mut i = 0
-  while i < self.overview_keys.length() {
+  for i in 0..<self.overview_keys.length() {
     if self.overview_keys[i] == ok {
       return Some(self.overview_vals[i])
     }
-    i = i + 1
   }
   None
 }
@@ -1109,25 +955,17 @@ fn EventsHub::clear_overview_counts_later(self : EventsHub, ok_opt : Option[Stri
       }
     }
     None => {
-      while self.overview_counts_due_keys.length() > 0 {
-        match self.overview_counts_due_keys.pop() {
-          Some(k) => {
-            let _ = self.overview_counts_due.remove(k)
-          }
-          None => ()
-        }
+      for k in self.overview_counts_due_keys {
+        let _ = self.overview_counts_due.remove(k)
       }
+      self.overview_counts_due_keys.clear()
     }
   }
 }
 
 fn EventsHub::defer_legacy_counts(self : EventsHub, ok : String, due_at : Int64) -> Unit {
   match self.overview_counts_due.get(ok) {
-    Some(existing) => {
-      if existing <= due_at {
-        return ()
-      }
-    }
+    Some(existing) => if existing <= due_at { return () }
     None => self.overview_counts_due_keys.push(ok)
   }
   self.overview_counts_due.set(ok, due_at)
@@ -1138,25 +976,19 @@ fn EventsHub::defer_legacy_counts(self : EventsHub, ok : String, due_at : Int64)
 fn EventsHub::mark_dirty_overview_of(self : EventsHub, ok : String) -> Unit {
   if self.dirty_overview_of.length() >= 512 {
     let active : Map[String, Bool] = Map::new()
-    let mut ci = 0
-    while ci < self.clients.length() {
-      active.set(overview_key(self.clients[ci].viewer, self.clients[ci].lang), true)
-      ci = ci + 1
+    for c in self.clients {
+      active.set(overview_key(c.viewer, c.lang), true)
     }
     let kept : Array[String] = []
-    let mut di = 0
-    while di < self.dirty_overview_of.length() {
-      let k = self.dirty_overview_of[di]
+    for k in self.dirty_overview_of {
       if active.contains(k) {
         kept.push(k)
       }
-      di = di + 1
     }
     self.dirty_overview_of.clear()
-    let mut ki = 0
-    while ki < kept.length() && ki < 1023 {
+    let cap = if kept.length() < 1023 { kept.length() } else { 1023 }
+    for ki in 0..<cap {
       self.dirty_overview_of.push(kept[ki])
-      ki = ki + 1
     }
   }
   push_unique_str(self.dirty_overview_of, ok)
@@ -1166,10 +998,8 @@ fn EventsHub::mark_dirty_overview_of(self : EventsHub, ok : String) -> Unit {
 pub fn EventsHub::overview_changed(self : EventsHub, reason : String = "direct") -> Unit {
   self.dirty_overview = true
   push_unique_str(self.dirty_overview_reasons, reason)
-  let mut i = 0
-  while i < self.overview_soon_reasons.length() {
-    push_unique_str(self.dirty_overview_reasons, self.overview_soon_reasons[i])
-    i = i + 1
+  for r in self.overview_soon_reasons {
+    push_unique_str(self.dirty_overview_reasons, r)
   }
   self.overview_soon_reasons.clear()
   self.overview_soon_due_at = None
@@ -1178,21 +1008,16 @@ pub fn EventsHub::overview_changed(self : EventsHub, reason : String = "direct")
 /// Fire a pending debounced `overview_soon` timer when `now >= due_at` (`#8864`).
 pub fn EventsHub::fire_overview_soon(self : EventsHub, now : Int64) -> Bool {
   match self.overview_soon_due_at {
-    Some(due) => {
-      if now >= due {
-        self.overview_soon_due_at = None
-        self.dirty_overview = true
-        let mut i = 0
-        while i < self.overview_soon_reasons.length() {
-          push_unique_str(self.dirty_overview_reasons, self.overview_soon_reasons[i])
-          i = i + 1
-        }
-        self.overview_soon_reasons.clear()
-        return true
+    Some(due) if now >= due => {
+      self.overview_soon_due_at = None
+      self.dirty_overview = true
+      for r in self.overview_soon_reasons {
+        push_unique_str(self.dirty_overview_reasons, r)
       }
-      false
+      self.overview_soon_reasons.clear()
+      true
     }
-    None => false
+    _ => false
   }
 }
 
@@ -1208,58 +1033,34 @@ pub fn EventsHub::flush_overviews(
 ) -> OverviewFlushStats {
   let overview = self.dirty_overview
   let reasons : Array[String] = []
-  let mut ri = 0
-  while ri < self.dirty_overview_reasons.length() {
-    reasons.push(self.dirty_overview_reasons[ri])
-    ri = ri + 1
+  for r in self.dirty_overview_reasons {
+    reasons.push(r)
   }
   let dirty_of : Array[String] = []
-  let mut oi = 0
-  while oi < self.dirty_overview_of.length() {
-    dirty_of.push(self.dirty_overview_of[oi])
-    oi = oi + 1
+  for ok in self.dirty_overview_of {
+    dirty_of.push(ok)
   }
   self.dirty_overview = false
   self.dirty_overview_reasons.clear()
   self.dirty_overview_of.clear()
-
   if overview {
     self.overview_told_at = now
     if !(self.overview_soon_due_at is None) {
       self.overview_soon_due_at = None
-      let mut si = 0
-      while si < self.overview_soon_reasons.length() {
-        push_unique_str(reasons, self.overview_soon_reasons[si])
-        si = si + 1
+      for r in self.overview_soon_reasons {
+        push_unique_str(reasons, r)
       }
       self.overview_soon_reasons.clear()
     }
   }
-
   let mode = if overview { "broadcast" } else { "viewer" }
-  let triggers = if reasons.length() > 0 {
-    sort_strings_asc(reasons)
-  } else {
-    [if overview { "direct" } else { "resume" }]
-  }
+  let triggers = if reasons.length() > 0 { sort_strings_asc(reasons) } else { [if overview { "direct" } else { "resume" }] }
   if (!overview && dirty_of.length() == 0) || !self.in_use() || self.handed {
-    return OverviewFlushStats::{
-      mode: mode,
-      triggers: triggers,
-      pushed: 0,
-      patched: 0,
-      suppressed: 0,
-      initial: 0,
-      bytes: 0,
-      changed_keys: [],
-    }
+    return OverviewFlushStats::{ mode: mode, triggers: triggers, pushed: 0, patched: 0, suppressed: 0, initial: 0, bytes: 0, changed_keys: [] }
   }
-
   let seen_ok : Array[String] = []
   let targets : Array[(Viewer, Lang, String)] = []
-  let mut ci = 0
-  while ci < self.clients.length() {
-    let c = self.clients[ci]
+  for c in self.clients {
     if !c.closed {
       let ok = overview_key(c.viewer, c.lang)
       if (overview || station_common::str_array_contains(dirty_of, ok)) && !station_common::str_array_contains(seen_ok, ok) {
@@ -1267,7 +1068,6 @@ pub fn EventsHub::flush_overviews(
         targets.push((c.viewer, c.lang, ok))
       }
     }
-    ci = ci + 1
   }
 
   let round = OverviewRound::new()
@@ -1338,7 +1138,7 @@ pub fn EventsHub::flush_overviews(
               let sse = "id: " + self.log.run + "." + n.to_string() + "\nevent: overview\ndata: " + raw_json + "\n\n"
               let mut ai = 0
               while ai < active.length() {
-                active[ai].push_raw(sse)
+                active[ai].push_overview(sse, true)
                 ai = ai + 1
               }
               self.overview_full_sent_at.set(ok, now)
@@ -1559,6 +1359,10 @@ pub fn EventsHub::open_stream(
     held_waits_keys: waits_keys,
     held_waits_msgs: waits_msgs,
     outbox: [],
+    outbox_head: 0,
+    outbox_kind: [],
+    pending_patch_json: None,
+    pending_full: 0,
     closed: false,
   }
   client.push_raw("retry: 3000\n\n")

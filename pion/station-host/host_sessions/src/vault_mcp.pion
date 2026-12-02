@@ -1,22 +1,410 @@
 import "base_codec"
 import "host_http"
+import "host_mesh"
+import "host_shim"
 import "host_vault"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
-fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : Channel[host_http::Reply]) -> Result[Unit,String] {
+// secret_list and secret_run (vault/tool.ts), run by the grants' pool; and the commands with a grant this station
+// and the workspace's others send each other (secrets.ts `#runOn`, vault/incoming.ts: `vault.run`, answered at once,
+// ended by asking the sender back with `vault.done`; `vault.used` while it lasts; `vault.revoke`).
+
+// A grant's command whose end waits for the reply of the station it was sent to.
+struct Away {
+  station : String
+  ws : String
+  session : String
+  done : Channel[String]
+  remote : host_vault::Remote
+}
+
+// A command another station sent to run here: until when its grant lasts (0: taken back).
+struct Sent {
+  until : Mutex[Int64]
+}
+
+// What a command another station sent is known by here: its workspace, that station and its id.
+fn sent_key(ws : String, peer : String, id : String) -> String { ws + "\n" + peer + "\n" + id }
+
+// Takes a command's grant back for good: no later renewal gives it time again.
+fn revoke(until : Mutex[Int64]) -> Unit {
+  let _ = until.lock()
+  until.set(0L)
+  until.unlock()
+}
+
+struct VaultRuns {
+  door : host_vault::VaultDoor
+  plane : Option[host_mesh::PlaneInbox]
+  rooms : RoomUses
+  away : Mutex[Map[String,Away]]
+  sent : Mutex[Map[String,Sent]]
+  // The station stops: no command is sent anymore, and those waiting are told at once.
+  stopped : AtomicInt
+}
+
+struct RunAsk {
+  caller : host_vault::Caller
+  home : String
+  session : String
+  grant : String
+  command : String
+  cwd : String
+  under : String
+  station : String
+  env : String
+  seconds : Int64
+}
+
+enum GrantJob {
+  List(host_vault::Caller,String,String,String,host_http::Pending)
+  Run(RunAsk,String,host_http::Pending)
+  // A command another station sent: its peer, workspace, request and the directory it runs in.
+  Incoming(String,String,String,String)
+  // secret_use: the caller, home workspace, arguments.
+  Ask(host_vault::Caller,String,String,String,host_http::Pending)
+  // secret_save / secret_describe / secret_delete persisted via host_vault + card posted in chat.
+  Mutate(String,String,host_vault::Caller,String,String,String,host_http::Pending)
+  // secret_cancel persisted via host_vault.
+  Cancel(host_vault::Caller,String,String,String,host_http::Pending)
+  // A member's request of the vault's routes (`rest` after `/vault`, its query).
+  Member(host_mesh::MemberAsk,String,String)
+}
+
+fn GrantJob::refuse(self : GrantJob, why : String) -> Unit {
+  match self {
+    List(_,_,_,rid,done) => answer(rid,Err(why),done)
+    Run(_,rid,done) => answer(rid,Err(why),done)
+    Ask(_,_,_,rid,done) => answer(rid,Err(why),done)
+    Mutate(_,_,_,_,_,rid,done) => answer(rid,Err(why),done)
+    Cancel(_,_,_,rid,done) => answer(rid,Err(why),done)
+    Member(ask,_,_) => ask.answer(503,"application/json",base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(why))])))
+    Incoming(_,_,_,_) => ()
+  }
+}
+
+fn VaultRuns::run(self : VaultRuns, w : World, job : GrantJob) -> Unit {
+  match job {
+    List(caller,home,person,rid,done) => answer(rid,self.door.list(w,caller,home,person),done)
+    Run(ask,rid,done) => {
+      let ran = match self.door.run(w,ask.caller,ask.home,ask.grant,ask.command,ask.cwd,ask.under,ask.station,ask.env,ask.seconds,station_environment()) {
+        Err(e) => Err(e)
+        Ok(Here(text)) => Ok(text)
+        Ok(Elsewhere(remote)) => self.elsewhere(w,ask.caller.workspace,ask.session,ask.seconds,remote)
+      }
+      self.rooms.end(ask.session)
+      answer(rid,ran,done)
+    }
+    Incoming(peer,ws,request,work) => self.incoming(w,peer,ws,request,work)
+    Ask(caller,home,args,rid,done) => answer(rid,self.door.ask(w,caller,home,match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }),done)
+    Mutate(op,session,caller,home,args,rid,done) => {
+      let parsed = match base_codec::json_parse(args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+      let res = match op {
+        "secret_save" => self.door.save(w, caller, home, parsed)
+        "secret_describe" => self.door.describe(w, caller, home, parsed)
+        "secret_delete" => self.door.delete(w, caller, home, parsed)
+        _ => Err("unknown vault tool: " + op)
+      }
+      let out = match res {
+        Err(e) => Err(e)
+        Ok(card) => {
+          match sql_db::Db::attach(self.door.data + "/stillfail.db") {
+            Ok(db) => {
+              let posted = post_system_card(w, db, session, card.text, card.card_json)
+              db.close()
+              match posted {
+                Ok(_) => Ok(card.reply_text)
+                Err(e) => Err(e)
+              }
+            }
+            Err(e) => Err(e.message)
+          }
+        }
+      }
+      answer(rid, out, done)
+    }
+    Cancel(caller,home,request_id,rid,done) => answer(rid, self.door.cancel_request(caller, home, request_id), done)
+    Member(ask,rest,query) => {
+      let v = ask.viewer
+      let m = host_vault::Member::{sub:v.sub,email:v.email,workspace:v.workspace,role:v.role,device:v.device,lock_base:v.lock_base,lock_proof:v.lock_proof}
+      let (status,body) = self.door.member(w,m,ask.method,rest,query,ask.body)
+      ask.answer(status,"application/json",body)
+    }
+  }
+}
+
+// A station that answers and does not know the question is from before (secrets.ts `FROM_BEFORE`).
+fn from_before(why : String) -> Bool {
+  why.contains("unknown method") || why.contains("unsupported peer request") || why.contains("task key are required") || why.contains("unknown task")
+}
+
+// A command with a grant for station `remote.station`, sent there, its end waited for (secrets.ts `#elsewhere`).
+fn VaultRuns::elsewhere(self : VaultRuns, w : World, ws : String, session : String, seconds : Int64, remote : host_vault::Remote) -> Result[String,String] {
+  let plane = match self.plane { Some(p) => p; None => return Err("this station does not reach the workspace's other stations") }
+  let on = remote.name
+  if remote.timed {
+    match plane.ask(Some(ws),remote.station,base_codec::json_obj([("method",base_codec::json_str("vault.capabilities")),("workspace",base_codec::json_str(ws))]),None) {
+      Err(e) if from_before(e) => return Err(on + " needs an update before a timed grant can run there")
+      Err(e) => return Err(on + " could not be reached (" + e + "): try again once it is back online")
+      Ok(a) => if !(base_codec::json_get(a.json(),"timeouts") is Some(Bool(true))) { return Err(on + " needs an update before a timed grant can run there") }
+    }
+  }
+  // (the grant as it is now, after the wait for that station's answer: archived, revoked or run out, not sent)
+  if self.door.used(w,remote).is_none() { return Err("this grant ran out or was taken back: ask again") }
+  let id = "x_" + host_vault::ulid(host_shim::wall_ms())
+  let done : Channel[String] = Channel::new(1)
+  let away = self.away.lock()
+  let stopping = self.stopped.load() != 0
+  if !stopping { away.set(id,Away::{station:remote.station,ws:ws,session:session,done:done,remote:remote}) }
+  self.away.unlock()
+  if stopping { return Err("the station is stopping: run it again once it is back") }
+  let request = match base_codec::json_parse(remote.request) { Ok(Obj(fields)) => fields; _ => { self.forget(id); return Err("the grant's command could not be sent") } }
+  for kv in [("method",base_codec::json_str("vault.run")),("workspace",base_codec::json_str(ws)),("session",base_codec::json_str(session)),("id",base_codec::json_str(id))] {
+    let (k,v) = kv
+    base_codec::json_obj_set(request,k,v)
+  }
+  match plane.ask(Some(ws),remote.station,base_codec::json_obj(request),None) {
+    Err(e) => { self.forget(id); return Err(on + " did not start it: " + e + (if from_before(e) { " (a station from before this cannot: update it)" } else { "" })) }
+    Ok(a) => if !(base_codec::json_get(a.json(),"started") is Some(Bool(true))) { self.forget(id); return Err(on + " did not start it (a station from before this cannot: update it)") }
+  }
+  match done.recv_timeout(seconds*1000L+120000L) {
+    Ok(Some(result)) => match host_vault::Ran::from_json(match base_codec::json_parse(result) { Ok(v) => v; Err(_) => base_codec::json_null() }) {
+      Some(ran) => Ok(ran.said())
+      None => Err(on + " said nothing of how the command ended")
+    }
+    _ => { self.forget(id); Err(on + " did not say how the command ended; it may still have run") }
+  }
+}
+
+// The station stops: those waiting for another station's end told at once (the channel closed), none sent after.
+fn VaultRuns::stop(self : VaultRuns) -> Unit {
+  self.stopped.store(1)
+  close_all(self.away)
+}
+
+fn close_all(away : Mutex[Map[String,Away]]) -> Unit {
+  let held = away.lock()
+  for id in held.keys() { held[id].done.close() }
+  held.clear()
+  away.unlock()
+}
+
+// A session archived (or gone): the grants it sent with commands to other stations taken back there (secrets.ts,
+// the store's `sessionRemoved`).
+fn VaultRuns::archived(self : VaultRuns, session : String) -> Unit {
+  let plane = match self.plane { Some(p) => p; None => return }
+  let held = self.away.lock()
+  let told : Array[(String,String,String)] = []
+  for id in held.keys() { let a = held[id]; if a.session == session { told.push((a.ws,a.station,id)) } }
+  self.away.unlock()
+  for t in told {
+    let (ws,station,id) = t
+    let _ = plane.ask_to(Some(ws),station,base_codec::json_obj([("method",base_codec::json_str("vault.revoke")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None,host_mesh::Reply::{queue:Channel::new(1),token:0L,wake:0L})
+  }
+}
+
+fn VaultRuns::forget(self : VaultRuns, id : String) -> Unit {
+  let away = self.away.lock()
+  let _ = away.remove(id)
+  self.away.unlock()
+}
+
+// A command another station sent, run here in its session's directory (incoming.ts `heard`), its end told back.
+fn VaultRuns::incoming(self : VaultRuns, w : World, peer : String, ws : String, raw : String, work : String) -> Unit {
+  let r = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let id = field(r,"id")
+  let key = sent_key(ws,peer,id)
+  let held = match self.sent.lock().get(key) { Some(s) => s.until; None => Mutex::new(0L) }
+  self.sent.unlock()
+  let timeout = base_codec::json_get(r,"grantTimeout").unwrap_or(base_codec::json_null())
+  let idle = field(timeout,"kind") == "idle"
+  let hosts : Array[String] = []
+  match base_codec::json_get(r,"hosts") { Some(Arr(xs)) => { for x in xs { match x { Str(h) => hosts.push(h); _ => () } } }; _ => () }
+  let ms = match base_codec::json_get(r,"timeoutMs") { Some(Num(n,_)) if n >= 1.0 => if n > 3600000.0 { 3600000L } else { n.to_int64() }; _ => 600000L }
+  let under = field(r,"under")
+  let result = match host_vault::RunGrant::incoming(field(r,"grant"),field(r,"mode"),hosts,base_codec::json_get(r,"secret").unwrap_or(base_codec::json_null())) {
+    Err(e) => base_codec::json_obj([("code",base_codec::json_null()),("signal",base_codec::json_null()),("output",base_codec::json_str("could not run it: " + e)),("cut",base_codec::json_bool(false)),("timedOut",base_codec::json_bool(false))])
+    Ok(grant) => {
+      let cwd = if under == "" { work } else { work + "/" + under }
+      let _ = station_sys::mkdir_p(cwd)
+      // (told it is used as it starts: its station renews an idle grant, and says until when)
+      // (its station says the grant still holds before the secret is given: anything else, nothing runs)
+      let said = match self.plane {
+        Some(p) => p.ask(Some(ws),peer,base_codec::json_obj([("method",base_codec::json_str("vault.used")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id))]),None)
+        None => Err("this station does not reach the workspace's other stations")
+      }
+      let v = held.lock()
+      held.set(holds_until(said,idle,v,clock_now_ms(w)/1000L))
+      held.unlock()
+      let left = held.lock()
+      held.unlock()
+      if left <= clock_now_ms(w)/1000L {
+        base_codec::json_obj([("code",base_codec::json_null()),("signal",base_codec::json_null()),("output",base_codec::json_str("not run: its grant was taken back or ran out")),("cut",base_codec::json_bool(false)),("timedOut",base_codec::json_bool(false))])
+      } else { match self.door.execute(w,grant,field(r,"command"),cwd,field(r,"env"),(ms+999L)/1000L,station_environment(),host_vault::Keep::Sent(held)) {
+        Ok(ran) => match ran.to_json() { Obj(fields) => { base_codec::json_obj_set(fields,"used",base_codec::json_bool(true)); base_codec::json_obj(fields) }; v => v }
+        Err(e) => base_codec::json_obj([("code",base_codec::json_null()),("signal",base_codec::json_null()),("output",base_codec::json_str("could not run it: " + e)),("cut",base_codec::json_bool(false)),("timedOut",base_codec::json_bool(false))])
+      } }
+    }
+  }
+  match self.plane {
+    Some(p) => match p.ask(Some(ws),peer,base_codec::json_obj([("method",base_codec::json_str("vault.done")),("workspace",base_codec::json_str(ws)),("id",base_codec::json_str(id)),("result",result)]),None) {
+      Err(e) => io_eprintln(w,"vault: a command's end not told to its station: " + e)
+      Ok(_) => ()
+    }
+    None => ()
+  }
+  let s = self.sent.lock()
+  let _ = s.remove(key)
+  self.sent.unlock()
+}
+
+// A `vault.` request of another station of the workspace, on the sessions actor: answered at once (a command to
+// run here taken by the grants' pool, `work` the directory its session's tasks share here).
+fn VaultRuns::heard(self : VaultRuns, w : World, pool : WaitPool, peer : String, ws : String, request : base_codec::Json, work : (String) -> String) -> Result[base_codec::Json,String] {
+  let method = field(request,"method")
+  let id = field(request,"id")
+  let ok = base_codec::json_obj([("ok",base_codec::json_bool(true))])
+  match method {
+    "vault.capabilities" => Ok(base_codec::json_obj([("timeouts",base_codec::json_bool(true))]))
+    "vault.revoke" => {
+      let found = match self.sent.lock().get(sent_key(ws,peer,id)) { Some(s) => Some(s.until); None => None }
+      self.sent.unlock()
+      match found { Some(until) => { revoke(until); Ok(ok) }; None => Err("no such command from that station") }
+    }
+    "vault.done" | "vault.used" => {
+      match taken_from(self.away,id,peer,ws,method == "vault.done") {
+        None => Err("no such command sent to that station")
+        Some(a) if method == "vault.done" => { let _ = a.done.send(base_codec::json_stringify(base_codec::json_get(request,"result").unwrap_or(base_codec::json_null()))); Ok(ok) }
+        Some(a) => Ok(base_codec::json_obj([("until",match self.door.used(w,a.remote) { Some(t) => base_codec::json_int64(t); None => base_codec::json_null() })]))
+      }
+    }
+    "vault.run" => {
+      match incoming_refusal(request) { Some(why) => return Err(why); None => () }
+      let session = field(request,"session")
+      let key = sent_key(ws,peer,id)
+      let until = match base_codec::json_get(request,"expires") { Some(Num(n,_)) if n.to_int64().to_double() == n => n.to_int64(); _ => 9007199254740991L }
+      let sent = self.sent.lock()
+      let again = sent.contains(key)
+      if !again { sent.set(key,Sent::{until:Mutex::new(until)}) }
+      self.sent.unlock()
+      if again { return Err("that command runs here already") }
+      if !pool.submit(Grant(Incoming(peer,ws,base_codec::json_stringify(request),work(session)))) {
+        let s = self.sent.lock()
+        let _ = s.remove(key)
+        self.sent.unlock()
+        return Err("this station runs as many grant commands as it can; try again shortly")
+      }
+      Ok(base_codec::json_obj([("started",base_codec::json_bool(true))]))
+    }
+    _ => Err("unknown method " + method)
+  }
+}
+
+// A command sent here that is not one (incoming.ts `heard`'s checks): why, else None.
+fn incoming_refusal(request : base_codec::Json) -> Option[String] {
+  let session = field(request,"session")
+  let under = field(request,"under")
+  if !valid_command_id(field(request,"id")) || session == "" || session.length() > 256 || field(request,"command").trim() == "" { return Some("id, session and command are required") }
+  if under.starts_with("/") || under.contains("\\") || under.split("/").contains("..") { return Some("under is a path inside the session's directory") }
+  if field(request,"mode") == "" || field(request,"grant") == "" { return Some("mode, grant and secret are required") }
+  match base_codec::json_get(request,"secret") { Some(Obj(_)) => None; _ => Some("mode, grant and secret are required") }
+}
+
+// The command sent as `id`, when `peer` is the station it went to (taken out of those waiting with `take`).
+fn taken_from(away : Mutex[Map[String,Away]], id : String, peer : String, ws : String, take : Bool) -> Option[Away] {
+  let held = away.lock()
+  let found = match held.get(id) { Some(a) if a.station == peer && a.ws == ws => Some(a); _ => None }
+  if take && found.is_some() { let _ = held.remove(id) }
+  away.unlock()
+  found
+}
+
+// Until when a command another station sent may run, as that station answered `vault.used` (`current`: until when
+// it was sent with, 0 once taken back): only a time to come it said, none for whatever else (a refusal, no such
+// command there, no answer); an idle grant's renewed to it, a fixed one's kept.
+fn holds_until(said : Result[host_mesh::PeerAnswer,String], idle : Bool, current : Int64, now : Int64) -> Int64 {
+  let until = match said {
+    Ok(a) => match base_codec::json_get(a.json(),"until") { Some(Num(n,_)) if n.to_int64().to_double() == n => n.to_int64(); _ => return 0L }
+    Err(_) => return 0L
+  }
+  if current <= 0L || until <= now { return 0L }
+  if idle { until } else if until < current { until } else { current }
+}
+
+fn valid_command_id(id : String) -> Bool {
+  if id.length() != 28 || !id.starts_with("x_") { return false }
+  for i in 2..<28 {
+    let c = id.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90)) { return false }
+  }
+  true
+}
+
+fn post_system_card(w : World, db : sql_db::Db, session : String, text : String, card_json : String) -> Result[String, String] {
+  let now = clock_now_ms(w)
+  let res = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
+    let th = match t.first(
+      "SELECT t.id FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+      [base_codec::json_str(session)],
+    )? {
+      Some(r) => r
+      None => return Err(reject("unknown chat"))
+    }
+    let tid = row_id(th, "id")?
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: None,
+      author_kind: "agent",
+      author: session,
+      agent_identity: None,
+      text: Some(text),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: Some(card_json),
+      options: None,
+      proposal: None,
+      at: now,
+    }
+    let (n, _) = station_store::insert_message_in_tx(t, msg)?
+    Ok(station_store::format_message_ts(now, n))
+  })
+  match res { Ok(ts) => Ok(ts); Err(e) => Err(e.message) }
+}
+
+// secret_list, secret_use, secret_cancel, secret_run (vault/tool.ts):
+// checked here; short requests run on waits' pool, commands (which may run an hour) on grants'.
+fn vault_command(w : World,waits : WaitPool,pool : WaitPool,rooms : RoomUses,name : String,db : sql_db::Db,data : String,session : String,token : String,workspace : Option[String],args : base_codec::Json,id : base_codec::Json,done : host_http::Pending) -> Result[Unit,String] {
   let home = home_workspace(w,data).unwrap_or("")
   let ws = workspace.unwrap_or(home)
-  if name == "secret_list" {
-    if prop(args,"other_workspaces") is Bool(true) { return Err("a cross-workspace approval is required") }
-    let person = field(args,"person")
-    let rid = base_codec::json_stringify(id)
-    spawn(workers,fn() -> Unit {
-      send_vault_result(rid,door.list(w,host_vault::Caller::{token:token,workspace:ws},home,person),done)
-    })
+  let rid = base_codec::json_stringify(id)
+  let caller = host_vault::Caller::{token:token,workspace:ws}
+  if name == "secret_cancel" {
+    let req_id = field(args, "request").trim()
+    if req_id == "" { return Err("request is required") }
+    if !waits.submit(Grant(Cancel(caller,home,req_id,rid,done))) {
+      return Err("the station is busy with grant commands; ask again shortly")
+    }
     return Ok(())
   }
-  if field(args,"station") != "" { return Err("the specified station must handle this grant") }
+  if name == "secret_save" || name == "secret_describe" || name == "secret_delete" {
+    if !waits.submit(Grant(Mutate(name,session,caller,home,base_codec::json_stringify(args),rid,done))) {
+      return Err("the station is busy with grant commands; ask again shortly")
+    }
+    return Ok(())
+  }
+  if name == "secret_use" {
+    if !waits.submit(Grant(Ask(caller,home,base_codec::json_stringify(args),rid,done))) { return Err("the station is busy with grant commands; ask again shortly") }
+    return Ok(())
+  }
+  if name == "secret_list" {
+    if prop(args,"other_workspaces") is Bool(true) { return Err("a cross-workspace approval is required") }
+    if !waits.submit(Grant(List(caller,home,field(args,"person"),rid,done))) { return Err("the station is busy with grant commands; ask again shortly") }
+    return Ok(())
+  }
   let row = match db.first("SELECT workspace FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(session)]) {
     Ok(Some(row)) => row
     _ => return Err("session workspace unavailable")
@@ -26,26 +414,13 @@ fn vault_command(w : World,workers : Scope,door : host_vault::VaultDoor,rooms : 
   if under.contains("\x00") { return Err("invalid command directory") }
   let where = if under == "" { root } else if under.starts_with("/") { under } else { root + "/" + under }
   let cwd = match station_sys::realpath(where) { Some(p) if p == root || p.starts_with(root + "/") => p; _ => return Err("cwd must be under the session workspace") }
-  let rid = base_codec::json_stringify(id)
-  let grant = field(args,"grant")
-  let command = field(args,"command")
-  let env = field(args,"env")
   let seconds = match base_codec::json_get(args,"timeout_seconds") {
     None => 600L
     Some(Num(n,_)) if n >= 1.0 && n <= 3600.0 && n.to_int64().to_double() == n => n.to_int64()
     _ => return Err("timeout_seconds must be between 1 and 3600")
   }
+  let ask = RunAsk::{caller:caller,home:home,session:session,grant:field(args,"grant"),command:field(args,"command"),cwd:cwd,under:if cwd == root { "" } else { cwd.slice(root.length()+1,cwd.length()) },station:field(args,"station"),env:field(args,"env"),seconds:seconds}
   if !rooms.start(session,false) { return Err("workspace maintenance in progress") }
-  spawn(workers,fn() -> Unit {
-    let value = door.run(w,host_vault::Caller::{token:token,workspace:ws},home,grant,command,cwd,env,seconds,station_environment())
-    rooms.end(session)
-    send_vault_result(rid,value,done)
-  })
+  if !pool.submit(Grant(Run(ask,rid,done))) { rooms.end(session); return Err("the station is busy with grant commands; ask again shortly") }
   Ok(())
-}
-
-fn send_vault_result(rid : String,value : Result[String,String],done : Channel[host_http::Reply]) -> Unit {
-  let body = match value { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
-  let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
-  let _ = done.send(reply(200,rpc.to_json()))
 }

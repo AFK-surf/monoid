@@ -358,7 +358,7 @@ fn switcher_offered(src : Source, w : Workspace, wide_frame : Bool) -> Array[@sf
           let notice = v.station_update
           let on = [("station", r.station), ("id", "station")]
           if flag(notice, "canUpdate") && !core_doing(src, ["software.update"], on) {
-            offer(action_offered("update.station", "download", station=text(notice, "station"), fn() {
+            offer(action_offered("update.station", "update", station=text(notice, "station"), fn() {
               act(src, @sf.t("web-main.stationUpdate.updateAction"), "", "software.update", {
                 "station": Json::string(r.station),
                 "id": "station",
@@ -375,7 +375,7 @@ fn switcher_offered(src : Source, w : Workspace, wide_frame : Bool) -> Array[@sf
   // word does, sfbase updates.mbt update_go)
   match update_now() {
     Offered(v, waiting=_) | Failed(v, _) | Ready(v, away=_) | Allow(v) =>
-      offer(action_offered("update.app", "download", version=text(Some(v), "versionName"), fn() { update_go(src) }))
+      offer(action_offered("update.app", "update", version=text(Some(v), "versionName"), fn() { update_go(src) }))
     _ => ()
   }
   // looking for a newer build now, as the menu's 检查更新… does (its dialog: what it finds, or that there is none); found

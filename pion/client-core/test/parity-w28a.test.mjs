@@ -646,6 +646,7 @@ protocol = { path = "${ccPkgs}/protocol" }
 core_abi = { path = "${ccPkgs}/core_abi" }
 views = { path = "${ccPkgs}/views" }
 sync = { path = "${ccPkgs}/sync" }
+i18n = { path = "${ccPkgs}/i18n" }
 
 [dependencies]
 base_codec = { workspace = true }

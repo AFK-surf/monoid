@@ -1,5 +1,5 @@
-// The MoonBit program's gathering and placing of a retired station's files (`--builder replica-carry`, station/mb's
-// src/replica/carry.mbt, started by src/replica/carry.ts) held to the worker thread's from before (carry-reference.ts)
+// The reader's gathering and placing of a retired station's files (`--builder replica-carry`, stillfail-pion's
+// src/replica/stillfail-pion, started by src/replica/carry.ts) held to the worker thread's from before (carry-reference.ts)
 // on the same station: the same lists byte for byte, the same index and answers (a checkout with its own repository and
 // one inside it, a linked worktree with commits no remote has, one of a clone in the room whose fetch writes in its
 // .git, links, what a build makes again, transcripts of each
@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { MbProcess, mbReaderBinary } from "../src/read/mb-reader.ts";
+import { MbProcess, pionBinary } from "../src/read/mb-reader.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { type CarryIndex, type Gathered, gatherSoon, inProgram, placeSoon, previewSoon, sizesSoon } from "../src/replica/carry.ts";
 import { type Sending, lackingIn, receiveFile, sendGathered } from "../src/replica/sending.ts";
@@ -21,8 +21,8 @@ import { Store } from "../src/store/store.ts";
 import { gather, linesOf, place, preview, sizes } from "./carry-reference.ts";
 import { HOME, OTHER, chat, dataDir as madeDir, station as madeStation } from "./replica-fakes.ts";
 
-const binary = mbReaderBinary();
-const skip = binary === null ? "the MoonBit program (stillfail-reader) is not built here" : false;
+const binary = pionBinary();
+const skip = binary === null ? "stillfail-pion is not built here (pion/station/scripts/build.sh)" : false;
 
 // What ends this file's process, said as it ends (scripts/check.sh shows each `as it ended:` line of a failing slice):
 // CI's Linux slice failed this file whole at 299b40fd64 and b6631c119d, every line of its own out of the tail, nothing

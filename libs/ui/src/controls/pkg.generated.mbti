@@ -1831,9 +1831,6 @@ pub fn overlay_card_node(@view.View, (@headless.OverlayDismiss) -> Unit, (@view.
 pub fn overlay_solid_edge() -> (Double, Int64)
 
 #callsite(autofill(loc))
-pub fn own_head_box_node(@view.View, (@view.View, Double) -> Unit, () -> String, (OwnHeadScope) -> Unit, loc~ : SourceLoc) -> Unit
-
-#callsite(autofill(loc))
 pub fn own_head_node(@view.View, (@view.View, Double) -> Unit, () -> String, rename? : () -> Unit, renames? : () -> Bool, rename_label? : () -> String, busy? : () -> Bool, tags? : (@view.View) -> Unit, lines? : () -> Array[String], state? : (@view.View) -> Unit, actions? : (@view.View) -> Unit, dot? : () -> String, state_shown? : () -> Bool, warnings? : () -> Array[(String, Bool)], mark_press? : (() -> String, () -> Unit), loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
@@ -3017,7 +3014,7 @@ pub fn table_node(@view.View, () -> String, bleed? : Double, tree? : () -> @json
 pub fn[K : Eq] tabs_node(@view.View, () -> String, Array[(K, () -> String)], () -> K, (K) -> Unit, (@view.View, K) -> Unit, look? : TabsLook, manual? : Bool, keep_mounted? : Bool, loc~ : SourceLoc) -> @view.View
 
 #callsite(autofill(loc))
-pub fn tag_node(@view.View, () -> String, lead? : (@view.View) -> Unit, cuts? : Bool, loc~ : SourceLoc) -> Unit
+pub fn tag_node(@view.View, () -> String, lead? : (@view.View) -> Unit, loc~ : SourceLoc) -> Unit
 
 pub let take_over_max : @ui.Len
 
@@ -3187,7 +3184,7 @@ pub fn ui_theme_now() -> @ui.Theme
 pub fn untitled_clear_node(@view.View) -> @ui.Style
 
 #callsite(autofill(loc))
-pub fn update_key_node(@view.View, TipLayer, Double, Double, () -> String, () -> String, () -> Bool, () -> Double??, () -> Unit, offered? : () -> Bool, loc~ : SourceLoc) -> Unit
+pub fn update_key_node(@view.View, TipLayer, Double, Double, () -> String, () -> String, () -> Bool, () -> Double??, () -> Unit, loc~ : SourceLoc) -> Unit
 
 #callsite(autofill(loc))
 pub fn updating_mark_node(@view.View, Double, () -> Int64, loc~ : SourceLoc) -> Unit
@@ -4144,21 +4141,6 @@ pub struct Opener {
 pub fn Opener::mark(Self) -> Unit
 pub fn Opener::new() -> Self
 pub fn Opener::open(Self) -> Bool
-
-pub struct OwnHeadScope {
-  narrow : Bool
-  // private fields
-}
-pub fn OwnHeadScope::actions(Self, (@view.View) -> Unit) -> Unit
-pub fn OwnHeadScope::busy(Self, () -> Bool) -> Unit
-pub fn OwnHeadScope::dot(Self, () -> String) -> Unit
-pub fn OwnHeadScope::lines(Self, () -> Array[String], narrow? : () -> Array[String]) -> Unit
-pub fn OwnHeadScope::mark_press(Self, () -> String, () -> Unit) -> Unit
-pub fn OwnHeadScope::name_style(Self, @ui.TextStyle) -> Unit
-pub fn OwnHeadScope::rename(Self, () -> Unit, renames? : () -> Bool, label? : () -> String) -> Unit
-pub fn OwnHeadScope::state(Self, (@view.View) -> Unit, shown? : () -> Bool) -> Unit
-pub fn OwnHeadScope::tags(Self, (@view.View) -> Unit, narrow? : (@view.View) -> Unit) -> Unit
-pub fn OwnHeadScope::warnings(Self, () -> Array[(String, Bool)]) -> Unit
 
 pub(all) struct PageBar {
   back : (String, () -> Unit)?

@@ -114,12 +114,12 @@ export class ModelCatalog {
   }
 }
 
-/// A thread's live steps as the program has them (mb/src/codex `Live::state`): the items started and not completed, and
+/// A thread's live steps as the program has them (stillfail-pion `Live::state`): the items started and not completed, and
 /// where its turn stands with the model.
 export type CodexLiveState = { open: string[]; phase: string | null };
 const NO_LIVE: CodexLiveState = { open: [], phase: null };
 
-/// A thread's share of its app-server's notifications: its events as the program read them (mb agents_codex.mbt), with
+/// A thread's share of its app-server's notifications: its events as the program read them (stillfail-pion), with
 /// its live steps as they stand after them, and whether its actor in the program is given them there (`routed`).
 type Notice = { kind: "events"; events: Json[]; live: CodexLiveState; routed: boolean } | { kind: "hostExited"; reason: string };
 type Sink = (notice: Notice) => void;
@@ -130,7 +130,7 @@ type Recovered = { busy: boolean; turnId: string | null; live: CodexLiveState };
 const BEFORE = "\0before";
 
 /// While sessions are being taken up, what the app-server says of a thread not taken up yet waits this long for it (in
-/// the program: mb agents_codex.mbt `orphans`).
+/// the program: stillfail-pion `orphans`).
 const ORPHANS_MS = 60_000;
 /// The most of an app-server's output kept for reading turns again after a crash (Host `reckon`), and how much of it is
 /// kept once that is passed.
@@ -250,7 +250,7 @@ class Host {
     this.ready = ready;
   }
 
-  /// Its output read by the MoonBit program (mb-agents.ts, mb agents_codex.mbt): what answers its requests, asks it
+  /// Its output read by the reader (mb-agents.ts, stillfail-pion): what answers its requests, asks it
   /// something or is a turn's error given here as the lines they are, each thread's notifications as its events.
   /// `orphans`: taken up while its sessions are, what comes for a thread not taken up yet held for it there.
   hostedOptions(label: string, orphans = false) {
@@ -416,7 +416,7 @@ class Host {
     this.proc.keepFrom(at);
   }
 
-  /// A line of its output the program gives here (mb agents_codex.mbt `codex_line`): an answer to a request, a
+  /// A line of its output the program gives here (stillfail-pion `codex_line`): an answer to a request, a
   /// request of the app-server's, what is not JSON, a turn's error.
   private onLine(line: string) {
     let msg: Json;
@@ -557,7 +557,7 @@ export type CodexDriverOptions = {
   /// A missing code-mode host (tests can supply a probe); told so the station refreshes its software status.
   missingHost?: typeof findMissingCodexHost;
   incompleteInstallation?: () => void;
-  /// What reads its app-servers' output off the station's thread: the MoonBit program by default.
+  /// What reads its app-servers' output off the station's thread: the reader by default.
   agents?: AgentsHost;
   /// Bytes of output an app-server may have before it is replaced (OUTPUT_LIMIT).
   outputLimit?: number;
@@ -596,7 +596,7 @@ const TAKE_UP_LINES = 4096;
 /// with it, and the next began from the same place, killed some 20 times in 35 minutes (2026-11-13).
 const TAKE_UP_BYTES = 16 * 1024 * 1024;
 
-/// What an app-server writes most of and that says nothing of where a thread stands (its live steps, mb/src/codex
+/// What an app-server writes most of and that says nothing of where a thread stands (its live steps, stillfail-pion
 /// `Live`, keep no state of either): not decoded or parsed again when its output is read after a crash, told by how its
 /// line begins.
 const UNTOLD = ['{"method":"turn/diff/updated"', '{"method":"item/commandExecution/outputDelta"'].map((m) => Buffer.from(m));
@@ -1108,7 +1108,7 @@ export class CodexDriver implements AgentDriver {
     const { at, keep } = await ackedOffset(info, out, this.options.clock ? this.time : undefined);
     const recovered = new Map<string, Recovered>();
     const began = new Map<string, number>();
-    // (each thread's live steps read again by the program, which is given what they are made of: mb agents_codex.mbt
+    // (each thread's live steps read again by the program, which is given what they are made of: stillfail-pion
     // `replay`)
     const replay = this.agents.replay();
     let lives: Record<string, Json>;
@@ -1547,7 +1547,7 @@ export class CodexSession implements AgentSession {
     this.driver.hostIdle(this.host);
   }
 
-  /// A thread's share of its app-server's notifications, as the program read them (mb/src/codex `events`): its live
+  /// A thread's share of its app-server's notifications, as the program read them (stillfail-pion `events`): its live
   /// steps and what else it says given on, its turn's start and end kept here too (the turn's id, where in the output it
   /// began). `routed`: its actor in the program is given them there: here only what the station's own parts take.
   sink(): Sink {

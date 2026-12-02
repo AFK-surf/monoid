@@ -44,6 +44,17 @@
 
 #define CORE_LOG(...) __android_log_print(ANDROID_LOG_INFO, "mbui", __VA_ARGS__)
 
+// The Java package of the classes it finds (the host's Host, the app's CoreHost, AdbCore, CoreProfile) and binds
+// (CoreHost's natives): mbui's dev.mbui, or invar's dev.invar for the pure-Pion UI (STILLFAIL_UI=pion,
+// scripts/android.sh: still.fail's Java built into invar's package, whose host classes it reaches package-private).
+#ifdef MB_CORE_JAVA_INVAR
+#define MB_CORE_CLASS(name) "dev/invar/" name
+#define MB_CORE_JNI(name) Java_dev_invar_CoreHost_##name
+#else
+#define MB_CORE_CLASS(name) "dev/mbui/" name
+#define MB_CORE_JNI(name) Java_dev_mbui_CoreHost_##name
+#endif
+
 JavaVM *mb_android_vm(void);  // android_host.c
 
 static struct {
@@ -388,8 +399,8 @@ static void init_shell_android(JNIEnv *env) {
 // The classes and methods, once, from the UI's thread (a thread of the app's, whose class loader finds dev.mbui.*).
 static int core_init(JNIEnv *env) {
   if (A.ready) return 1;
-  jclass host = (*env)->FindClass(env, "dev/mbui/Host");
-  jclass ch = (*env)->FindClass(env, "dev/mbui/CoreHost");
+  jclass host = (*env)->FindClass(env, MB_CORE_CLASS("Host"));
+  jclass ch = (*env)->FindClass(env, MB_CORE_CLASS("CoreHost"));
   if (cleared(env) || !host || !ch) return 0;
   A.host = (*env)->NewGlobalRef(env, host);
   A.core_host = (*env)->NewGlobalRef(env, ch);
@@ -412,7 +423,7 @@ static int core_init(JNIEnv *env) {
   (*env)->RegisterNatives(env, A.core_host, natives, 1);
   if (cleared(env)) return 0;
   // 共享调试's own client (dev.mbui.AdbCore), where the app has it
-  jclass adb = (*env)->FindClass(env, "dev/mbui/AdbCore");
+  jclass adb = (*env)->FindClass(env, MB_CORE_CLASS("AdbCore"));
   if (!cleared(env) && adb) {
     JNINativeMethod sends[] = {{"send", "(Ljava/lang/String;)V", (void *)java_send}};
     (*env)->RegisterNatives(env, adb, sends, 1);
@@ -422,7 +433,7 @@ static int core_init(JNIEnv *env) {
   }
   // the core's JS sampled, and what the shell was asked (the engine's):
   // dev.mbui.CoreProfile's, for CoreProfileReceiver and MemoryWatch (their `this` is the class, which neither reads)
-  jclass profile = (*env)->FindClass(env, "dev/mbui/CoreProfile");
+  jclass profile = (*env)->FindClass(env, MB_CORE_CLASS("CoreProfile"));
   if (!cleared(env) && profile) {
     JNINativeMethod sampling[] = {
         {"sample", "(ILjava/lang/String;)V", (void *)profile_sample},
@@ -466,7 +477,7 @@ static void core_start(const char *data_dir, const char *cloud_origin, int beta,
   atomic_store_explicit(&A.on_message, on_message, memory_order_release);
   JNIEnv *env = core_env();
   if (!core_init(env)) {
-    say_fatal("the app has no dev.mbui.CoreHost");
+    say_fatal("the app has no " MB_CORE_CLASS("CoreHost"));
     return;
   }
   jstring name = (*env)->NewStringUTF(env, "core.hbc");
@@ -569,7 +580,7 @@ void mb_core_stop(void) {
 
 // A push's core (dev.mbui.Push, on FCM's thread): the one running, else one started here with no app's client yet (its
 // files where the app keeps them, still.fail cloud at `cloud`). True when one runs.
-JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
+JNIEXPORT jboolean JNICALL MB_CORE_JNI(startAlone)(JNIEnv *env, jclass c, jstring cloud, jboolean beta) {
   pthread_mutex_lock(&A_lock);
   if (!A.engine) {
     const char *dir = mb_core_data_dir();
@@ -586,7 +597,7 @@ JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_startAlone(JNIEnv *env, jclass
 }
 
 // The push handled: the core started for it stopped, unless the app has taken it.
-JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_stopAlone(JNIEnv *env, jclass c) {
+JNIEXPORT void JNICALL MB_CORE_JNI(stopAlone)(JNIEnv *env, jclass c) {
   pthread_mutex_lock(&A_lock);
   if (A.engine && A.alone && !atomic_load_explicit(&A.on_message, memory_order_acquire)) core_stop();
   A.alone = 0;
@@ -594,7 +605,7 @@ JNIEXPORT void JNICALL Java_dev_mbui_CoreHost_stopAlone(JNIEnv *env, jclass c) {
 }
 
 // Whether a core runs in this process (the app's, or one a push started).
-JNIEXPORT jboolean JNICALL Java_dev_mbui_CoreHost_running(JNIEnv *env, jclass c) { return A.engine != NULL; }
+JNIEXPORT jboolean JNICALL MB_CORE_JNI(running)(JNIEnv *env, jclass c) { return A.engine != NULL; }
 
 /// secure.set/get/delete round-tripped through CoreHost's own answers (MBUI_SECURE_TEST=1 in src/coredemo); the
 /// outcome goes to the log (SECURE_TEST …). Returns at once: 0 when there is no CoreHost.

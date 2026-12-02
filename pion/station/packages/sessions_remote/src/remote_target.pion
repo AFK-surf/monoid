@@ -1125,23 +1125,43 @@ fn RemoteCtx::task_existing_k(
                                               ])
                                               self.write_json_k(self.rjoin([syncing, "state.json"]), st_json, fn(wex) {
                                                 bind_k(wex, k, fn(_) {
-                                                  let reply = base_codec::json_obj([
-                                                    ("key", sessions_core::jstr(key)),
-                                                    ("id", sessions_core::jstr(sid)),
-                                                    ("dir", sessions_core::jstr(m)),
-                                                    ("version", sessions_core::jnum(version)),
-                                                    ("safe", sessions_core::jnum(1.0)),
-                                                    ("handoff", sessions_core::jbool(handoff)),
-                                                  ])
-                                                  let mut next_meta = cur_meta
-                                                  let mut write_meta = !json_equal(cur_meta, meta)
-                                                  if json_equal(sessions_core::field_of(request, "safe"), sessions_core::jnum(1.0)) {
-                                                    next_meta = with_field(next_meta, "safe", sessions_core::jbool(true))
-                                                    write_meta = true
-                                                  }
-                                                  if write_meta {
-                                                    self.write_json_k(record, next_meta, fn(w2) { bind_k(w2, k, fn(_) { k(effect::Exit::Succeeded(reply)) }) })
-                                                  } else { k(effect::Exit::Succeeded(reply)) }
+                                                  self.readdir_names_k(self.rjoin([room, "mirrors"]), fn(mrex) {
+                                                    let self_mf = m + ".json"
+                                                    let mut has_donors = false
+                                                    match mrex {
+                                                      effect::Exit::Succeeded(mnames) => {
+                                                        for mi in 0..<mnames.length() {
+                                                          if mnames[mi].ends_with(".json") && mnames[mi] != self_mf {
+                                                            has_donors = true
+                                                            break
+                                                          }
+                                                        }
+                                                      }
+                                                      _ => ()
+                                                    }
+                                                    let rfields : Array[(String, base_codec::Json)] = [
+                                                      ("key", sessions_core::jstr(key)),
+                                                      ("id", sessions_core::jstr(sid)),
+                                                      ("dir", sessions_core::jstr(m)),
+                                                      ("version", sessions_core::jnum(version)),
+                                                      ("safe", sessions_core::jnum(1.0)),
+                                                      ("handoff", sessions_core::jbool(handoff)),
+                                                      ("blobReuse", sessions_core::jnum(1.0)),
+                                                    ]
+                                                    if has_donors {
+                                                      rfields.push(("blobReuseDonors", sessions_core::jbool(true)))
+                                                    }
+                                                    let reply = base_codec::json_obj(rfields)
+                                                    let mut next_meta = cur_meta
+                                                    let mut write_meta = !json_equal(cur_meta, meta)
+                                                    if json_equal(sessions_core::field_of(request, "safe"), sessions_core::jnum(1.0)) {
+                                                      next_meta = with_field(next_meta, "safe", sessions_core::jbool(true))
+                                                      write_meta = true
+                                                    }
+                                                    if write_meta {
+                                                      self.write_json_k(record, next_meta, fn(w2) { bind_k(w2, k, fn(_) { k(effect::Exit::Succeeded(reply)) }) })
+                                                    } else { k(effect::Exit::Succeeded(reply)) }
+                                                  })
                                                 })
                                               })
                                             })
@@ -1217,6 +1237,24 @@ fn RemoteCtx::task_existing_k(
             })
           })
         })
+      })
+    })
+    return
+  }
+  if method == "sync.have" {
+    ongoing_k(fn(oex : effect::Exit[base_codec::Json]) -> Unit {
+      bind_k(oex, k, fn(st) {
+        let sid = sessions_core::text_of(st, "id")
+        let check_active_k = fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
+          ongoing_k(fn(o2ex) {
+            match o2ex {
+              effect::Exit::Succeeded(_) => ck(effect::Exit::Succeeded(()))
+              effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
+              effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
+            }
+          })
+        }
+        self.sync_have_k(room, work, m, syncing, sid, sessions_core::field_of(request, "blobs"), check_active_k, k)
       })
     })
     return

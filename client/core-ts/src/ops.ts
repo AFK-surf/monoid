@@ -119,7 +119,7 @@ export const PARAMS: Record<string, string> = {
   "chat.relayPeople": "thread:number connect?:string channel?:string link?:string",
   "chat.skills": "session?:string runtime?:string preset?:string",
   "decision.dismiss": "thread:number seq:number",
-  "decision.close": "thread:number seq:number option:string",
+  "decision.close": "thread:number seq:number option:string optionId?:string",
   "chat.report": "thread:number seq:number",
   "session.new": "runtime?:string profile?:string profiles?:strings model?:string effort?:string fast?:boolean speed?:string tui?:boolean context?:number preset?:string",
   "preset.add": "name:string dirs:json instructions?:string autoStation?:boolean stations?:strings model?:json",
@@ -566,7 +566,9 @@ function stationOp(name: string, params: unknown): Request | null {
     }
     case "decision.close": {
       const thread = p.u64("thread");
-      const body = { n: p.u64("seq"), option: p.str("option") };
+      // (the option's id when its card gives one: the station decides by it, not by the words shown)
+      const optionId = p.word("optionId");
+      const body = { n: p.u64("seq"), option: p.str("option"), ...(optionId !== null && optionId !== "" ? { optionId } : {}) };
       return op("PUT", () => `/threads/${thread}/closed-card`, body, { kind: "session", key: null });
     }
     // A failure notice (its entry `seq`) sent to the still.fail team as a bug report: answered `{number, duplicate?}`.

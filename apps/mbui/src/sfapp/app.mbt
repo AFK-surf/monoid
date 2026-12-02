@@ -710,6 +710,12 @@ pub fn app_tree(src : Source) -> (@view.View) -> Unit {
       @sfbase.language_from_prefs(p)
       @sfbase.stale_build_from_prefs(p)
     })
+    // Run the queued client update from "全部更新" once all in-flight station updates settle, even if the dialog closed.
+    root.reacts(fn() { @sfpages.station_updates_app_ready() }, fn(ready) {
+      if ready {
+        @sfpages.station_updates_finish_app(src)
+      }
+    })
     // (the experimental switches of 实验性功能 (看板), told before any page of nodes
     // is made and in the frame a switch is pressed: what is chosen here before the core answers is read with the prefs)
     root.reacts(

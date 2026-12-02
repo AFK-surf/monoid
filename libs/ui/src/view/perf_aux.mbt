@@ -619,6 +619,22 @@ const PAINT_MAP_SECTION_SLOT : Int = 2
 const PAINT_MAP_WORDS_EDGE : Int = 4
 
 ///|
+const PAINT_MAP_SCROLL_HELD : Int = 8
+
+///|
+const PAINT_MAP_STICKY : Int = 16
+
+///|
+const PAINT_MAP_SEC_STICKY : Int = 32
+
+///|
+const PAINT_MAP_REVEAL : Int = 64
+
+///|
+// kept across runs: empty sentinel array, never mutated
+let empty_paint_bits : Array[Int] = []
+
+///|
 fn Tree::paint_map_set(self : Tree, at : Int, bit : Int) -> Unit {
   if at < 0 {
     return
@@ -725,35 +741,30 @@ fn Tree::hand_ends_max(self : Tree) -> Double {
 }
 
 ///|
-/// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
-pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
-  let at = id.at
-  let nodes = self.nodes
-  if at < 0 || at >= nodes.length() {
-    return 0
-  }
-  let n = nodes.unsafe_get(at)
-  if !n.live || n.gen != id.gen {
-    return 0
-  }
-  let map_bits = match last_perf_aux.val {
-    Some((t, aux)) if physical_equal(t, self) =>
-      if at < aux.paint_map_bits.length() {
-        aux.paint_map_bits.unsafe_get(at)
-      } else {
-        0
-      }
+fn Tree::paint_map_bits_arr(self : Tree) -> Array[Int] {
+  match last_perf_aux.val {
+    Some((t, aux)) if physical_equal(t, self) => aux.paint_map_bits
     _ =>
-      if self.shown_bys.is_empty() && self.section_slots.is_empty() && self.words_edges.is_empty() {
-        0
-      } else {
-        match self.perf_aux_opt() {
-          Some(aux) if at < aux.paint_map_bits.length() => aux.paint_map_bits.unsafe_get(at)
-          _ => 0
-        }
+      match self.perf_aux_opt() {
+        Some(aux) => aux.paint_map_bits
+        None => empty_paint_bits
       }
   }
-  let look = n.look
+}
+
+///|
+/// Compute the `PAINT_*` bitmask for a live node `n` at slot `at` using pre-fetched `look`, `map_bits`, and optional
+/// non-slot order holder `holder_at` (`>= 0` when called from `each_drawn_in_order`, `-1` to resolve via `n.parent`).
+fn Tree::node_paint_flags_fast(
+  self : Tree,
+  at : Int,
+  holder_at : Int,
+  n : Node,
+  look : Look,
+  paint_bits : Array[Int],
+  paint_bits_len : Int,
+) -> Int {
+  let map_bits = if at < paint_bits_len { paint_bits.unsafe_get(at) } else { 0 }
   let mut flags = 0
   if look.turn != 0.0 {
     flags = flags | PAINT_TURN
@@ -768,25 +779,26 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   if n.flip_in.1 > 0.0 {
     flags = flags | PAINT_GROWN_CUT
   }
-  if n.lift is Some(_) {
+  let has_lift = n.lift is Some(_)
+  if has_lift {
     flags = flags | PAINT_LIFT
   }
-  if look.content_lens.blur > 0.05 || look.content_lens.refraction > 0.05 {
+  if !physical_equal(look.content_lens, default_content_lens) &&
+    (look.content_lens.blur > 0.05 || look.content_lens.refraction > 0.05) {
     flags = flags | PAINT_LENS
   }
   if look.cut_soft ||
-    look.fades.0 > 0.0 ||
-    look.fades.1 > 0.0 ||
-    look.fades.2 > 0.0 ||
-    look.fades.3 > 0.0 {
+    (!physical_equal(look.fades, zero_quad_d) &&
+    (look.fades.0 > 0.0 || look.fades.1 > 0.0 || look.fades.2 > 0.0 || look.fades.3 > 0.0)) {
     flags = flags | PAINT_FADES_OR_SOFT
   }
   if look.stretch != 0.0 {
     flags = flags | PAINT_STRETCH
   }
-  if (map_bits & PAINT_MAP_SECTION_SLOT) != 0 {
+  let is_sec_slot = (map_bits & PAINT_MAP_SECTION_SLOT) != 0
+  if is_sec_slot {
     match self.section_slots.get(at) {
-      Some((g, _, _)) if g == id.gen => flags = flags | PAINT_SECTION_SLOT
+      Some((g, _, _)) if g == n.gen => flags = flags | PAINT_SECTION_SLOT
       _ => ()
     }
   }
@@ -795,25 +807,53 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
   }
   if (map_bits & PAINT_MAP_WORDS_EDGE) != 0 {
     match self.words_edges.get(at) {
-      Some((g, e)) if g == id.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
+      Some((g, e)) if g == n.gen && e.0 > 0.0 => flags = flags | PAINT_WORDS_EDGE
       _ => ()
     }
   }
-  let mut p = n.parent
-  if p >= 0 {
-    let mut pn = nodes.unsafe_get(p)
-    while pn.slot {
-      p = pn.parent
-      if p < 0 {
-        break
-      }
-      pn = nodes.unsafe_get(p)
-    }
-    if p == 0 {
+  // When `holder_at` comes from `order_holder` and the node is neither lifted nor a deferred section slot,
+  // `holder_at` is already the exact nearest non-slot ancestor, avoiding per-node parent pointer chases.
+  if holder_at >= 0 && !has_lift && !is_sec_slot {
+    if holder_at == 0 {
       if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
         flags = flags | PAINT_ROOT_STACK
       }
-    } else if p > 0 {
+    } else if holder_at < paint_bits_len && (paint_bits.unsafe_get(holder_at) & PAINT_MAP_SCROLL_HELD) != 0 {
+      let nodes = self.nodes
+      let s = nodes.unsafe_get(holder_at).parent
+      if s >= 0 && nodes.unsafe_get(s).scroll_held == holder_at {
+        flags = flags | PAINT_RIDES_SCROLL
+      }
+    }
+    return flags
+  }
+  let mut p = n.parent
+  if p == 0 {
+    if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+      flags = flags | PAINT_ROOT_STACK
+    }
+  } else if p > 0 {
+    let nodes = self.nodes
+    let mut pn = nodes.unsafe_get(p)
+    if pn.slot {
+      while pn.slot {
+        p = pn.parent
+        if p < 0 {
+          break
+        }
+        pn = nodes.unsafe_get(p)
+      }
+      if p == 0 {
+        if at > 0 && !n.slot && (n.over_all || n.stack >= 0) {
+          flags = flags | PAINT_ROOT_STACK
+        }
+      } else if p > 0 && p < paint_bits_len && (paint_bits.unsafe_get(p) & PAINT_MAP_SCROLL_HELD) != 0 {
+        let s = pn.parent
+        if s >= 0 && nodes.unsafe_get(s).scroll_held == p {
+          flags = flags | PAINT_RIDES_SCROLL
+        }
+      }
+    } else if p < paint_bits_len && (paint_bits.unsafe_get(p) & PAINT_MAP_SCROLL_HELD) != 0 {
       let s = pn.parent
       if s >= 0 && nodes.unsafe_get(s).scroll_held == p {
         flags = flags | PAINT_RIDES_SCROLL
@@ -821,6 +861,22 @@ pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
     }
   }
   flags
+}
+
+///|
+/// Snapshot bitmask of optional paint features active on live node `id`, checked with a single liveness lookup.
+pub fn Tree::paint_flags_of(self : Tree, id : NodeId) -> Int {
+  let at = id.at
+  let nodes = self.nodes
+  if at < 0 || at >= nodes.length() {
+    return 0
+  }
+  let n = nodes.unsafe_get(at)
+  if !n.live || n.gen != id.gen {
+    return 0
+  }
+  let paint_bits = self.paint_map_bits_arr()
+  self.node_paint_flags_fast(at, -1, n, n.look, paint_bits, paint_bits.length())
 }
 
 ///|
@@ -834,9 +890,28 @@ pub fn Tree::each_drawn_laid_or_past_ord(
   draws_rev? : Int = -1,
 ) -> Unit {
   self.each_drawn_in_order(
+    fn(ord, _, c, x, y, a, s, ux, uy) { f(ord, c, x, y, a, s, ux, uy) },
+    drawing?=draws,
+    offsets?,
+    drawing_rev=draws_rev,
+  )
+}
+
+///|
+/// Like `Tree::each_drawn_laid_or_past_ord`, also supplying each visited node's `PAINT_*` bitmask computed directly from
+/// the already-loaded `Node` and `Look` without per-node `paint_flags_of` calls or repeated `PerfAux` lookups.
+pub fn Tree::each_drawn_paint_ord(
+  self : Tree,
+  f : (Int, Int, Content, Double, Double, Double, Double, Double, Double) -> Bool,
+  draws? : (Content) -> Bool,
+  offsets? : (Content) -> Bool,
+  draws_rev? : Int = -1,
+) -> Unit {
+  self.each_drawn_in_order(
     f,
     drawing?=draws,
     offsets?,
     drawing_rev=draws_rev,
+    want_flags=true,
   )
 }

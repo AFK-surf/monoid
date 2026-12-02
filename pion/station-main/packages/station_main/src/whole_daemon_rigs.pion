@@ -10,6 +10,7 @@ import "station_api"
 import "station_cloud"
 import "station_common"
 import "station_http"
+import "station_ops"
 import "station_rig"
 import "station_rules_bridge"
 import "station_store"
@@ -503,7 +504,7 @@ fn deliver_rig_grant(ctx : DaemonCtx, st : WholeRuntimeState, r : station_rig::R
       }
       PeerAskOutcome::Refused(msg) => {
         r.status = station_rig::RequestStatus::Denied
-        r.why = Some("这台 station 拒绝了这份授权：" + msg)
+        r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
         r.signed = None
         r.signed_json = None
         r.chain = None
@@ -785,6 +786,10 @@ fn handle_station_list_all_deferred(
           match station_whole::parse_peer_load_summary(desc) {
             Some(ls) => cur = station_whole::rig_json_set_field(cur, "load", base_codec::json_str(ls))
             None => ()
+          }
+          match base_codec::json_get(desc, "diskLow") {
+            Some(base_codec::Json::Bool(true)) => cur = station_whole::rig_json_set_field(cur, "diskLow", base_codec::json_bool(true))
+            _ => ()
           }
         }
         PeerAskOutcome::Refused(msg) => {

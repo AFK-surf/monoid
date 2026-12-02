@@ -1,7 +1,8 @@
-// Non-tautological counterexample regression test verifying P1-1:
+// Non-tautological counterexample regression test verifying startup process-env reads:
 // Reads `MBUI_READONLY` directly from libc `getenv` (bypassing `hostapi` / `ui::env`
-// completely) so that if the pre-init `pion_mbc_enable_process_env()` hook is removed,
-// running under `MBUI_READONLY=1` MUST FAIL rather than comparing `false == false`.
+// completely) so that if `invar/packages/hostapi`'s `startup_default_host()` regresses
+// to no-op env during `init_consts`, running under `MBUI_READONLY=1` MUST FAIL rather
+// than comparing `false == false`.
 
 import "mbt_compat"
 import "stillfail"

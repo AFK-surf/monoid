@@ -250,14 +250,18 @@ export class DirectoryWorkspaces {
   #joinAdded(sub: string, email: string): void {
     const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", email.toLowerCase());
     if (rows.length === 0) return;
+    const newlyJoined: string[] = [];
     this.#db.ctx.storage.transactionSync(() => {
       for (const row of rows) {
-        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", row.workspace, sub, row.role, nowSeconds());
+        const ws = row.workspace as string;
+        if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
+        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, row.role, nowSeconds());
       }
       this.#db.run("DELETE FROM added WHERE email = ?", email.toLowerCase());
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
     for (const row of rows) this.changed(row.workspace as string, true);
+    for (const ws of newlyJoined) this.#host.wakePersonLocks(this.#db.stationsIn(ws), [sub]);
   }
 
   /**

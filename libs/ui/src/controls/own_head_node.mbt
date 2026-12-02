@@ -6,15 +6,15 @@
 ///|
 /// A page's own head (own_head's) in `parent`, in place of its title (page_node's `head`): its `mark` in its box (given
 /// the box's side), its `name`, renamed by `rename` (said `rename_label`) while `renames` says it may be, `busy` while
-/// it is saved, its `tags` (its runtimes: what it is), `lines` of what it is and where, how it stands under them
-/// (`state`), what it does at the end of its name's line (`actions`); `dot` (a state's: online, offline …; "" none)
-/// before its first line, `state` only while `state_shown` says, what is wrong with it under all of them (`warnings`:
-/// its words, red or else amber). Wide: its mark 32 on its name's line with a pencil and what it does after it, the lines
-/// under them from the mark's start. Narrow: its mark, its name and what it does in one line (what it does on back's
-/// line over it where the page puts back there: head_back_holds), the name a size under the page's large title on as
-/// many lines as it takes, pressed to rename it; its tags and lines under them.
-/// `mark_press`: its mark pressed to do something (what it is called, what is done: a station's managers pick its mark),
-/// a block pressed as a whole (action_box_node); else nothing to press.
+/// it is saved; `tags` (its runtimes: what it is); `lines` of what it is and where; how it stands under them (`state`),
+/// what it does at the end of its name's line (`actions`); `dot` (a state's: online, offline …; "" none) before its
+/// first line, `state` only while `state_shown` says, what is wrong with it under all of them (`warnings`: its words,
+/// red or else amber). Wide: its mark 32 on its name's line with a pencil and what it does after it, the lines under
+/// them from the mark's start. Narrow: its mark, its name and what it does
+/// in one line (what it does on back's line over it where the page puts back there: head_back_holds), the name a size
+/// under the page's large title on as many lines as it takes, pressed to rename it; its tags and lines under them.
+/// `mark_press`: its mark pressed to do something (what it is called, what is done: a station's managers pick its
+/// mark), a block pressed as a whole (action_box_node); else nothing to press.
 #callsite(autofill(loc))
 pub fn own_head_node(
   parent : @view.View,
@@ -34,208 +34,6 @@ pub fn own_head_node(
   mark_press? : (() -> String, () -> Unit),
   loc~ : SourceLoc,
 ) -> Unit {
-  own_head_made(
-    loc~,
-    parent,
-    mark,
-    name,
-    head_name_lines,
-    rename?,
-    renames,
-    rename_label,
-    busy,
-    tags?,
-    None,
-    lines,
-    None,
-    state?,
-    actions?,
-    dot,
-    state_shown,
-    warnings,
-    mark_press?,
-  )
-}
-
-///|
-/// Compound slots for `own_head_box_node`: configures optional header parts (`name_style`, `rename`, `busy`, `tags`,
-/// `lines`, `state`, `actions`, `dot`, `warnings`, `mark_press`) without growing `own_head_node`'s parameter list.
-pub struct OwnHeadScope {
-  narrow : Bool
-  priv mut narrow_name_style : @ui.TextStyle
-  priv mut rename : (() -> Unit)?
-  priv mut renames : () -> Bool
-  priv mut rename_label : () -> String
-  priv mut busy : () -> Bool
-  priv mut tags : ((@view.View) -> Unit)?
-  priv mut narrow_tags : ((@view.View) -> Unit)?
-  priv mut lines : () -> Array[String]
-  priv mut narrow_lines : (() -> Array[String])?
-  priv mut state : ((@view.View) -> Unit)?
-  priv mut actions : ((@view.View) -> Unit)?
-  priv mut dot : () -> String
-  priv mut state_shown : () -> Bool
-  priv mut warnings : () -> Array[(String, Bool)]
-  priv mut mark_press : (() -> String, () -> Unit)?
-}
-
-///|
-/// Sets the narrow-layout title style (default: `head_name_lines`).
-pub fn OwnHeadScope::name_style(self : OwnHeadScope, style : @ui.TextStyle) -> Unit {
-  self.narrow_name_style = style
-}
-
-///|
-/// Configures in-place renaming (`press`, optional `renames` predicate, and accessible `label`).
-pub fn OwnHeadScope::rename(
-  self : OwnHeadScope,
-  press : () -> Unit,
-  renames? : () -> Bool = fn() { true },
-  label? : () -> String = fn() { "" },
-) -> Unit {
-  self.rename = Some(press)
-  self.renames = renames
-  self.rename_label = label
-}
-
-///|
-/// Supplies whether a save/update is currently in flight.
-pub fn OwnHeadScope::busy(self : OwnHeadScope, busy : () -> Bool) -> Unit {
-  self.busy = busy
-}
-
-///|
-/// Supplies tag content (`wide`, with optional `narrow` override on narrow screens).
-pub fn OwnHeadScope::tags(
-  self : OwnHeadScope,
-  wide : (@view.View) -> Unit,
-  narrow? : (@view.View) -> Unit,
-) -> Unit {
-  self.tags = Some(wide)
-  self.narrow_tags = narrow
-}
-
-///|
-/// Supplies subtitle lines (`wide`, with optional `narrow` override on narrow screens).
-pub fn OwnHeadScope::lines(
-  self : OwnHeadScope,
-  wide : () -> Array[String],
-  narrow? : () -> Array[String],
-) -> Unit {
-  self.lines = wide
-  self.narrow_lines = narrow
-}
-
-///|
-/// Supplies the state strip under the tags (`shown` toggles visibility).
-pub fn OwnHeadScope::state(
-  self : OwnHeadScope,
-  build : (@view.View) -> Unit,
-  shown? : () -> Bool = fn() { true },
-) -> Unit {
-  self.state = Some(build)
-  self.state_shown = shown
-}
-
-///|
-/// Supplies trailing header actions.
-pub fn OwnHeadScope::actions(self : OwnHeadScope, build : (@view.View) -> Unit) -> Unit {
-  self.actions = Some(build)
-}
-
-///|
-/// Supplies a leading status dot id before the first line.
-pub fn OwnHeadScope::dot(self : OwnHeadScope, dot : () -> String) -> Unit {
-  self.dot = dot
-}
-
-///|
-/// Supplies header warning lines `(text, is_error)`.
-pub fn OwnHeadScope::warnings(self : OwnHeadScope, warnings : () -> Array[(String, Bool)]) -> Unit {
-  self.warnings = warnings
-}
-
-///|
-/// Makes the leading mark interactive with accessible `label` and `press`.
-pub fn OwnHeadScope::mark_press(self : OwnHeadScope, label : () -> String, press : () -> Unit) -> Unit {
-  self.mark_press = Some((label, press))
-}
-
-///|
-/// Compound page head (`own_head_node` configured via `OwnHeadScope` slots).
-#callsite(autofill(loc))
-pub fn own_head_box_node(
-  parent : @view.View,
-  mark : (@view.View, Double) -> Unit,
-  name : () -> String,
-  body : (OwnHeadScope) -> Unit,
-  loc~ : SourceLoc,
-) -> Unit {
-  let s : OwnHeadScope = {
-    narrow: look_node(parent) is Narrow,
-    narrow_name_style: head_name_lines,
-    rename: None,
-    renames: fn() { true },
-    rename_label: fn() { "" },
-    busy: fn() { false },
-    tags: None,
-    narrow_tags: None,
-    lines: fn() { [] },
-    narrow_lines: None,
-    state: None,
-    actions: None,
-    dot: fn() { "" },
-    state_shown: fn() { true },
-    warnings: fn() { [] },
-    mark_press: None,
-  }
-  body(s)
-  own_head_made(
-    loc~,
-    parent,
-    mark,
-    name,
-    s.narrow_name_style,
-    rename?=s.rename,
-    s.renames,
-    s.rename_label,
-    s.busy,
-    tags?=s.tags,
-    s.narrow_tags,
-    s.lines,
-    s.narrow_lines,
-    state?=s.state,
-    actions?=s.actions,
-    s.dot,
-    s.state_shown,
-    s.warnings,
-    mark_press?=s.mark_press,
-  )
-}
-
-///|
-#callsite(autofill(loc))
-fn own_head_made(
-  parent : @view.View,
-  mark : (@view.View, Double) -> Unit,
-  name : () -> String,
-  narrow_name_style : @ui.TextStyle,
-  rename? : () -> Unit,
-  renames : () -> Bool,
-  rename_label : () -> String,
-  busy : () -> Bool,
-  tags? : (@view.View) -> Unit,
-  narrow_tags : ((@view.View) -> Unit)?,
-  lines : () -> Array[String],
-  narrow_lines : (() -> Array[String])?,
-  state? : (@view.View) -> Unit,
-  actions? : (@view.View) -> Unit,
-  dot : () -> String,
-  state_shown : () -> Bool,
-  warnings : () -> Array[(String, Bool)],
-  mark_press? : (() -> String, () -> Unit),
-  loc~ : SourceLoc,
-) -> Unit {
   let narrow = look_node(parent) is Narrow
   // (its mark in `holder`, in its box of `look`, `side` its side: pressed as a whole where it is pressed)
   let mark_in = fn(holder : @view.View, look : () -> @ui.Style, side : Double) {
@@ -248,13 +46,7 @@ fn own_head_made(
       None => holder.box(drawn) |> ignore
     }
   }
-  let shown = fn() {
-    let raw = match narrow_lines {
-      Some(f) if narrow => f()
-      _ => lines()
-    }
-    raw.filter(fn(l) { l != "" })
-  }
+  let shown = fn() { lines().filter(fn(l) { l != "" }) }
   let line_look = fn() { if narrow { head_line_narrow } else { head_line } }
   // what is under its name: the first line (what it is), the others, its tags, how it stands
   let below = fn(b : @view.View) {
@@ -269,13 +61,9 @@ fn own_head_made(
     b.each(fn() { shown().mapi(fn(i, l) { (i, l) }).filter(fn(x) { x.0 > 0 }) }, fn(x) { x.0 }, fn(w, x) {
       words_node(w, fn() { x.get().1 }, line_look) |> ignore
     })
-    match (if narrow { narrow_tags } else { None }) {
+    match tags {
       Some(f) => f(b)
-      None =>
-        match tags {
-          Some(f) => f(b)
-          None => ()
-        }
+      None => ()
     }
     match state {
       Some(f) =>
@@ -318,7 +106,7 @@ fn own_head_made(
           // takes (an address broken after its @ and its dots, not inside a word of it), pressed to rename it
           let name_words = fn(n : @view.View) {
             words_node(n, fn() { name().replace_all(old="@", new="@\u{200B}").replace_all(old=".", new=".\u{200B}") }, fn() {
-              narrow_name_style
+              head_name_lines
             })
             |> ignore
           }

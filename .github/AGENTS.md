@@ -43,10 +43,9 @@
   `shell-station` is rebuilt so cold builds stay under 5 minutes. Main publishes the archives by source key. A branch
   stages them in company R2 and uploads per-slot receipt artifacts for the rest of that run. `natives` combines the
   status for the pipeline and Windows preview. `natives-linux-readers`, `natives-win-reader`, and `natives-harness`
-  take their static shell from that run when it changed.
-  The Linux reader jobs use 8 MB C units with one `moonbit_init` unit, and keep compiled units in the Actions cache.
-  Branch readers and the tests' harness use -O0, and main's shipped readers retain optimization. Each Rust check
-  shard uses its own GitHub runner and Cargo target. `plan.sh` selects Rust checks when their inputs changed.
+  take their static shell from that run when it changed. The reader jobs build the Pion reader (`pion-reader`), the
+  opt-in Pion station (`station-pion`) and the tests' harness (`pion-harness`), keeping pionc's CAS through
+  `actions/pion-cas`. Each Rust check shard uses its own GitHub runner and Cargo target. `plan.sh` selects Rust checks when their inputs changed.
 - Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
   runs on GitHub's `macos-26` (main's too with `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a
   job uses those parts, `natives-mac-reader` only for `check-mac` and `mac-build`, and `natives-mac-shell-station` /
@@ -68,10 +67,12 @@
   connection to GitHub's artifact service reset fails a check that had passed (main acb00686, 2026-11-01; #5157's
   `offscreen`, 2026-11-10). One a later job downloads does not: there the upload's failure is the job's, unless that
   job is skipped without it (monoid's betas, `monoid-upload`'s outcome in the job's outputs) or does without it (mbui-size's measures and what they measure: `record` carries the one before's for a measure
-  missing). mbui-size downloads what it measures by `scripts/download-artifact.sh --optional`, and `.github/actions/natives`
-  downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, not
+  missing). mbui-size downloads what it measures by `scripts/download-artifact.sh --optional`, `.github/actions/natives`
+  downloads branch native receipts by `scripts/download-artifact.sh --merge --allow-empty`, and `workflows/mbui-check.yml`
+  stages its 5 test-binary directories via R2 (`scripts/mbui-artifact-handoff.sh`, passing `natives.r2.json` in job
+  `outputs.manifest` with actions/download-artifact kept only as an empty-manifest fallback), avoiding
   actions/download-artifact, which once ended 0 with half a zip on the disk (43955196994, 2026-11-16) and can hang
-  180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 2026-12-01): each zip is
+  180 s after completing on Node 24's retried `@actions/http-client` socket (46631707989, 46726962650, 2026-12-01): each zip is
   checked by its size and digest, a cut one taken on by Range, and the directory is there only when all matched zips came whole.
 - A release's deltas (`scripts/release-deltas.ts`: the `deltas-<part>` jobs, each waiting for its own part's build
   alone, `put_feed` in `scripts/release.sh`) never fail or hold back a release: what goes wrong is a warning and that

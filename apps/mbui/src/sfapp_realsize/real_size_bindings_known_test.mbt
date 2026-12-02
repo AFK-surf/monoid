@@ -702,8 +702,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide place-stations screens/screen": 31,
   "wide place-stations stationNet/sample": 6,
   "wide place-stations resources/sample": 6,
-  // Budget-raise: profile sidebar and workspace list rows now render each profile's station mark and name, shifting the virtualized fold boundary on profiles/down.
-  "wide place-profiles profiles/down": 161,
+  "wide place-profiles profiles/down": 117,
   "wide place-profiles profilesOverview/down": 8,
   "wide newchat-station stationNet/sample": 1,
   "wide newchat-station-many newChat/host": 28,
@@ -1417,8 +1416,8 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide settings-usage usage/down": 115,
   "wide settings-prices usage/down": 2,
   // Added 2026-11-28: moving live output rates below workload brings usageWorkload into view on wide settings-usage.
-  "wide settings-usage usageWorkload/workload": 39,
-  "wide settings-usage usageWorkload/down": 47,
+  "wide settings-usage usageWorkload/workload": 17,
+  "wide settings-usage usageWorkload/down": 9,
   "wide settings-prices usage/usage": 3,
   "wide settings-archive archive/down": 87,
   "wide settings-archive archive/archived": 29,
@@ -1482,7 +1481,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide chat-jobs live/step": 5,
   "phone place-stations stationNet/sample": 7,
   // (raised, 2026-11-26: three-tier top collection + add entry shifts virtualized viewport boundary on profiles/down)
-  "phone place-profiles profiles/down": 89,
+  "phone place-profiles profiles/down": 68,
   "phone settings-stations stationNet/sample": 7,
   "phone settings-stations-unprotected stationNet/sample": 7,
   "phone settings-stations-add stationNet/sample": 7,
@@ -1648,7 +1647,7 @@ let real_size_bindings_known : Map[String, Int] = {
   "wide newchat-preset-theirs-long newChat/down": 28,
   "wide newchat-preset-theirs-long newChat/carried": 28,
   "phone profiles-manage profiles/quota": 9,
-  "phone profiles-manage profiles/down": 66,
+  "phone profiles-manage profiles/down": 52,
   "wide profiles-manage profiles/quota": 6,
   "wide profiles-manage profiles/down": 125,
   "phone settings-connects connects/session": 2,

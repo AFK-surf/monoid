@@ -1,6 +1,5 @@
 // Repo-scoped remote mirror slot pooling (`pool` / `poolSlug` hints, persistent `<room>/slots/<m>.json`
 // assignment & pre-mutation launch revocation, managed-ancestor handoff cleanliness check, and idle pool cap).
-// 1:1 with `station/mb/src/reader/remote_pool.mbt` and `pion/station/packages/sessions_remote/src/remote_pool.pion`.
 
 import "base_codec"
 import "nodepath"
@@ -82,7 +81,6 @@ pub fn sanitize_pool_slug(raw : String) -> String {
   }
 }
 
-/// Explicitly permitted regenerable dependency/build cache roots across worktree handoff (never `.cargo`).
 pub fn is_handoff_cache_dir(name : String) -> Bool {
   name == "node_modules" || name == "target" || name == "_build" || name == ".build" ||
   name == "DerivedData" || name == ".gradle" || name == ".next" || name == ".nuxt" ||
@@ -246,8 +244,6 @@ fn manifest_submodules(manifest : Option[base_codec::Json]) -> Array[String] {
   out
 }
 
-/// Managed-ancestor cleanliness check before cross-worktree handoff.
-/// Stops ONLY at verified `HANDOFF_CACHE_DIRS` roots (`is_dir && !is_symlink`, never `.cargo`).
 pub fn mirror_handoff_clean(
   fs : FsPort,
   mirror_root : String,
@@ -322,7 +318,6 @@ pub fn mirror_handoff_clean(
   true
 }
 
-/// Returns `true` iff every file under `dir_rel` is in `remove_set` AND at least 1 managed file is removed.
 pub fn dir_all_removed(
   fs : FsPort,
   mirror_root : String,
@@ -397,9 +392,6 @@ pub fn RemoteManager::mirror_pool_and_dir(self : RemoteManager, room_id : String
   (pool, dir)
 }
 
-/// Check whether an active sync directory for `mirror_name` has recent progress (< `MIRROR_RECENT_MS`).
-/// Prefers persisted `updatedAt` in `state.json` (renewed on valid `sync.begin`/`manifest`/`base`/`put`/partial `commit`),
-/// falling back to the latest `mtime_ms` across `state.json`, `plan.jsonl`, `blobs`, and `sync/<m>` for legacy files.
 fn RemoteManager::sync_is_fresh(
   self : RemoteManager,
   room_id : String,
@@ -653,7 +645,6 @@ pub fn RemoteManager::select_pool_mirror(
   }
   let names = pool_members.keys()
   sort_strings_asc(names)
-  // Priority 1: same-dir affinity within this pool (respecting active cross-dir prepare claims).
   for i in 0..<names.length() {
     let name = names[i]
     match pool_members.get(name) {
@@ -676,7 +667,6 @@ pub fn RemoteManager::select_pool_mirror(
       None => ()
     }
   }
-  // Priority 2: cleanest idle MRU slot in this pool from another dir.
   let mut best_name : Option[String] = None
   let mut best_used = -1L
   let mut best_slot : Option[SlotRecord] = None
@@ -716,7 +706,6 @@ pub fn RemoteManager::select_pool_mirror(
     }
     None => ()
   }
-  // Priority 3: allocate a fresh slot name safely.
   let our_pool_lower : Map[String, Bool] = Map::new()
   for i in 0..<names.length() { our_pool_lower.set(ascii_lower_str(names[i]), true) }
   let slug = sanitize_pool_slug(pool_slug)
@@ -739,7 +728,6 @@ pub fn RemoteManager::select_pool_mirror(
   (cand, 1)
 }
 
-/// Validates slot ownership & generation BEFORE writing the first byte of a `file.put` (streaming or chunked).
 pub fn RemoteManager::validate_upload_slot_before_write(
   self : RemoteManager,
   rec : RemoteTaskRecord,
@@ -835,7 +823,6 @@ pub fn RemoteManager::validate_upload_slot_before_write(
   Ok(())
 }
 
-/// Atomic slot ownership & version verification before `task.start` (plus Crash Point 2 leftover sync cleanup).
 pub fn RemoteManager::validate_start_slot(self : RemoteManager, rec : RemoteTaskRecord, now_ms : Int64) -> Result[Unit, String] {
   if rec.uploads_invalidated {
     return Err("uploaded inputs were removed when the mirror was evicted; upload inputs again before starting")
@@ -848,7 +835,6 @@ pub fn RemoteManager::validate_start_slot(self : RemoteManager, rec : RemoteTask
     Some(why) => return Err(why)
     None => ()
   }
-  // Crash Point 2 recovery: remove leftover sync dir belonging to this task's own committed sync.
   let sdir = self.mirror_sync_dir(rid, mname)
   let st_path = nodepath::join(self.fs.sep, [sdir, "state.json"])
   match (rec.sync_id, (self.fs.read_file)(st_path)) {
@@ -895,7 +881,6 @@ pub fn RemoteManager::validate_start_slot(self : RemoteManager, rec : RemoteTask
   Ok(())
 }
 
-/// Computes the set of excess idle pooled mirrors beyond `POOL_IDLE_MAX = 2` (keeping MRU) once idle >= `POOL_EXTRA_IDLE_MS`.
 pub fn RemoteManager::pool_idle_excess_keys(self : RemoteManager, now_ms : Int64) -> Map[String, Bool] {
   let excess : Map[String, Bool] = Map::new()
   let by_group : Map[String, Array[(String, Int64)]] = Map::new()
@@ -924,7 +909,6 @@ pub fn RemoteManager::pool_idle_excess_keys(self : RemoteManager, now_ms : Int64
     match by_group.get(gkeys[gi]) {
       Some(arr) => {
         if arr.length() <= POOL_IDLE_MAX { continue }
-        // Sort newest-first (MRU).
         for i in 1..<arr.length() {
           let cur = arr[i]
           let mut j = i - 1

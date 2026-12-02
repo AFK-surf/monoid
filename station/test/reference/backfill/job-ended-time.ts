@@ -1,4 +1,4 @@
-// Reference step for `job-ended-time` (`station/src/store/job-ended-time.ts`), matching `station/mb/src/legacy`
+// Reference step for `job-ended-time` (`station/src/store/job-ended-time.ts`), matching `stillfail-pion`
 // `job_ended_time_step` and `pion/station` `builders_legacy` `job_ended_time_step`.
 import type { DatabaseSync } from "node:sqlite";
 import { BATCH, hasJobEndedTime, jobEndedTimeMeta, VERSION } from "../../../src/store/job-ended-time.ts";

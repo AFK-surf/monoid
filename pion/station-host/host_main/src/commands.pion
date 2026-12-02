@@ -2,6 +2,39 @@ import "json"
 import "net"
 import "host_runtime"
 
+/// The station's reader program: STILLFAIL_PION_READER (STILLFAIL_MB_READER as tests and older runs name it), else the
+/// release's `<app>/station/stillfail-pion`.
+fn reader_of(w : World, app_dir : String) -> String {
+  let pion = env_get(w, "STILLFAIL_PION_READER").unwrap_or("")
+  if pion != "" { return pion }
+  let mb = env_get(w, "STILLFAIL_MB_READER").unwrap_or("")
+  if mb != "" { return mb }
+  app_dir + "/station/stillfail-pion"
+}
+
+fn run_builder(w : World, args : Array[String]) -> Int {
+  let mut reader = reader_of(w, opt(args, "--app").unwrap_or("."))
+  if reader == args[0] || !fs_exists(w, reader) {
+    let app_dir = opt(args, "--app").unwrap_or("")
+    if app_dir != "" {
+      let cand = app_dir + "/station/stillfail-pion"
+      if cand != args[0] && fs_exists(w, cand) { reader = cand }
+    }
+  }
+  if reader == "" || reader == args[0] || !fs_exists(w, reader) {
+    return error(w, "stillfail-pion binary not found for --builder")
+  }
+  let packed = StringBuilder()
+  packed.write_string(reader)
+  packed.write_byte(0 as Byte)
+  for i in 1..<args.length() {
+    packed.write_string(args[i])
+    packed.write_byte(0 as Byte)
+  }
+  let _ = host_exec_builder(reader.as_cstr(), packed.to_string().as_cstr(), args.length())
+  error(w, "failed to exec builder: " + reader)
+}
+
 fn cli(w : World, args : Array[String], data : String) -> Int {
   let names : Array[String] = []
   let mut i = 2
@@ -112,7 +145,7 @@ fn answer_requests(w : World,data : String,dir : String) -> Unit {
   if fs_rename(w,path,claim) {
     let result = match fs_read(w,claim) { Ok(v) => set_channel(w,data,v.trim()); Err(e) => Err(e) }
     let _ = fs_remove(w,claim)
-    let msg = match result { Ok(v) => "ok " + v; Err(e) => "error " + e }
+    let msg = match result { Ok(v) => "ok " + v + "\n"; Err(e) => "error " + e + "\n" }
     let _ = fs_write_atomic_bytes(dir + "/channel-answer",msg.to_bytes())
   }
 }

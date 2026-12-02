@@ -16,6 +16,8 @@ struct CodexTurn {
 struct AccountRunner {
   box : host_runtime::Mailbox[CodexTurn]
   stop : host_runtime::CancelToken
+  // Renewals of its login asked of it (a shared login lent in its early-renewal window: share/index.ts `lend`).
+  renew : Channel[Int]
 }
 
 struct ThreadTurn {
@@ -32,9 +34,12 @@ enum Answer {
   Open(ThreadTurn)
   Release(ThreadTurn)
   Started(ThreadTurn)
+  Renew
 }
 
 struct CodexState {
+  profile : String
+  sessions : host_runtime::Mailbox[Request]
   pending : Map[Int,Answer]
   turns : Map[String,ThreadTurn]
   loaded : Map[String,String]
@@ -71,8 +76,7 @@ fn codex_prompt(w : World, child : proc::Child, state : CodexState, turn : Threa
 fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String]) -> Unit {
   let input = turn.request.input
   for id in state.pending.keys() {
-    let req = match state.pending[id] { Open(t) => t; Release(t) => t; Started(t) => t }
-    if req.request.input.turn == input.turn { let _ = state.pending.remove(id) }
+    match state.pending[id] { Open(t) | Release(t) | Started(t) => if t.request.input.turn == input.turn { let _ = state.pending.remove(id) }; Renew => () }
   }
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
@@ -119,6 +123,12 @@ fn codex_frame(w : World, child : proc::Child, state : CodexState, frame : base_
   let answer = match state.pending.get(id) { Some(a) => a; None => return Ok(()) }
   let _ = state.pending.remove(id)
   match answer {
+    // (its login file written anew by Codex itself: what the share actor reads again)
+    Renew => {
+      let why = if matches_null(prop(frame,"error")) { "" } else { let m = field(prop(frame,"error"),"message"); if m == "" { "Codex did not renew the login" } else { m } }
+      if state.sessions.send(Request::Renewed(state.profile,why)) { wake() }
+      Ok(())
+    }
     Release(turn) => {
       if host_runtime::cancelled(turn.request.stop) { codex_finish(state,turn,Some("agent stopped")); return Ok(()) }
       let _ = state.loaded.remove(turn.request.input.key)
@@ -158,6 +168,10 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     let mut first_turn = Some(first)
     while !host_runtime::cancelled(account.stop) {
       if state.ready {
+        match account.renew.try_recv() {
+          Ok(Some(_)) => codex_send(w,child,state,"account/read",base_codec::json_obj([("refreshToken",base_codec::json_bool(true))]),Answer::Renew)?
+          _ => ()
+        }
         let req = match first_turn { Some(t) => { first_turn=None; Some(t) }; None => account.box.receive() }
         match req {
           Some(t) => {
@@ -208,6 +222,10 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
     Ok(())
   })
   account.box.stop()
+  // (a renewal asked and never answered: said so, so that a lend waiting on it goes on; none asked after this)
+  account.renew.close()
+  for id in state.pending.keys() { match state.pending[id] { Renew => { if state.sessions.send(Request::Renewed(state.profile,"Codex app-server stopped")) { wake() } }; _ => () } }
+  while true { match account.renew.try_recv() { Ok(Some(_)) => { if state.sessions.send(Request::Renewed(state.profile,"Codex app-server stopped")) { wake() } }; _ => break } }
   for key in state.turns.keys() { match state.turns.get(key) { Some(t) => codex_finish(state,t,Some("Codex app-server stopped")); None => () } }
   while true {
     match account.box.receive() { Some(t) => { let _ = t.input.report(Request::Ended(t.input.key,t.input.turn,Some("Codex app-server stopped"))) }; None => break }
@@ -218,11 +236,11 @@ fn codex_actor(w : World, account : AccountRunner, spec : station_drivers::Drive
 fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec : station_drivers::DriverLaunchSpec, request : CodexTurn) -> Result[Unit,String] {
   match owner.accounts.get(profile) { Some(a) => { if !a.box.send(request) { return Err("Codex app-server is stopping") }; return Ok(()) }; None => () }
   let box : host_runtime::Mailbox[CodexTurn] = host_runtime::Mailbox::new(16)?
-  let account = AccountRunner::{box:box,stop:host_runtime::CancelToken::new()}
+  let account = AccountRunner::{box:box,stop:host_runtime::CancelToken::new(),renew:Channel::new(4)}
   owner.accounts.set(profile,account)
   let sessions = request.input.sessions
   spawn(s,fn() -> Unit {
-    let state = CodexState::{pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
+    let state = CodexState::{profile:profile,sessions:sessions,pending:Map::new(),turns:Map::new(),loaded:Map::new(),refused:Map::new(),next_id:2,ready:false}
     let result = codex_actor(w,account,move spec,state,request)
     if result.is_err() && !state.ready { let _ = sessions.send(Request::Ended(request.input.key,request.input.turn,Some("Codex initialization failed"))); wake() }
     if sessions.send(Request::AccountClosed(profile)) { wake() }

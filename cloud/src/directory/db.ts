@@ -123,6 +123,8 @@ export interface DirectoryHost {
   disconnect(station: string): void;
   frame(station: string): string | null;
   said(station: string, message: string, send: (frame: string) => void): Promise<void>;
+  authorizePersonLockAsks(station: string, raw: string): import("./types").PersonLockAsk[];
+  wakePersonLocks(stations: Iterable<string>, subs: Iterable<string>): void;
   adminChanged(...lists: AdminList[]): void;
   adminSubs(): string[];
   betaTold(sub: string): void;

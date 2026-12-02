@@ -494,12 +494,12 @@ test("a profile withheld from this workspace on its home station shows neutral d
   for (const item of view.items) {
     assert.equal(item.usable, false);
     assert.equal(item.look, false);
-    assert.deepEqual(item.state, { text: "此 workspace 已停用", tone: "neutral" });
+    assert.deepEqual(item.state, { text: "对此 workspace 停用", tone: "neutral" });
     assert.equal(item.where, "");
   }
   const page = { id: A, address: st.station, name: "Office", online: true, joined: false };
   const summary = stationProfileSummary(st.overview, page, new Map([[A, page]]));
-  assert.deepEqual(summary.profileStates["cc"], { text: "此 workspace 已停用", tone: "neutral" });
+  assert.deepEqual(summary.profileStates["cc"], { text: "对此 workspace 停用", tone: "neutral" });
   assert.equal(summary.profileStates["sh-1"], undefined);
 });
 

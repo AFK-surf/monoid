@@ -1,0 +1,227 @@
+import "base_codec"
+import "host_connects"
+import "host_http"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "host_vault"
+
+// MCP calls of the agents' door that block (an answer another actor gives later, a station looked up, a grant's
+// command) are done here, off the sessions actor, by a fixed set of threads. Past what a pool holds a call is
+// refused at once, never queued without end and never a thread of its own.
+
+struct Wait {
+  pending : Channel[Result[String,String]]
+  // The JSON-RPC id the answer carries.
+  id : String
+  query : String
+  done : host_http::Pending
+}
+
+// workspace_limit, skill_read: the station named looked up first.
+struct StationTool {
+  name : String
+  data : String
+  assets : String
+  session : String
+  workspace : Option[String]
+  plane : Option[host_mesh::PlaneInbox]
+  upkeep : Option[host_upkeep::UpkeepHandle]
+  id : String
+  args : String
+  done : host_http::Pending
+}
+
+fn format_search_mcp(query : String, raw : String) -> String {
+  let sb = StringBuilder()
+  sb.write_string("Search for \"" + query + "\":\n")
+  match base_codec::json_parse(raw) {
+    Ok(j) => match base_codec::json_get(j, "groups") {
+      Some(Arr(groups)) => {
+        if groups.length() == 0 {
+          sb.write_string("No results.")
+        } else {
+          for g in groups {
+            let kind = field(g, "kind")
+            sb.write_string("\n### " + kind + "\n")
+            match base_codec::json_get(g, "hits") {
+              Some(Arr(hits)) => {
+                for h in hits {
+                  if kind == "job" {
+                    let raw_jid = field(h, "job")
+                    let jid = if raw_jid != "" { raw_jid } else { field(h, "id") }
+                    let raw_jname = field(h, "title")
+                    let jname = if raw_jname != "" { raw_jname } else { field(h, "name") }
+                    let jcmd = field(h, "snippet")
+                    let mut line = "- job " + jid
+                    if jname != "" { line = line + " (" + jname + ")" }
+                    if jcmd != "" { line = line + ": " + jcmd }
+                    sb.write_string(line + "\n")
+                  } else if kind == "skill" {
+                    let raw_sname = field(h, "skill")
+                    let sname = if raw_sname != "" { raw_sname } else { let t = field(h, "title"); if t != "" { t } else { field(h, "name") } }
+                    let sdesc = field(h, "description")
+                    let ssnip = field(h, "snippet")
+                    let mut line = "- " + sname
+                    if sdesc != "" { line = line + " — " + sdesc }
+                    else if ssnip != "" { line = line + " — " + ssnip }
+                    line = line + " (read with skill_read)"
+                    sb.write_string(line + "\n")
+                  } else if kind == "chat" || kind == "message" {
+                    let title = field(h, "title")
+                    let snippet = field(h, "snippet")
+                    let text = field(h, "text")
+                    let link = field(h, "link")
+                    let chat = field(h, "chat")
+                    let mut line = "- "
+                    if title != "" { line = line + title }
+                    else if chat != "" { line = line + chat }
+                    if snippet != "" { line = line + ": " + snippet }
+                    else if text != "" { line = line + ": " + text }
+                    if link != "" { line = line + " " + link }
+                    sb.write_string(line + "\n")
+                  } else {
+                    sb.write_string("- " + base_codec::json_stringify(h) + "\n")
+                  }
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+      }
+      _ => sb.write_string(raw)
+    }
+    _ => sb.write_string(raw)
+  }
+  sb.to_string()
+}
+
+enum Job {
+  Waited(Wait)
+  Tool(StationTool)
+  Grant(GrantJob)
+  ConnectApi(ConnectApiJob)
+  ConnectPost(ConnectPostJob)
+}
+
+struct ConnectApiJob {
+  stop : host_runtime::CancelToken
+  data : String
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  method_arg : String
+  params_raw : String
+  slack_channel : String
+  slack_thread_ts : String
+  identity : String
+  rid : String
+  done : host_http::Pending
+}
+
+struct ConnectPostJob {
+  stop : host_runtime::CancelToken
+  data : String
+  box : host_runtime::Mailbox[Request]
+  session : String
+  connect_id : String
+  want_ws : String
+  home_ws : String
+  is_slack : Bool
+  channel : String
+  reply_ts_opt : Option[String]
+  existing_tid : Int64
+  to : String
+  text : String
+  files : ImmArray[String]
+  card_raw : Option[String]
+  kind : String
+  state : String
+  why : String
+  turn_id : String
+  identity : String
+  is_progress : Bool
+  args_str : String
+  rid : String
+  done : host_http::Pending
+}
+
+struct WaitPool {
+  queue : Channel[Job]
+  held : AtomicInt
+  threads : Int
+  most : Int
+}
+
+// `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
+fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
+
+fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns]) -> Unit {
+  for _ in 0..<self.threads {
+    let queue = self.queue
+    let held = self.held
+    spawn(s,fn() -> Unit {
+      while true {
+        match queue.recv() {
+          None => break
+          Some(Waited(job)) => {
+            let found = job.pending.recv().unwrap_or(Err("upkeep stopped"))
+            let formatted = match found {
+              Ok(v) => Ok(if job.query != "" { format_search_mcp(job.query, v) } else { v })
+              Err(e) => Err(e)
+            }
+            answer(job.id,formatted,job.done)
+          }
+          Some(Tool(call)) => answer(call.id,call.run(w),call.done)
+          Some(Grant(job)) => match grants { Some(g) => g.run(w,job); None => job.refuse("vault unavailable") }
+          Some(ConnectApi(job)) => run_connect_api_job(w, job)
+          Some(ConnectPost(job)) => run_connect_post_job(w, job)
+        }
+        let _ = held.fetch_add(-1)
+      }
+    })
+  }
+}
+
+// Whether `job` was taken: false when as many are held as the pool takes.
+fn WaitPool::submit(self : WaitPool, job : Job) -> Bool {
+  if self.held.fetch_add(1) >= self.most { let _ = self.held.fetch_add(-1); return false }
+  if self.queue.send(job) { return true }
+  let _ = self.held.fetch_add(-1)
+  false
+}
+
+fn WaitPool::stop(self : WaitPool) -> Unit { self.queue.close() }
+
+// The tool's text as its JSON-RPC answer.
+fn answer(rid : String, value : Result[String,String], done : host_http::Pending) -> Unit {
+  let body = match value { Ok(v) => text_result(v,false); Err(e) => text_result(e,true) }
+  let rpc = RpcResult::{jsonrpc:"2.0",id:match base_codec::json_parse(rid) { Ok(v) => v; Err(_) => base_codec::json_null() },result:body}
+  let _ = done.send(reply(200,rpc.to_json()))
+}
+
+fn StationTool::run(self : StationTool, w : World) -> Result[String,String] {
+  let params = match base_codec::json_parse(self.args) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  let home = home_workspace(w,self.data)
+  let raw_station = field(params,"station").trim()
+  if self.name == "skill_read" {
+    if raw_station == "" { return local_skill(w,self.data,self.assets,home,self.workspace,params) }
+    return match workspace_station(self.plane,self.workspace,raw_station) {
+      Ok("") => local_skill(w,self.data,self.assets,home,self.workspace,params)
+      Ok(_) => Err("remote skill reader unavailable")
+      Err(_) => Err("No such station in this workspace")
+    }
+  }
+  let station = if raw_station == "" {
+    ""
+  } else {
+    match workspace_station(self.plane,self.workspace,raw_station) {
+      Ok(s) => s
+      Err(_) => raw_station
+    }
+  }
+  match self.upkeep { Some(h) => h.limits.limit(w,self.session,self.workspace.unwrap_or(home.unwrap_or("")),station,params); None => Err("workspace limits unavailable") }
+}

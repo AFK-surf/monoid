@@ -25,9 +25,14 @@ history = { path = "../../../rules/packages/history" }
 role = { path = "../../../rules/packages/role" }
 lock = { path = "../../../rules/packages/lock" }
 vault = { path = "../../../rules/packages/vault" }
+i18n = { path = "../i18n" }
 outbox = { path = "../outbox" }
 store = { path = "../store" }
 protocol = { path = "../protocol" }
 core_abi = { path = "../core_abi" }
 views = { path = "../views" }
 sync = { path = "../sync" }
+
+[link.test]
+# What the native bridge answers in an app, kept in memory for the tests (src/runtime_integration_test.pion)
+c_sources = ["native/core_runtime_test_host.c"]

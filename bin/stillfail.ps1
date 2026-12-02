@@ -377,18 +377,12 @@ switch ("$($a[0]) $($a[1])".Trim()) {
     exit $child.ExitCode
   }
   { $a[0] -eq 'admin' } {
-    # As bin/stillfail's: Node's admin CLI (station\admin-cli.js in a release, bin\admin-cli.ts in a clone); the reader
-    # binary is only invoked with STILLFAIL_ADMIN_ENGINE=moonbit or where Node / admin-cli is absent (note: the slimmed
-    # shipped stillfail-reader.exe hands `admin` back off to Node via station_shim; only older whole-station readers
-    # carry the frozen MoonBit port). Both are told the data as STILLFAIL_DATA (the reader as --data too); a --data of
-    # the person's own, after it, wins in either.
+    # As bin/stillfail's: Node's admin CLI (station\admin-cli.js in a release, bin\admin-cli.ts in a clone), told the
+    # data as STILLFAIL_DATA; a --data of the person's own, after it, wins.
     $env:STILLFAIL_DATA = $data
     if (-not $env:STILLFAIL_CMD) { $env:STILLFAIL_CMD = (Split-Path -Leaf $own).TrimStart('.') }
     # (always an array: one argument alone would be splatted a character at a time)
     $rest = @(if ($a.Count -gt 1) { $a[1..($a.Count - 1)] })
-    $reader = if ($env:STILLFAIL_MB_READER) { $env:STILLFAIL_MB_READER } else { Join-Path $here 'station\stillfail-reader.exe' }
-    $engine = if ($env:STILLFAIL_ADMIN_ENGINE) { $env:STILLFAIL_ADMIN_ENGINE } else { '' }
-    if ($engine -cnotin '', 'node', 'moonbit') { [Console]::Error.WriteLine("stillfail admin: STILLFAIL_ADMIN_ENGINE must be node or moonbit, not $engine"); exit 2 }
     # Started by .NET, not `&`: PowerShell 5.1 drops an empty argument and the quotes inside one, and under Stop makes a
     # redirected stderr an error. Each argument quoted as CommandLineToArgvW reads it back; the child has this
     # process's stdin, stdout and stderr, and its exit code is the command's.
@@ -408,19 +402,14 @@ switch ("$($a[0]) $($a[1])".Trim()) {
       $child.WaitForExit()
       exit $child.ExitCode
     }
-    if ($engine -cne 'moonbit') {
-      # Node: STILLFAIL_NODE, else the release's own, else the PATH's.
-      $node = @($env:STILLFAIL_NODE, (Join-Path $here 'node\node.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-      if (-not $node) { $found = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; $node = if ($found) { $found.Source } else { $null } }
-      $built = Join-Path $here 'station\admin-cli.js'
-      $src = Join-Path $here 'bin\admin-cli.ts'
-      $entry = if (Test-Path -LiteralPath $built) { $built } elseif (Test-Path -LiteralPath $src) { $src } else { $null }
-      if ($node -and $entry) { RunNative $node (@($entry) + $rest) }
-      if ($engine -ceq 'node') { [Console]::Error.WriteLine("stillfail admin: STILLFAIL_ADMIN_ENGINE=node, but no Node with admin-cli in $here\station or $here\bin (unset it to use $reader)"); exit 1 }
-    }
-    if (Test-Path -LiteralPath $reader -PathType Leaf) { RunNative $reader (@('admin', '--data', $data) + $rest) }
-    if ($engine -ceq 'moonbit') { [Console]::Error.WriteLine("stillfail admin: STILLFAIL_ADMIN_ENGINE=moonbit, but $reader is not there (unset it to use Node's admin-cli)") }
-    else { [Console]::Error.WriteLine("stillfail admin: neither Node with admin-cli (in $here\station or $here\bin) nor $reader is here; reinstall still.fail") }
+    # Node: STILLFAIL_NODE, else the release's own, else the PATH's.
+    $node = @($env:STILLFAIL_NODE, (Join-Path $here 'node\node.exe')) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+    if (-not $node) { $found = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; $node = if ($found) { $found.Source } else { $null } }
+    $built = Join-Path $here 'station\admin-cli.js'
+    $src = Join-Path $here 'bin\admin-cli.ts'
+    $entry = if (Test-Path -LiteralPath $built) { $built } elseif (Test-Path -LiteralPath $src) { $src } else { $null }
+    if ($node -and $entry) { RunNative $node (@($entry) + $rest) }
+    [Console]::Error.WriteLine("stillfail admin: no Node with admin-cli in $here\station or $here\bin; update ($($env:STILLFAIL_CMD) update) or reinstall still.fail")
     exit 1
   }
   default { [Console]::Error.WriteLine($usage); exit 2 }

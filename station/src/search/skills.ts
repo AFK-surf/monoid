@@ -1,6 +1,6 @@
 // Read a skill by its name (one found by workspace search, or one a tool or the instructions name: the station's own
 // are in every workspace's catalog), using the same workspace-scoped catalog as search and GET /memory: the readers'
-// (mb/src/readops `memory`), never read on the station's thread.
+// (stillfail-pion `memory`), never read on the station's thread.
 import type { Tool } from "../tools/mcp.ts";
 import { wall } from "../ops/fibers.ts";
 import type { SearchDeps } from "./tool.ts";

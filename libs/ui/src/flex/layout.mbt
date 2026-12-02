@@ -1168,6 +1168,7 @@ priv struct Pool {
   mut f : Array[Double]
   mut flags : Array[Int]
   mut line_of : Array[Int]
+  mut gap_before : Array[Double]
   lines : Array[Line]
   line_store : Array[Line]
 }
@@ -1208,6 +1209,7 @@ fn Pool::grow(self : Pool) -> Unit {
   let line_of = Array::make(n, 0)
   let at = Array::make(n, 0)
   let aligns : Array[Align] = Array::make(n, Auto)
+  let gap_before = Array::make(n, 0.0)
   for i in 0..<k {
     flags[i] = self.flags[i]
     line_of[i] = self.line_of[i]
@@ -1219,6 +1221,7 @@ fn Pool::grow(self : Pool) -> Unit {
   self.line_of = line_of
   self.at = at
   self.aligns = aligns
+  self.gap_before = gap_before
 }
 
 ///|
@@ -1385,6 +1388,7 @@ fn layout_flex(
       f: [],
       flags: [],
       line_of: [],
+      gap_before: [],
       lines: [],
       line_store: [],
     })
@@ -1767,7 +1771,15 @@ fn layout_flex(
         }
       }
     }
-    let gap_before : Array[Double] = if comes { Array::make(count, gap_main) } else { empty_doubles }
+    let gap_before : Array[Double] = if comes {
+      let gb = pool.gap_before
+      for k in 0..<count {
+        gb.unsafe_set(k, gap_main)
+      }
+      gb
+    } else {
+      empty_doubles
+    }
     // lines
     let lines = pool.lines
     let wrap = s.wrap != NoWrap

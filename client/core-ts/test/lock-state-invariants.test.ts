@@ -19,7 +19,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { MbLockStation } from "./mb-lock-station.ts";
+import { LockStation } from "./lock-station.ts";
 import type { CoreError } from "../src/error.ts";
 import { lockView, read } from "../src/views/lock.ts";
 import { vaultsView } from "../src/views/vault.ts";
@@ -243,7 +243,7 @@ test("another owner of a workspace moved by the root's person: told who alone tu
   assert.equal(offPage.locked, false, JSON.stringify(offPage).slice(0, 300));
 });
 
-test("every station of a moved workspace reset on its machine (stillfail lock reset): never brought back by a read, and confirmed moved lock stays preserved locally and on Cloud until station reset receipts land", async () => {
+test("every station of a moved workspace wiped without reset receipts: never brought back by a read, and confirmed moved lock stays preserved locally and on Cloud", async () => {
   const w = await setUp({
     early: true,
     view: [
@@ -254,15 +254,15 @@ test("every station of a moved workspace reset on its machine (stillfail lock re
   });
   assert.equal((await w.hand()).error, undefined);
   await lawfulOwner(w, "moved, on", true);
-  // Each station's lock gone from its machine: a station keeping none, its state as before.
+  // Each station's lock gone from its machine without a signed reset receipt: fail-closed.
   for (const name of ["A", "B"] as const) {
     const was = w.stations[name];
     const data = mkdtempSync(join(tmpdir(), "lock-reset-"));
-    w.stations[name] = await MbLockStation.create(data, { origin: "https://stillfail.test", station: name === "A" ? w.A : w.B, workspace: "ws", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: w.g.keys, peers: [{ id: w.A, name: "A" }, { id: w.B, name: "B" }], revocations: [] }, () => w.r.host.nowMs());
+    w.stations[name] = await LockStation.create(data, { origin: "https://stillfail.test", station: name === "A" ? w.A : w.B, workspace: "ws", workspace_name: "W", name, relay_url: "", relay_urls: [], grant_keys: w.g.keys, peers: [{ id: w.A, name: "A" }, { id: w.B, name: "B" }], revocations: [] }, () => w.r.host.nowMs());
     void was;
   }
-  const reset = await lawfulOwner(w, "every station reset (fail-closed pending Wave 3 reset receipts)");
-  assert.equal(reset.locked, true, "confirmed moved lock preserved locally until station reset receipts land");
+  const reset = await lawfulOwner(w, "every station wiped without signed reset receipts");
+  assert.equal(reset.locked, true, "confirmed moved lock preserved locally without signed station reset receipts");
   await w.r.host.time.pass(5_000);
   for (const c of Object.values(w.stations)) assert.equal(await c.chain(null), null, "never brought back by a read");
   assert.equal(w.r.cloud.chains.has("ws"), true, "the cloud's moved chain preserved");

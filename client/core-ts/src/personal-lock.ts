@@ -339,6 +339,9 @@ export type PersonalEnv = {
   /// The key this device signs workspaces' locks with (its signer), none while it has none: its entry on the chain
   /// says it, so any device of the person's that signs in a workspace can put the others in there (`signKeys`).
   signKey?: () => string | null;
+  /// Whether this device is an app capable of creating a workspace lock signer and its startup signer load has settled
+  /// (false on web and while `Signer.load()` is still in flight).
+  signerReady?: () => boolean;
   /// That signer, made where this device has none yet (as asking to be let in somewhere makes it, views/pair.ts
   /// `lock.pair`), nobody asked: what a lock begun here says of this device (`begin`). None where it signs nothing.
   makeSignKey?: () => Effect.Effect<string | null>;
@@ -1760,12 +1763,21 @@ export class PersonalLock {
   /// device said again). Nothing more is asked of the person; a failure only leaves it unsaid until the next time.
   /// And then the bindings of moved workspaces this device is to say (`#addBinds`), with the same seed.
   #restate(sub: string, seed: Uint8Array, within?: Asked): Effect.Effect<void> {
-    const signKey = this.#mySignKey();
-    const myKey = this.#keyOf(sub);
-    const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
-    if (signKey === null || mine === undefined || mine.said?.sign_key === signKey) return this.#addBinds(sub, seed, within);
-    const { key, id, label } = mine.device;
-    return Effect.andThen(Effect.ignore(this.#append(sub, seed, "device", { key, id, label, sign_key: signKey }, true, within), { log: "Unhandled", message: "personal lock: this device said again" }), this.#addBinds(sub, seed, within));
+    return Effect.gen({ self: this }, function* () {
+      const myKey = this.#keyOf(sub);
+      const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
+      if (mine !== undefined && this.#mySignKey() === null && this.#env.signerReady?.() === true) {
+        yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
+      }
+      const signKey = this.#mySignKey();
+      if (signKey === null || mine === undefined || mine.said?.sign_key === signKey) {
+        yield* this.#addBinds(sub, seed, within);
+        return;
+      }
+      const { key, id, label } = mine.device;
+      yield* Effect.ignore(this.#append(sub, seed, "device", { key, id, label, sign_key: signKey }, true, within), { log: "Unhandled", message: "personal lock: this device said again" });
+      yield* this.#addBinds(sub, seed, within);
+    });
   }
 
   /// With the seed in hand for something the person does: in each moved workspace where the chain as it moved bound
@@ -1784,13 +1796,16 @@ export class PersonalLock {
   }
 
   /// Whether this device is on `sub`'s chain pinned here and its last entry there does not say the signer it keeps (one
-  /// from before signers were said, or naming another): where a workspace's chain moved its state names the device by
-  /// that signer alone, so it is no signer there, its vaults closed to it, until `#restate` or `confirmSigner` says it.
+  /// from before signers were said, naming another, or on an app that has not created a workspace lock signer yet):
+  /// where a workspace's chain moved or uses the personal lock for vaults, its state names the device by that signer
+  /// alone, so it is no signer there, its vaults closed to it, until `#restate` or `confirmSigner` says it.
   signerUnsaid(sub: string): boolean {
     const signKey = this.#mySignKey();
     const myKey = this.#keyOf(sub);
     const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
-    return signKey !== null && mine !== undefined && mine.said?.sign_key !== signKey;
+    if (mine === undefined) return false;
+    if (signKey !== null) return mine.said?.sign_key !== signKey;
+    return this.#env.signerReady?.() === true;
   }
 
   /// This device said again on `sub`'s chain with its signer, by itself, the person asked once (`reason`): what `#restate`
@@ -1807,9 +1822,16 @@ export class PersonalLock {
       yield* this.#signAgain(sub, seed, within);
       const myKey = this.#keyOf(sub);
       const mine = myKey === null ? undefined : this.#lastSaid(sub).get(myKey);
+      if (mine === undefined) {
+        yield* this.#addBinds(sub, seed, within);
+        yield* this.#addApproved(sub, seed, within);
+        return null;
+      }
+      if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
       const signKey = this.#mySignKey();
+      if (signKey === null) return yield* Effect.fail(new CoreError("personal_no_key", t("core-misc.personal.noKey")));
       // (said meanwhile, as the person was asked, or as what lost its place was signed again)
-      if (mine === undefined || signKey === null || mine.said?.sign_key === signKey) {
+      if (mine.said?.sign_key === signKey) {
         yield* this.#addBinds(sub, seed, within);
         yield* this.#addApproved(sub, seed, within);
         return null;
@@ -3044,6 +3066,7 @@ export class PersonalLock {
         key = made.id;
         seed = made.seed;
         const id = yield* this.#env.device();
+        if (this.#mySignKey() === null) yield* Effect.ignore(this.#env.makeSignKey?.() ?? Effect.void);
         const signKey = this.#mySignKey();
         body = { sub, device: { key, id, label: this.#env.label(), ...(signKey !== null ? { sign_key: signKey } : {}) } };
       }
@@ -4692,6 +4715,12 @@ export class PersonalLock {
   /// The chain pinned here, and the hash its lock goes by (what a `person` entry names): none without one.
   entries(sub: string): Entry[] {
     return this.#pinned.get(sub) ?? [];
+  }
+  /// The chain pinned here followed by any pending entries not yet confirmed by a station (`#state`'s `after`).
+  entriesWithPending(sub: string): Entry[] {
+    const pinned = this.#pinned.get(sub) ?? [];
+    const tail = this.#pendingTail(sub);
+    return tail.length === 0 ? pinned : [...pinned, ...tail];
   }
   root(sub: string): string | null {
     const first = this.#pinned.get(sub)?.[0];

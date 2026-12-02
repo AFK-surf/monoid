@@ -94,6 +94,7 @@ MANUAL_TARGET_HINT = {
     "apps/mbui/src/sfreplay/trace_wasm.mbt": "pion/app/packages/sfreplay/src/platform_wasm.pion",
     "apps/mbui/src/sfreplay/trace_files.c": "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
     "apps/mbui/src/sfscreens/text.mbt": "pion/app/packages/sfscreens/src/platform_native.pion",
+    "apps/mbui/src/stillfail/link_js.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
     "apps/mbui/src/stillfail/link_native.mbt": "pion/app/packages/stillfail/src/platform_native.pion",
     "apps/mbui/src/stillfail/link_wasm.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
 }
@@ -178,7 +179,7 @@ APP_SPECS = [
         "pion/app/packages/stillfail/src",
         {"link_native.mbt", "link_js.mbt", "link_wasm.mbt", "wasm_shell.mbt", "reports_js_wbtest.mbt"},
         True,
-        ["link_native.mbt", "link_wasm.mbt"],
+        ["link_js.mbt", "link_native.mbt", "link_wasm.mbt"],
     ),
 ]
 
@@ -418,6 +419,7 @@ MANUAL_TARGET_HINT = {
     "apps/mbui/src/sfreplay/trace_wasm.mbt": "pion/app/packages/sfreplay/src/platform_wasm.pion",
     "apps/mbui/src/sfreplay/trace_files.c": "pion/app/packages/sfreplay/native/pion_sfreplay_trace.c",
     "apps/mbui/src/sfscreens/text.mbt": "pion/app/packages/sfscreens/src/platform_native.pion",
+    "apps/mbui/src/stillfail/link_js.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
     "apps/mbui/src/stillfail/link_native.mbt": "pion/app/packages/stillfail/src/platform_native.pion",
     "apps/mbui/src/stillfail/link_wasm.mbt": "pion/app/packages/stillfail/src/platform_wasm.pion",
 }
@@ -688,7 +690,7 @@ pub fn read_trace(_name : String) -> String? { None }
         "dst_pkg_rel": "pion/app/packages/stillfail",
         "skip": {"link_native.mbt", "link_js.mbt", "link_wasm.mbt", "wasm_shell.mbt", "reports_js_wbtest.mbt"},
         "with_tests": True,
-        "manual_upstream": ["link_native.mbt", "link_wasm.mbt"],
+        "manual_upstream": ["link_js.mbt", "link_native.mbt", "link_wasm.mbt"],
         "stub_file": (
             "zz_stillfail_link_hooks.mbt",
             """
@@ -1238,6 +1240,48 @@ def process_one_app(spec):
                 new_iter = "if { let mut __all_closing = true; for __t in side_now(src, r).0 { if tab_is_live(r, __t) { __all_closing = false; break } }; __all_closing } {"
                 if old_iter in txt:
                     open(dst_p, "w").write(txt.replace(old_iter, new_iter, 1))
+            # Temporary mbt2pion@b37d036617 staging normalizations (tuple .compare and StringView::start_offset
+            # after String::split), keeping exact 1-to-1 line counts so upstream SourceLoc line numbers stay identical.
+            # MoonBit `Compare for Array[T]` compares length FIRST, then elements lexicographically (shortlex).
+            if pkg_name == "sfbase" and fn == "selection_intent.mbt":
+                txt = open(dst_p).read()
+                old_cmp = "  on.sort_by(fn(a, b) { let order = a.anchor.compare(b.anchor)"
+                new_cmp = (
+                    "  on.sort_by(fn(a, b) { let order = { let mut __o = a.anchor.0.compare(b.anchor.0); "
+                    "if __o == 0 { let __al = a.anchor.1; let __bl = b.anchor.1; "
+                    "__o = __al.length().compare(__bl.length()); "
+                    "if __o == 0 { for __i = 0; __i < __al.length(); __i = __i + 1 { let __c = __al[__i].compare(__bl[__i]); if __c != 0 { __o = __c; break } } } }; "
+                    "if __o == 0 { __o = a.anchor.2.compare(b.anchor.2) }; __o }"
+                )
+                if old_cmp not in txt:
+                    raise RuntimeError(f"regen_app.sh staging normalization anchor missing in {pkg_name}/{fn}: {old_cmp!r}")
+                open(dst_p, "w").write(txt.replace(old_cmp, new_cmp, 1))
+            if pkg_name == "sfpages" and fn == "drive_dialogs.mbt":
+                txt = open(dst_p).read()
+                old_parts = '  let parts = separated.split("/").filter(fn(part) { part != "" }).to_array()'
+                new_parts = (
+                    '  let parts : Array[(String, Int)] = { let __ps : Array[(String, Int)] = []; '
+                    'let mut __s = 0; for __k = 0; __k <= separated.length(); __k = __k + 1 { '
+                    'if __k == separated.length() || separated.code_unit_at(__k).to_int() == 47 { '
+                    'if __k > __s { __ps.push((separated.exact_view(start=__s, end=__k).to_owned(), __s)) }; '
+                    '__s = __k + 1 } }; __ps }'
+                )
+                old_end = "    let end = last.start_offset() + last.length()"
+                new_end = "    let end = last.1 + last.0.length()"
+                old_tgt = "    let target = if i == parts.length() - 1 { path } else { path.exact_view(end=part.start_offset() + part.length()).to_owned() }"
+                new_tgt = "    let target = if i == parts.length() - 1 { path } else { path.exact_view(end=part.1 + part.0.length()).to_owned() }"
+                old_push = "    way.push((part.to_owned(), target))"
+                new_push = "    way.push((part.0, target))"
+                missing = [s for s in (old_parts, old_end, old_tgt, old_push) if s not in txt]
+                if missing:
+                    raise RuntimeError(f"regen_app.sh staging normalization anchor(s) missing in {pkg_name}/{fn}: {missing!r}")
+                txt = (
+                    txt.replace(old_parts, new_parts, 1)
+                    .replace(old_end, new_end, 1)
+                    .replace(old_tgt, new_tgt, 1)
+                    .replace(old_push, new_push, 1)
+                )
+                open(dst_p, "w").write(txt)
             h.update(f"src:{fn}:{sha256_file(dst_p)}\n".encode())
     if stub_file:
         open(os.path.join(stage_src, stub_file[0]), "w").write(stub_file[1])
@@ -1477,13 +1521,21 @@ for spec in APP_SPECS:
         shutil.copytree(native_src, os.path.join(gen_pkg, "native"))
 
     w_toml = [f'[package]\nname = "{pkg_name}"\nversion = "0.1.0"\n\n[dependencies]\nmbt_compat = {{ path = "{compat_dir}" }}']
+    # Upstream `import { ... } for "test" | "wbtest"` edges (and what only they bring in) go to `[dev-dependencies]`,
+    # which `pionc check` never loads: a generated production file reaching a test-only package fails here.
+    prod_w = set(trans_deps(key))
     seen_w = set()
+    dev_w = []
     for imp in trans_deps(key, include_tests=with_tests):
         if imp in wired_map:
             dn = "ui_effect" if imp == "ui/effect" else step1_dep_name(imp)
             if dn not in seen_w:
                 seen_w.add(dn)
-                w_toml.append(f'{dn} = {{ path = "{wired_map[imp]}" }}')
+                line = f'{dn} = {{ path = "{wired_map[imp]}" }}'
+                if imp in prod_w:
+                    w_toml.append(line)
+                else:
+                    dev_w.append(line)
     for extra_dep in spec.get("extra_wired_deps", []):
         if extra_dep == "sfapp_assets_native" and "sfapp_assets_native" not in wired_extra_pkgs:
             w_app_assets = os.path.join(wired_check_root, "sfapp_assets_native")
@@ -1495,9 +1547,13 @@ for spec in APP_SPECS:
                 f'zip = {{ path = "{os.path.join(invar_pkgs_dir, "zip")}" }}\n'
             )
             wired_extra_pkgs["sfapp_assets_native"] = w_app_assets
+        # (the *_assets_native registrations only tests import: `[dev-dependencies]`, as the package's own pion.toml)
         if extra_dep in wired_extra_pkgs and extra_dep not in seen_w:
             seen_w.add(extra_dep)
-            w_toml.append(f'{extra_dep} = {{ path = "{wired_extra_pkgs[extra_dep]}" }}')
+            dev_w.append(f'{extra_dep} = {{ path = "{wired_extra_pkgs[extra_dep]}" }}')
+    if dev_w:
+        w_toml.append("\n[dev-dependencies]")
+        w_toml.extend(dev_w)
     dst_toml_p = os.path.join(dst_pkg_dir, "pion.toml")
     if os.path.isfile(dst_toml_p):
         dt = open(dst_toml_p).read()

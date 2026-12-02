@@ -147,7 +147,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["serves", opt("bool"), { doc: "The chats of the viewer's workspace may run on it (absent: a station of before it, which says so in `workspaces`\nof joined ones only): a copy of another station's serves only the workspaces that station shares it in." }],
     ["kindText", "String", { default: true, doc: "What it is, in a word: the machine's own login (终端里的登录), its provider, else its kind of account." }],
     ["planText", "String", { said: true, default: true, doc: "The subscription tier as a name (Pro 200, Max); empty when unknown." }],
-    ["signInProvider", "String", { default: true, doc: "Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT." }],
+    ["signInProvider", "String", { default: true, doc: "Who signing it in goes to: OpenCode, Kimi, Claude, Grok, Cursor, Devin, ChatGPT, GitHub (Copilot's), Google, Google\nColab, Kiro." }],
+    ["signInKind", "String", { default: true, doc: "Its kind of sign-in, which steps' words the app shows for it: claude, chatgpt, grok, cursor, devin, copilot,\nkiro, google, colab, opencode, kimi (empty: no subscription to sign in to; absent from a core of before it, whose app\ntells them by `signInProvider`)." }],
     ["checkLine", "String", { said: true, default: true, doc: "Its last check in a line: its detail (without the 可用 a working one starts with), or that it has none yet." }],
   ], { doc: "A profile, with its last check in words and its models' makers. What a topic sends of it is its own shape: a\nstation's page `StationProfile`, the workspace's list `ListedProfile`; the whole is a station part's (`stationPart`\n`profiles`) and the core's." }),
   StationProfile: struct([
@@ -201,6 +202,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["signInProvider", "String", { default: true, doc: "As Profile's." }],
+    ["signInKind", "String", { default: true, doc: "As Profile's." }],
     ["checkLine", "String", { said: true, default: true, doc: "As Profile's." }],
   ], { doc: "A profile as a station's page sends it (`StationView.overview.profiles`), for the profile's page and the station's\nprofiles panel (accounts.mbt, station_page.mbt). The rest of a Profile is not sent there: its home and the models its\ncheck found (`home`, `homeExists`, `models`), its check's reasoning levels, models, plan and decision probe\n(`check.modelEfforts`: 10 KB of the workspace's list at its real size), its kind of account (`group`, `groupTitle`,\n`usesText`: the station part's list reads those) and whom it serves." }),
   StationCheck: struct([
@@ -323,7 +325,8 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["runtime", opt("RuntimeKind"), { doc: "The runtime whose subscription is signed in to (`login.new` runtime)." }],
     ["service", opt("String"), { doc: "The service id when signing in to a `service` profile." }],
     ["access", opt("String"), { doc: "opencode-go: the OpenCode Console instead; kimi-code: Kimi; agy-enterprise: a company's Google account; kiro-google, kiro-github,\nkiro-builder-id: how a Kiro account is signed in to (`login.new` access)." }],
-    ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin; for Kiro, who its\naccount is signed in with (Google, GitHub, AWS Builder ID)." }],
+    ["provider", "String", { doc: "Who is signed in to, as the steps name it: Claude, ChatGPT, OpenCode, Kimi, Grok, Cursor, Devin, GitHub (Copilot's),\nGoogle, Google Colab; for Kiro, who its account is signed in with (Google, GitHub, AWS Builder ID)." }],
+    ["kind", "String", { default: true, doc: "As Profile's `signInKind`: which steps' words the app shows (Kiro's is kiro whoever its account is signed in\nwith)." }],
   ], { doc: "A sign-in the add-profile pages start." }),
   FlowChoice: struct([
     ["id", "String"],

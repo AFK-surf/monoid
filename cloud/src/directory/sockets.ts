@@ -1,3 +1,4 @@
+import type { Env } from "../env";
 import { denied, nowSeconds } from "../auth";
 import { header } from "../compat";
 import { grantKeys, verifyKeySignature } from "../grants";
@@ -6,11 +7,61 @@ import { personalHead, type PersonalEntry } from "../personal-lock";
 import { MAX_RELAYS, parseRelays, relays, relayUrls, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, StationEvent } from "../types";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type PersonLockAsk } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
 const STALE_LIVE_BATCH = 64;
+const PERSON_LOCK_RETRY_MS = [100, 300];
+
+/** Builds the `person_lock_retry` hint sent back when an Account DO stays unreachable past inline retries. */
+export function personLockRetryFrame(q: PersonLockAsk): string | null {
+  const root = q.root ?? q.genesis;
+  if (typeof root !== "string" || root.length === 0) return null;
+  return JSON.stringify({
+    type: "person_lock_retry",
+    sub: q.sub,
+    root,
+    ...(q.named === null ? {} : { workspace: q.named }),
+  });
+}
+
+/** Builds the `person_lock` reply frame for one `person_lock.get` ask. */
+export function personLockReplyFrame(
+  q: PersonLockAsk,
+  state: { head: ReturnType<typeof personalHead>; entries: PersonalEntry[] },
+): string {
+  return JSON.stringify({
+    type: "person_lock",
+    sub: q.sub,
+    head: state.head,
+    entries: state.entries,
+    ...(state.head === null && typeof q.root === "string" && q.root.length > 0 ? { root: q.root } : {}),
+    ...(q.named === null ? {} : { workspace: q.named }),
+  });
+}
+
+/** Reads one root's personal lock from its Account DO with bounded backoff retries (never closes the station socket). */
+export async function readPersonalLockWithRetry(
+  accounts: Env["ACCOUNTS"],
+  q: PersonLockAsk,
+): Promise<{ head: ReturnType<typeof personalHead>; entries: PersonalEntry[] }> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= PERSON_LOCK_RETRY_MS.length; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, PERSON_LOCK_RETRY_MS[attempt - 1]!)); // timer: failure retry with backoff
+    }
+    try {
+      return (await accounts.getByName(q.sub).personalLockState(q.root, q.genesis, q.after)) as unknown as {
+        head: ReturnType<typeof personalHead>;
+        entries: PersonalEntry[];
+      };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  throw lastErr;
+}
 
 export class DirectorySockets {
   #db: DirectoryDb;
@@ -273,6 +324,69 @@ export class DirectorySockets {
     for (const r of this.#db.rows("SELECT key FROM live WHERE kind = 'station'")) this.deliver("station", r.key as string, { frames: [frame] });
   }
 
+  /** Sends stateless `person_lock` wakeup hints to live `stations` for `subs` (both Station DO and primary sockets). */
+  wakePersonLocks(stations: Iterable<string>, subs: Iterable<string>): void {
+    const frames = [...new Set(subs)].map((sub) => JSON.stringify({ type: "person_lock", sub }));
+    if (frames.length === 0) return;
+    for (const station of new Set(stations)) {
+      this.deliver("station", station, { frames });
+      for (const ws of this.presence(station)) {
+        for (const frame of frames) {
+          try {
+            ws.send(frame);
+          } catch {
+            // Closing already; station syncs on reconnect.
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Parses and authorizes a station's `person_lock.get` frame synchronously against current workspace memberships,
+   * returning deduplicated asks (capped at 64) for either `Station` DO fan-out or direct `Directory` WebSockets.
+   */
+  authorizePersonLockAsks(station: string, raw: string): PersonLockAsk[] {
+    let body: { type?: unknown; workspace?: unknown; asks?: unknown; sub?: unknown; root?: unknown; genesis?: unknown; after?: unknown };
+    try {
+      body = JSON.parse(raw) as typeof body;
+    } catch {
+      return [];
+    }
+    if (body.type !== "person_lock.get") return [];
+    const all = this.#db.memberships(station);
+    if (all.length === 0) return [];
+    const named = typeof body.workspace === "string" ? body.workspace : null;
+    if (named !== null && !all.includes(named)) return [];
+    const rawAsks: Record<string, unknown>[] = Array.isArray(body.asks)
+      ? body.asks.slice(0, 64).filter((x): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x))
+      : [body as Record<string, unknown>];
+    const sees = new Map<string, boolean>();
+    const seen = new Set<string>();
+    const valid: PersonLockAsk[] = [];
+    for (const item of rawAsks) {
+      const targetSub = typeof item.sub === "string" && item.sub.length > 0 && item.sub.length <= 200 ? item.sub : null;
+      if (targetSub === null) continue;
+      const itemNamed = typeof item.workspace === "string" ? item.workspace : named;
+      if (itemNamed !== null && !all.includes(itemNamed)) continue;
+      const seeKey = `${targetSub}\0${itemNamed ?? ""}`;
+      let allowed = sees.get(seeKey);
+      if (allowed === undefined) {
+        allowed = this.#host.stationSeesSub(station, targetSub, itemNamed ?? undefined);
+        sees.set(seeKey, allowed);
+      }
+      if (!allowed) continue;
+      const root = typeof item.root === "string" && /^[0-9a-f]{64}$/.test(item.root) ? item.root : undefined;
+      const genesis = typeof item.genesis === "string" && /^[0-9a-f]{64}$/.test(item.genesis) ? item.genesis : undefined;
+      const after = Number.isSafeInteger(item.after) ? (item.after as number) : -1;
+      const dedupKey = `${targetSub}\0${root ?? ""}\0${genesis ?? ""}\0${after}\0${itemNamed ?? ""}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      valid.push({ sub: targetSub, root, genesis, after, named: itemNamed });
+    }
+    return valid;
+  }
+
   /** Sends `event` only to primary-mode `/v1/events` sockets held directly on Directory for `sub`. */
   sendPrimaryAccount(sub: string, event: AccountEvent): void {
     const frame = JSON.stringify(event);
@@ -455,6 +569,7 @@ export class DirectorySockets {
       root?: unknown;
       keep?: unknown;
       sub?: unknown;
+      asks?: unknown;
       hashes?: unknown;
     };
     try {
@@ -478,16 +593,26 @@ export class DirectorySockets {
       // the fork choice (a station from before says none, and is answered as before).
       await this.#host.appendLockInternal(workspace, body.entries, body.keep === true).catch(() => this.sendState(station));
     } else if (body.type === "person_lock.get") {
-      const targetSub = typeof body.sub === "string" && body.sub.length > 0 && body.sub.length <= 200 ? body.sub : null;
-      if (targetSub === null || !this.#host.stationSeesSub(station, targetSub, named ?? undefined)) return;
-      const root = typeof body.root === "string" && /^[0-9a-f]{64}$/.test(body.root) ? body.root : undefined;
-      const { head, entries } = (await this.#db.env.ACCOUNTS.getByName(targetSub).personalLockState(root)) as unknown as { head: ReturnType<typeof personalHead>; entries: PersonalEntry[] };
-      const after = Number.isSafeInteger(body.after) ? (body.after as number) : -1;
-      const out =
-        typeof body.genesis === "string" && head !== null && head.genesis === body.genesis && after >= 0
-          ? entries.filter((e) => e.seq > after)
-          : entries;
-      send(JSON.stringify({ type: "person_lock", sub: targetSub, head, entries: out, ...(named === null ? {} : { workspace }) }));
+      const valid = this.authorizePersonLockAsks(station, message);
+      if (valid.length === 0) return;
+      await Promise.allSettled(
+        valid.map(async (q) => {
+          try {
+            const state = await readPersonalLockWithRetry(this.#db.env.ACCOUNTS, q);
+            send(personLockReplyFrame(q, state));
+          } catch (err) {
+            console.warn(`person_lock.get failed for ${q.sub}: ${err instanceof Error ? err.message : String(err)}`);
+            const retry = personLockRetryFrame(q);
+            if (retry !== null) {
+              try {
+                send(retry);
+              } catch {
+                // Closing already; station syncs on reconnect.
+              }
+            }
+          }
+        }),
+      );
     } else if (body.type === "ways.put" && named !== null) {
       this.#waysPut(station, workspace, body as Record<string, unknown>);
     }

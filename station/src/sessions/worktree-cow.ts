@@ -11,6 +11,7 @@ import { cloneFile, cloneTree, sameCloneableVolume } from "../ops/clone.ts";
 import { wall } from "../ops/fibers.ts";
 import { platform } from "../platform/index.ts";
 import { removeTree } from "./archive.ts";
+import { applyWarmSnapshot, runWorktreeWarm } from "./worktree-warm.ts";
 
 const REPO_ENV = [
   "GIT_DIR",
@@ -987,12 +988,26 @@ export async function runWorktreeCow(
     // Best-effort only.
   }
 
+  // Step E: best-effort warm snapshot CoW derivation (Direction 3B; never fails `worktree add`).
+  try {
+    await applyWarmSnapshot(commonGitDir, absPath);
+  } catch {
+    // Best-effort only.
+  }
+
   if (addRes.stderr.length > 0) process.stderr.write(addRes.stderr);
   return { code: 0, usedCow: true, promoted, hitGen };
 }
 
 /// CLI entrypoint called from `station/src/main.ts` (`stillfail worktree ...`).
 export async function worktreeCommand(argv: readonly string[], callerCwd: string): Promise<number> {
+  const parsed = parseWorktreeArgs(argv, callerCwd);
+  if (parsed.worktreeArgs[0] === "warm") {
+    const warmRes = await runWorktreeWarm(parsed.repo, parsed.worktreeArgs.slice(1), callerCwd);
+    if (warmRes.stdout) process.stdout.write(warmRes.stdout);
+    if (warmRes.stderr) process.stderr.write(warmRes.stderr);
+    return warmRes.code;
+  }
   const res = await runWorktreeCow(argv, callerCwd);
   return res.code;
 }

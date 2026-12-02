@@ -38,6 +38,9 @@ pub struct UpkeepHandle {
   pub token : host_runtime::CancelToken
   pub limits : WorkspaceWatch
   pub memory : MemoryWatch
+  pub state_lock : Mutex[Int]
+  pub started_ms : Int64
+  pub archive_cursor : Mutex[(Int64, String)]
 }
 
 fn open_journal(path : String) -> Result[sql_db::Db,String] {
@@ -111,7 +114,7 @@ fn daily_upkeep(w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : S
 // Start inside the host scope. Return only after recovery and patrol startup.
 // stop closes bounded inputs, interrupts OS waits and lets the scope join.
 pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig) -> Result[UpkeepHandle,String] {
-  let h = UpkeepHandle::{database:cfg.database,input:Channel::new(32),token:host_runtime::CancelToken::new(),memory:MemoryWatch::new(),limits:WorkspaceWatch::new(cfg.data)}
+  let h = UpkeepHandle::{database:cfg.database,input:Channel::new(32),token:host_runtime::CancelToken::new(),memory:MemoryWatch::new(),limits:WorkspaceWatch::new(cfg.data),state_lock:Mutex::new(0),started_ms:clock_now_ms(w),archive_cursor:Mutex::new((0L,""))}
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
   let service = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:cfg.routes,patrol:None}
   let inspection = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:None,patrol:None}

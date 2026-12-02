@@ -8,8 +8,9 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
   let text = field(args,"text")
   let kind = field(args,"kind")
   let state = match kind {
-    "all_done" => "final"
-    "need_human" => "block"
+    // (today's words, as Node keeps them: rows.ts `ending`; `final` and `block` are those from before)
+    "all_done" => "all_done"
+    "need_human" => "need_help"
     "waiting" => "waiting"
     "" if post => ""
     _ => return text_result("declare all_done, need_human or waiting",true)

@@ -447,6 +447,11 @@ export class StationsSync {
     return this.#links.reachable(address);
   }
 
+  /// Whether the station is taken for down now (link.ts `down`).
+  down(address: string): boolean {
+    return this.#links.down(address);
+  }
+
   /// Whether its link is up now (link.ts `online`).
   online(address: string): boolean {
     return this.#links.online(address);

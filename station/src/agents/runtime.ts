@@ -34,7 +34,7 @@ export type LiveEvent =
   /// What it has going in the background now, all of it (said again whenever it changes; none once its process ends).
   | { kind: "tasks"; tasks: BackgroundTask[] }
   /// Its checklist as it said it last, whole (an ACP runtime's `plan` update): a runtime that writes it with a tool
-  /// call says it in its transcript instead (mb/src/reader/live.mbt `read_plan`).
+  /// call says it in its transcript instead (stillfail-pion `read_plan`).
   | { kind: "plan"; plan: PlanItem[] };
 
 /// What a session's runtime says, in order.
@@ -185,7 +185,7 @@ export function accountRestricted(text: string): boolean {
 const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", ...ACCOUNT_RESTRICTED];
 /// What they say when the provider turns away where the request comes from, whoever asks: its region. Only what says
 /// so: a 403 that does not is `denied`, its cause not known.
-const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region"];
+const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region", "user location is not supported"];
 /// What a 403 is answered with when the provider's CDN firewall blocks the address it comes from (its IP's reputation:
 /// a datacenter's, a shared proxy's, whatever region): its page (Cloudflare's, HTML where an API answer was due).
 const BLOCK_PAGE = ["<html", "<!doctype html", "attention required", "just a moment", "cloudflare"];

@@ -447,7 +447,7 @@ export const classifyFailure = (text: string): FailureReason =>
 /// session went on asking the spent account instead of moving to another. It comes after the turn's calls too, its
 /// last words (2026-11-15: a turn of tool calls and thinking ending on it was taken as finished). What the model says
 /// is never one: a notice is all of the turn's last words, one line of its own, and only what tells the account, a
-/// limit or the provider counts (not `model`, the rest). What the program reads a process by does this (mb/src/acp
+/// limit or the provider counts (not `model`, the rest). What the program reads a process by does this (stillfail-pion
 /// `notice_failure`); this is what it is held to.
 /// Its own words for any failure it gives no reason for (1.5.8 `AGY_TERMINATED`: a token run out under it, 2026-11-16;
 /// 1.5.9 `AGY_EXECUTOR_ERROR`: its executor's error line), even after partial streamed text, fail the turn too, never
@@ -464,6 +464,7 @@ export function noticeFailure(said: string): FailureReason | null {
   if (lower.startsWith(AGY_UNAUTHENTICATED)) return "auth";
   if (lower.startsWith(AGY_VERIFICATION_REQUIRED)) return "auth";
   if (AGY_QUOTA_REACHED.some((prefix) => lower.startsWith(prefix))) return classifyFailure(last);
+  if (lower.startsWith("⚠") && lower.includes(AGY_LOCATION_REFUSED)) return "refused";
   if (!text.startsWith("⚠") || text.includes("\n")) return null;
   if (lower.startsWith(AGY_PERMISSION_DENIED) && lower.includes("denied")) return "auth";
   if (lower.startsWith(AGY_UNABLE_TO_SUBMIT)) return "other";
@@ -480,6 +481,10 @@ const AGY_VERIFICATION_REQUIRED = "⚠ verification required";
 /// ended a turn as finished, the session kept the spent account, and the process stopped answering; 2026-11-30:
 /// "⚠ Third-party quota reached. … Resets in 51h30m25s." for Claude models via agy).
 const AGY_QUOTA_REACHED = ["⚠ individual quota reached", "⚠ third-party quota reached"];
+/// Google turning away where the station's requests come from, even after the turn's own text (2026-12-02: "⚠
+/// FAILED_PRECONDITION (code 400): User location is not supported for the API use." read as a process missing the
+/// station's tools, every agy account passed over).
+const AGY_LOCATION_REFUSED = "user location is not supported";
 const AGY_PERMISSION_DENIED = "⚠ permission '";
 const AGY_UNABLE_TO_SUBMIT = "⚠ unable to submit request";
 
@@ -845,7 +850,7 @@ export class AgyNoCatalog extends Error {
 /// `agy` never reads its sign-in's file again (1.5.9, measured 2026-11-15: a file renewed under it, its next call still
 /// "oauth2: token expired and refresh token is not set"), so one that runs out under a process fails its turn as a
 /// sign-in's failure (`classifyFailure`), which the session's actor answers by ending the process and going on once in a
-/// new one (actor_run.mbt `auth_retry`), opened here on a sign-in lent anew. Google's access tokens last an hour; `agy`
+/// new one (stillfail-pion `auth_retry`), opened here on a sign-in lent anew. Google's access tokens last an hour; `agy`
 /// refuses to start on one with under 5 minutes.
 export const AGY_LENT_RENEW_MS = 40 * 60_000;
 /// What `agy` needs left of a sign-in to start on it (it asks to sign in under 5 minutes, 1.5.9), with a margin.
@@ -1337,7 +1342,7 @@ export class AgySession extends AcpSession {
   }
 
   /// When a turn ends on `AGY_TERMINATED` (1.5.8), whether its process's borrowed sign-in has already run out under the
-  /// turn (within AGY_LENT_EXPIRE_MARGIN_MS; 0 when taken up without a known expiry): `actor_run.mbt` then answers it
+  /// turn (within AGY_LENT_EXPIRE_MARGIN_MS; 0 when taken up without a known expiry): `stillfail-pion` then answers it
   /// as `auth`, ending the process and going on in a new one on a sign-in lent anew (`auth_retry`).
   signInExpired() {
     return credentialLeaseExpired(this.credentialLease(), wall.now(), AGY_LENT_EXPIRE_MARGIN_MS);

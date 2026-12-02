@@ -45,6 +45,9 @@ STRIP_CMD="strip --strip-unneeded"
 AR_FLAGS="rcsD"
 SEED_OBJ=0
 STAGE1_TARGET=""
+EXE=""
+AS_FLAGS=""
+SEED_RELEASE=0
 RT_PROBE_FLAGS=""
 case "$UNAME_S:$UNAME_M" in
   Darwin:arm64)
@@ -69,6 +72,18 @@ case "$UNAME_S:$UNAME_M" in
     QBE_TARGET="arm64"
     STAGE1_TARGET="arm64"
     ;;
+  MINGW*:x86_64|MSYS*:x86_64)
+    # MinGW-w64 gcc (Git Bash / MSYS2 on Windows), as AFK-surf/pion's scripts/test-windows.sh bootstraps.
+    CC="${CC:-gcc}"
+    RT_FLAGS="-O2 -fno-asynchronous-unwind-tables"
+    QBE_TARGET="amd64_win"
+    LINK_LIBS="-lm -lws2_32 -Wl,--stack,16777216"
+    AS_FLAGS="-Wa,-mbig-obj"
+    EXE=".exe"
+    # One compiler build instead of two on the slower Windows runner: the seed builds `--release` straight away.
+    # What pionc emits follows from its sources, not from which compiler built it.
+    SEED_RELEASE=1
+    ;;
   *)
     echo "FAIL: unsupported CI host $UNAME_S/$UNAME_M" >&2
     exit 1
@@ -81,62 +96,78 @@ for _rt_flag in $RT_PROBE_FLAGS; do
   fi
 done
 
-if [ ! -x "$PREFIX/bin/pionc" ]; then
+if [ ! -x "$PREFIX/bin/pionc$EXE" ]; then
   OUT_DIR="$PION_SRC/out"
   RT_DIR="$PION_SRC/runtime"
   mkdir -p "$OUT_DIR"
   TMP_DIR="$(mktemp -d)"
   trap 'rm -rf "$TMP_DIR"' EXIT
 
-  QBE="$OUT_DIR/qbe"
+  QBE="$OUT_DIR/qbe$EXE"
   RT_LIB="$OUT_DIR/libpionrt.a"
   RT_CLI_LIB="$OUT_DIR/libpionrt_cli.a"
-  RELEASE_BIN="$OUT_DIR/pionc_release"
+  RELEASE_BIN="$OUT_DIR/pionc_release$EXE"
 
-  # 1. Build QBE, pion_rt.o, pion_cli.o, and decompress seed.ssa in parallel
+  # 1. Build QBE, libpionrt.a (+ libpionrt_cli.a), and decompress seed.ssa in parallel.
+  # Delegate runtime compilation to pion's canonical `scripts/build-runtime.sh` when present
+  # (pion >= b37d036617) so flags, stripping, deterministic `ar`, and the 64 KB gate never drift.
   CC="$CC" sh "$PION_SRC/scripts/build-qbe.sh" "$QBE" >"$TMP_DIR/qbe.log" 2>&1 &
   PID_QBE=$!
-  (
+  if [ -f "$PION_SRC/scripts/build-runtime.sh" ]; then
+    CC="$CC" sh "$PION_SRC/scripts/build-runtime.sh" --out-dir "$OUT_DIR" --cli >"$TMP_DIR/rt.log" 2>&1 &
+    PID_RT=$!
+    PID_CLI=""
+  else
+    (
+      # shellcheck disable=SC2086
+      "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
+      if [ -n "$STRIP_CMD" ]; then
+        $STRIP_CMD "$OUT_DIR/pion_rt.o"
+      fi
+      rm -f "$RT_LIB"
+      ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_LIB" "$OUT_DIR/pion_rt.o"
+      LIB_SIZE="$(wc -c < "$RT_LIB" | tr -d ' ')"
+      if [ "$LIB_SIZE" -ge 65536 ]; then
+        echo "FAIL: libpionrt.a (${LIB_SIZE} bytes) exceeds 65536-byte budget" >&2
+        exit 1
+      fi
+    ) >"$TMP_DIR/rt.log" 2>&1 &
+    PID_RT=$!
     # shellcheck disable=SC2086
-    "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_rt.c" -o "$OUT_DIR/pion_rt.o"
-    if [ -n "$STRIP_CMD" ]; then
-      $STRIP_CMD "$OUT_DIR/pion_rt.o"
-    fi
-    rm -f "$RT_LIB"
-    ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_LIB" "$OUT_DIR/pion_rt.o"
-    LIB_SIZE="$(wc -c < "$RT_LIB" | tr -d ' ')"
-    if [ "$LIB_SIZE" -ge 65536 ]; then
-      echo "FAIL: libpionrt.a (${LIB_SIZE} bytes) exceeds 65536-byte budget" >&2
-      exit 1
-    fi
-  ) >"$TMP_DIR/rt.log" 2>&1 &
-  PID_RT=$!
-  # shellcheck disable=SC2086
-  "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o" >"$TMP_DIR/cli.log" 2>&1 &
-  PID_CLI=$!
+    "$CC" -std=c11 $RT_FLAGS -Wall -Wextra -Werror -c "$RT_DIR/pion_cli.c" -o "$OUT_DIR/pion_cli.o" >"$TMP_DIR/cli.log" 2>&1 &
+    PID_CLI=$!
+  fi
   gzip -dc "$PION_SRC/bootstrap/pionc-seed.ssa.gz" > "$TMP_DIR/seed.ssa" 2>"$TMP_DIR/gzip.log" &
   PID_GZIP=$!
 
   RC_QBE=0; RC_RT=0; RC_CLI=0; RC_GZIP=0
   wait "$PID_QBE" || RC_QBE=$?
   wait "$PID_RT" || RC_RT=$?
-  wait "$PID_CLI" || RC_CLI=$?
+  if [ -n "$PID_CLI" ]; then
+    wait "$PID_CLI" || RC_CLI=$?
+  fi
   wait "$PID_GZIP" || RC_GZIP=$?
-  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/cli.log" "$TMP_DIR/gzip.log"
+  cat "$TMP_DIR/qbe.log" "$TMP_DIR/rt.log" "$TMP_DIR/gzip.log"
+  if [ -f "$TMP_DIR/cli.log" ]; then
+    cat "$TMP_DIR/cli.log"
+  fi
   if [ "$RC_QBE" -ne 0 ] || [ "$RC_RT" -ne 0 ] || [ "$RC_CLI" -ne 0 ] || [ "$RC_GZIP" -ne 0 ]; then
     echo "FAIL: parallel QBE/runtime/seed build failed (qbe=$RC_QBE rt=$RC_RT cli=$RC_CLI gzip=$RC_GZIP)" >&2
     exit 1
   fi
-  rm -f "$RT_CLI_LIB"
-  ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+  if [ -n "$PID_CLI" ]; then
+    rm -f "$RT_CLI_LIB"
+    ZERO_AR_DATE=1 ar "$AR_FLAGS" "$RT_CLI_LIB" "$OUT_DIR/pion_rt.o" "$OUT_DIR/pion_cli.o"
+  fi
 
   # 2. Seed -> pionc_seed
-  SEED_BIN="$TMP_DIR/pionc_seed"
+  SEED_BIN="$TMP_DIR/pionc_seed$EXE"
   if [ "$SEED_OBJ" -eq 1 ]; then
     "$QBE" -t "$QBE_TARGET" --obj -o "$TMP_DIR/seed.o" "$TMP_DIR/seed.ssa"
   else
     "$QBE" -t "$QBE_TARGET" -o "$TMP_DIR/seed.s" "$TMP_DIR/seed.ssa"
-    "$CC" -c "$TMP_DIR/seed.s" -o "$TMP_DIR/seed.o"
+    # shellcheck disable=SC2086
+    "$CC" $AS_FLAGS -c "$TMP_DIR/seed.s" -o "$TMP_DIR/seed.o"
   fi
   # shellcheck disable=SC2086
   "$CC" "$TMP_DIR/seed.o" "$RT_CLI_LIB" $LINK_LIBS -o "$SEED_BIN"
@@ -145,8 +176,15 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
   #    Stage 2 == Stage 3 cross-host SSA parity) or run Stage 1 (dev) -> Stage 2 (--release)
   if [ "$USE_SEED" -eq 1 ]; then
     cp "$SEED_BIN" "$RELEASE_BIN"
+  elif [ "$SEED_RELEASE" -eq 1 ]; then
+    (
+      cd "$PION_SRC"
+      unset PION_TARGET PION_SRC PION_REGISTRY || true
+      PION_QBE="$QBE" PION_RT_LIB="$RT_CLI_LIB" PION_CACHE_DIR="$TMP_DIR/cas_rel" "$SEED_BIN" build --release \
+        -o "$RELEASE_BIN" compiler/src/core compiler/src/cli/main.pion
+    )
   else
-    S1_BIN="$TMP_DIR/pionc_s1"
+    S1_BIN="$TMP_DIR/pionc_s1$EXE"
     (
       cd "$PION_SRC"
       export PION_QBE="$QBE"
@@ -166,9 +204,9 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
 
   # 4. Install relocatable toolchain layout
   mkdir -p "$PREFIX/bin" "$PREFIX/lib" "$PREFIX/share/pion/runtime"
-  cp "$RELEASE_BIN" "$PREFIX/bin/pionc"
-  cp "$QBE" "$PREFIX/bin/qbe"
-  chmod +x "$PREFIX/bin/pionc" "$PREFIX/bin/qbe"
+  cp "$RELEASE_BIN" "$PREFIX/bin/pionc$EXE"
+  cp "$QBE" "$PREFIX/bin/qbe$EXE"
+  chmod +x "$PREFIX/bin/pionc$EXE" "$PREFIX/bin/qbe$EXE"
   cp "$RT_LIB" "$PREFIX/lib/libpionrt.a"
   cp "$RT_DIR/pion_wasm_rt.mjs" "$PREFIX/share/pion/pion_wasm_rt.mjs"
   cp "$RT_DIR/pion_wasm_rt_web.mjs" "$PREFIX/share/pion/pion_wasm_rt_web.mjs"
@@ -179,5 +217,5 @@ if [ ! -x "$PREFIX/bin/pionc" ]; then
 fi
 
 if [ "$WITH_MBT2PION" -eq 1 ] && [ ! -x "$PREFIX/bin/mbt2pion" ]; then
-  "$PREFIX/bin/pionc" build --release "$PION_SRC/tools/mbt2pion_cli" -o "$PREFIX/bin/mbt2pion"
+  "$PREFIX/bin/pionc$EXE" build --release "$PION_SRC/tools/mbt2pion_cli" -o "$PREFIX/bin/mbt2pion"
 fi

@@ -1,9 +1,10 @@
 // 1:1 formatting helpers aligned with `client/core-ts/src/{util,format,plain,titles,present,shapes/model}.ts`:
 // - Local calendar date/time (`local_day`, `local_parts`, `format_day_label`, `format_relative_time`, `format_absolute_time`)
 // - Plain-text single-line message preview (`plain_text_preview`)
-// - Model maker & display label (`maker_of_model`, `lab_maker`, `model_display_name`, `format_agent_label`, `present_listed_agent`)
+// - Model maker & display label (`format_view_models.pion`: `maker_of_model`, `lab_maker`, `model_display_name`, `format_agent_label`, `present_listed_agent`)
 
 import "base_codec"
+import "i18n"
 import "markdown"
 import "regex"
 
@@ -56,38 +57,22 @@ fn pad2(n : Int) -> String {
 }
 
 pub fn format_month_day(month : Int, day : Int, lang : String) -> String {
-  if lang == "en" {
-    let abbr = if month == 1 {
-      "Jan"
-    } else if month == 2 {
-      "Feb"
-    } else if month == 3 {
-      "Mar"
-    } else if month == 4 {
-      "Apr"
-    } else if month == 5 {
-      "May"
-    } else if month == 6 {
-      "Jun"
-    } else if month == 7 {
-      "Jul"
-    } else if month == 8 {
-      "Aug"
-    } else if month == 9 {
-      "Sep"
-    } else if month == 10 {
-      "Oct"
-    } else if month == 11 {
-      "Nov"
-    } else {
-      "Dec"
-    }
-    abbr + " " + day.to_string()
-  } else if lang == "ko" {
-    month.to_string() + "월 " + day.to_string() + "일"
-  } else {
-    month.to_string() + "月" + day.to_string() + "日"
+  let key = match month {
+    1 => "core-logic.format.date.1"
+    2 => "core-logic.format.date.2"
+    3 => "core-logic.format.date.3"
+    4 => "core-logic.format.date.4"
+    5 => "core-logic.format.date.5"
+    6 => "core-logic.format.date.6"
+    7 => "core-logic.format.date.7"
+    8 => "core-logic.format.date.8"
+    9 => "core-logic.format.date.9"
+    10 => "core-logic.format.date.10"
+    11 => "core-logic.format.date.11"
+    12 => "core-logic.format.date.12"
+    _ => "core-logic.format.date.12"
   }
+  i18n::tr(lang, key, args=[("day", day.to_string())])
 }
 
 /// Exact port of `client/core-ts/src/format.ts` `dayLabelIn(lang, ms, now, offsetMin)`.
@@ -96,52 +81,23 @@ pub fn format_day_label(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang :
   let d_ms = local_day(ms, utc_offset_min)
   let diff = d_now - d_ms
   if diff == 0L {
-    if lang == "en" {
-      return "Today"
-    }
-    return "今天"
+    return i18n::tr(lang, "core-logic.format.day.today")
   }
   if diff == 1L {
-    if lang == "en" {
-      return "Yesterday"
-    }
-    return "昨天"
+    return i18n::tr(lang, "core-logic.format.day.yesterday")
   }
   let (_, month, day, weekday, _, _) = local_parts(ms, utc_offset_min)
   if diff < 7L {
-    if lang == "en" {
-      if weekday == 0 {
-        return "Sunday"
-      } else if weekday == 1 {
-        return "Monday"
-      } else if weekday == 2 {
-        return "Tuesday"
-      } else if weekday == 3 {
-        return "Wednesday"
-      } else if weekday == 4 {
-        return "Thursday"
-      } else if weekday == 5 {
-        return "Friday"
-      } else {
-        return "Saturday"
-      }
-    } else {
-      if weekday == 0 {
-        return "星期日"
-      } else if weekday == 1 {
-        return "星期一"
-      } else if weekday == 2 {
-        return "星期二"
-      } else if weekday == 3 {
-        return "星期三"
-      } else if weekday == 4 {
-        return "星期四"
-      } else if weekday == 5 {
-        return "星期五"
-      } else {
-        return "星期六"
-      }
+    let key = match weekday {
+      0 => "core-logic.format.weekday.0"
+      1 => "core-logic.format.weekday.1"
+      2 => "core-logic.format.weekday.2"
+      3 => "core-logic.format.weekday.3"
+      4 => "core-logic.format.weekday.4"
+      5 => "core-logic.format.weekday.5"
+      _ => "core-logic.format.weekday.6"
     }
+    return i18n::tr(lang, key)
   }
   format_month_day(month, day, lang)
 }
@@ -169,22 +125,22 @@ fn round_half_away(v : Double) -> Int64 {
 pub fn format_relative_time(ms : Int64, now_ms : Int64, utc_offset_min : Int, lang : String) -> String {
   let seconds = round_half_away((now_ms - ms).to_double() / 1000.0)
   if seconds < 45.to_int64() {
-    return if lang == "en" { "Just now" } else { "刚刚" }
+    return i18n::tr(lang, "core-logic.format.ago.now")
   }
   let minutes = round_half_away(seconds.to_double() / 60.0)
   if minutes < 60.to_int64() {
-    return if lang == "en" { minutes.to_string() + "m ago" } else { minutes.to_string() + " 分钟前" }
+    return i18n::tr(lang, "core-logic.format.ago.minutes", args=[("n", minutes.to_string())])
   }
   let hours = round_half_away(minutes.to_double() / 60.0)
   if hours < 24.to_int64() {
-    return if lang == "en" { hours.to_string() + "h ago" } else { hours.to_string() + " 小时前" }
+    return i18n::tr(lang, "core-logic.format.ago.hours", args=[("n", hours.to_string())])
   }
   let (_, month, day, _, _, _) = local_parts(ms, utc_offset_min)
   let time_s = format_clock(ms, utc_offset_min)
   if local_day(now_ms, utc_offset_min) - local_day(ms, utc_offset_min) == 1.to_int64() {
-    return if lang == "en" { "Yesterday " + time_s } else { "昨天 " + time_s }
+    return i18n::tr(lang, "core-logic.format.ago.yesterday", args=[("time", time_s)])
   }
-  format_month_day(month, day, lang) + " " + time_s
+  i18n::tr(lang, "core-logic.format.date_time", args=[("date", format_month_day(month, day, lang)), ("time", time_s)])
 }
 
 // ---------------------------------------------------------------------------
@@ -425,9 +381,9 @@ fn fv_strip_inline_marks(part : String, w_link : String, w_image : String, w_fil
 /// Convert raw message Markdown text into single-line plain preview text
 /// (1:1 port of `format.cleanText(format.plainText(text))` using cached `regex-v0.1.0`).
 pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
-  let w_link = if lang == "en" { "[link]" } else { "[链接]" }
-  let w_image = if lang == "en" { "[image]" } else { "[图片]" }
-  let w_file = if lang == "en" { "[file]" } else { "[文件]" }
+  let w_link = i18n::tr(lang, "core-views.plain.link")
+  let w_image = i18n::tr(lang, "core-views.plain.image")
+  let w_file = i18n::tr(lang, "core-views.plain.file")
 
   // Split by lines, drop fence lines & table separator lines, strip line prefixes.
   let cleaned_lines = StringBuilder::new()
@@ -1207,351 +1163,4 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
     }
   }
   base_codec::json_arr(root)
-}
-
-// ---------------------------------------------------------------------------
-// Model maker & display name (`format.ts` + `shapes/model.ts` + `present.ts`)
-// ---------------------------------------------------------------------------
-
-pub fn maker_name(id : String, lang : String = "zh") -> Option[String] {
-  let en = lang == "en"
-  if id == "anthropic" {
-    Some("Anthropic")
-  } else if id == "openai" {
-    Some("OpenAI")
-  } else if id == "deepseek" {
-    Some("DeepSeek")
-  } else if id == "qwen" {
-    Some("Qwen")
-  } else if id == "zhipu" {
-    Some(if en { "Zhipu" } else { "智谱" })
-  } else if id == "gemini" {
-    Some("Google")
-  } else if id == "kimi" {
-    Some("Kimi")
-  } else if id == "minimax" {
-    Some("MiniMax")
-  } else if id == "xai" {
-    Some("xAI")
-  } else if id == "cursor" {
-    Some("Cursor")
-  } else if id == "devin" {
-    Some("Cognition")
-  } else if id == "ant-ling" {
-    Some("Ant Ling")
-  } else if id == "xiaomi" {
-    Some(if en { "Xiaomi" } else { "小米" })
-  } else if id == "meta" {
-    Some("Meta")
-  } else if id == "stepfun" {
-    Some(if en { "StepFun" } else { "阶跃星辰" })
-  } else if id == "tencent" {
-    Some(if en { "Tencent" } else { "腾讯" })
-  } else if id == "meituan" {
-    Some(if en { "Meituan" } else { "美团" })
-  } else {
-    None
-  }
-}
-
-/// Exact port of `client/core-ts/src/format.ts` `makerOf(modelName)`.
-pub fn maker_of_model(model_name : String, lang : String = "zh") -> Option[(String, String)] {
-  let lower = ascii_lower(model_name)
-  let m = if lower.starts_with("fusion-") {
-    let idx = fv_index_of(lower, "-sidekick-")
-    if idx > 7 { lower.slice(7, idx) } else { lower }
-  } else {
-    lower
-  }
-  let is_o = m.length() >= 2 && m.starts_with("o") && fv_is_digit(s_code(m, 1))
-  let id_opt : Option[String] = if m.contains("claude") || m.contains("opus") || m.contains("sonnet") || m.contains("haiku") || m.contains("fable") {
-    Some("anthropic")
-  } else if m.contains("gpt") || m.contains("codex") || m.contains("openai") || is_o {
-    Some("openai")
-  } else if m.contains("deepseek") {
-    Some("deepseek")
-  } else if m.contains("qwen") || m.contains("qwq") {
-    Some("qwen")
-  } else if m.contains("glm") || m.contains("zhipu") {
-    Some("zhipu")
-  } else if m.contains("gemini") || m.contains("gemma") {
-    Some("gemini")
-  } else if m.contains("kimi") || m.contains("moonshot") {
-    Some("kimi")
-  } else if m.contains("minimax") || m.contains("abab") {
-    Some("minimax")
-  } else if m.contains("grok") {
-    Some("xai")
-  } else if m.contains("composer") {
-    Some("cursor")
-  } else if m.starts_with("swe-") {
-    Some("devin")
-  } else {
-    None
-  }
-  match id_opt {
-    Some(id) => match maker_name(id, lang=lang) {
-      Some(nm) => Some((id, nm))
-      None => None
-    }
-    None => None
-  }
-}
-
-/// Exact port of `client/core-ts/src/format.ts` `labMaker(lab, labName)`.
-pub fn lab_maker(lab : String, lab_name : Option[String], lang : String = "zh") -> (String, String) {
-  let id = if lab == "google" {
-    "gemini"
-  } else if lab == "moonshotai" {
-    "kimi"
-  } else if lab == "zhipuai" {
-    "zhipu"
-  } else if lab == "alibaba" {
-    "qwen"
-  } else if lab == "inclusionai" {
-    "ant-ling"
-  } else {
-    lab
-  }
-  let nm = match maker_name(id, lang=lang) {
-    Some(s) => s
-    None => match lab_name {
-      Some(s) => s
-      None => id
-    }
-  }
-  (id, nm)
-}
-
-fn fv_is_all_digits(s : String) -> Bool {
-  if s.length() == 0 {
-    return false
-  }
-  for i in 0..<s.length() {
-    if !fv_is_digit(s_code(s, i)) {
-      return false
-    }
-  }
-  true
-}
-
-fn fv_cap_word(w : String) -> String {
-  if w == "deepseek" { return "DeepSeek" }
-  if w == "minimax" { return "MiniMax" }
-  if w == "qwq" { return "QwQ" }
-  if w == "glm" { return "GLM" }
-  if w == "gpt" { return "GPT" }
-  if w == "swe" { return "SWE" }
-  if w == "oss" { return "OSS" }
-  if w == "moonshot" { return "Moonshot" }
-  if w == "devstral" { return "Devstral" }
-  if w == "codestral" { return "Codestral" }
-  if w == "llama" { return "Llama" }
-  if w == "ernie" { return "ERNIE" }
-  if w == "vl" { return "VL" }
-  if w == "r1" { return "R1" }
-  if w == "it" { return "IT" }
-  if w.length() == 0 {
-    return ""
-  }
-  let c0 = s_code(w, 0)
-  if c0 >= 97 && c0 <= 122 {
-    let sb = StringBuilder::new()
-    sb.write_char((c0 - 32).unsafe_to_char())
-    sb.write_string(w.slice(1, w.length()))
-    sb.to_string()
-  } else {
-    w
-  }
-}
-
-fn fv_split_dash(s : String) -> Array[String] {
-  let out : Array[String] = []
-  let mut start = 0
-  let n = s.length()
-  for i in 0..<n {
-    if s_code(s, i) == 45 {
-      if i > start {
-        out.push(s.slice(start, i))
-      }
-      start = i + 1
-    }
-  }
-  if start < n {
-    out.push(s.slice(start, n))
-  }
-  out
-}
-
-fn fv_join_space(xs : Array[String]) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<xs.length() {
-    if i > 0 {
-      sb.write_string(" ")
-    }
-    sb.write_string(xs[i])
-  }
-  sb.to_string()
-}
-
-/// Port of `client/core-ts/src/shapes/model.ts` `name(id)`.
-pub fn model_display_name(id : String) -> String {
-  let trimmed = id.trim()
-  if trimmed.length() == 0 {
-    return ""
-  }
-  let mut m = ascii_lower(trimmed)
-  // Strip provider prefix (e.g. anthropic/claude-opus-5-5)
-  let mut last_slash = -1
-  for i in 0..<m.length() {
-    if s_code(m, i) == 47 {
-      last_slash = i
-    }
-  }
-  if last_slash >= 0 && last_slash + 1 < m.length() {
-    m = m.slice(last_slash + 1, m.length())
-  }
-  let at_idx = fv_index_of(m, "@")
-  if at_idx >= 0 {
-    m = m.slice(0, at_idx)
-  }
-  let words = fv_split_dash(m)
-  if words.length() == 0 {
-    return trimmed
-  }
-  // Drop trailing 8-digit date stamp
-  let mut wlen = words.length()
-  if wlen > 1 && words[wlen - 1].length() == 8 && fv_is_all_digits(words[wlen - 1]) {
-    wlen -= 1
-  }
-  let first = words[0]
-  if first == "claude" || first == "opus" || first == "sonnet" || first == "haiku" || first == "fable" {
-    let mut fam = ""
-    for i in 0..<wlen {
-      let w = words[i]
-      if w == "opus" || w == "sonnet" || w == "haiku" || w == "fable" {
-        fam = w
-        break
-      }
-    }
-    if fam.length() == 0 {
-      return trimmed
-    }
-    let ver : Array[String] = []
-    let rest : Array[String] = []
-    for i in 0..<wlen {
-      let w = words[i]
-      if w == "claude" || w == fam {
-        continue
-      }
-      if fv_is_all_digits(w) {
-        ver.push(w)
-      } else {
-        rest.push(fv_cap_word(w))
-      }
-    }
-    let out : Array[String] = [fv_cap_word(fam)]
-    if ver.length() > 0 {
-      let vsb = StringBuilder::new()
-      for i in 0..<ver.length() {
-        if i > 0 {
-          vsb.write_string(".")
-        }
-        vsb.write_string(ver[i])
-      }
-      out.push(vsb.to_string())
-    }
-    for i in 0..<rest.length() {
-      out.push(rest[i])
-    }
-    return fv_join_space(out)
-  }
-  // Join adjacent version numbers (gpt-5-6 -> gpt, 5.6)
-  let parts : Array[String] = []
-  for i in 0..<wlen {
-    let w = words[i]
-    if parts.length() > 0 && w.length() <= 2 && fv_is_all_digits(w) {
-      let prev = parts[parts.length() - 1]
-      if prev.length() > 0 && fv_is_digit(s_code(prev, prev.length() - 1)) {
-        parts[parts.length() - 1] = prev + "." + w
-        continue
-      }
-    }
-    parts.push(w)
-  }
-  if (first == "gpt" || first == "glm" || first == "swe") && parts.length() >= 2 {
-    let out : Array[String] = [fv_cap_word(first) + "-" + parts[1]]
-    for i in 2..<parts.length() {
-      out.push(fv_cap_word(parts[i]))
-    }
-    return fv_join_space(out)
-  }
-  let is_o = first.length() > 1 && first.starts_with("o") && fv_is_all_digits(first.slice(1, first.length()))
-  let known = is_o || first == "gemini" || first == "gemma" || first == "deepseek" || first == "kimi" || first == "moonshot" || first == "minimax" || first == "grok" || first == "qwen" || first == "qwq" || first == "codex" || first == "llama" || first == "mistral" || first == "composer"
-  if !known {
-    return trimmed
-  }
-  let out : Array[String] = []
-  for i in 0..<parts.length() {
-    if i == 0 && is_o {
-      out.push(parts[i])
-    } else {
-      out.push(fv_cap_word(parts[i]))
-    }
-  }
-  fv_join_space(out)
-}
-
-/// Port of `client/core-ts/src/format.ts` `agentLabel(modelId, effort)`.
-pub fn format_agent_label(model_id : Option[String], effort : Option[String], lang : String = "zh") -> String {
-  let m = match model_id {
-    Some(id) => {
-      let d = model_display_name(id)
-      if d.length() > 0 { d } else if lang == "en" { "Default model" } else { "默认模型" }
-    }
-    None => if lang == "en" { "Default model" } else { "默认模型" }
-  }
-  match effort {
-    Some(e) => if e.length() > 0 { m + " · " + e } else { m }
-    None => m
-  }
-}
-
-/// Port of `client/core-ts/src/present.ts` `listedAgent(s)` conforming to `RowAgent` (`shapes/chat.ts`).
-pub fn present_listed_agent(raw : base_codec::Json, lang : String = "zh") -> base_codec::Json {
-  let rt = match j_opt_str(raw, "runtime") {
-    Some(r) => r
-    None => "claude"
-  }
-  let model_opt = j_opt_str(raw, "model")
-  let effort_opt = j_opt_str(raw, "effort")
-  let agent_text = match j_opt_str(raw, "agentText") {
-    Some(t) => t
-    None => format_agent_label(model_opt, effort_opt, lang=lang)
-  }
-  let out : Array[(String, base_codec::Json)] = [
-    ("runtime", base_codec::json_str(rt)),
-    ("agentText", base_codec::json_str(agent_text)),
-  ]
-  // Preserve existing `maker` if present, else derive from `model`
-  match base_codec::json_get(raw, "maker") {
-    Some(m_obj) => {
-      match j_opt_str(m_obj, "id") {
-        Some(mid) => out.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
-        None => ()
-      }
-    }
-    None => {
-      match model_opt {
-        Some(m) => {
-          match maker_of_model(m, lang=lang) {
-            Some((mid, _)) => out.push(("maker", base_codec::json_obj([("id", base_codec::json_str(mid))])))
-            None => ()
-          }
-        }
-        None => ()
-      }
-    }
-  }
-  base_codec::json_obj(out)
 }

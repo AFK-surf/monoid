@@ -190,9 +190,8 @@ test "home again: a place of the bar tapped from Home at rest, and Home tapped a
         // PR-B4 fill_chip_node + quota_chips_node flattening lowers profiles further -> made=522, laid=395;
         // compact grouped Profiles & Connects rows fit more visible rows with equal-width fill_chip_node(small=true)
         // micro-capsules & inline session counts: phone home→profiles (522→560 +7.3% made, 395→405 +2.5% laid),
-        // phone home→connects (366→475 +29.8% made, 257→329 +28.0% laid);
-        // showing each profile's station mark and name shifts the virtualized fold on phone home→profiles (560→508 made, 405→358 laid))
-        assert_eq(home_again_peak.val, if place == "profiles" { (508, 0, 358) } else { (475, 0, 329) }, msg="\{tag} home→\{place}")
+        // phone home→connects (366→475 +29.8% made, 257→329 +28.0% laid))
+        assert_eq(home_again_peak.val, if place == "profiles" { (560, 0, 405) } else { (475, 0, 329) }, msg="\{tag} home→\{place}")
         t.run_for(@sfapptest.kept_switch_over_ms)
         home_again_measure(t, "\{tag} \{place}→home", fn() { t.tap(xs[0], y) })
         println("home-again \{tag}: on \{Repr(@sfapp.place_of(@sfbase.app.nav.top()))} (asked chats)")
@@ -368,10 +367,10 @@ test "home again: Home come back to in a taller phone's window, and from a page 
       // (three-tier list replaces inline 多选 + 账号|概览 segment with 概览/批量管理 collection card -> made=686, laid=527;
       // PR-B4 fill_chip_node + quota_chips_node flattening lowers tall profiles further -> made=654, laid=495;
       // compact grouped Profiles & Connects rows fit more visible rows in tall viewport:
-      // tall home→profiles (654→747 +14.2% made, 495→538 +8.7% laid; with per-row station mark+name: 747→734 made, 538→512 laid),
+      // tall home→profiles (654→747 +14.2% made, 495→538 +8.7% laid),
       // tall home→connects (440→648 +47.3% made, 308→448 +45.5% laid))
       let first = if place == "profiles" {
-        (734, 0, 512)
+        (747, 0, 538)
       } else if place == "connects" {
         // (-2 made/-1 laid: a page's room under its last block its list's end_room, no block of it;
         // compact grouped Connects rows with inline session counts & metadata slots: 440→648 +47.3% made, 308→448 +45.5% laid)

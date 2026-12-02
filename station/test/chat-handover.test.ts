@@ -369,10 +369,10 @@ test("a failure at each step before it went: the chat works here afterwards and 
   }
 });
 
-test("a chat goes only where it leaves the floor free there: the larger of 20 GiB and a tenth of that disk, said in numbers", async () => {
+test("a chat goes below the floor there (a reminder, not a limit) and is refused only where it would fill that disk, said in numbers", async () => {
   const GiB = 1024 ** 3;
-  // (its disk's size, its free bytes: refused or not; one that does not say its size keeps FLOOR_MIN)
-  for (const [total, free, goes] of [[undefined, 19 * GiB, false], [undefined, 21 * GiB, true], [400 * GiB, 39 * GiB, false], [400 * GiB, 41 * GiB, true], [100 * GiB, 21 * GiB, true]] as const) {
+  // (its disk's size, its free bytes: refused only under HEADROOM (1 GiB) left; the floor, 20 GiB or a tenth, is no limit)
+  for (const [total, free, goes] of [[undefined, 0.5 * GiB, false], [400 * GiB, 0.9 * GiB, false], [undefined, 19 * GiB, true], [undefined, 1.5 * GiB, true], [400 * GiB, 39 * GiB, true], [926 * GiB, 41 * GiB, true]] as const) {
     const w = world();
     const a = w.get(A);
     const b = w.get(B);
@@ -387,7 +387,7 @@ test("a chat goes only where it leaves the floor free there: the larger of 20 Gi
       assert.equal(a.rig.store.handedTo(key)?.station, B, at);
       continue;
     }
-    assert.match(error ?? "", new RegExp(`has ${(free / GiB).toFixed(1)} GB free and this chat needs 0\\.0 GB, which would leave less than the ${Math.max(20, (total ?? 0) / GiB / 10).toFixed(1)} GB kept free there: free some room there|只剩 ${(free / GiB).toFixed(1)} GB.*要留出的 ${Math.max(20, (total ?? 0) / GiB / 10).toFixed(1)} GB`), at);
+    assert.match(error ?? "", new RegExp(`has ${(free / GiB).toFixed(1)} GB free and this chat needs 0\\.0 GB, which would leave less than the 1\\.0 GB kept free there: free some room there|只剩 ${(free / GiB).toFixed(1)} GB.*要留出的 1\\.0 GB`), at);
     assert.equal(a.rig.store.handedTo(key), null, at);
     assert.equal(b.rig.store.getSession(key), null, at);
   }

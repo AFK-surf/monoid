@@ -996,11 +996,13 @@ jobs:
           if [ -d "$K" ]; then while [ ! -f "$K/status" ]; do sleep 0.2; done; fi
           if [ "$(cat "$K/status" 2>/dev/null)" = 0 ]; then echo "key=$(cat "$K/key")" >> "$GITHUB_OUTPUT"
           else echo "key=natives-win32-x64-$(node scripts/native.ts key shell win32-x64)-$(node scripts/native.ts key engine win32-x64)-$(node scripts/native.ts key ghostty-vt win32-x64)" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/cache@v4
+      - id: win-natives-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/AppData/Local/stillfail-native
           key: ${{ steps.native-keys.outputs.key }}
-      - name: The Windows engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked)
+      - id: win-natives-fetch
+        name: The Windows engine, shell and ghostty-vt, prebuilt (the prebuild workflow's, when asked)
         run: |
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
@@ -1107,8 +1109,12 @@ jobs:
       - id: core
         if: env.E2E == ''
         run: if HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe") bash apps/mbui/scripts/core.sh hermes-kept; then echo "kept=true" >> "$GITHUB_OUTPUT"; fi
+      # Restore pnpm store only (avoid an unguarded 12-30 s Post Run save of ~278 MB pushing tight 5 m runs past
+      # timeout, as wip/drop-reader-config #46778748884 hit; main/E2E saves pnpm-Windows-* below when >= 30 s remain).
+      # Node is already on PATH from the earlier step.
       - if: env.E2E == '1' || steps.core.outputs.kept != 'true'
         uses: ./.github/actions/setup
+        with: { node: 'false', pnpm-save: 'false' }
       # A push's core not kept: its packages and bytecode (~55 s: the packages' NTFS unpack, esbuild, Babel, hermesc)
       # made in the background below the build's priority (BelowNormal, which every process it starts takes on), and
       # waited for by "Build (APP=stillfail)" once the app is built. In steps of their own at the app's priority they
@@ -1147,7 +1153,7 @@ jobs:
           quiet pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
           (cd cloud && quiet pnpm install --frozen-lockfile --prefer-offline)
           (cd station && quiet pnpm install --frozen-lockfile --prefer-offline && quiet pnpm run build:node)
-      # The test station's natives (e2e/win.sh: mesh, runner and reader, win32-x64), by their keys. A change to one of them is in
+      # The test station's natives (e2e/win.sh: mesh, runner and the reader, win32-x64), by their keys. A change to one of them is in
       # no release yet and is built only by the pipeline's natives job (a Mac's cross-build: this machine has no zig):
       # then its end is waited for (an outside wait, its job's own state), and a branch takes what it built (its run's
       # artifact, as the pipeline's own jobs do, .github/actions/natives); main's it published to the release. None
@@ -1157,12 +1163,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          missing=$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)
+          missing=$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)
           [ -n "$missing" ] || exit 0
           echo "not in the release yet: $(echo $missing); the pipeline's natives job is waited for"
           need_natives=0 need_win_reader=0
           for p in $missing; do
-            if [ "$p" = reader:win32-x64 ]; then need_win_reader=1; else need_natives=1; fi
+            if [ "$p" = pion-reader:win32-x64 ]; then need_win_reader=1; else need_natives=1; fi
           done
           api() { gh api "repos/$GITHUB_REPOSITORY/$1" --jq "$2"; }
           t0=$SECONDS run="" natives_state="" win_reader_state=""
@@ -1183,7 +1189,7 @@ jobs:
             checked_missing=0
             if main && { [ $((tick % 3)) -eq 0 ] || [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
               checked_missing=1
-              if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
+              if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)" && [ -z "$m" ]; then
                 echo "(in the release after $((SECONDS - t0)) s)"; break
               fi
             fi
@@ -1193,7 +1199,7 @@ jobs:
               natives_state=$(printf '%s\n' "$jobs" | sed -n 's/^natives=//p' | head -1)
               if main; then
                 win_reader_state=$(printf '%s\n' "$jobs" | sed -n 's/^natives-win-reader-main=//p' | head -1)
-                # (on main, native.ts missing above is the only success exit: reader:win32-x64 is published by
+                # (on main, native.ts missing above is the only success exit: pion-reader:win32-x64 is published by
                 # natives-win-reader-main after natives finishes, so natives succeeding must not break out early;
                 # fail fast only if a needed job itself failed)
                 if [ "$need_natives" = 1 ] && [ "$natives_state" = "completed failure" ]; then
@@ -1207,7 +1213,7 @@ jobs:
                   fi
                 fi
                 if [ "$checked_missing" -eq 0 ] && { [ "$natives_state" = "completed success" ] || [ "$win_reader_state" = "completed success" ]; }; then
-                  if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 reader:win32-x64)" && [ -z "$m" ]; then
+                  if m="$(node scripts/native.ts missing mesh:win32-x64 runner:win32-x64 pion-reader:win32-x64)" && [ -z "$m" ]; then
                     echo "(in the release after $((SECONDS - t0)) s)"; break
                   fi
                 fi
@@ -1538,3 +1544,38 @@ jobs:
           grep 'mbc: ' "$L" | grep -v 'as is' || true
           ! grep -Eq 'stillfail.c: [1-9][0-9]* of [0-9]+ compiled' "$L" || { echo "beta build recompiled the app"; exit 1; }
           grep -q 'linked stillfail.exe' "$L" || { echo "beta build did not link the program again with its resources"; exit 1; }
+      # Best-effort save of the Windows prebuilt natives cache on miss, only when >= 20 s remain before JOB_END
+      # (an unguarded Post Run save after a pnpm store save cancelled an already-passing job at 5 m: #46778748884).
+      - name: Room for Windows natives cache save
+        id: win-natives-save-room
+        if: always() && !cancelled() && steps.win-natives-fetch.outcome == 'success' && steps.win-natives-cache.outputs.cache-hit != 'true' && steps.native-keys.outputs.key != ''
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 20 ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "Windows natives cache not saved: ${left} s left"
+          fi
+      - if: always() && !cancelled() && steps.win-natives-save-room.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      # Keep pnpm-Windows-* updated on main (and non-push E2E runs) after lockfile changes, only when >= 30 s remain before JOB_END.
+      - name: Room for pnpm store save
+        id: pnpm-save-room
+        if: (github.ref == 'refs/heads/main' || env.E2E == '1') && env.PNPM_CACHE_HIT != 'true' && env.PNPM_CACHE_KEY != ''
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -ge 30 ]; then
+            echo "ok=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "pnpm store not saved: ${left} s left"
+          fi
+      - if: steps.pnpm-save-room.outputs.ok == '1'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ env.PNPM_STORE }}
+          key: ${{ env.PNPM_CACHE_KEY }}

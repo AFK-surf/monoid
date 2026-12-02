@@ -1,5 +1,11 @@
 import "http1"
 import "http"
+import "host_runtime"
+
+pub enum HijackDecision {
+  Reject(Reply)
+  Accept((World, Int, Bytes, host_runtime::CancelToken) -> Unit)
+}
 
 pub enum Route {
   Health
@@ -7,6 +13,7 @@ pub enum Route {
   SessionEvents
   Status
   Handle((Request) -> Handler)
+  Hijack((Request) -> HijackDecision)
 }
 
 pub struct Request {
@@ -30,9 +37,16 @@ struct PathRoute { parts : Array[String]; methods : Map[String, Route] }
 pub struct Routes {
   paths : Map[String, Map[String,Route]]
   patterns : Array[PathRoute]
+  // A path and everything under it, any method.
+  prefixes : Array[(String, Route)]
 }
 
-pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [] } }
+pub fn Routes::new() -> Routes { Routes::{ paths: Map::new(), patterns: [], prefixes: [] } }
+
+// `prefix` and every path under it (`prefix/...`), whatever the method: the route says what it takes.
+pub fn Routes::prefix(self : Routes, prefix : String, route : Route) -> Unit { self.prefixes.push((prefix, route)) }
+
+pub fn Routes::prefix_any(self : Routes, prefix : String, route : Route) -> Unit { self.prefix(prefix, route) }
 
 pub fn Routes::add(self : Routes, method : String, path : String, route : Route) -> Unit {
   let methods = self.paths.get(path).unwrap_or(Map::new())
@@ -54,8 +68,17 @@ pub fn Routes::pattern(self : Routes, method : String, path : String, route : Ro
   self.patterns.push(PathRoute::{parts:parts, methods:methods})
 }
 
-fn Routes::lookup(self : Routes, path : String) -> Option[Map[String, Route]] {
-  match self.paths.get(path) { Some(m) => return Some(m); None => () }
+enum RouteMatch {
+  Missing
+  WrongMethod
+  Matched(Route)
+}
+
+fn Routes::lookup_method(self : Routes, path : String, method : String) -> RouteMatch {
+  match self.paths.get(path) {
+    Some(m) => match m.get(method) { Some(r) => return Matched(r); None => return WrongMethod }
+    None => ()
+  }
   let parts = path.split("/")
   for p in self.patterns {
     if parts.length() != p.parts.length() { continue }
@@ -65,9 +88,28 @@ fn Routes::lookup(self : Routes, path : String) -> Option[Map[String, Route]] {
         if parts[i] == "" { matches = false; break }
       } else if p.parts[i] != parts[i] { matches = false; break }
     }
-    if matches { return Some(p.methods) }
+    if matches {
+      match p.methods.get(method) { Some(r) => return Matched(r); None => return WrongMethod }
+    }
   }
-  None
+  for pair in self.prefixes {
+    let (pref, route) = pair
+    if path == pref || path.starts_with(pref + "/") || (pref.ends_with("/") && path.starts_with(pref)) {
+      return Matched(route)
+    }
+  }
+  Missing
+}
+
+fn local_host_only(req : http1::Request) -> Bool {
+  if req.header("origin") != None { return false }
+  match req.header("host") {
+    Some(h) => {
+      let lower = http::ascii_lower(h.trim())
+      lower == "127.0.0.1" || lower == "localhost" || lower == "[::1]"
+    }
+    None => false
+  }
 }
 
 fn local_authority(host : String, port : Int) -> Bool {

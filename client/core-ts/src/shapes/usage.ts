@@ -295,6 +295,7 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["cpuPeak", opt("i64"), { client: opt("I54"), doc: "Single-station peak busy CPU cores × 1000." }],
     ["mem", opt("i64"), { client: opt("I54"), doc: "Mean used memory in KiB (null when incomplete across stations or unrecorded)." }],
     ["memPeak", opt("i64"), { client: opt("I54"), doc: "Single-station peak used memory in KiB." }],
+    ["st", opt("String"), { doc: "Comma-joined base-64 packed per-station `(concCode, cpuCode, memCode)` aligned with `stations` for scrub breakdown." }],
   ]),
   UsageWorkloadStation: struct([
     ["id", "String", { doc: "Station address `ws/id`." }],
@@ -303,8 +304,10 @@ export const USAGE_SHAPES: Record<string, Shape> = {
     ["reported", "bool"],
     ["peakText", "String"],
     ["cpuText", "String"],
-    ["cpuWarn", "bool", { doc: "True when peak CPU reached >= 90% of machine cores." }],
+    ["cpuWarn", "bool", { doc: "True when window mean CPU reached >= 90% of machine cores." }],
     ["memText", "String"],
-    ["memWarn", "bool", { doc: "True when peak memory reached >= 90% of machine RAM." }],
+    ["memWarn", "bool", { doc: "True when window mean memory reached >= 90% of machine RAM." }],
+    ["cpus", opt("i64"), { client: opt("I54"), doc: "Machine logical CPU cores when reported." }],
+    ["memTotalKib", opt("i64"), { client: opt("I54"), doc: "Machine total memory in KiB when reported." }],
   ]),
 };

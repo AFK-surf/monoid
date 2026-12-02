@@ -35,6 +35,8 @@ struct TurnOwner {
   failed_input : Map[String,String]
   quota_generation : Map[String,String]
   warm : Map[String,WarmRunner]
+  // The runners the process before left running, by id: when each is ended unless its session went on first.
+  left : Map[String,Int64]
   warm_count : Int
   warm_grace : Int64
   accounts : Map[String,AccountRunner]
@@ -43,6 +45,10 @@ struct TurnOwner {
   box : host_runtime::Mailbox[Request]
   data : String
   port : Int
+  // Sessions archived since the station last let go of what was theirs (forwards).
+  archived : Array[String]
+  // The logins other stations lend for profiles of theirs (borrow.pion).
+  borrow : Borrowing
 }
 
 fn SessionEngine::store(self : SessionEngine, name : String, args : Array[base_codec::Json]) -> Result[Unit,String] {
@@ -111,6 +117,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     match running { Some(r) if r.pending.is_some() || r.unread || !r.steerable => continue; _ => () }
     // Other runtimes have their own wire protocol.
     if text_column(row,"runtime") != "claude" && text_column(row,"runtime") != "agy" && text_column(row,"runtime") != "codex" { continue }
+    if running.is_none() && owner.borrow.waits(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws")) { continue }
     let text = text_column(row,"incoming")
     let address = text_column(row,"channel") + "/" + text_column(row,"thread_ts")
     let message = "<message thread=\"" + address + "\">\n" + text + "\n</message>"
@@ -140,7 +147,8 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
 }
 
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = []) -> Result[Unit,String] {
-  let (spec,home) = plan(w,owner.data,owner.assets,owner.port,row)?
+  let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
+  let (spec,home) = plan(w,owner.data,owner.assets,owner.port,row,lent)?
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
   let stop = host_runtime::CancelToken::new()
@@ -182,6 +190,8 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
     Ok(Some(r)) => r
     _ => return Err("no Claude conversation to compact")
   }
+  // (a borrowed login is lent first: asked now, compacted on the next press once it came)
+  if owner.borrow.waits(w,owner,text_column(row,"profile"),"claude",text_column(row,"ws")) { return Err("the account's login is being lent by its station; compact again in a moment") }
   let id = new_id(w)
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::row_val(row,"thread"))])
   e.store("startTurnFor",[base_codec::json_str(id),target,base_codec::json_str("compact"),by])?

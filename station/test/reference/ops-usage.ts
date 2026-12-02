@@ -27,7 +27,7 @@ const SPAN_MAX_MS = 31 * 24 * 60 * 60_000;
 
 export const usageOps: Record<string, ReadOp> = {
   /// The turns a part of a transcript's calls were made in, as the usage counter read them in TypeScript
-  /// (test/usage-counter-reference.ts; the program's counter, mb/src/usagecount, reads them itself).
+  /// (test/usage-counter-reference.ts; the program's counter, stillfail-pion, reads them itself).
   usageTurns: (store, a) => usageTurns(store.db, String(a.session), Number(a.from), Number(a.until)),
   // `reading`: the counter's readingAll (absent: true).
   // `history`: the page's year by day as well (usage.ts usageHistory; `historyRange`, its days).

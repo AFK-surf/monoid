@@ -1,0 +1,16 @@
+// doing.pion rechecking note in five locales.
+
+test "doing: rechecking note follows the catalog" {
+  let t = DoingTracker::new()
+  let _ = t.start("chat.rename", base_codec::json_obj([("station", base_codec::json_str("s"))]), 1L)
+  let note = fn(lang : String) -> String {
+    let v = t.value(fn(_ps : Array[(String, String)]) -> Bool { true }, lang=lang)
+    let items = match base_codec::json_get(v, "doing") { Some(base_codec::Json::Arr(xs)) => xs; _ => panic("doing") }
+    match base_codec::json_get(items[0], "note") { Some(base_codec::Json::Str(s)) => s; _ => panic("note") }
+  }
+  debug_assert(note("zh") == "station 未响应，等待其恢复后确认操作是否成功", "note zh")
+  debug_assert(note("en") == "Station not responding; waiting to confirm whether it succeeded", "note en")
+  debug_assert(note("zh-TW") == "station 未回應，等待其恢復後確認操作是否成功", "note zh-TW")
+  debug_assert(note("ja") == "station が応答していません。復旧後に操作が成功したか確認します", "note ja")
+  debug_assert(note("ko") == "station이 응답하지 않습니다. 복구 후 작업 성공 여부를 확인하는 중", "note ko")
+}

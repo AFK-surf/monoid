@@ -37,6 +37,8 @@ APP_ID=${MBUI_APP_ID:-dev.mbui.demo}
 VARIANT=${VARIANT:-debug}
 APK_OUT=$PROJ/app/build/outputs/apk/$VARIANT
 APK_FILE=$APK_OUT/app-$VARIANT.apk
+# The activity `run` starts: the host's own (MBUI_ACTIVITY: an app packed with another host's Java names its own)
+ACTIVITY=${MBUI_ACTIVITY:-dev.mbui.MainActivity}
 # The SDK the machine says, or the usual macOS SDK location (CI: ANDROID_HOME, ANDROID_NDK_LATEST_HOME).
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
 NDK=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$SDK/ndk/28.2.13676358}}
@@ -326,9 +328,9 @@ case "${1:-build}" in
     esac
     if [ $PKG = photos ]; then photos; fi
     if [ -n "${2:-}" ]; then
-      $ADB -s $SERIAL shell am start -n $APP_ID/dev.mbui.MainActivity --es script "$2" ${ENV:+--es env "'$ENV'"} >/dev/null
+      $ADB -s $SERIAL shell am start -n $APP_ID/$ACTIVITY --es script "$2" ${ENV:+--es env "'$ENV'"} >/dev/null
     else
-      $ADB -s $SERIAL shell am start -n $APP_ID/dev.mbui.MainActivity ${BENCH:+--ei bench $BENCH} ${SHOT_AT:+--ei shot_at $SHOT_AT} ${ENV:+--es env "'$ENV'"} >/dev/null
+      $ADB -s $SERIAL shell am start -n $APP_ID/$ACTIVITY ${BENCH:+--ei bench $BENCH} ${SHOT_AT:+--ei shot_at $SHOT_AT} ${ENV:+--es env "'$ENV'"} >/dev/null
     fi
     ;;
   install)

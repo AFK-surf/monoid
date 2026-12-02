@@ -9,7 +9,7 @@ import { test, type TestContext } from "node:test";
 import { agyConversations } from "../src/agents/agy.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { agyMachineRoot } from "../src/read/machine.ts";
-import { MbReader, mbReaderBinary, type Answer } from "../src/read/mb-reader.ts";
+import { MbReader, pionBinary, type Answer } from "../src/read/mb-reader.ts";
 import { withAgyMachineFiles } from "../src/sessions/agy-machine.ts";
 import { continueMachineSession, deleteSession } from "../src/sessions/lifecycle.ts";
 import { Store } from "../src/store/store.ts";
@@ -170,7 +170,7 @@ test("deleting an imported Antigravity session removes its profile database so r
   }
 });
 
-const binary = mbReaderBinary();
+const binary = pionBinary();
 test("the native picker lists Claude Code, Codex and paired Antigravity conversations and ranks WAL writes", { skip: !binary }, async t => {
   const { root, gemini, source, log, db } = library(t);
   // Give the main .db file an old mtime while keeping its -wal fresh so recency must follow WAL/transcript writes.

@@ -1,4 +1,4 @@
-// station_task's `dir` (station/mb src/reader/dirsync_source.mbt, dirsync.mbt): a source session's directory mirrored
+// station_task's `dir` (stillfail-pion): a source session's directory mirrored
 // on another station before each start, only what changed sent, over the real station transport (mesh/peer.ts, its
 // 1 MiB messages) between endpoints connected in memory; then what a task brings back and the patch of what it changed.
 import assert from "node:assert/strict";
@@ -606,7 +606,7 @@ describe("dirsync", { concurrency: true }, () => {
     await p.run("r3", mFresh, "true");
     await p.run("r4", mBusy, "true");
     await p.use("station_task", { key: "busy-keep", action: "prepare", command: FOREVER, dir: mBusy });
-    await p.use("station_task", { key: "busy-keep", action: "start" });
+    const busyKeep = await p.use("station_task", { key: "busy-keep", action: "start" });
 
     // Non-mirror artifact in the session's room (outside mirrors).
     const room = p.b.remote.room("ws", p.A, "s1");
@@ -637,8 +637,14 @@ describe("dirsync", { concurrency: true }, () => {
     assert.deepEqual(left(), ["m-fresh", "m-busy"], "fresh (<2 min) and busy mirrors stay");
     assert.ok(existsSync(room), "room with a running task stays even under critical low disk");
 
-    // Once the running task stops and the room has been idle past MIRROR_LOW_RECENT_MS, critical low disk evicts the room too.
+    // Once the running task stops, its results are collected (`task.collected`), and the room has been idle past
+    // MIRROR_LOW_RECENT_MS, critical low disk evicts the room too.
     await p.use("station_task", { key: "busy-keep", action: "stop" });
+    await until("busy-keep stopped", () => {
+      const st = p.b.store.getJob(busyKeep.job.id)!.state;
+      return st !== "running" && st !== "stopping";
+    });
+    await rounds(p.clock, "5 seconds", () => p.a.told.some(([, text]) => text.startsWith("Remote task busy-keep on ")));
     const later = Date.now() + 20 * 60_000;
     await usedAt(p, { "m-fresh": later - 3 * 60_000, "m-busy": later - 3 * 60_000 });
     await p.b.remote.relieve(later, DISK_LOW_BYTES, { recentMs: MIRROR_LOW_RECENT_MS, evictRooms: true });
